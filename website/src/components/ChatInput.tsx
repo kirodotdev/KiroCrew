@@ -5,13 +5,13 @@ import { markComposerResize } from '../utils/composerResize'
 import { ArrowUp, Loader2, RotateCw, Sparkles, Target, CheckCircle, Lock, FolderOpen, GitBranch, GitCommitHorizontal, ClipboardList, Terminal, Clock, X } from 'lucide-react'
 import SketchDialog from './SketchDialog'
 import QuoteCard from '../pages/chat/QuoteCard'
-import CopyBranchButton from './CopyBranchButton'
 import ProjectAwsProfileStatus from './ProjectAwsProfile'
 import { useSlotRemoteEnvironment } from './sessionEnvironmentHooks'
 import { OverrideMirrorBox } from './chat-input/OverrideScrollBox'
 import { ApprovalActions } from './chat-input/ApprovalActions'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../pages/chat/composerDockMetrics'
 import { DenyOverrideWarning } from './DenyOverrideDropdown'
+import BranchSwitcher from './LazyBranchSwitcher'
 import { OverlayPortal } from './overlayRoot'
 import { useQueryClient } from '@tanstack/react-query'
 import { useBranding } from '../hooks/useBranding'
@@ -1879,9 +1879,10 @@ function ChatInput({
           {onProjectClick && !remoteEnvironment && (
           /* Two sibling buttons in one visual pill, NOT a nested button (invalid
              HTML, which browsers collapse): the folder opens the project picker
-             and the branch copies, each with its own click target and hover
-             state. The divider makes the pill its own group, as SessionControlChips
-             is, so it and the agent chip each stay within `max-two-buttons-per-row`. */
+             and the branch opens the branch picker, each with its own click target
+             and hover state. The divider makes the pill its own group, as
+             SessionControlChips is, so it and the agent chip each stay within
+             `max-two-buttons-per-row`. */
           <div className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted pl-2 border-l border-border first:pl-0 first:border-l-0">
           <button
             className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted hover:text-text px-2.5 rounded-md bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))] transition-colors border-none cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
@@ -1926,17 +1927,21 @@ function ChatInput({
           {!shelfCompact && !!projectBranch && (
             <>
               <span className="opacity-40 shrink-0" aria-hidden="true">·</span>
-              {/* Copying stays enabled while a response is running — unlike
-                  switching project, reading the branch name is harmless. A git
-                  ref IS code, so it sets `font-mono` itself (the pill container
-                  does not supply it). */}
-              <CopyBranchButton
+              {/* Opens the branch picker (switch / track / create). While a
+                  response runs, switching is blocked like the folder segment,
+                  since a checkout would change files under the turn, but reading
+                  the branch name is harmless: the segment stays enabled and a
+                  click copies the name. A git ref IS code, so the trigger sets
+                  `font-mono` itself (the pill container does not supply it). */}
+              <BranchSwitcher
+                variant="chip"
+                projectDir={project ?? ''}
                 branch={projectBranch}
-                label={projectDetached ? i18nT('components.chatInput.git_commit') : i18nT('components.chatInput.git_branch')}
+                detached={!!projectDetached}
+                switchBlocked={isRunning}
                 icon={projectDetached
                   ? <GitCommitHorizontal size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />
                   : <GitBranch size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />}
-                className="max-w-[220px] font-mono opacity-70 hover:opacity-100 hover:text-text"
               />
             </>
           )}

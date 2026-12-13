@@ -73,6 +73,12 @@ class _Engine:
         rt._write_request_bounded = AsyncMock(side_effect=self._write)
         rt.send_notification = AsyncMock()
         rt.send_request = types.MethodType(runtime_wire.send_request, rt)
+        # The real prompt accounting the wire runs around every write (the branch
+        # switch's busy check), on this session's folder and process.
+        rt._session_cwds = {_SID: "/work/demo"}
+        rt._process_instance = "inst-1"
+        rt._admit_prompt = types.MethodType(runtime_wire._admit_prompt, rt)
+        rt._record_prompt = types.MethodType(runtime_wire._record_prompt, rt)
         rt.mark_turn_active = types.MethodType(runtime_session_registry.mark_turn_active, rt)
         # Bound only where they exist, so this module still collects on main.
         for name in ("session_prompt_unanswered", "forget_routed_request"):

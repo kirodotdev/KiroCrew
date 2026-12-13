@@ -484,6 +484,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate, never another dashboard session).
     ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
     ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
+    # The Git panel's branch switcher (dashboard/handlers/git_branches.py). The list
+    # takes the dashboard-caller gate; the switch is owner dashboard only, since it
+    # rewrites the project's working tree.
+    ("GET", "/api/project/git/branches"): RouteAccess("project_git.branches.read", UNSTABLE),
+    ("POST", "/api/project/git/switch"): RouteAccess("project_git.switch", UNSTABLE),
 }
 
 

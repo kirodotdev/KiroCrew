@@ -37,6 +37,7 @@ from kiro_crew import (  # noqa: F401
     prompt_segments,
     prompt_trace,
     redaction_seams,
+    repo_checkout_guard,
     resource_status,
     running_bot_turns,
     runtime_death,

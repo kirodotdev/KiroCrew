@@ -193,6 +193,15 @@ class _WorkflowSessionWorker:
 
     async def start(self) -> None:
         """Cold-start THIS worker's session once (the only cold start it pays)."""
+        # The pool warms workers ahead of any step, so the cold start registers
+        # with the branch switch's busy check on its own, as a step does.
+        from kiro_crew.repo_checkout_guard import tracked_work
+
+        async with tracked_work(waiter=f"workflow worker {self._key}") as work:
+            await self._start_tracked()
+            await work.place(self._provider, self._cwd)
+
+    async def _start_tracked(self) -> None:
         if self._memory_scope is not None:
             await self._memory_scope.prepare(self._context_builder, self._key)
         # Read before the session is acquired: a start cancelled in an await after
@@ -233,6 +242,21 @@ class _WorkflowSessionWorker:
         return await asyncio.to_thread(_configured)
 
     async def send_message(self, prompt: str, timeout: float = 1800.0) -> str:
+        # A workflow step's session runs outside chat slots and the sub-agent
+        # manager, so the step registers with the branch switch's busy check
+        # itself: unplaced until its session exists, then on the folder that
+        # session reports (see repo_checkout_guard.tracked_work).
+        from kiro_crew.repo_checkout_guard import tracked_work
+
+        async with tracked_work(waiter=f"workflow worker {self._key}") as work:
+            if self._provider is None:
+                await self.start()
+            # The turn itself is counted on its prompt (repo_checkout_guard), so
+            # a failed or cancelled turn leaves the worker's session as it is.
+            await work.place(self._provider, self._cwd)
+            return await self._send_placed(prompt, timeout)
+
+    async def _send_placed(self, prompt: str, timeout: float) -> str:
         if self._provider is None:
             await self.start()
         # Publish this turn's session identity so managed MCP tools resolve
@@ -302,7 +326,20 @@ class _WorkflowSessionWorker:
         The Kiro account check runs first. The worker holds its session's lease
         from ``start()`` to ``shutdown()``, so it never acquires again and a sweep
         only flags that session. A session the check flagged (``is_retiring``)
-        takes the hard reset, whose re-acquire starts one on the current account."""
+        takes the hard reset, whose re-acquire starts one on the current account.
+
+        Registered with the branch switch's busy check for the whole reset, as
+        ``start`` and ``send_message`` are: even the cheap path opens a new
+        conversation, which reads the project's agent specs.
+        """
+        from kiro_crew.repo_checkout_guard import tracked_work
+
+        async with tracked_work(waiter=f"workflow worker {self._key}") as work:
+            await self._reset_tracked()
+            if self._provider is not None:
+                await work.place(self._provider, self._cwd)
+
+    async def _reset_tracked(self) -> None:
         if self._memory_scope is not None:
             await self._memory_scope.prepare(self._context_builder, self._key)
         delete_delay = await self._configured_delete_delay()
@@ -516,6 +553,16 @@ def build_pooled_agent_fn(
     _unpooled = itertools.count()
 
     async def _run_unpooled(prompt: str, opts: dict, backend_kwargs: dict) -> Any:
+        # Registered with the branch switch's busy check for the whole step,
+        # as the pooled worker's turn is (see _WorkflowSessionWorker.send_message).
+        from kiro_crew.repo_checkout_guard import tracked_work
+
+        async with tracked_work(waiter=f"workflow {run_id}") as work:
+            return await _run_unpooled_tracked(prompt, opts, backend_kwargs, work)
+
+    async def _run_unpooled_tracked(
+        prompt: str, opts: dict, backend_kwargs: dict, work: Any
+    ) -> Any:
         named = step_session_name(opts)
         key = named if named is not None else f"wf-unpooled:{run_id}:{next(_unpooled)}"
         if memory_scope is not None:
@@ -534,6 +581,9 @@ def build_pooled_agent_fn(
             **shared_nodes.owning_app_kwargs(app),
         )
         try:
+            # As the pooled worker's turn: placed before any of its work, and
+            # counted on its prompt from there on.
+            await work.place(provider, opts.get("cwd") or cwd)
             if named is not None and not is_new:
                 # A live named session keeps the effort it started with; push
                 # this step's effort onto it before the turn is sent.

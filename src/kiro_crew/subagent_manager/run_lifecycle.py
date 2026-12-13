@@ -25,7 +25,7 @@ The manager fields this module uses. Writes: ``_completion_keep``,
 ``_schedule_cancel_recovery``, ``_sessions``, ``_sessions_under``, ``_shutting_down``,
 ``_sigkill_sessions``, ``_spawn_terminal_report``, ``_taskq_dependency_coordinator``,
 ``_teardown_run_session``, ``_tombstone_landed``, ``_write_tombstone``,
-``_write_tombstone_off_loop``, ``arm_report_in_flight``.
+``_write_tombstone_off_loop``, ``arm_report_in_flight``, ``pre_run_gate``.
 """
 
 from __future__ import annotations
@@ -494,6 +494,19 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         # config reload between the two attempts cannot move it.
         if info.timeout_secs == 0:
             info.timeout_secs = self._manager._default_timeout
+        # Inside the ``try`` so a Stop or shutdown during the wait ends the
+        # run through the same cancellation arms as one during execution.
+        pre_run_gate = getattr(self._manager, "pre_run_gate", None)
+        # A continuation still carries the folder its previous execution's
+        # session started in. Cleared before the gate (``_run_inner_impl``
+        # clears it again on entry) so the checkout guard reads this run as
+        # not placed yet until its new session records where it started.
+        setattr(info, "_session_cwd", "")
+        # Imported here: an ``_impl`` body runs with the facade module's globals.
+        import inspect
+
+        if inspect.iscoroutinefunction(pre_run_gate):
+            await pre_run_gate(info)
         # This run's turns sit under the spawn that admitted it, in the parent's
         # trace (tracing/subagents.py). ``wait_for`` runs the body in this task.
         from kiro_crew.tracing import subagents as trace_subagents

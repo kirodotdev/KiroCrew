@@ -583,6 +583,9 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
     _forget_pending_close_scans,
     _forget_remote_crew_versions,
 )
+from conftest_resets_repo_checkout_guard import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_checkout_guard_tracking,
+)
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_required_harness_session_picks,
 )
