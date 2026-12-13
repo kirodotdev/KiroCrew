@@ -4920,7 +4920,20 @@
         "slack_approval_not_posted_title": "অনুমোদনের অনুরোধ Slack-এ পোস্ট হয়নি",
         "slack_approval_not_posted_body": "ড্যাশবোর্ডে এর উত্তর দাও, তারপর সেটিংস থেকে Slack আবার সংযোগ করো।",
         "slack_thread_not_tidied_title": "Slack থ্রেড গোছানো হয়নি",
-        "slack_thread_not_tidied_body": "সেটিংস থেকে Slack আবার সংযোগ করো। এই টার্নের অগ্রগতির লাইনটি এখনও Slack থ্রেডে রয়ে গেছে।"
+        "slack_thread_not_tidied_body": "সেটিংস থেকে Slack আবার সংযোগ করো। এই টার্নের অগ্রগতির লাইনটি এখনও Slack থ্রেডে রয়ে গেছে।",
+        "slack_undelivered_title": "Slack বার্তা পৌঁছায়নি",
+        "slack_undelivered_text_named_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। #{{channel}}-এ পাঠানো তোমার বার্তা “{{text}}” এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_text_dm_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। সরাসরি বার্তায় পাঠানো তোমার বার্তা “{{text}}” এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_text_channel_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। Slack চ্যানেলে পাঠানো তোমার বার্তা “{{text}}” এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_voice_memo_named_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। #{{channel}}-এ পাঠানো একটি ভয়েস মেমো এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_voice_memo_dm_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। সরাসরি বার্তায় পাঠানো একটি ভয়েস মেমো এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_voice_memo_channel_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। Slack চ্যানেলে পাঠানো একটি ভয়েস মেমো এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_attachment_named_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। #{{channel}}-এ পাঠানো একটি সংযুক্তি এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_attachment_dm_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। সরাসরি বার্তায় পাঠানো একটি সংযুক্তি এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_attachment_channel_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। Slack চ্যানেলে পাঠানো একটি সংযুক্তি এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_message_named_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। #{{channel}}-এ পাঠানো একটি বার্তা এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_message_dm_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। সরাসরি বার্তায় পাঠানো একটি বার্তা এজেন্টের কাছে পৌঁছায়নি।",
+        "slack_undelivered_message_channel_body": "সেটিংস থেকে Slack আবার সংযোগ করো, তারপর আবার পাঠাও। Slack চ্যানেলে পাঠানো একটি বার্তা এজেন্টের কাছে পৌঁছায়নি।"
       },
       "notificationBanner": {
         "dismiss_notification": "বিজ্ঞপ্তি সরাও",

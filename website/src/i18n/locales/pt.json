@@ -5008,7 +5008,20 @@
         "slack_approval_not_posted_title": "Solicitação de aprovação não publicada no Slack",
         "slack_approval_not_posted_body": "Responda no painel e depois reconecte o Slack em Configurações.",
         "slack_thread_not_tidied_title": "Thread do Slack não organizada",
-        "slack_thread_not_tidied_body": "Reconecte o Slack em Configurações. A linha de progresso do turno continua na thread do Slack."
+        "slack_thread_not_tidied_body": "Reconecte o Slack em Configurações. A linha de progresso do turno continua na thread do Slack.",
+        "slack_undelivered_title": "Mensagem do Slack não entregue",
+        "slack_undelivered_text_named_body": "Reconecte o Slack em Configurações e depois envie-a de novo. Sua mensagem “{{text}}” em #{{channel}} não foi entregue ao agente.",
+        "slack_undelivered_text_dm_body": "Reconecte o Slack em Configurações e depois envie-a de novo. Sua mensagem “{{text}}” em uma mensagem direta não foi entregue ao agente.",
+        "slack_undelivered_text_channel_body": "Reconecte o Slack em Configurações e depois envie-a de novo. Sua mensagem “{{text}}” em um canal do Slack não foi entregue ao agente.",
+        "slack_undelivered_voice_memo_named_body": "Reconecte o Slack em Configurações e depois envie-a de novo. Uma mensagem de voz em #{{channel}} não foi entregue ao agente.",
+        "slack_undelivered_voice_memo_dm_body": "Reconecte o Slack em Configurações e depois envie-a de novo. Uma mensagem de voz em uma mensagem direta não foi entregue ao agente.",
+        "slack_undelivered_voice_memo_channel_body": "Reconecte o Slack em Configurações e depois envie-a de novo. Uma mensagem de voz em um canal do Slack não foi entregue ao agente.",
+        "slack_undelivered_attachment_named_body": "Reconecte o Slack em Configurações e depois envie-o de novo. Um anexo em #{{channel}} não foi entregue ao agente.",
+        "slack_undelivered_attachment_dm_body": "Reconecte o Slack em Configurações e depois envie-o de novo. Um anexo em uma mensagem direta não foi entregue ao agente.",
+        "slack_undelivered_attachment_channel_body": "Reconecte o Slack em Configurações e depois envie-o de novo. Um anexo em um canal do Slack não foi entregue ao agente.",
+        "slack_undelivered_message_named_body": "Reconecte o Slack em Configurações e depois envie-a de novo. Uma mensagem em #{{channel}} não foi entregue ao agente.",
+        "slack_undelivered_message_dm_body": "Reconecte o Slack em Configurações e depois envie-a de novo. Uma mensagem em uma mensagem direta não foi entregue ao agente.",
+        "slack_undelivered_message_channel_body": "Reconecte o Slack em Configurações e depois envie-a de novo. Uma mensagem em um canal do Slack não foi entregue ao agente."
       },
       "notificationBanner": {
         "dismiss_notification": "Dispensar notificação",

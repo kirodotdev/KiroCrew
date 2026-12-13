@@ -5008,7 +5008,20 @@
         "slack_approval_not_posted_title": "Solicitud de aprobación no publicada en Slack",
         "slack_approval_not_posted_body": "Respóndela en el panel y luego vuelve a conectar Slack en Configuración.",
         "slack_thread_not_tidied_title": "Hilo de Slack sin ordenar",
-        "slack_thread_not_tidied_body": "Vuelve a conectar Slack en Configuración. La línea de progreso del turno sigue en su hilo de Slack."
+        "slack_thread_not_tidied_body": "Vuelve a conectar Slack en Configuración. La línea de progreso del turno sigue en su hilo de Slack.",
+        "slack_undelivered_title": "Mensaje de Slack no entregado",
+        "slack_undelivered_text_named_body": "Vuelve a conectar Slack en Configuración y luego envíalo de nuevo. Tu mensaje “{{text}}” en #{{channel}} no se entregó al agente.",
+        "slack_undelivered_text_dm_body": "Vuelve a conectar Slack en Configuración y luego envíalo de nuevo. Tu mensaje “{{text}}” en un mensaje directo no se entregó al agente.",
+        "slack_undelivered_text_channel_body": "Vuelve a conectar Slack en Configuración y luego envíalo de nuevo. Tu mensaje “{{text}}” en un canal de Slack no se entregó al agente.",
+        "slack_undelivered_voice_memo_named_body": "Vuelve a conectar Slack en Configuración y luego envíala de nuevo. Una nota de voz en #{{channel}} no se entregó al agente.",
+        "slack_undelivered_voice_memo_dm_body": "Vuelve a conectar Slack en Configuración y luego envíala de nuevo. Una nota de voz en un mensaje directo no se entregó al agente.",
+        "slack_undelivered_voice_memo_channel_body": "Vuelve a conectar Slack en Configuración y luego envíala de nuevo. Una nota de voz en un canal de Slack no se entregó al agente.",
+        "slack_undelivered_attachment_named_body": "Vuelve a conectar Slack en Configuración y luego envíalo de nuevo. Un archivo adjunto en #{{channel}} no se entregó al agente.",
+        "slack_undelivered_attachment_dm_body": "Vuelve a conectar Slack en Configuración y luego envíalo de nuevo. Un archivo adjunto en un mensaje directo no se entregó al agente.",
+        "slack_undelivered_attachment_channel_body": "Vuelve a conectar Slack en Configuración y luego envíalo de nuevo. Un archivo adjunto en un canal de Slack no se entregó al agente.",
+        "slack_undelivered_message_named_body": "Vuelve a conectar Slack en Configuración y luego envíalo de nuevo. Un mensaje en #{{channel}} no se entregó al agente.",
+        "slack_undelivered_message_dm_body": "Vuelve a conectar Slack en Configuración y luego envíalo de nuevo. Un mensaje en un mensaje directo no se entregó al agente.",
+        "slack_undelivered_message_channel_body": "Vuelve a conectar Slack en Configuración y luego envíalo de nuevo. Un mensaje en un canal de Slack no se entregó al agente."
       },
       "notificationBanner": {
         "dismiss_notification": "Descartar notificación",

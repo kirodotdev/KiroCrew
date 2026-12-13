@@ -5008,7 +5008,20 @@
         "slack_approval_not_posted_title": "Demande d’approbation non publiée sur Slack",
         "slack_approval_not_posted_body": "Réponds-y dans le tableau de bord, puis reconnecte Slack dans les Paramètres.",
         "slack_thread_not_tidied_title": "Fil Slack non nettoyé",
-        "slack_thread_not_tidied_body": "Reconnecte Slack dans les Paramètres. La ligne de progression du tour reste dans son fil Slack."
+        "slack_thread_not_tidied_body": "Reconnecte Slack dans les Paramètres. La ligne de progression du tour reste dans son fil Slack.",
+        "slack_undelivered_title": "Message Slack non remis",
+        "slack_undelivered_text_named_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Ton message « {{text}} » dans #{{channel}} n’a pas été remis à l’agent.",
+        "slack_undelivered_text_dm_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Ton message « {{text}} » dans un message direct n’a pas été remis à l’agent.",
+        "slack_undelivered_text_channel_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Ton message « {{text}} » dans un canal Slack n’a pas été remis à l’agent.",
+        "slack_undelivered_voice_memo_named_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un mémo vocal dans #{{channel}} n’a pas été remis à l’agent.",
+        "slack_undelivered_voice_memo_dm_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un mémo vocal dans un message direct n’a pas été remis à l’agent.",
+        "slack_undelivered_voice_memo_channel_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un mémo vocal dans un canal Slack n’a pas été remis à l’agent.",
+        "slack_undelivered_attachment_named_body": "Reconnecte Slack dans les Paramètres, puis renvoie-la. Une pièce jointe dans #{{channel}} n’a pas été remise à l’agent.",
+        "slack_undelivered_attachment_dm_body": "Reconnecte Slack dans les Paramètres, puis renvoie-la. Une pièce jointe dans un message direct n’a pas été remise à l’agent.",
+        "slack_undelivered_attachment_channel_body": "Reconnecte Slack dans les Paramètres, puis renvoie-la. Une pièce jointe dans un canal Slack n’a pas été remise à l’agent.",
+        "slack_undelivered_message_named_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un message dans #{{channel}} n’a pas été remis à l’agent.",
+        "slack_undelivered_message_dm_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un message dans un message direct n’a pas été remis à l’agent.",
+        "slack_undelivered_message_channel_body": "Reconnecte Slack dans les Paramètres, puis renvoie-le. Un message dans un canal Slack n’a pas été remis à l’agent."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignorer la notification",

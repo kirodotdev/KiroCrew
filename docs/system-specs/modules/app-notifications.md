@@ -364,6 +364,11 @@ and the notes on `agent` that a send owed to a linked Slack thread found no clie
 a failed Slack reconnect, one id per send (`slack_reply_not_delivered`,
 `slack_approval_not_posted`, `slack_thread_not_tidied`,
 `dashboard/slack_reconnect_wait.py::slack_reply_client`);
+and the note on `agent` that a failed Slack reconnect left a held Slack message undelivered,
+one id per kind of message and of place under one shared title
+(`slack_undelivered_<text|voice_memo|attachment|message>_<named|dm|channel>`, with the
+start of the message as the `text` param and a tracked channel's saved name as the
+`channel` param, `slack/events_queue.py::notify_slack_undelivered`);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -389,6 +394,7 @@ and `NotificationDetailPanel.linkLabel.test.tsx` its copy and link label in Engl
 `test_mcp_resource_subscription_wake.py` pins the wake-budget pause id, its params and its English;
 `test_update_overnight.py` pins the overnight not-installed id, its param and its English;
 `test_linked_sends_across_reconnect.py` pins each lost Slack send id and its English;
+`test_slack_reconnect.py` pins each undelivered Slack message id, its params and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 
