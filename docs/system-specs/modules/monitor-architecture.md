@@ -270,7 +270,9 @@ the worker's previous report raises no wake even across the conductor's own
 writes (a `decision`, a `verdict`, an `ask`; `ledger_wake.repeats_wait`): the
 same status, the same `reason` as the cause last delivered for the item
 (`ledger_wake.cause_token`, kept in the seen set), and for a `question` the same
-summary. A new reason or a re-worded question is news. A `done` repeat is
+summary. A new reason or a re-worded question is news. The worker's previous report is
+looked for after the item's newest `bind` only, so a new worker's first wait
+wakes the conductor even when the released worker before it said the same. A `done` repeat is
 suppressed only back to back; every `reply` is a new ask and wakes. The gateway's
 report of a worker death (`work_vocab.is_death_report`: the give-up in the gateway's
 own shape, "Cause: <why>. Automatic resume gave up …" or an earlier build's prefix
@@ -1475,7 +1477,8 @@ would go to the hours-long deadline and lose a conductor's replay, so a loop
 whose replay has not ticked yet is listed in `AutoNudgeService._boot_replays` and
 `_arm_from_deadline` re-arms it at delay zero instead, whichever path re-arms it
 (a turn's end, a settings update, a reconciler rescue); the first tick that
-starts drops it. An overdue loop re-armed after a
+starts drops it, and so do a pause, a removal and the service stopping, so a revive
+starts a fresh countdown. An overdue loop re-armed after a
 turn is overdue again and fires on the overdue beat. A host short of memory
 otherwise starts every woken session and its MCP servers in the same few seconds
 and crash-loops.

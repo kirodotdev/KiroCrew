@@ -492,16 +492,20 @@ Its labels read `<provider>/<model> (<variant>)`; the picker shows them without
 
 A session on an `AcpRuntime` is put on its configured model by ONE function,
 `apply_configured_model(handle, configured_model, backend=...)` in
-`acp/session_handle_model_selection.py`. Two starts call it: the runtime's own
-first session (`_start_kiro_runtime_impl` in `providers/acp_runtime_start.py`,
-which records the write as its `set_model` phase) and a sub-agent's session on
-its parent's runtime (`_apply_shared_start_model` in
-`subagent_parts/model_choice.py`, reached from `subagent_manager/run_start.py`,
-through the SDK's thin delegation in `agent_sdk/drivers/acp.py`). A background
-task's session on its person's own KAS process (`acp/person_background.py`) goes
-through it too, with the background agent's `acp_effective_model` selection, so it
-runs on the background role's model, never on the chat's. So the steps
-cannot differ between a dedicated process and a shared one:
+`acp/session_handle_model_selection.py`. Start paths that call it include:
+
+- The runtime's first session (`_start_kiro_runtime_impl` in
+  `providers/acp_runtime_start.py`), which records the write as its `set_model` phase.
+- A sub-agent's session on its parent's runtime (`_apply_shared_start_model` in
+  `subagent_parts/model_choice.py`, reached from `subagent_manager/run_start.py`
+  through `agent_sdk/drivers/acp.py`).
+- A fresh Task Runner Codex session on its run's shared runtime
+  (`_apply_codex_task_model` in `session_allocation.py`, through the same SDK driver).
+- A background task's session on its person's own KAS process
+  (`acp/person_background.py`), with the background agent's `acp_effective_model`
+  selection, so it runs on the background role's model, never on the chat's.
+
+These paths share the model selection steps:
 
 1. `""` or `auto` sends nothing: the harness picks.
 2. A pin another harness's catalog owns (`model_scope.pin_applies`, judged with
@@ -510,8 +514,14 @@ cannot differ between a dedicated process and a shared one:
    (`resolve_pin_spelling_on`). One the fold cannot place earns ONE forced
    revalidation (`refresh_available_models(force=True)`) before it is withheld; a
    withheld pin logs a warning and is recorded in `model_pin_refused`.
-4. Anything else goes to `AcpSessionHandle.set_model`. A write that fails is
-   logged and never fails the start.
+4. Anything else goes to `AcpSessionHandle.set_model`. By default a failed
+   write is logged and the session starts on its current model.
+
+Task Runner passes `raise_on_error=True` for a configured Codex model pin.
+A failed write or a refused pin fails that session's start. Task Runner also
+checks that Codex reports the requested model after applying the pin. If model
+setup fails, Task Runner shuts down the new session before registering it and
+leaves the run's shared runtime available to other sessions.
 
 On KAS the runtime's own first session sends it earlier. KAS answers every
 request late while it connects a new session's MCP servers, so a pin sent after

@@ -8458,10 +8458,14 @@ dashboard such a call takes that surface's own path for an ungranted tool, never
 a new one: Slack's approval prompt, cron's approver, the subagent's and the task
 runner's ladders; a background turn with no approver, and the task planner's
 decomposition phase, approve what the gate does not deny, so a binding changes
-nothing there. A call that names no served agent (the other chat channels,
-Telegram, the CLI chat and webhook turns), or whose served agent is a Crew Bot's
-worker base (`mate_worker.MATE_WORKER_AGENT`, whose servers come from a per-Bot
-merge no file the reader reads holds), has no known spec to check, so its
+nothing there. A Crew Bot's worker session (agent
+`mate_worker.MATE_WORKER_AGENT`) is checked, and its card binds, against the
+spec that session runs: the worker base merged with its Bot's own additions,
+built from the session's record as the worker projection builds it
+(`mate_worker.worker_session_spec`); a merge that cannot be built makes a bound
+grant ask. A call that names no served agent (the other chat channels,
+Telegram, the CLI chat and webhook turns), or a worker call with no session key,
+has no known spec to check, so its
 binding is not checked and the grant approves it as an unbound one does. That is
 an accepted residual, not a design: a server swapped under the same name is
 approved on those surfaces until they stamp the served agent. The default
@@ -8471,12 +8475,17 @@ settings files are parsed as JSONC like the session's own reader, re-read on
 each check and cached by content digest, never by mtime and size, which a
 rewrite can restore. An explicit `null` binding map is read like any other
 malformed map: every grant is bound to nothing. A grant with no binding (every grant written before the binding
-existed, or one written when no launch could be read) keeps case-insensitive
+existed, or one written when the server had no definition with a launch id)
+keeps case-insensitive
 equality and is observed only, as before; while any spelling of an identity is
 bound, no unbound spelling approves it. Removing a grant drops its binding, and the
 binding map is a security key of the config-pending gate, so an outside edit
 that drops or widens a binding waits for the owner. `hooks.auto_approve_tools`
-patterns are never bound. A stored `*`, `?` or bracket expression matches only
+patterns are never bound. When reading the launches fails, or a settings file
+or Bot worker spec that defines servers cannot be read, no grant is written: the
+card withholds "Always allow" and the tool list answers 409
+`launches_unreadable` (Allow once still works). A definition whose folder holds
+a NUL or a lone surrogate names no launch rather than failing the read. A stored `*`, `?` or bracket expression matches only
 its literal spelling, and `/` and `\` remain distinct on every platform. A shell call whose model-written
 description reads `@server/tool` is not approved by it, and `hooks.confirm_tools`
 outranks it as it outranks `auto_approve_tools` (`test/test_gate_tiers.py`). The

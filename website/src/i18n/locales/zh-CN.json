@@ -4835,7 +4835,20 @@
         "slack_approval_not_posted_title": "批准请求未发送到 Slack",
         "slack_approval_not_posted_body": "请在仪表板中回答，然后在设置中重新连接 Slack。",
         "slack_thread_not_tidied_title": "Slack 话题未整理",
-        "slack_thread_not_tidied_body": "请在设置中重新连接 Slack。本轮的进度行仍留在 Slack 话题中。"
+        "slack_thread_not_tidied_body": "请在设置中重新连接 Slack。本轮的进度行仍留在 Slack 话题中。",
+        "slack_undelivered_title": "Slack 消息未送达",
+        "slack_undelivered_text_named_body": "请在设置中重新连接 Slack，然后重新发送。#{{channel}} 中的消息“{{text}}”未送达代理。",
+        "slack_undelivered_text_dm_body": "请在设置中重新连接 Slack，然后重新发送。私信中的消息“{{text}}”未送达代理。",
+        "slack_undelivered_text_channel_body": "请在设置中重新连接 Slack，然后重新发送。Slack 频道中的消息“{{text}}”未送达代理。",
+        "slack_undelivered_voice_memo_named_body": "请在设置中重新连接 Slack，然后重新发送。#{{channel}} 中的语音消息未送达代理。",
+        "slack_undelivered_voice_memo_dm_body": "请在设置中重新连接 Slack，然后重新发送。私信中的语音消息未送达代理。",
+        "slack_undelivered_voice_memo_channel_body": "请在设置中重新连接 Slack，然后重新发送。Slack 频道中的语音消息未送达代理。",
+        "slack_undelivered_attachment_named_body": "请在设置中重新连接 Slack，然后重新发送。#{{channel}} 中的附件未送达代理。",
+        "slack_undelivered_attachment_dm_body": "请在设置中重新连接 Slack，然后重新发送。私信中的附件未送达代理。",
+        "slack_undelivered_attachment_channel_body": "请在设置中重新连接 Slack，然后重新发送。Slack 频道中的附件未送达代理。",
+        "slack_undelivered_message_named_body": "请在设置中重新连接 Slack，然后重新发送。#{{channel}} 中的消息未送达代理。",
+        "slack_undelivered_message_dm_body": "请在设置中重新连接 Slack，然后重新发送。私信中的消息未送达代理。",
+        "slack_undelivered_message_channel_body": "请在设置中重新连接 Slack，然后重新发送。Slack 频道中的消息未送达代理。"
       },
       "notificationBanner": {
         "dismiss_notification": "关闭通知",

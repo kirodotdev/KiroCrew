@@ -586,8 +586,16 @@ async def probe_server(
         # the SANDBOX LAUNCHER starts under, so loader/interpreter injection
         # keys must not pass through — they would execute before confinement
         # exists. See env.sanitize_spec_env; _note_denied_env explains a
-        # resulting failure to the dashboard reader.
-        env.update(sanitize_spec_env((k, v) for k, v in _declared_env.items() if k != _path_key))
+        # resulting failure to the dashboard reader. A managed entry's own pins
+        # (``agent._managed_mcp_env``) are dropped without a warning.
+        from kiro_crew import agent as _agent
+
+        env.update(
+            sanitize_spec_env(
+                ((k, v) for k, v in _declared_env.items() if k != _path_key),
+                pinned=_agent._managed_mcp_env(),
+            )
+        )
         # A server whose list its gateway relayed answers ``ping`` itself and loads its
         # handlers only on its next request (``mcp_listing_relay.wait_for_a_request``),
         # so that server's answer to the ping ``_handlers_answer`` sends would not show

@@ -385,6 +385,7 @@ async def _on_permission_prompt(
                 always_allow_tool.card_fields,
                 event,
                 resolved_agent=read_effective_agent(client),
+                session_key=session_key,
             )
         )
     if event.takes_rejection_reason and _override_offer is None:

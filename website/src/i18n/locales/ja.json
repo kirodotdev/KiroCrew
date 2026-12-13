@@ -4835,7 +4835,20 @@
         "slack_approval_not_posted_title": "Slack に承認リクエストを投稿できませんでした",
         "slack_approval_not_posted_body": "ダッシュボードで回答してから、設定で Slack を再接続してください。",
         "slack_thread_not_tidied_title": "Slack スレッドを整理できませんでした",
-        "slack_thread_not_tidied_body": "設定で Slack を再接続してください。このターンの進行状況の行が Slack スレッドに残っています。"
+        "slack_thread_not_tidied_body": "設定で Slack を再接続してください。このターンの進行状況の行が Slack スレッドに残っています。",
+        "slack_undelivered_title": "Slack のメッセージが届きませんでした",
+        "slack_undelivered_text_named_body": "設定で Slack を再接続してから、もう一度送信してください。#{{channel}} のメッセージ「{{text}}」はエージェントに届きませんでした。",
+        "slack_undelivered_text_dm_body": "設定で Slack を再接続してから、もう一度送信してください。ダイレクトメッセージのメッセージ「{{text}}」はエージェントに届きませんでした。",
+        "slack_undelivered_text_channel_body": "設定で Slack を再接続してから、もう一度送信してください。Slack チャンネルのメッセージ「{{text}}」はエージェントに届きませんでした。",
+        "slack_undelivered_voice_memo_named_body": "設定で Slack を再接続してから、もう一度送信してください。#{{channel}} のボイスメモはエージェントに届きませんでした。",
+        "slack_undelivered_voice_memo_dm_body": "設定で Slack を再接続してから、もう一度送信してください。ダイレクトメッセージのボイスメモはエージェントに届きませんでした。",
+        "slack_undelivered_voice_memo_channel_body": "設定で Slack を再接続してから、もう一度送信してください。Slack チャンネルのボイスメモはエージェントに届きませんでした。",
+        "slack_undelivered_attachment_named_body": "設定で Slack を再接続してから、もう一度送信してください。#{{channel}} の添付ファイルはエージェントに届きませんでした。",
+        "slack_undelivered_attachment_dm_body": "設定で Slack を再接続してから、もう一度送信してください。ダイレクトメッセージの添付ファイルはエージェントに届きませんでした。",
+        "slack_undelivered_attachment_channel_body": "設定で Slack を再接続してから、もう一度送信してください。Slack チャンネルの添付ファイルはエージェントに届きませんでした。",
+        "slack_undelivered_message_named_body": "設定で Slack を再接続してから、もう一度送信してください。#{{channel}} のメッセージはエージェントに届きませんでした。",
+        "slack_undelivered_message_dm_body": "設定で Slack を再接続してから、もう一度送信してください。ダイレクトメッセージのメッセージはエージェントに届きませんでした。",
+        "slack_undelivered_message_channel_body": "設定で Slack を再接続してから、もう一度送信してください。Slack チャンネルのメッセージはエージェントに届きませんでした。"
       },
       "notificationBanner": {
         "dismiss_notification": "通知を閉じる",

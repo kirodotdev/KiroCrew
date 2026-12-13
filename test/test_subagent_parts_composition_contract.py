@@ -996,6 +996,7 @@ _BASE_CLASS: dict[str, tuple[str, str]] = {
         "method",
         "(self, parent_session_key: 'str', expected: \"'AbstractSet[str] | None'\" = None) -> 'None'",
     ),
+    "restart_unresumable_count": ("property", ""),
     "retry_owed_teardown_sweeps": ("async method", "(self) -> 'int'"),
     "running": ("property", ""),
     "running_agents_for": ("method", "(self, parent_key: 'str') -> 'list[dict]'"),

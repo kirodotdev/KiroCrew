@@ -372,7 +372,13 @@ def _repair_control_plane_entry(
             repaired[key] = entry[key]
     declared_env = entry.get("env")
     if isinstance(declared_env, dict) and declared_env:
-        owned_env = _owned_control_plane_env(declared_env, name=name, agent_name=agent_name)
+        managed_env = managed.get("env")
+        owned_env = _owned_control_plane_env(
+            declared_env,
+            name=name,
+            agent_name=agent_name,
+            pinned=managed_env if isinstance(managed_env, dict) else None,
+        )
         if owned_env:
             repaired["env"] = owned_env
     for dropped in sorted(set(entry) - set(repaired) - {"env", "autoApprove", "poolable"}):
@@ -403,7 +409,11 @@ _RESERVED_ENTRY_SPEC_KEYS: tuple[str, ...] = ("type", "timeout", "disabled", "di
 
 
 def _owned_control_plane_env(
-    declared: dict[str, Any], *, name: str, agent_name: str
+    declared: dict[str, Any],
+    *,
+    name: str,
+    agent_name: str,
+    pinned: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """A reserved name's declared ``env``, held to the managed-entry ownership rule.
 
@@ -417,6 +427,8 @@ def _owned_control_plane_env(
     approval), then the home-deriving and launcher-exec classes go. What
     survives is the ordinary variable an operator may legitimately declare;
     the managed env itself is the daemon's own and needs no pin here.
+    *pinned* is the managed declaration's own env, so a spec that restates it
+    (the ``KIROCREW_HOME`` pin a rebuild wrote) is not warned about.
     """
     from kiro_crew import agent as agent_mod
     from kiro_crew.env import sanitize_spec_env
@@ -424,10 +436,7 @@ def _owned_control_plane_env(
     # ``declared.items()`` as-is: ``sanitize_spec_env`` validates key and value
     # types itself, and stringifying first would turn a malformed value (a dict,
     # ``None``) into a live variable instead of a dropped one.
-    # The gateway's own pin (``agent._managed_mcp_env``) is no declaration, so it is
-    # not reported as one; its keys are all reserved, so the sanitizer drops them anyway.
-    pinned = agent_mod._managed_mcp_env()
-    env = sanitize_spec_env((k, v) for k, v in declared.items() if (k, v) not in pinned.items())
+    env = sanitize_spec_env(declared.items(), pinned=pinned)
     for key in [k for k in env if k.upper() in agent_mod._HOME_DERIVING_ENV_KEYS]:
         env.pop(key, None)
         logger.warning(

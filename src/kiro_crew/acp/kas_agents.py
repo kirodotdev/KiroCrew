@@ -1462,9 +1462,10 @@ def pre_tool_hook_matchers(
     auto-approval away from every other chat. With no *session_key* yet (a pooled
     runtime projected before any session claims it) every scoped hook counts:
     withholding costs a permission prompt, and the gate then decides from the
-    claiming session.
+    claiming session. So does a *session_key* whose bot or folder lookup failed
+    (:func:`kiro_crew.hook_scope.gating_scope_of`).
     """
-    from kiro_crew.hook_scope import in_scope, is_scoped, scope_of
+    from kiro_crew.hook_scope import gating_scope_of, in_scope, is_scoped
 
     try:
         # A process that registers no store (``kirocrew run``) still has the
@@ -1485,14 +1486,14 @@ def pre_tool_hook_matchers(
         )
         return ("*",)
     key = str(session_key or "")
-    scope = scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
+    scope = gating_scope_of(key) if key and any(is_scoped(h) for h in hooks) else ("", "")
     return tuple(
         h.matcher
         for h in hooks
         if h.enabled
         and h.event == HOOK_EVENT_PRE_TOOL_USE
         and h.command.strip()
-        and (not key or not is_scoped(h) or in_scope(h, scope, key))
+        and (not key or not is_scoped(h) or scope is None or in_scope(h, scope, key))
     )
 
 

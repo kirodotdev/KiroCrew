@@ -1236,7 +1236,9 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
             if identity_grant:
                 observe_granted_call(facts.call, facts.agent, "pattern")
             return ToolHookResult.auto_approve(identity_grant=identity_grant)
-    if identity_ref and identity_grant_approves(facts.config, call, facts.agent, identity_ref):
+    if identity_ref and identity_grant_approves(
+        facts.config, call, facts.agent, identity_ref, facts.session_key
+    ):
         return ToolHookResult.auto_approve(identity_grant=True)
     if identity_ref:
         # Runtime breadcrumb for the deliberate title-match exclusion: a pattern
