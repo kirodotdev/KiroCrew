@@ -316,7 +316,7 @@ _STORE_SIGNATURES = {
     "_release_store_use_lock": "(self) -> 'None'",
     "_require_facets": "(self) -> 'None'",
     "_restrict_memory_files": "(self) -> 'None'",
-    "_retire_one_episodic": "(self, mem_id: 'str', text: 'str', superseded_by: 'str') -> 'None'",
+    "_retire_one_episodic": "(self, mem_id: 'str', text: 'str', superseded_by: 'str | None') -> 'None'",
     "_retire_stale_episodic": "(self, key: 'str', old_value: 'str', *, defer_embedding: 'bool' = False, query_embedding: 'list[float] | None' = None, embedding_resolved: 'bool' = False) -> 'None'",
     "_retire_stale_episodic_v1": "(self, key: 'str', old_value: 'str', *, defer_embedding: 'bool' = False, query_embedding: 'list[float] | None' = None, embedding_resolved: 'bool' = False) -> 'None'",
     "_schema_steps": "(self, migrated: 'list[int]') -> 'list[Callable[[], object]]'",
