@@ -11541,7 +11541,8 @@
       "messageContextMenu": {
         "copy_link_text": "Copiar texto del enlace",
         "copy_link_address": "Copiar dirección del enlace",
-        "open_link_new_tab": "Abrir enlace en una pestaña nueva"
+        "open_link_new_tab": "Abrir enlace en una pestaña nueva",
+        "search_with_google": "Buscar con Google"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}} (vista previa)",

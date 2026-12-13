@@ -11045,7 +11045,8 @@
       "messageContextMenu": {
         "copy_link_text": "リンクのテキストをコピー",
         "copy_link_address": "リンクのアドレスをコピー",
-        "open_link_new_tab": "リンクを新しいタブで開く"
+        "open_link_new_tab": "リンクを新しいタブで開く",
+        "search_with_google": "Google で検索"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}}（プレビュー）",
