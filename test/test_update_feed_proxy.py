@@ -78,6 +78,15 @@ async def test_feed_proxy_selection(monkeypatch, feed_transport, proxies, expect
         bypass.assert_not_called()
 
 
+def _isolate_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("http_proxy", "https_proxy", "no_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    # Use the environment readers on every OS, independent of system settings.
+    monkeypatch.setattr(urllib.request, "getproxies", urllib.request.getproxies_environment)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("no_proxy", "expected"),
@@ -90,14 +99,9 @@ async def test_feed_proxy_selection(monkeypatch, feed_transport, proxies, expect
     ids=["exact-host", "domain", "wildcard", "other-host"],
 )
 async def test_feed_no_proxy(monkeypatch, feed_transport, no_proxy, expected):
-    for name in ("http_proxy", "https_proxy", "no_proxy", "all_proxy"):
-        monkeypatch.delenv(name, raising=False)
-        monkeypatch.delenv(name.upper(), raising=False)
+    _isolate_proxy_env(monkeypatch)
     monkeypatch.setenv("HTTPS_PROXY", _HTTPS_PROXY)
     monkeypatch.setenv("NO_PROXY", no_proxy)
-    # Use the environment readers on every OS, independent of system settings.
-    monkeypatch.setattr(urllib.request, "getproxies", urllib.request.getproxies_environment)
-    monkeypatch.setattr(urllib.request, "proxy_bypass", urllib.request.proxy_bypass_environment)
     request, sessions = feed_transport
 
     assert await _fetch_feed_bytes(_FEED_URL) == (200, b'{"version":"0.10.0"}')
@@ -110,6 +114,8 @@ async def test_feed_no_proxy(monkeypatch, feed_transport, no_proxy, expected):
 
 @pytest.mark.asyncio
 async def test_feed_uses_a_schemeless_proxy_with_a_real_session(monkeypatch):
+    _isolate_proxy_env(monkeypatch)
+
     async def feed(request: web.Request) -> web.Response:
         return web.Response(body=b"proxied feed")
 
