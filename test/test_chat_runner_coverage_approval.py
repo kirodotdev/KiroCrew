@@ -94,6 +94,8 @@ class TestRunChatAutoApproveRungs:
             state.is_yolo_active = MagicMock(return_value=True)
             state.yolo_reaches = MagicMock(return_value=True)
         _set_stream(client, [self._plan_handoff(), _complete()])
+        # A request shown anyway is declined at once, so the test fails on its asserts.
+        state.push_slots_update.side_effect = lambda: _answer_card(slot, "rejected")
         # When: KAS asks to approve a workflow plan
         await _drive(state, slot)
         # Then: it goes ahead with no permission request
