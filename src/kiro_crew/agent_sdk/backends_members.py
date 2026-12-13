@@ -70,7 +70,7 @@ from kiro_crew.agent_sdk.backends import (
 #     pi's native tools too, and is not run wider than saved.
 #
 # ``test/fixtures/acp_frames/pi/saved-spec-projection-live.jsonl`` is a member session on
-# pi-acp 0.0.35 over pi 1.6.1 whose saved spec the client confirmed after
+# pi-acp 0.0.35 over pi 1.7.0 whose saved spec the client confirmed after
 # ``session/new``; the same drive with the spec edited after its save was refused.
 #
 # strands is NOT a member, although its mirror records the consumed spec and the
@@ -204,7 +204,7 @@ ACP_BACKENDS_MATE_WORKER_NATIVE_TOOL_LIMITS = ACP_BACKENDS_MATE_WORKER_TOOL_LIMI
 # built by ``codex_projection`` with the worker's session key, carried the server its
 # crewmate's file adds (the bare base carries none), and the worker called it and
 # answered as the crewmate's prompt, carried in its context block, told it to.
-# pi is captured live on pi-acp 0.0.35 spawning pi 1.6.1:
+# pi is captured live on pi-acp 0.0.35 spawning pi 1.7.0:
 # ``test/fixtures/acp_frames/pi/worker-kit-live.jsonl``. A worker session's
 # per-session MCP handoff, composed by ``AcpClient(acp_backend="pi")`` for the
 # worker's session key, carried the server its crewmate's file adds (the same
@@ -513,7 +513,7 @@ ACP_BACKENDS_MEMBER_DISPATCH = frozenset(
 #
 # The mount is driven, not inferred:
 # ``test/fixtures/acp_frames/pi/member-panel-mount-live.jsonl`` is a member DM session
-# key on pi-acp 0.0.35 over pi 1.6.1, in which the client's own resolver composed the
+# key on pi-acp 0.0.35 over pi 1.7.0, in which the client's own resolver composed the
 # panel element, pi registered ``kirocrew-panel`` from the handoff and listed its
 # tools, the model's ``panel_publish`` call asked ``session/request_permission``
 # through the gate first, and the panel server's own answer reached the turn: the

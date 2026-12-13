@@ -71,7 +71,16 @@ vi.mock('../api/client', () => ({
   },
 }))
 
+// Chat > Sessions ends with the Session colors cards, whose palette reads the
+// theme (useSessionPalette). A fixed theme stands in for <ThemeProvider>, which
+// would fetch and apply the user's themes through API calls this file does not mock.
+vi.mock('../hooks/useTheme', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useTheme')>(),
+  useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }),
+}))
+
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { createTestStore } from './helpers'
 
 const CHAT_ENTRIES = SETTINGS_REGISTRY.filter(e => e.tab === 'chat')
@@ -88,7 +97,7 @@ describe('ChatPanel — registry entries resolve on their tagged rail page', () 
     render(
       <MemoryRouter initialEntries={[`/settings/chat/${key}`]}>
         <Provider store={createTestStore()}>
-          <QueryClientProvider client={qc}><ChatPanel basePath="/settings" /></QueryClientProvider>
+          <QueryClientProvider client={qc}><UIModeProvider><ChatPanel basePath="/settings" /></UIModeProvider></QueryClientProvider>
         </Provider>
       </MemoryRouter>,
     )

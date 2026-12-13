@@ -193,6 +193,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _disabled_before_upgrade,
         _effective_approved_grants,
         _enabled_on_disk,
+        _FolderSignature,
         _freeze_declared,
         _held_back_entries,
         _import_app_tree_grants,
@@ -214,6 +215,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _record_lock_state,
         _recorded_app_names,
         _recorded_names_cache,
+        _RecordedNames,
         _restore_approved_grants,
         _scan_installed_app_config_keys,
         _session_approval_consent_unrecorded,
@@ -284,6 +286,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _validate_source_path,
         copy_app_tree_as_installed,
         gateway_data_dir_obstruction,
+        git_checkout_obstruction,
         preserved_data_awaits,
     )
     from kiro_crew.apps.manager_uninstall import (  # noqa: F401

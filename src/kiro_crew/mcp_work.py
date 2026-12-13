@@ -141,8 +141,9 @@ _REBUILD_PATH = "/api/work-ledger/rebuild"
 #: A code channel's conductor's ``accept_eval``, evaluated by the gateway.
 _ACCEPT_EVAL_PATH = "/api/work-ledger/accept-eval"
 
-#: The ``_READ_PATH`` GET's ceiling. ``_get``'s 10s default is sized for a
-#: telemetry read, and this route does real work behind it: it waits on the board
+#: The ceiling of the GETs that wait on the board lock: the ``_READ_PATH`` ledger
+#: read and the ``_BRIEF_PATH`` brief. ``_get``'s 10s default is sized for a
+#: telemetry read, and the ledger read does real work behind it: it waits on the board
 #: lock the Crew board's build also takes, pulls remote items when remote dispatch
 #: is on, and reads every shown item's event tail. The value is the write path's
 #: (``_post``'s default), so a read is never given less than a ``work_ledger_record``
@@ -305,11 +306,13 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
     for row in rows:
         if row.get("events"):
             row["events"] = []
+    # With no tail emptied the doc only gained ``truncated`` and its hint, so it
+    # cannot fit where it did not: render again only when a tail went.
     if emptied:
         doc["dropped_events_for"] = emptied
-    text = _render(doc)
-    if len(text) <= budget:
-        return text
+        text = _render(doc)
+        if len(text) <= budget:
+            return text
 
     # 2. Oversized acceptances, before any row is dropped.
     elided: list[str] = []
@@ -337,26 +340,42 @@ def fit_ledger(doc: dict[str, Any], budget: int = _READ_BUDGET_CHARS) -> str:
     victims = [str(e.get("id", "")) for e in batch if str(e.get("id", "")) not in row_ids]
     victims += [str(r.get("item_id", "")) for r in sorted(rows, key=_drop_rank)][:-1]
 
+    rendered: dict[int, str] = {}
+
     def _drop(count: int) -> str:
-        # Render with the first ``count`` victims dropped. Fewer rows never
-        # renders larger, so the smallest fitting count is found by bisection:
-        # O(log n) renders instead of one per dropped row.
-        gone = set(victims[:count])
-        doc["items"] = [r for r in rows if str(r.get("item_id", "")) not in gone]
-        if isinstance(batch_doc, dict) and batch:
-            batch_doc["items"] = [e for e in batch if str(e.get("id", "")) not in gone]
-        doc["omitted_items"] = victims[:count]
-        return _render(doc)
+        # Render with the first ``count`` victims dropped, once per count: each
+        # render redacts and sanitises the whole reply.
+        if count not in rendered:
+            gone = set(victims[:count])
+            doc["items"] = [r for r in rows if str(r.get("item_id", "")) not in gone]
+            if isinstance(batch_doc, dict) and batch:
+                batch_doc["items"] = [e for e in batch if str(e.get("id", "")) not in gone]
+            doc["omitted_items"] = victims[:count]
+            rendered[count] = _render(doc)
+        return rendered[count]
 
     if victims and len(fitted := _drop(len(victims))) <= budget:
-        low, high = 1, len(victims)
-        while low < high:
-            mid = (low + high) // 2
-            if len(_drop(mid)) <= budget:
-                high = mid
+        # Fewer rows never renders larger, so the smallest fitting count lies in
+        # (low, high]. Rows are alike in size, so the next count is interpolated on
+        # the rendered lengths; a step that does not halve the range is followed by
+        # a plain bisection step, which keeps the worst case O(log n) renders.
+        low, high = 0, len(victims)
+        over, under = len(text), len(fitted)
+        bisect = False
+        while high - low > 1:
+            span = high - low
+            if bisect:
+                mid = (low + high) // 2
             else:
-                low = mid + 1
-        return fitted if low == len(victims) else _drop(low)
+                mid = low + (over - budget) * span // max(over - under, 1)
+                mid = min(max(mid, low + 1), high - 1)
+            size = len(_drop(mid))
+            if size <= budget:
+                high, under = mid, size
+            else:
+                low, over = mid, size
+            bisect = not bisect and (high - low) * 2 > span
+        return _drop(high)
 
     # Nothing left to trim that fits: a minimal envelope, ids as many as fit.
     ids = all_ids
@@ -652,7 +671,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         return _accept_eval(args, resp if from_ledger else None)
 
     if name == "work_brief":
-        resp = _get(_BRIEF_PATH, session_key=caller_key)
+        # The brief route reads under the board lock the writes and the ledger read
+        # take, so it waits as long as they do.
+        resp = _get(_BRIEF_PATH, session_key=caller_key, timeout=_LEDGER_READ_TIMEOUT_S)
         if resp.get("error"):
             return _refusal("could not read your work brief", resp)
         brief = resp.get("brief") or {}

@@ -519,6 +519,47 @@ class TestSearch:
         assert row.description == ""
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(_SKILL_MD.encode(), id="no-bom"),
+            pytest.param(b"\xef\xbb\xbf" + _SKILL_MD.encode(), id="bom"),
+            pytest.param(b"\xef\xbb\xbf" + _SKILL_MD.replace("\n", "\r\n").encode(), id="bom-crlf"),
+            pytest.param(
+                b"\xef\xbb\xbf" + _SKILL_MD.replace("Body text.", "Body \ufefftext.").encode(),
+                id="bom-and-mark-in-body",
+            ),
+        ],
+    )
+    async def test_a_byte_order_mark_does_not_hide_the_frontmatter(self, body):
+        # A Windows "UTF-8 with BOM" save is valid UTF-8 whose leading U+FEFF is
+        # not content; the installed skill's loader strips it, so the row must too.
+        fake = _Fake(
+            json_routes={"/git/trees/": _tree(("skills/review-helper/SKILL.md", len(body)))},
+            text_routes={"/commits/": _COMMIT, "/SKILL.md": body},
+        )
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search("acme/widgets")
+        assert (row.name, row.description) == ("reviewer", "Reviews a diff for missing tests.")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(b"\xef\xbb\xbf# Reviewer\n\nNo frontmatter.\n", id="bom-no-frontmatter"),
+            pytest.param(b"\xff\xfe-\x00-\x00-\x00", id="not-utf-8"),
+        ],
+    )
+    async def test_a_skill_md_without_readable_frontmatter_keeps_its_folder_name(self, body):
+        fake = _Fake(
+            json_routes={"/git/trees/": _tree(("skills/review-helper/SKILL.md", len(body)))},
+            text_routes={"/commits/": _COMMIT, "/SKILL.md": body},
+        )
+        with fake.install():
+            (row,) = await gh.GitHubRepoProvider().search("acme/widgets")
+        assert (row.name, row.description) == ("review-helper", "")
+
+    @pytest.mark.asyncio
     async def test_root_skill_falls_back_to_repo_name(self):
         fake = _Fake(
             json_routes={"/git/trees/": _tree(("SKILL.md", 10))},

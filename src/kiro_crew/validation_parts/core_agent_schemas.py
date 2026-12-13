@@ -208,6 +208,13 @@ SPAWN_RELEASE_SCHEMA = ToolSchema(
     ],
 )
 
+SPAWN_STOP_SCHEMA = ToolSchema(
+    tool_name="spawn_stop",
+    fields=[
+        FieldSpec("agent_id", str, required=True, max_len=MAX_SHORT_STRING),
+    ],
+)
+
 SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
     tool_name="spawn_sub_agents",
     fields=[
@@ -252,6 +259,8 @@ LEARN_ADD_SCHEMA = ToolSchema(
         # those separates a standing rule from a past finding. Absent leaves the
         # row unstated, which is served as a standing rule.
         FieldSpec("applies", str, allowed=ALLOWED_LESSON_APPLIES),
+        # Checked by ``lesson_triggers.parse_trigger`` before anything is written.
+        FieldSpec("trigger", dict),
         # scope/workspace: the /api/lessons handler stores and lists
         # workspace-scoped lessons, but that tier does NOT reach a prompt -- the
         # context builder gates injected lessons on repo_scope instead. The
@@ -267,7 +276,10 @@ LEARN_ADD_SCHEMA = ToolSchema(
 LEARN_REMOVE_SCHEMA = ToolSchema(
     tool_name="learn_remove",
     fields=[
-        FieldSpec("query", str, required=True, max_len=MAX_SHORT_STRING),
+        # Bounded by the stored value, as learn_update's rule is: a lesson
+        # learn_list shows can be longer than learn_add's rule cap, and the
+        # whole of its text has to be able to name it.
+        FieldSpec("query", str, required=True, max_len=MAX_MEDIUM_STRING),
         # Same shape as learn_add's repo_scope: the delete selector names the
         # same stored identity the write path created, so the two share one
         # pattern. The pattern check skips an empty string, which is the

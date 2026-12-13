@@ -86,6 +86,19 @@ def waits_on_person(
     )
 
 
+def verdict_after_report(status: object, verdict: str | None) -> str | None:
+    """The verdict an item keeps once a worker's report of *status* lands.
+
+    A ``done`` clears a ``fail``: the retry it reports is not the work that verdict
+    ruled on, so the next move is the conductor's again (``is_stale`` reads a
+    ``done`` under a ``fail`` as the worker's move). Every other report keeps the
+    verdict. One rule for the local report, the ingested peer report and the
+    crew-log fold, so a rebuilt board reads the same move as the store."""
+    if status == "done" and verdict == "fail":
+        return None
+    return verdict
+
+
 def ask_is_current(events: Sequence[Mapping[str, Any]]) -> bool:
     """Whether the item's ``ask`` record explains the question waiting now, by the
     ledger's own event order (*events*, oldest first): no ``report`` was appended

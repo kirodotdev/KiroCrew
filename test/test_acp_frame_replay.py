@@ -266,7 +266,7 @@ def test_a_live_header_names_the_agent_its_capture_answered_as() -> None:
         if info is not None:
             wire_names.setdefault(path.parent.name, set()).add(info.get("name"))
             # pi's and deepseek's headers add the host binary's release after a space:
-            # "0.0.35 (pi 1.6.1)", "0.0.1 (dsh 0.2.2-rc.5)".
+            # "0.0.35 (pi 1.7.0)", "0.0.1 (dsh 0.2.2-rc.5)".
             assert (meta.get("agent_name"), str(meta.get("agent_version")).split(" ")[0]) == (
                 info.get("name"),
                 info.get("version"),

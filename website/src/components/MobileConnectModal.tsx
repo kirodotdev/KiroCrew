@@ -26,12 +26,10 @@ const linkErrorCode = (error: unknown): string | undefined =>
     : undefined
 
 /**
- * Handler error code → catalog key, for the SECOND consumer of
- * `api.mobileLoginLink` (the Settings card is the first, and carries the same
- * map). Both dialogs mint through one handler, so a code that retrying cannot
- * clear has to name its action in both places or the defect only half moves.
+ * Handler error code → catalog key, for the one consumer of
+ * `api.mobileLoginLink`. A code that retrying cannot clear names its action.
  *
- * The two 403s reuse the Settings card's keys rather than duplicating the
+ * The two 403s reuse the `mobileLoginCard` catalog keys rather than duplicating the
  * sentences into this namespace: the copy is identical, the strings are already
  * translated in all thirteen catalogs, and a component reading a `pages.*` core
  * key is the established shape here (`ApprovalModePicker`, `AddJobSplitButton`).
@@ -298,7 +296,7 @@ function TailnetQrSection({ onClose }: { onClose: () => void }) {
       )}
       {status && !ready && !blockedByPolicy && (
         <button
-          onClick={() => { onClose(); navigate(settingsPath({ tab: 'overview' })) }}
+          onClick={() => { onClose(); navigate(settingsPath({ tab: 'instances' })) }}
           className="w-full flex items-center justify-between gap-2 bg-bg-elevated border border-border rounded-lg px-3 py-2.5 mb-2 text-left cursor-pointer hover:bg-bg-hover transition-colors"
         >
           <span className="text-[12px] text-muted">

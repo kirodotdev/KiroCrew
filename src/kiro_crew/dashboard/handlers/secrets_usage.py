@@ -393,6 +393,8 @@ async def api_secrets_usage(request: web.Request) -> web.Response:
     usage, incomplete = await asyncio.to_thread(_scan_files, stored)
     try:
         jobs = await request.app["state"].crons.list_jobs_async(include_disabled=True)
+        # An unreadable store loads as an empty list without raising.
+        request.app["state"].crons.raise_if_store_unreadable()
         _scan_cron_jobs(usage, stored, jobs)
     except Exception:  # noqa: BLE001 - same rule as the file scans
         logger.warning("Usage scan: could not read cron_job places", exc_info=True)

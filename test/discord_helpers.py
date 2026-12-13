@@ -330,6 +330,8 @@ class FakeProvider:
     work_scratch_dir = None
     # ``LLMProvider``'s default: no spawn tier to compare.
     sandbox_mode = None
+    # ``LLMProvider``'s default: the adapter refused no model.
+    model_pin_refused = ""
 
     def __init__(self, reply: str = "Answer") -> None:
         self._reply = reply

@@ -105,31 +105,30 @@ def _eligible_rows(self: VectorMemoryStore, rows, kind: str) -> list:
     # record_id PRIMARY KEY instead of scanning all of memory_record_meta
     # (which only grows). ``identity in blocked`` is unchanged because
     # ``blocked`` is restricted to ids drawn from these same candidates.
-    identities = [
-        identity
-        for identity in (
-            record_meta.record_identity_or_none(
-                kind, row["id"] if kind == "episode" else row["key"]
-            )
-            for row in rows
-        )
-        if identity is not None
-    ]
-    blocked = self._ineligible_ids(identities)
-    kept = []
+    # A legacy row with no identity carries no metadata and cannot be
+    # ranked: recall_evidence drops its non-string id and the payload
+    # builder then reads row["id"]. Drop it here (both when blocked is
+    # empty and when it is not) so it never reaches ranking; the row
+    # stays visible in the read-only list and on disk, untouched.
+    candidates = []
     for row in rows:
         identity = record_meta.record_identity_or_none(
             kind, row["id"] if kind == "episode" else row["key"]
         )
-        # A legacy row with no identity carries no metadata and cannot be
-        # ranked: recall_evidence drops its non-string id and the payload
-        # builder then reads row["id"]. Drop it here (both when blocked is
-        # empty and when it is not) so it never reaches ranking; the row
-        # stays visible in the read-only list and on disk, untouched.
-        if identity is None or identity in blocked:
-            continue
-        kept.append(row)
-    return kept
+        if identity is not None:
+            candidates.append((row, identity))
+    identities = [identity for _, identity in candidates]
+    # Inside one recall attempt on this store the lesson block and the lesson total ask
+    # about the same identities, so the second ask reuses the first one's answer.
+    answers = recall_filters.shared_eligibility(self)
+    if answers is None:
+        blocked = self._ineligible_ids(identities)
+    else:
+        read_key = (recall_filters.as_of_now(), frozenset(identities))
+        if read_key not in answers:
+            answers[read_key] = self._ineligible_ids(identities)
+        blocked = answers[read_key]
+    return [row for row, identity in candidates if identity not in blocked]
 
 
 def _record_mutation(

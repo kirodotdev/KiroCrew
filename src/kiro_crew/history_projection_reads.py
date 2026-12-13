@@ -17,8 +17,10 @@ from pathlib import Path
 from typing import IO, TYPE_CHECKING, AbstractSet
 
 from kiro_crew.history_cache import (
+    _TRANSCRIPT_CACHE_IDLE_TTL,
     FileStamp,
     _FileChangeCacheEntry,
+    _LRUCache,
     _TranscriptIndexBase,
     _TranscriptRowIndexEntry,
 )
@@ -497,7 +499,7 @@ class TranscriptReadProjection:
         # indistinguishable from "this session never rotated", and an unreadable
         # archive hides an unknown number of rows, so every index above them would
         # move. The handlers answer that with the retryable 503 they already have.
-        segs = rotated_segment_paths(self._log._dir, key)
+        segs = rotated_segment_paths(self._log._dir, self._log._path(key).stem)
         if not segs:
             return []
         sig: list[tuple[str, int, int]] = []
@@ -511,14 +513,13 @@ class TranscriptReadProjection:
                 raise OSError(f"rotated segment {p.name} could not be stat'd") from exc
             sig.append((p.name, st.st_size, st.st_mtime_ns))
         cache: (
-            dict[
-                str,
-                tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int]] | None],
-            ]
+            _LRUCache[tuple[list[tuple[str, int, int]], list[dict], list[tuple[Path, int]] | None]]
             | None
         ) = getattr(self, "_rotated_cache", None)
         if cache is None:
-            cache = {}
+            # Eight keys at most, and an entry unread for the transcript caches' idle
+            # time is dropped: its rows are a whole archive, tens of MB for a long chat.
+            cache = _LRUCache(8, idle_ttl=_TRANSCRIPT_CACHE_IDLE_TTL)
             self._rotated_cache = cache
         hit = cache.get(key)
         if hit is not None and hit[0] == sig:
@@ -640,9 +641,6 @@ class TranscriptReadProjection:
                     len(segs),
                 )
             cache[key] = (sig, rows, seg_counts)
-            # One entry per key is enough; a stale key's rows would pin MBs forever.
-            if len(cache) > 8:
-                cache.pop(next(iter(cache)))
             return rows
         raise OSError(
             f"rotated archive for {key} is incomplete: at least one segment could not be read"
@@ -694,7 +692,7 @@ class TranscriptReadProjection:
             if deduped is live and live and hit and hit[1] is rotated and hit[2]:
                 from kiro_crew.history_archive_text import record_full_read
 
-                record_full_read(self._log._dir, chained_key, hit[2], live[0])
+                record_full_read(self._log._dir, self._log._path(chained_key).stem, hit[2], live[0])
             messages.extend(rotated)
             messages.extend(deduped)
         return messages
@@ -743,7 +741,7 @@ class TranscriptReadProjection:
         adir = facade._archive_dir(self._log._dir)
         for chained_key in keys[1:]:
             try:
-                if facade.archive_segments_of(adir, facade._safe_key(chained_key)):
+                if facade.archive_segments_listed(adir, self._log._path(chained_key).stem):
                     return True
             except OSError as exc:
                 # NOT `continue`. This predicate is consumed as a decision, not a
@@ -1022,6 +1020,64 @@ class TranscriptReadProjection:
         try:
             index = self._row_index(key)
             return self._read_message_range(key, start, index.row_count, index), index.row_count
+        except (UnreadableRecord, UnicodeDecodeError, OSError):
+            return None
+
+    def read_rows_window(
+        self,
+        key: str,
+        plan: Callable[[int], tuple[int, Callable[[list[dict]], bool] | None]],
+        *,
+        step: int = 256,
+    ) -> tuple[list[dict], int, int] | None:
+        """``(rows[start:end], row_count, start)``, decoding only as far as *plan* needs.
+
+        ``plan(row_count)`` returns ``(start, enough)``. With ``enough`` None every
+        row from *start* is returned, as :meth:`read_rows_from` does. Otherwise rows
+        are read *step* at a time and reading stops at the first batch after which
+        ``enough(rows)`` is true, so a long tail is not decoded for a caller that
+        uses its head. Same cache, index and ``None`` contract as
+        :meth:`read_rows_from`; the caller holds the transcript lock.
+        """
+        from kiro_crew.jsonl_util import UnreadableRecord
+
+        path = self._log._path(key)
+        try:
+            identity = self._log._cache_identity(path.stat())
+        except OSError:
+            return None
+        cached = self._log._msg_cache.get(key)
+        if cached and cached[0] == identity and cached[1] == self._log._cache_gen(key):
+            rows_all = cached[2]
+            total = len(rows_all)
+            start, enough = plan(total)
+            start = max(0, min(start, total))
+            if enough is None:
+                return list(rows_all[start:]), total, start
+            end = start
+            out: list[dict] = []
+            while end < total:
+                end = min(total, end + step)
+                out = list(rows_all[start:end])
+                if enough(out):
+                    break
+            return out, total, start
+        try:
+            index = self._row_index(key)
+            total = index.row_count
+            start, enough = plan(total)
+            start = max(0, min(start, total))
+            if enough is None:
+                return self._read_message_range(key, start, total, index), total, start
+            out = []
+            pos = start
+            while pos < total:
+                end = min(total, pos + step)
+                out.extend(self._read_message_range(key, pos, end, index))
+                pos = end
+                if enough(out):
+                    break
+            return out, total, start
         except (UnreadableRecord, UnicodeDecodeError, OSError):
             return None
 

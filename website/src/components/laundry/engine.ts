@@ -179,7 +179,8 @@ export function startLaundry(root: HTMLElement, opts: LaundryOptions): LaundryHa
     cleanups.push(() => el.removeEventListener(type, fn as EventListener, opts))
   }
 
-  let ink = '#3b3b3b', paper = '#fbfbf9'
+  // The CSS system colours, until the root's tokens are read (laundry.css sets both): no literal colour to drift from the theme.
+  let ink = 'CanvasText', paper = 'Canvas'
   function readTheme() {
     const cs = getComputedStyle(root)
     ink = cs.getPropertyValue('--ink').trim() || ink
@@ -358,7 +359,7 @@ export function startLaundry(root: HTMLElement, opts: LaundryOptions): LaundryHa
   function setCount(n: number, hop?: boolean) {
     S.count = n
     countEl.textContent = T().folded(n + SEEDED)
-    // A small hop; the Web Animations API, not a CSS @keyframes rule. Skipped under reduced motion.
+    // A small hop; the Web Animations API, not a CSS keyframes rule. Skipped under reduced motion.
     // Kept, so reduced motion turning on mid-hop can finish it (onMotion).
     if (hop && !RM && countEl.animate) hopAnim = countEl.animate([{ transform: 'none' }, { transform: 'translateY(-3px)', offset: 0.4 }, { transform: 'none' }], { duration: 280, easing: 'ease-out' })
   }
@@ -685,7 +686,7 @@ export function startLaundry(root: HTMLElement, opts: LaundryOptions): LaundryHa
     markDirty()
   }
   // R starts over while focus is inside the game. Listened for on the game itself, so a host that keeps keys from
-  // reaching the page (the update dialog does) still lets it through.
+  // reaching the page still lets it through.
   on(root, 'keydown', (e: KeyboardEvent) => {
     if ((e.key !== 'r' && e.key !== 'R') || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return
     e.preventDefault()
@@ -1099,9 +1100,9 @@ export function startLaundry(root: HTMLElement, opts: LaundryOptions): LaundryHa
   on(cv, 'pointerup', (e: PointerEvent) => { if (e.pointerType !== 'mouse') PTR.on = false; endDrag(e, false) })
   on(cv, 'pointercancel', (e: PointerEvent) => { PTR.on = false; endDrag(e, true) })
   on(cv, 'pointerleave', () => { if (!S.drag) PTR.on = false })
-  // Capture phase: a host that stops keys from bubbling (the update overlay does) must not hide Escape from a drag in progress.
-  // It is consumed when it cancels a drag or a keyboard hold, so a host's own Escape (the update dialog closes and snoozes)
-  // never sees it; with neither, Escape passes through untouched.
+  // Capture phase: a host that stops keys from bubbling must not hide Escape from a drag in progress.
+  // It is consumed when it cancels a drag or a keyboard hold, so a page's own Escape handler never sees it; with
+  // neither, Escape passes through untouched.
   on(window, 'keydown', (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return
     if (S.drag?.moved) {

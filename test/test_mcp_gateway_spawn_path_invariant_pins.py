@@ -16,7 +16,7 @@ Per pinned line, what no existing test held on the base:
 
 - the daemon argv's admission pairs: the deletion of the ``--spawn-queue-wait-secs``,
   the ``--initialize-timeout-secs``, the three ``--spawn-concurrency*`` and the three
-  ``--host-budget-max-*`` pairs (dropping ``--host-available-mb`` is held by
+  ``--host-budget-max-*`` pairs (dropping ``--host-memory-mb`` is held by
   ``test_mcp_gateway_manager_coverage.py``; the class covers it too);
 - ``_keep_socket_across_exec``'s ``os.set_inheritable``: the deletion (the loosening,
   ``_amain`` closing the socket in place of keeping it, is held by
@@ -108,7 +108,7 @@ class TestEveryConfiguredAdmissionValueReachesTheDaemon:
     """``GatewayManager._spawn_once``'s admission block of the daemon argv: the
     ``--spawn-concurrency`` / ``-min`` / ``-max``, ``--spawn-queue-wait-secs``,
     ``--initialize-timeout-secs``, ``--host-budget-max-procs`` / ``-rss-mb`` / ``-fds``
-    and ``--host-available-mb`` pairs, reached from ``GatewayManager.start``.
+    and ``--host-memory-mb`` pairs, reached from ``GatewayManager.start``.
 
     - deleted (each group of pairs dropped): the daemon runs its own parser default
       for that value, and the operator's setting silently never takes effect;
@@ -119,7 +119,7 @@ class TestEveryConfiguredAdmissionValueReachesTheDaemon:
     @pytest.mark.parametrize(
         "expected",
         [
-            pytest.param({"host_available_mb": 2048.0}, id="host-available-mb"),
+            pytest.param({"host_memory_mb": 2048.0}, id="host-memory-mb"),
             pytest.param({"spawn_queue_wait_secs": 420.0}, id="spawn-queue-wait"),
             pytest.param({"initialize_timeout_secs": 45.0}, id="initialize-timeout"),
             pytest.param(

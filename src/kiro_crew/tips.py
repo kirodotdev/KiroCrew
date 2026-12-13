@@ -99,7 +99,7 @@ Each tip must have:
 - feature: the feature name from the catalog
 - body: 1-2 sentences; state what it does, then END with the exact action to \
 take — a keyboard shortcut (e.g. press Cmd+K), a Settings path (e.g. \
-Settings > Display > Interface), a config command (e.g. \
+Settings > Display > Appearance), a config command (e.g. \
 `kirocrew config set session.pool_size 2`), or a ready-to-send message
 - why: 1 factual sentence connecting it to THIS user's actual recent workflow \
 (name the specific activity; if the connection is weak, pick a different feature \

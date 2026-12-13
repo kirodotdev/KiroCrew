@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { RefreshCw, Plug, AlertTriangle, Check, ChevronRight, Zap, X, Download, Braces, Lock, ToggleLeft, ToggleRight } from 'lucide-react'
 import { AnimatePresence } from 'framer-motion'
 import { Trans } from 'react-i18next'
-import { Link } from 'react-router-dom'
+import { Link, useInRouterContext, useSearchParams } from 'react-router-dom'
 import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, configuredAcpBackend, mcpServerDeny, type AcpBackendConfig } from '../../api/acpBackend'
 import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
@@ -24,6 +24,7 @@ import McpCustomServerModal from '../../components/McpCustomServerModal'
 import type { McpServer, McpApplyChange, McpScopePresence, McpGlobalScope, McpTempRefusal } from '../../types'
 import { useSortableTable } from '../../hooks/useSortableTable'
 import { useScrollEdges } from '../../hooks/useScrollEdges'
+import { useMcpRowHighlight } from './useMcpRowHighlight'
 import { compareText, fmtDateTime, fmtNumber, fmtTime } from '../../i18n/format'
 
 /** Same calendar day as now — the boundary where a bare time stops being honest. */
@@ -34,8 +35,12 @@ import SortableHeader from '../../components/SortableHeader'
 import { connectionProviderForServer, providerOwningRow, vendorPendingProviderForServer } from '../connections/registry'
 import { settingsPath } from '../../components/settingsPath'
 import { connectionsOAuthClientEntryId } from '../../components/commandPalette/settingsManual'
-import McpRowSignIn, { CrewSignInSettingLink, type McpSignInTarget } from './McpRowSignIn'
-import McpToolsPanel from './McpToolsPanel'
+import McpRowSignIn, { type McpSignInTarget } from './McpRowSignIn'
+import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
+import McpRowClientSecret, { CLIENT_SECRET_SERVER_PARAM, useSecretDrafts } from './McpRowClientSecret'
+import { kasCannotSignIn } from './mcpKasSignIn'
+import McpToolsPanel, { McpToolsOffCount } from './McpToolsPanel'
+import McpLastFailure from './McpLastFailure'
 import { useConnectionsUiEnabled } from '../../hooks/useConnectionsUi'
 
 import { i18nT } from '../../i18n/t'
@@ -446,24 +451,6 @@ function signInTargetFor(
   return { server: s.name }
 }
 
-/**
- * Whether this row's sign-in cannot work on the KAS harness at all. Crew sends a
- * server's own `oauth` block to the engine, except a block that names a client
- * secret or keeps nothing Crew sends (`oauthWithheld`, from
- * `mcp_oauth_projection.oauth_withheld`), so neither the chat guidance nor Sign in
- * could finish for that one. The same holds at the url of a provider whose vendor
- * has not admitted Kiro yet (`vendorPending`), unless the entry brings its own
- * `clientId`: the vendor refuses the engine's client, so no chat sign-in can
- * finish. A Connections provider is left to its card, and a sign-in Crew holds is
- * Crew's, not the harness's.
- * shortcut: an engine older than 0.66.104 drops every block, and this row cannot
- * see the engine version; the chat notice covers that case. Read the version
- * here if the gateway ever reports it per row.
- */
-function kasCannotSignIn(s: McpServer, managedProvider: unknown, onKas: boolean, vendorPending: unknown): boolean {
-  return onKas && !managedProvider && (!!s.oauthWithheld || !!vendorPending) && !s.authCrewHeld
-}
-
 /** The row's sentence for a sign-in KAS cannot do, naming the vendor when it is
  *  the vendor that refuses. It offers no harness switch: a Kiro CLI pick runs on
  *  KAS wherever kiro-cli offers its v3 engine (`kiro_cli_pick_backend`), so the
@@ -573,7 +560,18 @@ function McpDenyReach({ reach }: { reach: { rule: string; exception: string } })
   )
 }
 
-export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
+/** The server a link to one row names (`?server=`, the chat's client secret notice). */
+function McpTabRouted(props: McpTabProps) {
+  const [params] = useSearchParams()
+  return <McpTabBody {...props} linkedServer={params.get(CLIENT_SECRET_SERVER_PARAM)} />
+}
+
+/** A host with no router (an embedded surface) has no link to follow. */
+export default function McpTab(props: McpTabProps = {}) {
+  return useInRouterContext() ? <McpTabRouted {...props} /> : <McpTabBody {...props} linkedServer={null} />
+}
+
+function McpTabBody({ onManagedProviderClick, linkedServer }: McpTabProps & { linkedServer: string | null }) {
   const provider = useProvider()
   const queryClient = useQueryClient()
   // The in-place sign-in reuses the Connections mint engine, so it follows the
@@ -583,6 +581,8 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
   // authorize prompt (see useConnectionsUi docstring).
   const connectionsUi = useConnectionsUiEnabled()
   const [savedView] = useState(loadListView)
+  // A link to one server's row (the chat's client secret notice) must find it,
+  // so it starts with no saved filter.
   const [mcpFilter, setMcpFilter] = useState(savedView.q)
   // Multi-provider server browser (Add Server button) — discovery lives in
   // the modal so the installed config stays the page's primary content.
@@ -620,7 +620,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     []
   )
 
-  const { data: servers = [], isLoading, isSuccess: serversLoaded, refetch, dataUpdatedAt: serversReadAt } = useQuery<McpServer[]>({
+  const { data: servers = [], isLoading, isSuccess: serversLoaded, isFetching: serversFetching, refetch, dataUpdatedAt: serversReadAt } = useQuery<McpServer[]>({
     queryKey: ['mcp-servers'],
     queryFn: fetchServers,
   })
@@ -871,10 +871,13 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     },
   })
 
+  // A row holding a typed, unsaved client secret stays listed whatever the filter says.
+  const [secretDrafts, onSecretDraft] = useSecretDrafts()
   const filtered = useMemo(
-    () => servers.filter(s => !mcpFilter || (s.name + (s.command || '') + (s.tools || []).join(' ')).toLowerCase().includes(mcpFilter.toLowerCase())),
-    [servers, mcpFilter]
+    () => servers.filter(s => !mcpFilter || s.name === linkedServer || secretDrafts.has(s.name) || (s.name + (s.command || '') + (s.tools || []).join(' ')).toLowerCase().includes(mcpFilter.toLowerCase())),
+    [servers, mcpFilter, secretDrafts, linkedServer]
   )
+  const { highlighted, rowRef: highlightedRow } = useMcpRowHighlight(servers, serversLoaded && !serversFetching, filtered, setMcpFilter)
   const mcpComparators = useMemo(() => ({
     name: (a: McpServer, b: McpServer) => compareText(a.name, b.name),
     status: (a: McpServer, b: McpServer) => compareText(a.status || '', b.status || ''),
@@ -1102,7 +1105,9 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             // even rows the `--card-hl` tint (with no hover, as before), odd rows
             // the hover tint. Each server is its own <tbody> hover group, so the
             // server row and its open list wear one stripe and tint together.
-            const zebra = i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
+            // The server a link named wears the accent tint in place of its stripe.
+            const marked = s.name === highlighted
+            const zebra = marked ? 'bg-accent/10' : i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'
             const toolsPanelId = `mcp-tools-${encodeURIComponent(s.name)}`
             const commandOrUrl = s.command || s.url
             // The one test for the `N tools` button and the open list it controls,
@@ -1111,7 +1116,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
             const toolsListed = !(s.status === 'error' && s.error) && mcpAuthState(s) !== 'sign_in_required'
               && !(mcpAuthState(s) === 'signed_in' && signInUnsupported) && !!s.tools?.length
             return (<tbody key={s.name} className="group/mcprow">
-              <tr className={`${zebra} transition-colors align-top`} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined}>
+              <tr className={`${zebra} transition-colors align-top`} ref={marked ? highlightedRow : undefined} style={{ opacity: pendingUninstall ? 0.5 : 1 }} data-disabled-in-config={disabledInConfig ? 'true' : undefined} data-highlighted={marked ? 'true' : undefined}>
                 <td className={`px-2.5 py-2 border-b border-border text-sm min-w-[180px] ${rowEdge}`} style={dimmedCell}>
                   <div className="flex items-center gap-1.5">
                     <code id={`${toolsPanelId}-name`} className={`font-semibold ${pendingUninstall ? 'line-through' : ''}`}>{s.name}</code>
@@ -1171,6 +1176,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                   {commandOrUrl
                     ? <TruncatedText full={commandOrUrl} className="text-muted text-[12px] block max-w-[240px]" />
                     : <span className="text-muted text-[12px] block">—</span>}
+                  <McpRowClientSecret server={s} linked={linkedServer === s.name} onDraftChange={onSecretDraft} />
                 </td>
                 <td className="px-2.5 py-2 border-b border-border text-sm whitespace-nowrap" style={dimmedCell}>
                   <ScopeBadge
@@ -1300,6 +1306,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       </button>
                     </div>
                   )}
+                  <McpLastFailure row={s} />
                   {!!s.probedAt && (                    /* nowrap: the column is narrow enough that "Last probed: 7:47 PM"
                        wraps to three lines and triples every row's height.
                        The title carries the FULL date+time, so the hover earns
@@ -1456,7 +1463,6 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       <KasSignInUnsupported vendor={vendorPending} />
                     ) : signInTarget ? (
                       <McpRowSignIn target={signInTarget} serverName={s.name} kasChatNote={s.kasChatSignIn} harnessNote={s.harnessSignInUnused} />
-
                     ) : signInNotice ? (
                       signInNotice
                     ) : s.connectionNeedsApp === true && providerOwningRow(s) ? (
@@ -1512,7 +1518,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                       {i18nT('pages.overview.mcpTab.signed_in_no_row_sign_in', { name: s.name })}
                     </span>
                   ) : toolsListed && s.tools ? (<div>
-                    <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && (s.disabledTools?.length || 0) > 0 && <span className="text-muted ml-1">{i18nT('pages.overview.mcpTab.off_count', { count: s.disabledTools!.length })}</span>}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
+                    <button type="button" id={`${toolsPanelId}-toggle`} aria-expanded={expandedTools.has(s.name)} aria-controls={expandedTools.has(s.name) ? toolsPanelId : undefined} className="flex items-center gap-1 text-[12px] text-accent hover:text-accent-hover cursor-pointer transition-colors mb-1" onClick={() => setExpandedTools(prev => { const next = new Set(prev); if (next.has(s.name)) next.delete(s.name); else next.add(s.name); return next })}>{i18nT('pages.overview.mcpTab.tools_count', { count: s.tools.length, n: fmtNumber(s.tools.length) })}{!expandedTools.has(s.name) && <McpToolsOffCount tools={s.tools} disabledTools={s.disabledTools} />}<ChevronRight size={14} className={`transition-transform duration-200 ${expandedTools.has(s.name) ? 'rotate-90' : ''}`} /></button>
                   </div>) : disabledInConfig || notProbedReason ? null : '—'}
                 </td>
                 {/* Pinned like the header cell, on an OPAQUE `bg-card`. The row
@@ -1522,13 +1528,13 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
                     (with no hover, as the row has none there), odd rows the
                     hover tint via the named row group. */}
                 <td className="sticky right-0 bg-card px-2.5 py-2 border-b border-border text-sm text-right whitespace-nowrap">
-                  <div aria-hidden className={`absolute inset-0 -z-10 transition-colors ${i % 2 === 1 ? 'bg-[var(--card-hl)]' : 'group-hover/mcprow:bg-bg-hover'}`} />
+                  <div aria-hidden className={`absolute inset-0 -z-10 transition-colors ${zebra}`} />
                   {mcpTableEdges.right && <div aria-hidden="true" className="pointer-events-none absolute left-0 top-0 bottom-0 w-px bg-border" />}
                   {/* The fade must ramp toward the surface it abuts: on a hovered
                       odd row that is the hover tint, not the card (even rows
-                      keep from-card: their `zebra` has no hover tint, so
-                      their surface never changes). */}
-                  {mcpTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent ${i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'}`} />}
+                      and a marked row keep from-card: their `zebra` has no
+                      hover tint, so their surface never changes). */}
+                  {mcpTableEdges.right && <div aria-hidden="true" className={`pointer-events-none absolute right-full top-0 bottom-0 w-6 bg-gradient-to-l from-card to-transparent ${marked || i % 2 === 1 ? '' : 'group-hover/mcprow:from-bg-hover'}`} />}
                   {pendingUninstall ? (
                     <Btn onClick={() => revertRow(s.name)}>{i18nT('pages.overview.mcpTab.undo')}</Btn>
                   ) : (

@@ -1,7 +1,7 @@
 /**
  * Dialogs that answer Escape from their own listener answer it through the
- * Escape stack (issue #25202). The keyboard shortcuts modal and the "update
- * ready" dialog each used to close from a document or window BUBBLE listener,
+ * Escape stack (issue #25202). The keyboard shortcuts modal used to close
+ * from a document BUBBLE listener,
  * which runs after the stack's document capture listener: with a lower layer
  * open (the sidebar flyout, a hover card, a list menu), one Escape closed that
  * layer and left the dialog open. Now the dialog is the newest layer, so one
@@ -10,12 +10,11 @@
  * beside the mocks it needs.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { i18nT } from '../i18n/t'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import ShortcutsModal from '../components/ShortcutsModal'
-import UpdateModal from '../components/UpdateModal'
 
 /** A lower layer, as the sidebar flyout or a list menu registers one. It is
  *  rendered as the dialog's earlier sibling, so it registers first, as a layer
@@ -41,19 +40,14 @@ function ForeignDialog({ log }: { log: string[] }) {
   )
 }
 
-/** Upper bound on the cache notification that opens the update dialog. */
-const DIALOG_WAIT_MS = 5000
-
 const press = (target: Element = document.activeElement ?? document.body) =>
   act(async () => { fireEvent.keyDown(target, { key: 'Escape' }) })
 
 describe('one Escape closes only the top dialog', () => {
   beforeEach(() => {
     localStorage.clear()
-    ;(window as unknown as { updateAPI?: object }).updateAPI = { armsOnQuit: true, install: vi.fn().mockResolvedValue(undefined) }
   })
   afterEach(() => {
-    delete (window as unknown as { updateAPI?: unknown }).updateAPI
     vi.restoreAllMocks()
   })
 
@@ -84,20 +78,6 @@ describe('one Escape closes only the top dialog', () => {
     expect(log).toEqual([])
   })
 
-  it.each(LOWER)('the update dialog closes first, then the $name below hears Escape', async ({ priority }) => {
-    const log: string[] = []
-    const rendered = renderWithProviders(<><Below log={log} priority={priority} /><UpdateModal /></>)
-    await act(async () => { rendered.queryClient.setQueryData(['update-state'], { state: 'downloaded', version: '9.9.9' }) })
-    await screen.findByRole('dialog', undefined, { timeout: DIALOG_WAIT_MS })
-
-    await press()
-    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(log).toEqual([])
-
-    await press(document.body)
-    expect(log).toEqual(['below'])
-  })
-
   it('the shortcuts modal leaves a press from inside another dialog in front to that dialog', async () => {
     const log: string[] = []
     const onClose = vi.fn()
@@ -105,15 +85,5 @@ describe('one Escape closes only the top dialog', () => {
     await press(screen.getByRole('textbox', { name: 'foreign field' }))
     expect(log).toEqual(['foreign'])
     expect(onClose).not.toHaveBeenCalled()
-  })
-
-  it('the update dialog leaves a press from inside another dialog in front to that dialog', async () => {
-    const log: string[] = []
-    const rendered = renderWithProviders(<><UpdateModal /><ForeignDialog log={log} /></>)
-    await act(async () => { rendered.queryClient.setQueryData(['update-state'], { state: 'downloaded', version: '9.9.9' }) })
-    await screen.findByRole('dialog', { name: i18nT('components.updateModal.update_ready') }, { timeout: DIALOG_WAIT_MS })
-    await press(screen.getByRole('textbox', { name: 'foreign field' }))
-    expect(log).toEqual(['foreign'])
-    expect(screen.getAllByRole('dialog')).toHaveLength(2)
   })
 })

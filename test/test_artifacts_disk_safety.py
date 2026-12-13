@@ -223,6 +223,83 @@ def test_legacy_cleanup_failure_does_not_fail_a_published_write(
     assert legacy.read_text(encoding="utf-8") == "old content"
 
 
+@pytest.fixture(params=["pinned", "by_name"])
+def publish_path(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Run a test over both publish branches of ``_write_tmp_then_publish``."""
+    from kiro_crew import pinned_fs
+
+    if request.param == "pinned":
+        if not pinned_fs.supports_pinned_walk():
+            pytest.skip("this platform has no pinned walk")
+    else:
+        monkeypatch.setattr(pinned_fs, "supports_pinned_walk", lambda: False)
+    return str(request.param)
+
+
+def _legacy_cleanup_records(caplog: pytest.LogCaptureFixture) -> list[Any]:
+    return [r for r in caplog.records if "legacy staging file" in r.getMessage()]
+
+
+def test_a_write_with_no_legacy_staging_file_logs_nothing(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, publish_path: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    destination = tmp_path / "current.html"
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._write_tmp_then_publish(
+            destination, lambda fh: fh.write("published"), "w", encoding="utf-8"
+        )
+    assert destination.read_text(encoding="utf-8") == "published"
+    assert _legacy_cleanup_records(caplog) == []
+
+
+def test_a_write_removes_a_legacy_staging_file_quietly(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, publish_path: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    destination = tmp_path / "current.html"
+    legacy = tmp_path / "current.html.tmp"
+    legacy.write_text("old content", encoding="utf-8")
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._write_tmp_then_publish(
+            destination, lambda fh: fh.write("published"), "w", encoding="utf-8"
+        )
+    assert not legacy.exists()
+    assert _legacy_cleanup_records(caplog) == []
+
+
+@pytest.mark.parametrize("failed_call", ["lstat", "unlink"])
+def test_a_legacy_cleanup_error_other_than_absence_is_logged_with_its_traceback(
+    caplog: pytest.LogCaptureFixture, failed_call: str
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    denied = Mock(side_effect=PermissionError("legacy staging file is inaccessible"))
+    regular = Mock(return_value=os.stat_result((0o100600,) + (0,) * 9))
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._drop_legacy_tmp(
+            denied if failed_call == "lstat" else regular,
+            denied if failed_call == "unlink" else Mock(),
+        )
+    (record,) = _legacy_cleanup_records(caplog)
+    assert record.exc_info is not None and record.exc_info[0] is PermissionError
+
+
+def test_a_legacy_staging_file_gone_before_its_unlink_logs_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from kiro_crew import artifacts_disk
+
+    regular = Mock(return_value=os.stat_result((0o100600,) + (0,) * 9))
+    gone = Mock(side_effect=FileNotFoundError(errno.ENOENT, "No such file or directory"))
+    with caplog.at_level("DEBUG", logger="kiro_crew.artifacts"):
+        artifacts_disk._drop_legacy_tmp(regular, gone)
+    gone.assert_called_once()
+    assert _legacy_cleanup_records(caplog) == []
+
+
 class TestDiskFullFailsClosed:
     """A full disk leaves the last good version in place and says so.
 

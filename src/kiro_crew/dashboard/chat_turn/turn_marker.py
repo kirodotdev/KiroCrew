@@ -53,6 +53,8 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "textInjected",
     "cardOrigin",
     "slackText",
+    "personAuthorityWithheld",
+    "channelOrigin",
     "turnActor",
     "appLabel",
     "author",

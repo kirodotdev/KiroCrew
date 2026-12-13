@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { RotateCcw } from 'lucide-react'
 import { Btn } from '../ui'
@@ -9,7 +9,7 @@ import { deepActiveElement } from '../../utils/editableTarget'
 import { startLaundry, type LaundryHandle, type LaundryText } from './engine'
 import './laundry.css'
 
-/** How long a wait surface stays up before the game appears on its own. */
+/** How long the host-offline cover stays up before the game appears on its own. */
 export const WAIT_GAME_DELAY_MS = 30_000
 
 
@@ -17,27 +17,22 @@ export const WAIT_GAME_DELAY_MS = 30_000
  * Something to do while the dashboard waits for its gateway: a laundry-folding
  * game, the way a browser offers a game while the network is down.
  *
- * One component, rendered by every surface that waits on the gateway on this
- * machine (the host-offline cover, the in-app update's reconnect step, the
- * update dialog's restart). Each surface keeps its own status text above it.
+ * Rendered by the host-offline cover (the gateway on this machine is not
+ * running, or is restarting), below the cover's own status text.
  * The game appears after `WAIT_GAME_DELAY_MS`, or at once when the person
- * presses Space while no control has focus, and goes away with the surface.
+ * presses Space while no control has focus, and goes away with the cover.
  * Nothing renders before then, so a short wait looks exactly as it did.
  *
  * Only on this machine's own dashboard (a loopback origin, which includes the
  * desktop app), the same rule as the host-offline cover: a dashboard reached
  * through a tunnel or another name offers no game.
- *
- * `surface` names the background the game sits on, so its drawings fill with
- * the same colour as the page (`bg`) or card (`card`) around them.
  */
-export function WaitGame({ surface = 'bg', className = '' }: { surface?: 'bg' | 'card'; className?: string }) {
+export function WaitGame({ className = '' }: { className?: string }) {
   const [shown, setShown] = useState(false)
   const local = isLoopbackHost(window.location.hostname)
   const short = useShortWindow()
-  // In a window 480 px tall or less no wait screen offers the game: the dialog's footer would cut the scene, and on the
-  // host cover it would be too small to grab. One rule for every screen; Space is left alone there rather than eaten by
-  // a game that does not appear.
+  // In a window 480 px tall or less the cover offers no game: the scene would be too small to grab. Space is left
+  // alone there rather than eaten by a game that does not appear.
   const offered = local && !short
   useEffect(() => {
     if (shown || !offered) return
@@ -53,11 +48,11 @@ export function WaitGame({ surface = 'bg', className = '' }: { surface?: 'bg' | 
       e.preventDefault()
       setShown(true)
     }
-    // Capture phase: a host that stops keys from bubbling (the update dialog does) must not hide Space from this.
+    // Capture phase: a page handler that stops keys from bubbling must not hide Space from this.
     window.addEventListener('keydown', onKey, true)
     return () => { window.clearTimeout(timer); window.removeEventListener('keydown', onKey, true) }
   }, [shown, offered])
-  return shown && offered ? <LaundryGame surface={surface} className={className} /> : null
+  return shown && offered ? <LaundryGame className={className} /> : null
 }
 
 /** A focused region with content past its edge: Space scrolls it (browsers make a scroller a focus stop with no tabindex). */
@@ -79,7 +74,7 @@ function useShortWindow() {
   return short
 }
 
-function LaundryGame({ surface, className }: { surface: 'bg' | 'card'; className: string }) {
+function LaundryGame({ className }: { className: string }) {
   const { t, i18n } = useTranslation()
   const rootRef = useRef<HTMLDivElement>(null)
   const handle = useRef<LaundryHandle | null>(null)
@@ -126,7 +121,6 @@ function LaundryGame({ surface, className }: { surface: 'bg' | 'card'; className
       ref={rootRef}
       data-testid="wait-game"
       className={`laundry-game ${className}`}
-      style={{ '--paper': surface === 'card' ? 'var(--card)' : 'var(--bg)' } as CSSProperties}
       tabIndex={-1}
       role="group"
       aria-label={t('app.laundry_label')}

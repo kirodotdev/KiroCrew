@@ -91,13 +91,4 @@ describe('RelayReconnectingView', () => {
       expect(screen.getByTestId('wait-game')).toBeTruthy()
     } finally { vi.unstubAllGlobals() }
   })
-
-  it('offers no game while another surface (the update overlay) holds the wait', () => {
-    const store = createTestStore()
-    store.dispatch(sseDisconnected(null))
-    renderWithProviders(<RelayReconnectingView cover="host" offerGame={false} />, { store })
-    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })) })
-    expect(screen.queryByTestId('wait-game')).toBeNull()
-    expect(screen.getByTestId('host-offline')).toBeTruthy()
-  })
 })

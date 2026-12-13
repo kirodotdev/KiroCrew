@@ -26,10 +26,12 @@
  * pill, with no hint, and its text wraps. The line quotes only the start of the
  * memory, so a pin the chat still holds is a button that opens the chat's side
  * panel at that pin, where it reads whole (`pages/chat/PinnedMemoryTab`). Every
- * other row has nothing to press and takes no focus.
+ * other row has nothing to press and takes no focus. `QuietLine` is that plain
+ * line; the memories-received row (`MemoryReceivedRow`) draws it too, and the
+ * pinned row's icon and text are its `QuietLineBody`.
  */
 import { useId, type ReactNode } from 'react'
-import { BookOpen, ChevronRight, Pin } from 'lucide-react'
+import { BookOpen, ChevronRight, Pin, type LucideIcon } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { InstantTip, useInstantTip } from '../components/InstantTip'
 import { i18nT } from '../i18n/t'
@@ -118,12 +120,7 @@ export function PinnedMemoryRow({ entry, slot }: { entry: PinnedMemoryRef; slot?
   // read fails the list cannot say, so the row's own ref opens the panel at the
   // notice and reads again.
   const pin = (pins ? findPinnedMemory(entry, pins) : null) ?? (failed && entry.status === 'pinned' ? entry.memory ?? null : null)
-  const body = (
-    <>
-      <Pin size={12} className="lucide-inline mt-[3px] shrink-0" aria-hidden="true" />
-      <span className="min-w-0 whitespace-normal break-words" data-testid="pinned-memory-text">{text}</span>
-    </>
-  )
+  const body = <QuietLineBody icon={Pin} text={text} testId="pinned-memory" />
   return (
     <div className="flex justify-center px-3 py-1.5" data-testid="pinned-memory-row" data-pinned-status={entry.status}>
       {pin && slot && reveal ? (
@@ -180,6 +177,28 @@ function SavedPill({ icon, text, testId, status, children }: {
       <InstantTip tip={tip} tipId={tipId} className="w-max max-w-[min(26rem,calc(100vw-1rem))] whitespace-normal break-words">
         {text}
       </InstantTip>
+    </div>
+  )
+}
+
+/** A quiet line's icon and its muted text that wraps. */
+function QuietLineBody({ icon: Icon, text, testId }: { icon: LucideIcon; text: string; testId: string }) {
+  return (
+    <>
+      <Icon size={12} className="lucide-inline mt-[3px] shrink-0" aria-hidden="true" />
+      <span className="min-w-0 whitespace-normal break-words" data-testid={`${testId}-text`}>{text}</span>
+    </>
+  )
+}
+
+/** The plain centred line a row with nothing to press draws, as the pinned row
+ *  draws a change that opens nothing. The memories-received row uses it. */
+export function QuietLine({ icon, text, testId }: { icon: LucideIcon; text: string; testId: string }) {
+  return (
+    <div className="flex justify-center px-3 py-1.5" data-testid={`${testId}-row`}>
+      <p className="m-0 inline-flex max-w-full items-start gap-2.5 text-[12px] text-muted">
+        <QuietLineBody icon={icon} text={text} testId={testId} />
+      </p>
     </div>
   )
 }

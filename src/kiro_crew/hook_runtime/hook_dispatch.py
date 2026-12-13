@@ -364,6 +364,7 @@ async def permission_pre_tool_block(
             extra_hooks=spec_hooks,
             extra_hooks_cwd=spec_hooks_cwd,
             extra_hooks_tool_names=spec_names,
+            extra_hooks_tool_id=harness_tool_id or None,
             tool_match_names=match_names,
             acp_session_id=acp_session_id,
         )

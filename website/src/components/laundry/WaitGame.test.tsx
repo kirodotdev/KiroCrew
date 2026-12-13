@@ -78,11 +78,10 @@ describe('WaitGame', () => {
   })
 
   it('labels the game and its controls from the catalog', () => {
-    render(<WaitGame surface="card" />)
+    render(<WaitGame />)
     space()
-    const game = screen.getByRole('group', { name: 'Laundry folding game' })
-    expect(game.getAttribute('style')).toContain('var(--card)')
-    // A visible label that names the game: beside "Updating and restarting…", "Start over" reads as restarting the update.
+    expect(screen.getByRole('group', { name: 'Laundry folding game' })).toBeTruthy()
+    // A visible label that names the game: beside a gateway wait, "Start over" reads as restarting the gateway.
     expect(screen.getByRole('button', { name: 'Reset game' }).textContent).toContain('Reset game')
   })
 
@@ -141,14 +140,10 @@ describe('WaitGame', () => {
     expect(screen.getByText('Drag clothes to the table, tap to fold, drag to the pile.')).toBeTruthy()
   })
 
-  it('offers the game on no wait screen in a window 480 px tall or less, the card or the host cover', () => {
+  it('offers no game in a window 480 px tall or less', () => {
     const query = (matches: boolean) => vi.stubGlobal('matchMedia', (q: string) => ({ matches: matches && q.includes('max-height'), media: q, addEventListener: () => {}, removeEventListener: () => {} }))
     query(true)
-    const { unmount } = render(<WaitGame surface="card" />)
-    space()
-    expect(screen.queryByTestId('wait-game')).toBeNull()
-    unmount()
-    const cover = render(<WaitGame />) // the host cover's game, the same rule
+    const cover = render(<WaitGame />)
     space()
     expect(screen.queryByTestId('wait-game')).toBeNull()
     cover.unmount()
@@ -168,9 +163,9 @@ describe('WaitGame Space handling', () => {
   }
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
-  it('leaves Space alone, unprevented, where the card game is never offered', () => {
+  it('leaves Space alone, unprevented, where the game is never offered', () => {
     vi.stubGlobal('matchMedia', (q: string) => ({ matches: q.includes('max-height'), media: q, addEventListener: () => {}, removeEventListener: () => {} }))
-    render(<WaitGame surface="card" />)
+    render(<WaitGame />)
     expect(press(document.body).defaultPrevented).toBe(false)
     expect(screen.queryByTestId('wait-game')).toBeNull()
   })
@@ -234,11 +229,5 @@ describe('laundry catalog', () => {
       // (en-XA is a generated pseudo-locale: its help text is transliterated, so the label is not found verbatim there.)
       if (!f.endsWith('/en-XA.json')) expect(app.laundry_help.split(app.laundry_reset_game).length - 1, f).toBe(1)
     }
-  })
-
-  it('calls the restarting step by the product\'s word, gateway, in the source catalog', () => {
-    const en = (catalogs['../../i18n/locales/en.manual.json'] ?? {}).app ?? {}
-    expect(en.restarting_server).toMatch(/gateway/i)
-    expect(en.restarting_server).not.toMatch(/server/i)
   })
 })

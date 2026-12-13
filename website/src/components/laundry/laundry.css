@@ -1,7 +1,7 @@
 /* The laundry game (`./engine.ts`). Every rule is scoped to `.laundry-game` so nothing reaches the page around it.
-   `--paper` is the surface the game sits on (set inline by WaitGame: the page or a card), `--ink` the line colour.
+   `--paper` is the page colour the game sits on (the host-offline cover's), `--ink` the line colour.
    No base height: each host sizes the game with its own utility class, so this stylesheet sets none. */
-.laundry-game{container-type:inline-size;--ink:var(--text);position:relative;width:100%;min-height:160px;overflow:hidden;background:var(--paper);color:var(--ink);font:12px/1.4 var(--mono, ui-monospace, monospace);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;outline:none}
+.laundry-game{container-type:inline-size;--paper:var(--bg);--ink:var(--text);position:relative;width:100%;min-height:160px;overflow:hidden;background:var(--paper);color:var(--ink);font:12px/1.4 var(--mono, ui-monospace, monospace);-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;outline:none}
 .laundry-game canvas{position:absolute;left:0;top:0;width:100%;height:100%;display:block;touch-action:none}
 .laundry-game .laundry-caption,.laundry-game .laundry-toast{position:absolute;margin:0;pointer-events:none}
 .laundry-game .laundry-chrome{position:absolute;top:6px;left:8px;right:8px;display:flex;flex-direction:column;align-items:flex-end;gap:4px;pointer-events:none}

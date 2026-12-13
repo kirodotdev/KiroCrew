@@ -103,10 +103,21 @@ _CORE_OWNED_TOP_KEYS: frozenset = frozenset({"voice_reply", "connections", "sel"
 #     GET /api/channels/presets. No SCHEMA_REGISTRY entry.
 _CORE_OWNED_TOP_LIST_KEYS: frozenset = frozenset({"channel_presets"})
 
-#: Kept for the callers and tests that read or patch it. Validation always runs
-#: now: the in-house Draft-07 checker (``config.schema_check``) replaced
-#: jsonschema, which no Kiro Crew process imports any more. ``False`` still turns
-#: validation off, the survival path the tests exercise.
+# Top-level config.json RECORDS this core writes for itself, as opposed to the
+# settings above that an operator writes and a core module reads. Warning
+# "unrecognized" about them is the same false positive -- the product put them
+# there -- but they are kept out of _CORE_OWNED_TOP_KEYS, whose members each
+# name a reader (test_config_core_owned_sections.py pins that). Like those, they
+# round-trip through _extra_sections (they are NOT reserved, which save() drops),
+# and they are excluded only in the shape the writer emits, a JSON object.
+#   * removedTools -- the shipped tools a person removed in the dashboard's Agent
+#     Config tab, written by dashboard/agent_admin/agent_config.py
+#     (``_record_removed_tools``, ``PUT /api/agent/config``).
+_CORE_WRITTEN_TOP_RECORD_KEYS: frozenset = frozenset({"removedTools"})
+
+#: Validation runs through the in-house Draft-07 checker (``config.schema_check``);
+#: jsonschema is not imported. Callers and tests read or patch this flag, and
+#: ``False`` turns validation off, the path the tests exercise.
 _HAS_JSONSCHEMA = True
 
 # Config-validation warnings are part of the loader's observable contract, so
@@ -710,13 +721,16 @@ def validate_config_data(data: dict) -> dict:
     # otherwise lose the one warning that tells the operator it is being ignored.
     # A core-owned section whose reader keeps a list instead
     # (_CORE_OWNED_TOP_LIST_KEYS) is excluded only when its value is a list, for
-    # the same reason.
+    # the same reason. A record this core writes for itself
+    # (_CORE_WRITTEN_TOP_RECORD_KEYS) is excluded only in the object shape its
+    # writer emits.
     known_top_keys = {e.path for e in SCHEMA_REGISTRY if "." not in e.path and e.path != "*"}
     declared_app_keys = set(_APP_OWNED_TOP_KEYS)
     declared_app_keys.update(_installed_extension_config_keys())
     app_owned_sections = {k for k in declared_app_keys if isinstance(data.get(k), dict)}
     core_owned_sections = {k for k in _CORE_OWNED_TOP_KEYS if isinstance(data.get(k), dict)}
     core_owned_lists = {k for k in _CORE_OWNED_TOP_LIST_KEYS if isinstance(data.get(k), list)}
+    core_records = {k for k in _CORE_WRITTEN_TOP_RECORD_KEYS if isinstance(data.get(k), dict)}
     unknown = sorted(
         set(data.keys())
         - known_top_keys
@@ -724,6 +738,7 @@ def validate_config_data(data: dict) -> dict:
         - app_owned_sections
         - core_owned_sections
         - core_owned_lists
+        - core_records
     )
     if unknown:
         logger.warning("Config: unrecognized top-level keys: %s", ", ".join(unknown))
@@ -782,8 +797,9 @@ def validate_config_data(data: dict) -> dict:
     # recognized spelling becomes its bool here, before the type check sees it,
     # and anything else unreadable becomes False. The loader applies the same
     # rule (``fields._coerce_bool``) for a host without ``jsonschema``.
-    if "auto_update" in data and not isinstance(data["auto_update"], bool):
-        data["auto_update"] = _coerce_bool(data["auto_update"], False)
+    for key in ("auto_update", "overnight_update"):
+        if key in data and not isinstance(data[key], bool):
+            data[key] = _coerce_bool(data[key], False)
 
     # 3c. A retired verbosity level is renamed, not rejected: the enum check
     # would otherwise delete it and drop the user back to the verbose default.
@@ -875,6 +891,14 @@ def validate_config_data(data: dict) -> dict:
         memory["inject_lessons_per_turn"] = inject_lessons_per_turn_mode_from(
             memory["inject_lessons_per_turn"]
         )
+    # 3f. A stage whose ``shadow`` mode is gone reads a stored ``shadow`` as its
+    # default, ``enforce``; mapped here so the enum check does not warn on every load.
+    if isinstance(memory, dict):
+        from kiro_crew.config.memory_sections import SHADOW_RETIRED_STAGES
+
+        for name in SHADOW_RETIRED_STAGES:
+            if memory.get(name) == "shadow":
+                memory[name] = "enforce"
 
     # 4. Preserve numeric values written by older config writers.
     _coerce_legacy_numeric_values(data, JSON_SCHEMA)
@@ -882,7 +906,6 @@ def validate_config_data(data: dict) -> dict:
     # 5. Run schema validation (``schema_check``: jsonschema's errors, in its order)
     validator = _schema_validator(JSON_SCHEMA)
     if not validator.is_valid(data):
-        # Collect all errors (including nested ones)
         for err in validator.iter_errors(data):
             dot_path = _dot_path_from_json_path(err.absolute_path)
             if not dot_path:

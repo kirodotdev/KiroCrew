@@ -870,6 +870,7 @@ _CLIENT_OWNERS: tuple[str, ...] = (
     "kiro_crew.acp.client_turn_control",
     "kiro_crew.acp.client_native_children",
     "kiro_crew.acp.client_start",
+    "kiro_crew.acp.client_new_conversation_base",
     "kiro_crew.acp.client_claude_mode_seams",
     "kiro_crew.acp.client_turn",
     "kiro_crew.acp.client_new_conversation",

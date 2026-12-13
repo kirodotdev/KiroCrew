@@ -5,9 +5,11 @@
 ``test_computer_use_snapshot_macos_tree_content.py`` import what they use from here by
 name: the ``fakes`` fixture, which installs the fake frameworks from
 ``test_computer_use_ffi.py`` as if on macOS with the Electron opt-in wait and poll zeroed;
-the ``_APP`` target; ``_req``, which builds a ``SnapshotRequest``; and ``_stage_window``,
+the ``_APP`` target; ``_req``, which builds a ``SnapshotRequest``; ``_stage_window``,
 ``_stage_element`` and ``_frame``, which stage a window, its elements and their
-``AXValue``-boxed frames. Because ``fakes`` replaces ``ctypes.CDLL`` and ``find_library``,
+``AXValue``-boxed frames; and ``_stage_scroll_bar``, the scroll area whose bar the
+macOS scroll presses (``test_computer_use_macos_scroll_effect.py`` uses it too).
+Because ``fakes`` replaces ``ctypes.CDLL`` and ``find_library``,
 ``test_darwin_libc_handle_ratchet.py`` requires this module to carry the
 ``fresh_darwin_libc_handles`` ``pytestmark`` as well. This module is never collected, so
 the reset runs through the same mark in each test file. It is a plain module, not a
@@ -31,11 +33,11 @@ import pytest
 # broke on the 3.10 shard. pytest inserts each test file's directory on
 # ``sys.path`` (rootdir-relative ``consider_namespace_packages``-free import mode),
 # so the bare module name is the form that always resolves.
-from test_computer_use_ffi import _H_ELEMENT, _Fakes, _in_dll
+from test_computer_use_ffi import _H_ELEMENT, _FakeFn, _Fakes, _in_dll
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import macos_ffi, permissions
-from kiro_crew.computer_use.types import AppRef, SnapshotRequest
+from kiro_crew.computer_use import macos_driver, macos_ffi, permissions, snapshot_macos
+from kiro_crew.computer_use.types import AppRef, ElementRec, SnapshotRequest
 
 # This file replaces ctypes.CDLL, find_library or a cached libc handle for a test,
 # so the shared macOS handle caches are put back after each one (see conftest.py).
@@ -160,3 +162,105 @@ def _req(**kw) -> SnapshotRequest:
     base = dict(max_nodes=200, max_depth=32, text_limit=500, want_image=False)
     base.update(kw)
     return SnapshotRequest(**base)
+
+
+def _stage_scroll_bar(
+    fakes: _Fakes,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    position: float,
+    enabled: bool = True,
+    moves: bool = True,
+    stale_reads: int = 0,
+    max_moves: int = 99,
+    unreadable_from: "int | None" = None,
+    ax_pages: int = 0,
+    refusal_moves_to: "float | None" = None,
+) -> "tuple[ElementRec, list[int]]":
+    """A TextEdit-shaped scroll area: its AX scroll action is refused, and its
+    vertical bar exposes both page areas. Each accepted increment press moves the
+    bar 0.6 toward the end when *moves*, so a long request reaches the bottom.
+    The bar's AXValue keeps reporting the old position for *stale_reads* reads
+    after each press, as an animated scroll does on a real Mac. From the
+    *unreadable_from*-th press on (``0``: from the start) the bar answers every
+    AXValue read with an AX error, as a bar that reports no position does. The
+    scroll area accepts its AX scroll action for the first *ax_pages* pages, each
+    taking the bar to the end, and refuses it after that. With *refusal_moves_to*
+    set, each refusal also moves the bar there first, as a real AXScrollArea reset
+    its view to the top when it refused AXScrollDownByPage.
+
+    Returns the scroll area's record and the page-area handles pressed, in order.
+    """
+    monkeypatch.setattr(macos_driver, "_SCROLL_SETTLE_INTERVAL_SECS", 0.0)
+    area, bar = fakes.new_element(), fakes.new_element()
+    increment, decrement = fakes.new_element(), fakes.new_element()
+    _stage_window(
+        fakes,
+        children=[
+            {
+                "handle": area,
+                "role": "AXScrollArea",
+                "frame": (100.0, 200.0, 400.0, 300.0),
+                "children": [
+                    {
+                        "handle": bar,
+                        "role": "AXScrollBar",
+                        "children": [
+                            {"handle": increment, "role": "AXButton", "subrole": "AXIncrementPage"},
+                            {"handle": decrement, "role": "AXButton", "subrole": "AXDecrementPage"},
+                        ],
+                    }
+                ],
+            }
+        ],
+        bounds=(50.0, 60.0, 800.0, 600.0),
+    )
+    fakes.ax.attrs[(area, "AXVerticalScrollBar")] = bar
+    fakes.ax.attrs[(bar, "AXEnabled")] = fakes.new_bool(enabled)
+    fakes.ax.attrs[(bar, "AXValue")] = fakes.new_number(position)
+    if unreadable_from == 0:
+        fakes.ax.attrs[(bar, "AXValue")] = macos_ffi.AX_ERR_NO_VALUE
+    for action in ("AXScrollDownByPage", "AXScrollUpByPage"):
+        fakes.ax.perform_results[(area, action)] = macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED
+    presses: list[int] = []
+    pending: dict[str, float | int] = {}
+    perform = fakes.ax.AXUIElementPerformAction
+    copy_attr = fakes.ax.AXUIElementCopyAttributeValue
+    ax_left = [ax_pages]
+
+    def press(elem, name_ref):
+        identity = fakes.heap.identity(elem)
+        if identity == area and ax_left[0]:
+            ax_left[0] -= 1
+            fakes.ax.attrs[(bar, "AXValue")] = fakes.new_number(1.0)
+            return macos_ffi.AX_ERR_SUCCESS
+        if identity == area and refusal_moves_to is not None:
+            fakes.ax.attrs[(bar, "AXValue")] = fakes.new_number(refusal_moves_to)
+        result = perform(elem, name_ref)
+        if identity in (increment, decrement) and moves:
+            presses.append(identity)
+            if unreadable_from is not None and len(presses) >= unreadable_from:
+                fakes.ax.attrs[(bar, "AXValue")] = macos_ffi.AX_ERR_NO_VALUE
+                return result
+            if len(presses) > max_moves:
+                return result
+            current = fakes.heap.payload(fakes.ax.attrs[(bar, "AXValue")])
+            value = min(1.0, current + 0.6) if identity == increment else max(0.0, current - 0.6)
+            pending.update(value=value, stale=stale_reads)
+        return result
+
+    def read(elem, key, out_ref):
+        if fakes.heap.identity(elem) == bar and fakes.heap.payload(key) == "AXValue" and pending:
+            if pending["stale"]:
+                pending["stale"] -= 1
+            else:
+                fakes.ax.attrs[(bar, "AXValue")] = fakes.new_number(pending.pop("value"))
+                pending.clear()
+        return copy_attr(elem, key, out_ref)
+
+    fakes.ax.AXUIElementPerformAction = _FakeFn(press)
+    fakes.ax.AXUIElementCopyAttributeValue = _FakeFn(read)
+    rec = next(
+        r for r in snapshot_macos.build_snapshot(_APP, _req()).elements if r.role == "AXScrollArea"
+    )
+    return rec, presses

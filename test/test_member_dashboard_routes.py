@@ -319,7 +319,7 @@ async def test_a_live_dashboard_comes_back_with_its_values_filled_in(monkeypatch
         def __init__(self, slot, unit="", panel_record=None):
             self.slot = slot
 
-        def subscribe(self, manifest):
+        def subscribe(self, manifest, agentic=False):
             return []
 
         def read(self, manifest, agentic=None):
@@ -393,6 +393,32 @@ def test_no_worker_session_key_survives_the_render_mask():
     # A control: the mask is not simply blanking the payload.
     assert item["events"][1]["text"] == "all green"
     assert item["id"] == "it_1"
+
+
+def test_the_page_mask_asks_the_redactor_once_per_distinct_string(monkeypatch):
+    """A board repeats the same keys and words on every item, so the mask asks the
+    redactor about each distinct string once, and still redacts every occurrence."""
+    secret = github_classic()
+    asked: "list[str]" = []
+
+    def counted(text: str) -> str:
+        asked.append(text)
+        return redact_via_context(text)
+
+    from kiro_crew.dashboard.handlers import member_dashboard_page_safe
+
+    monkeypatch.setattr(member_dashboard_page_safe, "redact_via_context", counted)
+    items = [
+        {"item_id": f"it_{n % 5}", "state": "open", "events": [{"kind": "report", "text": secret}]}
+        for n in range(40)
+    ]
+
+    masked = routes._page_safe({"items": items})
+
+    assert len(asked) == len(set(asked)), "a string was redacted more than once"
+    assert secret not in json.dumps(masked)
+    assert len(masked["items"]) == 40
+    assert masked["items"][7]["item_id"] == "it_2"
 
 
 class _Slots:
@@ -543,7 +569,7 @@ async def test_a_stale_copy_is_still_composed_with_its_values(monkeypatch, tmp_p
         def __init__(self, slot, unit="", panel_record=None):
             self.slot = slot
 
-        def subscribe(self, manifest):
+        def subscribe(self, manifest, agentic=False):
             return []
 
         def read(self, manifest, agentic=None):
@@ -1626,7 +1652,7 @@ class TestThePageIsToldWhenThePersonLastSpoke:
             def __init__(self, slot, unit="", panel_record=None):
                 pass
 
-            def subscribe(self, manifest):
+            def subscribe(self, manifest, agentic=False):
                 return []
 
             def read(self, manifest, agentic=None):

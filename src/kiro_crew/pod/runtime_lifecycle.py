@@ -344,8 +344,7 @@ def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
             return _stop_pod_windows(cfg, name)
         # A unit installed by an OLDER build still carries the destructive
         # ExecStopPost, and `systemctl stop` runs it before our drain — deleting
-        # the HOME under the pod's own live processes, which is the exact defect
-        # this path exists to remove. Refresh BEFORE stopping: daemon-reload
+        # the HOME under the pod's own live processes. Refresh BEFORE stopping: daemon-reload
         # re-parses the fragment for an already-running unit, and the stop job has
         # not started yet, so the refreshed (hookless) definition is what runs.
         #
@@ -355,10 +354,9 @@ def stop_pod(cfg: PodConfig, name: str) -> subprocess.CompletedProcess:
         # directives can leave the stop timeout unbounded by our wait.
         # An unanswerable hook query counts as "hook present".
         #
-        # Refuse rather than proceed when the reload fails. Proceeding would mean
-        # knowingly triggering the hook-races-live-processes defect this change
-        # removes, on the argument that the HOME is being deleted anyway — the
-        # same reasoning the fix rejects. A pod left running after a loud,
+        # Refuse rather than proceed when the reload fails. Proceeding would
+        # knowingly let the hook race the pod's live processes, and that the HOME
+        # is being deleted anyway does not justify it. A pod left running after a loud,
         # retryable failure is the safer end state.
         if loaded_teardown_hook(cfg, name) is not False or not unit_mod.unit_is_current(cfg):
             refused = _refresh_stale_unit(cfg)

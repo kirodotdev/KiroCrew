@@ -25,6 +25,8 @@ import { safeGetItem, safeRemoveItem, safeSetItem } from '../utils/safeStorage'
 import { LINUX_SANDBOX_GUIDE_URL } from '../utils/docsLink'
 import { Btn, Card, SendBtn } from './ui'
 import ErrorNotice from './ErrorNotice'
+import { outsideAppSaveFailureText } from '../api/apiError'
+import RevealOnShow from './RevealOnShow'
 import KasLoginGate from './KasLoginGate'
 import { KiroInstallCommands, knownPlatform } from './agentHarness/KiroInstallCommands'
 import FirstRunSignInHold, { useFirstRunSignInHold } from './FirstRunSignInHold'
@@ -789,13 +791,15 @@ function OtherCodingAgents({
       && !workloadPodNoSandbox(status, configuredProbe.id)))
   const [picked, setPicked] = useState<string | null>(null)
   // Resolved every render, like Settings → Agent Harness's highlight: the list arrives
-  // after first paint, so seeding state would pin the choice to a guess.
+  // after first paint, so seeding state would pin the choice to a guess. With
+  // none configured, picked or able to start, no row is selected: preselecting
+  // one that cannot start offers a Use button the user cannot press.
   const shownId =
     picked !== null && others.some(b => b.id === picked)
       ? picked
       : others.some(b => b.id === configuredOther)
         ? configuredOther
-        : (others.find(b => configuredBackendCanStart(status, b))?.id ?? others[0]?.id ?? '')
+        : (others.find(b => configuredBackendCanStart(status, b))?.id ?? '')
   const shown = others.find(b => b.id === shownId)
 
   const switchMut = useMutation({
@@ -840,9 +844,12 @@ function OtherCodingAgents({
   // notice names the button that retries it — "Use {{name}}" or "Use Kiro CLI
   // instead" — the way the recheck notice names Check again: a bare "Try
   // again" pointed at a control this screen does not have.
+  // A refusal with a way forward (config.json unreadable, a change waiting for
+  // review) says what to do in the sentence, with no link: this screen is drawn
+  // before the app, so a link would reopen it. The Use button stays the retry.
   const switchErrorFor = (backend: string): string | null =>
     switchMut.isError && switchMut.variables === backend
-      ? (markerWriteError
+      ? outsideAppSaveFailureText(switchMut.error, markerWriteError
         ?? (backend === KIRO_BACKEND
           ? i18nT('components.kiroPrerequisiteGate.could_not_switch_to_kiro')
           : i18nT('components.kiroPrerequisiteGate.could_not_save_agent_choice', { name })))
@@ -1066,18 +1073,27 @@ function OtherCodingAgents({
                               Use button above is the retry, so the notice sits in
                               this row beside it; at the foot of the list it would
                               read as a verdict on whichever row is open. */}
-                          <ErrorNotice
-                            className="text-xs"
-                            message={switchErrorFor(shown.id)}
-                            testId="other-agent-switch-error"
-                          />
+                          {/* The row sits low in the panel's scroll region, so a
+                              notice that appears after the press would be below
+                              the fold: RevealOnShow brings it whole into view. */}
+                          <RevealOnShow when={switchErrorFor(shown.id) ? switchMut.error : null}>
+                            <ErrorNotice
+                              className="text-xs"
+                              message={switchErrorFor(shown.id)}
+                              testId="other-agent-switch-error"
+                              // Closing it keeps the retry: the Use button stays.
+                              onDismiss={() => switchMut.reset()}
+                            />
+                          </RevealOnShow>
                           {/* No hand-off: preserve the unsaved agent choice; this
                               setup gate also hides the chat the hand-off would open. */}
-                          <ErrorNotice
-                            className="text-xs"
-                            message={recheckErrorFor(shown.id, name)}
-                            testId="other-agent-recheck-error"
-                          />
+                          <RevealOnShow when={recheckErrorFor(shown.id, name) ? recheckMut.error : null}>
+                            <ErrorNotice
+                              className="text-xs"
+                              message={recheckErrorFor(shown.id, name)}
+                              testId="other-agent-recheck-error"
+                            />
+                          </RevealOnShow>
                         </>
                       )}
                     </AgentPickerRow>
@@ -1111,7 +1127,7 @@ function OtherCodingAgents({
  * configured backend. The effect never auto-retries; only this button does, so
  * the one-POST-per-flip behaviour is preserved.
  */
-function SetupMarkerWriteNotice({
+export function SetupMarkerWriteNotice({
   failed,
   retrying,
   message,
@@ -1125,11 +1141,13 @@ function SetupMarkerWriteNotice({
   const [dismissed, setDismissed] = useState(false)
   // A dismissal answers the failure the user saw, not every future one, so a
   // genuinely NEW failure re-opens the notice — `failed` only goes false→true
-  // on a fresh error (a retry that failed again). A re-render with the same
-  // error does not, so a dismissed notice stays dismissed.
-  useEffect(() => {
+  // on a fresh error (a retry that failed again). The reset is set while
+  // rendering, so a Dismiss made once that render commits is not undone.
+  const [wasFailed, setWasFailed] = useState(failed)
+  if (wasFailed !== failed) {
+    setWasFailed(failed)
     if (failed) setDismissed(false)
-  }, [failed])
+  }
   if (!failed || dismissed) return null
   return (
     // The wrapper spans the viewport but is click-through (`pointer-events-none`)
@@ -1364,10 +1382,21 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
   }
   // LTS build, nobody signed in: the gateway is a sign-in-only app that
   // serves Crew's own sign-in and nothing else. Once a sign-in lands it says so
-  // (`lts_signed_in_restart`) and exits; the user starts Kiro Crew again.
+  // (`lts_signed_in_restart`) and exits; the user starts Kiro Crew again. In the
+  // desktop app (`lts_restarting`) the app starts it again and reloads this window.
   if (signInOnly) {
     const starting = i18nT('components.kiroPrerequisiteGate.your_crew_is_almost_ready')
     const aside = i18nT('components.kiroPrerequisiteGate.lts_sign_in_aside')
+    const spinner = (
+      <SetupShell asideHeadline={starting} asideBody={aside}>
+        <div role="status" aria-label={starting} className="flex justify-center">
+          <Loader2 className="h-6 w-6 animate-spin text-muted" aria-hidden="true" />
+        </div>
+      </SetupShell>
+    )
+    if (prerequisite?.lts_signed_in_restart === true && prerequisite.lts_restarting === true) {
+      return spinner
+    }
     // Shown outside KasLoginGate, whatever it last read, so a sign-in made
     // elsewhere (the CLI) still reaches it; the cached status keeps it on screen
     // after the sign-in app has exited.
@@ -1397,13 +1426,11 @@ export default function KiroPrerequisiteGate({ children }: { children: ReactNode
         </SetupShell>
       )
     }
+    // A lapsed sign-in is still stored, so the sign-in status reads as signed in:
+    // open the form over it rather than wait on a sign-in that cannot work.
     return (
-      <KasLoginGate organisationOnly>
-        <SetupShell asideHeadline={starting} asideBody={aside}>
-          <div role="status" aria-label={starting} className="flex justify-center">
-            <Loader2 className="h-6 w-6 animate-spin text-muted" aria-hidden="true" />
-          </div>
-        </SetupShell>
+      <KasLoginGate organisationOnly startInReauth={prerequisite?.lts_sign_in_lapsed === true}>
+        {spinner}
       </KasLoginGate>
     )
   }

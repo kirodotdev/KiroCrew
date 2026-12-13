@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import ReportProblemCard from './ReportProblemCard'
 import { api } from '../../api/client'
+import { i18nT } from '../../i18n/t'
 
 vi.mock('../../api/client', () => ({
   api: {
@@ -44,6 +45,16 @@ describe('ReportProblemCard', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     brandingEnv.directLocal = true
+  })
+
+  it('keeps what the report sends visible on the card, not behind an info button', () => {
+    renderCard()
+    // The report sends data off this computer, so that line is body text.
+    const blurb = screen.getByTestId('report-problem-blurb')
+    expect(blurb.textContent).toBe(i18nT('pages.settings.reportProblemCard.blurb'))
+    expect(blurb.closest('.sr-only')).toBeNull()
+    expect(blurb.closest('[data-settings-hint]')).toBeNull()
+    expect(screen.queryByRole('button', { name: i18nT('components.infoTip.more_information') })).toBeNull()
   })
 
   it('opens the modal from the Report a Problem button', () => {

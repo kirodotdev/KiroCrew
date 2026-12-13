@@ -21,7 +21,8 @@ window loads, and ``slot_transcript._parse_options``):
 
 The person answering clears them by construction. A row a human send path
 marked (``history.HUMAN_TURN_META_KEY`` -- a typed message, an ``[OPTIONS]``
-chip pressed in the chat, a steer the person did not take back) ends the walk, and so does a change card the
+chip pressed in the chat, a steer the person did not take back) ends the walk, as
+does a note a follow-up note chip wrote (``meta.optionAction``), and so does a change card the
 person pressed in that thread (applied, partly applied, failed on apply, or
 declined): a crewmate question asked before that press is answered by it, the
 way a typed reply answers every question above it. An answered card leaves the
@@ -44,7 +45,7 @@ from kiro_crew.crew_log.entry_types import (
     CREWMATE_TEXT_LIMIT,
     CREWMATE_WAITING_LIMIT,
 )
-from kiro_crew.dashboard.slot_row_memo import is_posted_note_row
+from kiro_crew.dashboard.slot_row_memo import is_option_note_row, is_posted_note_row
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.imessage.plaintext import _grapheme_boundary
@@ -92,6 +93,10 @@ def _option_items(rows: list[dict[str, Any]], answered_at: float = 0.0) -> list[
             and meta.get(HUMAN_TURN_META_KEY) is True
             and not is_retracted_steer_row(row)
         ):
+            return []
+        # A note a follow-up note chip wrote is the person's pick, as the chip bar
+        # and the sidebar's badge read it (``slot_row_memo.is_option_note_row``).
+        if is_option_note_row(row):
             return []
         if answered_at and _seconds(row.get("ts")) <= answered_at:
             return []
@@ -204,7 +209,8 @@ def pending_options(rows: list[dict[str, Any]]) -> str | None:
         raw = row.get("meta")
         meta: dict[str, Any] = raw if isinstance(raw, dict) else {}
         # A live Stop card carries its kind only in ``cls``; the shared check reads both.
-        if role in ("user", "queued") or is_stop_event_row(row):
+        # A note chip's pick answers the offer above it, as the chip bar reads it.
+        if role in ("user", "queued") or is_stop_event_row(row) or is_option_note_row(row):
             return ""
         note = is_posted_note_row(row)
         speech = role == "assistant" and not is_system_notice(role, meta)

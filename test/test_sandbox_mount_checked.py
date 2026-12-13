@@ -469,9 +469,11 @@ _CHECKED_RAW_MOUNTS = {
 #: of a read-only window, the nested re-mask that
 #: re-hides a masked leaf sitting INSIDE such a window, sensitive files and the read-only
 #: seal on an unreadable mask, ~/.ssh, the self-bind that pins a seal's parent, the
-#: recursive bind that puts a sealed root back on top of a mask that contains it, and the
-#: read-only bind that closes a sealed root's stand-in entry on a host-visible root.
-_GUARDED_SITES = 16
+#: recursive bind that puts a sealed root back on top of a mask that contains it, the
+#: read-only bind that closes a sealed root's stand-in entry on a host-visible root, and
+#: the bind that covers a staging mount the container will not detach, and the bind
+#: that hides each session bus socket.
+_GUARDED_SITES = 18
 
 _EXPECTED_SITES = (_PERMITTED_RAW_MOUNTS, _CHECKED_RAW_MOUNTS, _GUARDED_SITES)
 

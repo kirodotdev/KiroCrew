@@ -1009,7 +1009,7 @@ class TestAsyncToThread:
         pipeline = MagicMock()
         pipeline._dedup_enabled = False
         fw = FolderWatcher(store, pipeline)
-        monkeypatch.setattr(fw, "_walk", lambda *a, **kw: [(str(note), 1.0)])
+        monkeypatch.setattr(fw, "_walk", lambda *a, **kw: [(str(note), 2.0)])
         monkeypatch.setattr(
             fw,
             "_load_state",

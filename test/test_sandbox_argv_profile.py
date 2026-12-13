@@ -11,6 +11,7 @@ import asyncio
 import errno
 import os
 import stat
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -28,6 +29,7 @@ from kiro_crew.sandbox import (
     detect_backend,
     wrap_argv,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # Several tests of this suite spawn real child interpreters (subprocess.run([sys.executable,
 # ...])); every part of it pins itself to the same dedicated xdist worker so concurrent
@@ -207,6 +209,122 @@ class TestBuildSeatbeltProfile:
         home = str(Path.home())
         for d in _STRICT_DIRS:
             assert os.path.join(home, d) in profile
+
+    @pytest.mark.parametrize("level", ["standard", "cc", "strict"])
+    def test_the_folder_above_a_masked_tree_cannot_be_renamed(self, level, monkeypatch, tmp_path):
+        """``~/.config``, the folder above the masked ``gcloud`` tree, takes a write guard."""
+        home = tmp_path / "home"
+        (home / ".config").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(level)
+
+        assert f'(deny file-write* (literal "{home / ".config"}"))' in profile
+
+    def test_a_missing_parent_is_not_guarded(self, monkeypatch, tmp_path):
+        """A parent that does not exist yet stays creatable by the child."""
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile("standard")
+
+        assert f'(deny file-write* (literal "{home / ".config"}"))' not in profile
+
+    def test_a_lifted_tree_leaves_its_parent_renameable(self, monkeypatch, tmp_path):
+        """A tree the spawn lifts has no read deny, so its parent takes no rename guard."""
+        home = tmp_path / "home"
+        (home / ".config" / "gcloud").mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(
+            "standard", extra_visible_dirs=(str(home / ".config" / "gcloud"),)
+        )
+
+        assert f'(deny file-read* (subpath "{home / ".config" / "gcloud"}"))' not in profile
+        assert f'(deny file-write* (literal "{home / ".config"}"))' not in profile
+
+    def test_a_hidden_sibling_keeps_the_shared_parent_guarded(self, monkeypatch, tmp_path):
+        """``~/.config`` stays guarded while ``gh`` beside a lifted ``gcloud`` is hidden."""
+        home = tmp_path / "home"
+        (home / ".config" / "gcloud").mkdir(parents=True)
+        (home / ".config" / "gh").mkdir()
+        monkeypatch.setenv("HOME", str(home))
+
+        profile = _build_seatbelt_profile(
+            "strict", extra_visible_dirs=(str(home / ".config" / "gcloud"),)
+        )
+
+        assert f'(deny file-read* (subpath "{home / ".config" / "gcloud"}"))' not in profile
+        assert f'(deny file-read* (subpath "{home / ".config" / "gh"}"))' in profile
+        assert f'(deny file-write* (literal "{home / ".config"}"))' in profile
+
+    @pytest.mark.parametrize("guarded", [True, False], ids=["with_deny_rule", "without_deny_rule"])
+    def test_the_kernel_refuses_to_rename_the_folder_above_a_masked_tree(
+        self, guarded, monkeypatch, tmp_path
+    ):
+        """Run the rendered profile under the real ``sandbox-exec`` (macOS only).
+
+        With the product's profile, ``mv ~/.config ~/.config2`` fails and leaves the folder
+        in place, while creating and writing inside ``~/.config`` still works. The
+        ``without_deny_rule`` case drops the one ``deny file-write*`` rule this change adds
+        and shows the rename then succeeds, so the first case does not pass by accident.
+        Only a temporary HOME is used.
+        """
+        if sys.platform != "darwin":
+            pytest.skip("needs macOS sandbox-exec")
+        # On a GitHub macOS runner a missing or refused sandbox-exec fails the test, so a
+        # green shard means the kernel ran it and not that it was skipped.
+        on_ci = os.environ.get("GITHUB_ACTIONS") == "true"
+        if not os.path.exists("/usr/bin/sandbox-exec"):
+            if on_ci:
+                pytest.fail("the macOS runner has no /usr/bin/sandbox-exec")
+            pytest.skip("needs macOS sandbox-exec")
+        probe = subprocess.run(
+            ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode != 0:
+            if on_ci:
+                pytest.fail(f"sandbox-exec cannot apply a profile on the runner: {probe.stderr!r}")
+            pytest.skip("already inside a sandbox: sandbox_apply is refused")
+        # Seatbelt matches the resolved path, and macOS temp dirs sit behind a symlink.
+        home = (tmp_path / "home").resolve()
+        creds = home / ".config" / "gcloud" / "creds"
+        creds.parent.mkdir(parents=True)
+        creds.write_text("secret")
+        monkeypatch.setenv("HOME", str(home))
+        rule = f'(deny file-write* (literal "{home / ".config"}"))'
+
+        profile = _build_seatbelt_profile("standard")
+        assert rule in profile
+        if not guarded:
+            profile = profile.replace(rule, "")
+            assert rule not in profile
+
+        def run(*cmd: str) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.run(
+                ["/usr/bin/sandbox-exec", "-p", profile, *cmd],
+                capture_output=True,
+                check=False,
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
+
+        moved = run("/bin/mv", str(home / ".config"), str(home / ".config2"))
+        if guarded:
+            assert moved.returncode != 0, moved.stderr
+            assert creds.read_text() == "secret"
+            assert not (home / ".config2").exists()
+        else:
+            assert moved.returncode == 0, moved.stderr
+            assert (home / ".config2" / "gcloud" / "creds").exists()
+            (home / ".config2").rename(home / ".config")
+        made = run("/bin/mkdir", str(home / ".config" / "x"))
+        assert made.returncode == 0, made.stderr
+        wrote = run("/bin/sh", "-c", f": > '{home / '.config' / 'x' / 'f'}'")
+        assert wrote.returncode == 0, wrote.stderr
+        assert (home / ".config" / "x" / "f").exists()
 
     def test_strict_denies_ssh_write(self):
         profile = _build_seatbelt_profile("strict")

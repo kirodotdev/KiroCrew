@@ -76,8 +76,7 @@ An app's own calls back to its server go through the engine, with no permission
 prompt, like a web page calling its own backend: the server decides which tools
 an app may call (`_meta.ui.visibility`), and your organization's MCP policy still
 applies. If the chat's agent is not running when an app calls its server, the app
-is told to send a message in the chat to resume it. KAS sessions in a Kiro cloud
-sandbox do not render apps from the engine's servers.
+is told to send a message in the chat to resume it.
 
 When a sub-agent the engine runs (the **KAS sub-agents** feature preview) calls a
 tool that has an app, the app appears in the chat among the turn's steps, above
@@ -376,7 +375,7 @@ app HTML is **server-controlled code running in your dashboard**.
   never reads the payload file — only deterministic code does.
 - **Missing, corrupt, or oversized spool files are tolerated**, so a bad payload
   cannot crash a turn.
-- **The dashboard CSP allows `https://esm.sh`.** `srcdoc` iframes inherit the parent's CSP header, and apps commonly load their module graph from esm.sh via importmap — without that allowance the app's scripts never execute and you get a blank frame.
+- **The app document is served, not inline.** The dashboard stashes the app's HTML and loads it from a single-use `/sandbox-doc/` URL whose CSP header carries the app's frame grants and, as a second policy, the dashboard's own CSP. That second policy allows `https://esm.sh`, which apps commonly load their module graph from via importmap — without that allowance the app's scripts never execute and you get a blank frame.
 - **Per-app CSP is additive and sanitized.** Resource metadata can request `resourceDomains`, `connectDomains`, `frameDomains`, and `baseUriDomains`; the host accepts only `https://` origin tokens, emits a CSP meta tag before app HTML, and otherwise starts from a deny-by-default policy. Web Workers created from `blob:` URLs are always allowed (`worker-src 'self' blob:`); remote worker scripts are not. The parent response CSP can only further restrict that policy.
 - The host declares a limited capability set to the app (`serverTools`,
   `openLinks`, and `message` for text-only `ui/message`). Link opening is gated

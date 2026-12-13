@@ -75,10 +75,12 @@ from kiro_crew.acp.types import (
     OWN_STEERING_REQUEST_METHODS,
     STEERING_ANSWER_WAIT_SECS,
     STEERING_INJECTED,
+    STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_outcome,
@@ -181,7 +183,7 @@ GOOSE_TESTED_RANGE = ((1, 61, 0), (1, 62, 0))
 CODEX_ACP_TESTED_VERSION = "2.12.1"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
-#: The pi-acp release the same lane pins (spawning pi 1.6.1), which the live pi captures
+#: The pi-acp release the same lane pins (spawning pi 1.7.0), which the live pi captures
 #: report. It is 0.0.x, where each patch can break, so the range is that release.
 PI_ACP_TESTED_VERSION = "0.0.35"
 PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
@@ -733,6 +735,17 @@ def _steering_waiters(self: AcpClient) -> dict[int, "asyncio.Future[Any]"]:
     return waiters
 
 
+def _steering_request_texts(self: AcpClient) -> dict[int, tuple[int, str]]:
+    """``(turn request id, wrapped text)`` of each unanswered steering request, by
+    request id. Created on first use so a client built without ``__init__`` (test
+    doubles) has one."""
+    texts = getattr(self, "_steering_request_text_map", None)
+    if texts is None:
+        texts = {}
+        self._steering_request_text_map = texts
+    return texts
+
+
 def _unanswered_steering_ids(self: AcpClient) -> set[int]:
     """Ids of steering requests whose answer has not been read yet. Created on
     first use so a client built without ``__init__`` (test doubles) has one."""
@@ -756,6 +769,17 @@ def _settle_steering_answer(self: AcpClient, msg: JsonRpcMessage) -> bool:
     answer = waiters.pop(msg.id, None)
     if answer is None:
         return False
+    sent = self._steering_request_texts().pop(msg.id, None)
+    if (
+        sent is not None
+        and msg.error is None
+        and sent[0] == self._steering_turn_req
+        and not self._turn_done.is_set()
+        and steering_outcome(msg.result) == STEERING_INJECTED
+    ):
+        # Noted where the one reader reads it, so the frames this turn reads next
+        # are the adapter's output after it (``ClaudeSteerRuns``).
+        claude_steer_runs(self).landed(sent[1])
     if not answer.done():
         if msg.error is not None:
             answer.set_exception(AcpError("steering request refused"))
@@ -952,11 +976,13 @@ async def _send_steering_request(self: AcpClient, aimed_at: int, text: str) -> b
     answer: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     sent: list[int] = []
     unanswered = self._unanswered_steering_ids()
+    texts = self._steering_request_texts()
 
     def _register(request_id: int) -> None:
         sent.append(request_id)
         waiters[request_id] = answer
         unanswered.add(request_id)
+        texts[request_id] = (aimed_at, wrap_user_message(text))
 
     turn_done = self._turn_done
     batch_guard.note_prompt(getattr(self, "_batch_window", None), text)
@@ -983,6 +1009,7 @@ async def _send_steering_request(self: AcpClient, aimed_at: int, text: str) -> b
         # Every exit stops waiting, so a late answer is skipped as stray.
         if sent:
             waiters.pop(sent[0], None)
+            texts.pop(sent[0], None)
             if answer.done():
                 unanswered.discard(sent[0])
     if not answer.done() or answer.cancelled():
@@ -1032,12 +1059,16 @@ async def _await_steering_answer(
 
 
 def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal: Any) -> list[str]:
-    """Echo text for the steers accepted into turn *req_id*, at a clean end only.
+    """Echo text for the steers accepted into turn *req_id* that the turn ran.
 
     claude-agent-acp settles a steered turn only once a result answers the
     steer, so a turn that ends with ``end_turn``, uncancelled and unrefused,
-    has run every steer it accepted. On any other ending nothing is reported
-    and the caller's pending entry for each is queued instead. The turn
+    has run every steer it accepted. A Stop (a cancel, or a ``cancelled``
+    stop reason) reports the accepted steers a model cycle had already started
+    on (:class:`ClaudeSteerRuns`): those are in Claude Code's conversation, and
+    queueing one again would run it twice. On any other ending nothing is
+    reported, and the caller's pending entry for each steer not reported is
+    queued instead. The turn
     stops taking steers here, before its terminal is yielded, so a steer
     answered after this point is not accepted into a turn that has ended. A
     steer still held here was never sent, so it is dropped and queued the same
@@ -1045,6 +1076,9 @@ def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal:
     """
     accepted = getattr(self, "_steers_accepted", None) or []
     self._steers_accepted = []
+    ran = claude_steer_runs(self).take(
+        wrapped for aimed_at, wrapped in accepted if aimed_at == req_id
+    )
     unresolved = self._held_steer_writes()
     self._held_steer_unsent().update(
         text for _, text in self._held_steers() if text not in unresolved
@@ -1052,7 +1086,11 @@ def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal:
     self._steers_held = []
     if self._steering_turn_req == req_id:
         self._steering_turn_req = None
-    if self._cancelled or refusal or reason != STOP_REASON_END_TURN:
+    if refusal:
+        return []
+    if self._cancelled or reason == STOP_REASON_CANCELLED:
+        return ran
+    if reason != STOP_REASON_END_TURN:
         return []
     return [wrapped for aimed_at, wrapped in accepted if aimed_at == req_id]
 

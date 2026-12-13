@@ -31,6 +31,8 @@ agent, which is not read from a file, sets it ``true``.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from collections.abc import Iterable, Mapping
@@ -377,6 +379,13 @@ def stamp_settings_mcp(
     stamp = {
         "timeout": _default_timeout_ms(work_dir),
         "fileServers": {name: _glob_disabled_tools(entry) for name, entry in files.items()},
+        # The whole entries KAS reads from these files itself, as a digest: a live
+        # MCP re-inject compares the stamp (``acp.mcp_projection_fingerprint``), and
+        # a change in a file the engine reads on load must make it differ. A digest,
+        # never the entries, because an entry's env may hold a secret.
+        "filesDigest": hashlib.sha256(
+            json.dumps(files, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+        ).hexdigest(),
         "declared": sorted(n for n in declared if isinstance(n, str)),
         "legacy": legacy_mcp_json,
         "optedIn": opted_in,
@@ -475,6 +484,38 @@ def without_excluded_stubs(servers: list[Any], agents: Any) -> list[Any]:
         f" (+{more} more)" if more > 0 else "",
     )
     return [e for e in servers if not (isinstance(e, dict) and e.get("name") in dropped)]
+
+
+def inherited_servers(agent: Mapping[str, Any], work_dir: str | Path | None) -> dict[str, Any]:
+    """The mcp.json entries the engine starts for stamped *agent* from the settings
+    files themselves: not declared by the agent, and not excluded whole. Blocking.
+
+    For handing a row-saved client secret to a server the agent reaches only
+    through those files (``kas_client_secret.declared_clients``). Empty for an
+    unstamped entry. A project server the person has not approved is left out, as
+    the session holds it (``project_mcp_holds.project_hold``): its file's secret
+    must not replace the engine's copy of theirs for the same client. When the
+    project file cannot be checked, no settings-file server gets one.
+    """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.agent_sdk.project_mcp_holds import project_hold
+
+    if not isinstance(agent.get(CREW_SETTINGS_MCP_KEY), dict):
+        return {}
+    hold = project_hold(
+        ACP_BACKEND_KAS, str(agent.get("id") or ""), work_dir, registered_agents=[dict(agent)]
+    )
+    if hold.unreadable:
+        return {}
+    skip = _declared_names(agent) | excluded_whole(agent) | {s.name for s in hold.pending}
+    return {
+        n: e
+        for n, e in _file_servers(work_dir, []).items()
+        if isinstance(n, str)
+        and n not in skip
+        and isinstance(e, dict)
+        and not mcp_entry_is_muted(e)
+    }
 
 
 def _declared_names(agent: Mapping[str, Any]) -> set[str]:

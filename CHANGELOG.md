@@ -2,6 +2,163 @@
 
 All notable changes to KiroCrew are documented in this file.
 
+## [0.16.0] - 2026-12-10
+
+In Kiro Crew 0.16.0, each Bot can have its own Soul, Do not disturb silences sounds and banners for as long as you choose, and on newer KAS engines Approve for me lets KAS approve routine actions. You can also search one chat folder, sign in to Kiro with a work account, see why an MCP server failed, and open the memory graph at once.
+
+### Bots
+
+- **A Soul for each Bot**: each Bot has its own Soul, edited in the Soul section of the bot editor, and a switch there makes the Bot talk the way its Soul says instead of the reply style in Settings.
+- **Refresh a Bot's page**: a Bot's Dashboard tab has a Refresh button beside Download that asks the Bot to update its page, and a line above the page says when the Bot last wrote a value.
+- **Watch a worker browse**: on a Bot's page, a Sessions row whose worker is browsing offers Live, which opens that browser in the side panel's Preview tab.
+
+### Do not disturb
+
+- **Do not disturb**: Settings > Notifications has a Do not disturb choice of 1 hour, 2 hours, until 8:00 or until turned off, which silences sounds, banners and push while notes wait in the bell under Show muted.
+- **Quiet Bot chats**: under Settings > Notifications > Desktop alerts, Silence chats opened by Bots and scheduled jobs (off by default) mutes the sound and desktop toast of their routine turn ends.
+- **Update reminders**: turn off Remind me about updates on Settings > About (`dashboard.update_reminders`, on by default) to hide the update popup, the desktop notice and the top bar's update button.
+
+### Let KAS approve routine actions
+
+On KAS engine 0.66.127 and later, the chat's approval mode picker offers Approve for me. KAS then approves routine actions itself and asks you when it is unsure.
+
+### Sign in with a work account
+
+The Kiro sign-in screen offers Work account, which signs you in with your work email through Okta, Entra ID or another identity provider. It shows only where a loopback sign-in can land.
+
+### Find chats
+
+- **Search one folder**: a folder's menu in the sidebar has Search in this folder, which limits session search to that folder and its subfolders and shows a removable In: chip under the search box.
+- **Search past the chips**: typing in the session search box shows every match even when a tag or status chip such as Unread or Pinned is on, and the chips apply again when you clear the box.
+- **Search by meaning**: with Session Search by Meaning (`session.semantic_search`, off by default) on, a result found by meaning carries a Related chip.
+
+### Chat
+
+- **Recall your prompts**: pressing Up in an empty composer recalls your last 20 prompts, even in a long chat whose newest rows are all agent and tool output.
+- **Copy the reasoning**: an expanded reasoning block has a copy button after its toggle that copies the whole reasoning text, including what has streamed so far.
+- **Times between messages**: Bot chats show the time as a centred line above a message that comes five minutes or more after the one before it, unless Show Timestamps is off.
+
+### Keyboard shortcuts
+
+- **Stop the reply**: Settings > Shortcuts has a Stop the reply row, unbound by default, and a chord with a modifier bound there stops the running reply in the main chat, or forces the stop on a second press.
+- **Recent filter keys**: Settings > Shortcuts has three unbound rows, Recent filter: last day, last 7 days and off, that switch the session list's Recent filter.
+- **Pop out a file**: right-clicking a file link in chat offers Pop out to window directly under Open in side panel.
+
+### Settings by purpose
+
+Settings groups its pages by purpose, with new General (language, Import / Export) and Usage (usage, WakaTime) tabs, and Display opens on Appearance. The health readout moves from Overview to About, and Memory moves under Preferences. Settings > Chat gains Refresh auto titles (`dashboard.title_refresh_enabled`, on by default), and the auto-title refresh interval is now a box you type in.
+
+### Memory graph
+
+- **Every memory as a dot**: the Memory page's Graph tab draws every memory as a dot at every zoom level, over a dim round for each topic.
+- **Opens at once**: the Graph tab opens from the picture the browser kept, places new memories in the background, and its search gains the Words and Meaning switch the Memories list has.
+- **Pan and select**: a mouse drag pans the graph, the Select an area switch draws a selection box on desktop, and one finger draws one on a touch screen.
+
+### Memory between chats and Bots
+
+- **Send memories to a Bot**: a chat can offer a card that sends a set of its memories to another Bot, with Send and Undo, and the receiving Bot is told only the counts.
+- **Pin memories onto workers**: a chat that started worker chats can pin memories onto them with the `chat` argument of the `pinned_memory` tool, and the worker cannot unpin them.
+- **Lessons from people**: `memory.lesson_origin_gate` now defaults to `enforce`, so a lesson learned from turns no person sent is saved as an on topic finding instead of a standing rule, and `off` keeps the old behaviour.
+
+### Dreaming proposals
+
+- **More to propose**: with `memory.dream` set to `propose` (off by default), dreaming also lists topics that many rules repeat, groups of procedure rules that could become a script or skill, and experiences no chat used for 30 days.
+- **Read and label proposals**: `kirocrew memory dream list` shows the proposals, and `kirocrew memory dream label` marks each one agree or disagree.
+
+### Canvas
+
+- **Alignment guides**: on the Artifacts page's canvas, alignment and spacing guides show against visible shapes while you move, draw or resize a shape.
+- **Shadow toggle**: on the Artifacts page's canvas, the shape toolbar has a Shadow toggle, and new shapes start with no shadow.
+- **Shortcuts on show**: the canvas toolbar and its right-click menu show the text style shortcuts, and the style rows are off on a section title or a picture.
+
+### The agent's browser
+
+- **Private network pages**: Kiro's Chromium can load pages that fetch from private network addresses, Settings > Security > Browser turns this off with `browser.local_network_access`, and loopback and cloud metadata addresses stay blocked.
+- **Trust a site for the chat**: the browser's upload approval card has a Trust choice for the site beside Allow and Deny, which also lets the agent read, click, type in and script that site for the rest of the chat.
+
+### MCP servers
+
+- **Why a server failed**: a failing server's row on the MCP Servers page shows when it last failed, the saved error and a fix hint for a missing command, a rejected sign-in, missing environment values or a timeout.
+- **OAuth servers on KAS**: remote MCP servers set to enterprise, auto or client credentials OAuth work on newer KAS engines, and the chat says when a server needs `oauth.clientSecret` in its MCP config entry.
+- **Slow starts explained**: when MCP servers time out at chat start, the message names each waiting server's place in the start queue, such as position 4 of 12, so you can judge whether a longer `agent.session_start_timeout_secs` would help.
+
+### Harnesses and models
+
+- **Codex plan**: a Codex chat shows Codex's own plan checklist, read only, on the task progress bar.
+- **Knowledge on KAS**: choosing `kas` as the Extraction harness on the Knowledge page's Settings tab works while chats run another harness.
+- **Which model answered**: when another model than the one asked for serves a sub-agent, the wave digest, the completion event and `spawn_status` say which model answered and which was asked for.
+
+### Skill budgets
+
+`skills.index_budget_chars` raises the startup skill index budget, and `skills.project_always_budget_chars` raises a trusted project's always-on skill budget. Customize > Skills > Context budget shows each value and where it came from.
+
+### Channels
+
+- **Thinking per Slack channel**: `slack.channels.<id>.show_thinking` set to true or false overrides `slack.show_thinking` for one Slack channel.
+- **Dashboard link from WeChat**: a sender listed in `weixin.allowed_user_ids` can send /dashboard to the WeChat channel for a dashboard sign-in link, and `weixin.owner_user_id` names the owner whose link opens the owner's session.
+
+### Remote and Shared Crews
+
+- **Pin a Shared Crew**: a Shared Crew on the Kiro relay can be pinned to the Crew tab bar in the header, as SSH and SSM Crews can.
+- **Remote panes over a tunnel**: with Remote Pane Relay (`instances.pane_relay`, off by default) on, a dashboard reached over an HTTPS tunnel opens a remote crew's pane through the hub.
+
+### Command line
+
+- **JSON from a chat**: `kirocrew chat -m` with `--json` prints one JSON result with the reply, model, usage and error, and exits 0 only when the turn succeeded.
+- **Security evidence**: `kirocrew security report [--out FILE]` writes one owner-only JSON file with the policy, retention, audit chain check, denied rule counts and app trust, and changes no setting.
+
+### App Store
+
+The All apps list in the App Store is ordered by how much each app is used, with a few explore picks mixed in.
+
+### Crew API for local apps
+
+- **Conversations and turns**: a local app with its own Crew API credential can create, list, read, update and delete the conversations its own turns ran in, read back their responses, and cancel its own turns with `POST /v1/responses/{response_id}/cancel`.
+- **Approvals and chats**: a local app can read its own turns' tool approvals with `GET /v1/crew/approvals` without answering them, and with the `chats:list` scope it pages through chat names with `GET /v1/crew/chats`, `after` and `limit`.
+- **Owner picks the entitlements**: when a local app asks for entitlements, the owner gives only the ones they approve, and an app grant stops creating conversations once it holds 1,000 that never ran a turn.
+
+### For app builders
+
+- **Bots on the app's agents**: `ctx.members.create(agent=...)` makes a Bot on one of the app's own agents, and an app whose grant holds `bots:chat` can run a turn with that Bot through `/v1/responses`, with each tool call waiting for the owner.
+- **Harness requirements**: `ctx.spawn.run(task, agent, require=["tools_allowlist"])` runs only on a harness that holds the agent to its tools list, with the owner's consent in `permissions.harnessRequirements`.
+- **Seams and SDK helpers**: at App Kit level 66 an app registers its own provider for a core seam from its start-up context, and levels 60 to 65 add `copy_file_nofollow`, the write-side sensitive path check, the AWS CLI lookup and a running turn's thinking row in the embedded chat.
+
+### For app builders: jobs and events
+
+- **Job failure limit**: an app's `app.json` cron entry takes `auto_pause_after_failures`, a whole number from 0 to 10000, so a recovery job can outlast the default five failed runs.
+- **Title events**: an app's session-create row can declare the `on_session_title_ready` hook and the `session_title_ready` event to learn a chat's automatic title.
+- **Conversation events**: an app credential with `conversations:read` reads the event stream of its own conversations through the Crew API, as paged JSON or a live stream.
+
+### Notable fixes
+
+**Chat.** Session search highlights the words each result matched, and the sidebar, the project picker and the command palette find names typed with another accent form or with full-width letters. A stopped turn brings its option chips back and no longer runs again when the engine never acknowledges the Stop, a stalled turn ends with the provider's own error, and a tool call that never returned stops spinning after a reconnect. Pasting or dropping a file the window cannot attach now says so, and Quote in a message's menu puts the cursor in the composer.
+
+**Bots and conductors.** A Bot thread cut off by a planned restart resumes by itself, and deleting a Bot closes the worker sessions its thread started. A worker that waits on CI inside its own `monitor_watch` no longer goes stale, a conductor's Dashboard tab opens its goal board without a 24 second wait, and a failed load of a Bot's goals shows Retry. A Bot's stateless scheduled job holds one pending report instead of one per run, and Bot directions written as `systemPrompt` reach its workers.
+
+**Schedules.** Deleting a job from the Schedule page, or with `cron remove`, ends its running run, and a queued run no longer starts once its job is paused or deleted. A command job that fires every minute no longer pauses itself early, a job that paused itself after failures runs on its timer again once a manual run succeeds, and the Schedule page shows ended runs as ended after a gateway restart. A closed schedule chat opened from its link offers Resume Chat instead of Session not found, and `cron list` names a job's time zone by its IANA name.
+
+**Harnesses.** On KAS the background runtime is no longer restarted about five minutes after each start, and a cron run's session record is deleted once nothing needs it, so the engine no longer runs out of memory. A task or workflow step whose agent exits mid-turn resumes instead of starting over with its side effects repeated, and `/effort` or another change sent long after a Stop works again. On OpenCode the model picker fills after a refused start, `kirocrew doctor` flags an OpenCode 2.x install, and OpenCode, MiMo Code and notebook edits show a file change card.
+
+**MCP servers.** The MCP gateway sizes its process limit from the computer's memory, so about 25 servers across three chats are no longer refused, and a relayed server nobody calls stays near 30 MB instead of up to 84 MB. A failed MCP reload on KAS no longer makes every later turn fail, a KAS chat keeps its servers running when an MCP change leaves its set the same, and sign-in works with servers that need `client_id` beside basic auth. A Test or Retry result on a server row stays visible after a Probe MCP servers round.
+
+**Memory.** Session start stays fast on stores with thousands of rules, and memory search finds memories in stores you had not opened when the embedding model changed. The Embedding Model card offers Retry after a failed download, an open memory's History lists an agent's new edit, and memory titles and recalls split sentences at Hindi, Bengali, Arabic, Urdu, Chinese and Japanese marks. The Graph tab says when its build failed instead of building forever.
+
+**Security.** A hand-written auto-approve pattern for a shell call approves only the commands it names, and on Windows a command grant asks before it covers a second statement in the same command. In a Shared Crew only the owner can start a Kiro sign-in, switch the account or sign it out, channels refuse tool calls from a non-owner even with auto-approve armed, and a WeChat or WeCom sender admitted only by an open policy is treated as a guest. An unsupported proxy scheme such as SOCKS now fails closed instead of connecting directly, the browser card hides a password shown in a page title, and the sandbox masks secret files in the data home, including ones created later.
+
+**Channels.** Channel messages and thread replies keep their single line breaks, an error that ends a channel turn after streamed text is named, and Discord, Webex and WeCom reconnect after a dropped connection. A Slack turn with no text posts the empty-turn notice, Slack `!title` renames the open dashboard tab, and the WhatsApp and Teams answer to a folded follow-up arrives as a new message you are notified of. Telegram refuses a file over the 20 MB Bot API limit with a note naming its size and the limit, and answers a question sent right after an album once the photos arrive.
+
+**Windows.** Remote Crew SSH connections work when the program path in the proxy command holds spaces, git worktrees and task runs check out deep paths, and `install.ps1` no longer stops on pip's messages in PowerShell 5.1. Kiro Crew finds the AWS CLI in its Windows install folder, and a timed-out AWS call ends its whole process tree.
+
+**Tasks and workflows.** A task or workflow step whose context overflows mid-stream ends its compaction within a time limit instead of running for hours, and a workflow step cut at the tool-call cap fails instead of passing. A Task Runner step that pauses its run no longer shows as failed, a retry from a step sends the whole run summary, and task isolation works when a task id holds spaces.
+
+**Pages and settings.** An open artifact page reads its content, versions and comments again after a reconnect, and the Secrets and Session Environments panels ask before they drop an unsaved draft. A failed save says why when `config.json` does not parse, the dashboard shows itself offline within a second of a gateway stop, and small text on the Schedule, Customize, Deploy and Settings pages meets contrast. Screen readers name the Settings and Customize rails as landmarks and no longer call the Skills and Steering rows a listbox.
+
+**Command line and updates.** `kirocrew doctor` reads the gateway and Discord rows correctly behind `http_proxy` and reports an embedding model the loader refuses, with its reason and fix. `kirocrew config set` refuses a number or time zone that Settings refuses and exits 1, and `kirocrew restart` without a service starts the gateway from the tree an update made current. On Settings > About a failed Linux package update shows the install command, and a numbered build links its release notes to the matching tag.
+
+**Usage and memory use.** The Usage page counts KAS sessions and resumed sub-agents, and bills each sub-agent or workflow step to the model that ran it. Idle sessions hold less memory, and the gateway drops a chat's parsed history after a while instead of holding about 100 MB. The daily feature count `kirocrew.feature.used` goes to the built-in Kiro destination and to any `otlp_endpoints` entry that allows it, and stays off when usage data is off.
+
+**Desktop app and Remote Crew.** The desktop app warns before it restarts a gateway that is running work, the whole top bar drags the window on Linux, and the text size you picked stays after a theme change. One Stop in a remote crew's chat window sends one soft stop, a connected crew's chat window catches up after its live feed reopens, and your own Crews no longer show under Shared with me.
+
 ## [0.15.0] - 2026-11-30
 
 In Kiro Crew 0.15.0, Bot chats work again on Kiro CLI, the Codex, OpenCode and GitHub Copilot CLI harnesses run on native Windows, and the agent's browser finishes signing in on sites where it used to stop. Once a dashboard chat turn has run for a minute, the Running for chip above the composer shows its elapsed time and offers Notify me when done if the turn-done notification is off. You can also pin memories to a chat, draw free lines on the canvas, browse every memory on the memory graph, pause a Bot and see what each Bot spends.

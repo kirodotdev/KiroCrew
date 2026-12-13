@@ -23,10 +23,8 @@ import { MORE_BELOW_MASK } from '../components/ModelEffortDropdown'
  *   No live region: the top bar's connection status already speaks the drop.
  *   Below its lines it offers `WaitGame` (shown after a while, or on Space);
  *   the game's own polite region speaks only game moves, never the outage.
- *   `offerGame` is false while the update overlay is up: it carries its own game, and two at once would leave this
- *   one's focus stops and live region behind the modal overlay.
  */
-export function RelayReconnectingView({ cover, offerGame = true }: { cover: OfflineCover; offerGame?: boolean }) {
+export function RelayReconnectingView({ cover }: { cover: OfflineCover }) {
   const { t } = useTranslation()
   const host = cover === 'host'
   // The cover's content can outgrow a short window (the game sits below its lines): the fade says more sits below.
@@ -56,7 +54,7 @@ export function RelayReconnectingView({ cover, offerGame = true }: { cover: Offl
             <p className="text-sm text-muted">{lines[1]}</p>
             <p className="text-sm text-muted">{lines[2]}</p>
           </div>
-          {host && offerGame && <WaitGame className="min-h-40 max-h-[480px] flex-1 basis-0" />}
+          {host && <WaitGame className="min-h-40 max-h-[480px] flex-1 basis-0" />}
         </div>
         </div>
       )}

@@ -35,4 +35,20 @@ describe('CrewLoopIndicator', () => {
     // Accent, never the green "working" presence colour.
     expect(el.innerHTML).not.toContain('bg-ok')
   })
+
+  it('spins the orbit inside a still box that clips it, so the spin adds no scroll overflow', () => {
+    // happy-dom has no layout, so this pins the structure instead of
+    // measuring overflow.
+    render(<CrewLoopIndicator on />)
+    const el = screen.getByTestId('crew-loop-indicator')
+    const orbit = el.querySelector('[data-part="orbit"]')!
+    const clip = orbit.parentElement!
+    expect(clip.getAttribute('data-part')).toBe('orbit-clip')
+    expect(clip.className).toContain('overflow-hidden')
+    expect(clip.className).not.toContain('animate')
+    // The clip reaches as far as the dot, so nothing visible is cut.
+    expect(clip.className).toContain('-inset-[3px]')
+    expect(orbit.className).toMatch(/(^| )inset-\[3px\]( |$)/)
+    expect(orbit.querySelector('span')!.className).toContain('-top-[3px]')
+  })
 })

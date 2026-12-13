@@ -26,9 +26,9 @@ summary: Open the Memory page from the Settings navigation and read the memory s
 preconditions:
   seed: rich
   members: [nova-sky]
-  start_url: /settings/overview
+  start_url: /settings/about
 steps:
-  - You are on the Settings page with its "Overview" tab selected. In the Settings navigation on the left, click the entry named "Memory" (brain icon), just under "Overview".
+  - You are on the Settings page with its "About" tab selected. In the Settings navigation on the left, click the entry named "Memory" (brain icon).
   - The Memory page opens, with a row of tabs under its header (Memories, Graph and others; the last one is named "Settings"). Click the tab named "Settings". Do not scroll.
   - >-
     A "Store" card may come first; leave it alone. Read the card titled "Memory Settings".

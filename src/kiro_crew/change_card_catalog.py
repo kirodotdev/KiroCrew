@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew import _facade_mirror
 from kiro_crew import change_card_mcp_server as _mcp_server_kind
 from kiro_crew import change_card_memory as _memory_kind
+from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import guide_catalog
 from kiro_crew import member_goals as _goals
 from kiro_crew.change_card_catalog_kinds import (
@@ -167,6 +168,9 @@ def extract_evidence(
     if kind == _memory_kind.KIND_CREWMATE_MEMORY:
         # A group's preview returns the signed selection its apply step sends back.
         return pick("preview_id", "changed_count")
+    if kind == _memory_send_kind.KIND_MEMORY_SEND and op == OP_APPLY:
+        # The copy job the Send started: its Undo is that job's own.
+        return pick("store", "job_id", "run", "epoch")
     if kind == KIND_MCP_INSTALL:
         return pick("name")
     if kind == KIND_MCP_ADD_CUSTOM:
@@ -175,7 +179,8 @@ def extract_evidence(
             {"added": [a for a in added if isinstance(a, str)]} if isinstance(added, list) else {}
         )
     if kind == KIND_CONNECTION_CONNECT:
-        return pick("state")
+        # ``reason`` is a code word: the mint's own, or a provider OAuth code cut to code characters.
+        return pick("state", "reason")
     if kind == KIND_SECRET_SAVE:
         return pick("name", "revision")
     if kind == KIND_DENIED_COMMAND and op == OP_APPLY:
@@ -264,6 +269,8 @@ def _build_undo(
         return [step("DELETE", f"/api/crons/{_q(str(job_id))}")], None
     if kind == KIND_CREWMATE_IMPORT:
         return import_undo(p, evidence, applied_steps), None
+    if kind == _memory_send_kind.KIND_MEMORY_SEND:
+        return _memory_send_kind.undo_plan(p, ev(0))
     if kind in CREWMATE_CREATING_KINDS:
         plan = []
         at = _create_schedule_index(evidence)
@@ -677,6 +684,11 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("DELETE", "/api/members/{slug}/dashboard/template"),
         ("POST", "/api/mcp/discover/install"),
         ("POST", "/api/mcp/custom"),
+        ("PUT", "/api/mcp/custom/{name}"),
+        ("POST", "/api/mcp-gateway/enable"),
+        ("GET", "/api/mcp-gateway/servers/launch"),
+        ("POST", "/api/mcp-gateway/servers/stub"),
+        ("POST", "/api/sessions/restart"),
         ("POST", "/api/mcp/project-file"),
         ("POST", "/api/mcp/remove"),
         ("POST", "/api/mcp/apply"),
@@ -699,6 +711,8 @@ HOOKED_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", _memory_kind.PREVIEW_ROUTE),
         ("POST", _memory_kind.APPLY_ROUTE),
         ("POST", "/api/hooks"),
+        ("POST", _memory_send_kind.START_ROUTE),
+        ("POST", _memory_send_kind.UNDO_ROUTE),
     }
 )
 #: The folder PATCH is hooked only so a ``folder.steering`` card can be applied
@@ -718,6 +732,13 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("POST", "/api/agents/detail/{name}/mcp-additions"),
     ("DELETE", "/api/agents/detail/{name}/mcp-additions/{server}"),
     ("POST", "/api/mcp/project-servers/approve"),
+    # Hooked only so an ``mcp.server`` card records these steps; they write no
+    # memory line, so a save from the MCP page behaves as before.
+    ("PUT", "/api/mcp/custom/{name}"),
+    ("POST", "/api/mcp-gateway/enable"),
+    ("GET", "/api/mcp-gateway/servers/launch"),
+    ("POST", "/api/mcp-gateway/servers/stub"),
+    ("POST", "/api/sessions/restart"),
     ("POST", "/api/agents/{name}/capabilities/preview"),
     # The hook reads a base64url twin as its path-form route
     # (``change_cards.route_key``), so only the path form is looked up here.
@@ -740,6 +761,9 @@ MEMORY_ROUTES: frozenset[tuple[str, str]] = HOOKED_ROUTES - {
     ("POST", _memory_kind.APPLY_ROUTE),
     # A hook is a command the gateway runs: code, never a memory line.
     ("POST", "/api/hooks"),
+    # The copy job keeps its own record of each copy, in the target's memory.
+    ("POST", _memory_send_kind.START_ROUTE),
+    ("POST", _memory_send_kind.UNDO_ROUTE),
 }
 
 
@@ -798,6 +822,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         KIND_CREWMATE_MEMORY,
         KIND_HOOK_CREATE,
         KIND_MCP_SERVER,
+        KIND_MEMORY_SEND,
         KIND_PROJECT_MCP_SERVER,
         KIND_SCHEDULE_UPDATE,
         KIND_TRUST_APP,

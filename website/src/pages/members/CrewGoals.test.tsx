@@ -99,6 +99,17 @@ describe('CrewGoalsPane', () => {
     expect(report).toHaveTextContent(/Weekly report · /)
   })
 
+  it('offers Retry beside Ask the agent on a failed goal-record read, and Retry reads it again', async () => {
+    memberGoals.get.mockRejectedValueOnce(new Error('read failed')).mockResolvedValue(record())
+    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    const notice = await screen.findByTestId('crew-goals-error')
+    expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeEnabled()
+    const callsBefore = memberGoals.get.mock.calls.length
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(memberGoals.get.mock.calls.length).toBe(callsBefore + 1))
+    expect(await screen.findByTestId('crew-goals-long-term-text')).toHaveTextContent('Keep the release notes current')
+  })
+
   it('shows no short-term goals: the work ledger says what the mate is doing now', async () => {
     memberGoals.get.mockResolvedValue(record())
     renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
@@ -399,12 +410,15 @@ describe('CrewGoalsPane', () => {
   })
 
   it('reports a failed goal-record read where the heartbeat row would be', async () => {
-    memberGoals.get.mockRejectedValue(new Error('read failed'))
+    memberGoals.get.mockRejectedValueOnce(new Error('read failed')).mockResolvedValue(record())
     renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
     const notice = await screen.findByTestId('crew-heartbeat-load-error')
     expect(notice).toHaveTextContent("Couldn't load the goals.")
     expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeEnabled()
     expect(screen.queryByTestId('crew-heartbeat-row')).toBeNull()
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('crew-heartbeat-row')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-heartbeat-load-error')).toBeNull()
   })
 
   it('publishes a heartbeat write as busy to the host guard until it settles', async () => {
@@ -874,11 +888,15 @@ describe('CrewSpendSections credits used', () => {
   })
 
   it('says the credits could not be loaded when the goal read fails, and keeps Usage', async () => {
-    memberGoals.get.mockRejectedValue(new Error('boom'))
+    memberGoals.get.mockRejectedValueOnce(new Error('boom')).mockResolvedValue(record({ spend: { status: 'reported', credits: 3.75, partial: false } }))
     renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
-    expect(await screen.findByTestId('crew-spend-error')).toHaveTextContent("Couldn't load the credits used.")
+    const notice = await screen.findByTestId('crew-spend-error')
+    expect(notice).toHaveTextContent("Couldn't load the credits used.")
     expect(screen.queryByTestId('crew-goals-spend')).toBeNull()
     await waitFor(() => expect(memberGoals.usage).toHaveBeenCalled())
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('crew-goals-spend')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-spend-error')).toBeNull()
   })
 
   it('says "at least" when the fold could not carry all the work', async () => {

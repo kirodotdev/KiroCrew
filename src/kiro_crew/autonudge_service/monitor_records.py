@@ -66,6 +66,7 @@ from kiro_crew.monitoring.decision import (
     decide_monitor,
     monitor_budget_reason,
     monitor_stall_reason,
+    monitor_supplemental_stop_reason,
     stamp_monitor_alerted,
 )
 from kiro_crew.monitoring.github_provider_errors import is_unattempted_probe
@@ -603,6 +604,7 @@ async def apply_monitor_probe(
                 )
                 staged_state.stopped_reason = (
                     monitor_stall_reason(staged_state, now=now)
+                    or monitor_supplemental_stop_reason(observation)
                     or observation.reason_code
                     or "monitor_blocked"
                 )

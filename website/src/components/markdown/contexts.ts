@@ -1,5 +1,6 @@
 import type React from 'react'
 import { createContext } from 'react'
+import type { GatewayPlatform } from '../../hooks/useGatewayPlatform'
 
 /**
  * The React contexts the markdown pipeline's modules share.
@@ -277,3 +278,11 @@ export const ParagraphNoticeSlotCtx = createContext<HTMLElement | null>(null)
  */
 export type QuoteJumpFor = (quoted: string) => (() => void) | null
 export const QuoteJumpCtx = createContext<QuoteJumpFor | null>(null)
+
+/**
+ * The gateway host's platform (`useGatewayPlatform`), which words the path
+ * chip's reveal hint. Read once per markdown block (`MarkdownBlock`) and handed
+ * down, so a message full of code spans holds one query observer, not one per
+ * span. `'other'` (the generic wording) outside a block.
+ */
+export const GatewayPlatformCtx = createContext<GatewayPlatform>('other')

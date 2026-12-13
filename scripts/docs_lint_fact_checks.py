@@ -52,9 +52,6 @@ CHECK_COUPLING_COMPLETENESS = "code-coupled-completeness"
 CHECK_DEAD_IDENTIFIER = "dead-identifier"
 CHECK_ANCHOR_EXISTS = "anchor-exists"
 
-# The tree whose links the anchor check reads. Links written elsewhere are still
-# file-checked; their fragments are not judged yet.
-_ANCHOR_SCOPE_PREFIX = "docs/"
 # An ATX heading: up to three spaces, one to six `#`, then text; a closing `#` run
 # (preceded by a space) is markup, not text.
 _ATX_HEADING_RE = re.compile(r"^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
@@ -846,16 +843,16 @@ def check_anchors(root: Path, docs: list[Path], findings: Findings) -> None:
     the reader to the top of the page, which in a spec of several thousand lines
     reads as a working link while landing nowhere near the rule it promised.
 
-    Scoped to links written in ``docs/``, to a target that is a markdown file in
-    this tree. A fragment is compared percent-decoded and lowercased, because
-    GitHub matches it that way. The token is the link exactly as written, so a
-    reader can find it with a search.
+    Every doc the run reads is judged, the entry points (``AGENTS.md``,
+    ``website/AGENTS.md``, ``CONTRIBUTING.md``) included: their routing tables
+    are section links an agent follows. Only a target that is a markdown file in
+    this tree is judged. A fragment is compared percent-decoded and lowercased,
+    because GitHub matches it that way. The token is the link exactly as
+    written, so a reader can find it with a search.
     """
     cache: dict[Path, frozenset[str]] = {}
     for doc in docs:
         rel_doc = _rel(doc, root)
-        if not rel_doc.startswith(_ANCHOR_SCOPE_PREFIX):
-            continue
         try:
             text = _read(doc)
         except OSError:

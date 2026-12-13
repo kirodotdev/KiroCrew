@@ -11,11 +11,11 @@ import { api, type DecisionsConsentData } from '../api/client'
 import { FeaturePreviewsSection } from '../pages/settings/FeaturePreviewsSection'
 
 /** Rendered through the whole section, because that is where the card ships. */
-export function renderSection() {
+export function renderSection(path = '/') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const view = render(
     <QueryClientProvider client={client}>
-      <MemoryRouter><FeaturePreviewsSection /></MemoryRouter>
+      <MemoryRouter initialEntries={[path]}><FeaturePreviewsSection /></MemoryRouter>
     </QueryClientProvider>,
   )
   // The client too, so a test can play a live policy change through its reads.

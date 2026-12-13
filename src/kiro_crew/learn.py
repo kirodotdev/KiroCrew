@@ -198,11 +198,14 @@ def _lesson_lines(path: Path) -> list[str | None]:
     still reads and one bad byte costs its own line instead of every lesson. A
     leading UTF-8 byte-order mark (a Windows editor's "UTF-8 with BOM") is not
     content and is dropped first: left on, it makes row 1 unreadable, and the next
-    save deletes that lesson.
+    save deletes that lesson. Rows end at a line feed or a carriage return only.
+    ``str.splitlines`` also cuts at U+2028, U+2029 and U+0085, characters a JSON
+    string may hold unescaped, so a hand-edited row holding one would split into two
+    unreadable halves and the next save would delete the lesson.
     """
     data = path.read_bytes().removeprefix(codecs.BOM_UTF8)
     try:
-        return list(data.decode("utf-8").splitlines())
+        return [raw.decode("utf-8") for raw in data.splitlines()]
     except UnicodeDecodeError:
         import locale  # in-function: only reached for a file that is not all UTF-8
 

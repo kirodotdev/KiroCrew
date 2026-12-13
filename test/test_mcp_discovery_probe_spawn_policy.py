@@ -921,6 +921,49 @@ class TestProbeTempContainment:
         assert captured["KIROCREW_HOME"] == str(tmp_path / "real-home")
         assert captured["MCP_TOKEN"] == "keep-me"
 
+    @pytest.mark.asyncio
+    async def test_probe_drops_a_managed_entrys_own_pins_without_a_warning(
+        self, tmp_path, monkeypatch, caplog
+    ) -> None:
+        """A managed entry carries the pins ``agent._managed_mcp_env`` writes.
+
+        Still dropped, but not reported as a config declaring the namespace. An
+        identity key is reported even when it restates the gateway's own value.
+        """
+        import sys
+
+        from kiro_crew import agent as agent_mod
+        from kiro_crew.platform import policy_distribution as pd
+
+        home = str(tmp_path / "real-home")
+        monkeypatch.setenv("KIROCREW_HOME", home)
+        monkeypatch.setenv("KIROCREW_SESSION_KEY", "ambient")
+        monkeypatch.setattr(agent_mod, "_valid_override_home", lambda: home)
+        monkeypatch.setattr(pd, "central_ceiling_installed", lambda: True)
+        monkeypatch.setattr(pd, "effective_max_cache_age", lambda: 600)
+        pins = agent_mod._managed_mcp_env()
+        assert pd.POLICY_CACHE_ONLY_ENV in pins, "PRECONDITION: a governed host's markers"
+        server = McpServerInfo(
+            name="kirocrew-core",
+            command=sys.executable,
+            args=["-c", "pass"],
+            env={**pins, "KIROCREW_SESSION_KEY": "ambient"},
+        )
+        with (
+            patch(
+                "kiro_crew.mcp_discovery.create_subprocess_limited",
+                new_callable=AsyncMock,
+                side_effect=OSError("stop after env capture"),
+            ) as spawn_mock,
+            caplog.at_level(logging.WARNING, logger="kiro_crew.env"),
+        ):
+            await probe_server(server)
+
+        captured = spawn_mock.call_args.kwargs["env"]
+        assert captured["KIROCREW_HOME"] == home
+        drops = [r.getMessage() for r in caplog.records if "is reserved" in r.getMessage()]
+        assert len(drops) == 1 and "'KIROCREW_SESSION_KEY'" in drops[0]
+
     @pytest.mark.skipif(
         not platform_compat.IS_POSIX,
         reason="POSIX-only control: on Windows the finally-path deferral to the "

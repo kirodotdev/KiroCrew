@@ -36,7 +36,9 @@ machine owner every Bot (``crew_api_bots``). ``/v1/crew/bots/{bot_id}/goals`` an
 reads one, for the machine owner and for an app credential, which sees only what its
 own grant created (``crew_api_artifacts``). ``PATCH`` and ``DELETE`` of one artifact and
 its ``/versions`` keep that rule (``crew_api_artifact_changes``), and so do its
-``/comments`` (``crew_api_artifact_comments``).
+``/comments`` (``crew_api_artifact_comments``). ``/v1/crew/chats`` lists the user's
+dashboard chats as metadata to the machine owner and to an app credential whose grant
+holds the chat list scope (``crew_api_chats``).
 """
 
 from __future__ import annotations
@@ -67,11 +69,16 @@ from kiro_crew.dashboard.crew_api_artifacts import (
 )
 from kiro_crew.dashboard.crew_api_bot_goals import api_bot_goals, api_bot_reports
 from kiro_crew.dashboard.crew_api_bots import api_bots
+from kiro_crew.dashboard.crew_api_chat_names import PATH as CHATS_PATH
+from kiro_crew.dashboard.crew_api_chat_turn_events import open_chat_turn_streams
+from kiro_crew.dashboard.crew_api_chats import api_chats
 from kiro_crew.dashboard.crew_api_conversation_lists import (
     api_conversation_items,
     api_conversation_list,
 )
 from kiro_crew.dashboard.crew_api_events import api_events, close_event_waits
+from kiro_crew.dashboard.crew_api_github_commands import ROUTE_PATTERN as GITHUB_COMMAND_ROUTE
+from kiro_crew.dashboard.crew_api_github_commands import api_github_command
 from kiro_crew.dashboard.crew_api_grant_self import api_grant_self
 from kiro_crew.dashboard.crew_api_instance import api_capabilities, api_info
 from kiro_crew.dashboard.crew_api_models import api_models
@@ -136,6 +143,9 @@ def register(app: web.Application) -> None:
     app.router.add_post("/v1/responses", api_responses)
     # One store for the four response routes: the records and the running turns.
     app[STORE_KEY] = ResponseStore()
+    # Background app updates stop ended grants through the same live-turn store.
+    if (state := app.get("state")) is not None:
+        state._crew_api_response_store = app[STORE_KEY]
     app.router.add_get("/v1/responses/{response_id}", api_response_read)
     app.router.add_get("/v1/responses/{response_id}/input_items", api_response_input_items)
     app.router.add_post("/v1/responses/{response_id}/cancel", api_response_cancel)
@@ -155,6 +165,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/conversations/{conversation_id}/items", api_conversation_items)
     # The conversation store holds the streams; a request waiting on one ends at shutdown.
     app.router.add_get("/v1/crew/events", api_events)
+    app.on_startup.append(open_chat_turn_streams)
     app.on_shutdown.append(close_event_waits)
     # Read only: the Owner approval routes above keep the records and answer them.
     app.router.add_get("/v1/crew/approvals", api_approval_list)
@@ -165,6 +176,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/bots", api_bots)
     app.router.add_get("/v1/crew/bots/{bot_id}/goals", api_bot_goals)
     app.router.add_get("/v1/crew/bots/{bot_id}/reports", api_bot_reports)
+    app.router.add_get(CHATS_PATH, api_chats)
     app.router.add_get("/v1/crew/artifacts", api_artifact_list)
     app.router.add_post("/v1/crew/artifacts", api_artifact_create)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}", api_artifact_read)
@@ -173,3 +185,5 @@ def register(app: web.Application) -> None:
     app.router.add_get("/v1/crew/artifacts/{artifact_id}/versions", api_artifact_versions)
     app.router.add_get("/v1/crew/artifacts/{artifact_id}/comments", api_artifact_comments_list)
     app.router.add_post("/v1/crew/artifacts/{artifact_id}/comments", api_artifact_comments_create)
+    # Only an installed App's credential; a command id holds ``/`` (crew_api_github_commands).
+    app.router.add_post(GITHUB_COMMAND_ROUTE, api_github_command)

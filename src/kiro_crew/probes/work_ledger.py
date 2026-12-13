@@ -48,9 +48,11 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from datetime import datetime
 from typing import Callable
 
 from kiro_crew import irq, ledger_wake, work_ledger, work_preview
+from kiro_crew.probes import ledger_floor_check
 from kiro_crew.session_ledger_layout import ledger_key
 from kiro_crew.work_vocab import (
     WORK_BLOCKED_REASONS,
@@ -187,6 +189,9 @@ class WorkLedgerProbe(irq.Probe):
             Defaults to :func:`_never_looping`, which never suppresses a flag.
         worker_loop_held: ``session_key -> its session holds an active loop that
             cannot fire``, which voids a ``wake_at``. Defaults to never.
+        worker_background: ``session_key -> seconds since its harness last launched
+            background work, or None``. Read only for the stall wake's text, never to
+            decide whether it fires. Defaults to none.
     """
 
     def __init__(
@@ -196,8 +201,10 @@ class WorkLedgerProbe(irq.Probe):
         worker_closed: Callable[[str], bool] | None = None,
         worker_looping: Callable[[str], bool] | None = None,
         worker_loop_held: Callable[[str], bool] | None = None,
+        worker_background: Callable[[str], float | None] | None = None,
     ) -> None:
         self._worker_running = worker_running or _always_idle
+        self._worker_background = worker_background
         self._worker_closed = worker_closed or _always_open
         self._worker_looping = worker_looping or _never_looping
         self._worker_loop_held = worker_loop_held or _never_looping
@@ -606,11 +613,31 @@ class WorkLedgerProbe(irq.Probe):
                         ledger_wake.stall_brief(
                             item_id=item.item_id,
                             status=item.status,
+                            closed=closed,
+                            background_launch_secs=self._background_secs(item, closed),
                         ),
                         irq.ResetsOn.NEVER,
                     )
                 )
         return found
+
+    def _background_secs(self, item: work_ledger.WorkItem, closed: bool) -> float | None:
+        """The stall text's background-launch age for a local, open worker, or None.
+
+        A remote item's key names nothing in this gateway, and a closed session has
+        no harness left to ask. A resolver that raises answers None: this is text,
+        and a read must not fail the tick.
+        """
+        key = item.worker_session_key or ""
+        if self._worker_background is None or closed or item.worker_instance_id or not key:
+            return None
+        try:
+            secs = self._worker_background(key)
+        except Exception:
+            return None
+        if isinstance(secs, bool) or not isinstance(secs, (int, float)):
+            return None
+        return float(secs)
 
     def _spend(
         self,
@@ -798,6 +825,33 @@ def has_open_items(conductor_key: str) -> bool:
         return False
 
 
+def last_activity_ts(conductor_key: str, *, not_after: float | None = None) -> float | None:
+    """When *conductor_key*'s ledger last moved, as epoch seconds, or ``None``.
+
+    The newest event across every item, open or closed. Every item write appends
+    exactly one event (a report, a create, a bind, a decide, a verdict, a close, a
+    person's steer), so this is the ledger's last activity. What the AutoNudge timer
+    measures a work-ledger watch's runaway backstop from. A stamp later than
+    *not_after* is skipped, so one untrusted stamp cannot hide the others. ``None``
+    when no event stamp could be read; the caller then keeps the loop's age as the
+    measure, so doubt never keeps a watch running longer than it would have run
+    before. Read-only; blocking file reads, so call it off the event loop.
+    """
+    try:
+        newest: float | None = None
+        for item in work_ledger.list_work_items(conductor_key):
+            for event in work_ledger.read_events(conductor_key, item.item_id):
+                stamp = work_ledger.parse_stamp(event.ts)
+                if stamp is None or (not_after is not None and stamp.timestamp() > not_after):
+                    continue
+                if newest is None or stamp.timestamp() > newest:
+                    newest = stamp.timestamp()
+        return newest
+    except Exception:  # noqa: BLE001 - a read fault leaves the age as the measure
+        logger.debug("work-ledger probe: last-activity read failed for %s", conductor_key)
+        return None
+
+
 def worker_report_revision(items: list[work_ledger.WorkItem]) -> str:
     """A digest of each item's newest WORKER report: the one rule both readers share.
 
@@ -825,11 +879,12 @@ def person_wait_fingerprint(
 
     What the AutoNudge timer asks before a work-ledger watch spends a turn: an open
     item that is ``blocked`` or ``question`` with a ``reason`` of ``approval`` or
-    ``needs_human`` cannot move until someone acts, and when every open item is one,
-    the patrol has nothing to read that its last turn did not. The fingerprint IS
-    :func:`worker_report_revision`, the digest the quiet floor uses, so a worker's
-    report -- even one that stays blocked, because ``last_report_at`` moves -- changes
-    it and the conductor's own writes do not. The timer holds only while it equals the
+    ``needs_human``, or a ``human_approval`` bar with no worker step left
+    (:func:`_awaits_approval_answer`), cannot move until someone acts, and when every
+    open item is one, the patrol has nothing to read that its last turn did not. The
+    fingerprint IS :func:`worker_report_revision`, the digest the quiet floor uses, so
+    a worker's report -- even one that stays blocked, because ``last_report_at`` moves
+    -- changes it and the conductor's own writes do not. The timer holds only while it equals the
     copy taken at the loop's last delivered turn (``ledger_seen_fp``), which the timer
     keeps apart from the floor's ``ledger_delivered_revision`` because the two are
     forgotten at different times: the hold's copy is read at the top of the tick and
@@ -837,10 +892,12 @@ def person_wait_fingerprint(
 
     An item whose worker session is gone (*worker_closed*) is not a wait on a person:
     nobody is left to answer its approval, so the patrol must run and the probe's
-    stall wake must reach the conductor. A worker's ``work_report`` / ``work_brief``
-    that never reached the ledger (:func:`kiro_crew.work_ledger.read_undelivered`)
-    moves no report field, so its record is folded into the fingerprint: each new
-    failure releases the hold once, for the probe's undelivered wake.
+    stall wake must reach the conductor. A ``human_approval`` bar with no worker step
+    left is the exception: the person answers it, not the worker. A worker's
+    ``work_report`` / ``work_brief`` that never reached the ledger
+    (:func:`kiro_crew.work_ledger.read_undelivered`) moves no report field, so its
+    record is folded into the fingerprint: each new failure releases the hold once,
+    for the probe's undelivered wake.
 
     Positive evidence only, like :func:`has_open_items`: no open item, a torn item
     file, an unreadable header or a read that raises all answer ``None``, so doubt
@@ -857,10 +914,7 @@ def person_wait_fingerprint(
         open_items = [item for item in items if not item.is_terminal]
         if not open_items:
             return None
-        if not all(
-            item.status in WORK_REASON_STATUSES and item.reason in WORK_BLOCKED_REASONS
-            for item in open_items
-        ):
+        if not all(_holds_as_person_wait(item) for item in open_items):
             return None
         remote = [item for item in open_items if item.worker_instance_id]
         if remote and not (
@@ -876,7 +930,10 @@ def person_wait_fingerprint(
             # liveness fallback.
             return None
         closed = worker_closed or _always_open
-        if any(_worker_gone(conductor_key, item, closed) for item in open_items):
+        if any(
+            not _awaits_approval_answer(item) and _worker_gone(conductor_key, item, closed)
+            for item in open_items
+        ):
             return None
         # A worker whose report the harness never delivered has news the report
         # fields do not carry, so its record joins the fingerprint: a new failure
@@ -911,6 +968,34 @@ def person_wait_fingerprint(
     except Exception:  # noqa: BLE001 - a read fault must never hold a patrol
         logger.debug("work-ledger probe: person-wait read failed for %s", conductor_key)
         return None
+
+
+def _awaits_approval_answer(item: work_ledger.WorkItem) -> bool:
+    """Whether *item* is a ``human_approval`` bar with no worker step left: its worker
+    reported ``done``, or no worker was ever bound or reported, and no verdict other
+    than ``pending`` is recorded. Only the person's answer moves it, so it waits on
+    the person whatever its worker's session does (``accept_eval`` reads it
+    ``pending`` until then). A worker still at work is not this: its own next report,
+    or its stall, is what the patrol watches for. Nor is a bar with a ``pass`` or
+    ``fail`` verdict: the person answered, and closing it or sending the worker back
+    is the conductor's next turn."""
+    if item.acceptance.get("kind") != "human_approval":
+        return False
+    if item.verdict not in (None, "pending"):
+        return False
+    if item.status == "done":
+        return True
+    return item.status is None and not item.worker_session_key and not item.worker_instance_id
+
+
+def _holds_as_person_wait(item: work_ledger.WorkItem) -> bool:
+    """Whether open *item* waits on a person for the hold: a worker's ``blocked`` /
+    ``question`` naming one (:data:`WORK_BLOCKED_REASONS`), or a ``human_approval``
+    bar awaiting the person's answer (:func:`_awaits_approval_answer`). The ask gate
+    (:func:`person_wait_asked`) still requires the conductor relayed each one."""
+    if item.status in WORK_REASON_STATUSES and item.reason in WORK_BLOCKED_REASONS:
+        return True
+    return _awaits_approval_answer(item)
 
 
 def _worker_gone(
@@ -974,3 +1059,104 @@ def person_wait_asked(conductor_key: str) -> bool:
     except Exception:  # noqa: BLE001 - a read fault must not hold the patrol
         logger.debug("work-ledger probe: ask read failed for %s", conductor_key)
         return False
+
+
+def floor_facts(
+    conductor_key: str,
+    *,
+    ledger_idle: bool,
+    running: Callable[[str], bool],
+    closed: Callable[[str], bool],
+    looping: Callable[[str], bool],
+    held: Callable[[str], bool],
+    failing: Callable[[str], bool],
+    now: datetime | None = None,
+) -> ledger_floor_check.FloorFacts:
+    """*conductor_key*'s open items as quiet-floor check facts. BLOCKING; never raises.
+
+    The input of :func:`kiro_crew.probes.ledger_floor_check.decide`. A read it cannot
+    complete answers ``FloorFacts(error=...)``, so the floor turn is spent.
+    """
+    try:
+        return _floor_facts(
+            conductor_key,
+            ledger_idle=ledger_idle,
+            running=running,
+            closed=closed,
+            looping=looping,
+            held=held,
+            failing=failing,
+            now=now or datetime.now().astimezone(),
+        )
+    except Exception as exc:  # noqa: BLE001 - a read fault must spend the turn
+        logger.debug("work-ledger probe: floor facts failed for %s", conductor_key, exc_info=True)
+        return ledger_floor_check.FloorFacts(
+            conductor_key, ledger_idle, error=f"read failed: {type(exc).__name__}"
+        )
+
+
+def _floor_facts(
+    conductor_key: str,
+    *,
+    ledger_idle: bool,
+    running: Callable[[str], bool],
+    closed: Callable[[str], bool],
+    looping: Callable[[str], bool],
+    held: Callable[[str], bool],
+    failing: Callable[[str], bool],
+    now: datetime,
+) -> ledger_floor_check.FloorFacts:
+    if not conductor_key or work_ledger.read_conductor(conductor_key) is None:
+        return ledger_floor_check.FloorFacts(conductor_key, ledger_idle, error="no readable ledger")
+    items = work_ledger.list_work_items(conductor_key)
+    stored = sum(1 for _ in work_ledger.items_dir(conductor_key).glob("it_*.json"))
+    if stored > len(items):
+        # ``list_work_items`` skips a torn file; the item it hid may be the stalled one.
+        return ledger_floor_check.FloorFacts(
+            conductor_key, ledger_idle, error="an item file is unreadable"
+        )
+    conductor_alive = not closed(conductor_key)
+    facts: list[ledger_floor_check.ItemFacts] = []
+    for item in items:
+        if item.is_terminal:
+            continue
+        is_running, is_closed, is_looping, is_held = work_ledger.item_liveness(
+            conductor_key, item, running=running, closed=closed, looping=looping, held=held
+        )
+        # Same exemption as the probe's stall wake: an open ``ask`` waits on a person.
+        waits_on_person = bool(item.ask) and not is_closed
+        created = work_ledger.parse_stamp(item.created_at) if item.created_at else None
+        facts.append(
+            ledger_floor_check.ItemFacts(
+                item_id=item.item_id,
+                status=item.status,
+                verdict=item.verdict,
+                worker_owns_move=work_ledger._worker_owns_next_move(item),
+                stale=not waits_on_person
+                and work_ledger.is_stale(
+                    item,
+                    worker_running=is_running,
+                    worker_closed=is_closed,
+                    worker_looping=is_looping,
+                    worker_loop_held=is_held,
+                    now=now,
+                ),
+                orphaned=work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive),
+                pending_overdue=work_ledger.is_pending_overdue(item, now=now),
+                report_undelivered=work_ledger.read_undelivered(conductor_key, item) is not None,
+                budget_secs=ledger_floor_check.budget_secs(item.decision),
+                elapsed_secs=(now - created).total_seconds() if created is not None else None,
+                worker_running=is_running,
+                worker_closed=is_closed,
+                worker_looping=is_looping,
+                worker_loop_held=is_held,
+                # A remote worker's loops live on its peer; ``item_liveness`` already
+                # answers it as not looping, so this cannot make it quieter.
+                worker_loop_failing=(
+                    False
+                    if item.worker_instance_id
+                    else bool(failing(item.worker_session_key or ""))
+                ),
+            )
+        )
+    return ledger_floor_check.FloorFacts(conductor_key, ledger_idle, tuple(facts))

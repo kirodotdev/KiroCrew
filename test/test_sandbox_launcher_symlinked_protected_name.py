@@ -300,8 +300,9 @@ def test_every_protected_name_resolution_takes_a_no_follow_first_look() -> None:
         "a protected name is resolved with following semantics: %r" % following_the_name
     )
     # No call site may resolve a PROTECTED name for itself, outside the pin. The
-    # stand-in pin and the private stand-in stage are the other ``_O_PATH`` opens, and
-    # each resolves a directory this launcher created moments ago, not a protected name.
+    # stand-in pin, the private stand-in stage, a staging mount the container will not
+    # detach and that stage's own parent are the other ``_O_PATH`` opens, and each
+    # resolves a directory this launcher created moments ago, not a protected name.
     # The one open left, a sealed root's name read as the child reads it, must sit in
     # the one function of the checked shape, called only where its result is checked.
     problems = _sealed_root_read_problems(script)
@@ -320,6 +321,7 @@ def _outside_the_pin(script: str) -> list[tuple[int, str]]:
         and "parent_fd" not in line
         and "os.open(stand_in," not in line
         and "os.open(stage," not in line
+        and "dir_fd=stage_fd" not in line
     ]
 
 

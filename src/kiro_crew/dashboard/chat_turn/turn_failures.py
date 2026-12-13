@@ -17,13 +17,16 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.agent_capabilities import CapabilityError
 from kiro_crew.dashboard.chat_delivery import attachment_meta
 from kiro_crew.dashboard.chat_utils import (
+    ERROR_KIND_META_KEY,
     MODEL_UNAVAILABLE_KIND,
+    THROTTLE_ERROR_KIND,
     TRANSIENT_RETRY_KIND,
     payload_for_replay,
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTH_REQUIRED_KIND,
     KIRO_CLI_SIGN_IN_KIND,
+    MENTION_TYPED_WORDS_META_KEY,
     TEXT_INJECTED_META_KEY,
 )
 from kiro_crew.dashboard.host_sandbox_refusal import host_sandbox_refusal
@@ -477,6 +480,17 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
             # as a host with no backend, so a non-owner reads one plain line.
             _card_text = host_sandbox_row_text(_card_text)
             _unentitled_meta = {**(_unentitled_meta or {}), **host_sandbox_row_meta(_host_refusal)}
+        # The transport's tag of the error the card holds, never the prose, and only on
+        # the plain card that ends a prompt's spent retries: a card with a kind or notice
+        # of its own already says what ended the turn, a Stop ended it on purpose, and
+        # an agent-started turn retries nothing and has no row of its own.
+        if (
+            _unentitled_meta is None
+            and getattr(exc, "throttle", None) is True
+            and not turn._agent_started
+            and not _stop_pressed(turn)
+        ):
+            _unentitled_meta = {ERROR_KIND_META_KEY: THROTTLE_ERROR_KIND}
         slot.append(
             "error",
             _card_text,
@@ -700,6 +714,7 @@ def _chat_harness_name(session_key: str) -> str:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - the row must still be written
         logger.debug("Reading %s's harness failed", session_key, exc_info=True)
@@ -762,6 +777,10 @@ def _unsent_resend(turn: _ChatTurn) -> tuple[str, dict[str, Any]] | None:
         # earlier messages), goes out as context again: the queue can hand it back as
         # plain text, which would read as the person's own.
         meta[TEXT_INJECTED_META_KEY] = True
+    elif (typed_words := getattr(turn, "_mention_typed_words", None)) is not None:
+        # A prompt body that is context stays context: only the words typed beside
+        # its mention are the person's on the re-send too.
+        meta[MENTION_TYPED_WORDS_META_KEY] = typed_words
     return text, meta
 
 

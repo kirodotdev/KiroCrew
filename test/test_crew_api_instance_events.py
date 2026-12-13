@@ -904,7 +904,7 @@ async def test_instance_and_conversation_streams_count_against_one_ceiling(
     ]
 
     async def _both() -> bool:
-        return counter.waits == 2
+        return counter.waits == {"owner": 2}
 
     await async_wait_until(_both)
     response, body = await _get(client, since=1, wait=30)
@@ -917,7 +917,7 @@ async def test_instance_and_conversation_streams_count_against_one_ceiling(
         response, page = await await_until(request, what="a held request's answer")
         assert (response.status, page["events"]) == (200, [])
     assert not (_route_log(client).directory / "owner.open").exists()
-    assert counter.waits == 0
+    assert counter.waits == {}
 
 
 @pytest.mark.asyncio
@@ -936,7 +936,7 @@ async def test_only_the_machine_owner_reads_the_instance_stream(
     for headers in ({}, SSE):
         response, body = await _get(client, headers={**caller, **headers}, since=0, wait=30)
         _refusal(response, body, 403, "owner_only")
-    assert _conversations(client).events.waits == 0
+    assert _conversations(client).events.waits == {}
 
 
 def test_the_spec_names_every_type_the_instance_stream_writes() -> None:

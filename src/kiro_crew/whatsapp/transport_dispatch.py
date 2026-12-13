@@ -100,6 +100,11 @@ GUEST_SCOPE_SEGMENT = "guest"
 #: The receipt a sender gets while a reply is still streaming into their chat.
 BUSY_NOTE = "Still working on the last message; please resend shortly."
 
+#: The receipt for a follow-up folded into the running reply. It posts below the
+#: bubble the fold sealed, and any answer opens below it. It promises no answer
+#: below, because the running answer may already cover the follow-up.
+FOLD_NOTE = "Got it, adding that to this reply."
+
 #: Phase reactions placed on the OPERATOR'S OWN inbound message, like Slack's
 #: status reactions. Not on ours: whether a linked device may react to a message
 #: the account itself sent is unverified.
@@ -147,6 +152,12 @@ class WhatsAppDispatcher:
         self._config_sub = live.watch_section(
             self, "whatsapp", "messaging", target="transport", name="WhatsAppDispatcher"
         )
+        # The renderer of the turn holding each session, so a follow-up folded into
+        # it can tell it the answer must now go below. Bounded: one per session.
+        self._running_renderers: dict[str, WhatsAppRenderer] = {}
+        # Session keys whose compaction prompt this dispatcher is running; the
+        # mid-turn steer reads it.
+        self._compacting: set[str] = set()
 
     # ── Live config ────────────────────────────────────────────────────────
 
@@ -337,6 +348,12 @@ class WhatsAppDispatcher:
             logger.warning("whatsapp: stop_turn failed", exc_info=True)
             outcome = None
         kind = str(getattr(outcome, "kind", outcome) or "")
+        # ``idle`` with the session still held is most often a turn still building
+        # its prompt, which the Stop ``stop_turn`` recorded ends unprompted. Read
+        # before the awaits below, which that turn's ending may outpace.
+        stopped = kind in ("soft", "hard") or (
+            kind == "idle" and self.sessions.is_busy(session_key)
+        )
         if kind == "compacting":
             # Sent before the marker is armed: an undelivered warning plus an
             # armed escalation is a retry that hard-resets the session with the
@@ -356,7 +373,6 @@ class WhatsAppDispatcher:
         await cancel_waiting_channel_turns(self._session_key(scope, is_operator=True), owner)
         if is_group_jid(scope):
             await cancel_waiting_channel_turns(self._session_key(scope, is_operator=False), owner)
-        stopped = kind in ("soft", "hard")
         await self._say(scope, STOPPED_TEXT if stopped else STOP_NOTHING_RUNNING_TEXT)
 
     async def _handle_compact(self, scope: str) -> None:
@@ -381,6 +397,7 @@ class WhatsAppDispatcher:
                 logger.warning("whatsapp: session lookup failed", exc_info=True)
             await self._say(scope, receipt)
             return
+        self._compacting.add(session_key)
         try:
             provider = self.sessions.get_provider(session_key)
             if provider is None:
@@ -410,6 +427,7 @@ class WhatsAppDispatcher:
             logger.exception("whatsapp: /compact failed for %s", session_key)
             await self._say(scope, COMPACT_FAILED_TEXT)
         finally:
+            self._compacting.discard(session_key)
             self.sessions.release(session_key)
 
     def _inbound_route(self, inbound: InboundMessage) -> InboundRoute | None:
@@ -523,6 +541,12 @@ class WhatsAppDispatcher:
         if unprompted:
             user_text = build_silence_contract(verdict.rules) + "\n\n" + user_text
         images = transport.pending_images.get(id(inbound), ())
+
+        def _bind_provider(_provider: Any) -> None:
+            # Published once the turn HOLDS the session, so a message admitted
+            # mid-turn cannot take the slot from the running one.
+            self._running_renderers[session_key] = renderer
+
         turn = ChannelTurn(
             start_priority=person_priority(inbound.person_origin),
             channel_type="whatsapp",
@@ -585,11 +609,15 @@ class WhatsAppDispatcher:
                 scope, sk, provider, unprompted=unprompted
             ),
             audit_caller=f"whatsapp:{inbound.user_id}",
+            bind_provider=_bind_provider,
         )
         try:
             await self._react(inbound, REACTION_WORKING, session_key=session_key)
             await drive_turn(turn, sessions=self.sessions, ctx_builder=self.ctx_builder)
         finally:
+            self._conv.record_turn_end(scope, time.time())
+            if self._running_renderers.get(session_key) is renderer:
+                del self._running_renderers[session_key]
             # In a ``finally`` so a cancel (the client disconnecting on a stop or a
             # reload), even one landing while the hourglass is still being drawn,
             # cannot leave the hourglass on the message for good. The
@@ -719,17 +747,21 @@ class WhatsAppDispatcher:
         steer = getattr(provider, "steer", None)
         has_active = getattr(provider, "has_active_turn", None)
         live = has_active is None or bool(has_active())
+        # A compaction (this dispatcher's or Crew's automatic one) runs a prompt
+        # that answers nothing, so a message steered into it is never answered.
         ok = bool(
             may_steer_session
             and not names_media
             and live
+            and session_key not in self._compacting
+            and not compaction_in_flight(self.sessions, session_key)
             and getattr(provider, "supports_steer", False)
             and steer is not None
             and await steer(inbound.text)
         )
-        await self._say(
-            inbound.conversation_id, "Folded into the current reply." if ok else BUSY_NOTE
-        )
+        if ok and (running := self._running_renderers.get(session_key)) is not None:
+            running.note_message_below()  # before the receipt, so no edit lands above it
+        await self._say(inbound.conversation_id, FOLD_NOTE if ok else BUSY_NOTE)
 
     async def _maybe_notice(
         self, scope: str, session_key: str, provider: Any, *, unprompted: bool
@@ -775,6 +807,7 @@ class WhatsAppDispatcher:
         if pct >= hard:
             self._conv.clear_awaiting(scope)
             try:
+                self._compacting.add(session_key)
                 await start_compaction(provider)
                 result = await provider.wait_for_compaction(
                     timeout=self.sessions.compact_wait_budget_secs()
@@ -783,6 +816,8 @@ class WhatsAppDispatcher:
             except Exception:  # noqa: BLE001: the reply already landed
                 logger.debug("whatsapp: hard-threshold compaction failed", exc_info=True)
                 return
+            finally:
+                self._compacting.discard(session_key)
             # A failed or timed-out compaction is a RETURNED result, not an
             # exception, so the notice is posted only for a completed one.
             if kind != "completed":

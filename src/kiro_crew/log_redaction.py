@@ -97,6 +97,28 @@ def _mask_token_value(m: re.Match[str]) -> str:
     return m.group()[: m.start(1) - m.start()] + "[REDACTED]"
 
 
+# The remote-crew pane relay (RFC rfc-remote-crew-pane-relay) carries a bearer
+# capability as the FIRST path segment under ``/instance-pane/``. Every layer in
+# the request chain that logs a path (the access logger, the slowloris header
+# guard, the relay-header strip, the entry gate, the kiro_relay ingress, the token
+# gate's audit lines) would otherwise write that secret. Masking it HERE -- in the
+# record-factory shape pass that covers every handler, current and future -- closes
+# the whole class at one point rather than per logger. The whole first segment is
+# masked: everything after ``/instance-pane/`` up to the next real delimiter (a
+# slash, a query or fragment marker, whitespace, a quote, a closing bracket, or the
+# end of the line), which is matched by LOOKAHEAD so it survives into the output.
+# Consuming the segment by its own charset instead would leave a dangling tail on a
+# capability ending in ``-`` and split a value on a ``.``; masking to the delimiter
+# never under-masks the secret. RFC section 2 does not rely on this URL staying
+# secret (the 15-minute lifetime, the 1-hour hard cap and the peer pin are the
+# control); redacting the log is defence in depth, not the control.
+_PANE_CAPABILITY_PATH_RE = re.compile(r"(/instance-(?:pane|doc)/)[^/?#\s\"'<>)\]}`]+")
+
+
+def _mask_pane_capability(text: str) -> str:
+    return _PANE_CAPABILITY_PATH_RE.sub(r"\1<pane-capability>", text)
+
+
 def _redact_jwts(text: str) -> str:
     """Replace each ``_JWT_RE`` hit whose header passes ``is_jwt_header``, as the scrubber does.
 
@@ -142,12 +164,17 @@ class SecretRedactionFilter:
         """Replace secret values, Bearer tokens, JWTs and ``token`` values.
 
         Zero I/O — only applies pre-compiled patterns. With the owner's
-        redaction setting off (``redaction_seams.published_off``) only the secret values are replaced.
+        redaction setting off (``redaction_seams.published_off``) the secret values
+        and the pane-relay capability floor are replaced; the shape passes are not.
         """
         # The literal vault-secret pass runs whatever the owner chose: these are
         # values the gateway resolved itself, never a shape guess.
         if self._secret_pattern is not None:
             text = self._secret_pattern.sub("[REDACTED]", text)
+        # The pane-relay capability mask is a FLOOR, not part of the LOGS seam: the
+        # URL secret must not reach a handler whether or not the owner published the
+        # shape passes, so it runs before the ``published_off`` early return below.
+        text = _mask_pane_capability(text)
         # The shape passes below are the LOGS output seam.
         if redaction_seams.published_off():
             return text
@@ -178,7 +205,11 @@ def redact_log_shapes(text: str) -> str:
     Zero I/O. :class:`SecretRedactionFilter` skips it with the owner's redaction setting
     off; a sink that reaches anyone but the owner (the dashboard's live log stream)
     applies it itself then. A plan that cannot run answers with the floor.
+
+    The pane-relay capability mask runs first, outside the plan/floor choice, so a
+    direct caller (the dashboard log stream) gets that floor whichever branch runs.
     """
+    text = _mask_pane_capability(text)
     plan = _loaded_plan()
     if plan is not None and not getattr(_IN_PLAN, "active", False):
         _IN_PLAN.active = True

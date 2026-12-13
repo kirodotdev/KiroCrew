@@ -658,7 +658,7 @@ class FolderWatcher:
             forced = file_path in reread
             if (state and not forced and state.get("status") in ("done", "deduped")
                     and state.get("content_hash")
-                    and mtime <= state.get("mtime", 0)):
+                    and mtime == state.get("mtime", 0)):
                 # Unchanged — just update last_seen
                 last_seen_batch.append((now, source_id, file_path))
                 continue

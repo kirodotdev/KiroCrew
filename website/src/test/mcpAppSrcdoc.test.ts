@@ -7,6 +7,7 @@ import {
   mcpAppTabTitle,
   type McpAppRenderPayload,
 } from '../lib/mcpAppSrcdoc'
+import { FRAME_ALIVE_MESSAGE_TYPE, FRAME_PING_MESSAGE_TYPE } from '../lib/widgetSrcdoc'
 
 function payload(over: Partial<McpAppRenderPayload> = {}): McpAppRenderPayload {
   return {
@@ -163,6 +164,34 @@ describe('buildMcpAppSrcdoc', () => {
     expect(out).toContain("addEventListener('beforeunload'")
     // Permitted by the emitted policy: script-src carries 'unsafe-inline'.
     expect(out).toMatch(/script-src[^;]*'unsafe-inline'/)
+  })
+
+  it("answers the host's alive ping from the bridge guard, ahead of every app byte", () => {
+    // A reload onto the spent single-use URL gets a 404 that cannot answer, so
+    // the host remounts a frame that stays silent (useFrameAliveRecovery).
+    const out = buildMcpAppSrcdoc(payload())
+    const doc = new DOMParser().parseFromString(out, 'text/html')
+    const guard = Array.from(doc.querySelectorAll('script'))
+      .map((el) => el.textContent ?? '')
+      .find((text) => text.includes('__kirocrew_nav__'))
+    expect(guard).toContain(FRAME_PING_MESSAGE_TYPE)
+    expect(out.indexOf(FRAME_PING_MESSAGE_TYPE)).toBeLessThan(out.indexOf('<title>App</title>'))
+    // Run the real guard against stand-ins, so nothing lands on the test window.
+    const listeners: Array<(e: { source: unknown; data: unknown }) => void> = []
+    const win = {
+      addEventListener: (type: string, fn: (e: { source: unknown; data: unknown }) => void) => {
+        if (type === 'message') listeners.push(fn)
+      },
+    }
+    const posted: unknown[] = []
+    const parent = { postMessage: (msg: unknown) => posted.push(msg) }
+    new Function('parent', 'window', 'addEventListener', guard ?? '')(parent, win, win.addEventListener)
+    const send = (source: unknown, data: unknown) => listeners.forEach((fn) => fn({ source, data }))
+    send({}, { type: FRAME_PING_MESSAGE_TYPE })
+    send(parent, { type: 'something-else' })
+    expect(posted).toEqual([])
+    send(parent, { type: FRAME_PING_MESSAGE_TYPE })
+    expect(posted).toEqual([{ type: FRAME_ALIVE_MESSAGE_TYPE }])
   })
 
   it('places the meta first when the doc has no doctype', () => {

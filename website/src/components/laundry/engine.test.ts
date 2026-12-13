@@ -325,9 +325,9 @@ describe('laundry drag cancel', () => {
     return { host, root }
   }
 
-  it('Escape returns a dragged item to its basket slot even where an ancestor stops key events, as the update overlay does', () => {
+  it('Escape returns a dragged item to its basket slot even where an ancestor stops key events', () => {
     const { host, root } = mountCard()
-    host.addEventListener('keydown', e => e.stopPropagation()) // mirrors isolateOverlayKeys at the overlay's root
+    host.addEventListener('keydown', e => e.stopPropagation()) // an ancestor that isolates its keys from the page
     const h = startLaundry(root, { text: () => TEXT, random: seeded(12) })
     frames()
     dragAndEscape(host, root)
@@ -562,7 +562,7 @@ describe('laundry scene chrome', () => {
     const root = card()
     const h = startLaundry(root, { text: () => TEXT, random: seeded(12) })
     frames()
-    const hostEscape = vi.fn() // stands in for the update dialog's window listener, which closes and snoozes
+    const hostEscape = vi.fn() // stands in for a page's own window Escape listener
     window.addEventListener('keydown', hostEscape)
     try {
       const b = button(root, 'BASKET') as HTMLElement
@@ -586,7 +586,7 @@ describe('laundry scene chrome', () => {
     const root = card()
     const h = startLaundry(root, { text: () => TEXT, random: seeded(12) })
     frames()
-    const hostEscape = vi.fn() // stands in for the update dialog's window listener, which closes and snoozes
+    const hostEscape = vi.fn() // stands in for a page's own window Escape listener
     try {
       const b = button(root, 'BASKET') as HTMLElement
       press(b, ' ') // pick it up by keyboard

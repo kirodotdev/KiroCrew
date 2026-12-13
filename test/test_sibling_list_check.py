@@ -24,6 +24,7 @@ from named_cases_helpers import named_cases
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / ".github" / "scripts" / "sibling_list_check.py"
@@ -248,6 +249,7 @@ def _git(cwd: Path, *args: str) -> str:
         text=True,
         encoding="utf-8",
         env=_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     return out.stdout.strip()
 
@@ -442,6 +444,33 @@ def test_the_step_reuses_the_merge_base_the_take_away_step_resolves() -> None:
 )
 def test_backtick_and_range_edges(section: str, fragment: str) -> None:
     assert any(fragment in p for p in _check(section)), _check(section)
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "Sibling: `docs/my notes.md` -- changed here",
+        "Sibling: `docs/my notes.md:3-4` -- changed here",
+        "- Sibling: `docs/my notes.md` \u2014 changed here",
+    ],
+)
+def test_a_backticked_path_can_hold_a_space(section: str) -> None:
+    changed = CHANGED | {"docs/my notes.md"}
+    assert mod.check("fix: stop the leak", _body(section), changed, _exists) == []
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "Sibling: docs/my notes.md -- changed here",  # a space needs the backticks
+        "Sibling: `docs/my notes.md ` -- changed here",  # nor at either end
+        "Sibling: ` docs/my notes.md` -- changed here",
+    ],
+)
+def test_a_space_outside_backticks_or_at_an_end_does_not_parse(section: str) -> None:
+    changed = CHANGED | {"docs/my notes.md"}
+    problems = mod.check("fix: stop the leak", _body(section), changed, _exists)
+    assert any("does not parse" in p for p in problems), problems
 
 
 # ------------------------------------------- the body reader: every hiding rule

@@ -15,6 +15,8 @@ from typing import Any
 
 from macos_lane_helpers import load_workflow
 
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
 
 def _ci() -> dict[str, Any]:
     return load_workflow("ci.yml")
@@ -33,6 +35,7 @@ def _git(repo: Path, *args: str) -> str:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
     ).stdout.strip()
 
 

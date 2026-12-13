@@ -606,8 +606,10 @@ async def api_skills_trust_revoke(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     session_key = _read_session_key(request)
-    target = request.query.get("path", "").strip()
-    if not target:
+    # Kept as sent: a folder name can end in a space, and a trimmed path would
+    # revoke its sibling's grant instead.
+    target = request.query.get("path", "")
+    if not target.strip():
         project_dir = active_project_dir(state, session_key)
         if project_dir is None:
             return web.json_response(

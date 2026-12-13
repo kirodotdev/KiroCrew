@@ -27,6 +27,8 @@
  * badge on reveal, as before).
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 let viewedThreadSlot: string | null = null
 const listeners = new Set<() => void>()
 
@@ -68,3 +70,4 @@ export function _resetViewedThreadForTests(): void {
   viewedThreadSlot = null
   notify()
 }
+registerModuleStateReset(_resetViewedThreadForTests)

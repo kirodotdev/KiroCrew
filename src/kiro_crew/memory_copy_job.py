@@ -140,6 +140,11 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS memory_copy_job_actions ("
     "action_id TEXT PRIMARY KEY, request_digest TEXT NOT NULL, job_id TEXT NOT NULL, "
     "created_at TEXT NOT NULL)",
+    # Who sent a job a ``memory.send`` card started: written with the job, read
+    # once when it ends to tell the receiving bot (``told`` set in that read).
+    "CREATE TABLE IF NOT EXISTS memory_copy_job_notes ("
+    "job_id TEXT PRIMARY KEY, card_id TEXT NOT NULL, to_member TEXT NOT NULL, "
+    "sender TEXT NOT NULL, told INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS memory_copy_job_pairs ("
     "source_store TEXT NOT NULL, target_store TEXT NOT NULL, last_seq INTEGER NOT NULL, "
     "PRIMARY KEY (source_store, target_store))",
@@ -782,8 +787,12 @@ def start(
     entries: list | None = None,
     epoch: str,
     check: Check | None = None,
+    note: dict | None = None,
 ) -> dict:
     """Admit one press: the job and its press in ONE transaction, reading no source row.
+
+    *note* (``card_id``, ``to``, ``sender``) is written with the job when a
+    ``memory.send`` card's Send started it (:func:`take_note`).
 
     *plan* is :func:`rows_plan` or :func:`named_plan`'s answer; *entries* is a
     named plan's list (``[kind | None, id]``). A source with nothing in range
@@ -857,8 +866,110 @@ def start(
             "VALUES (?, ?, ?, ?)",
             (action_id, request_digest, job_id, stamp),
         )
+        if note is not None:
+            db.execute(
+                "INSERT INTO memory_copy_job_notes (job_id, card_id, to_member, sender) "
+                "VALUES (?, ?, ?, ?)",
+                (job_id, str(note["card_id"]), str(note["to"]), str(note["sender"])),
+            )
         row = db.execute("SELECT * FROM memory_copy_jobs WHERE job_id = ?", (job_id,)).fetchone()
         return _views(db, [row], check)[0]
+
+
+def take_note(store: Any, job_id: str) -> dict | None:
+    """The sender note of *job_id* not yet told, marked told in the same write; else ``None``."""
+    with _writing(store) as db:
+        if not _has_table(db, "memory_copy_job_notes"):
+            return None
+        row = db.execute(
+            "SELECT card_id, to_member, sender FROM memory_copy_job_notes "
+            "WHERE job_id = ? AND told = 0",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        db.execute("UPDATE memory_copy_job_notes SET told = 1 WHERE job_id = ?", (job_id,))
+        return {"card_id": row[0], "to": row[1], "sender": row[2]}
+
+
+def note_card(store: Any, job_id: str) -> str | None:
+    """The card id of *job_id*'s sender note, told or not; ``None`` without one. Read-only."""
+    with _reading(store) as db:
+        if not _has_table(db, "memory_copy_job_notes"):
+            return None
+        row = db.execute(
+            "SELECT card_id FROM memory_copy_job_notes WHERE job_id = ?", (job_id,)
+        ).fetchone()
+        return None if row is None else str(row[0])
+
+
+def ended_sends(db_path: Path) -> list[dict]:
+    """Every finished job in the file at *db_path* that a ``memory.send`` card started. Read-only.
+
+    Each row carries what settles its card (``memory_send_notice.send_end``): the
+    phase, the copy's failed rows and reason, the undo counts, the run and the
+    store's copy epoch. Whatever ended the job (the scheduler, a hold, a restore
+    or a bot delete at startup, an Undo from the Memory page), its card is
+    settled from this. The store is not opened, so a store no route may open is
+    read too.
+    """
+    if not db_path.is_file():
+        return []
+    conn = _open_file(db_path)
+    try:
+        if not _has_table(conn, "memory_copy_jobs") or not _has_table(
+            conn, "memory_copy_job_notes"
+        ):
+            return []
+        epoch = _read_epoch(conn)
+        return [
+            {**dict(row), "store_epoch": epoch}
+            for row in conn.execute(
+                "SELECT j.job_id, j.target_store, j.phase, j.run, j.failed, j.reason, "
+                "j.copied, j.undo_forgot, j.undo_kept, j.undo_absent, j.undo_unchecked, "
+                "n.card_id FROM memory_copy_jobs j "
+                "JOIN memory_copy_job_notes n ON n.job_id = j.job_id "
+                f"WHERE j.phase IN {FINISHED_PHASES}"
+            ).fetchall()
+        ]
+    finally:
+        conn.close()
+
+
+def undo_left(job: dict) -> int:
+    """How many of *job*'s copies an Undo did not reach or could not check (its row)."""
+    return removable(job["phase"], _undo_counts(job))
+
+
+#: Every copy a job made, with the receipt an undo checks it against.
+_ITEMS_SQL = (
+    "SELECT kind, id, copy_id, revision, surface, crew, scope, session_key "
+    "FROM memory_copy_job_items WHERE job_id = ?"
+)
+
+
+def live_copies(store: Any, job_id: str) -> int:
+    """How many of *job_id*'s copies are in *store* now as the job wrote them.
+
+    A copy an undo forgot, one deleted since, and one edited since are not
+    counted: the same check an undo makes before it forgets a copy.
+    """
+    from kiro_crew import memory_edit as edit
+
+    with store._db_lock, edit._read_snapshot(store):
+        db = store.db
+        if not _has_table(db, "memory_copy_job_items"):
+            return 0
+        wrote = {(r["kind"], r["copy_id"]): r for r in db.execute(_ITEMS_SQL, (job_id,))}
+        if not wrote:
+            return 0
+        rows = edit._rows(store, edit._query({}), list(wrote))
+        return sum(
+            1
+            for row in rows
+            if (row["kind"], row["id"]) in wrote
+            and _unchanged(store, row, wrote[(row["kind"], row["id"])])
+        )
 
 
 # ── Undo ──────────────────────────────────────────────────────────────────────

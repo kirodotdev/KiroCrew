@@ -23,6 +23,7 @@ from kiro_crew import pinned_fs
 from kiro_crew.dashboard.handlers import api_project_tree
 from kiro_crew.security.redaction import _PATH_SEGMENT_DISCRIMINATOR_SEP, _path_segment_label
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 # Credential-shaped path segments: GitHub tokens with valid checksums.
 _KEY_A = github_classic(seed=21)
@@ -301,6 +302,7 @@ def _git(cwd, *args) -> None:
         check=True,
         capture_output=True,
         env=_fixture_git_env(),
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 
@@ -460,6 +462,21 @@ class TestProjectTree:
             assert "ignored.log" not in listing["paths"]
             assert not any(p.startswith("node_modules/") for p in listing["paths"])
         assert set(on["paths"]) - set(off["paths"]) == {".env", "src/.env.local"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"])
+    async def test_a_callers_pathspec_mode_lists_a_folder_as_before(
+        self, repo, mock_sel, monkeypatch, mode
+    ):
+        """git refuses ``GIT_LITERAL_PATHSPECS`` beside the glob or icase pathspec mode."""
+        self._ignored_dotfiles_layout(repo)
+        params = {"path": str(repo), "dir": "src", "hidden": "1"}
+        async with TestClient(TestServer(_make_app(str(repo)))) as client:
+            plain = await (await client.get("/api/project/tree", params=params)).json()
+            monkeypatch.setenv(mode, "1")
+            moded = await (await client.get("/api/project/tree", params=params)).json()
+        assert any(p.endswith(".env.local") for p in plain["paths"]), plain
+        assert moded["paths"] == plain["paths"]
 
     @pytest.mark.asyncio
     async def test_hidden_param_keeps_the_sensitive_fence(self, repo, mock_sel):

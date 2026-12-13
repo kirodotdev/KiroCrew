@@ -24,6 +24,14 @@ vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
   useIsMobile: () => layout.phone,
 }))
 
+// Chat > Sessions ends with the Session colors cards, whose palette reads the
+// theme (useSessionPalette). A fixed theme stands in for <ThemeProvider>, which
+// would fetch and apply the user's themes through API calls this file does not mock.
+vi.mock('../hooks/useTheme', async importOriginal => ({
+  ...await importOriginal<typeof import('../hooks/useTheme')>(),
+  useTheme: () => ({ theme: 'dark', colorTheme: 'default', themeVersion: 0 }),
+}))
+
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -123,6 +131,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 import { OPTIMIZER_AGENT } from '../pages/settings/chatPanelOptions'
 import { i18nT } from '../i18n/t'
 import { ApiError } from '../api/apiError'
@@ -152,7 +161,7 @@ function wrap(sub = 'transcript', opts: { onCommit?: () => void; store?: ReturnT
       {/* `onRender` runs in the commit phase, after the DOM is written and before
           passive effects, so a probe there sees exactly what one commit shows. */}
       <React.Profiler id="chat" onRender={() => opts.onCommit?.()}>
-        <ChatPanel />
+        <UIModeProvider><ChatPanel /></UIModeProvider>
       </React.Profiler>
     </QueryClientProvider>
     </Provider>
@@ -514,7 +523,7 @@ describe('ChatPanel — Messages', () => {
       for (const width of widths) {
         expect(within(group).getByRole('radio', { name: i18nT(`pages.settings.chatPanel.${width}`) })).toBeVisible()
       }
-      expect(screen.getByText(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeInTheDocument()
+      expect(within(group.closest('[data-setting-label]') as HTMLElement).getByTitle(i18nT('pages.settings.chatPanel.content_width_phone_desc'))).toBeInTheDocument()
     } finally {
       layout.phone = false
     }
@@ -659,14 +668,33 @@ describe('ChatPanel — Messages', () => {
     await waitFor(() => expect(storedChat().sidePanelSwipe).toBe(false))
   })
 
-  it('offers Approval Mode for New Chats as Normal or Reads and saves the pick', async () => {
+  it('offers Approval Mode for New Chats as Normal, Reads or Trust and saves the pick', async () => {
     wrap('sessions')
     const opts = await openSelect('Approval Mode for New Chats')
-    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads'])
+    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads', 'Trust'])
     fireEvent.click(opts[1])
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust_reads' })
     )
+  })
+
+  it('saves Trust as the start mode for new chats', async () => {
+    wrap('sessions')
+    const opts = await openSelect('Approval Mode for New Chats')
+    fireEvent.click(opts[2])
+    await waitFor(() =>
+      expect(updateDashboardConfigMock).toHaveBeenCalledWith({ default_approval_mode: 'trust' })
+    )
+  })
+
+  it('leaves out Trust and says why when the policy denies it', async () => {
+    const store = createTestStore()
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust'] } })
+    wrap('sessions', { store })
+    const opts = await openSelect('Approval Mode for New Chats')
+    expect(opts.map(o => o.textContent)).toEqual(['Normal', 'Reads'])
+    const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
+    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_some_denied'))).toBeInTheDocument()
   })
 
   it('marks Approval Mode for New Chats and its portalled choices as a trust root no guide points at', async () => {
@@ -691,21 +719,21 @@ describe('ChatPanel — Messages', () => {
     view.unmount()
   })
 
-  it('disables Approval Mode for New Chats with the policy reason when the policy denies Reads', async () => {
+  it('disables Approval Mode for New Chats with the policy reason when the policy denies Reads and Trust', async () => {
     const store = createTestStore()
-    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust_reads'] } })
+    store.dispatch({ type: 'dashboard/sseStatus', payload: { disabled_approval_modes: ['trust_reads', 'trust'] } })
     wrap('sessions', { store })
     const trigger = await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
     expect(trigger).toHaveAttribute('data-disabled')
     const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_reads_denied'))).toBeInTheDocument()
+    expect(within(row).getByText(i18nT('pages.settings.chatPanel.default_approval_mode_all_denied'))).toBeInTheDocument()
   })
 
   it('says what each Approval Mode for New Chats choice asks about', async () => {
     wrap('sessions')
     await screen.findByRole('combobox', { name: 'Approval Mode for New Chats' })
     const row = document.querySelector('[data-setting-key="dashboard.default_approval_mode"]') as HTMLElement
-    expect(within(row).getByText(/still asks before changing anything\. Normal: asks before every action\./)).toBeVisible()
+    expect(within(row).getByText(/^Trust: runs tools without asking, with a few safety stops\. Reads: .*still asks before changing anything\. Normal: asks before every action\./)).toBeVisible()
   })
 
   it('offers Start New Chats in conductor mode with no preview turned on, and persists it', async () => {
@@ -713,9 +741,9 @@ describe('ChatPanel — Messages', () => {
     wrap('sessions')
     const sw = await settledSwitch(label)
     expect(sw).toHaveAttribute('aria-checked', 'false')
-    // What conductor mode does is on the row itself, not only behind the "i" tooltip.
+    // What conductor mode does is in the row's info tip.
     const row = document.querySelector('[data-setting-key="dashboard.new_chat_crew_mode"]') as HTMLElement
-    expect(within(row).getByText(/Conductor mode runs each task in its own chat/)).toBeVisible()
+    expect(within(row).getByTitle(/Conductor mode runs each task in its own chat/)).toBeInTheDocument()
     fireEvent.click(sw)
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_crew_mode: true })
@@ -727,7 +755,7 @@ describe('ChatPanel — Messages', () => {
     const sw = await settledSwitch("Use the Previous Chat's Working Directory for New Chats")
     expect(sw).toHaveAttribute('aria-checked', 'false')
     const row = document.querySelector('[data-setting-key="dashboard.new_chat_previous_project"]') as HTMLElement
-    expect(within(row).getByText(/New opens in the working directory of the chat you last had open/)).toBeVisible()
+    expect(within(row).getByTitle(/New opens in the working directory of the chat you opened last/)).toBeInTheDocument()
     fireEvent.click(sw)
     await waitFor(() =>
       expect(updateDashboardConfigMock).toHaveBeenCalledWith({ new_chat_previous_project: true })
@@ -936,7 +964,7 @@ describe('ChatPanel — Sessions', () => {
   it.each([
     ['History Expanded', 'historyExpanded', false],
     ['Confirm Before Closing Session', 'confirmCloseSession', true],
-    ['Open Sidebar Sessions in a Session Tab', 'sidebarClickOpensTab', true],
+    ['Open Sessions in Their Own Tab', 'sidebarClickOpensTab', true],
   ])('stores %s locally when flipped', async (label, key, expected) => {
     wrap('sessions')
     fireEvent.click(await screen.findByRole('switch', { name: label }))
@@ -1027,7 +1055,7 @@ describe('ChatPanel — Context', () => {
     await waitFor(() => expect(input).toHaveValue(63.5))
     expect(input).toHaveAttribute('min', '5')
     expect(input).toHaveAttribute('max', '90')
-    expect(screen.getByText(/Type any value from 5 to 90/)).toBeInTheDocument()
+    expect(screen.getByTitle(/Type any value from 5 to 90/)).toBeInTheDocument()
   })
 
   it('hides the exact field while a preset is picked, and opens it from Custom… without saving', async () => {
@@ -1160,7 +1188,7 @@ describe('ChatPanel — Context', () => {
         <Provider store={createTestStore()}>
           <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
             <Highlighter />
-            <ChatPanel />
+            <UIModeProvider><ChatPanel /></UIModeProvider>
           </QueryClientProvider>
         </Provider>
       </MemoryRouter>
@@ -1279,10 +1307,10 @@ describe('ChatPanel — Compaction Wait Budget', () => {
     expect(input).toHaveValue(60)
   })
 
-  it('says the unit and what 0 means without a hover', async () => {
+  it('says the unit and what 0 means in the row tip', async () => {
     wrap('advanced')
     await field()
-    expect(screen.getByText('Longest a compaction may run. 0 = default (300 s). Otherwise 60 to 3,600 s.')).toBeInTheDocument()
+    expect(screen.getByTitle(/^Longest a compaction may run: 0 for the default \(300 s\), or 60 to 3,600 s\./)).toBeInTheDocument()
   })
 
   it('locks the field while a save is in flight, so its result cannot erase a newer draft', async () => {
@@ -1575,7 +1603,7 @@ describe('ChatPanel — Optimize prompt model and effort', () => {
     fireEvent.change(box, { target: { value: 'Custom rules.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'Reset to default' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fill with default text' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(patchConfigMock).toHaveBeenLastCalledWith('agent.optimizer_instructions', ''))
   })

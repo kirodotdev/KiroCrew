@@ -2,13 +2,14 @@
 
 One of the launcher program's parts (see :mod:`kiro_crew.sandbox_launcher_parts`). Below its
 marker line this file is the program's text from ``check_crew_home_aliases`` to
-``mask_ssh_keys``: the crew-home alias check before the masks, the
+``_ssh_include_warning``: the crew-home alias check before the masks, the
 pre-read of the files the masks re-expose, the pin of the seals' parents ``run_child`` places
 ahead of the stand-in stage, every stage ``place_masks`` runs -- staging the private windows,
 applying the operator's read-only layer, pinning the seals' parents inside it, sealing the
 read-only paths, masking the sensitive directories, re-opening the write carve-outs,
 restoring the exposed files, checking the credential aliases, masking the sensitive files and
-``~/.ssh``. The checks after the masks are
+``~/.ssh`` -- and the read-only copies of the system ssh config's root-owned includes that
+``run_child`` binds once the masks are placed. The checks after the masks are
 :mod:`~kiro_crew.sandbox_launcher_parts.sealed_roots`'s. A new launcher stage goes here,
 and ``place_masks`` or ``run_child`` in :mod:`kiro_crew.sandbox_launcher_program` names its
 place in the order.
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
         _PR_SET_DUMPABLE,
         _any_kind,
         _carried_occupant,
+        _cover_stage,
         _lexical,
         _locked_mount_flags,
         _mask_required,
@@ -48,6 +50,7 @@ if TYPE_CHECKING:
         _pin_stand_in,
         _register_stand_in,
         _retire_stage_or_die,
+        _ssh_config_words,
         _stage_mkdtemp,
         _stand_in_identity,
         _stand_in_mkdtemp,
@@ -875,6 +878,33 @@ def _sealed_mounts_under(launch, container):
     return sorted(((n, below) for n, below in held if below is not None), key=lambda h: len(h[1]))
 
 
+def _exposed_parents_below(container, copies, file_names):
+    """The folders, relative to the mask *container*, that the exposed copies in it are written in.
+
+    :func:`restore_exposed_files` writes each copy at its own name once the masks are placed,
+    so a copy whose parent sits strictly below *container* lands in the container's stand-in
+    and finds its folder only when the stand-in was given it. A copy directly in *container*
+    needs none. A folder that is, or passes through, a name in *file_names* (where a copy or
+    a file mask goes) is left out, and so is one with an empty, ``.`` or ``..`` part, so no
+    folder is ever made where a file is expected. Lexical, by the prefix the window filter
+    compares, so it reads nothing.
+    """
+    root = container.rstrip(os.sep)
+    files = {name.rstrip(os.sep) for name in file_names}
+    parents = []
+    for copy in copies:
+        parent = os.path.dirname(copy)
+        if not parent.startswith(root + os.sep):
+            continue
+        parts = parent[len(root) + 1 :].split(os.sep)
+        if any(part in ("", ".", "..") for part in parts):
+            continue
+        if any(os.sep.join([root, *parts[: i + 1]]) in files for i in range(len(parts))):
+            continue
+        parents.append(os.sep.join(parts))
+    return list(dict.fromkeys(parents))
+
+
 def _make_sealed_mount_points(launch, container, stand_in):
     """Create, in *container*'s fresh stand-in, the directory each held sealed mask goes on.
 
@@ -925,6 +955,14 @@ def mask_sensitive(launch):
     # Every spelling the containment rule compares, read before the first mount below.
     for _path in (*launch.sensitive_dirs, launch.ssh_dir):
         _mask_spelling(launch, _path)
+    # The copies ``restore_exposed_files`` writes, and every name a copy or a file mask
+    # goes on, for the folders each stand-in is given below.
+    _copies = [src for src, _filename in launch.expose_files if src in launch.expose_data]
+    _file_names = [
+        *(src for src, _filename in launch.expose_files),
+        *launch.sensitive_files,
+        *(f for f, _dev, _ino in launch.fail_closed_file_masks),
+    ]
     for d in _mask_order(launch):
         # Two kinds of mask root, one loop. A root the producer VOUCHED FOR
         # (``sensitive_dir_ids``) must be the same directory here: a same-UID process
@@ -987,6 +1025,10 @@ def mask_sensitive(launch):
             _register_stand_in(launch, _per_dir_id, _mask_fd)
             for p in _windows:
                 os.makedirs(os.path.join(_path_text(per_dir_empty), os.path.relpath(p, d)))
+            # A copy below this mask is written into this stand-in, so the folders it sits
+            # in are made here too, as the windows' are; one a window already made is kept.
+            for _parent in _exposed_parents_below(d, _copies, _file_names):
+                os.makedirs(os.path.join(_path_text(per_dir_empty), _parent), exist_ok=True)
             _make_sealed_mount_points(launch, d, _path_text(per_dir_empty))
             _mount_or_die(
                 launch, per_dir_empty, target, _MS_BIND, "hiding credential directory %s" % d
@@ -1092,14 +1134,18 @@ def mask_sensitive(launch):
             _hold_sealed_mount(launch, d.rstrip("/"))
     # Every stage is retired HERE, in one place, once every window is bound and every
     # nested mask re-applied -- the earliest point where no stage is still needed, and
-    # still long before the payload is exec'd. A stage left behind is a second path to
+    # still long before the payload is exec'd. A stage left reachable is a second path to
     # its window's real tree under a directory nothing masks, so a masked leaf INSIDE a
     # window, re-hidden at the window's own path just above, would stay readable through
-    # it. One whose mask root never materialized has no window bound over it either and
-    # is retired the same way.
+    # it. Retiring detaches it, or covers it where the detach is refused. One whose mask
+    # root never materialized has no window bound over it either and is retired the same
+    # way.
     for _staged in list(launch.private_stage):
         _retire_stage_or_die(
-            launch, launch.private_stage.pop(_staged), "private window %s" % _staged
+            launch,
+            launch.private_stage.pop(_staged),
+            "private window %s" % _staged,
+            launch.staged_window_ids[_staged.rstrip("/")],
         )
 
 
@@ -1267,18 +1313,35 @@ def _open_unreadable_stand_in(launch, what):
 
 
 def _retire_unreadable_stage(launch, sealed, what):
-    """Detach the stage tmpfs by its pinned root, then drop the descriptors."""
+    """Detach the stage tmpfs by its pinned root, then drop the descriptors.
+
+    Where the container refuses ``umount2``, the stage is covered through that same
+    root instead (:func:`_cover_stage`), and the spawn refuses only if the cover fails.
+    """
     _ffd, _sfd, _stage = sealed
     os.close(_ffd)
     if launch.libc.umount2(("/proc/self/fd/%d" % _sfd).encode(), _MNT_DETACH) != 0:
         _err = ctypes.get_errno()
-        sys.exit(
-            "sandbox: BLOCKED -- could not retire the private stage for the "
-            "unreadable mask over %s: errno %d (%s). It is a second, writable "
-            "path to the mask, so the agent could make it readable. Lower "
-            "agent.sandbox to run without this control deliberately."
-            % (what, _err, os.strerror(_err))
+        _not_covered = _cover_stage(
+            launch,
+            _sfd,
+            _stage,
+            "the private stage for the unreadable mask over %s (umount2 errno %d)" % (what, _err),
         )
+        os.close(_sfd)
+        if _not_covered is not None:
+            sys.exit(
+                "sandbox: BLOCKED -- could not retire the private stage for the "
+                "unreadable mask over %s: errno %d (%s), and could not cover it: %s. "
+                "It is a second, writable path to the mask, so the agent could make "
+                "it readable. Lower agent.sandbox to run without this control "
+                "deliberately." % (what, _err, os.strerror(_err), _not_covered)
+            )
+        sys.stderr.write(
+            "sandbox: WARNING -- could not detach the private stage for the unreadable "
+            "mask over %s (errno %d); covered it instead\n" % (what, _err)
+        )
+        return
     os.close(_sfd)
     try:
         os.rmdir(_stage)
@@ -1294,8 +1357,9 @@ def mask_sensitive_files(launch):
     ``unreadable_masks`` gets a mode-0 stand-in, so a copy made inside the sandbox fails
     on it rather than carrying zero bytes out as its content: after the bind, a
     read-only remount makes chmod through the masked name fail with EROFS, and the stage
-    tmpfs is detached, so the read-only bind is the only way left to the inode. Restores
-    dumpability once every file mask is in place.
+    tmpfs is detached, or covered where the detach is refused, so the read-only bind is
+    the only way left to the inode. Restores dumpability once every file mask is in
+    place.
     """
     for f in launch.sensitive_files:
         _file_fd, _file_target = _pin_mount_path(
@@ -1338,8 +1402,48 @@ def mask_sensitive_files(launch):
         _verify_masked_name(launch, _path_bytes(f), _empty_id, f)
         if _sealed is not None:
             _retire_unreadable_stage(launch, _sealed, f)
+    _mask_bus_sockets(launch)
     if launch.nondumpable:
         launch.libc.prctl(_PR_SET_DUMPABLE, 1, 0, 0, 0)
+
+
+def _mask_bus_sockets(launch):
+    """Bind an empty file over each session-bus socket name in ``bus_sockets``.
+
+    A same-uid process connected to the session bus can ask the user service manager
+    (or another bus service) to start a program, and that program runs outside this
+    sandbox. A ``connect()`` to a name that now reaches a regular file fails with
+    ``ECONNREFUSED``. The name is pinned as a socket the same way a file mask pins a
+    regular file; an absent name, or one holding something other than a socket, is
+    skipped, as the file loop skips. Runs before dumpability is restored, like every
+    other mask.
+
+    The mask holds the name as it is now. A host process that later removes the socket
+    and binds a new one at the same name (the user manager does this when it starts
+    again) detaches the mask in every namespace, so the new socket is reachable; the
+    manager's own socket sits in a directory masked as a whole, which that does not
+    undo.
+    """
+    for f in launch.bus_sockets:
+        _sock_fd, _sock_target = _pin_mount_path(launch, _path_bytes(f), stat.S_ISSOCK)
+        if _sock_target is None:
+            continue
+        try:
+            fd, empty_path = _stand_in_mkstemp(launch)
+            _empty_st = os.fstat(fd)
+            os.close(fd)
+            _empty_id = (_empty_st.st_dev, _empty_st.st_ino)
+            _register_stand_in(launch, _empty_id, _sock_fd)
+            _mount_or_die(
+                launch,
+                _path_bytes(empty_path),
+                _sock_target,
+                _MS_BIND,
+                "hiding session bus socket %s" % f,
+            )
+        finally:
+            os.close(_sock_fd)
+        _verify_masked_name(launch, _path_bytes(f), _empty_id, f)
 
 
 def mask_ssh_keys(launch):
@@ -1449,3 +1553,245 @@ def mask_ssh_keys(launch):
     # A data home under ``~/.ssh`` puts the sealed scratch root, windows and all, under
     # this mask; it goes back on top.
     _reattach_sealed_masks(launch, launch.ssh_dir)
+
+
+def find_system_ssh_includes(launch, etc_ssh=b"/etc/ssh/"):
+    """Record the root-owned files the system ssh config includes, by name and ``(dev, ino)``.
+
+    Runs in :func:`main` before the fork, so a file's owner reads as the host sees it.
+    ssh loads ``ssh_config`` under *etc_ssh* without an owner check, but every file an
+    ``Include`` pulls in must be owned by root or by the user and not be writable by
+    group or others. Inside the user namespace uid 0 is unmapped, so a root-owned drop-in
+    (``/etc/ssh/ssh_config.d/*.conf``, and the crypto-policies file RHEL's drop-in
+    includes) reads as owned by ``nobody`` and ssh exits with "Bad owner or permissions"
+    before it connects. This follows what ssh follows: lines split on newline only,
+    words split on C ``isspace`` only, relative names under *etc_ssh*, a ``*`` or ``?``
+    glob in the last component, at most sixteen levels, and only into a file ssh itself
+    accepts. Each root-owned include ssh accepts is recorded for
+    :func:`stand_in_system_ssh_includes` under the name its links resolve to, which the
+    stand-in pins without following a link, once per name, so each hard link to a file
+    gets its own copy while the file's lines are read once; one ssh refuses on the host
+    too is neither recorded nor followed. Names stay bytes, as ssh reads them. Nothing here mounts or
+    writes, and a file that cannot be read is skipped with what it includes.
+    """
+    # Locals, not module constants: a part holds only definitions below its marker.
+    # ssh's READCONF_MAX_DEPTH: a file at that depth is read, its includes are not.
+    max_depth = 16
+    # Python's isspace also counts \x1c-\x1f, which C's isspace does not: those four go
+    # through the word split as lone surrogates and come back as themselves.
+    hide = {code: 0xDC00 + code for code in range(0x1C, 0x20)}
+    unhide = {0xDC00 + code: code for code in range(0x1C, 0x20)}
+    pending, seen, recorded = [(etc_ssh + b"ssh_config", 0)], set(), set()
+    while pending:
+        path, depth = pending.pop(0)
+        found = _read_ssh_config_file(path)
+        if found is None:
+            continue
+        ident, mode, uid, data = found
+        if depth:
+            if uid not in (0, launch.real_uid) or mode & 0o022:
+                continue
+            # Every name is recorded, a hard link to a file already seen included: ssh
+            # checks the owner through each name it opens. Only the parse is once a file.
+            name = os.path.realpath(path)
+            if uid == 0 and name not in recorded:
+                recorded.add(name)
+                launch.system_ssh_includes.append((name, ident))
+        if ident in seen:
+            continue
+        seen.add(ident)
+        if depth >= max_depth:
+            continue
+        for raw in data.split(b"\n"):
+            # ASCII with surrogateescape: every byte past 0x7f stays itself and is never a
+            # space, and the split below then breaks words only where C's isspace would.
+            words = _ssh_config_words(raw.decode("ascii", "surrogateescape").translate(hide))
+            if not words or words[0].lower() != "include":
+                continue
+            for word in words[1:]:
+                # A home path, an escape or a token is the user's or expands at run
+                # time; those files keep the behaviour they had before this stage.
+                if word.startswith("~") or any(ch in word for ch in "\\$%"):
+                    continue
+                name = word.translate(unhide).encode("ascii", "surrogateescape")
+                if not name.startswith(b"/"):
+                    name = etc_ssh + name
+                pending.extend((match, depth + 1) for match in _ssh_include_matches(name))
+
+
+def _read_ssh_config_file(path):
+    """``((dev, ino), mode, uid, bytes)`` of the regular file at *path*, or ``None``.
+
+    Follows a link, as ssh does. ``None`` for anything not a regular file, a name the
+    kernel refuses (a NUL byte), a read error, or a file past 1 MiB, which no ssh config
+    reaches and which is not worth copying.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    except (OSError, ValueError):
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        chunks, size = [], 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > 1 << 20:
+                return None
+            chunks.append(chunk)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return (info.st_dev, info.st_ino), info.st_mode, info.st_uid, b"".join(chunks)
+
+
+def _ssh_include_matches(word):
+    """The files an ``Include`` of the absolute name *word* names, in ssh's ``glob(3)`` order.
+
+    A glob only in the last component and only of ``*`` and ``?``, as
+    ``ssh_config.d/*.conf`` has; a ``[`` anywhere, or a glob higher up, matches nothing
+    here, so those files keep the behaviour they had before this stage.
+    """
+    parent, leaf = os.path.split(word)
+    if b"[" in word or any(ch in parent for ch in b"*?"):
+        return []
+    if not any(ch in leaf for ch in b"*?"):
+        return [word]
+    try:
+        names = os.listdir(parent)
+    except (OSError, ValueError):
+        return []
+    # glob(3) matches a leading dot only literally.
+    return [
+        os.path.join(parent, name)
+        for name in sorted(names)
+        if _glob_leaf_matches(leaf, name) and (not name.startswith(b".") or leaf.startswith(b"."))
+    ]
+
+
+def _glob_leaf_matches(pattern, name):
+    """Whether the bytes *pattern*, of literals, ``*`` and ``?`` only, matches all of *name*."""
+    star, qmark = ord("*"), ord("?")
+    p = n = 0
+    back_p, back_n = -1, 0
+    while n < len(name):
+        if p < len(pattern) and pattern[p] != star and pattern[p] in (qmark, name[n]):
+            p, n = p + 1, n + 1
+        elif p < len(pattern) and pattern[p] == star:
+            back_p, back_n = p, n
+            p += 1
+        elif back_p >= 0:
+            back_n += 1
+            p, n = back_p + 1, back_n
+        else:
+            return False
+    while p < len(pattern) and pattern[p] == star:
+        p += 1
+    return p == len(pattern)
+
+
+def stand_in_system_ssh_includes(launch):
+    """Bind a read-only copy the user owns over each include :func:`find_system_ssh_includes` recorded.
+
+    ssh then loads the system config inside the sandbox as it does outside: the copy is
+    owned by this uid, mode 0444, and holds the bytes this process reads through the
+    same name once every mask is placed, from the same object the host recorded. So it
+    shows nothing the agent could not read at that name itself. The copy is made only on
+    the private stand-in stage (:func:`stage_stand_ins_privately`), never on a root the
+    host shares, and is made read-only before it is bound, so no failure leaves a
+    writable bind over the file. Never refuses the spawn: any miss leaves the original
+    file, which ssh refuses as it did before this stage existed.
+    """
+    if launch.stand_in_stage is None:
+        return
+    for path, ident in launch.system_ssh_includes:
+        try:
+            _stand_in_system_ssh_include(launch, path, ident)
+        except (OSError, ValueError) as exc:
+            _ssh_include_warning(
+                "standing in %s for ssh" % _path_text(path), getattr(exc, "errno", None) or 0
+            )
+
+
+def _stand_in_system_ssh_include(launch, path, ident):
+    """Stand in one recorded include at *path*; warn and leave it on any miss.
+
+    The file is pinned by :func:`_pin_mount_path`, as every mask target is, and each
+    mount goes through :func:`_mount_or_warn`, which leaves the file as it was when one
+    fails. The copy is created on the stage through its root descriptor, so no fallback
+    root is ever used. It is bound over itself and remounted read-only there, then that
+    read-only mount is bound over the file: a bind copies its source mount's read-only
+    flag.
+    """
+    target = _path_bytes(path)
+    found = _read_ssh_config_file(target)
+    # The same object the host recorded, still a file ssh would accept from its owner:
+    # a mask placed over the name since, or a swapped file, reads as another object.
+    if found is None or found[0] != ident or found[1] & 0o022:
+        return
+    what = "standing in %s for ssh" % _path_text(path)
+    fds = []
+    try:
+        try:
+            pin, pinned_path = _pin_mount_path(launch, target, stat.S_ISREG)
+        except SystemExit:
+            # The pin refuses the spawn when it cannot pin a mask target. This is no
+            # mask: leaving the file as it was is what main does, so this one include
+            # is skipped and the launch goes on. The pin closes its descriptors first.
+            _ssh_include_warning(what + " (the name could not be pinned)", 0)
+            return
+        if pin is None:
+            _ssh_include_warning(what + " (the name holds no file now)", 0)
+            return
+        fds.append(pin)
+        pinned = os.fstat(pin)
+        if (pinned.st_dev, pinned.st_ino) != ident:
+            _ssh_include_warning(what + " (the name reaches another file now)", 0)
+            return
+        stage_fd = launch.stand_in_stage[0]
+        stage = "/proc/self/fd/%d" % stage_fd
+        src_fd, src = tempfile.mkstemp(dir=stage, prefix=launch.src_prefix)
+        fds.append(src_fd)
+        view = memoryview(found[3])
+        while view:
+            written = os.write(src_fd, view)
+            if written <= 0:
+                return
+            view = view[written:]
+        os.fchmod(src_fd, 0o444)
+        src_b = ("/proc/self/fd/%d" % src_fd).encode()
+        if not _mount_or_warn(launch, src_b, src_b, _MS_BIND, what):
+            return
+        # The copy's name on the stage now reaches the bind, which is that mount's root.
+        copy_name = os.path.basename(src)
+        top = os.open(copy_name, _O_PATH | os.O_NOFOLLOW | os.O_NOCTTY, dir_fd=stage_fd)
+        fds.append(top)
+        on_top = ("/proc/self/fd/%d" % top).encode()
+        flags = _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(on_top)
+        if not _mount_or_warn(launch, on_top, on_top, flags, what + " read-only"):
+            launch.libc.umount2(on_top, _MNT_DETACH)
+            return
+        if not _mount_or_warn(launch, on_top, pinned_path, _MS_BIND, what):
+            return
+        copy = os.fstat(top)
+        shown = _read_ssh_config_file(target)
+        if shown is None or shown[0] != (copy.st_dev, copy.st_ino):
+            # Read-only either way, and the name is left to whatever covers it: a
+            # detach by that name could take down a mask instead of this bind.
+            _ssh_include_warning(what + " (the name does not reach the copy)", 0)
+    finally:
+        for fd in fds:
+            os.close(fd)
+
+
+def _ssh_include_warning(what, err):
+    """Say on stderr that an include was left as it is; ssh refuses it as before."""
+    sys.stderr.write(
+        "sandbox: WARNING -- %s failed (errno %d); ssh may refuse that file with "
+        "'Bad owner or permissions'\n" % (what, err)
+    )

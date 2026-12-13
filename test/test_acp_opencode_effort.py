@@ -171,7 +171,7 @@ async def test_a_live_set_model_follows_the_option_and_re_applies_the_level(tmp_
         wire.append(JsonRpcMessage.from_dict(answer))
         return len(sent)
 
-    async def _read_message(timeout=None):
+    async def _read_message(timeout=None, *, check_cancel=True):
         return wire.pop(0) if wire else None
 
     client._send_request = _send_request

@@ -14,14 +14,19 @@ from kiro_crew.dashboard.chat_delivery import (
     attachment_meta,
 )
 from kiro_crew.dashboard.chat_utils import RecoveryPayload
-from kiro_crew.dashboard.chat_utils_injected_rows import TEXT_INJECTED_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    CARRIED_USER_SEGMENT_META_KEY,
+    MENTION_TYPED_WORDS_META_KEY,
+    TEXT_INJECTED_META_KEY,
+)
 from kiro_crew.dashboard.recovery_replays import replays_of
+from kiro_crew.dashboard.session_directive_apply import QUIET_END_REFUSED_USER_TURN
 from kiro_crew.dashboard.slot_queue_repository import (
     PROMPT_HOOKS_RAN_META,
     RECOVERY_SENDER_KEY,
     stamp_source_channels,
 )
-from kiro_crew.prompt_segments import SOURCE_INJECTED, segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.wakatime.heartbeats import CADENCE_MIN_INTERVAL_SECS
 
 if TYPE_CHECKING:
@@ -49,6 +54,7 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.recovery import _session_stop_generation_for
     from kiro_crew.dashboard.chat_turn.regenerate_swap import carry_regenerate_target
+    from kiro_crew.dashboard.chat_turn.turn_entry import _directive_reply_optional
     from kiro_crew.dashboard.session_directive_apply import DirectiveOutcome
 
 
@@ -94,6 +100,23 @@ def _prompt_hooks_ran(turn) -> bool:
     row = turn._current_message
     meta = row.get("meta") if isinstance(row, dict) else None
     return isinstance(meta, dict) and meta.get(PROMPT_HOOKS_RAN_META) is True
+
+
+def _user_segment_to_carry(turn) -> str | None:
+    """The one user segment this turn's retry carries, else ``None``.
+
+    The value the turn carried in, on a retry that is itself retried; on the first
+    attempt, the single user segment of a message its producer marked as partly
+    context (an API request's last user message). A package prompt's typed words
+    ride their own key.
+    """
+    if isinstance(turn._carried_user_segment, str):
+        return turn._carried_user_segment
+    incoming = getattr(turn, "_incoming_message", "")
+    if not isinstance(incoming, SegmentedPrompt) or turn._mention_typed_words is not None:
+        return None
+    own = [text for source, text in segments_of(incoming) if source == SOURCE_USER]
+    return own[0] if len(own) == 1 else None
 
 
 def _queue_recovery(
@@ -200,6 +223,17 @@ def _queue_recovery(
             for _key in _address_keys:
                 if _key in _row_meta:
                     _recovery_meta[_key] = _row_meta[_key]
+    # The Slack sender line names whose request the turn ran, so only a retry of
+    # that request keeps it: the message the turn was given, or the row's own text
+    # (which shows a secret redacted). Runner-written text queued after it names nobody.
+    from kiro_crew.slack.sender_label import SENDER_META_KEY, label_of
+
+    _recovery_meta.pop(SENDER_META_KEY, None)
+    _slack_sender = label_of(_current_replay_message)
+    if _slack_sender and (
+        _replays_this_turn or content == (_current_replay_message or {}).get("content")
+    ):
+        _recovery_meta[SENDER_META_KEY] = _slack_sender
     if _commands_off:
         # A recovery is a second turn of the SAME message: a channel entry that
         # arrived as turn content stays turn content when its retry drains, or
@@ -215,12 +249,25 @@ def _queue_recovery(
         # And for text the person did not write, or did not write all of (an API
         # request's history): the retry is injected context too.
         _recovery_meta[TEXT_INJECTED_META_KEY] = True
+    elif turn._mention_typed_words is not None:
+        # And for a prompt body that is context: only the words typed beside its
+        # mention stay the person's on the retry.
+        _recovery_meta[MENTION_TYPED_WORDS_META_KEY] = turn._mention_typed_words
+    _carried = _user_segment_to_carry(turn)
+    if _carried is not None and _replays_this_turn:
+        # The requeued text is a plain string, which does not say which part of it
+        # is the person's: the retry of an API request reads only its last user
+        # message for `$skill` and skill triggers, as the first attempt did.
+        _recovery_meta[CARRIED_USER_SEGMENT_META_KEY] = _carried
     if turn._turn_start_background:
         # The same holds for a BACKGROUND start a bulk Resume asked for: nobody
         # waits on its retry either, so the retry starts BACKGROUND too.
         _recovery_meta[START_BACKGROUND_META_KEY] = True
-    if turn._mirror_reply_only:
-        # A recovery is a second turn of the same Heartbeat wake: it mirrors only its reply too.
+    if turn._mirror_reply_only and (
+        not _directive_channel_origin or _directive_reply_optional(turn)
+    ):
+        # A steered channel turn's retry owes a reply and the normal mirror.
+        # A Heartbeat retry still mirrors only its reply.
         _recovery_meta[MIRROR_REPLY_ONLY_META_KEY] = True
     if turn._card_origin:
         # A recovery is a second turn of the SAME card reply: it stays untrusted,
@@ -251,6 +298,7 @@ def _queue_recovery(
     # names it the way the first queueing did (tracing/workflows.py).
     from kiro_crew.tracing import workflows as trace_workflows
 
+    turn._queued_own_recovery = True
     _recovery_qid = slot.queue_insert(
         index,
         content,
@@ -394,6 +442,8 @@ def _requeue_owed_completion(turn) -> None:
 def _record_terminal_directive(turn, kind: str, outcome: DirectiveOutcome, tcid: str) -> None:
     _terminal_directive_tcids = turn._terminal_directive_tcids
     if not outcome.ends_turn:
+        if outcome.text == QUIET_END_REFUSED_USER_TURN:
+            turn._terminal_directive_refused = True
         return
     if tcid:
         _terminal_directive_tcids.add(_redact_tool_field(tcid))

@@ -128,6 +128,8 @@ _CHILD_ENV = "KIROCREW_RECALL_POOL_CHILD"
 
 #: The reads a child answers, keyed by the ``kind`` of the job.
 KINDS = ("semantic", "episodic", "lessons")
+#: A V2 store's whole ``memory_recall`` and its warm-up (:mod:`kiro_crew.recall_pool_v2`).
+V2_KINDS = ("recall_v2", "warm_v2")
 
 
 def in_child() -> bool:
@@ -191,37 +193,13 @@ class RecallPool:
     # lifecycle
 
     def _spawn(self) -> _Conn:
-        from kiro_crew import platform_compat
-
-        free_mb = self._free_memory_mb()
-        if 0 < free_mb < self.max_rss_mb:
-            raise ChildUnavailable(
-                f"only {free_mb:.0f} MB free, a recall child may need {self.max_rss_mb} MB"
-            )
-        # -P: never put the working directory on the child's sys.path, so a
-        # kiro_crew/ directory in the gateway's cwd cannot shadow the package.
-        argv = self._argv or platform_compat.isolated_python_argv("-P", "-m", _CHILD_MODULE)
-        env = {
-            **(os.environ if self._env is None else self._env),
-            _CHILD_ENV: "1",
-            "KIROCREW_RECALL_POOL_MAX_RSS_MB": str(self.max_rss_mb),
-        }
-        proc = subprocess.Popen(  # noqa: S603 - fixed argv, this interpreter
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            close_fds=True,
-            env=env,
-            creationflags=_child_creationflags(),
+        conn = spawn_child(
+            self.max_rss_mb,
+            argv=self._argv,
+            env=self._env,
+            ready_timeout=self._ready_timeout,
+            free_memory_mb=self._free_memory_mb,
         )
-        conn = _Conn(proc)
-        try:
-            ready = conn.inbox.get(timeout=self._ready_timeout)
-        except queue.Empty:
-            ready = None
-        if not ready or ready.get("op") != "ready":
-            conn.close()
-            raise ChildUnavailable("recall child did not report ready")
         self.spawns += 1
         return conn
 
@@ -332,8 +310,6 @@ class RecallPool:
                 conn = self._spawn()
             except ChildUnavailable as exc:
                 raise self._fail(slot, str(exc)) from exc
-            except OSError as exc:
-                raise self._fail(slot, f"could not start: {exc}") from exc
             with self._state_lock:
                 closed = self._closed
                 if not closed:
@@ -344,38 +320,119 @@ class RecallPool:
         with self._state_lock:
             self._next_id += 1
             job_id = self._next_id
-        conn.send({**job, "op": "job", "id": job_id})
-        deadline = time.monotonic() + self._job_timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise self._fail(slot, f"job exceeded {self._job_timeout:.0f} s")
-            try:
-                frame = conn.inbox.get(timeout=min(remaining, 5.0))
-            except queue.Empty:
-                if conn.proc.poll() is not None:
-                    raise self._fail(slot, f"exited with code {conn.proc.returncode}")
-                continue
-            if frame is None:
-                raise self._fail(slot, f"exited with code {conn.proc.poll()}")
-            op = frame.get("op")
-            if op == "embed":
-                try:
-                    reply = serve_embed(frame)
-                except Exception:  # noqa: BLE001 - an embed that raised is an embed that failed
-                    logger.debug("Embedding for the recall child failed", exc_info=True)
-                    reply = {"vector": None}
-                conn.send({"op": "embed_result", **reply})
-            elif op == "result" and frame.get("id") == job_id:
-                with self._state_lock:
-                    self._failures = 0
-                    self._down_until = 0.0
-                if frame.get("recycle"):
-                    # The child passed its memory limit and is exiting on its own:
-                    # not a failure, the next job starts a fresh one.
-                    slot.conn = None
-                    conn.close()
-                return frame
+        try:
+            frame = exchange(
+                conn, job, job_id, timeout=self._job_timeout, serve={"embed": serve_embed}
+            )
+        except JobLost as exc:
+            raise self._fail(slot, str(exc)) from exc
+        with self._state_lock:
+            self._failures = 0
+            self._down_until = 0.0
+        if frame.get("recycle"):
+            # The child passed its memory limit and is exiting on its own:
+            # not a failure, the next job starts a fresh one.
+            slot.conn = None
+            conn.close()
+        return frame
+
+
+class JobLost(ChildUnavailable):
+    """The child died, hung past its deadline, or closed its pipe during a job."""
+
+
+def spawn_child(
+    max_rss_mb: int,
+    *,
+    argv: list[str] | None = None,
+    env: dict[str, str] | None = None,
+    ready_timeout: float = _READY_TIMEOUT_SECS,
+    free_memory_mb: Callable[[], float] | None = None,
+) -> _Conn:
+    """Start one recall child and wait for its ``ready``. Raises :class:`ChildUnavailable`.
+
+    No child starts while the host has less than *max_rss_mb* free; the child exits
+    after a job that leaves it above that size.
+    """
+    from kiro_crew import platform_compat
+
+    free_mb = (free_memory_mb or _free_memory_mb)()
+    if 0 < free_mb < max_rss_mb:
+        raise ChildUnavailable(
+            f"only {free_mb:.0f} MB free, a recall child may need {max_rss_mb} MB"
+        )
+    # -P: never put the working directory on the child's sys.path, so a
+    # kiro_crew/ directory in the gateway's cwd cannot shadow the package.
+    argv = argv or platform_compat.isolated_python_argv("-P", "-m", _CHILD_MODULE)
+    child_env = {
+        **(os.environ if env is None else env),
+        _CHILD_ENV: "1",
+        "KIROCREW_RECALL_POOL_MAX_RSS_MB": str(max_rss_mb),
+    }
+    try:
+        proc = subprocess.Popen(  # noqa: S603 - fixed argv, this interpreter
+            argv,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            close_fds=True,
+            env=child_env,
+            creationflags=_child_creationflags(),
+        )
+    except OSError as exc:
+        raise ChildUnavailable(f"could not start: {exc}") from exc
+    conn = _Conn(proc)
+    try:
+        ready = conn.inbox.get(timeout=ready_timeout)
+    except queue.Empty:
+        ready = None
+    if not ready or ready.get("op") != "ready":
+        conn.close()
+        raise ChildUnavailable("recall child did not report ready")
+    return conn
+
+
+def exchange(
+    conn: _Conn,
+    job: dict[str, Any],
+    job_id: int,
+    *,
+    timeout: float,
+    serve: dict[str, Callable[[dict[str, Any]], dict[str, Any]]],
+) -> dict[str, Any]:
+    """Send *job* to the child on *conn* and return its ``result`` frame.
+
+    While the job runs the child may ask the gateway questions (``embed``, and a V2
+    recall's ``keep``): each is answered by ``serve[op]`` as an ``<op>_result``
+    frame. A handler that raises answers ``{}``, which every asker reads as "no
+    answer" (no vector, keep every row). Raises :class:`JobLost` when the child
+    exits, closes its pipe or runs past *timeout*.
+    """
+    conn.send({**job, "op": "job", "id": job_id})
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise JobLost(f"job exceeded {timeout:.0f} s")
+        try:
+            frame = conn.inbox.get(timeout=min(remaining, 5.0))
+        except queue.Empty:
+            if conn.proc.poll() is not None:
+                raise JobLost(f"exited with code {conn.proc.returncode}") from None
+            continue
+        if frame is None:
+            raise JobLost(f"exited with code {conn.proc.poll()}")
+        op = frame.get("op")
+        if op == "result" and frame.get("id") == job_id:
+            return frame
+        handler = serve.get(op) if isinstance(op, str) else None
+        if handler is None:
+            continue
+        try:
+            reply = handler(frame)
+        except Exception:  # noqa: BLE001 - a question that raised is one with no answer
+            logger.debug("Answering the recall child's %s failed", op, exc_info=True)
+            reply = {}
+        conn.send({"op": f"{op}_result", **reply})
 
 
 def _free_memory_mb() -> float:
@@ -681,6 +738,19 @@ def _rss_mb() -> float | None:
     return rss / (1024.0 * 1024.0) if rss > 0 else None
 
 
+def _return_freed_heap() -> None:
+    """Give the heap a job freed back to the OS, after its answer is sent.
+
+    A recall's first read allocates ~160 MB of scratch it frees again, and glibc keeps
+    those pages: a warm child sat at ~265 MB PSS, ~165 MB after a trim, with no change
+    in p95 (synthetic two-store bench, x20). The trim runs off the caller's path and
+    took 2.6 ms p50, 13.5 ms max. No-op off glibc.
+    """
+    from kiro_crew import platform_compat
+
+    platform_compat._malloc_trim()
+
+
 class _RecallState(_ChildState):
     """The write child's store cache, minus its FAISS rebuild.
 
@@ -752,6 +822,15 @@ def _query_vector(values: Any, instructed: Any) -> Any:
 def _read(state: _ChildState, job: dict[str, Any]) -> dict[str, Any]:
     from kiro_crew.vector_memory_runtime.embedding import _RecallQuery
 
+    if job.get("kind") in V2_KINDS:
+        from kiro_crew import recall_pool_v2
+
+        run = recall_pool_v2.child_warm if job["kind"] == "warm_v2" else recall_pool_v2.child_recall
+        try:
+            return run(state, job)
+        except Exception as exc:  # noqa: BLE001 - relayed; the gateway answers itself
+            logger.warning("V2 recall job failed", exc_info=True)
+            return {"ok": False, "message": f"{type(exc).__name__}: {exc}"}
     store, touched = _prepare(state, job)
     args = job.get("args") or {}
     kind = job.get("kind")
@@ -856,6 +935,7 @@ def _serve(stdin: Any, out: Any) -> int:
         if recycle:
             logger.info("resident set %.0f MB passed the %.0f MB limit; exiting", rss, limit)
             break
+        _return_freed_heap()
     for store in state.stores.values():
         try:
             store.close()

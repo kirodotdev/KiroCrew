@@ -41,7 +41,7 @@ from kiro_crew import code_fingerprint as cf
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import manager as mgr
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
-from kiro_crew.testing.wait import async_wait_until, await_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until, await_until, finished
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="/proc and unix sockets")
 
@@ -115,6 +115,7 @@ class TestCodeFingerprint:
                 cwd=tmp_path,
                 env=env,
                 **UTF8_TEXT,
+                timeout=FALLBACK_TIMEOUT_SECS,
             )
 
         git("init", "-q")
@@ -127,6 +128,7 @@ class TestCodeFingerprint:
             cwd=tmp_path,
             env=env,
             **UTF8_TEXT,
+            timeout=FALLBACK_TIMEOUT_SECS,
         ).stdout.strip()
 
         assert cf.fingerprint_of(pkg) == head
@@ -174,10 +176,15 @@ class TestCodeFingerprint:
                     capture_output=True,
                     cwd=tmp_path,
                     env=env,
+                    timeout=FALLBACK_TIMEOUT_SECS,
                 )
 
         subprocess.run(
-            ["git", "-C", str(tmp_path), "init", "-q"], check=True, capture_output=True, env=env
+            ["git", "-C", str(tmp_path), "init", "-q"],
+            check=True,
+            capture_output=True,
+            env=env,
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         commit("init")
         base = cf.fingerprint_of(pkg)

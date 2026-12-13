@@ -10,7 +10,7 @@ List approvals (read only).
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `conversations:read`. |
@@ -76,7 +76,7 @@ Read one approval.
 
 | About | This endpoint |
 |---|---|
-| Status | Available now: owner only |
+| Status | Available now: owner and apps |
 | Tier | Public |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. An app, with a credential that holds the scope `conversations:read`. |

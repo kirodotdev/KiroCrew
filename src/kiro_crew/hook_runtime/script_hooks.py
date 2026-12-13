@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         _decode_capped,
         _governance_pinned_command_ids,
         _hook_tool_matches,
+        _hook_tool_regex_matches,
         _read_capped_stream,
         _script_hooks_capability_denied,
         current_context,
@@ -290,6 +291,7 @@ async def run_script_hook(
     from kiro_crew.hook_fire_timing import (
         CURRENT_FIRE_TIMING,
         HookFireTiming,
+        hook_audit_executor,
         hook_prepare_executor,
     )
 
@@ -307,8 +309,9 @@ async def run_script_hook(
     if not gov_denied:
         from kiro_crew.hook_event_governance import hook_refusal
 
-        # The policy's ``hooks`` list names the hooks that may run.
-        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook)
+        # The policy's ``hooks`` list names the hooks that may run, and its
+        # ``commands`` list the commands; judged on the command read above.
+        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook, command)
     if gov_denied:
         hook.last_run = time.time()
         hook.last_status = "blocked"
@@ -404,6 +407,68 @@ async def run_script_hook(
     if hook_event is None:
         hook_event = {"hook_event_name": firing_event, "cwd": os.getcwd()}
     stdin_data = json.dumps(hook_event).encode()
+
+    if hook.bundled_audit:
+        # The bundled shell-audit hook only appends one record, so the gateway writes
+        # that record itself: the same bytes to the same file, after the same checks
+        # above, without the sandbox plan and the ``sh`` + ``python3`` it would start.
+        # In-memory flag, set only for the shipped entry in its own spec slot.
+        from kiro_crew.shell_audit_record import append_shell_audit_record
+
+        env = _hook_subprocess_env(hook, context, acp_session_id, session_model)
+        try:
+            # Bounded like the process it replaces: a data home on a stuck mount
+            # must not hold the fire past the hook's own timeout. On its own pool,
+            # because a write that stalls keeps its worker after the timeout.
+            await asyncio.wait_for(
+                timing.hop(
+                    "audit_append",
+                    append_shell_audit_record,
+                    env,
+                    stdin_data,
+                    executor=hook_audit_executor(),
+                ),
+                timeout=hook.timeout,
+            )
+        except asyncio.TimeoutError:
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "timeout"
+            hook.last_error = f"Timed out after {hook.timeout}s"
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=f"Timed out after {hook.timeout}s",
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+        except OSError as exc:
+            error = redact_via_context(f"could not append to audit.log: {exc}")[:500]
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "error"
+            hook.last_error = error
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=error,
+                exit_code=1,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                command=command,
+            )
+        hook.last_run = time.time()
+        hook.run_count += 1
+        hook.last_status = "ok"
+        hook.last_error = ""
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            exit_code=0,
+            duration_ms=int((time.monotonic() - start) * 1000),
+            command=command,
+        )
 
     proc: Any = None
     try:
@@ -1025,6 +1090,7 @@ class ScriptHookStore:
         session_model: str | None = None,
         replay: bool = False,
         extra_hooks_tool_response: dict | None = None,
+        extra_hooks_tool_id: str | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
 
@@ -1053,7 +1119,9 @@ class ScriptHookStore:
         leaves only an unscoped (``*``) extra hook matching. The first name is
         also the ``tool_name`` a ``~/.kiro/hooks`` file hook's stdin reports. An
         agent spec's own hook reads kiro-cli's field names instead
-        (:func:`kiro_crew.agent_sdk.spec_hooks.kiro_cli_hook_payload`).
+        (:func:`kiro_crew.agent_sdk.spec_hooks.kiro_cli_hook_payload`). A
+        standalone hook file's regex tool matcher is tested against
+        ``extra_hooks_tool_id``, the KAS tool id stated for the call, alone.
         For AgentSpawn/UserPromptSubmit/Stop, all hooks for that event fire.
 
         Optional ``subagent_id``, ``parent_session_key``, and ``agent_role`` are
@@ -1232,7 +1300,29 @@ class ScriptHookStore:
                             results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
                         continue
                     if event in (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE):
-                        if extra_hooks_tool_names is not None and id(hook) in extra_ids:
+                        if (
+                            id(hook) in extra_ids
+                            and getattr(hook, "matcher_mode", "glob") == "regex"
+                        ):
+                            # A hook file's regex tool matcher (``^(?!...)``) meets the
+                            # one tool id KAS states, as the engine tests it, in a bounded
+                            # child off the loop. With no id a PreToolUse hook runs (its
+                            # exit code decides) and a PostToolUse one does not. A
+                            # Hooks-page hook's matcher is a glob whatever its mode.
+                            matched = (
+                                await timing.hop(
+                                    "matcher",
+                                    _hook_tool_regex_matches,
+                                    hook.matcher,
+                                    extra_hooks_tool_id,
+                                )
+                                if extra_hooks_tool_id
+                                else event == HOOK_EVENT_PRE_TOOL_USE
+                            )
+                            if not matched:
+                                timing.warn_if_slow(logger)
+                                continue
+                        elif extra_hooks_tool_names is not None and id(hook) in extra_ids:
                             if hook.matcher != "*" and not any(
                                 _hook_tool_matches(hook.matcher, name)
                                 for name in extra_hooks_tool_names

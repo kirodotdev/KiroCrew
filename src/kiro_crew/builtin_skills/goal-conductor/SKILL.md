@@ -70,11 +70,17 @@ Say so, and dispatch the one item or hand the goal back: this session cannot
 write the work itself.
 
 **One item, short path.** Record `action=goal` (Outcome, Done when, one Plan
-line with `budget: <N>m`), then `work_dispatch` a short seed: the budget line,
-the person's words, `already read: <paths>`, the acceptance and "report with
-`work_report`". Arm the patrol (Patrol). On the `done` wake, `accept_eval`: a
-`git_commit` pass lists the commit's and the untracked files, so run no git of
-your own. Then send the close write and `session_close` in one block, and the
+line with `budget: <N>m`) unless your first step already did, then
+`work_dispatch` the seed: the budget line, the person's words,
+`already read: <paths>`, the outcome that makes the work correct, the
+acceptance and "report with `work_report`". **A seed is a short summary.**
+Details that exist as a file (a report, a plan, the person's saved ask) go in
+by path, never typed again. Write only what you alone know, kept short, and
+nothing the worker's prompt, memory and lessons carry (how to code, test, open
+a pull request or report). About 500 characters does most tasks; each 100
+more cost the worker a second. Arm the patrol (Patrol). On the `done` wake,
+`accept_eval`: a `git_commit` pass lists the commit's and the untracked
+files, so run no git of your own. Then send the close write and `session_close` in one block, and the
 final report. Read the rest first for a second item, a `blocked` or
 `question`, any other wake, or an answer or seed that Seed details names.
 
@@ -163,7 +169,7 @@ goal, what `resource_status` and a posture wake tell you, and the hard bounds.
 wave and each time an item lands; `unknown` counts as `tight`. Read
 `references/round-0.md` before you queue an item.
 
-**Split only as your prompt's split rule says.** Your prompt's rules on one
+**Split as your prompt's split rule says.** Your prompt's rules on one
 owner per shared artifact, one integrator per output, and merging two lines of
 work apply as written there. For code work, read
 `<this skill's dir>/references/code-work.md`.
@@ -174,27 +180,22 @@ work apply as written there. For code work, read
 ### Dispatch a round
 
 For each item in the round, call `work_dispatch` with the item's `title`, its
-`acceptance`, the `agent` and the `seed` described below; it binds before it
-seeds. Round 0's `action=goal` must exist first. Read
+`acceptance`, the `agent` and the `seed` described below. Round 0's
+`action=goal` must exist first. Read
 `<this skill's dir>/references/dispatch.md` when it refuses or answers
 `outcome=outcome_unknown`: never dispatch again before you read the board.
 
 Every seed opens with the item's `budget: <N>m` line (your prompt's item-budget
-rule); a budget kept only in the goal or your plan never reaches the worker.
-
-The seed is the item's whole contract: the child session gets no other context
-from you. It carries the item's goal, its acceptance condition, and the
-instruction to report through `work_report`. Without `work_dispatch`, or to
+rule) and is written as the short path says. Without `work_dispatch`, or to
 bind an existing session to a new item (Patrol step 4), read
-`<this skill's dir>/references/manual-dispatch.md` and follow its four steps in order.
+`<this skill's dir>/references/manual-dispatch.md` and follow its four steps
+in order.
 
 **Seed details.** Read `references/dispatch.md` before you answer a person who
-names a skill, and before you write a seed that carries a file the person gave
-you, is for work with a skill they named, opens a pull request, goes to an
-agent other than `kirocrew-worker`, or covers a large multi-phase item.
-
-**Trigger skills (optional).** Before you pass `skills` to `work_dispatch`, read
-`references/dispatch.md`.
+names a skill, before you pass `skills` to `work_dispatch`, and before you
+write a seed that carries a pasted picture, is for work with a skill they
+named, opens a pull request, goes to an agent other than `kirocrew-worker`,
+or covers a large multi-phase item.
 
 **A seed MUST name the observable outcome or invariant that makes the work
 correct.** A `pr_checks` acceptance verifies only that the delivered PR's checks
@@ -204,8 +205,7 @@ which it tested. For a fix that must hold under inputs the worker did not think
 of, the seed MAY ask a fresh subagent that sees the change, but not the worker's
 reasoning, for one independent attempt to break it.
 
-**Bind BEFORE you seed**, as your prompt's rule says: an unbound running worker
-is neither visible nor recoverable (why: `references/manual-dispatch.md`).
+**Bind BEFORE you seed**, as your prompt's rule says.
 
 #### Which agent
 
@@ -360,11 +360,11 @@ and the no-progress check from
 
 - **Concurrency cap.** A bound the user set is `concurrency_cap` (`work_ledger_record` `action=goal`
   `concurrency_cap=<N>`, 1 to 32), written before the first `create`. With no
-  bound set, it is the ledger's own 32. The ledger enforces it: a `create`
-  past the cap is refused with `goal_concurrency_cap_reached`. That refusal is
-  about how much runs in parallel, never about the total: keep patrolling what
-  is in flight and dispatch the next item when one lands. Never ask to raise
-  the cap: wait for a seat.
+  bound set, the store's own 32 refuses first. A `create` past a user-set cap
+  is refused `goal_concurrency_cap_reached`. Either refusal is about how much
+  runs in parallel, never about the total: keep patrolling what is in flight
+  and dispatch the refused work when an item lands. Never ask to raise the
+  cap: wait for a seat.
 - **Item total.** The goal's total, every round's items and re-plans
   included, has no cap. It is `goal_items_used` on `work_ledger_read`'s
   `conductor` block, so a round report can state it. Only a goal the user
@@ -406,8 +406,8 @@ Patrol ends on exactly two signals:
 2. **The user says stop** — in words, or by a round or time budget they set
    that is now spent.
 
-Nothing else ends the loop: it has no cycle cap, and the 7-day runaway
-backstop is a safety net, not a stop signal.
+Nothing else ends it: no cycle cap; the backstop (7 days with no ledger
+activity) is a safety net, not a stop.
 These cases look like stops but are handled while the loop keeps going:
 
 - **The same item has failed acceptance three times.** Close that item

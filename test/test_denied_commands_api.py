@@ -36,9 +36,11 @@ from kiro_crew.dashboard.handlers.security import (
 )
 from kiro_crew.security import BUILTIN_DENIED_RULES
 
-# Number of built-in rules (default-on). Derived so catalog additions don't
-# require editing every count assertion below.
+# Number of built-in rules. Derived so catalog additions don't require editing
+# every count assertion below. Every rule ships off; ``_ALL_ON`` is the keystone
+# state of an owner who turned every one on.
 _CATALOG_N = len(BUILTIN_DENIED_RULES)
+_ALL_ON = [r.id for r in BUILTIN_DENIED_RULES]
 
 
 @pytest.fixture
@@ -154,20 +156,21 @@ def test_snapshot_shape_and_defaults(home: Path):
         # ``denied_rules`` seam; see test_denied_rule_seam.py.
         "source",
     }
-    assert b["enabled"] is True
+    # Every built-in rule ships off; only the floor rows render on.
+    assert b["enabled"] is False
     assert b["pinned"] is False
     assert b["lock_reason"] is None
     assert b["source"] == "builtin"
-    assert snap["effective_count"] == _CATALOG_N
+    assert snap["effective_count"] == _floor_n()
 
 
 def test_count_effective_matches_snapshot(home: Path):
-    assert count_effective_denied_commands() == _CATALOG_N
+    assert count_effective_denied_commands() == _floor_n()
 
 
 def test_disabled_id_lowers_effective_count(home: Path, config_file: Path):
     rid = _a_builtin_id()
-    _seed(config_file, {"disabled_ids": [rid]})
+    _seed(config_file, {"enabled_ids": _ALL_ON, "disabled_ids": [rid]})
     snap = build_denied_commands_snapshot()
     assert snap["effective_count"] == _CATALOG_N - 1
     disabled = [b for b in snap["builtins"] if b["id"] == rid]
@@ -202,14 +205,15 @@ def test_pin_forces_enabled_under_disable_all(home: Path, config_file: Path):
 def test_corrupt_config_tolerated_for_snapshot(home: Path, config_file: Path):
     config_file.write_text("{not json", encoding="utf-8")
     snap = build_denied_commands_snapshot()
-    assert snap["effective_count"] == _CATALOG_N
+    # A corrupt file reads as empty: the default, only the floor rows on.
+    assert snap["effective_count"] == _floor_n()
 
 
 def test_snapshot_tolerates_unhashable_disabled_id(home: Path, config_file: Path):
     # A hand-edited config with a non-string disabled_ids entry (e.g. {}) must
     # NOT raise TypeError: unhashable type when the snapshot builds set(...).
-    # It is filtered out, leaving all built-ins enabled.
-    _seed(config_file, {"disabled_ids": [{}, 5, "", "real-id"]})
+    # It is filtered out, leaving every built-in the owner turned on enabled.
+    _seed(config_file, {"enabled_ids": _ALL_ON, "disabled_ids": [{}, 5, "", "real-id"]})
     snap = build_denied_commands_snapshot()
     # Only the one real (unknown) string id is retained; it matches no built-in,
     # so every built-in stays enabled.
@@ -218,7 +222,7 @@ def test_snapshot_tolerates_unhashable_disabled_id(home: Path, config_file: Path
 
 def test_snapshot_disable_all_string_false_is_not_truthy(home: Path, config_file: Path):
     # '"disable_all": "false"' must not read as truthy and zero the built-ins.
-    _seed(config_file, {"disable_all": "false"})
+    _seed(config_file, {"enabled_ids": _ALL_ON, "disable_all": "false"})
     snap = build_denied_commands_snapshot()
     assert snap["disable_all"] is False
     assert snap["effective_count"] == _CATALOG_N
@@ -232,7 +236,7 @@ def test_snapshot_marks_floor_rules_locked_and_forced_on(home: Path, config_file
     from kiro_crew.security import floor_enforced_builtin_command_ids
 
     rid = _a_floor_id()
-    _seed(config_file, {"disabled_ids": [rid]})
+    _seed(config_file, {"enabled_ids": _ALL_ON, "disabled_ids": [rid]})
     snap = build_denied_commands_snapshot()
     floor_ids = floor_enforced_builtin_command_ids()
     floor_rules = [b for b in snap["builtins"] if b["id"] in floor_ids]
@@ -287,7 +291,7 @@ async def test_get_returns_snapshot(home: Path, mock_sel):
         assert resp.status == 200
         body = await resp.json()
         assert len(body["builtins"]) == _CATALOG_N
-        assert body["effective_count"] == _CATALOG_N
+        assert body["effective_count"] == _floor_n()
         # reads do not audit
         mock_sel.log_api_access.assert_not_called()
 
@@ -298,6 +302,7 @@ async def test_get_returns_snapshot(home: Path, mock_sel):
 @pytest.mark.asyncio
 async def test_builtin_toggle_disable(config_file: Path, mock_sel):
     rid = _a_builtin_id()
+    _seed(config_file, {"enabled_ids": _ALL_ON})
     async with _client() as client:
         resp = await client.patch(
             f"/api/security/denied-commands/builtins/{rid}", json={"enabled": False}
@@ -305,7 +310,10 @@ async def test_builtin_toggle_disable(config_file: Path, mock_sel):
         assert resp.status == 200
         body = await resp.json()
         assert body["effective_count"] == _CATALOG_N - 1
-    assert rid in _read_hooks(config_file)["disabled_ids"]
+    # Turning a rule off drops it from enabled_ids; disabled_ids is not written.
+    saved = _read_hooks(config_file)
+    assert rid not in saved["enabled_ids"]
+    assert "disabled_ids" not in saved
     args = mock_sel.log_api_access.call_args.kwargs
     assert args["outcome"] == "ok"
 
@@ -319,7 +327,9 @@ async def test_builtin_toggle_reenable_removes_id(config_file: Path, mock_sel):
             f"/api/security/denied-commands/builtins/{rid}", json={"enabled": True}
         )
         assert resp.status == 200
-    assert rid not in _read_hooks(config_file).get("disabled_ids", [])
+    saved = _read_hooks(config_file)
+    assert rid not in saved.get("disabled_ids", [])
+    assert saved["enabled_ids"] == [rid]
 
 
 @pytest.mark.asyncio
@@ -440,7 +450,8 @@ async def test_user_add_happy(config_file: Path, mock_sel):
         # An add with no ``note`` key is the pre-existing shape and stays legal —
         # it reports an empty note rather than omitting the field.
         assert added["note"] == ""
-        assert body["effective_count"] == _CATALOG_N + 1
+        # The owner's own rule applies with no opt-in, beside the floor rows.
+        assert body["effective_count"] == _floor_n() + 1
     persisted = _read_hooks(config_file)["user_added"]
     assert persisted[0]["id"] == added["id"]
     assert persisted[0]["note"] == ""
@@ -533,9 +544,7 @@ async def test_user_add_note_forging_the_reason_prefix_is_400(home: Path, mock_s
 
 
 @pytest.mark.asyncio
-async def test_user_add_note_forging_without_a_space_after_the_colon_is_400(
-    home: Path, mock_sel
-):
+async def test_user_add_note_forging_without_a_space_after_the_colon_is_400(home: Path, mock_sel):
     # RecoveryCard's regex is `Blocked by security policy:\s*`, so the space is
     # OPTIONAL -- this parses as a refusal line while NOT containing the emitted
     # prefix. Guarding on the emitted form (trailing space) left this bypass open.
@@ -652,9 +661,7 @@ async def test_user_add_redos_pattern_is_400(home: Path, mock_sel):
 
 
 @pytest.mark.asyncio
-async def test_user_add_wrapped_builtin_fragment_rejection_names_the_trigger(
-    home: Path, mock_sel
-):
+async def test_user_add_wrapped_builtin_fragment_rejection_names_the_trigger(home: Path, mock_sel):
     # A user who copies a built-in pattern and tweaks it embeds the flag-run
     # fragment verbatim; the fragment is exempt from the backtracking check only
     # as part of a complete built-in, so the tweaked copy is rejected. The
@@ -715,7 +722,7 @@ async def test_user_toggle(config_file: Path, mock_sel):
         assert resp.status == 200
         body = await resp.json()
         assert body["user_added"][0]["enabled"] is False
-        assert body["effective_count"] == _CATALOG_N  # disabled user rule not counted
+        assert body["effective_count"] == _floor_n()  # disabled user rule not counted
 
 
 @pytest.mark.asyncio
@@ -945,7 +952,7 @@ async def test_api_security_stats_uses_effective_count(home: Path, config_file: 
     from kiro_crew.dashboard.handlers.core import api_security_stats
 
     rid = _a_builtin_id()
-    _seed(config_file, {"disabled_ids": [rid]})
+    _seed(config_file, {"enabled_ids": _ALL_ON, "disabled_ids": [rid]})
     req = MagicMock()
     resp = await api_security_stats(req)
     body = json.loads(resp.body.decode("utf-8"))
@@ -997,9 +1004,7 @@ async def _run_write_denied_state(home: Path, config_file: Path, mutate):
     return await _write_denied_state(mutate)
 
 
-def test_write_denied_state_lands_owner_only_on_posix(
-    home: Path, config_file: Path
-) -> None:
+def test_write_denied_state_lands_owner_only_on_posix(home: Path, config_file: Path) -> None:
     """``_write_denied_state`` finishes with mode 0o600 on POSIX.
 
     Pins the observable contract: the keystone file the next hook read will
@@ -1017,14 +1022,10 @@ def test_write_denied_state_lands_owner_only_on_posix(
     asyncio.run(_run_write_denied_state(home, config_file, _noop))
 
     mode = config_file.stat().st_mode & 0o777
-    assert mode == 0o600, (
-        f"keystone denied_commands.json must be owner-only; got mode={mode:o}"
-    )
+    assert mode == 0o600, f"keystone denied_commands.json must be owner-only; got mode={mode:o}"
 
 
-def test_write_denied_state_does_not_fall_back_to_chmod_safe(
-    home: Path, config_file: Path
-) -> None:
+def test_write_denied_state_does_not_fall_back_to_chmod_safe(home: Path, config_file: Path) -> None:
     """``_write_denied_state`` does not call ``chmod_safe`` on the keystone.
 
     ``chmod_safe`` is a no-op on Windows; if a future refactor folds the
@@ -1052,9 +1053,9 @@ def test_write_denied_state_does_not_fall_back_to_chmod_safe(
     with patch.object(atomic_write_mod, "atomic_write", side_effect=_spy):
         asyncio.run(_run_write_denied_state(home, config_file, _noop))
 
-    assert captured.get("called"), (
-        "_write_denied_state must route the keystone write through atomic_write"
-    )
+    assert captured.get(
+        "called"
+    ), "_write_denied_state must route the keystone write through atomic_write"
 
 
 @pytest.mark.asyncio

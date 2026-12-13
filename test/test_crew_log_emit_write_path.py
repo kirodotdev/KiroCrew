@@ -234,7 +234,11 @@ def test_a_refused_oversize_write_is_dropped_and_counted_and_named_once(caplog):
         "write/dropped",
     ], f"a refusal landed or went unadmitted: {landed}"
     assert emit.dropped_writes() == 2, "both losses are counted"
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    # Count only the crew log's own records: caplog sees every logger, and another
+    # component (a slow subprocess pool) can warn while this test runs.
+    warnings = [
+        r for r in caplog.records if r.name == emit.logger.name and r.levelno == logging.WARNING
+    ]
     # One for the storage failure, one for the loss -- and the SECOND refusal adds
     # neither, because a failing crew log names itself once rather than per entry --
     # plus one when the first marker lands and the log is writing again.
@@ -1382,7 +1386,9 @@ def test_the_writer_and_the_emitter_report_through_one_budget(caplog):
     finishing = [
         r
         for r in caplog.records
-        if r.levelno >= logging.WARNING and "the cleanup failed" in r.getMessage()
+        if r.name == emit.logger.name
+        and r.levelno >= logging.WARNING
+        and "the cleanup failed" in r.getMessage()
     ]
     assert len(finishing) == 1, f"one cause was named {len(finishing)} times in one window"
     assert emit.overflow_writes(SESSION) == 1, "the second append was not the rejected one"

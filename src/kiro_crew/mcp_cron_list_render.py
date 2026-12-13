@@ -14,9 +14,10 @@ import json
 import logging
 import re
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from kiro_crew.config.loader import config_dir, read_local_secret
 from kiro_crew.cron_history import keep_ends
@@ -208,7 +209,9 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _fetch_history_stats(job_ids: list[str]) -> tuple[dict[str, dict[str, Any]], str]:
+def _fetch_history_stats(
+    job_ids: list[str], identity_headers: Mapping[str, str] | None = None
+) -> tuple[dict[str, dict[str, Any]], str]:
     """Ask the gateway to fold each job's run history into counts.
 
     Returns ``(stats_by_job_id, unavailable_reason)``. An empty reason means every
@@ -219,6 +222,7 @@ def _fetch_history_stats(job_ids: list[str]) -> tuple[dict[str, dict[str, Any]],
     Loopback plus ``X-Internal-Secret``, the same path ``cron_trigger`` uses, with
     the same port and credential resolvers -- the serving port rather than the
     configured one, and the per-listener secret ahead of the home-wide fallback.
+    *identity_headers* names the session the read acts for.
     """
     if not job_ids:
         return {}, ""
@@ -230,25 +234,36 @@ def _fetch_history_stats(job_ids: list[str]) -> tuple[dict[str, dict[str, Any]],
     if not secret:
         return {}, "no gateway credential on this host, so run history cannot be read"
 
+    headers = {**(identity_headers or {}), "X-Internal-Secret": secret}
     stats: dict[str, dict[str, Any]] = {}
+    refused: list[str] = []
     started = time.time()
     for jid in job_ids:
         if time.time() - started > _JSON_HISTORY_BUDGET_SECS:
             return stats, "the run-history fetch ran out of time before every job was read"
         url = f"http://127.0.0.1:{port}/api/crons/{jid}/history?limit={_JSON_HISTORY_LIMIT}"
-        req = urllib.request.Request(url, method="GET", headers={"X-Internal-Secret": secret})
+        req = urllib.request.Request(url, method="GET", headers=headers)
         try:
             with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS) as resp:
                 body = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            # The gateway answered for THIS job (a one-shot job that removed itself
+            # after running is refused once it is gone), so the rest still read.
+            refused.append(f"{jid} (HTTP {exc.code})")
+            continue
         except Exception as exc:
             # One unreachable gateway means none of the rest will answer either.
             return stats, f"the gateway did not answer the run-history read ({type(exc).__name__})"
         runs = body.get("runs")
         stats[jid] = _fold_runs(runs if isinstance(runs, list) else [])
+    if refused:
+        return stats, "the gateway refused the run-history read for " + ", ".join(refused)
     return stats, ""
 
 
-def _render_cron_list_json(jobs: list[Any]) -> str:
+def _render_cron_list_json(
+    jobs: list[Any], identity_headers: Mapping[str, str] | None = None
+) -> str:
     """Ownership-scoped job records plus folded run-history counts, as JSON.
 
     Every free-text field is sanitized BEFORE it is truncated. The other order
@@ -259,7 +274,7 @@ def _render_cron_list_json(jobs: list[Any]) -> str:
     hand a consumer a blind tail slice of a JSON document, which does not parse.
     """
     kept = jobs[:_JSON_MAX_JOBS]
-    stats, unavailable = _fetch_history_stats([j.id for j in kept])
+    stats, unavailable = _fetch_history_stats([j.id for j in kept], identity_headers)
     # Read once, read-only: the dashboard owns cron_folders.json.
     folder_names = {f["id"]: f["name"] for f in load_cron_folders()}
 
@@ -352,6 +367,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
     This rendering MUST stay byte-for-byte stable so that ``verbose=true``
     keeps working for existing callers that parse this format.
     """
+    from kiro_crew.cron_service.auto_vouch import withheld_note
+
     active = sum(1 for j in jobs if j.enabled)
     paused = len(jobs) - active
     header = f"{len(jobs)} cron job(s): {active} active, {paused} paused\n"
@@ -367,6 +384,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
         san_sched = _sanitize(sched)
         kind = _job_kind(j)
         entry = f"• {san_name} ({status}) [{kind}]\n  ID: {j.id} | {san_sched}{next_line}\n  → {san_msg}"
+        if withheld_note(j):
+            entry += f"\n  Warning: {withheld_note(j)}"
         if j.last_status == "error" and j.last_error:
             san_err = _sanitize(j.last_error)
             entry += f"\n  Warning: last error: {san_err}"
@@ -400,6 +419,8 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
     Callers that need full bodies pass ``verbose=true`` (legacy shape)
     or ``ids=["<job_id>", ...]`` (drill-in for specific jobs).
     """
+    from kiro_crew.cron_service.auto_vouch import withheld_note
+
     active = sum(1 for j in jobs if j.enabled)
     paused = len(jobs) - active
     # Header intentionally bare — programmatic parsers lock on the regex
@@ -463,6 +484,8 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
             extras.append(f"last={_sanitize(last_status)}")
         # Show last_error preview when in error; otherwise last_result for
         # script/command jobs whose result isn't the trivial "ok".
+        if withheld_note(j):
+            extras.append("auto=paused (approval record unreadable)")
         if last_status == "error" and isinstance(j.last_error, str) and j.last_error:
             # Start and end both kept: a refusal names its rule at the end.
             extras.append(f"err={keep_ends(_sanitize(j.last_error), _ERR_PREVIEW_LEN)}")

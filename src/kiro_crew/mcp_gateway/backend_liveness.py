@@ -24,12 +24,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import logging
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.constants import SUBAGENT_TIMEOUT_SECS
 from kiro_crew.mcp_gateway.backend_leases import _RESOURCES_SUBSCRIBE_METHOD
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
 from kiro_crew.mcp_gateway.backend_wire import (
     _STDERR_TAIL_LINES,
@@ -42,9 +42,6 @@ from kiro_crew.sel import SecurityEventLog
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # Reserved JSON-RPC id for gateway-internal liveness pings.

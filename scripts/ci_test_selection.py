@@ -125,6 +125,7 @@ import ci_test_data_readers as data_readers  # noqa: E402  (path set immediately
 import ci_test_map as ctm  # noqa: E402
 import ci_test_os_tables as ost  # noqa: E402
 import ci_test_selection_windows as windows  # noqa: E402
+import git_names  # noqa: E402
 
 SCHEMA = 1
 TIERS = ("A", "B", "C", "D", "E", "F", "G")
@@ -243,6 +244,24 @@ def name_patterns(
     )
 
 
+def grep_rows(out: str) -> list[tuple[str, str]]:
+    """``git grep --null`` output as ``(path, line)`` rows.
+
+    A path ends at its NUL and is printed verbatim, so it can hold a newline or a
+    code point ``str.splitlines`` breaks at (U+2028). The line after it ends at a
+    newline and holds no NUL, since ``-I`` skips binary files. So the output is cut
+    at NULs, never into lines.
+    """
+    parts = out.split("\0")
+    rows = []
+    path = parts[0]
+    for part in parts[1:]:
+        line, _, next_path = part.partition("\n")
+        rows.append((path, line))
+        path = next_path
+    return rows
+
+
 def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None) -> set[str]:
     """Tracked files under the test paths that name one of `modules`.
 
@@ -270,7 +289,7 @@ def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None
     for parent in sorted(set(fixed) - set(names)):
         terms.append(["-e", parent, "--and", "-e", "import", "--and", "-e", "("])
         terms.append(["-e", parent, "--and", "-e", "\\"])
-    argv = ["git", "grep", "--null", "-I", "-F", *terms[0]]
+    argv = git_names.git_argv("grep", "--null", "-I", "-F", *terms[0])
     for term in terms[1:]:
         argv += ["--or", *term]
     done = subprocess.run(
@@ -280,13 +299,13 @@ def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     )
     if done.returncode not in (0, 1):  # 1: no match
         raise subprocess.CalledProcessError(done.returncode, argv, done.stdout, done.stderr)
     hits: set[str] = set()
     continued: set[str] = set()
-    for row in done.stdout.splitlines():
-        path, _, line = row.partition("\0")
+    for path, line in grep_rows(done.stdout):
         if path in hits or (wanted is not None and path not in wanted):
             continue
         if confirm.search(line):
@@ -315,28 +334,32 @@ def _imports_any(source: str, pairs: set[tuple[str, ...]]) -> bool:
 
 
 def git_test_files(root: Path) -> list[str]:
+    # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
+    # a backslash, a control character or a non-ASCII byte.
     out = subprocess.run(
-        ["git", "ls-files", "--", *ctm.TESTPATHS],
+        git_names.git_argv("ls-files", "-z", "--", *ctm.TESTPATHS),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     ).stdout
-    return [p for p in out.splitlines() if ctm.is_test_file(p)]
+    return [p for p in out.split("\0") if p and ctm.is_test_file(p)]
 
 
 def rev_parse(ref: str, root: Path) -> str:
     """The commit SHA `ref` names."""
     return subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        git_names.git_argv("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     ).stdout.strip()
 
 

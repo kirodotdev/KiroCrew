@@ -507,7 +507,7 @@ if (!REMOTE_GATEWAY) contextBridge.exposeInMainWorld("externalTerminalAPI", {
   open: (grant) => ipcRenderer.invoke("external-terminal:open", String(grant || "")),
 });
 
-// Native zoom bridge for the Settings > Display "Zoom Level" stepper.
+// Native zoom bridge for the Settings > Display > Appearance "Zoom Level" stepper.
 // Chromium's per-origin zoom (the thing Cmd/Ctrl +/- changes) is not
 // reachable from page JS, so the renderer round-trips through main.js.
 // All three calls resolve with the applied zoom factor. Absent in plain
@@ -589,8 +589,8 @@ contextBridge.exposeInMainWorld("updateAPI", {
   // Channel switcher (Settings > About): "" follows the build stamp,
   // "insider"|"stable" opts the production app onto that lane.
   setChannel: (channel) => ipcRenderer.invoke("update:set-channel", channel),
-  // Auto-download opt-out (Settings > About). ON by default: a discovered
-  // update downloads in the background and installs on the next quit.
+  // Tell the app the gateway's overnight_update switch changed (Settings >
+  // About writes it on the gateway); the app re-reads it from there.
   setAutoDownload: (enabled) => ipcRenderer.invoke("update:set-auto-download", enabled),
   // Notify the main process that a security policy provider now governs (or no
   // longer governs) this install's updates. Called from useUpdateSubscription

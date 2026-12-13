@@ -223,12 +223,15 @@ async def _serve_recording(
     # recording is served only to the account it was recorded for.
     identity = await asyncio.to_thread(kas_model_catalog.vault_identity)
     rows = kas_model_catalog.recorded_catalog_snapshot(identity)
-    if rows is None:
-        if start_probe:
-            # Answer now, and let a background session record this account's list.
-            from kiro_crew.dashboard.handlers.models_cold_probe import start_cold_model_probe
+    # Rows naming ``auto`` alone may be a reopened chat's answer from before the
+    # engine's model list landed, so they are read again like a cold list; the
+    # probe's cooldown bounds that for an account served ``auto`` alone.
+    if start_probe and (rows is None or not kas_model_catalog.rows_name_a_model(rows)):
+        # Answer now, and let a background session record this account's list.
+        from kiro_crew.dashboard.handlers.models_cold_probe import start_cold_model_probe
 
-            start_cold_model_probe(request.app.get("state"), ACP_BACKEND_KAS)
+        start_cold_model_probe(request.app.get("state"), ACP_BACKEND_KAS)
+    if rows is None:
         return cold if cold is not None else _cold_response(marked=not start_probe)
     # The same admission the kiro-cli catalog goes through, into the same ``acp``
     # bucket (kiro and KAS share it): ids for the pin verdicts, prices for the

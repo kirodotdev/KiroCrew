@@ -644,7 +644,7 @@ class TestTheKiroCliSpecBoundary:
         monkeypatch.setattr(
             agent_mod,
             "_sel_hook_rejected",
-            lambda event, command, reason: sel_calls.append((event, command, reason)),
+            lambda event, command, reason, **_: sel_calls.append((event, command, reason)),
         )
 
         config: dict = {"hooks": {}}
@@ -691,7 +691,7 @@ class TestTheKiroCliSpecBoundary:
         monkeypatch.setattr(
             agent_mod,
             "_sel_hook_rejected",
-            lambda event, command, reason: sel_calls.append((event, command, reason)),
+            lambda event, command, reason, **_: sel_calls.append((event, command, reason)),
         )
         monkeypatch.setattr(agent_mod, "_DEFAULT_KIRO_HOOKS_DIR", hooks_dir)
 

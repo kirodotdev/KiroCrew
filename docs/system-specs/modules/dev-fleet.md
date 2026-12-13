@@ -168,18 +168,20 @@ config loader, which must not pay for the gateway route graph.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-dev-fleet` with `minAppSdkLevel` 7, the level of the exact
-`=/api/apps` entry its backend-down banner reads (its `agentTools` need level 2), so a
+`KiroCrewCaptain/kirocrew-app-dev-fleet` with `minAppSdkLevel` 62, the level of the backend
+SDK's `copy_file_nofollow`, through which its `feature-demo-recording` skill copies media
+(the exact `/api/gateway/live-target` entries need level 34, the exact `=/api/apps` entry
+its backend-down banner reads level 7, and its `agentTools` level 2), so a
 host whose record is builtin-owned swaps it in place onto that tree at a restart, keeping
 `data/`, `.app_secret`, the approved grants and `enabled`; the rail keeps `/dev-fleet`
 and the `Server` glyph. The repository's `app.json` declares the same `permissions` as
-the wheel copy, less two it no longer calls (its own namespaces, the gateway's `pod-token`
-and `create-release-worktree` routes, the exact entries of the core routes below,
-`=/api/apps`, `network` and `terminal`) and the same `agentTools`, so E9 holds nothing
-back. The wheel copy still declares the retired `make-live` and `restart-gateway`
-entries, served by no route, because the commit the pin names declares them: dropping
-them before the pin moves would make that commit's adoption a widening; its backend starts from a
-launcher file in the adopted tree. The grants in the table above are keyed by the
+the wheel copy (its own namespaces, the gateway's `pod-token`,
+`create-release-worktree`, `pod-up`, `pod-restart`, `pod-down` and exact `pod-relay`
+routes, the exact entries of the core routes below, the pod
+host sign-in grant `/api/pods/host-sign-in/*`, `=/api/apps`, `network` and `terminal`)
+and the same `agentTools`, so E9 holds nothing back. Neither declares the retired
+`make-live` and `restart-gateway` entries, which no route serves. Its backend starts
+from a launcher file in the adopted tree. The grants in the table above are keyed by the
 installed name and read from the shipped package, so the adopted record keeps them while
 the wheel copy ships. A fix to the app lands in that repository first; a change to the
 wheel copy needs its `App repo:` line.
@@ -354,22 +356,23 @@ verification. Route names below are relative to that prefix.
 | `/apps/dev-fleet/api/sync` | — | Pull main + rebuild (single-flight; a concurrent call is refused **409**) |
 | `/apps/dev-fleet/api/worktree/remove` | `{name, force?, discard_untracked_paths?}` | Remove a worktree (stops its pod and reclaims that pod's isolated HOME first); `discard_untracked_paths` is a list of non-empty paths, else `400 invalid_discard_paths` |
 | `/apps/dev-fleet/api/prune-run` | `{names[], force_names?, discard_untracked_paths?}` | Batch-remove eligible worktrees. `force_names` is a list of names to force-remove (`400 invalid_force_names` otherwise); `discard_untracked_paths` maps a worktree name to its list of paths (`400 invalid_discard_paths` otherwise). The main checkout and the live or staged worktree are never forced |
-| `/apps/dev-fleet/api/pod/up` | `{name}` | Start isolated pod instance (re-verifies the unit is active). Boots with `--no-token`: this backend is sandboxed, so the pod would refuse its mint; the Open button gets the token from the gateway's `pod-token` route |
-| `/apps/dev-fleet/api/pod/down` | `{name}` | Stop pod instance (re-verifies the unit is gone before reporting success) |
-| `/apps/dev-fleet/api/pod/restart` | `{name}` | Restart the pod in place through `kirocrew pod restart`, keeping its isolated HOME. On Windows, where `pod restart` refuses, it stops then starts the pod and the HOME is reclaimed |
+| `/apps/dev-fleet/api/pod/up`, `pod/down`, `pod/restart` | `{name}` | Refused with `code=wrong_process`: the sandboxed backend cannot reach the user service manager, so the row's pod buttons call the gateway's `pod-up`, `pod-down` and `pod-restart` routes below |
 | `/apps/dev-fleet/api/pod/token` | `{name}` | Refused with `code=wrong_process`: the mint moved to the gateway's `POST /api/apps/dev-fleet/pod-token` |
 | `/apps/dev-fleet/api/pod/provision` | `{name}` | Start async venv+dist build (returns `{run_id}`) |
 | `/apps/dev-fleet/api/pod/provision/dismiss` | `{name, run_id}` | Forget a terminal provision failure when the run id still matches |
 | `/apps/dev-fleet/api/rebase` | `{name}` | Rebase worktree onto `{remote}/{base branch}` |
 
-Two routes are served by the **gateway process** rather than the backend, under the
+These routes are served by the **gateway process** rather than the backend, under the
 in-gateway namespace `/api/apps/dev-fleet/` (`gateway_routes.py`, mounted by the
-`BUILTIN_NAMES` loop). Both are **dashboard-owner only** and refuse any app token:
+`BUILTIN_NAMES` loop). All but `pod-relay` are **dashboard-owner only** and refuse any
+app token:
 
 | Route | Body | Purpose |
 |---|---|---|
 | `POST /api/apps/dev-fleet/pod-token` | `{name}` | Mint the pod's 2h dashboard token for the row's Open button; answers `{ok, token, url}`. Here because the pod's `/api/token/local` certifies only a caller in the gateway's own namespaces (see *Token mint runs in the gateway*), so a mint from the sandboxed backend is always refused. App tokens are refused because Dev Fleet's is readable by every build child in the backend's namespace, and a pod runs outside the sandbox |
 | `POST /api/apps/dev-fleet/create-release-worktree` | — | Create `release-channel-stable` detached at the newest stable release the remote advertises (see *Create release worktree*); answers `{ok, path, name, version, ref, oid}` or a refusal `{ok: false, code, error}`. Here, not in the backend, because the checkout reads the repo's own `.git/config` and follows `include.path`, so it must run at a strict tier with credentials bind-masked — which only a gateway-driven spawn gets. Owner-only; every app token refused |
+| `POST /api/apps/dev-fleet/pod-up`, `pod-restart`, `pod-down` | `{name}` | The row's pod buttons: start (re-verifies the unit is active), restart in place through `kirocrew pod restart` keeping the isolated HOME (on Windows, where `pod restart` refuses, stop then start, reclaiming the HOME), and stop (re-verifies the unit is gone). The same `worktree_ops` calls the agent pod tools make, so also gated on Dev Fleet's host-exec grant. Here because a pod is a user service and Kiro Crew's sandbox keeps the user service manager from sandboxed processes; owner-only because a pod runs its checkout's code outside the sandbox |
+| `POST /api/apps/dev-fleet/pod-relay` | `{op, args}` | The backend's service-manager calls (`service_manager.py`): active pods, one unit's state, running pods' resource properties, the pod HOMEs no live pod uses, a pod's health check, a pod's journal, the backend probe, and the teardown of a pod pinned to the checkout a removal deletes. Answers `{ok, value}` or `{ok: false, error_type, error}`. Admits Dev Fleet's own app token and the owner: nothing it runs starts a pod or returns a credential, and a teardown runs only when the checkout it names is the gateway's own worktree record of that pod name (`403 not_this_fleets_worktree` otherwise), and then against that record's path. The backend reads the gateway's own service state (`gateway_service_active`, `gateway_service_reason`, `/api/health`'s `start_id`) from the `service` object of `GET /api/gateway/live-target`. A relay that cannot answer is a pod error in the backend, never "no service manager", which a removal would act on |
 
 Make live, Restart, the pointer state and the removal leases are the gateway's own
 routes, which name no app (app-kit-platform.md §52):
@@ -387,10 +390,11 @@ is denied by design, so a worktree's `npm ci` lifecycle script runs in the backe
 namespace. See *Make Live → Pointer file*. `pod-token` and `create-release-worktree`
 need the gateway's host namespaces instead.
 
-The page's two owner-only POSTs in the app's namespace, its Make live and Restart, its
+The page's owner-only POSTs in the app's namespace, its Make live and Restart, its
 read of the app list (`GET /api/apps`, for the backend-down banner) and the backend's
-pointer and lease calls are declared in the manifest's `permissions.api`: the two as
-bare entries, and `=/api/gateway/live-target/cutover`, `=/api/restart`, `=/api/apps`,
+pointer, lease and relay calls are declared in the manifest's `permissions.api`: the
+page's app-namespace routes as bare entries, and `=/api/apps/dev-fleet/pod-relay`,
+`=/api/gateway/live-target/cutover`, `=/api/restart`, `=/api/apps`,
 `=/api/gateway/live-target` and `=/api/gateway/live-target/removal-lease` as exact
 entries. The pointer and lease routes answer the backend's token only through their
 exact entry; the cutover and the restart refuse every app token in their handlers, so
@@ -574,13 +578,28 @@ internal-secret caller there would expose the app's whole backend surface.
 | POST | `/api/apps/dev-fleet/pod/up` | `{worktree, memory?, cpu?, env?}` | Boot a pod, passing `memory` / `cpu` to the CLI as `--memory` / `--cpu` and each `env` `KEY=VALUE` (only `KIROCREW_KIRO_BIN`, `pod.env_overrides.ALLOWED_KEYS`) as `--env`; answers the CLI's `--json` handle (`base_url`, `token`, `port`, `ttl`, and `checkout`, the pod's own clone path, which the pod-e2e harness compares with its own checkout). The token is minted **in the gateway process** when pod config is available (see *Token mint runs in the gateway*); otherwise the CLI mints it. Provisioning is NOT reachable here: a cold venv + SPA build is minutes of work, and one blocking request for that dies to any timeout with no way to learn the outcome. An unbuilt worktree is refused with the CLI's own remedy; the dashboard's Provision button streams the same work under a run id |
 | POST | `/api/apps/dev-fleet/pod/restart` | `{worktree, memory?, cpu?}` | Restart the pod in place through `kirocrew pod restart`, keeping its isolated HOME, and answer the same handle as `pod/up`. `memory` / `cpu` record new ceilings first |
 | POST | `/api/apps/dev-fleet/pod/down` | `{worktree}` | Stop the pod and reclaim its isolated HOME |
-| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home, pin, checkout, build}`, as `pod status --json` reports it |
-| GET | `/api/apps/dev-fleet/pod/list` | — | `{pods: [{name, port, health, memory, cpu}]}` for every pod active on the host, unfiltered by repo |
+| GET | `/api/apps/dev-fleet/pod/status?worktree=` | — | `{name, status, port, health, memory, cpu, unit, home, pin, checkout, build, backend_present}`, as `pod status --json` reports it |
+| GET | `/api/apps/dev-fleet/pod/list` | — | `{pods: [{name, port, health, memory, cpu, unit, home, provisioned}]}` for every pod active on the host, unfiltered by repo, the rows as `pod ls --json` prints them |
 
 Contract:
 
 - **Gated on the app's host-exec grant** (`_require_enabled` reads `host_exec_granted`, which the gateway writes on an owner enable, not the agent-writable `installed.json`), since routes are
   registered at startup and Dev Fleet ships `defaultEnabled: false`.
+- **An install enabled before the grant existed is asked once** (`grant_card.py`). When
+  an agent's pod tool call (`agent_tools.handle_agent_tool`) finds no grant while
+  `installed.json` says Dev Fleet is on, the gateway raises one person-only approval
+  card in the calling chat (`DashboardState.request_approval`, `person_only`). The
+  card states only what the gateway measured: an agent asks to start pods, which run
+  code outside the sandbox, and Dev Fleet shows as on but holds no grant. It never
+  claims the owner turned the app on, since the record is agent-writable. The grant is written only when the card's shared-decision record names the
+  owner as the responder (`is_owner_principal`) and the record still says enabled.
+  A Trust or YOLO sweep leaves the card open; an app token cannot resolve it; an answer
+  with no verified person (the bare resolver, a channel button, an expiry) or a
+  teammate's answer writes nothing. The record is only the reason to ask: a forged one
+  raises the card at most. One card is open at a time; the call waits up to
+  `ANSWER_WAIT_SECS` (20s) and is otherwise refused with "the owner was asked, call
+  again". The owner's own no is kept until the gateway restarts, so no second card follows
+  it. The owner's own pod buttons and the other routes never raise the card.
 - **A start boots only a checkout the owner registered** (`pod_trust.start_refusal`,
   called from `worktree_ops_pods._pod_up_locked`, which every Dev Fleet start
   reaches: these routes, the dashboard's Up and Restart, and Windows' down-then-up
@@ -777,6 +796,13 @@ routes admit only an app token whose app holds their approved exact entry.
    branch, so the verdict carries `unmerged_commits` when the branch has commits the
    base branch lacks, and the class is pruned through the MANUAL path only.
 3. **Empty + stale** (`empty`) — zero own commits, not dirty, and older than 48 hours.
+
+The fleet row's `shipped` flag (`fleet_state.py`) picks the page's Remove dialog: true
+offers the "PR merged — safe to remove" dialog, false the unmerged-work one. It is true
+only when the PR is merged into the repository's default branch (the PR lookups read
+`baseRefName`, kept as the internal `_base` field), the worktree is positively clean,
+it is not the main worktree, and its head is known. Like the `merged` verdict it does
+not consult `git cherry`, so a clean squash-merged worktree counts as shipped.
 
 Refusal codes: `merged_dirty`, `merged_unverified` (head or PR OID unknown),
 `merged_new_commits` (commits after the PR head), `closed_dirty`, `closed_unverified`,
@@ -998,7 +1024,7 @@ they come from:
 |---|---|
 | `runtime_ports` | `derive_port`, the recorded-claim scan and `allocate_port` |
 | `runtime_attestation` | `port_owner`: the gateway PID record against the service manager's `MainPID`, with listener corroboration (`OWNER_FOREIGN` only when listeners exist and none is the pod's) |
-| `runtime_client` | `health`, `published_credential`, `mint_token` and `pod_api`, each gated on that verdict |
+| `runtime_client` | `health`, `published_credential`, `mint_token` and `pod_api`, each gated on that verdict. `mint_token` and `pod_api` take an optional `deadline=`, a `time.monotonic()` instant every exchange of the call ends by, `pod_api`'s own mint included: it rides `loopback_http`'s deadline socket, whose every connect, send and receive waits at most the time left, so a pod that sends a byte inside each per-wait timeout still ends the call by then, which raises `PodError`. An error answer is closed with the call, its socket with it, so no exchange outlives the call. Only `ctx.pods` passes one ([app-kit-platform](app-kit-platform.md) section 40); the CLI and Dev Fleet pass none, and each wait keeps only its own timeout |
 | `runtime_home` | fixture seeding, the OS home and runtime auth store, `cleanup_home`, `orphan_homes` |
 | `runtime_lifecycle` | `start_pod`, `stop_pod` (drain, reclaim, verify), `halt_pod` (stop only, HOME kept) and `install_backend` |
 | `runtime_boot` | `boot`, `pod exec` and the terminal-refusal record |
@@ -1886,7 +1912,10 @@ cosmetic leak into a wedged Pull+Build, so late lines are dropped instead. What
 that costs is precise: everything the STEP ITSELF wrote is relayed, since its
 bytes are in the pipe by the time `wait()` returns; what can be dropped is output
 written after the cutoff by something that outlived the step, which is the
-survivor this bound exists for.
+survivor this bound exists for. A pump still alive after that join writes
+`step pid=<n> exited rc=<rc>, output pipe still held`, and an interrupt that kills
+and reaps the step writes `step pid=<n> killed on interrupt`, so a leftover can be
+matched to its step. Neither line carries the command or its output.
 
 **This runner is the SOLE writer to its stdout pipe, and that is what makes the
 byte bound real.** Capping our own writes bounds nothing while a step also owns

@@ -180,7 +180,8 @@ def _doctor_name_grant_platform_scope() -> None:
         # word. The others -- a relative `PATH` entry, an inherited `BASH_ENV`
         # or exported shell functions -- are named in the detail, which says
         # which one it is; a generic sentence there beats naming the wrong file.
-        profiles: tuple[str, ...] = ()
+        # Exported functions are then listed by name, so a user can find what set them.
+        keep: tuple[str, ...] = ()
         if cli_doctor.platform_compat.IS_WINDOWS and refusal.code == name_grant.AMBIGUOUS_ENV:
             remedy = (
                 "chats whose agent shell is known to start without loading a profile "
@@ -189,16 +190,51 @@ def _doctor_name_grant_platform_scope() -> None:
             )
             # The detail names the profile to remove, and a Documents folder can hold
             # a space (OneDrive's "OneDrive - <Org>"), so its path prints whole.
-            profiles = cli_doctor.platform_compat.windows_powershell_profile_paths() or ()
+            keep = cli_doctor.platform_compat.windows_powershell_profile_paths() or ()
         else:
             remedy = "clear the environment state named above to restore them."
+            if refusal.code == name_grant.AMBIGUOUS_ENV:
+                remedy += _exported_functions_note()
+                keep = ("unset -f which",)
         render._print_wrapped(
             refusal.detail + ". Hooks that would auto-approve go to the approval "
             "card while this holds; " + remedy,
-            keep=profiles,
+            keep=keep,
         )
         return
     print("  hook auto-approve:  ✅ name grants can be satisfied on this platform")
+
+
+def _exported_functions_note() -> str:
+    """The exported shell functions this environment holds, as a sentence for the row.
+
+    The refusal detail names only the family, ``BASH_FUNC_*``, because it also reaches
+    the log and the approval card. Here the user reads it in their own terminal and has
+    to find what set it, so each function is named -- when its name is a plain shell
+    identifier, since the environment chose it and it is printed as is. ``which`` also
+    gets its usual source: the stock ``/etc/profile.d/which2.sh`` exports it into every
+    login shell on RHEL-family systems, with nothing done by the user.
+    """
+
+    from kiro_crew import name_grant
+
+    prefix = name_grant._BASH_FUNC_KEY_PREFIX
+    stems = (
+        key.removeprefix(prefix).removesuffix("%%").removesuffix("()")
+        for key in cli_doctor.os.environ
+        if key.startswith(prefix)
+    )
+    names = sorted(name for name in stems if name.isascii() and name.isidentifier())
+    if not names:
+        return ""
+    note = f" Exported shell functions: {', '.join(names)}."
+    if "which" in names:
+        note += (
+            " On RHEL-family systems such as Rocky Linux 9 and Amazon Linux 2023, the stock "
+            "/etc/profile.d/which2.sh exports `which` into every login shell; run "
+            "`unset -f which` in the shell you start Kiro Crew from."
+        )
+    return note
 
 
 #: Where an operator can actually READ the packaged blocked-commands doc.

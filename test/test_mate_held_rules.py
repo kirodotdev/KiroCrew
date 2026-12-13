@@ -41,6 +41,10 @@ _DENY = {"permissions": {"rules": [{"capability": "web_fetch", "effect": "deny"}
 #: The ask rules every claude session envelope but a zero-tool or Side Chat one
 #: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
 _SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
 
 
 @pytest.fixture
@@ -422,9 +426,12 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
 
     held = options("m1")
-    assert held["settings"]["permissions"]["ask"] == [*_SCHEDULER_ASKS, "Read", "Grep", "Glob"]
+    assert held["settings"]["permissions"]["ask"] == [*_CREW_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
-    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
+    assert options("other")["settings"] == {
+        "permissions": {"ask": _CREW_ASKS},
+        "idleCompaction": False,
+    }
 
     rules[0]["capability"] = mate_held_rules.ANY
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
@@ -439,12 +446,15 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     rules[0]["capability"] = "fs_read"
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
     assert options("m1")["settings"]["permissions"]["ask"] == [
-        *_SCHEDULER_ASKS,
+        *_CREW_ASKS,
         "Read",
         "Grep",
         "Glob",
     ]
-    assert options("other")["settings"] == {"permissions": {"ask": _SCHEDULER_ASKS}}
+    assert options("other")["settings"] == {
+        "permissions": {"ask": _CREW_ASKS},
+        "idleCompaction": False,
+    }
     # A read limit leaves the helper the user's own MCP servers.
     assert "strictMcpConfig" not in options("m1")
 

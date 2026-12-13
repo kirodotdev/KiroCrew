@@ -172,12 +172,39 @@ def arm(version: str, *, behind: int = 0) -> NextStartState:
                 exc_info=True,
             )
             old = NextStartState()
-        if old.armed and old.armed_version == version:
-            state = NextStartState(version, time.time(), old.attempts, "", behind)
-        else:
-            state = NextStartState(version, time.time(), 0, "", behind)
-        _write(state)
+        state = _arm_over(old, version, behind)
     logger.info("Update armed for the next start: version=%s", version or "-")
+    return state
+
+
+def _arm_over(old: NextStartState, version: str, behind: int) -> NextStartState:
+    """Write the arm of *version* over *old*; the caller holds ``_lock``."""
+    if old.armed and old.armed_version == version:
+        state = NextStartState(version, time.time(), old.attempts, "", behind)
+    else:
+        state = NextStartState(version, time.time(), 0, "", behind)
+    _write(state)
+    return state
+
+
+def arm_if_unarmed(version: str) -> NextStartState | None:
+    """Arm *version* only when nothing is armed; ``None`` when an arm already stands.
+
+    For an unattended caller (the overnight restart) that takes its arm back when
+    its restart does not run: a stamp of its own on an arm a person made would let
+    that take-back drop the person's request. The check and the write share one
+    hold of the lock, so a person's arm cannot land between them. An unreadable
+    record raises: an unattended caller must not arm over a request it cannot read.
+    """
+    version = version.strip()
+    if not version:
+        raise ValueError("an armed update needs a version")
+    with _lock:
+        old = _read_for_update()
+        if old.armed:
+            return None
+        state = _arm_over(old, version, 0)
+    logger.info("Update armed for the next start: version=%s", version)
     return state
 
 

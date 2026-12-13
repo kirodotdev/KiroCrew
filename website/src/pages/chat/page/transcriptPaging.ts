@@ -125,6 +125,8 @@ interface TranscriptPagingOptions {
   prefetchStartIndex: number | undefined
   stableAnchorId: (it: DisplayItem, index: number) => string
   virtualKey: (it: DisplayItem, i: number) => string
+  /** True while a jump to a message is pending: a scroll event then leaves an in-flight older page alone. */
+  jumpWalkingRef?: MutableRefObject<boolean>
 }
 
 /**
@@ -138,7 +140,7 @@ interface TranscriptPagingOptions {
 export function useTranscriptPaging({
   dispatch, activeSlot, slotRunning, slotHasMore, scrollerRef, canMeasure, scrollerWidthBucket, vGetFollowRef, vScrollerElRef, lastRealInputAtRef, sentinelPagesSinceInputRef, walkPagesSinceInputRef,
   walkLastInputAtRef, vScrollToBottomRef, vFarmIsMeasuredRef, earlierBarInViewRef, mountIndexRef, estimateRowTopRef, displayItemsRef, setPinExpanded, setPinned, updatePinnedPrompt, isStreaming,
-  setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey,
+  setRefusedPress, renderedDisplayItems, anchorAltId, prefetchStartIndex, stableAnchorId, virtualKey, jumpWalkingRef,
 }: TranscriptPagingOptions) {
   // (Sticky widget detection removed — widgets now unmount with the
   // window like any other item. See useVirtualChat call below for the
@@ -439,8 +441,9 @@ export function useTranscriptPaging({
     let lastScrollEvt = 0
     const noteScroll = () => {
       lastScrollEvt = Date.now()
-      // Motion kills any in-flight page: landings commit only while still.
-      abortActiveOlderFetch()
+      // Motion kills any in-flight page: landings commit only while still. A
+      // pending jump scrolls the view itself, so its page stays.
+      if (!jumpWalkingRef?.current) abortActiveOlderFetch()
     }
     el?.addEventListener('scroll', noteScroll, { passive: true })
     const t = setInterval(() => {

@@ -39,7 +39,7 @@ def _is_valid_capability_package(name: str) -> bool:
         return False
     if ".." in name:  # reject path traversal even if it matches the charset
         return False
-    return bool(_VALID_CAPABILITY_PACKAGE_RE.match(name))
+    return bool(_VALID_CAPABILITY_PACKAGE_RE.fullmatch(name))
 
 
 def _audit_capability(operation: str, outcome: str, resource: str) -> None:
@@ -110,6 +110,7 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
         if not res.ok:
             return web.json_response({"error": (res.message or "install failed")[:500]}, status=500)
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
+            _mark_live_sessions,
             _sync_mcp_to_agent,
         )
 
@@ -129,6 +130,7 @@ async def api_capability_mcp_install(request: web.Request) -> web.Response:
                 )
 
                 return _agent_home_not_owned_response(server_id)
+        _mark_live_sessions(request)
         state: DashboardState = request.app["state"]
         from kiro_crew.dashboard import agent_folders
 
@@ -184,6 +186,7 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
                 {"error": (res.message or "uninstall failed")[:500]}, status=500
             )
         from kiro_crew.dashboard.handlers.mcp import (  # noqa: E402 circular: mcp imports agents
+            _mark_live_sessions,
             _sync_mcp_to_agent,
         )
 
@@ -201,6 +204,7 @@ async def api_capability_mcp_uninstall(request: web.Request) -> web.Response:
                 )
 
                 return _agent_home_not_owned_response(server_id)
+        _mark_live_sessions(request)
         state: DashboardState = request.app["state"]
         from kiro_crew.dashboard import agent_folders
 

@@ -537,6 +537,9 @@ class TestEveryCeilingFieldHasAComposeClass:
             "mcp_registry_mode",
             # A collector metrics go to: a lower tier supplying one adds egress.
             "telemetry_otlp_endpoint",
+            # A size the fleet chose: a lower tier supplying one would replace it.
+            "skill_index_budget_chars",
+            "skill_project_always_budget_chars",
             "tier",
             # A lower tier never supplies it; compose_tier_ladder sets it after the fold.
             "lower_tier_folded",
@@ -568,6 +571,8 @@ class TestEveryCeilingFieldHasAComposeClass:
             agentcore_gateway_url="https://sub.example",
             agentcore_workload_name="sub-workload",
             agentcore_identity_posture="login",
+            skill_index_budget_chars=99_000,
+            skill_project_always_budget_chars=99_000,
             lower_tier_folded=True,
         )
 

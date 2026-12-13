@@ -4,8 +4,15 @@ An app credential from local authorization carries ``local-grant:<grant id>`` as
 request's app (``crew_api_auth``). A session whose owner is that claim is the grant's:
 the app wrote its prompts. A turn on it is started as a Dashboard card's turn is
 (``_ChatTurn._card_origin``), so it takes no auto-approval, and its session is not
-given the Profile Permissions of a Bot. Like an installed app's session it does not
-run as a Bot (``chat_turn.app_agent_binding``). No route creates such a session yet.
+given the Profile Permissions of a Bot. It runs as a Bot only when its grant may run
+that Bot (:func:`runs_listed_bot`); every other selection, including a template,
+agent or no selection, is refused before a memory store is attached or an execution
+record is written (``chat_turn.app_agent_binding``). Its prompt is the app's
+text, so nothing marks it as the person's words or act: its first word runs no
+dashboard command, its ``@prompt`` and ``$skill`` mentions stay text, it goes out as
+injected text, and its turn has no person, owner or channel origin and the actor
+``app`` (``chat_runner._run_chat``). ``POST /v1/responses`` creates such a session
+for an app credential (``crew_api_responses``).
 
 A tool call such a session's agent makes reaches the gateway as an internal request
 whose ``request["app"]`` is that same claim (``token_auth_callers.derive_caller_app``).
@@ -16,6 +23,7 @@ nowhere else. Each refusal writes one ``denied`` SEL event.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Final
 
 from aiohttp import web
@@ -24,6 +32,42 @@ from aiohttp import web
 #: grant id. The ``:`` keeps it from being an installed app's name, which holds none.
 LOCAL_GRANT_APP_PREFIX: Final = "local-grant:"
 
+APP_ROW_REPLAY_MESSAGE: Final = "This message came from an app. Start a new message instead."
+APP_ROW_REPLAY_CODE: Final = "app_message_replay_refused"
+
+
+def app_row_replay_refused(slot: Any, row: Any) -> bool:
+    """Whether stored app text would run outside a grant's session.
+
+    A slot that names a grant keeps its grant-turn checks. Otherwise all four
+    grant marks refuse replay on any session; on a grant-prefixed session,
+    either textInjected or cardOrigin alone also refuses it. An unmarked row
+    and an ordinary session with only those partial marks stay allowed.
+    """
+    from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+    from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
+    from kiro_crew.dashboard.crew_api_responses import _GRANT_ROW_MARKS
+
+    meta = row.get("meta") if isinstance(row, dict) else None
+    return (
+        not grant_of(slot)
+        and isinstance(meta, dict)
+        and (
+            all(meta.get(key) is True for key in _GRANT_ROW_MARKS)
+            or bool(gone_grant_claim(slot.key))
+            and (meta.get(TEXT_INJECTED_META_KEY) is True or meta.get(CARD_ORIGIN_META_KEY) is True)
+        )
+    )
+
+
+def app_row_replay_refusal(slot: Any, row: Any) -> web.Response | None:
+    """The dashboard's 409 for stored app text outside a grant's session."""
+    if not app_row_replay_refused(slot, row):
+        return None
+    return web.json_response(
+        {"error": APP_ROW_REPLAY_MESSAGE, "code": APP_ROW_REPLAY_CODE}, status=409
+    )
+
 
 def grant_of(slot: Any) -> str:
     """The id of the local grant *slot* belongs to, or ``""`` for any other session."""
@@ -31,6 +75,39 @@ def grant_of(slot: Any) -> str:
     if not owner.startswith(LOCAL_GRANT_APP_PREFIX):
         return ""
     return owner[len(LOCAL_GRANT_APP_PREFIX) :]
+
+
+async def runs_listed_bot(slot: Any, bindings: Any, config: Any) -> bool:
+    """Whether the grant *slot* belongs to may run a turn as the Bot *bindings* name.
+
+    True only for a member selection whose name the grant may run now
+    (``LocalAuthorization.bots_a_turn_may_run``) and, when the session already has an
+    execution record, whose record holds that Bot's member id. A session of no
+    grant, a config that was not read and a grant record that cannot be read answer
+    False, so the caller refuses.
+    """
+    grant_id = grant_of(slot)
+    if not grant_id or bindings is None or config is None:
+        return False
+    if getattr(bindings, "selection_kind", "") != "member":
+        return False
+    name = str(getattr(bindings, "resolved_alias", "") or "")
+    if not name:
+        return False
+    from kiro_crew.dashboard import local_authorization as la
+
+    try:
+        now_is = la.bot_identities(config)
+        # The store is built off the loop too: building it reads the data home.
+        allowed = await asyncio.to_thread(
+            lambda: la.gateway_local_authorization().bots_a_turn_may_run(grant_id, now_is)
+        )
+    except Exception:  # noqa: BLE001 - an unreadable record or roster gives no Bot
+        return False
+    if name not in allowed:
+        return False
+    execution = getattr(bindings, "execution_context", None)
+    return execution is None or getattr(execution, "member_id", None) == now_is.get(name)
 
 
 #: The slot key of a turn a local grant started: ``resp-g-<id>``, where every other
@@ -96,8 +173,6 @@ async def knowledge_document_refusal(request: Any) -> web.Response | None:
     grant_id = grant_of_request(request)
     if not grant_id:
         return None
-    import asyncio
-
     from kiro_crew.dashboard import local_authorization as la
 
     try:

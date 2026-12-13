@@ -222,8 +222,9 @@ class TestKiroAgentsDirWriteProtection:
         # ``agents-backup`` shares a prefix but is a different directory.
         assert is_sensitive_write_path("~/.kiro/agents-backup/x.json") is False
         # A kiro-cli settings leaf this entry does not reason about stays writable;
-        # the registry leaf beside it has its own entry and its own test class.
-        assert is_sensitive_write_path("~/.kiro/settings/amazon-internal.json") is False
+        # the registry and the internal-sandbox switch beside it have their own entries
+        # (test_kiro_internal_settings_hardening.py for the switch).
+        assert is_sensitive_write_path("~/.kiro/settings/cli.json") is False
         assert is_sensitive_write_path("~/notes.txt") is False
 
     def test_tool_gate_canonicalizes_relative_writes_into_agents_dir(self) -> None:
@@ -301,7 +302,7 @@ class TestKiroSettingsMcpJsonWriteProtection:
         # A LEAF, not the directory: ``settings`` holds other kiro-cli files whose
         # protection this entry has not reasoned about.
         assert is_sensitive_write_path("~/.kiro/settings") is False
-        assert is_sensitive_write_path("~/.kiro/settings/amazon-internal.json") is False
+        assert is_sensitive_write_path("~/.kiro/settings/cli.json") is False
         # Suffix and prefix neighbours are different files.
         assert is_sensitive_write_path("~/.kiro/settings/mcp.json.bak") is False
         assert is_sensitive_write_path("~/.kiro/settings-backup/mcp.json") is False

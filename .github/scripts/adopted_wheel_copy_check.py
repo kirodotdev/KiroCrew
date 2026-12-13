@@ -211,7 +211,10 @@ def resurrected(
 
 
 def _shown(paths: list[str]) -> str:
-    return ", ".join(paths[:3]) + (f" (+{len(paths) - 3} more)" if len(paths) > 3 else "")
+    # A decoded name may hold a newline; repr's escapes keep it on one line so
+    # it cannot start a workflow command such as ``::error::``.
+    names = ", ".join(repr(path)[1:-1] for path in paths[:3])
+    return names + (f" (+{len(paths) - 3} more)" if len(paths) > 3 else "")
 
 
 def named_slugs(body: str) -> set[str]:

@@ -84,6 +84,7 @@ MOVED_MEMBERS = {
         "_album_flush_after",
         "_flush_album",
         "_flush_all_albums",
+        "_flush_sender_albums",
     ),
 }
 
@@ -173,6 +174,7 @@ BASE_MEMBERS = {
     "_album_flush_after": ("coroutine", "(self, group_id: 'str', delay: 'float') -> 'None'"),
     "_flush_album": ("function", "(self, group_id: 'str') -> 'None'"),
     "_flush_all_albums": ("function", "(self) -> 'None'"),
+    "_flush_sender_albums": ("function", "(self, inbound: 'TelegramInbound') -> 'None'"),
     "_build_inbound": ("staticmethod", "(msg: 'dict') -> 'TelegramInbound'"),
     "_reply_context_payload": ("staticmethod", "(msg: 'dict') -> 'str'"),
     "_offset_lock": ("property", "(self) -> 'asyncio.Lock'"),

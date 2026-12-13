@@ -153,6 +153,7 @@ async def test_an_app_reads_its_own_grant_in_the_contract_shape(store, clock) ->
         "scopes": ["responses:write", "conversations:read"],
         "entitlements": [],
         "bots": {"mode": "selected", "ids": []},
+        "chat_titles": None,
         "status": "active",
         "pause": None,
         # The grant is made when the code is exchanged, the clock's last step.

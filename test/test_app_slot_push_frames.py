@@ -80,6 +80,7 @@ _READ_UNCHANGED = {
     # ``broadcast_side_result``, chat_threads.py module docstring).
     "chat.side_result": "side chat is ephemeral and kept out of the transcript",
     "chat.thread_reply": "thread replies live in a sidecar, not slot.messages",
+    "chat.turn.completed": "ids of a turn that ended; its rows arrived as their own frames",
     # The row each of these writes reaches clients as its own chat_message.
     "slot_agent_switch": "the read carries no agent; the reply row is a chat_message",
     "workflow_result_injected": "the injected row is surfaced as a chat_message",

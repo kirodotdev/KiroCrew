@@ -241,7 +241,7 @@ class TestCronDedup:
         _run_callback(gw, job, stream_result="error: token expired")
         gw.slack.post_blocks.assert_not_called()
 
-        # Simulate 24h passing
+        # Third run, just past the 24h window.
         job.last_posted_at -= 86401
         gw.slack.post_blocks.reset_mock()
         import time

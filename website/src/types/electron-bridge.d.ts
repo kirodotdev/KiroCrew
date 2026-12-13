@@ -412,6 +412,8 @@ declare global {
      *  the local bundled gateway's policy provider was accepted via the
      *  three-gate assertLocalDashboard check. */
     policyGoverned?: boolean
+    /** The version an overnight restart did not bring in; "" when none. */
+    overnightFailed?: string
   }
 
   interface UpdateResult {

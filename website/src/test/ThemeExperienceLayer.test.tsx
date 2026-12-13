@@ -89,6 +89,8 @@ function setTheme(opts: {
 const frames = (c: HTMLElement) =>
   Array.from(c.querySelectorAll<HTMLIFrameElement>('iframe[data-theme-frame="1"]'))
 
+const originalAudio = (globalThis as unknown as { Audio: unknown }).Audio
+
 describe('ThemeExperienceLayer', () => {
   beforeEach(() => {
     localStorage.clear()
@@ -100,6 +102,9 @@ describe('ThemeExperienceLayer', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    // The vitest config leaves unstubGlobals off, so a test that swaps in a fake Audio
+    // would otherwise hand it to every later test in this worker.
+    ;(globalThis as unknown as { Audio: unknown }).Audio = originalAudio
   })
 
   it('renders nothing for a built-in (non-L2) theme', () => {
@@ -766,6 +771,10 @@ describe('ThemeExperienceLayer', () => {
     expect(AudioMock).toHaveBeenCalledTimes(1)
     expect(AudioMock).toHaveBeenCalledWith(expect.stringContaining('/audio/reply.wav'))
     unmount()
+  })
+
+  it('sees the original Audio constructor after the app-event sound tests', () => {
+    expect((globalThis as unknown as { Audio: unknown }).Audio).toBe(originalAudio)
   })
 
   // ── §3.1 manifest-driven overlay placement ──

@@ -170,6 +170,11 @@ class Launch:
         self.operator_readonly_dirs = plan.get("operator_readonly_dirs", [])
         self.operator_writable_dirs = plan.get("operator_writable_dirs", [])
         self.sensitive_files = plan["sensitive_files"]
+        #: Session-bus socket names to mask (:func:`mask_sensitive_files`). Absent from
+        #: the payload on a host with none.
+        self.bus_sockets = plan.get("bus_sockets", [])
+        #: Whether this spawn keeps the caller's bus address (the gateway's pod CLI).
+        self.keep_session_bus = bool(plan.get("keep_session_bus", 0))
         self.fail_closed_file_masks = plan["fail_closed_file_masks"]
         self.alias_credential_ids = plan["alias_credential_ids"]
         #: The directory to enter after the seals and before exec, or "" for none.
@@ -271,6 +276,9 @@ class Launch:
         self.stand_in_sources = {}
         #: Whether this process made itself non-dumpable before unsharing its mounts.
         self.nondumpable = False
+        #: ``(name, (dev, ino))`` of each root-owned file the system ssh config includes,
+        #: read on the host before the fork (:func:`find_system_ssh_includes`).
+        self.system_ssh_includes = []
 
 
 # -- the launcher program continues in sandbox_launcher_parts/pinned_mounts.py --
@@ -748,7 +756,10 @@ def run_child(launch, argv):
     copies every mount already below it, and a copy of the stage would keep each
     stand-in reachable, writable, at its host path after the stage was detached by its
     descriptor. Those inside the operator's read-only layer are pinned on top of it
-    (:func:`place_masks`). When a test sets ``KIROCREW_SANDBOX_MOUNT_REPORT=1``, the mounts are
+    (:func:`place_masks`). The system ssh config's root-owned includes get their read-only
+    copies after every mask, so a mask over one of them is seen and the copy skipped, and
+    before the stage is retired, which holds the copies (:func:`stand_in_system_ssh_includes`).
+    When a test sets ``KIROCREW_SANDBOX_MOUNT_REPORT=1``, the mounts are
     reported once they are built or a stage refused (:func:`report_mount_view`).
     """
     pick_stand_in_root(launch)
@@ -758,6 +769,7 @@ def run_child(launch, argv):
         pin_seal_parents(launch)
         stage_stand_ins_privately(launch)
         place_masks(launch)
+        stand_in_system_ssh_includes(launch)
         retire_stand_in_stage(launch)
         confirm_sealed_roots(launch)
         confirm_crew_home_aliases(launch)
@@ -788,6 +800,8 @@ def main(plan, libc=None, argv=None):
     # look the file up directly via this env var instead of walking /proc -- which breaks
     # whenever the subtree's view of pids diverges from the host's.
     launch.environ["KIROCREW_HOST_PID"] = str(os.getpid())
+    # Before the fork and the user namespace, while root still reads as uid 0.
+    find_system_ssh_includes(launch)
 
     # Two pipes for parent<->child synchronization.
     c2p_r, c2p_w = os.pipe()  # child signals "unshare done"
@@ -850,10 +864,13 @@ from kiro_crew.sandbox_launcher_parts.exec_lockdown import (  # noqa: E402
 )
 from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _close_stand_in_source,
+    _exposed_parents_below,
+    _glob_leaf_matches,
     _held_below,
     _hold_seal_parent,
     _hold_sealed_mount,
     _make_sealed_mount_points,
+    _mask_bus_sockets,
     _mask_order,
     _mask_spelling,
     _mount_id_of,
@@ -865,16 +882,21 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     _pin_over_themselves,
     _pinned_inside_layer,
     _reach_stand_in,
+    _read_ssh_config_file,
     _reattach_sealed_masks,
     _record_sealed_source,
     _retire_unreadable_stage,
     _seal_masked_dir_if_windowless,
     _seal_path,
     _sealed_mounts_under,
+    _ssh_include_matches,
+    _ssh_include_warning,
     _stage_is_fresh_mount,
+    _stand_in_system_ssh_include,
     _unescape_mount_point,
     apply_carveouts,
     check_crew_home_aliases,
+    find_system_ssh_includes,
     mask_sensitive,
     mask_sensitive_files,
     mask_ssh_keys,
@@ -885,11 +907,13 @@ from kiro_crew.sandbox_launcher_parts.mask_stages import (  # noqa: E402
     seal_operator_readonly,
     seal_readonly,
     stage_private_windows,
+    stand_in_system_ssh_includes,
     verify_fail_closed_aliases,
 )
 from kiro_crew.sandbox_launcher_parts.pinned_mounts import (  # noqa: E402
     _any_kind,
     _carried_occupant,
+    _cover_stage,
     _covered_by_own_mask,
     _kind_reached,
     _locked_mount_flags,

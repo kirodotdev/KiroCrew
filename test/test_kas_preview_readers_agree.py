@@ -10,7 +10,6 @@ config that cannot be read is off to both.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +20,7 @@ from test_kas_parent_grants import (  # noqa: F401 -- the fixtures register by i
     _OWNS_AND_GRANTS,
     _child,
     _isolated,
+    _publish_config_json,
     _verdicts,
     agents,
     sessions,
@@ -43,11 +43,8 @@ def _applied(monkeypatch: pytest.MonkeyPatch, value: bool | None) -> None:
 
 def _on_disk(value: bool) -> None:
     """The test's own ``config.json`` stores *value*."""
-    path = Path(config_path())
     previews = {kas_engine_subagents.KAS_SUBAGENTS_PREVIEW: value}
-    fresh = path.with_name("config.json.new")
-    fresh.write_text(json.dumps({"dashboard": {"feature_previews": previews}}), encoding="utf-8")
-    fresh.replace(path)
+    _publish_config_json(Path(config_path()), {"dashboard": {"feature_previews": previews}})
 
 
 def _readings() -> tuple[bool, bool]:

@@ -112,6 +112,19 @@ describe('ChatHistorySearch', () => {
     expect(mocks.chatHistorySearch).toHaveBeenCalledWith('chat-7', expect.objectContaining({ q: 'plum' }), expect.anything())
   })
 
+  it('draws the spans the gateway sent, not the words that were typed', async () => {
+    mocks.chatHistorySearch.mockResolvedValue({
+      hits: [{ index: 3, role: 'user', ts: '2026-11-18T09:00:00Z', mid: 'm-3', snippet: 'git push --force to main', marks: [[9, 16]] }],
+      next_before: null,
+      total: 5,
+    })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: '--force' } })
+
+    const [option] = await screen.findAllByRole('option')
+    expect([...option.querySelectorAll('.text-accent.font-medium')].map(n => n.textContent)).toEqual(['--force'])
+  })
+
   it('lists one type from its entry, under that tab', async () => {
     open()
     fireEvent.click(screen.getByRole('button', { name: 'Images' }))

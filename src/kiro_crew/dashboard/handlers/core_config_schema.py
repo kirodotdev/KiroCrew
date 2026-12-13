@@ -50,6 +50,7 @@ from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
 from kiro_crew.config.sections import (
     BROWSER_CHOICES,
     BROWSER_ISOLATIONS,
+    BROWSER_LOCAL_ORIGIN_MAX_LEN,
     BROWSER_LOCAL_ORIGIN_PATTERN,
     BROWSER_LOCAL_ORIGINS_MAX,
     COMPACT_WAIT_SECS_MAX,
@@ -190,7 +191,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
-    # Task Runner's switch (Settings > Display > View). Every start reads it, so no restart.
+    # Task Runner's switch (Settings > Display > Sidebar). Every start reads it, so no restart.
     "taskrunner.enabled": {"type": "bool"},
     # Default model for new sessions. Membership can NOT be validated against a
     # fixed list: the real vocabulary is whatever the live kiro-cli advertises
@@ -366,6 +367,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # monitor tool descriptions name as the default.
     "monitoring.prefer_structured_arming": {"type": "bool"},
     "auto_update": {"type": "bool"},
+    "overnight_update": {"type": "bool"},
     "app_updates.mode": {"type": "enum", "values": list(APP_UPDATE_MODES)},
     "dashboard.mcp_probe_timeout_secs": {
         "type": "int",
@@ -398,6 +400,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The auto-title naming style (Settings -> Chat -> Sessions). Free text; ""
     # keeps the built-in style. The gate refuses what the loader would cut.
     "dashboard.title_instructions": {"type": "str", "max_len": TITLE_INSTRUCTIONS_MAX_CHARS},
+    "dashboard.title_refresh_enabled": {"type": "bool"},
     # The sidebar's folder sort mode. A view preference the sidebar menu writes and
     # the kirocrew-dashboard MCP server reads back, so the two draw the tree in
     # the same order; the enum is the loader's own list, spelled once.
@@ -434,6 +437,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
             },
         },
     },
+    # Whether the dashboard and the desktop app remind about updates (the popup,
+    # the system notification, the top-bar pill). Settings → About writes it; a
+    # required update is shown either way.
+    "dashboard.update_reminders": {"type": "bool"},
     # Default shell for the built-in terminal panel (Settings → Display →
     # Terminal). "" = unset, use $SHELL / the platform default. The executable
     # check lives as an off-loop special case in the PATCH handler (a PATH
@@ -457,14 +464,14 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # next click with no restart. Only a literal `true` turns it on — a
     # hand-edited non-boolean stays off.
     "dashboard.terminal.reuse_current": {"type": "bool"},
-    # The per-row unread dot on sidebar session cards (Settings → Display →
-    # Sidebar). Default on; only a literal `false` hides it.
+    # The per-row unread dot on sidebar session cards (Settings → Chat →
+    # Sessions). Default on; only a literal `false` hides it.
     "dashboard.show_unread_dot": {"type": "bool"},
     # Session cards start with their linked pull requests and issues open
-    # (Settings → Display, Session Cards). Default off; only a literal `true` opens it.
+    # (Settings → Chat → Sessions). Default off; only a literal `true` opens it.
     "dashboard.expand_linked_items": {"type": "bool"},
     # The quick-search shortcut opens the Command Bar launcher (Settings ->
-    # Display -> View). Default on; only a literal `false` opens the search
+    # General -> Controls). Default on; only a literal `false` opens the search
     # palette instead.
     "dashboard.command_bar_enabled": {"type": "bool"},
     # Channels' sidebar row and Search Everywhere result (the former `channels`
@@ -729,6 +736,10 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "browser.live.quality": {"type": "enum", "values": list(LIVE_QUALITIES)},
     "browser.live.max_fps": {"type": "enum", "values": list(LIVE_MAX_FPS_CHOICES)},
     "browser.live.mask_passwords": {"type": "bool"},
+    # On (the default), Kiro's Chromium grants every page the `local-network`
+    # permission at its next start; loopback is never granted. Its switch is
+    # Settings -> Security -> Browser.
+    "browser.local_network_access": {"type": "bool"},
     # Sign-in for Kiro's Chromium (the edition's browser-credential provider). The
     # switch decides whether the provider's cookies go into Kiro's own Chromium;
     # the domains narrow which of the provider's domains may be used. Only the
@@ -743,7 +754,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
         "item_pattern": CREDENTIAL_DOMAIN_PATTERN,
     },
     # The Preview tab's allowlist (Settings -> Browser -> Local preview). A list
-    # of `host:port` loopback origins; `item_pattern` refuses any other shape at
+    # of `host:port` loopback origins, or owner-typed dev names (`myapp.test:80`)
+    # for the agent's browser only; `item_pattern` refuses any other shape at
     # the write so the editor can say so, and the loader's
     # `coerce_browser_local_origins` drops anything that still slips in (a
     # hand-edited file). Bounded like the other `str_list` entries. TWO readers:
@@ -755,7 +767,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "dashboard.browser_local_origins": {
         "type": "str_list",
         "max_items": BROWSER_LOCAL_ORIGINS_MAX,
-        "max_item_len": 64,
+        "max_item_len": BROWSER_LOCAL_ORIGIN_MAX_LEN,
         "item_pattern": BROWSER_LOCAL_ORIGIN_PATTERN,
     },
     # Session Environments holds credential-free profiles only, so the masked GET
@@ -777,10 +789,6 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "session_environments.boxd_profiles": {
         "type": "normalized",
         "normalize": _session_environments.validate_boxd_profiles,
-    },
-    "session_environments.kiro_cloud_profiles": {
-        "type": "normalized",
-        "normalize": _session_environments.validate_kiro_cloud_profiles,
     },
     "session_environments.default_profile": {
         "type": "normalized",

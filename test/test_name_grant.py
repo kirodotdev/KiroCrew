@@ -17,6 +17,7 @@ import os
 import shlex
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 from test_gate_tiers import gate_world  # noqa: F401
 
 from kiro_crew import name_grant, platform_compat
@@ -1487,7 +1488,7 @@ class TestHookTierIsUntouched:
     """The hook layer keeps its own behaviour; the name check is not in it."""
 
     def test_read_only_tier_still_auto_approves(self, world):
-        result = HookManager().on_tool_call("list", command="ls -la", is_shell=True)
+        result = manager_with_builtins_on().on_tool_call("list", command="ls -la", is_shell=True)
         assert result.action == TOOL_AUTO_APPROVE
 
     def test_shadowed_name_is_no_longer_the_hook_layer_s_business(self, world):
@@ -1496,7 +1497,7 @@ class TestHookTierIsUntouched:
         system_dir, user_dir = world
         _program(system_dir, "ls")
         _program(user_dir, "ls")
-        result = HookManager().on_tool_call("list", command="ls -la", is_shell=True)
+        result = manager_with_builtins_on().on_tool_call("list", command="ls -la", is_shell=True)
         assert result.action == TOOL_AUTO_APPROVE
 
     def test_non_shell_tools_are_untouched(self, world):

@@ -1,10 +1,10 @@
 """GATE: Kiro Crew core does not depend on the aws-control app's code.
 
-The aws-control app, with its crew runtime and image build scripts, is leaving
-this repository whole (the crew bundle builder is core's, ``kiro_crew.crew_packaging``). That is only possible while nothing
-outside ``src/kiro_crew/apps/builtins/`` imports it. A core feature that needs
-something the app ships asks a seam in :mod:`kiro_crew.apps.seams`, and the app
-fills it from its own ``seams.py``. The scans are the shared ones in
+The aws-control app is leaving this repository whole (the crew bundle builder,
+``kiro_crew.crew_packaging``, and the crew image tree, ``kiro_crew.crew_image``, are
+core's). That is only possible while nothing outside ``src/kiro_crew/apps/builtins/``
+imports it. A core feature that needs something the app ships asks a seam in
+:mod:`kiro_crew.apps.seams`, and the app fills it from its own ``seams.py``. The scans are the shared ones in
 ``test/core_app_independence.py``.
 
 Two properties are pinned:

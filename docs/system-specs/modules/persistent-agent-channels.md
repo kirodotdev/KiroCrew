@@ -4,7 +4,7 @@
 
 `src/kiro_crew/channel.py`, `src/kiro_crew/dashboard/handlers_channel.py`, and `website/src/pages/ChannelPage.tsx` implement persistent multi-agent workspaces where an orchestrator coordinates specialist agents through channel messages, threads, and @mentions.
 
-The UI is a core page at `/channels` on macOS, Linux, and Windows, behind the opt-in setting `dashboard.channels_enabled` (default off). It was the hidden, manifest-only built-in app `channels` (`defaultEnabled: false`), whose enabled state was the only thing it kept; that app folded into core ([app-kit-platform](app-kit-platform.md#folding-a-built-in-into-core)), and the boot cleanup carries an on record into the setting before it retires the record. Turn it on with `kirocrew app enable channels` (which writes the setting) or `kirocrew config set dashboard.channels_enabled true`. The setting decides only whether the page has a sidebar row and a Search Everywhere result: the dashboard server always initializes the core `ChannelManager` and registers `/api/channels`, and the `/channels` route always opens the page. Its Settings row (Display > View, `ChannelsSetting.tsx`) is drawn, and offered by a settings search, only while the setting is on.
+The UI is a core page at `/channels` on macOS, Linux, and Windows, behind the opt-in setting `dashboard.channels_enabled` (default off). It was the hidden, manifest-only built-in app `channels` (`defaultEnabled: false`), whose enabled state was the only thing it kept; that app folded into core ([app-kit-platform](app-kit-platform.md#folding-a-built-in-into-core)), and the boot cleanup carries an on record into the setting before it retires the record. Turn it on with `kirocrew app enable channels` (which writes the setting) or `kirocrew config set dashboard.channels_enabled true`. The setting decides only whether the page has a sidebar row and a Search Everywhere result: the dashboard server always initializes the core `ChannelManager` and registers `/api/channels`, and the `/channels` route always opens the page. Its Settings row (Display > Sidebar, `ChannelsSetting.tsx`) is drawn, and offered by a settings search, only while the setting is on.
 
 ## Problem
 
@@ -135,7 +135,7 @@ The page renders pending, working, listening, done, failed, and tool-running sta
 
 ## API Endpoints
 
-Every route asks the owner gate first (`require_owner_for_dashboard_caller`): the owner and an admitted Shared Crew teammate pass, any other dashboard session gets 403 `owner_only`, and an app token keeps its own controls.
+Every route asks the owner gate first (`require_owner_for_dashboard_caller`): the owner and an admitted Shared Crew teammate pass, any other dashboard session gets 403 `owner_only`, and an app token keeps its own controls. While the dashboard is still booting (its listener binds before the channel manager exists) a route answers 503 with `Retry-After: 2`, and the Channels page retries its list read.
 
 | Method | Path | Description |
 |---|---|---|

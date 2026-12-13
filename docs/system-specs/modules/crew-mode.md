@@ -37,9 +37,9 @@ The person sees the chat; the crew it dispatched is the chat's to show.
 | The Crew panel's routes (`GET .../crew-workers`, `GET .../crew-timeline`, `POST .../crew-workers/{worker}/steer`, `POST .../crew-workers/{worker}/approve`) answer a **Bot thread** as a root too: its sessions are those stamped `mate_root` for it, live, and closed ones from the session tree; a closed Bot thread this gateway saw is answered from saved data like a closed conductor mode root. The list answer for a Bot carries `root_kind: "mate"`; a conductor mode root's answer is unchanged. The gate is the same owner-only, app-token-refused gate, and a session outside the named root's own tree is refused `not_a_worker` whatever the root's kind. A steer into a Bot's session is not counted as a conductor mode steer ([RFC](../../request-for-change/rfc-crewmate-workers-under-the-crewmate.md), migration step 3) | `dashboard/handlers/crew_workers.py` (`_live_root`, `_closed_root_kind`, `_tree_workers`), `crew_mode.mate_workers_of` |
 | A worker remains **Working** while it owns live work after its own turn goes idle: the shared session activity covers attached sub-agents, dynamic workflows, synthesis, preparation and compaction, while the existing loop signal covers automation between checks. The worker-list push key re-reads both the worker list and Board when any of those stores move; the matching milestone and root run line therefore cannot call active delegated work quiet. Queued or background work suppresses a false stale label but never hides an unanswered `needs_human` report; only the worker's next model turn does. The Board's `awaits_person` is the one place that decision is made: the server reads the worker's model turn for it, the milestone's Needs you and the Needs your input cards read only it, and the worker list carries no activity or turn field that could decide an ask. The Sessions row's count and the status line under the conductor's reply read the same model turn from the worker's live slot row (`running` with a `turn` number, which the row carries while the slot's own turn task runs, a turn waiting in admission included), never the worker list's `working` group. A Board from an older gateway carries no `awaits_person`, so the milestone falls back to its `alive`, which there meant the model turn | `dashboard/session_activity.py`, `dashboard/handlers/crew_workers.py`, `dashboard/handlers/work_ledger_board.py`, `website/src/pages/chat/command-center/CrewWorkerList.tsx`, `website/src/pages/chat/command-center/ConductorModeCrewPanel.tsx`, `website/src/lib/crewWork.ts` (`crewNeedsYou`, `hasModelTurn`), `website/src/components/crew/useCrewRootAttention.ts` |
 | Conductor-to-worker follow-ups never sit behind a worker's current turn: after the initial dispatch seed, every direct `session_send` for an answer, ruling, correction, nudge or follow-up passes `steer: true`. A busy worker receives it in the running turn; an idle worker starts a turn. The initial seed stays plain because the new session has no turn to steer. Older queued messages remain queued, so a superseding steer names what it replaces. The root and Bot conductors share this rule through `_LEDGER_CONDUCTOR_RULES` | `agent_parts/spec_prompts.py`, `builtin_skills/goal-conductor/SKILL.md`, `crewmate_prompts.json` |
-| A **Bot thread** (slot `mode` `member`) is a root of its own kind, kept apart from conductor mode: the same walk stamps `mate_root: <mate thread key>` and `mate_dispatched_by: <direct creator>` on each session it dispatched, directly or through another, stopping at the nearest root of either kind, and a Bot thread this gateway saw holds its sessions after its tab closes. No row gains `crew_root` from it. No list reads the two fields yet; the Crew panel's routes read them to answer a Bot thread as a root (next row) ([RFC](../../request-for-change/rfc-crewmate-workers-under-the-crewmate.md), Design 1) | `crew_mode.stamp_rows`, `crew_mode.live_stamp_rows`, `state_parts/slots_frame.py`; the lineage patch frame carries the two stamps when they change (`state_parts/slots_push.py`) |
+| A **Bot thread** (slot `mode` `member`) is a root of its own kind, kept apart from conductor mode: the same walk stamps `mate_root: <mate thread key>` and `mate_dispatched_by: <direct creator>` on each session it dispatched, directly or through another, stopping at the nearest root of either kind, and a Bot thread this gateway saw holds its sessions after its tab closes. No row gains `crew_root` from it. The person's lists read `mate_root` and leave a live Bot thread's sessions out unless that Bot's sessions are listed (the row on the person's session list below); the Crew panel's routes read both fields to answer a Bot thread as a root (next row) ([RFC](../../request-for-change/rfc-crewmate-workers-under-the-crewmate.md), Design 1) | `crew_mode.stamp_rows`, `crew_mode.live_stamp_rows`, `state_parts/slots_frame.py`; the lineage patch frame carries the two stamps when they change (`state_parts/slots_push.py`) |
 | **The person closing a conductor closes its workers.** When `DELETE /api/chat/slots/{slot}` closes a conductor mode root or a Bot thread with no app token, the open sessions it still manages after its own close (`session_managers.holder`) close too, down the line, each archived to history, but only one that was in the conductor's tree just before that close (its stamped row names the conductor as `crew_root` or `mate_root`, read in one pass with no await before the close) or was opened while the line was closing; the response names them in `closed_workers` and any that stayed open in `failed_workers`. A session handed up or back by the conductor's own hand-back stays open, as does one that left the tree (`session_release`, an adoption elsewhere), which moves the tree edge and not the manager record, as do a plain chat's sessions and every close by an agent, an app or the idle sweep. `GET /api/chat/slots/{slot}/close-preview` answers `{"workers": N}`, the number of sessions that close would take now, with nothing closed or written: the same tree read, the conductor's own hand-back when the manager chain switch is on, then the same per-layer rule (`_managed_layer`) the close applies, so a tab adopted under the conductor that it does not manage is not counted. It sits behind the same gates as the `DELETE` (request authentication, the slot-ownership checkpoint, the App Kit check, the uniform 404), and an app caller is answered 0. Before such a close the dashboard asks once, "Close this session and its N workers?" with **Close all** and Cancel, with N from that preview, from the sidebar ✕, every session menu's Close, ⌘W / Ctrl+W and ⌥⇧W, whatever the confirm-before-close setting says; it reads the preview only when the live slot list holds a row stamped with the conductor as `crew_root` or `mate_root`, and when the read fails it still asks, "Close this session and its open workers?". Cancel closes nothing, and a close the preview says takes no workers asks only when any other close would. The folder Close sessions panel names the same count on the conductor's row instead, and its Close reads it again first: when it changed, nothing closes until Close is pressed again | `chat_api/slot_lifecycle.py` (`api_chat_slot_delete`), `chat_api/conductor_close.py` (`_conductor_line`, `_managed_layer`, `_close_managed`, `_close_preview`, `api_chat_slot_close_preview`), `session_control_parts/session_handoff.py` (`hand_back_changes`); the prompt: `website/src/lib/closeConfirmPrompt.ts` (`decideClosePrompt`, `closeWorkerCount`) |
-| **The person's session list leaves crew members out.** `GET /api/chat/slots` drops `crew_root` rows for a person; `?crew=all` keeps them (the dashboard reads this and filters on the client); a read with `internal_auth` (an agent's folder, status and lineage tools) keeps every row | `crew_mode.list_view`, `chat_api/slot_detail.py` |
+| **The person's session list leaves crew members out.** `GET /api/chat/slots` drops `crew_root` rows for a person; `?crew=all` keeps them (the dashboard reads this and filters on the client); a read with `internal_auth` (an agent's folder, status and lineage tools) keeps every row. A session a live Bot thread dispatched (`mate_root` names a Bot thread present in the list) leaves the person's list the same way, unless that Bot's sessions are listed (`bot_sessions_listed` on the Bot thread's row, which folds the two switches in [Bot conversation layout](#bot-conversation-layout-switcher-profile-dashboard-files)); the Bot's Sessions tab shows its sessions either way, and `crewModeView` applies the same rule on the client. A session whose Bot thread is closed keeps its row | `crew_mode.list_view`, `crew_mode.mate_lists_sessions`, `chat_api/slot_detail.py`, `crewModeView` in `website/src/lib/crewMode.ts` |
 | A conductor mode chat and its crew are filed in no folder: `session_create` and `session_fork` from inside the tree leave the child unfiled and say so | [session-control](session-control.md) § `session_create`'s folder |
 | **A person's fork of a conductor mode root is a normal chat.** `POST /api/chat/slots/{slot}/fork` on a root copies the transcript as any fork does, onto the default template with conductor mode off: a top-level chat with no `crew_root`, ledger or Board of its own, which the person may turn conductor mode on in like any chat with messages. The root, its ledger, its Board and its workers are not touched, and its lock stands. Every other fork keeps the parent's agent, and so does a root whose default agent is a conductor; an agent's `session_fork` is unchanged | `dashboard/chat_fork_conductor.py` (`conductor_root_fork_template`), `dashboard/chat_fork.py` (`fork_slot`'s `to_template`) |
 | `dashboard.new_chat_crew_mode` (default off; Settings → Chat → Sessions → **Start New Chats in conductor mode**, shown wherever conductor mode is, so in every build but LTS) turns conductor mode on for the person's New chat the way a press of the chip does: the create is unchanged, then the ordinary agent switch moves the new chat to the conductor before it opens, so the chip starts pressed and can still be turned off before the first message. Only the entry points that pass `crewModeDefault` (New chat in the sidebar and a folder's `+`, the new-chat shortcut, the palette and command bar, the Sessions page, an embed tab, a Split View pane, the phone session menu's New chat, the empty chat page) ask for it, and only a created chat the chip would be offered on switches: still on the default agent after the server applied any folder or default-folder pin, no chat mode, Persistent, a default agent that is no conductor. A catalog not read yet is read first. A failed read or a refused switch leaves the plain chat. A `?new=1&conductor=1` link asks for the same switch outright (`createSlot({ conductor: true })`, see [learn-cron-dashboard](learn-cron-dashboard.md) "Chat cold-URL deep links"), without reading the setting. A first send from a chat page with no session open keeps the default agent | `store/chat/lifecycle.ts` (`createSlot`, `startNewChatInCrewMode`), `lib/crewMode.ts` (`newChatCrewModeAgent`) |
@@ -91,13 +91,14 @@ which restates what a member's DM session carries in its context.
 | `website/src/pages/overview/UnlistedSpecFiles.tsx` | The tab's **Files not shown** section: each `unlisted` entry with its reason, and **Delete file** or the rename-by-hand instruction |
 | `src/kiro_crew/dashboard/handlers/members.py` and its `members_<role>.py` owners | `/api/members` roster, thread get-or-create, rules, activity |
 | `src/kiro_crew/crew_teams.py` + `src/kiro_crew/dashboard/handlers/teams.py` | Bot teams (`teams.json` in the masked gateway-only data-home directory `crew-teams`; `/api/teams`): the Bots page's roster grouping and team view — specified under [learn-cron-dashboard](learn-cron-dashboard.md) with the members handlers |
-| `website/src/pages/KiroCrewAgentsPage.tsx` | The Bot roster, mounted as the **Bots** tab of `CapabilitiesPage` (Customize), and a host of the one Bot editor. The page holds the roster query, the create door (`NewCrewmateDialog`), the deep links (`?crew=`, `&avatar=1`, `&pane=capabilities`, `?new=1`), the fresh-roster admission latch the editor opens behind, and the editor's guide facts, and composes the roster cards, rows, toolbar and list (`KiroCrewAgentsPageRoster.tsx`) and mounts the binding fields every crew form shares (`components/crew/crewFields.tsx`; each consumer imports them from there, and the page re-exports each for its existing importers). Editing a Bot opens `components/crew/CrewEditorModal.tsx` (`CrewEditorNextDialog` driven by `useCrewEditor`), the same editor the Bots page opens in place; that hook re-exports `INHERIT_MODEL` from `crewFields.tsx`. The editor's General section names what the Bot's Profile card holds instead (sessions, goals, permission) and opens that card on its Profile tab (`onOpenProfile`, through the editor's `leaveGate`): from here it navigates to `/members?member=<name>` with `OpenMateSessionsState`, and on the Bots page it closes the editor and opens the card in place |
+| `website/src/pages/KiroCrewAgentsPage.tsx` | The Bot roster, mounted as the **Bots** tab of `CapabilitiesPage` (Customize), and a host of the one Bot editor. The page holds the roster query, the create door (`NewCrewmateDialog`), the deep links (`?crew=`, `&avatar=1`, `&pane=capabilities`, `?new=1`), the fresh-roster admission latch the editor opens behind, and the editor's guide facts, and composes the roster cards, rows, toolbar and list (`KiroCrewAgentsPageRoster.tsx`) and mounts the binding fields every crew form shares (`components/crew/crewFields.tsx`; each consumer imports them from there, and the page re-exports each for its existing importers). Editing a Bot opens `components/crew/CrewEditorModal.tsx` (`CrewEditorNextDialog` driven by `useCrewEditor`), the same editor the Bots page opens in place; that hook re-exports `INHERIT_MODEL` from `crewFields.tsx`. The editor's General section edits the Bot's `description` in a field labelled **About** (`DescriptionField`), the text the Profile card's About section shows and whose empty state points at the card's pencil: seeded from the record on open, sent as `description` with every Save like `triggers`, and an edit counts as unsaved (`dirtyPanes`), so Save enables and closing asks before discarding it. The General section also names what the Bot's Profile card holds instead (sessions, goals, permission) and opens that card on its Profile tab (`onOpenProfile`, through the editor's `leaveGate`): from here it navigates to `/members?member=<name>` with `OpenMateSessionsState`, and on the Bots page it closes the editor and opens the card in place |
 | `website/src/components/crew/crewEditorSections.ts` | The `CrewPaneKey` names and section facts `useCrewEditor` keeps for its deep links and dirty tracking. No dashboard editor renders a Routing, template or Capabilities pane from it; `triggers` is edited on the editor's General section (`TriggersField`), and an edit there marks the `routing` key dirty |
 | `website/src/components/CrewWakeSection.tsx` | "What wakes this agent" — schedules, deliberately distinct from `triggers` |
 | `website/src/components/CrewWebhookSection.tsx` | "Webhooks that wake this agent" — the tokens whose call runs as this crew. A token pins a template, never a crew, so it is listed for every crew that runs that template or is named like it (`webhookBoundToCrew` in `components/crew/wakesCrew.ts`; the name covers an older row that stores the template's file name), a crew with its own memory included: a hook it registers keeps its memory, so the pane may over-list but never hides a token with real access |
 | `website/src/components/chat/crewmateBubbles.ts` | A Bot's chat: what the transcript draws (`filterCrewmateChat`) and the run / corner rule for its bubbles (`crewmateRunPosition`, `crewmateBubbleClass`) |
 | `src/kiro_crew/dashboard/warm_task_brief.py` | Owner-return trigger, the `dashboard.warm_task_brief_away_minutes` away time (default 30) from the in-memory last-on-screen time with a durable chat-history fallback, durable task-fingerprint claims, one ordinary Bot message (a fixed quiet line, or the gateway-written four-part welcome of `warm_task_brief_welcome.py` with a bounded live PR read; no model call), and stale-result suppression |
 | `website/src/pages/chat/CrewmateMessage.tsx` | One Bot message in its chat: the bubble alone, placed by its run position (no author line, no avatar gutter) |
+| `website/src/components/chat/CrewmateTimeDivider.tsx` | A Bot's chat: the time line between messages, drawn above a message 5 minutes or more after the one above it (`opensTimeGroup`, `withTimeBreak`) |
 
 Crew creation reports `409 agent_exists` for both an existing name and a
 concurrent name collision. The member-titled form uses its translated duplicate
@@ -205,8 +206,8 @@ description other than the template's own (the one a template enrolled through
 `POST /api/agents/sync` carries). The catalog answers for the rest with the member
 row's `own_setup` bool (`agent_catalog._own_setup`, sent on shared-store member
 rows only): `true` when the member has permanent rules, a goal or a briefing on
-disk, or a harness (`acp_backend`), worker model or effort, `approval_mode` or
-`dynamic_capabilities` of its own, and also when one of those records cannot be
+disk, or a harness (`acp_backend`), worker model or effort, or `approval_mode`
+of its own, and also when one of those records cannot be
 read. Own skills need no check: adding one forks the member onto a private copy,
 which the catalog never lists as a template. A member with nothing of its own is
 the template under another name (the built-in `default` crew is this case).
@@ -445,7 +446,7 @@ control's own sentence — to the Default Bot row, ringed on arrival through
 `useSettingHighlight`'s late-mount anchor `default-crewmate`; and the
 per-binding memory tips stay. The default itself is changed in
 Settings → Developer → Kiro Crew config (`KiroCrewCfgTab`), whose agents table
-already badges the default: a "Default mate" select, rendered whenever a
+already badges the default: a "Default bot" select (`pages.overview.kiroCrewCfgTab.default_crewmate` in `en.manual.json`), rendered whenever a
 Bot exists (the roster link deep-links here even with one), calls
 `PUT /api/config/default-agent` and reports a refusal in
 an inline `ErrorNotice` beside itself — the table below it keeps the previous
@@ -461,12 +462,16 @@ without a Bot runs. It is written to `agent.default_agent`
 template the picker offers: a project agent, a background-only managed spec and
 a name nothing installs answer `400 default_template_not_installed`; an app's
 agent answers `409 app_registered_template` (the app removes the file on
-disable); when `config.local.json` pins `agent.default_agent` to another
-name, so the base write would change nothing a new session reads, `409
-default_template_overlaid` names the file to edit, refused BEFORE the write
-(a landed base value would take effect, unrecorded, the day the pin goes). The
-locked write re-reads the directory under the agents-spec lock: the same owned
-file must still declare the name, else `409 stale_binding` (deleted or renamed
+disable); a spec Kiro Crew generates for its own use (`is_internal_agent_spec`,
+for example a side turn's `<agent>--readonly` copy) answers
+`409 default_template_internal` and is not `default_eligible` on the templates
+tab; when `config.local.json`
+pins `agent.default_agent` to another name, so the base write would change
+nothing a new session reads, `409 default_template_overlaid` names the file to
+edit, refused BEFORE the write (a landed base value would take effect,
+unrecorded, the day the pin goes). The locked write re-reads the directory
+under the agents-spec lock: the same owned file must still declare the name and
+still not be a generated spec, else `409 stale_binding` (deleted or renamed
 between the probe and the write; when the lock FILE cannot be opened -- a
 read-only `~/.kiro/agents`, probed before the lock -- the recheck runs unlocked,
 since no writer can change that directory either; a lock that opens but is not
@@ -542,8 +547,11 @@ picker); the delete refusal's `references` list is masked the same way. It
 adds two fields. `read_only` is `null` for a template the user owns, or names why it
 cannot be edited or deleted here: `package` (the package rewrites the file on
 its next install), `runtime` (`OWNED_KIRO_AGENT_FILES`, refreshed by the
-runtime — and any row with no spec file beneath the agents directory, such as
-an edition catalog row whose `filename` is empty or foreign: the runtime
+runtime, and a spec Kiro Crew generates for its own use,
+`is_internal_agent_spec`, such as a side turn's `<agent>--readonly`, rewritten
+on its next publication, so the definition PATCH and the delete refuse it with
+`409 template_read_only` — and any row with no spec file beneath the agents
+directory, such as an edition catalog row whose `filename` is empty or foreign: the runtime
 supplies it and no action here has a file to write, so it is never offered an
 edit or delete that could only answer 404), `markdown` (a JSON round-trip would lose fields), `private_copy`
 (it belongs to one crew's pane, where reset and publish keep its lineage
@@ -551,7 +559,10 @@ straight). `used_by` lists what still points at the template — each crew whose
 `kiro_agent` resolves it, the default agent (`agent.default_agent`, a TEMPLATE
 name; the top-level `default_agent` is a crew alias `load()` normalizes onto
 `agents`, and the template that crew runs is already counted as that crew, so
-a template merely sharing the alias is not "the default"), each schedule that DISPATCHES it
+a template merely sharing the alias is not "the default"), the conductor-mode agent
+(`agent.crew_mode_agent`, the template every chat switches to when conductor mode
+is turned on; the crew-mode migration checks that name only when the setting
+changes), each schedule that DISPATCHES it
 (through `cron.dispatched_agents_from_disk(loadable_only=True)`, the ONE walk
 that encodes the dispatch rule for both this guard and `kirocrew doctor`'s
 `job_agent_names_from_disk` wrapper — a multi-entry `agent_sequence` over a
@@ -566,11 +577,16 @@ row per job), each chat folder whose `default_agent` pins it (what every new
 session filed there starts on), each webhook token whose `agent` pins it (its
 calls are refused once the agent is gone), each private copy forked from it —
 and is the same list the delete guard evaluates, so the tab shows before a
-delete what a refusal would say. Each holder in the tab's usage line is a link
-to where it is held (a crew or a private copy to that member's pane, the
-default to the Bots tab, a schedule to the Schedule page, a folder to the
-chat sidebar, a webhook to the Webhooks page — `referenceHref`), so clearing a
-reference is one click away rather than a hunt. The folder pins are snapshotted from the
+delete what a refusal would say. In the usage line the crews, schedules,
+folders and webhooks are links to where they are held (a crew to that
+member's pane, a schedule to the Schedule page, a folder to the chat sidebar,
+a webhook to the Webhooks page — `referenceHref`), so clearing a reference is
+one click away rather than a hunt; the default, the conductor-mode use and the
+private-copies count are plain text. In the refusal dialog every row but two
+has an Open link (a private copy to its crew's pane): the default, changed in
+the default-template bar on the same tab, and the conductor-mode use, whose
+row names the config key `agent.crew_mode_agent` because no Settings row edits
+it. The folder pins are snapshotted from the
 dashboard's folder store on the event loop (`state.read_folders`) before the
 roster is built in the discovery executor. An open chat slot that picked the
 template (`agent_kind: "template"`) is deliberately NOT a reference: a slot is
@@ -853,7 +869,9 @@ copy**) so the four states read apart at a glance, carries the reason
 once and **Duplicate to edit** beside it; a read-only prompt renders as a
 visibly locked dashed block (padlock, `<pre>`), never a disabled textarea that
 looks like a normal editor; creating (`POST /api/agents/templates`,
-blank or a lineage-free copy of any installed template) refuses a name an
+blank or a lineage-free copy of any installed template; a copy of a spec
+Kiro Crew generates for its own use drops its owner marker, so it is the
+user's own template) refuses a name an
 installed spec or a crew binding already resolves, and answers `409
 ambiguous_template_name` when two files declare the name — for the SOURCE
 too: the pre-lock probe only chooses a path, and under the spec lock the
@@ -938,10 +956,10 @@ input keeps the words "Add tool" visible as its label while open (one control
 in two states, not two controls), is wide enough for its example placeholder (`fs_write or @github/…`)
 and offers a datalist of kiro-cli's native tool names, Kiro Crew's
 background-subagent tools (`@kirocrew-core/spawn_run`, `spawn_list`,
-`spawn_status`, `spawn_steer`, `spawn_continue`, `spawn_release`), plus every name the
+`spawn_status`, `spawn_steer`, `spawn_continue`, `spawn_release`, `spawn_stop`), plus every name the
 template already grants (offered, not enforced). Until an editable template
 gets the whole spawn family (it grants `@kirocrew-core`, or `*` with
-`kirocrew-core` declared, or all six refs), a muted line under the
+`kirocrew-core` declared, or all seven refs), a muted line under the
 tools says what background agents give it (`spawn_tool_hint`) beside a one-click
 **Allow background agents** button that adds every spawn ref the draft still
 lacks (`spawn_tool_add`, with `@kirocrew-core/spawn_*` as its tooltip rather than
@@ -996,8 +1014,8 @@ through the server's own refusal). A read-only template
 with no stored prompt shows a note that the runtime supplies it, not an empty
 disabled editor, and no "0 characters" count beside it. Nothing on this tab enrols a member as a side effect.
 The usage line under the header
-names every holder kind the guard counts (Bots, default agent, schedules,
-chat folders, webhooks, private copies), so nothing is first heard of when a
+names every holder kind the guard counts (Bots, default agent, conductor
+mode, schedules, chat folders, webhooks, private copies), so nothing is first heard of when a
 delete is refused; **Create and edit** refetches the roster before selecting
 the new row, since the auto-select effect replaces a selection the roster does
 not list; the create dialog is titled **Duplicate <name>** when opened from a
@@ -1494,6 +1512,13 @@ conditions (`crew_removal._remove_member_leftovers`, `crew_pause.forget_root`),
 continuing nothing, so a Bot re-made under that slug does not start paused;
 `kirocrew agent delete` leaves it, as it leaves the map, since the gateway holds the
 pause state in memory.
+The dashboard delete, an app's `ctx.members.retire` and the `POST /api/agents/sync`
+prune also close the open sessions each open thread of the Bot (`member-<slug>` and
+every `member-<slug>.memory-<store>`) still manages, by the managed close a tab close
+runs (`crew_removal._close_member_thread_workers`, through
+`conductor_close._close_managed`), under the same live-crew condition; an app retiring
+its own Bot takes that Bot's workers too. The thread slot itself stays open until a
+same-name adopt retires it.
 A template has no workspace of its own, so a worker template a crew opens with
 `session_create` (`agent="kirocrew-worker"`) inherits the crew's workspace along
 with its store; naming another crew bound elsewhere stays refused
@@ -1610,7 +1635,11 @@ a `PUT` that never landed (for example `stale_revision`, because another tab edi
 the preview) counts as nothing applied and leaves no Undo, and a successful `PUT` binds the
 inverse to the revision that `PUT` returned. If the post-apply read is at a different
 revision than the `PUT` returned, another tab wrote after this card and there is no Undo
-(`changed_since_apply`). A `schedule.create` card's Undo deletes the schedule it made as a
+(`changed_since_apply`). The reads inside one step (the card's check and the preview,
+or the `PUT` and the post-apply read) share one walk of the skill catalog
+(`handlers/agent_capabilities.one_catalog_walk`, opened by the card hook for each step).
+Each read still reads the Bot's file, and the next step, each Undo step and every
+other request walk the catalog again. A `schedule.create` card's Undo deletes the schedule it made as a
 compare-and-delete under the cron store lock (see
 [Cron Service](learn-cron-dashboard.md#cron-service-cronpy)): the live job is re-fingerprinted
 and removed only while it still matches what the card left, so an edit another tab lands
@@ -1740,10 +1769,10 @@ retains its localized error heading and structured diagnostic report. Details
 reveals the redacted reason on demand; Ask the agent receives the same report
 when navigation permits. The cached conversation and its drafts remain available.
 
-The Bots page (`/members`, titled "Mates") creates a Bot in place.
+The Bots page (`/members`, titled "Bots", `pages.membersPage.title`) creates a Bot in place.
 Landing rule: with no Bots the page
-shows a single empty-state hero (ghost avatar, "No Bots yet", one line,
-"New mate") in place of a roster call to action and a "pick a member" pane;
+shows a single empty-state hero (ghost avatar, "No bots yet", one line,
+"New bot", `pages.membersPage.add_member`) in place of a roster call to action and a "pick a member" pane;
 a roster containing only the first Bot (`mate`) is not an empty state.
 With Bots and no `?member=`, the page opens like a messages app: Bot, the
 first Bot (key `mate`), while no message has been exchanged with it
@@ -1892,7 +1921,8 @@ divider names the same thing the user pressed rather than a third phrasing of it
 closes the card, then calls `POST /api/members/{slug}/fresh-start` (owner-only, app
 tokens get 404, same gates as the greet route). The route resolves the slot through the
 DM binding and never makes one, so the slot key, its monitor loops, the work ledger and
-the crew log stay bound. A thread with queued messages or unconsumed steers answers 409
+the crew log stay bound. A thread with queued messages or unconsumed steers (a steer held
+for the turn's next tool boundary counts) answers 409
 `slot_queue_pending` before anything is stopped, and again if one arrives during a stop
 wait: a soft stop keeps them, and they would then run on the old conversation.
 A held entry (`is_held_queue_entry`: restored after a restart and not chosen) does not
@@ -2139,9 +2169,9 @@ and its create request carries the guide headers so the gateway credits the
 guide's one commit step from the Bot it actually created. When the Bot
 runs is not asked on the card: its goal welcome settles that in conversation.
 
-That card is the ONE "New mate" dialog
+That card is the ONE "New bot" dialog
 (`website/src/pages/members/NewCrewmateDialog.tsx`): it is
-also mounted by the crew manager's "New mate" tile / header button and its
+also mounted by the crew manager's "New bot" tile / header button and its
 dashed roster card (`pages.kiroCrewAgentsPage.add_crew_member` in
 `website/src/pages/KiroCrewAgentsPageRoster.tsx`, the Bots tab of Customize), which
 has no separate create sheet. Both doors use the
@@ -2196,7 +2226,9 @@ only where the person talked to it. The rule is recorded in
 Recent
 order is by `last_active_ts`, the crew log's fold of the thread's last
 `member/message` (see `_recency_for_row`), so the list reads newest conversation
-first like a messages app. The client stamps a send on the row bound to the
+first like a messages app. Starred Bots lead the list under either sort, in the
+left dock's `star_order` (below), and every other row follows in the chosen
+sort's held order. The client stamps a send on the row bound to the
 sending slot (`noteUserChat`: `has_dm_message` and `last_active_ts`), so a
 Bot the user just messaged lists and moves without waiting for the crew
 log's push or a refetch. There is no separate record of the user's own sends: a
@@ -2303,6 +2335,25 @@ stop the presses a drag starts from, and it is not drawn mid-drag or on the
 drag ghost. The collapsed rail, the phone drawer and the phone tiles carry no
 row menu.
 
+The Bots page roster draws the same order: every starred Bot first, in
+`star_order`, under both sorts (`starredFirst` in
+`website/src/pages/members/rosterStarOrder.tsx`). A small Starred label, the
+Starred filter's own word (`StarredRowsLabel`), heads each group's starred rows,
+so under the Name sort the list says why it does not start at A. The Starred
+filter lists only starred rows, so it draws no label. The held order
+covers every row and the starred ones are drawn out of it, so a star or an
+unstar re-sorts no other row, and an unstarred Bot returns to its held place. At
+md and up a starred row drags among the starred rows of its own team group, and
+Alt+ArrowUp / Alt+ArrowDown on a starred row moves
+it one place among the starred rows that group shows (a search can hide some),
+as on the Sessions sidebar's pinned rows; on any other row the chord stays the
+open chat's turn step. Both moves renumber the whole starred list through the
+dock's own write path (`useStarOrderReorder`, `website/src/hooks/`), so the
+dock and the roster show one order, and a move from either list is ignored
+while a reorder from either list is saving. A failed move shows the dock's
+`reorder_failed` words in an `ErrorNotice` on the roster. Below md the roster
+keeps the order without the drag, as the phone tiles do.
+
 Deleting a Bot is available on this page: the Bot's edit controls
 open `CrewEditorModal` in place, and its Danger pane deletes the
 mate. A row the listing rule hides is reached through search, or through
@@ -2378,7 +2429,7 @@ deliberately, reviews that as a behaviour change, and edits the order pin. New w
 | `MembersPage.tsx` | the composition; the page's selection state (open Bot, crew being edited, open Profile card); the New Bot card and its post-create follow-up; the guide facts and hand-offs; the exit guards (the native confirms the lint allowlist permits); the face-flight overlay |
 | `membersPageModel.ts` | pure rules: `resolveMateLanding`, `resolveDefaultMember`, `memberMemoryDisplay`, `panelSitsBeside`, `panelChrome`, the withheld view sets, `createDraftFromHref`, the `?member=` param and the roster width bounds |
 | `useMembersPageRoster.ts` | the roster read and its projection merge; per-row live readings (unread, patrol, on watch = monitor OR heartbeat, needs-you, goal); applying the filters to the held order (`sortedMembers`) and the filter menu's tallies, which need those readings |
-| `MembersPageRoster.tsx` | the roster column (header and add menu, search, filter menu, chip, team groups, resize grip) and the roster view state: presence, the open Bot's projected record and DM identity (`activeRoster`, `activeView`, `crewmateIdentity`), the persisted filters and sort with the question they ask (`rosterFilterQuery`) and the population it lists, starring, the held order |
+| `MembersPageRoster.tsx` | the roster column (header and add menu, search, filter menu, chip, team groups, resize grip) and the roster view state: presence, the open Bot's projected record and DM identity (`activeRoster`, `activeView`, `crewmateIdentity`), the persisted filters and sort with the question they ask (`rosterFilterQuery`) and the population it lists, starring, the display order (starred rows first, then the held order) |
 | `MembersPageRosterRows.tsx` | `MemberRow` (one roster row, reading its own `roster` projection, drawn through `CrewmateRowBody` plus the star) and `CrewmateEmptyHero` (the empty roster's call to action) |
 | `CrewmateRowBody.tsx` | the one Bot row the full roster and the switcher's options share: the face with its presence dot and on-watch ring, the name with the goal mark at the row's top-right corner, the status line (`Stopped` chip, preview; an sr-only "On watch"), and the right-edge needs-you and unread marks, all read off one `MemberSignals` |
 | `useMembersPageCrewEditor.ts` | the in-place `CrewEditorDialog`: its registry reads, the admitted-roster latch, the unsaved and in-flight stakes |
@@ -2431,12 +2482,12 @@ pieces sit in different owners:
 When a Bot conversation is open, the standing roster is hidden at every
 desktop width and the thread receives that space. `CrewmateSwitcher` replaces it
 in the thread header: the closed Glass chip stacks up to three faces and ends in
-a chevron. The page's name (`pages.membersPage.title`, "Mates") is the
+a chevron. The page's name (`pages.membersPage.title`, "Bots") is the
 chip's accessible name and slides into view on hover, keyboard focus or while
 the list is open (a `grid-cols-[0fr]` to `[1fr]` column, cut under reduced
 motion); it is not drawn at rest, and neither is the roster count:
 what the page is and how big the crew is are not what a reader comes to this
-corner for. The action ("Switch mate") is the tooltip.
+corner for. The action ("Switch bot", `pages.membersPage.switch_crewmate`) is the tooltip.
 Its popover lists the roster's own population, not every Bot: the rows
 `listedByDefault` keeps (chatted-with, starred, Bot, created by the person,
 and `default` once the person messaged it) plus the
@@ -2460,8 +2511,22 @@ column, and on desktop nothing else reaches them once a DM is open (the Back
 control is `md:hidden` and a bare `/members` reopens a Bot). So the
 popover's footer carries a second action beside **New Bot**: **Show the
 full roster** (`roster_show`) pins the roster column back beside the thread —
-page state (`rosterPinned`), not persisted, since the folded roster is the
-desktop norm and a pin is a detour from it. While pinned the aside is `hidden
+kept for the tab only (`rosterPinned`, saved under `mc-members-roster-pinned`
+in sessionStorage, so it survives leaving the page and coming back but not a
+new tab or window), since the folded roster is the desktop norm and a pin is a
+detour from it. A person who wants the pin as their norm turns on Settings →
+Display → Sidebar → **Keep the roster open on the Bots page**
+(`KeepBotsRosterOpenSetting`, localStorage `mc-members-roster-keep-open`, off
+by default, kept per browser like the Discover switch beside it). Until it is
+on, the popover draws a small **Always keep it open** (`roster_keep_open`)
+under **Show the full roster**: it turns the setting on through the same
+`usePersistedBool` key and pins the column at once (`turnOnKeepRosterOpen` in
+`useMembersPageLayout`). While it is on, every mount of the page off the phone
+layout starts pinned, so the roster
+header's close control (`member-roster-hide`) folds the column only until the
+page mounts again. A phone mount ignores it: below `md` the roster is a drawer
+with no pinned column, and a pin at mount would draw the roster as the whole
+page on the landing's first frame. While pinned the aside is `hidden
 md:flex` (still folded below `md`, where Back is the way), it reserves its width
 again for `panelSitsBeside`, and its resize handle returns. The switcher chip
 fades out in place (`opacity-0 invisible`, 200ms, a cut under reduced motion)
@@ -2612,10 +2677,12 @@ identity pill. Pills float over the text; they never push it. Each pill sits in
 its own `motion.div` row inside an `AnimatePresence`: it grows in from the row
 above (height and opacity, 220 ms) and shrinks out the same way when its thread
 is read; the gap above a pill rides inside the animated row. Reduced motion
-cuts to the end state. The column shares the chip's slot rule: desktop only (a phone's
-Back returns to the full roster with its unread dots) and faded out with the
-chip while the roster column is pinned. The chip's own corner dot stays
-reserved for needs-you.
+cuts to the end state. The column shares the chip's slot rule: desktop only, and faded
+out with the chip while the roster column is pinned. A phone gets one dot instead,
+on the header's drawer toggle (`member-back-unread-dot`, the `--ok` green of the
+roster row dots, not the accent of the pill dot). The toggle is named "Toggle bots,
+Unread message" through `fmtList`, and `unreadOthers`, the helper the column also
+uses, decides who counts. The chip's own corner dot stays reserved for needs-you.
 
 The thread header (`member-thread-header`: the switcher, the identity pill, the
 panel opener) floats OVER the top of the thread: an absolute row with no
@@ -2658,7 +2725,8 @@ never goes below the chip's 7rem floor. The lead gives way to that floor
 instead: the same measurement publishes a budget for the crew switcher's pinned
 chips, which keep only the whole chips that leave the drawer toggle's touch
 target 4px short of the floor, and list the rest in the switcher menu as
-*no room* ([instances](instances.md), Pinned crew chips). The cap is measured again when the bar or a
+*no room* ([instances](instances.md), Pinned crew chips). The drawer toggle's unread dot is
+absolute, so it does not change the toggle's width or the cap. The cap is measured again when the bar or a
 control in it changes size, when a control comes or goes, and on a resize, and
 `max-w-[calc(100vw-12rem)]` holds only until the first measurement. A long name
 or activity line truncates instead of reaching the side controls, and the button
@@ -2906,7 +2974,17 @@ and a crew's window). That chat's sidebar row reads "Turn interrupted · Sign
 in, then Resume", from the slot summary's `interrupted_by_sign_in`: the browser
 holds no transcript for a chat that is not open, so the gateway answers the same
 question (`newest_error_is_sign_in`), and
-`test/fixtures/sign_in_newest_rows.json` holds both to one table. A
+`test/fixtures/sign_in_newest_rows.json` holds both to one table. The browser's
+predicates let go of the card, and the gateway's `newest_error_is_sign_in` of the
+sidebar wording, at a later reply with text or a row that opens a turn (the
+browser reads it through `followsUpError`, the gateway through
+`system_notices.newest_first_past_file_changes_row`). Both read past the row a
+turn's file changes ride on (a text-less assistant row with `meta.file_changes`) when
+it follows that turn's error row with only notice or status rows between; after a
+tool row it is a later turn's quiet ending (an agent-started turn writes no opener)
+and ends the card's claim. `is_turn_interrupted` and `selectTurnInterrupted` look
+through every text-less assistant row. The image repair
+card also looks through its own `session_reload` notice. A
 split-view pane of an ordinary chat is the same `ChatPane` and offers the same
 Resume.
 
@@ -3097,7 +3175,7 @@ The rows read and write the goal record's `schedules` (`useMemberGoals`, the one
 goals query the Goals tab shares, so there is no second fetch;
 `PUT /api/members/{slug}/goals/schedules`, one gateway-owned cron per switch,
 `dashboard/goal_reminder.py`), through one mutation that serializes their
-writes. A failed read shows the goals load-failed notice
+writes. A failed read shows the goals load-failed notice, with Retry,
 where the row would be (this tab has no other surface for that record); a
 failed save shows the agent hand-off notice. A write in flight is published
 as busy into the card's leave guard through the Goals pane's publisher (the
@@ -3158,7 +3236,9 @@ mounted.
 **Sessions** lists every session the Bot dispatched, at any depth: the live
 slots whose `mate_root` is the Bot's DM slot (birth `created_by` alone does not count), merged
 with the Bot's `GET .../crew-workers` answer, which adds closed sessions, the
-ledger line and the server's group (`MateSessionsList`, `liveMateWorkers`). While
+ledger line and the server's group (`MateSessionsList`, `liveMateWorkers`). That
+answer is re-read on the same slot-store push the Crew tab's list uses
+(`useCrewWorkersPush`) and on its 60 s fallback poll, not on a timer of its own. While
 the Bot's thread is live, the same sessions leave the person's own lists (sidebar,
 Recents, grid, unread counts and a person's `GET /api/chat/slots`; `crewModeView`,
 `crew_mode.list_view`), unless a switch keeps them listed. Two switches do:
@@ -3183,9 +3263,11 @@ Sessions tab counts it, and All Dashboards shows a card on the Bot thread that
 opens the Bot's Profile on Sessions (`mateWaitingThreads`, `MateChatNotice`), and
 the Command Bar's Needs You lifts the Bot thread with the Answer pill and a row
 that opens the Bot on the Bots page (`useCommandBarOverlayRootRows`); a Bot
-thread's own approval or question reads as any session's. The
-session's own alerts are unchanged, and its unread stays on its own key, out of
-the counts; the Bot thread's unread mark is the Bot's own messages. The tab keeps its name (a recorded decision), but its empty
+thread's own approval or question reads as any session's. A Bot
+thread's All Dashboards card links Open session to the Bot on the Bots page, as
+its Sessions row does (`opensElsewhereOf`), since the chat page does not render
+a Bot thread. The session's own alerts are unchanged, and its unread stays on
+its own key, out of the counts; the Bot thread's unread mark is the Bot's own messages. The tab keeps its name (a recorded decision), but its empty
 box speaks the reader's words, not the mechanism's: a first-time user has no
 model for why a Bot would "drive sessions", so the box says session, chat or
 driving nowhere. The
@@ -3230,13 +3312,37 @@ kept per Bot (`openSessionBy` in `useMembersPageSidePanel`), so it survives a
 switch to Dashboard and back. A session that is not open offers **Reopen
 session**, through the resume route (`POST .../resume`) without making it the
 chat page's active session; a session
-on another crew says where it runs.
+on another crew says where it runs. A row whose session's browser is live
+(`isBrowsingNow` over the live-browser store) shows **Live**, which opens that
+session's browser big in the panel's Preview tab. Its accessible name is the
+visible "Live" and then the row's title (`aria-labelledby`), so several Live
+buttons read apart.
 Child subagent runs remain presence for the roster but are not dashboard
 sessions. Every page-level request to open Profile — including a second use of
 the quiet-chat Sessions link after the reader changed card tabs or pushed a
 page — advances the Profile open nonce and remounts the card at the requested
 initial tab. The nonce advances only inside the action admitted by the schedule
 draft guard, so a veto neither remounts the card nor loses its pushed form.
+
+The Bot's thread draws no card for a worker's browsing, so the panel's Preview
+tab follows the Bot's sessions as well as its thread (`SidePanel.browserFollowKeys`,
+every open session stamped with the Bot's `mate_root`): its Agent browser switch
+appears once any of them has browsed and opens on the one browsing now, else the
+turn that started last. A worker's big view names that session in its header
+(`SidePanel.browserFollowTitles`, `BrowserLiveStage`'s `sessionTitle`). The page
+registers as the browser stage host (`registerBrowserStageHost`) while its thread
+is confirmed, so a worker's stage opens in the Preview tab. The host hands the
+thread's own key back to the store as a sheet: Expand or Replay on the Bot's own
+browser card in its thread opens the full-screen sheet that card hosts, as on a
+page with no host. A worker's pane in the Sessions tab draws no browser card (a
+`ChatPane` names no session to `TurnBlock`), so the panel's Preview tab and Live
+are where this page shows a worker's browser. While the thread is not confirmed
+(it re-confirms on every reconnect, or its open failed) the Preview tab is
+withheld and the page is no host: a shown stage closes and Live is not offered.
+When a docked Profile keeps its schedule draft, the worker's stage is dropped, so
+no card says it is showing in the side panel, and an open reply thread stays; the
+reply thread steps aside only once the Preview tab opens. The tab shows one big
+view: a stage opened for another of its sessions closes the older one.
 
 **Goals** (`CrewGoals.tsx`, `CrewGoalsPane`) is the Bot's goal record
 (`member_goals.py`), shared by the user and the Bot, never written to
@@ -3250,7 +3356,10 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   a compare-and-set on `expected`), and removes one (an empty text with its
   `goal_id`, or `DELETE .../goals/items/{goal_id}`, which keeps it and which
   milestones served it as `removed_goal` for one inline **Undo**, `POST
-  .../goals/items/{goal_id}/restore`). Two goals with the same text are refused
+  .../goals/items/{goal_id}/restore`; when it was the last goal, the check-ins
+  its removal turned off are kept too, and the Undo turns them and their
+  schedules back on, `member_goals_check_ins`; when the schedules cannot be
+  written they go off again and the Undo answers 503 `schedule_failed`). Two goals with the same text are refused
   (`duplicate_goal`). A goal is numbered by its place in the list, and that
   number is what the tab, the card and the Bot's context all show. The
   Bot only proposes one (`set_goal` -> a `crewmate.goal` card: add, or a
@@ -3275,7 +3384,10 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `heartbeat_offer` (`accepted` / `declined`), stored as the record's
   `heartbeat_offer` in the same write: a decline means no later goal card shows
   the checkbox, and with the Heartbeat already on there is none either. A
-  Heartbeat accepted and later turned off is offered again. The Heartbeat state
+  Heartbeat accepted and later turned off is offered again. Removing the last
+  goal turns the Heartbeat off and forgets an accepted answer (a decline is
+  kept), so the next goal saved on the Goals tab is offered the Heartbeat
+  again. The Heartbeat state
   is left out of the goal card's compared snapshot (`comparable_state`), since
   its own step is a compare-and-set; a goal card stored before the checkbox has
   no `heartbeat` in its snapshot, offers nothing, and still rebuilds
@@ -3304,8 +3416,9 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   with `DELETE .../goals/key-results/{kr_id}`, which keeps it, readings and
   place, as `removed_key_result` for one inline **Undo**
   (`POST .../goals/key-results/{kr_id}/restore`); any later write to the set
-  ends that Undo. An Undo that can no longer apply (no goal, or the same key
-  result back) is refused `stale_undo` and cleared on disk in the
+  ends that Undo. An Undo that can no longer apply (it was removed while a
+  goal existed and none is left, or the same key result back) is refused
+  `stale_undo` and cleared on disk in the
   same write, so the next click answers `undo_unavailable`. A key result is
   known by its text and target, so a set
   holding two with the same pair is refused (`duplicate_key_result`, and the
@@ -3451,8 +3564,8 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   own words, empty while the goals read has no `spend`) before its chevron.
   Tapping it pushes the spend page (`pushed === 'spend'`, titled **Credits
   used**) holding `CrewSpendSections`: the Credits used card, then Usage. A
-  failed goals read shows an `ErrorNotice` with the ask-an-agent hand-off in
-  the Credits used card's place (no figure kept from an earlier read, and the
+  failed goals read shows an `ErrorNotice` with Retry and the ask-an-agent
+  hand-off in the Credits used card's place (no figure kept from an earlier read, and the
   row's figure is empty), while Usage keeps its own read;
 - the Goals tab has **two pages**. The first only shows state, in three sections,
   each card opening with its header as the FIRST row, a hairline under it
@@ -3481,7 +3594,11 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   (`ProfilePagePushContext` in `CrewProfilePanel`, the same slide and back
   control as About and Notes); outside the card the page replaces the first
   page with its own back control. A removed milestone or goal returns to the
-  first page, where its Undo row is. Error notices offer the existing agent
+  first page, where its Undo row is. A failed goal-record read replaces the
+  tab with the goals load-failed notice, offering Retry (`GoalsReadRetry`, the
+  same button the Schedules row and the spend page use, since the query
+  re-reads only on remount or window focus) beside the agent hand-off. Error
+  notices offer the existing agent
   hand-off for draft-free Undo, milestone-removal and New-goal-send
   failures, but keep it off while a goal or milestone form holds unsaved text.
   Goal and milestone drafts publish dirty/busy state into Profile's
@@ -3733,6 +3850,148 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   string is split by the lesson codec (`_lesson_fields_for_row`), and its edit
   rewrites it as a mapping under the same key, the upgrade `write_lesson` makes.
   `learn_remove` (substring) and `learn_update` (tier) are unchanged.
+- the **`memory.send` card** (`propose_change`, `change_card_memory_send.py`): how a
+  chat proposes a set of its memories for another bot ("send what you learned about X
+  to Writer"). The agent passes `to` (the bot) and `items` (up to 100, each a fact or
+  lesson by its key or an experience by its id, with an optional one-line reason).
+  A bot's chat finds them with `memory_list`; an ordinary chat with `memory_recall`
+  (facts carry `key`, experiences `id`) and `learn_list` (each lesson ends with
+  `(id lesson.<hash>)`). The gateway adds `source`, `sender` and `nonce`
+  (`dashboard/memory_send_caller.py`) and refuses a caller that names one: a bot's own
+  chat sends from that bot's store while its configuration binds it, an ordinary
+  chat on Global memory sends from Global, and a worker, an incognito or temporary
+  chat, or a chat on another store is refused. `cards.propose` already admits only a
+  turn the person sent. `to` is resolved to the bot's key before the card is built
+  (`memory_send_caller.resolve_bot`): an exact key, else the one bot whose key or
+  shown name matches without case or extra spaces ("headless crew" is Headless
+  Crew); no match is refused `unknown_bot` and two `ambiguous_bot`, each naming the
+  bots by shown name and key so the agent can propose again. The target is the store `to`'s configuration binds
+  (`member_memory_records.own_store`), so Global is never a target, and the source
+  never is. Every row is shown ticked, grouped by kind, its text clipped to 240
+  characters as the Memory page shows it (redacted); `skip` is the only editable
+  field. A card of more than five rows shows them five at a time
+  (`MemoryChangesBody`, shared with the `crewmate.memory` card), with the range
+  ("6–10 of 37") and Previous / Next above them, under the card's intro line, so
+  they stay put while pages of different heights change below
+  (`memoryEditing.page_range`,
+  `previous`, `next`, the Memory page's own pager words; 44 px buttons, disabled at
+  the ends, focus kept on the pager by `usePagerFocus`, the range announced; when
+  the chat's pin to its bottom moves the card during a page change, the card puts
+  its pager back where it was on screen, and pages are not padded to one height): a
+  card holds up to 100 rows, and a list with its own scroller inside the chat's
+  stuck under a finger on a phone. Ticks are the card's `skip`, so they hold across
+  pages and the title counts them; Send stays in the footer on every page.
+  Once applied, the card's Details shows the copy job's counts and stop reason above
+  the rows (paged the same way; ticked ones sent, unticked ones not, read-only), read live from the job
+  its undo step names, afresh each time Details opens and again every 2 s while it
+  copies (`cards/MemorySendOutcome.tsx`); a failed read (also over counts a cache
+  still holds), failed rows and a stop reason show through `ErrorNotice`, with no
+  hand-off beside the chat's draft, and a `source_` reason names the sender's memory
+  (the card's bot, or Global memory) as the Memory page's copy row does. An undone
+  card's Details shows its rows only: the job's counts then describe the Undo; the job keeps counts, not each row's outcome, so
+  Details says how many failed, not which. A finished card whose Details would be
+  empty (no change rows, no memory rows, no result details) has no Details control. The snapshot (`memory_send_records.memory_send_state`) holds each row's
+  revision and the target's copy epoch, so a row edited or a store restored since the
+  card was shown refuses Send (`changed_since_preview`). Send is one step,
+  `POST /api/memory/copy-jobs/start` with the ticked rows as hand picks and an
+  `action_id` from the card's nonce and ticks; only the host owner may press it (a
+  Shared Crew teammate passes the owner gate, not this one). The hook marks the
+  admitted step (`memory_copy_jobs.REQ_CARD_MEMORY_SEND`), and Start writes
+  `(card, to, sender)` to `memory_copy_job_notes` in the job's own transaction. Each
+  pick Send starts carries the revision the card showed (`[kind, id, revision]` in the
+  job's list), and the copy reads it in the same source snapshot as the row it copies
+  (`memory_member.read_copy_source`): a record edited after Send is not copied and
+  counts as failed (`source_changed`), so the receiver gets only what the person
+  reviewed. When
+  the job ends (`done` or `ended`), the scheduler takes that note once and
+  `dashboard/memory_send_notice.py` appends one `card` row (surface `received`,
+  `chat_cards.memory_received_row`: the sender's shown name and how many rows this send
+  added, never rows already there or kept as the bot's own) to the
+  receiving bot's own chat, drawn there as one quiet centred line
+  (`website/src/cards/MemoryReceivedRow.tsx`), the same `QuietLine` the pinned-memory
+  row draws, with nothing to
+  press or close; each finished copy writes its own row, and the row stays in the
+  transcript, so a reload draws it again in place, loading that chat from its transcript first when no slot
+  holds it (after a restart, an idle sweep or a ✕), as a goal check-in does
+  (`goal_reminder._load_thread`), and the scheduler writes what happened to the
+  card's `result.receiver_notice` (data only, read by `get_change_status`): the
+  job's phase and counts plus `posted` with the chat key, or the reason no row was
+  written (`nothing_added`: every row was already there, or the bot kept its own
+  value for it or had deleted it, so no line and no block; `no_bound_chat`: the bot's chat was never opened; `chat_not_loaded` with
+  the loader's reason; `no_chat_slot`; `chat_replaced`; `append_failed`; `error`).
+  No such entry on an applied card means the copy never reached that step, and queues a `[MEMORY RECEIVED]` block for its next turn
+  (`context_blocks.render_memory_received`): the sender's display name and counts,
+  no memory text, no wake. The copies themselves are recalled as every memory is.
+  The card settles when a job STARTS (`applied` when Start answers, `undone` when the
+  undo route accepts) and is settled again from the job's END by one function,
+  `memory_send_notice.settle_card_from_job_end` (`send_end` reads the end,
+  `CardStore.settle_send_end` moves the card), for copy and undo alike. A copy that
+  ends with failed rows or stops early settles it `partial`; an undo that stops before
+  it reached every copy (`undo_ended`, or `undone` with unchecked copies) settles it
+  `partial` too; a clean undo end settles it `undone`, also for an Undo started on the
+  Memory page. A short end clears `result.summary` so the dashboard words the header,
+  stores the end as data in `result.copy_outcome` (`failed`, `reason`, or `undo_left`,
+  `reason`) for the proposing agent's results block, and re-arms the card's Undo on
+  the job's current run and the store's copy epoch (a restore gives the store a new
+  epoch), or withdraws it for `bot_deleted`. An undo end moves the card only when the
+  job's run is newer than the run its Undo names, so a stale read of an earlier end
+  never undoes a later press. No end moves the card while its own press is in flight
+  (the Send or Undo request has not made its accepted write yet): that press then
+  reads the job's end itself right after its accepted write and before it publishes
+  the card (`memory_send_notice.settle_own_end`), so an end that lands first is
+  neither lost nor overwritten. An Undo press also binds the card's Undo to the run
+  it started minus one (`CardStore.fence_undo_run`), so an earlier run's end read
+  late (a Memory-page Undo, a run from before a restore) is refused and that run's
+  own end passes. The proposing agent hears a card again when its `copy_outcome`
+  changes, not only its status. The change is published like a route's (`card_update`,
+  the conversation row, a second `card/finished` entry, the newest being the outcome),
+  and only after a strict save: when the card store cannot be written the card is put
+  back to what disk holds, nobody is told, and the next discovery pass settles the
+  same end again.
+  The scheduler settles the card when it ends a job itself, by its last step or by a
+  stop after its tries; a store that will not open is ended in its file. A hold, a
+  restore, a bot delete or a Memory-page Undo ends a job without that end, so each
+  discovery pass settles every card-started finished job from the store files
+  (`memory_copy_job.ended_sends`); a card already settled is left as it is. Details
+  says only what the card can stand behind: its own failed-rows and stop sentences
+  (a copy's stop starts "Copying stopped:"), without the Memory page's "Copy again"
+  tail, then "Ask <bot> to send the remaining N again." (N = the ticked rows the copy
+  did not bring over: not copied, already there, kept own or deleted at the source;
+  a second send adds only the missing rows), except for `bot_deleted` and
+  `provider_active`, and not when N is 0. An undo that stopped is one sentence: how
+  many copies it did not reach, with its reason as a clause; a deleted receiver
+  stays its own line. A card whose undo stopped is headed "Undo incomplete: …", a
+  copy that ended short "Partly done: …".
+  While a copy or an undo runs, the header shows the settled word a few seconds
+  early and Details shows the live counts (an undone card shows no Details).
+  shortcut: a "Copy again" control replaces the ask-again sentence in a follow-up.
+  Undo is the copy job's own (`POST /api/memory/copy-jobs/undo` with the job id, run
+  and epoch the Send returned), so a copy the receiver edited since is kept. Undo reads
+  nothing of the source or the sender, so it works after the sender is rebound or
+  deleted; an Undo the job answers `stale` (it did not start) is a failed step, so the
+  card keeps its Undo. The block stays true until it is heard: delivery
+  (`memory_send_notice.take_live`) counts the job's copies again, the check an undo
+  makes (`memory_copy_job.live_copies`: still there, as the job wrote them), names
+  only those, and drops a set with none left or whose store cannot be read. An Undo
+  that starts takes the job's block back at once (`forget_job`), and an Undo that
+  leaves none of the copies marks the line `undone`, which draws nothing
+  (`hide_line_after_undo`). shortcut: a bot that already heard of the copies is not
+  told they left. The card's Undo follows the job as it is now (its current run
+  and epoch, `REQ_CARD_MEMORY_SEND_UNDO`), and a job already undone from the Memory
+  page settles it as undone. The receiver is found by its persisted identity (`member_slug`),
+  and at most 12 unheard sets wait per chat (256 chats per gateway); a set dropped
+  past either bound is counted, and the chat's next block says how many more sets
+  came. Limits:
+  a card over the 64 KiB record cap is refused (`card_too_large`) and the agent splits
+  the set; a gateway restart between the copy's end and the bot's next turn drops the
+  block (the row stays); a copy ended by the scheduler's tries tells no one; a
+  bot whose chat was never opened gets neither the row nor the block (it has no
+  chat binding yet); in a Shared Crew a
+  teammate can see the card but only the host owner can press Send; an edit to an
+  unticked row also refuses Send until the card is shown again. A copied lesson
+  stays a lesson in the receiving bot's memory, which is the point of sending
+  pitfalls; its row shows the rule with its NOT clause and scope. The target must
+  be a bot on its own V2 store, checked from configuration before any store opens.
 - the **`crewmate.dashboard_page` card** (`offer_dashboard_page`): the one way a
   Bot on a TEMPLATE page -- one the person adopted, or the page named for it
   -- comes to replace it. `goal_reminder.dashboard_line` gives such a Bot, in
@@ -4007,8 +4266,10 @@ prompts read finished tasks through `goal_reminder.finished_tasks`, which lists
 the thread's own ledger through the Crew board's reader
 (`work_ledger_board.closed_items` on `session_ledger.ledger_key(slot_key)`; the
 goal reminder does not import the store itself), keeps the
-items closed (`is_terminal`) inside the window by `closed_at`, at most 30, each
-`{title, state, summary}` scrubbed; a thread with no ledger lists none, and the
+items closed (`is_terminal`) inside the window by `closed_at`, each
+`{title, state, summary}` scrubbed; the prompt lists the newest 30 and, when
+there were more, how many the Bot closed in the period; a thread with no
+ledger lists none, and the
 prompt then asks the Bot to summarise from its own work log and say so in
 the report. A record written while short-term goals existed still carries
 `short_term` and `last_crewmate_change`: `_normalize` reads past them and the
@@ -4139,9 +4400,11 @@ there, and every change card still pending there, titled by the card. The
 person answers with a row a human send path marks
 (`history.HUMAN_TURN_META_KEY`: a typed message, an `[OPTIONS]` chip pressed in
 the chat, a steer, but not a steer the person took back,
-`history_schema.is_retracted_steer_row`) or by pressing a change card in that thread (applied,
+`history_schema.is_retracted_steer_row`), with a note a follow-up note chip wrote
+(`meta.optionAction: "note"`, which also tells the feed to read the list again, since
+it writes no crew-log entry), or by pressing a change card in that thread (applied,
 partial, failed on apply, or declined; its `finished_at` is the answer's time):
-either ends the walk, so every question asked before it clears. It reads the
+any of these ends the walk, so every question asked before it clears. It reads the
 same rows and parser the sidebar's question badge reads
 (`slot.sidebar_messages`, the bounded tail a restored thread holds before its
 window loads) and the change-card store, so a gateway wake, which writes no row
@@ -4857,7 +5120,17 @@ How it is drawn: the Bot's messages form **runs**. A message carries NO
 author line — no avatar, no name, no time row — and no avatar gutter: the chat
 is a 1:1 thread with one speaker besides the user, and the DM header's identity
 chip already names that speaker, so a per-run author line would be redundant; for assistive tech each message row is a `group`
-labelled with the Bot's name, which draws nothing. Every message is its
+labelled with the Bot's name, which draws nothing. Time is a centred line
+between messages instead (`components/chat/CrewmateTimeDivider.tsx`): it sits
+above a Bot or user message that comes `TIME_BREAK_MS` (5 minutes) or more
+after the nearest timed Bot or user message above it (an error, stop or
+browser card does not count), or on another day, so a run of quick
+messages shows its time once; Settings → Chat → Show Timestamps off draws no
+line, and neither bubble's hover row carries a time (#48329). A Bot reply's
+action row sits to the right of its bubble, bottom-aligned, from the `sm` width
+up (`AssistantMessage`'s `actionsBeside`); narrower it stays under the bubble.
+Every other chat surface keeps its per-message time and its row under the
+bubble. Every message is its
 own FILLED gray bubble (`.crewmate-bubble`, no border, `w-fit max-w-full`) in
 the full text column, left-aligned; like the user's bubble it fits its content,
 so a short reply hugs its text and a long paragraph, a wide table or a long code
@@ -5128,7 +5401,7 @@ parts:
   hand-off is a worker session (`session_create`, `session_send`,
   `session_read_message`), never a sub-agent. Its spec lists the sub-agent
   tools (`spawn_run`, `spawn_sub_agents`, `spawn_continue`, `spawn_steer`,
-  `spawn_status`, `spawn_release`, `spawn_list`, and `task_run` and
+  `spawn_status`, `spawn_release`, `spawn_list`, `spawn_stop`, and `task_run` and
   `workflow_run`, which start work of their own;
   `mate_worker.MATE_CONDUCTOR_EXCLUDED_TOOLS`) in `excludedTools`, which both
   engines subtract from the session's tool list, and the `kas_subagents`
@@ -5210,9 +5483,19 @@ parts:
   session reports to the Bot's thread as one of its workers
   (`mate_thread_wakes.note_cron_result`), recognised only on attested state:
   the job's own `cron:` key, a capture naming `job.member_id`, a turn on that
-  Bot's worker (`test_cron_crewmate_report.py`). Its report carries the
+  Bot's worker (`test_cron_crewmate_report.py`). A run that ends quietly, as a
+  worker's quiet turn does, reports nothing and leaves a pending report as it
+  was: its turn completed `nothing_to_do` (named by the call's identity through
+  `person_only_directive_refuser`'s `completed` set) and wrote no reply, with no
+  early stop, refused directive or refused or unresolved call for its result to
+  name (`cron_verdict._cron_quiet_end`, both the single-agent and the sequence
+  site, the sequence on its last agent's turn; `test_cron_quiet_end_report.py`).
+  Every other leg of the run's delivery is unchanged. Its report carries the
   worker report's unusable-server line, read from the cron session's own MCP
   report at delivery (`mate_thread_wakes.provider_mcp_payload`).
+  The job is one worker whatever its session keys: a stateless job's runs
+  (`cron:<id>:<run>`) replace one pending report under `cron:<id>`, as a
+  persistent job's do, and the report names the newest run's key.
   Its built-in tools are the default template's (the shell, the file writer and
   `code` included): it may run a quick command or make a small edit itself, and
   hands longer work to the worker. Its own notes go through `save_notes`. The spawn admission gate
@@ -5500,12 +5783,14 @@ both, or it lands on the parity allowlist with a reason. The rules both need
 interval band, the final report before the stop, acceptance by `accept_eval.py`, close,
 reading the `goal-conductor` skill before acting on a goal and again after a
 compaction, and the long-task and
-team rules every turn needs: the item budget, no split by default, one owner per
+team rules every turn needs: the item budget, sizing each wave from the independent
+lines left and `resource_status` (the ledger's cap the only hard bound), one owner per
 artifact and one integrator per output, merging two lines, reusing a finished
 worker only for the next step of its own line, the plan reviewer, the `pr_merged` bar,
 the hourly check on a quiet wake, routine incidents, reporting before a park, and
 writing every time the person reads in the zone `[CURRENT DATE]` names, since the
-`work_brief`, work-ledger, GitHub and log stamps a conductor reads are UTC) are written once,
+GitHub and CI run log stamps a conductor reads are UTC and the work-ledger stamps
+carry the gateway host's own offset, its wake times UTC) are written once,
 in `agent_parts/spec_prompts.py` `_LEDGER_CONDUCTOR_RULES`: the root charter is
 assembled from them (`_CONDUCTOR_PROMPT_SECTIONS`) and `conductor.patrol` names
 each as a placeholder (`context_assembly.member.ledger_rules_block`).
@@ -5521,6 +5806,13 @@ turn's `thread_runtime.conductor_thread_of`, passed to `build_message` as
 The shared
 `wake_check` and goal-conductor step 6 point at "your patrol-reply rule", so each
 side reads its own.
+The root charter's `first_step` rule is NOT shared either. On the first message
+of a new chat it puts the skill read, `resource_status`, `work_ledger_read` and
+the goal record in one model step, and the dispatch in a later one, after the
+host check's answer; every other turn reads the ledger before it records. It
+rests on those tools being in the root conductor's `JOB_TOOLS` row
+(`agent_sdk/tool_search.py`), where none needs a load. A Bot's tools are behind
+the loader, its single task records no goal, and its thread keeps its ledger.
 `test/test_mate_conductor_parity.py` roots at `crew_mode.crew_mode_agent()`, the
 agent conductor mode runs, checks that every shared rule is in both installed
 prompts, and compares the effective agents, not the spec
@@ -5569,7 +5861,7 @@ and reroute).
 **A Bot's worker conducts only when its owner says so**
 ([rfc-bot-workers-conduct](../../request-for-change/rfc-bot-workers-conduct.md)).
 `agents.<name>.worker_conducts` (`KiroCrewAgentConfig.worker_conducts`, off by
-default, a bool like `dynamic_capabilities`: `PUT /api/agents/{name}` refuses a
+default, a strict bool: `PUT /api/agents/{name}` refuses a
 non-bool with `invalid_worker_conducts`, `GET /api/members` carries it, and no
 Bot tool writes it) lets each worker the Bot's OWN thread opens run as a
 conductor for its item. Two facts decide which sessions that is, kept apart on
@@ -5708,7 +6000,44 @@ things here and leaves every other git step to the worker's prompt
    an edition runtime without the method, or one that raises, answers `False`
    too. The repository is read from git's common
    directory, so a path inside another Bot's worktree maps to the same
-   repository.
+   repository. An edition can instead give each worker its own worktree of a
+   repository (`AgentRuntime.worker_worktree_subpath(repo)` names one to three
+   folders; platform-context.md): it goes at
+   `<crewmate workspace>/worktrees/<slug>/workers/<worker>/<folders...>`
+   (`worker_path_for`; the worker is its slot key, cleaned like a slug) on
+   `<prefix><slug>/<worker>/<repo>` (`worker_branch_for`), and only a worker
+   turn gets it. After each `git worktree add` the gateway makes, in either
+   layout, the edition's `prepare_worktree(repo, path)` runs; a raise undoes the
+   add and that worktree is refused, and once the undo has removed the folder the
+   edition's `release_worktree(repo, path)` runs, as after any removal, so what
+   the failed prepare set up outside the folder goes too. From the add itself
+   (`worktree add --lock --reason`) until `prepare_worktree` has returned and the
+   gateway unlocks it, the registration is locked with its own reason
+   (`crewmate_worktree._UNPREPARED_LOCK_REASON`). Git older than 2.33 takes no
+   `--reason` there, so its add runs with a bare `--lock` and the registration
+   carries git's own `added with --lock` (written under the C locale), which
+   counts as the same mark (`_UNPREPARED_LOCK_REASONS`): no stop between the add
+   and the prepare leaves the tree unmarked. The mark is read from
+   `worktree list --porcelain`, which shows locks from git 2.31, so on an older
+   git a tree a stop left marked still reads as prepared. The Default's
+   `prepare_worktree` does nothing and is not run, so a worktree the public build
+   adds gets no lock and no git step beyond the add. An unlock that fails undoes the
+   add and refuses that lookup like a failed prepare, so no worker is handed a tree
+   that is still marked after its prepare. A
+   registration still locked so (the gateway stopped in between) was handed to no
+   worker by a lookup, but a project a person picked can still lead a turn into
+   it, so it is removed only once `is_provably_disposable` (below), with that lock
+   no reason to keep it, proves it holds nothing. Then the next lookup removes it
+   and makes the worktree again, a rebuild of a worker's worktree sends it to that
+   lookup instead of reusing it, and a worker close or Bot deletion removes it
+   (`--force` given twice, as git requires for a locked worktree) unless its own
+   keep reasons hold, a live worker's folder among them. One that holds anything
+   is refused by the lookup and kept by a removal, still locked. A folder that
+   cannot be removed (Windows, a file held open) is refused, as never prepared,
+   or as "not a worktree" when git dropped the registration while failing to
+   delete the tree, and only for as long as it stays; each lookup tries the
+   removal again, and deleting the folder by hand clears it: the next lookup
+   lifts that lock with the stale registration and makes the worktree again.
 2. **The worker runs there.** At the start of a worker's turn (a `template`
    record on `kirocrew-mate-worker` with the Bot's `member_id`; the
    conductor is left alone), after its Permissions are seeded and before the
@@ -5745,16 +6074,295 @@ things here and leaves every other git step to the worker's prompt
    or with `kirocrew agent delete`, or a prune removing it (the agent sync's,
    the startup pass's) (`crew_removal._remove_member_leftovers`,
    `crewmate_worktree.remove_for_member`) lists `<workspace>/worktrees/<slug>` and removes each folder git registers as
-   a worktree of its repository with `git worktree remove` (never `--force`).
+   a worktree of its repository with `git worktree remove` (never `--force`),
+   except one still locked as unprepared that provably holds nothing (step 1).
    A slug another live crew still derives keeps them all, as it keeps the
    goal check-ins.
-   One with uncommitted changes, ignored files or a repository that configures a
-   checkout filter is kept and logged; so is anything git does not register.
-   Branches stay, and the repositories' own checkouts are never touched.
+   A shared one with ignored files or a repository that configures a checkout
+   filter is kept and logged, and so is anything git does not register;
+   `git worktree remove` refuses the rest itself. A worker's own worktree, under
+   `workers/`, is removed only when
+   `crewmate_worktree_disposable.is_provably_disposable` proves it loses nothing,
+   every git read forced with `-c` overrides
+   (`status.showUntrackedFiles=all`, `core.untrackedCache=false`,
+   `core.ignoreStat=false`, `core.ignoreCase=false` so an untracked file differing
+   from a tracked one only in case is listed, `core.fileMode=true` where the
+   filesystem keeps the executable bit, which is read as git reads it at clone,
+   by flipping the bit on a scratch file in the worktree's checkout and
+   reading it back (a probe that cannot run keeps the worktree, rather than
+   drop the override and risk hiding an executable-bit change), so on one that
+   keeps none (FAT, exFAT, a WSL `/mnt/c` mount, Windows) the repository's own
+   `core.fileMode=false` stands, and the other stat
+   settings) so no
+   repository or user config can hide state: git lists it, it is not locked
+   (the gateway's own unprepared lock and its `locked` file aside), it
+   is on a branch (not a detached HEAD), the worker's own one
+   (`worker_branch_for`) on a worker's close and any branch on the Bot's deletion,
+   the repository names no checkout filter, its own git folder (`git rev-parse
+   --absolute-git-dir`, removed with it) holds only entries known to be safe
+   once `status` is clean (`HEAD`, `ORIG_HEAD`, `index`, `commondir`, `gitdir`,
+   `COMMIT_EDITMSG`, `FETCH_HEAD`, `config.worktree`, `logs/HEAD`,
+   `info/sparse-checkout`, and `refs/` and `logs/refs/`, which the commit check
+   reads, except a `.lock` there: a ref write git did not finish, which no ref
+   read lists), measured on git 2.50.1 from a fresh worktree and a commit, checkout,
+   fetch, pull, reset, gc and sparse checkout: anything else (a paused `am`,
+   rebase, merge, cherry-pick, revert or bisect, or a file a later git adds) keeps
+   it and the logged reason names the entry, it has no settings of its own
+   (`config.worktree`, which the removal deletes, holds nothing beyond what
+   `git sparse-checkout disable` leaves and what `git worktree add` copied from
+   the checkout's own `config.worktree`, which a recreated worktree gets again,
+   and sparse checkout is off in it, so a worker's own identity or sparse
+   patterns keep it; a read that fails keeps it), the checkout it was added from
+   does not use sparse checkout (a repository whose checkout does gets no close
+   cleanup: every worktree copies its patterns, and the kept one is logged with
+   that reason; one a gateway stop left unprepared there is refused until it is
+   removed by hand), no submodule folder holds anything
+   (a checked-out submodule, files written into an empty one, which `status`
+   never lists and `git worktree remove` deletes, or a symlink or junction
+   standing in for the folder, which is never followed) and no gitlink is
+   staged at a
+   commit other than `HEAD`'s, read before any `status` so no submodule's own
+   commands run (an empty folder, as `git worktree add` leaves every submodule,
+   holds nothing; one that cannot be read keeps it), no commit is reached only
+   by the worktree's own `HEAD` reflog or its per-worktree refs (`refs/worktree/`,
+   `refs/bisect/`, `refs/rewritten/`) and their reflogs, both endpoints of every
+   entry (the old one read from the reflog files, so a commit an expired entry made
+   is still seen through the checkout that moved away from it), or its own
+   `ORIG_HEAD` or any line of its `FETCH_HEAD`, all read from its own git folder
+   without following a link (`crewmate_worktree_history.history_commits`: a link
+   there, a file it cannot read whole, a name in one that is not a full 40 or 64
+   character object name, or refs not stored as files keep it; a git
+   older than 2.45 echoes `rev-parse --show-ref-format` back and knows only
+   files, so that echo reads as files), which go with it (branches, tags and
+   stashes are shared and stay), `status` opens every folder (it only warns
+   about one it cannot read), `status` shows nothing at all (untracked and ignored files
+   included, never entering a submodule), and no tracked file flagged
+   assume-unchanged or skip-worktree is edited or deleted (both hidden from
+   `status`). An ignored file keeps it whatever
+   ignores it (`.gitignore`, `info/exclude`, `core.excludesFile`): a `.env` or a
+   notes file is ignored as often as build output, and no rule tells them apart.
+   Any other answer, a git read that fails or times out included, keeps it and
+   logs why. On the Bot's deletion every worktree of a worker that may still work
+   in its folder (an open slot, a start still running there, or its key held or
+   queued for, as a close's cleanup is from the close until it has handed the
+   project over: `crewmate_worktree_scope.live_worker_keys`, read on the loop just before the
+   removal) is kept whatever it holds, and nothing else in that worker's folder
+   is unlinked or removed (its links, its empty folders, a link standing where
+   its folder goes), since a clean worktree is no proof that nothing runs in it;
+   `kirocrew agent delete` has no slot map, so it keeps every worker's own folder
+   that way.
+   Branches stay, and the repositories' own checkouts are never touched. The
+   `workers/` folder is searched too. A worker's own worktrees also go, the same
+   way, when its session is closed (`chat_api.slot_lifecycle.close_slot` calls
+   `crewmate_worktree_scope.release_closed_worker` once the close commits, in the
+   background, for a slot on `kirocrew-mate-worker` whose project no person
+   picked). The cleanup and everything that starts work in a worker's folder
+   hold the worker's key in turn, first come first served
+   (`_holding_worker_key`), so they never run at once: the cleanup takes its
+   place in line when the slot leaves the slot map, with no await between
+   (`reserve_worker_cleanup`, run in `close_slot`'s pre-pop check), so a resume
+   during the rest of the close (its teardown, the hand-back) waits for it; a
+   close that does not commit gives the place back (`cancel_worker_cleanup`). It
+   holds the key from
+   its first read to handing over the project it moved; a worker turn holds it
+   from its wait through the worktree lookup to taking the project
+   (`scope_worker_turn`); and each start that reads the slot's project ahead of
+   a turn holds it while it reads it (`settle_worker_project`: the eager spawn
+   and resume prefetch, a thread reply, a side chat). Such a start keeps
+   running after it reads, and a close cancels only the slot's own turn, so the
+   cleanup, once it holds the key, first asks off the loop whether the worker
+   has a folder of its own worktrees (`_worker_has_own_folder`): one that is
+   there, or one an earlier close removed while the saved project still records
+   that close's move (`worker_checkout_repo`), since a start on the worker makes
+   that one again. A worker of the Bot's shared worktree (the Defaults) has
+   none, so its cleanup ends there: it waits for no start and makes no slot
+   closed, and a close on the public build changes nothing a start sees.
+   Otherwise the cleanup waits for every start
+   that settled before it to end before it removes anything; it never cancels
+   one, and no new one can settle while it holds the key. A start that takes the
+   key after such a cleanup, once its slot left the slot map, finds the slot
+   closed and touches nothing (`is_closed_worker`, read holding the key from the
+   slot map, where a slot still being built counts as open): it makes no worktree
+   again, takes no move kept for a reopen and records no start, so a side chat
+   and a thread reply end on one final note, the eager spawn starts nothing, and
+   a turn looks nothing up. So does a side question queued behind such a reply,
+   which settles only after the cleanup: a closed worker's side queue starts
+   nothing. Every exit is recorded as the slot leaves the map (`note_worker_exit`,
+   through `reserve_worker_cleanup` for a close), and a cleanup of a worker with
+   a folder of its own marks the exits recorded before it
+   (`_mark_exits_cleaned`). The idle sweep's archive (`release_worktrees=False`)
+   removes nothing, so a side chat or thread reply still on an archived slot goes
+   ahead in its worktree, and its side queue drains; that slot counts as closed
+   only once such a cleanup, from a later close of the worker reopened since, has
+   held the key. A turn on a slot that left the map, closed or archived, runs
+   where it is: it takes no kept move, makes no worktree again and looks nothing
+   up (`scope_worker_turn`), since a worktree made then might have no cleanup
+   left to remove it. No holder awaits anything but its own thread
+   and, for the cleanup, those starts, which never ask for the key again, so a
+   wait always ends; a waiter cancelled in line passes
+   its place on once the holder ahead is done, and a holder cancelled while its
+   thread runs keeps the key until the thread returns. A worker reopened while
+   its cleanup runs, or a resume still building its slot, therefore waits for
+   the whole cleanup, however long, and then starts on the project it left; a
+   worktree the cleanup removed is made again by the turn's lookup on the
+   worker's own branch. Other writers of the saved project are not held back (a
+   slot save, a person's pick), so it may name the removed worktree again, after
+   a restart too: a worker turn, holding the key, finds such a missing project in
+   the worker's own folder and makes that worktree again at the same path from
+   the repository the move recorded (`worker_checkout_repo`, carried by every
+   save), a picked project included (`rebuild_worker_worktree`). A place with no
+   `.git` counts as missing, so the folders an agent start made there again
+   empty do not stop it: only empty folders are cleared, and one holding a file
+   refuses the rebuild. A start that reads the project ahead of a turn rebuilds
+   it too, before it reads (`settle_worker_project`), so it never starts in such
+   a place, and puts a project a close moved into the checkout back in the
+   worker's worktree the way the turn's lookup does, so a side chat or thread
+   reply reads the worker's files and not the checkout's; a picked project
+   stays. A project outside the worker's own folder, by its real path or through
+   a link below the workspace, is refused and logged, and nothing is made for it.
+   Every comparison of a saved project with the worker's folder is made on real
+   paths, so a home or workspace reached through a link (`/home/me` leading to
+   `/local/home/me`) closes, moves and rebuilds like any other. Every other path that runs a worker's key goes through
+   turn admission (`chat_runner._run_chat`): a dashboard auto-nudge or monitor
+   wake (`nudge_dashboard_fire`), a cron's message to its origin session
+   (`session_deliver`), a queued message. The channel nudge, the parked queue a
+   channel's forced stop hands on, and a cron's own run start sessions on
+   channel or `cron:` keys only, which are never a worker's. The worker is recognised from its session's
+   execution record, read off the loop with the durable record included, so a
+   persistent worker or one restored after a restart counts. A turn or start that
+   moves the worker into a worktree records the worker's own folder, slug, workspace
+   and branch prefix in its history metadata (`_record_worktree_facts`), only after
+   the new worktree exists and the saved project points at it; both the close's
+   own-folder check (`_worker_has_own_folder`) and its removal (`_release_worker`,
+   through `remove_worker_worktrees`) key on those recorded facts, falling back to
+   the current config only when none were recorded. So a close still finds the
+   worktree at the folder the worker actually used when the current config maps the
+   worker to a different folder or to no Bot at all: a crew delete or a reload that
+   dropped the Bot, or a reload that moved it to another workspace. Whether or not
+   the Bot is still present, the close first moves a saved project inside that
+   recorded folder to the same folder in the checkout, then removes the recorded
+   worktree; the move needs only the worktree's repository, never the Bot's config
+   row. A worktree the removal keeps (it holds work) leaves the saved project naming
+   it, and a project that maps to no checkout folder keeps the worktree untouched.
+   Bot deletion's sweep (`remove_for_deleted_bot`, then `remove_for_member`)
+   removes disposable worktrees except those a live worker may still use, and that
+   worker's later close moves and removes any such kept worktree. A worker that is
+   not live but never had a close cleanup (an idle archive) gets the close's move
+   first: its saved project, found in the transcript its folder names, is
+   rewritten to the checkout under the same guard before anything is removed, a
+   worker whose project cannot be moved (a pick, a folder only its branch has) or
+   whose transcript cannot be read keeps its worktrees, and a worktree the sweep keeps gets its project back.
+   A closed session whose saved project is in the Bot's shared worktree is moved the
+   same way; a pick, an open session or an unmovable project there keeps that shared
+   worktree, and a transcript that cannot be listed or read yet keeps every one of
+   them; a closed one whose first line is damaged for good holds no project, since
+   a resume reads the project from that line alone, and keeps nothing, while an open
+   one keeps them all.
+   The sweep also reaches a worker folder outside the Bot's current workspace
+   (`_save_left_workers`, then `_remove_left_worker`): a worker that ran in
+   a workspace the Bot was later rebound away from and never moved, or one whose
+   close cleanup a crash cut short there, still has worktree facts naming that
+   workspace, and a worker that did move keeps the folder it moved off among its
+   prior roots (`worker_wt_prior`, below), which are read the same way. A folder counts only when its transcript is listed as this Bot's
+   worker, its facts name this Bot's slug, and the folder is the very one that
+   workspace lays out for this Bot's worker; it gets the close's move first and the
+   same removal (any branch, only what `is_provably_disposable` clears). An open
+   session, an unmovable project, an unreadable transcript, an incomplete listing
+   or the CLI's delete keeps it, and a workspace gone from disk is skipped.
+   Only the transcripts the session listing marks as a worker of this Bot are read:
+   the worker agent, created by this Bot's thread or by a key that names no Bot's
+   thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk
+   and keeps every shared worktree a saved project names, moving none. A saved
+   project holding a NUL byte names no folder: it is logged and keeps nothing, so
+   one such transcript never stops the sweep. The facts are
+   recorded only after the move is established, so a resume that cannot establish
+   the new worktree -- the worker's branch is still checked out in the old
+   workspace -- keeps its old worktree, saved path and facts, so repository
+   discovery still finds the repo. Recording a new root removes nothing, since
+   the saved project may still name the folder the worker moved off until the slot
+   is saved: that folder (a workspace rebind) joins the worker's prior roots in the
+   same metadata write (`worker_wt_prior`, compared as real paths, so the same
+   folder reached through a link is no prior root; at most 8). The worker's close
+   cleanup removes each prior root the same way before its own folder (a
+   crash-orphan sweep finds the worker by that folder, so it goes last)
+   (`_release_prior_roots`: on the worker's branch, only what
+   `is_provably_disposable` clears), keeping one that its recorded workspace
+   leads somewhere else by then, that the folder it runs in now is, or that the project it
+   closed on or the transcript's saved project lies in; a root that still stands
+   stays recorded for the next cleanup. A close cleanup
+   that finds a folder of its own records in the transcript that it is under way
+   (`worker_cleanup_pending`, with its session key) before it waits for anything,
+   and drops the record once its removal has returned; a turn of the worker, or a
+   start that settles its project, drops it too, since the worker runs again. So a gateway stopped in between leaves a
+   record, and the next close cleanup of another worker of the same Bot finishes
+   that cleanup once its own key is given up (`_sweep_crash_orphans`): it lists
+   the worker folders beside its own, takes only a worker whose transcript holds
+   the record naming that worker and facts naming that very folder (an
+   idle-archived or never-closed worker holds none), reads that worker's
+   liveness on the loop in the step that takes its key (an open slot, a running
+   start, a held or queued key skips it and keeps the record), and runs the
+   close's own move-then-remove holding that key, so a resume meanwhile waits and
+   then starts back in its own worktree. Until then such a worktree stays; Bot
+   deletion sweeps it in the Bot's current workspace and in any other workspace
+   its recorded facts or prior roots name.
+   When the saved
+   project sits in one of the worker's worktrees it is rewritten to the same
+   folder in the repository's checkout FIRST (only while the saved project is
+   still what the close saved and no pick was saved since: a pick is never moved,
+   so its worktree stays), and only then is anything removed,
+   so a restart at any point resumes on a path the next turn's lookup can use: it
+   reuses the worktree if it is still there and rebuilds it on the worker's own
+   branch if it is gone. A saved project in the worker's own folder that maps
+   to no checkout (a layout other than the edition's current one), or to a
+   checkout folder that does not exist (a folder only the worker's branch has)
+   or that a symlink on the way leads elsewhere (out of the repository, or into
+   another one), keeps every worktree of that worker. The move also records the
+   repository in the saved project's metadata (`worker_checkout_repo`, which a
+   slot save carries forward): while the saved project is still that path, the
+   next turn finds the worktree from that repository and the folder's path in
+   it, never from what the checkout holds there by then. So a checkout folder
+   gone, now a file, a link out of the repository or into another one, another
+   repository itself, unreadable, renamed in case, or absent on the branch the
+   checkout switched to, before the close or after it, still resumes the worker
+   in its own worktree's same folder. When the cleanup finishes having removed
+   the worktree it points a live slot of the worker still on the old path at the
+   checkout path, unless a person picked that slot's project; a cleanup that
+   kept the worktree (it holds work) puts the saved project back in that
+   worktree (its root when the worker removed the project folder itself, found
+   by the worktree's `.git` above it) and, when that guarded restore lands,
+   hands the restored path back like any other move, so a live slot reopened on
+   the checkout path returns to the worktree; with no live slot yet
+   it keeps the move in memory (at most 256 entries, oldest dropped first) for
+   the next holder of the worker's key. A turn on a picked project waits in line
+   too, and two quick closes clean up one after the other. A project a cleanup
+   moved while a turn waited is handed to the turn like a lookup's (its binding
+   refreshed, a provider started elsewhere reset), even when the lookup then
+   finds no worktree. A worktree on a
+   branch other than the worker's own is kept by the same predicate, since one
+   made again would start on the worker's own branch. The idle sweep's archive keeps them
+   (`release_worktrees=False`). Each folder of the worker holding a
+   `.git` within three levels is a worktree candidate; a symlink or a Windows
+   directory junction at any traversed component is never followed
+   (`is_link_or_junction`, not `os.path.islink`, which misses a junction), and
+   each folder is checked again as the walk descends into it, so a folder swapped for a link
+   or junction after it was listed cannot redirect the walk out of the
+   worker-owned tree. Only once every worktree found in the worker's folder was
+   removed are its links unlinked, their targets left as they are
+   (`unlink_link_or_junction`), and its folders left empty removed: a worktree
+   that stays is used again, and the edition's layout around it (a dependency
+   link, a folder it made) stays with it. After each removal the edition's
+   `release_worktree(repo, path)` runs.
 
 Git runs through the follow-up card's sandboxed runner
 (`handlers/worktree._run_git`): no hooks, no fsmonitor, and a repository
-declaring a checkout filter is refused. The folders sit in the agent-writable
+declaring a checkout filter is refused. On Windows it also sets
+`core.longpaths=true` (`_git_long_paths`, which the code channel's capped
+reader `git_ops.run_git_capped` passes too), so a worktree holding a tracked
+path past 260 characters is made, read and removed whatever the user's git
+config says, and a run worktree's flagged-file check (`_in_folder`) reads such
+a file by its extended-length spelling. A failed git call is reported with git's first
+`error:` or `fatal:` line (`_git_error`), not the progress line `worktree add`
+prints before it. The folders sit in the agent-writable
 workspace, so the gateway makes a new worktree's folder through no-follow
 descriptors (`pinned_fs.open_pinned_descendant_dir`) and, after a failed
 `worktree add`, removes it only by descriptor and only while it is still the
@@ -5763,7 +6371,12 @@ it cut (`test/test_crewmate_worktree.py`). On a platform that cannot pin a tree
 walk (Windows), where that descriptor-bound removal refuses, the empty folder is
 removed by a guarded `os.rmdir` of that same folder while `os.lstat` still shows
 it is a directory (never a link or junction) whose `(dev, ino)` is the one made,
-so the next turn builds the worktree as on POSIX. A stale registration, whether
+so the next turn builds the worktree as on POSIX. A folder the add already
+wrote files into stays, and its registration keeps git's own `initializing`
+lock (a killed add never clears it), so `ensure` refuses a registered folder
+locked with exactly that reason as an add that did not finish rather than
+handing the worker a partial tree; a lock with any other reason is used as it
+is. A stale registration, whether
 a Bot worktree's or a run worktree's folder deleted by hand or a half-made
 add's, is dropped by path (`handlers/worktree._deregister_missing`:
 `git worktree remove <path>`, only once the folder is gone), never by
@@ -5781,7 +6394,9 @@ Its rules are in [subagent](subagent.md), *Isolated runs: a worktree of their ow
 
 **A worker reports back on its own** (`dashboard/mate_thread_wakes.py`), so the
 conductor dispatches and ends its turn. Every top-level turn end calls
-`note_turn_end`. When the slot's `_created_by` names a live Bot thread and
+`note_turn_end`, a structured monitor's wake included once it reached the
+provider: it runs at `_prompt_depth` 1 to keep recovery inside the watch's one
+turn, but no outer frame ends it (`_TurnExit.monitor_wake`). When the slot's `_created_by` names a live Bot thread and
 this process witnessed the link (`_lineage_minted`, or `_reports_to_creator`
 stamped by `session_send`), the thread is woken with ONE hidden turn
 (`mate_welcome.dispatch_hidden_turn`, `human_seen=False`) built by
@@ -5796,8 +6411,17 @@ off the loop before the wake; one it declares without selecting its tools is one
 it lacks), one line names each with how: sign-in missing or expired (a failed
 server whose reason reads as a missing or rejected credential,
 `agent_sdk.drivers.acp.is_recoverable_auth_failure`), failed to start, waiting
-for authorization, started with no tools (`mate_capability_catalog.unusable_line`,
-`dispatch.worker_unusable`; names
+for authorization, started with no tools, or the reason a server Kiro Crew
+withheld from the session was recorded with (the report's `withheld` key,
+`McpSessionReport.record_withheld`: kept out by your MCP registry, switched off
+in an MCP config, its url is not https, removed by the worker's latest
+settings, its feature is off, it has no command or url, one of its tools is
+switched off and this harness cannot switch off one tool, the worker's folder has a
+`.claude/settings.local.json` Kiro Crew does not govern, pi refuses its name, pi rejects
+its transport or would expand an env or header value), and the host's own registry drop and a
+switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
+`unusable_line`, `dispatch.worker_unusable`; a server with no record is never
+named; names
 only, never the failure text, which is the server's own output), and says a gap
 on one of them is not a missing capability, so the conductor tells the user what
 to fix instead of asking to add a server the worker has. A mounted server named
@@ -5828,7 +6452,10 @@ records no report and wakes nobody, and a report already pending for that worker
 stays as it was. The check reads the turn's whole reply, because a tool call
 flushes the text before it out of the trailing segment: a worker that writes and
 then calls `nothing_to_do` still reports, as does an empty reply without
-`nothing_to_do` (`worker_report.no_reply`). The wake ends on one Dashboard line
+`nothing_to_do` (`worker_report.no_reply`). For the same reason the report
+carries the turn's newest reply row that holds text (`_TurnOutcome.last_answer`)
+when the text after its last tool call is empty or only a steering ack, so a
+worker that writes its answer and then calls one more tool reports that answer. The wake ends on one Dashboard line
 (`page_line`, read off the loop just before the turn starts), because a worker
 report is where a dispatched job's state changes and the check-ins that
 otherwise ask for the page run only with a goal and a switch on: a page in force
@@ -5907,9 +6534,8 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
 - **One note per answer.** An apply whose route already wakes the Bot marks the
   request `mate_user_actions.REQ_CARD_OWN_WAKE` and sends no second note: the
   milestones card's `schedule_milestones_nudge`, the page offer's write-and-apply
-  wake, and `_complete`'s capabilities and tool-access nudges when they were
-  scheduled (`schedule_capabilities_nudge` and `schedule_tool_access_nudge` return
-  whether they were). A `crewmate.goal` card's Apply and Undo send no note at all,
+  wake, and `_complete`'s capabilities nudge when it was scheduled
+  (`schedule_capabilities_nudge` returns whether it was). A `crewmate.goal` card's Apply and Undo send no note at all,
   whatever its plan's steps, because `rfc-crewmate-goals` §3.8 has a new goal wake
   through the goal-setup nudge and an Undo or a small edit send nothing; its
   Decline and a failed Apply or Undo get the note. A `crewmate.key_results`
@@ -5933,7 +6559,15 @@ not a new request, and to end with `nothing_to_do` when they change nothing.
 handler `dashboard/handlers/member_worker_kit.py`): the owner picks another
 agent, and its `mcpServers` (with `autoApprove`), `resources`, `skills`, the
 `allowedTools` for servers the add writes, and the `tools` selectors for those
-servers are unioned into the Bot's file, governed before the write. The add
+servers are unioned into the Bot's file, governed before the write. The same
+add runs for a Bot an app just made when its `ctx.members.create` names one of
+the app's own agents (App Kit level 63,
+[app-kit-platform § 54](app-kit-platform.md)), with no `without_write_fallback`,
+judged and applied on one plan, and refused when it would grant anything (an
+approval the file did not hold, `runs_unasked`, or a grant-only tool setting);
+its Security Event Log row then names `app:<name>` and source `app_context`
+(`apply_reporting`'s `caller` and `source`) instead of the owner and the
+dashboard. The add
 is purely additive: anything the file or the worker base already has is skipped,
 never replaced. The one exception is the file's `prompt`, the Bot's single
 **behavior directions** slot, which the worker merge appends after the worker's
@@ -6500,9 +7134,15 @@ names only, cut to a plain character set, twelve on the worker's line and eight
 on the gateway's, then `+N more`; the registry stays on demand), which the MCP
 tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
-that the target worker slot's MCP report says its session cannot use is left off
-the worker's list and named in a sentence of its own instead
-(`dispatch.worker_unusable`). Every other caller and
+that the worker spec withholds from every session on its harness, decided from the
+spec before any session starts (`mate_capability_catalog.spec_unusable`, the
+start's own rule: `kas_spec_projection.spec_withheld` on KAS,
+`session_mcp_withheld.spec_withheld` on claude and codex), or that the target
+worker slot's MCP report says its session cannot use, is left off the worker's
+list and named in a sentence of its own instead (`dispatch.worker_unusable`).
+The spec answers on `session_create`, on a send that starts a new session and
+after the worker closed; the report adds what only a start learns (failed to
+start, waiting for authorization). Every other caller and
 target gets nothing, and nothing is added to the conductor's per-turn context
 (`test/test_crewmate_dispatch_capabilities.py`). Before telling the user a
 source is missing, the conductor checks what the worker and the gateway can
@@ -6609,7 +7249,19 @@ registry's install plan (`mcp_discover.official_install_plan`, the spec
 it); `{skill}` adds a loaded skill; each server may name `auto_approve` tools.
 `additions_to_draft` resolves them into `mcpServers` / `tools` / `allowedTools`
 / `skills` operations and an `origins` map, refusing `already_has`,
-`not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
+`not_loaded` (the worker has it, but its spec withholds it from every worker
+session, filed under `worker kit` (`mate_capability_catalog.spec_unusable`), or a
+live worker session of this Bot cannot use it, read through `session_unusable` from
+reports of the session each worker's next turn runs in: not an ended session, a
+reload owed or an MCP re-inject pending or still loading (the slot keeps the
+old session's report, under the id the reload keeps, until the reloaded one is
+handed over; `AcpProvider.mcp_reinject_pending`);
+the refusal says how, `capabilities.already_has_not_loaded`, and carries `fix`, the
+link where the person fixes it, when there is one: the governance guide for a
+registry, the dashboard's MCP Servers page for a switch or a url, the Settings
+row that opens a closed feature gate (the managed server's `spec_gate_setting`),
+`mate_capability_catalog.fix_link`; `find_capabilities` marks the same worker
+row with `unusable_in` and `fix`), `not_on_gateway` (absent or switched off), `crew_server` (one of Kiro Crew's own opt-in servers, which a session has only with the agent, mode or work item that comes with it), `carries_settings`, `name_in_use` (a registry name this gateway already runs),
 `unknown_skill`, `registry_unavailable` and any other provider than the official
 registry (an edition provider installs into the user's config, not the
 Bot's): an id only the edition package registry holds is refused
@@ -6896,76 +7548,42 @@ kiro-cli that lacks its engine.
 
 ### Dynamic capabilities
 
-**A per-crewmate preview, off by default.** Each Bot's record carries
-`dynamic_capabilities` (`agents.<name>` in `config.json`,
-`KiroCrewAgentConfig.dynamic_capabilities`, a strict bool; absent or any other
-value is off). It holds only that Bot's crewmate-driven capability path: it
-finding a skill or an MCP server for its own worker and asking for it on a card.
-There is no global key. It is set on the Bot's own Profile card
-(`pages/members/CrewProfileSettings.tsx`: a **Dynamic capabilities** row with a
-**Preview** tag), which writes
-`PUT /api/agents/{name}` `{dynamic_capabilities}` for that Bot alone; the
-roster serves it. `kiro_crew/crewmate_dynamic_capabilities.py` reads it per
-request: `enabled_for(member)` is the Bot's flag,
-`restricted_for(member)` is the flag off. A check with no Bot in
-scope (no name, not on the roster) is off. Both capability tools stay listed on
-every Bot's conductor: the pooled `kirocrew-mate` server caches a session's
-tool policy with no way to drop it, so a tool cut there would outlive a Turn on.
-The routes read the flag on every call instead, so a change takes effect at once,
-also in a running session. Off, for that Bot:
+**Every Bot, no switch.** Each Bot can find a skill or an MCP server for its own
+worker and ask for it on a card; the user's press on that card is what adds it.
+The per-Bot preview switch that held this path (`agents.<name>.dynamic_capabilities`,
+its Profile row and its Preview opt-in card) was removed by owner decision
+2026-12-11. A `config.json` that still carries the key loads unchanged: the
+key is an unmodelled record key (`config/resolution.capture_extra_section_keys`),
+kept on round-trip and never read, the same as the older
+`dashboard.crewmate_dynamic_capabilities`. `PUT /api/agents/{name}` reads only
+the keys it knows, so a body that still carries the field is answered 200 and
+the field is ignored. A `crewmate.update` card an older build raised as the
+opt-in (`fields: {dynamic_capabilities: true}`) is dropped when the card store
+loads (`change_cards_records.rebuild_record` re-validates its params), so no
+button is left and nothing is written.
 
-| Entry point | Off |
+| Entry point | What a Bot gets |
 | --- | --- |
-| `member_capability_catalog.api_member_self_capabilities` | only `mate_capability_catalog.lookup`, the read every conductor has through `worker_capabilities`: the worker's server names (30, then a count), or for a `query` `worker_has`, `matches` and `gateway_only`; no gateway catalog, registry search or card pointer |
-| `member_self.api_member_self_propose` | `request: capabilities` raises the Preview opt-in card on its first call (below); after that, `409 opt_in_pending` while it waits and `403 dynamic_capabilities_off` once it was declined, expired or failed; the other Bot cards are proposed as before |
-| `handlers/change_cards.api_cards_agent_propose` (`_crewmate_drives_capabilities_off`) | 403 `dynamic_capabilities_off` for a `crewmate.capabilities` card from the Bot's thread or its worker (judged by that worker's own Bot; one that cannot be named counts as off); any other caller proposes it |
-| `crewmate_dispatch_capabilities._note` | no capability summary on `session_create` / `session_send` |
-| `mate_thread_wakes.report_prompt` (`_missing_capability_line`, read in `_flush` off the loop) | a worker's gap (the `MISSING CAPABILITY:` line or the prose "blocked, no X tool") gets `worker_report.missing_capability_manual`: tell the user, and ask with `request_capabilities` on their next message (no `find_capabilities`) |
-| `handlers/change_cards._complete` | no `[Capabilities added]` nudge (the card's `params.member`) |
-| `context_assembly/member.build_member_section` | `conductor.mate_tools_identity_manual` and `conductor.crew_log_section_manual`: no `find_capabilities`; a gap goes to `request_capabilities`, as before the preview |
+| `member_capability_catalog.api_member_self_capabilities` (`find_capabilities`) | the worker's kit, what this gateway has loaded that the worker lacks, and for a `query` the MCP registry's matches |
+| `member_self.api_member_self_propose` (`request_capabilities`) | the `crewmate.capabilities` card, on the first call; the user-turn rule (`REQ_OWN_GOAL_TURN`: a turn the user did not send raises only a gateway-servers draft) is unchanged |
+| `handlers/change_cards.api_cards_agent_propose` | a `crewmate.capabilities` card from the Bot's thread or its worker is proposed like any other caller's (`origins` stays the gateway's, `origins_not_accepted`) |
+| `crewmate_dispatch_capabilities._note` | the capability summary on `session_create` / `session_send` |
+| `mate_thread_wakes.report_prompt` (`_missing_capability_line`) | a worker's gap (the `MISSING CAPABILITY:` line or the prose "blocked, no X tool") gets `worker_report.missing_capability`: look with `find_capabilities`, ask with `request_capabilities` |
+| `handlers/change_cards._complete` | the `[Capabilities added]` nudge for an applied `crewmate.capabilities` card, to the card's own Bot thread only (`goal_setup.schedule_capabilities_nudge`) |
+| `context_assembly/member.build_member_section` | `conductor.mate_tools_identity` and `conductor.crew_log_section`, which name both tools |
 
-**The Preview opt-in** (`kiro_crew/mate_tool_access.py`). With the flag off,
-`request_capabilities` stays mounted, so no Bot loses it. Its first call
-(`member_self.api_member_self_propose`, `request: capabilities`) is checked and
-resolved exactly as with the flag on (the user-turn rule, `additions_to_draft`),
-then raises ONE `crewmate.update` card instead of the capabilities card, writing
-`fields: {dynamic_capabilities: true}` for the calling Bot alone (it adds no
-capability), titled "Allow <name> to ask you for tools its worker needs? Each
-one still needs your approval.", drawn with the Profile switch's **Preview**
-badge and the buttons **Turn on** and **Not now** (`cardRegistry.isToolAccessCard`;
-no other card wears them). The call answers that card with `opt_in: true`, and
-`mcp_mate` tells the conductor its request follows once the user turns the
-preview on, so it does not ask again. The request is held in the Bot's
-record, written BEFORE the card is raised (`mate_tool_access.reserve_offer`,
-which also claims the one ask, so a second call at the same time gets
-`409 opt_in_pending`): a record that cannot be read or written raises no card
-(`503 opt_in_unrecorded`), a card that is then not raised takes the record back
-(`release_offer`), and the card's id is filled in after (`bind_card`; while it is
-missing the offer counts as waiting for `RESERVATION_GRACE_SECS`, then as a card
-the store does not hold). **Turn on** applies the card (Undo writes the flag back off); the gateway
-then raises the held request as its own `crewmate.capabilities` card in the same
-thread, resolved again against the gateway as it is now and taken once
-(`member_self.continue_after_opt_in`, `mate_tool_access.take_held`), reloads the
-conductor so its session-start context names `find_capabilities`, and wakes it with `goal_setup.tool_access_on`,
-or `goal_setup.tool_access_on_ask` when the held request could no longer be
-raised (`goal_setup.schedule_tool_access_nudge`, from
-`handlers/change_cards._complete`). Only a card that turned on the thread's OWN
-Bot does this (its `params.name` is the thread's Bot; a card for
-another Bot raised in this thread wakes nobody here), and
-`continue_after_opt_in` raises nothing while that Bot's flag is off
-(`dynamic_capabilities_off`), since the raise skips the caller's own flag check. **Not now** cancels the card. It is asked
-once per Bot: `~/.kiro/mates/tool-access.json` records the card by Bot
-name, and the next call records its outcome from the card store (`applied`,
-`declined` for a cancelled or undone card, `expired`, `failed`; a card the store
-has pruned counts as `expired`, and a store that cannot be read leaves the
-record waiting). While the card
-waits a call answers `409 opt_in_pending`; after any outcome, with the flag
-still off, `403 dynamic_capabilities_off` with a plain line (tell the user what
-the worker needs and that they can add it, or turn the preview on, in advanced
-settings), and no second card (`test/test_mate_tool_access.py`).
+What still holds every capability: the card is applied only from the owner's
+browser (`/api/cards/{id}/preview` and the step routes are owner-only), with no
+approval-mode branch, so YOLO or Trust approves the tool call that raises the
+card and never the card. A registry server passes the install policy
+(`mcp_discover.official_install_plan`, `blocked_by_policy` on LTS) before the
+card exists; a gateway server must be one this gateway runs and has on, with no
+credential in its arguments (`resolve_server`); the written file passes the
+governance ceiling (`mate_capabilities`, `sanitize_agent_config_governance`;
+`approval_withheld_by_policy` when the ceiling strips every approval). A plain
+conductor chat (not a Bot) never had these tools; it asks with `request_server`.
 
-Every capability approved for a Bot (its file's additions, on or off this
-switch) is mounted on every one of its workers: the conductor picks nothing per
+Every capability approved for a Bot (its file's additions) is mounted on every one of its workers: the conductor picks nothing per
 hand-off, so a worker started after a grant has it. One already running is
 reloaded in place (`dashboard/crewmate_worker_reload.py`): after a
 `PUT /api/agents/{name}/capabilities` on a Bot that owns its file (a
@@ -6977,22 +7595,18 @@ new worker is opened. Only an idle one is reloaded; a busy one (a turn in flight
 a queued message, attached sub-agents, or a turn that starts inside the teardown)
 is recorded as owed on the state and reloaded after its next top-level turn end
 (`note_turn_end`, from `chat_turn.queue_cycle._end_turn_tail`, a few short tries
-each re-checking idle). The busy check runs before the no-provider check, so a
-worker still cold-starting (its turn dispatched, its provider not yet
-registered, spawning on the kit it already projected) stays owed too. One not
-running reads the new spec at its next spawn.
+each re-checking idle and that the reload is still owed, so one owed reload runs
+once however many turn ends start a try). The busy check runs before the
+no-provider check, so a worker still cold-starting (its turn dispatched, its
+provider not yet registered, spawning on the kit it already projected) stays owed
+too. One not running reads the new spec at its next spawn.
 The `[Capabilities added]` nudge tells the conductor to send the waiting work back
 to that same worker (`test/test_crewmate_worker_reload.py`).
 
-Not this switch's, so on either way: the user adding or removing worker
-capabilities by hand in the Bot's advanced settings
-(`/api/agents/{member}/capabilities` through `mate_capabilities.put`, and the
-custom agent template through `/api/agents/{member}/worker-kit`), the worker kit
-built from base, template and what the user added, the conductor, the hand-off,
-heartbeat and the Dashboard. The suite runs with every Bot's
-flag on (`test/conftest.py::_crewmate_dynamic_capabilities_on`, the module's
-`_override` seam); `test/test_crewmate_dynamic_capabilities.py` pins the
-per-crewmate reads.
+The user adds or removes worker capabilities by hand in the Bot's advanced
+settings (`/api/agents/{member}/capabilities` through `mate_capabilities.put`,
+and the custom agent template through `/api/agents/{member}/worker-kit`).
+`test/test_crewmate_capabilities_always_on.py` pins the path above.
 
 ## Selection: the `select_crew` contract
 
@@ -7223,6 +7837,29 @@ Known limit: a custom agent with `includeCrewContext: false` gets no CRITICAL
 RULES, so the `work_report` schema's "(a)-(e) in your CRITICAL RULES" points
 at nothing for it. None of the four kinds sets the flag.
 
+## Worker guidance and conductor rules (Feature Preview)
+
+Behind `dashboard.feature_previews.conductor_worker_guidance`, default off
+(`docs/request-for-change/rfc-conductor-worker-profiles.md`, v0). One owner:
+`src/kiro_crew/worker_guidance.py`. Off, no guidance or rules file is read,
+`work_dispatch` does not list `guidance` and refuses one with
+`guidance_preview_off` before anything is created, the chat and Board chips
+are not drawn, and every prompt is the one `main` sends.
+
+| Piece | Where | Rule |
+|---|---|---|
+| Guidance file | `~/.kiro/crew/workers/<name>.md`, `<workspace root>/.kiro/crew/workers/<name>.md` | Frontmatter `name` (the file's stem, lower-case words joined by hyphens) and `description`, then a body. Every other key is ignored and listed as ignored. A project file replaces a global one of the same name. Read through `safe_read_file_bytes_nolink` inside its folder, at most 32 KiB: a link or a file outside the folder is `unreadable`. Decoded as UTF-8 with one leading byte-order mark dropped, as the steering listing does; a conductor rules file is read the same way. |
+| Chat choice | `ConductorRecord.worker_guidance` (`{allowed, default}`) | Written only by the owner's `PUT /api/crew-board/guidance` (cookie auth, owner gate), which opens the ledger the way a first goal does when there is none. Never written to a file. Rides no crew-log entry; a rebuild keeps the cache's. A child conductor is held to its parent's list, narrowed by its own (`effective_settings`). |
+| Dispatch | `work_dispatch(guidance=)` -> the record route's create (`work_ledger_conductor._dispatch_guidance`) | Refused before the create: `guidance_wrong_agent` (not `kirocrew-worker` with `agent_kind` omitted or `template`), `guidance_not_allowed`, `guidance_unresolved` (no usable file). Omitted takes the chat's default, for a stock worker template only. The body is kept under `work-ledger/guidance/<sha256>.md`; the item records `guidance: {name, path, hash}` (server-owned, no crew-log entry, kept by a rebuild). |
+| Worker prompt | `context_assembly/agent_spec._render_contract` | For `kirocrew-worker`, the bound item's kept body under `## Worker guidance (from <path>)`, after every placeholder is filled and with structural markers neutralized. Read through the session's binding, so a re-bound worker follows its new item. A body whose hash no longer matches is not read. |
+| Conductor rules | `~/.kiro/crew/conductor.md`, then `<workspace root>/.kiro/crew/conductor.md` | Appended after a shipped conductor's (`CONDUCTOR_TEMPLATES`) whole contract in `_resolve_agent_prompt`, each under `## Conductor rules (from <path>)`. |
+| Conductor note | `context_assembly/turn.interactive_guidance` | The usable allowed files' names, layers, paths and descriptions, given while one of them is usable or a default is set. Its last line says what a stock worker item that omits guidance gets, as the dispatch decides it: the default, none, or, when the default has no usable file, a refusal naming the file's error code (or that no file has the name) and the way out (pass `guidance=<name>` from the list when it has a usable file; tell the person). A turn whose read disagrees with the dispatch's (a file or the chat's choice changed between them) gets no note. |
+| Chips | `components/crew/WorkerGuidanceChip.tsx` | The chip at the top of the Board's Status view Overview, only when viewing the root chat (allowed list and default), and each Board item's guidance name with its path on hover. |
+
+A guidance or rules file is text only. It never grants a tool, an MCP server, a
+skill, a model, an approval, a sandbox tier or a memory change; the heading
+above each one says so. Tests: `test/test_worker_guidance.py`.
+
 ## Boundaries
 
 - A crew's `triggers` is free text read by a model. It is not a matcher, and no
@@ -7247,8 +7884,8 @@ at nothing for it. None of the four kinds sets the flag.
 | `test/test_pruned_crewmate_records.py` | Records bound to a pruned synced Bot decode as their template for every reader (chat resume, subagent continuation and inheritance, prompt builder); owned members still refuse; the first send of a resumed pruned chat is admitted by the session CAS while a real concurrent change is still refused |
 | `test/test_dashboard_agents_composition_contract.py` | The agents handlers keep their surface across the `agent_admin` split: every base name still resolves on `handlers/agents.py`, routes and the handlers package reach the same objects, each owner runs on the facade's globals so a test's patch reaches it, and what repository guards read in `agents.py` stays there or is re-keyed to its owner |
 | `test/test_agent_execution_catalog.py` | Read-only catalog, same-name member/template choices, requesting-project isolation, private-template exclusion and explicit discovery failure |
-| `test/test_agent_templates_endpoint.py` | Templates roster marks editability (a row with no spec file beneath the agents directory — empty, foreign or absent `filename` — is read-only for the runtime's reason) and references (crews, default, schedules by what they dispatch — sequence over dormant `agent_id`, the captured execution's template over a stale or empty `agent_id`, script jobs over neither — chat-folder pins, webhook pins, private copies) and masks package-controlled strings like the sibling rosters (the delete refusal's references too); a row whose filename is absolute, traversing or nested names nothing to delete (404, file intact); create writes a minimal runnable spec or a lineage-free copy (re-read inside the spec lock, where the source name is re-resolved and must reach exactly the probed file — a second claimant or a replacement refuses, nothing written) and refuses taken, bound (in the base or only in the overlay), reserved, ambiguous and malformed names; delete refuses read-only and referenced templates (listing the references), a name two files reach — a crossover or a same-name twin the roster would collapse (neither unlinked), a row whose file does not answer to the requested name, a second claimant that lands after the probe (ambiguity re-checked under the lock) and a row that calls a package file plain (the file re-read and classified under the lock), checks and unlinks inside one folder-store hold rather than from a snapshot, counts a binding that lives only in `config.local.json`, does not count a template that merely shares the default crew's alias, holds the schedule store's own lock from the reference walk through the rename (probed on both sides) and answers 503 `schedule_store_busy` with the file intact when another holder keeps it past the bounded wait, names a schedule written past the lock (warning + SEL row), fails closed on an unreadable cron store before the unlink (503, file intact) and only warns after it, retires the file as a one-deep tombstone (renamed before the older grave goes, so a refused rename keeps both; same-second graves stay distinct; the sweep spares a live template whose name looks like a grave), runs both mutations through the drained seam, and removes an unreferenced one; create re-scans by declared name under the lock; a successful create and delete emit operation-labelled SEL events; a create publishes its name to the dispatch snapshot before scheduling the rescan and a delete awaits the rescan before answering (a refusal touches neither); the detail PATCH writes the definition keys on an owned template, refuses them on a package one, refuses every key on an ambiguous name (neither file touched) and a claimant landing after the scan (re-checked under the write lock), classifies the targeted file rather than its name, and validates their shape; a PATCH carrying `mcpServers` or `resources` is refused by name (`400 definition_key_read_only`) with the file untouched |
-| `website/src/test/AgentTemplatesTab.test.tsx` | Grouping by origin, the two-control action row with its overflow menu (enroll hint, Delete vs Duplicate-to-edit by editability), the definition save through the detail PATCH (changed keys only — a prompt-only save never resends the model), the dirty-draft guard on row switch, on a background refetch, on Discard (asks; declined keeps the draft) and on New custom agent (a create never inherits the previous draft), a saved skill list written into the detail cache before the refetch lands, the saved confirmation in the bar's slot and the visible Add tool label, a delete naming the deleted template over the next row and, on a narrow viewport, returning to the list, every in-app link routed through the shell's leave gate with its target, `beforeunload` armed only while dirty, a rejected detail read rendering its error rather than Loading, a refused save reported inside the save bar beside Save and cleared by Discard, resources as plain rows, string-only MCP fields from a hand-edited spec, one Skills heading, the referenced-delete dialog (opened directly from the row's own holders with no confirm or request, and from the server's refusal when a holder landed later; including a chat-folder row and a private-copy row that links to its crew), a private copy's Open Bot, the usage line naming folder and webhook holders with each holder linked to where it is held, blank vs `from` create with the created row selected after the roster refetch, an enroll refetching the Bot roster, and chat-with in the template namespace (enabled while dirty, behind the discard confirm) |
+| `test/test_agent_templates_endpoint.py` | Templates roster marks editability (a row with no spec file beneath the agents directory — empty, foreign or absent `filename` — is read-only for the runtime's reason) and references (crews, default, the conductor-mode agent, schedules by what they dispatch — sequence over dormant `agent_id`, the captured execution's template over a stale or empty `agent_id`, script jobs over neither — chat-folder pins, webhook pins, private copies) and masks package-controlled strings like the sibling rosters (the delete refusal's references too); a row whose filename is absolute, traversing or nested names nothing to delete (404, file intact); create writes a minimal runnable spec or a lineage-free copy (re-read inside the spec lock, where the source name is re-resolved and must reach exactly the probed file — a second claimant or a replacement refuses, nothing written) and refuses taken, bound (in the base or only in the overlay), reserved, ambiguous and malformed names; delete refuses read-only and referenced templates (listing the references), a name two files reach — a crossover or a same-name twin the roster would collapse (neither unlinked), a row whose file does not answer to the requested name, a second claimant that lands after the probe (ambiguity re-checked under the lock) and a row that calls a package file plain (the file re-read and classified under the lock), checks and unlinks inside one folder-store hold rather than from a snapshot, counts a binding that lives only in `config.local.json`, does not count a template that merely shares the default crew's alias, holds the schedule store's own lock from the reference walk through the rename (probed on both sides) and answers 503 `schedule_store_busy` with the file intact when another holder keeps it past the bounded wait, names a schedule written past the lock (warning + SEL row), fails closed on an unreadable cron store before the unlink (503, file intact) and only warns after it, retires the file as a one-deep tombstone (renamed before the older grave goes, so a refused rename keeps both; same-second graves stay distinct; the sweep spares a live template whose name looks like a grave), runs both mutations through the drained seam, and removes an unreferenced one; create re-scans by declared name under the lock; a successful create and delete emit operation-labelled SEL events; a create publishes its name to the dispatch snapshot before scheduling the rescan and a delete awaits the rescan before answering (a refusal touches neither); the detail PATCH writes the definition keys on an owned template, refuses them on a package one, refuses every key on an ambiguous name (neither file touched) and a claimant landing after the scan (re-checked under the write lock), classifies the targeted file rather than its name, and validates their shape; a PATCH carrying `mcpServers` or `resources` is refused by name (`400 definition_key_read_only`) with the file untouched |
+| `website/src/test/AgentTemplatesTab.test.tsx` | Grouping by origin, the two-control action row with its overflow menu (enroll hint, Delete vs Duplicate-to-edit by editability), the definition save through the detail PATCH (changed keys only — a prompt-only save never resends the model), the dirty-draft guard on row switch, on a background refetch, on Discard (asks; declined keeps the draft) and on New custom agent (a create never inherits the previous draft), a saved skill list written into the detail cache before the refetch lands, the saved confirmation in the bar's slot and the visible Add tool label, a delete naming the deleted template over the next row and, on a narrow viewport, returning to the list, every in-app link routed through the shell's leave gate with its target, `beforeunload` armed only while dirty, a rejected detail read rendering its error rather than Loading, a refused save reported inside the save bar beside Save and cleared by Discard, resources as plain rows, string-only MCP fields from a hand-edited spec, one Skills heading, the referenced-delete dialog (opened directly from the row's own holders with no confirm or request, and from the server's refusal when a holder landed later; including a chat-folder row, a private-copy row that links to its crew, and a conductor-mode row that names `agent.crew_mode_agent` with no link), a private copy's Open Bot, the usage line naming folder and webhook holders with each holder linked to where it is held, blank vs `from` create with the created row selected after the roster refetch, an enroll refetching the Bot roster, and chat-with in the template namespace (enabled while dirty, behind the discard confirm) |
 | `website/src/components/RestartButton.cov80.test.tsx` | Apply & Restart (mounted in the Connections header) asks first, naming what stays (chats and history) and what stops (a reply in progress); declined does nothing, and the confirmed paths (success, failure, in-flight, MCP reconcile) run with the ask answered yes |
 | `test/test_chat_agent_kind.py` | `agent_kind` on local slot create and switch, and a relay-archive switch refused with `409 relay_archive_read_only`: template picks skip the member store pin, name and kind persist atomically, an unresolvable stated kind is `409 agent_choice_unavailable` refused before any slot is minted, an unknown kind is `400 invalid_agent_kind`, a member thread refuses the same-name template kind, the slot projection carries the committed kind |
 | `test/test_open_slots_persistence.py` (`test_restore_carries_the_agent_selection_namespace`) | A template-picked slot restores as a template pick; an unknown persisted kind reads as name-only |
@@ -7365,7 +8002,7 @@ the unfiled crew members and the stamps all stay.
 | `withoutConductors(choices)` is the one filter a normal chat's agent picker and the Split View pane picker read their rows through: every conductor template left out, since the composer's conductor mode switch is the way onto one, and with it the roster's copy of one: a member row that runs the conductor template of its own name and is not what the person's create path writes (`source` `kirocrew` with memory of its own), as the agents sync and the default-agent pick leave behind. Bots the person created are kept whatever their name. The part before wired both pickers through it with the rule inert; the part that added the switch turned it on in this one function. The agent chords (`agentCycleTarget`) skip every conductor, and its roster copy, whatever this filter does, so a chord never turns conductor mode on by accident. `useAgents` keys both picker memos on the catalog's conductor mode fields (`crewCatalogKey`), so a catalog read that changes only `agent.crew_mode_agent` re-filters the picker even when the roster is unchanged. The chords do nothing on a chat already on a conductor: a chord never takes a chat out of conductor mode, and where such a chat keeps its picker the picker button is reachable by keyboard. | `website/src/lib/crewMode.ts`, `website/src/hooks/useAgents.ts` |
 | While the default agent is itself a conductor (as when `agent.crew_mode_agent` names it; `conductorDefaultPicker`), a new conductor mode root keeps its agent picker after the conductor mode bolt, in the composer and as a Split View pane's agent label, until its first message (a transcript still loading, or one with older rows on the server, counts as one) and while no turn runs: it lists the agent templates only (the server refuses a Bot there with `409 crew_mode_locked`), picks in the `template` namespace, and once the switch lands drops the chat's Crew and Dashboard tabs. Only the main composer's pick also closes a side panel conductor mode opened, as the off chip does; a Split View pane's pick leaves the shared side panel as it is. An Incognito or Temporary chat on that agent keeps its usual picker | `website/src/lib/crewMode.ts`, `website/src/pages/chat/page/crewModeSwitch.ts`, `website/src/pages/ChatPage.tsx`, `website/src/components/ChatPane.tsx`, `website/src/components/useChatPanePickers.ts` |
 | A crew member's pending tool approval is decided only on its conductor's approval card (`crewApprovalDecidableHere`); every other surface in `CREW_APPROVAL_SURFACES` (the crew member's own composer in the main pane or a Split View pane, the conductor side panel's Approvals, All Dashboards' Needs you) shows it as information with a way to that card; when the conductor is closed, that way reopens it from its saved transcript first, since its key is no live slot. A crew member's approval always alerts the person (`docs/decisions/2026-10-29-crew-member-approvals-notify.md`): while its conductor is open the chime, unread mark, bell note, banner and OS toast point at the conductor, under the crew member's name, and the note offers no Approve or Reject (`crewWorkerRoot`); the conductor's row shows the wait even while it runs, unless the conductor itself owes the person a decision (`crewWaitingApprovals`). With the conductor closed there is no card to show it, so it alerts like any chat's. A session that is no crew member keeps its usual controls everywhere | `lib/crewMode.ts`, `pages/chat/page/ComposerDockView.tsx`, `components/ChatPane.tsx`, `pages/chat/command-center/model.ts`, `pages/chat/command-center/AttentionCard.tsx`, `hooks/websocket/approvals.ts`, `hooks/websocket/chatStream.ts`, `components/notifications/NotificationFeed.tsx`, `pages/chat-sidebar/SessionRow.tsx` |
-| The chat page keeps TWO lists (`pages/chat/page/pageEnvironment.ts`): `chatPageSlots`, every chat-surface row with crew members included, which the page's active-slot rules read so a crew member opened from its root's Crew panel stays the active chat in the main pane; and `personChatPageSlots`, the same list through `crewModeView`, which the collapsed-sidebar flyout lists and the unread count counts (`surfaceUnreadKeys`). The global counts skip crew members the same way: the Sessions badge and the tab title (`selectUnreadByMode`) and the count relayed to the Instances hub (`relayedUnreadKeys`) leave out every crew member whose root is open (`crewMemberKeys`, the same rule as `crewModeView`), while its unread entry stays for its root's Crew panel. The sidebar component applies `crewModeView` at its own `slots` door, so no lane, the Broadcast dialog, the bulk model switch or any other reader of that collection sees a crew member; the Sessions page, Recents, the Command Bar, Send-to-session and Split View read `selectPersonSlots`. A crew member opened from its root's Crew panel is the active chat without a sidebar row; on a screen narrower than `CREW_WORKER_ROOMY_PX` the sessions list steps aside while it is open | `website/src/pages/ChatSidebar.tsx`, `website/src/pages/SessionsPage.tsx`, `commandPalette/providers/recentsProvider.ts`, `components/commandBar/CommandBarOverlay.tsx`, `components/SessionGridView.tsx`, `pages/chat/page/sessionsDrawer.ts`, `store/dashboardSlice.ts`, `store/dashboard/unread.ts` |
+| The chat page keeps TWO lists (`pages/chat/page/pageEnvironment.ts`): `chatPageSlots`, every chat-surface row with crew members included, which the page's active-slot rules read so a crew member opened from its root's Crew panel stays the active chat in the main pane; and `personChatPageSlots`, the same list through `crewModeView`, which the collapsed-sidebar flyout lists and the unread count counts (`surfaceUnreadKeys`). The global counts skip crew members the same way: the Sessions badge and the tab title (`selectUnreadByMode`) and the count relayed to the Instances hub (`relayedUnreadKeys`) leave out every crew member whose root is open (`crewMemberKeys`, the same rule as `crewModeView`), while its unread entry stays for its root's Crew panel. The sidebar component applies `crewModeView` at its own `slots` door, so no lane, the Broadcast dialog, the bulk model switch or any other reader of that collection sees a crew member; the Sessions page, Recents, the Command Bar and Send-to-session read `selectPersonSlots`, and Split View's picker reads `dashboard.slots` (the list the socket keeps, never a poll of its own) through `crewModeView`. A crew member opened from its root's Crew panel is the active chat without a sidebar row; on a screen narrower than `CREW_WORKER_ROOMY_PX` the sessions list steps aside while it is open | `website/src/pages/ChatSidebar.tsx`, `website/src/pages/SessionsPage.tsx`, `commandPalette/providers/recentsProvider.ts`, `components/commandBar/CommandBarOverlay.tsx`, `components/SessionGridView.tsx`, `pages/chat/page/sessionsDrawer.ts`, `store/dashboardSlice.ts`, `store/dashboard/unread.ts` |
 | Recents' **Older** rows read the full History inventory as before (closed channel conversations and subagent transcripts belong there, and `/api/sessions` carries no crew signal yet, so a closed crew member is still an Older row until the history rows carry one); a LIVE crew member never comes back as an Older row, because the dedupe set is every live row | `recentsProvider.ts` |
 | The sidebar filter menu offers a **Conductor mode** row (roots only) once a root is in the list; a stored filter keeps its row while on | `pages/chat-sidebar/filters.tsx`, `SearchDock.tsx` |
 | The catalog (`crew_mode_agent`, `conductor_agents`) is kept in `setCrewModeCatalog`: `crewModeAgent()` is the agent the composer switch turns a chat onto, `gatewayRunsCrewMode()` whether this gateway sent the fields at all. A catalog that carries neither field names no conductor, so a gateway without conductor mode keeps every list, picker row and chord it had, and offers no switch | `lib/crewMode.ts` |
