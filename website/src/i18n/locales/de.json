@@ -2487,6 +2487,10 @@
       "yolo_expiration_until_shutdown": "Bleibt an, bis du {{productName}} beendest — läuft nicht nach Zeit ab. Ein Neustart behält es bei.",
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "Durch die Sicherheitsrichtlinie deiner Organisation deaktiviert",
+      "trust_default_tip_body": "Neue Chats, die du im Dashboard startest, können in Vertrauen starten, damit du nicht jeden einzeln umstellen musst.",
+      "trust_default_tip_check_failed": "Konnte nicht prüfen, ob ein Tipp angezeigt werden soll, Vertrauen als Standard festzulegen.",
+      "trust_default_tip_open": "Einstellung öffnen",
+      "trust_default_tip_title": "Vertrauen als Standard festlegen?",
       "yolo_mode_is_an_app_wide_setting": "Der YOLO-Modus ist eine app-weite Einstellung"
     },
     "appstore": {

@@ -2538,6 +2538,10 @@
       "yolo_expiration_until_shutdown": "Reste activé jusqu'à ce que tu arrêtes {{productName}} — pas d'expiration programmée. Un redémarrage le conserve.",
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "Désactivé par la politique de sécurité de ton organisation",
+      "trust_default_tip_body": "Les nouvelles discussions que tu démarres depuis le tableau de bord peuvent s’ouvrir en Confiance, sans que tu changes chacune.",
+      "trust_default_tip_check_failed": "Impossible de vérifier s’il faut afficher un conseil pour faire de Confiance le mode par défaut.",
+      "trust_default_tip_open": "Ouvrir le réglage",
+      "trust_default_tip_title": "Faire de Confiance le mode par défaut ?",
       "yolo_mode_is_an_app_wide_setting": "Le mode YOLO est un paramètre global de l’application"
     },
     "appstore": {

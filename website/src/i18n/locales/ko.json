@@ -2392,6 +2392,10 @@
       "yolo_expiration_until_shutdown": "{{productName}}을(를) 중지할 때까지 켜져 있습니다 — 시간 만료가 없습니다. 재시작해도 유지됩니다.",
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "조직의 보안 정책에 의해 비활성화되었습니다",
+      "trust_default_tip_body": "대시보드에서 시작하는 새 채팅을 신뢰 모드로 열 수 있어서 매번 바꿀 필요가 없습니다.",
+      "trust_default_tip_check_failed": "신뢰를 기본값으로 하라는 팁을 표시할지 확인하지 못했습니다.",
+      "trust_default_tip_open": "설정 열기",
+      "trust_default_tip_title": "신뢰를 기본값으로 할까요?",
       "yolo_mode_is_an_app_wide_setting": "YOLO 모드는 앱 전체 설정입니다"
     },
     "appstore": {
