@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import type { ComputerUseSetupDoc } from '../../api/client'
 import { grants, setupDoc } from '../../test/computerUseSetupFixtures'
 import {
   PANE_URL,
@@ -8,6 +9,7 @@ import {
   SETUP_POLL_MAX_MS,
   SETUP_POLL_MS,
   SETUP_STATES,
+  blockedKey,
   readinessFor,
   runsDesktopCheck,
   setupPollInterval,
@@ -98,12 +100,30 @@ describe('computerUseSetup', () => {
     })
   })
 
-  it('falls back to the platform walk when the document carries no steps', () => {
+  it('falls back to the driver walk when the document carries no steps', () => {
     expect(stepsFor(setupDoc('error', { platform: 'linux' })).map(s => s.id)).toEqual(['install', 'session', 'verify', 'ready'])
     expect(stepsFor(setupDoc('error')).map(s => s.id)).toEqual(['install', 'session', 'verify', 'ready'])
     // macOS has the built-in driver only, which has no install step and runs no
     // desktop check yet: its walk is Ready alone.
     expect(stepsFor(setupDoc('error', { platform: 'macos', driver: { kind: 'native' } })).map(s => s.id)).toEqual(['ready'])
+  })
+
+  it.each<[ComputerUseSetupDoc['platform'], string[]]>([
+    ['linux', ['verify', 'ready']],
+    ['windows', ['ready']],
+    ['macos', ['ready']],
+  ])('an early error on %s, which names no driver, walks the built-in driver', (platform, walk) => {
+    const doc = setupDoc('error', { platform, driver: { kind: 'none', installed: false, healthy: false } })
+    expect(stepsFor(doc).map(s => s.id)).toEqual(walk)
+  })
+
+  // Only the open-source driver is blocked, and it runs only on Linux and Windows,
+  // which both have the built-in driver to step back to.
+  it.each<ComputerUseSetupDoc['platform']>(['linux', 'windows'])('a blocked open-source driver on %s names the built-in driver', platform => {
+    const doc = setupDoc('temporarily_unavailable', { platform, blocked: 'signal 9' })
+    expect(blockedKey(doc)).toBe('pages.settings.computerUseSetup.driver_blocked')
+    expect(blockedKey({ ...doc, driver: { ...doc.driver, kind: 'native' } })).toBe('pages.settings.computerUseSetup.upstream_blocked_native')
+    expect(blockedKey({ ...doc, blocked: '' })).toBeNull()
   })
 
   it.each([

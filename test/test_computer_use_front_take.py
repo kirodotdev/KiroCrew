@@ -43,6 +43,7 @@ from kiro_crew import platform_compat
 from kiro_crew.computer_use import apps_macos, effect, focus_guard
 from kiro_crew.computer_use import types as cu_types
 from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.driver_runtime.backend import CuaBackend
 from kiro_crew.computer_use.focus_guard import (
     CAUSE_ACTION,
     CAUSE_LAUNCH,
@@ -53,6 +54,7 @@ from kiro_crew.computer_use.focus_guard import (
     watch_launch,
 )
 from kiro_crew.computer_use.index import SnapshotIndex
+from kiro_crew.computer_use.linux_driver import LinuxBackend
 from kiro_crew.computer_use.macos_driver import MacOSBackend
 from kiro_crew.computer_use.service import (
     ActionDetail,
@@ -608,6 +610,16 @@ def test_every_reader_is_told_windows_results_name_the_take() -> None:
     assert "says when the target's window came to the front" in _flat(
         "src/kiro_crew/computer_use/windows_driver.py"
     )
+
+
+def test_every_reader_is_told_linux_results_do_not_name_the_take() -> None:
+    """Linux runs the built-in driver by default, and neither Linux driver has a probe."""
+    assert LinuxBackend.frontmost is ComputerUseBackend.frontmost
+    assert CuaBackend.frontmost is ComputerUseBackend.frontmost
+    spec = _flat("docs/system-specs/modules/computer-use.md")
+    assert "on Linux and on the upstream driver no result says so yet" in spec
+    skill = _flat("src/kiro_crew/builtin_skills/computer-use/SKILL.md")
+    assert "On Linux and on the open-source driver no result says so" in skill
 
 
 def test_the_guide_says_what_a_take_record_holds() -> None:

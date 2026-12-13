@@ -390,7 +390,7 @@ def test_only_plain_x11_names_its_foreground_input_in_setup(tmp_path: Path, case
 
 
 @pytest.mark.parametrize(
-    ("choice", "native"), [("native", True), ("auto", False), ("upstream", False)]
+    ("choice", "native"), [("native", True), ("auto", True), ("upstream", False)]
 )
 def test_get_setup_status_asks_the_native_driver_only_when_it_is_chosen(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, choice: str, native: bool
