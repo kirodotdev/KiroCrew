@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.acp import seed_provenance
+from kiro_crew.acp.client_claude_seed import _remove_seed_folder_ignore, _write_seed_folder_ignore
 from kiro_crew.acp.session_mcp_crewmate import worker_array_outruns_seed
 from kiro_crew.acp.types import ACP_BACKEND_CLAUDE
 from kiro_crew.bounded_read import bounded_read_fd
@@ -313,7 +314,8 @@ def _remove_folder_if_empty(folder: Path, identity: tuple[int, int]) -> None:
     Only the folder with *identity*, the ``(st_dev, st_ino)`` the seed write recorded
     when it created it: a folder made in its place since is someone else's. ``rmdir``
     removes only an empty directory, so a folder that still holds the seed, a
-    moved-aside entry or anything a user put there stays as it is. ``lstat`` reads a
+    moved-aside entry or anything a user put there stays as it is, and so does the
+    folder's ignore file (:func:`_remove_seed_folder_ignore`). ``lstat`` reads a
     link or junction in the folder's place as itself, so its identity never matches
     and it is left alone (Windows ``rmdir`` would remove a directory link whatever its
     target holds). A sibling session starting on the same work dir in
@@ -325,7 +327,15 @@ def _remove_folder_if_empty(folder: Path, identity: tuple[int, int]) -> None:
         found = os.lstat(folder)
         if (found.st_dev, found.st_ino) != identity:
             return
-        os.rmdir(folder)
+        removed_ignore = _remove_seed_folder_ignore(folder)
+        try:
+            os.rmdir(folder)
+        except OSError:
+            # Something landed in the folder after the ignore file went, a sibling's
+            # seed most likely: put the file back so git still ignores that seed.
+            if removed_ignore:
+                _write_seed_folder_ignore(folder)
+            raise
     except OSError:
         logger.debug("left %s in place: it is not an empty folder", folder, exc_info=True)
 
