@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Iterator
@@ -183,3 +184,116 @@ async def test_a_cancel_during_the_write_cannot_let_an_older_record_land_last(
     await async_wait_until(lambda: len(landed) == 2)  # both threads have written
     assert record.read_text(encoding="utf-8") == f"1111 old\n2222 new\n- - {UNIT_A}"
     assert landed == ["1111 old", f"1111 old\n2222 new\n- - {UNIT_A}"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a copy's scope unit is systemd's")
+@pytest.mark.asyncio
+async def test_a_copy_the_http_front_starts_before_the_first_heartbeat_is_recorded(
+    tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The HTTP front serves before the heartbeat runs: a copy it starts then is on
+    disk before its process starts, and the old record was moved aside first."""
+    from kiro_crew import sandbox
+    from kiro_crew.mcp_gateway import gatewayd as gw
+    from kiro_crew.mcp_gateway import http_front, http_listener, transport
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    sock = short_sock_dir / "gw.sock"
+    await asyncio.to_thread(transport.prepare_dir, sock)
+    record = backend_record.record_path(sock)
+    record.write_text("222 b\n", encoding="utf-8")
+    monkeypatch.setattr(
+        per_chat_copy,
+        "wrap_argv_for_copy",
+        lambda launch, cmd, args, **kw: (["systemd-run", "--unit", UNIT_A, "--", cmd], None),
+    )
+    on_disk: list[str] = []
+
+    async def _process_starts(*_a: Any, **_kw: Any) -> Any:
+        on_disk.append(record.read_text(encoding="utf-8") if record.exists() else "absent")
+        raise OSError(errno.EAGAIN, "stop here")
+
+    monkeypatch.setattr(sandbox, "create_subprocess_limited", _process_starts)
+    real_detach, real_write = backend_record.detach, backend_record.write
+
+    def _detach(path: Path) -> list[Path]:
+        aside = real_detach(path)
+        on_disk.append("moved aside: " + aside[0].read_text(encoding="utf-8"))
+        return aside
+
+    def _write(path: Path, text: str) -> None:
+        real_write(path, text)
+        on_disk.append("written")
+
+    monkeypatch.setattr(backend_record, "detach", _detach)
+    monkeypatch.setattr(backend_record, "write", _write)
+    launch = per_chat_copy.parse_launch(
+        {
+            "wrap": {"mode": "standard"},
+            "background": False,
+            "scoped": True,
+            "wrapped": False,
+            "rlimit": "session-host",
+            "env": {"PATH": "/usr/bin"},
+            "work_dir": str(tmp_path),
+            "scope_owner": "dashboard:chat-1",
+            "slice": "kirocrew-agents-i.slice",
+        }
+    )
+    assert launch is not None
+    key = PoolKey(
+        server_name="browser",
+        command_args_hash="a" * 8,
+        effective_env_hash="e" * 8,
+        work_dir=str(tmp_path),
+        binary_version="1",
+        os_uid=1000,
+    )
+    stop = asyncio.Event()
+
+    async def _front_starts(*_a: Any) -> None:
+        with pytest.raises(OSError):
+            await per_chat_copy.spawn_copy(
+                key, launch, "node", [], {}, str(tmp_path), 10.0, "g", "a"
+            )
+        stop.set()
+
+    monkeypatch.setattr(http_listener, "adopt_handed", lambda fd: object())
+    monkeypatch.setattr(http_front, "start", _front_starts)
+    monkeypatch.setattr(backend_record, "_kill_pinned", AsyncMock(return_value="not_found"))
+    daemon = gw.run_gatewayd(  # flake-ok: no backend starts, so no idle bound runs out
+        sock, max_backends=1, idle_timeout_secs=60, stop_event=stop
+    )
+    await finished(daemon, "the daemon serves, its front starts a copy, and it stops")
+    assert on_disk == ["moved aside: 222 b\n", "written", f"- - {UNIT_A}"]
+    assert backend_record._TARGET == {}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the daemon's endpoint is a socket here")
+@pytest.mark.asyncio
+async def test_the_daemon_clears_the_target_even_when_its_heartbeat_never_ran(
+    tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No later publish writes the record of a daemon that has stopped."""
+    from kiro_crew.mcp_gateway import gatewayd as gw
+    from kiro_crew.mcp_gateway import transport
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    sock = short_sock_dir / "gw.sock"
+    await asyncio.to_thread(transport.prepare_dir, sock)
+    stop = asyncio.Event()
+    seen: list[Any] = []
+
+    async def _heartbeat(*_a: Any, **_kw: Any) -> None:
+        seen.append(backend_record._TARGET.get("path"))
+        stop.set()
+
+    monkeypatch.setattr(gw, "_heartbeat_sweeper", _heartbeat)
+    daemon = gw.run_gatewayd(  # flake-ok: no backend starts, so no idle bound runs out
+        sock, max_backends=1, idle_timeout_secs=60, stop_event=stop
+    )
+    await finished(daemon, "the daemon starts and stops")
+    assert seen == [backend_record.record_path(sock)]
+    assert backend_record._TARGET == {}
+    assert await backend_record.publish() is True
+    assert not backend_record.record_path(sock).exists()

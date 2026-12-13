@@ -1042,6 +1042,8 @@ async def run_gatewayd(
         # its stubs (the gateway's grant is refused), so it never stops the daemon.
         # Only on the socket the gateway handed in (``http_listener``): one the daemon
         # bound itself would be free again after its exit, for anyone to bind.
+        # A copy the front starts writes the record before the first heartbeat.
+        backend_record.set_target(backend_record.record_path(socket_path), pool)
         try:
             handed = http_listener.adopt_handed(http_listen_fd)
             if handed is None:
@@ -1277,6 +1279,7 @@ async def run_gatewayd(
         ):
             await _retire_task(background)
         credential_watchers.clear()
+        backend_record.set_target(None, pool)
 
         # Cancel any in-flight warm passes (startup / top-up / credential-triggered)
         # so a slow handshake cannot stall shutdown.

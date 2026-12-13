@@ -526,6 +526,9 @@ async def test_a_daemon_that_cannot_move_the_record_aside_refuses_to_start(
             timeout=30,
         )
     assert record.read_text(encoding="utf-8") == "222 b\n"
+    # Nothing was written, and no later write has a target.
+    assert [p.name for p in record.parent.glob(f"{record.name}*")] == [record.name]
+    assert backend_record._TARGET == {}
     assert not await asyncio.to_thread(transport.endpoint_exists, sock)
     lock = transport.acquire_singleton_lock(sock)
     assert lock is not None, "the refused daemon must release the singleton lock"
