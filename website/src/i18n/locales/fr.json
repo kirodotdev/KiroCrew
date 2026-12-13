@@ -12782,7 +12782,7 @@
       "testing": "Test…",
       "unknown_error": "Erreur inconnue",
       "value_prop_atlassian": "Rechercher des issues Jira et lire des pages Confluence.",
-      "value_prop_github": "Lire vos dépôts, pull requests et issues.",
+      "value_prop_github": "Lire tes dépôts, pull requests et issues — cette autorisation permet aussi d’écrire.",
       "value_prop_gitlab": "Lire vos tickets, merge requests et pipelines GitLab — cette autorisation permet aussi d’écrire.",
       "value_prop_linear": "Lire vos issues, projets et cycles Linear — lecture seule.",
       "value_prop_notion": "Rechercher dans votre espace Notion et lire pages et bases de données.",

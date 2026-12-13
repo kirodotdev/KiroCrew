@@ -12150,7 +12150,7 @@
       "testing": "테스트 중…",
       "unknown_error": "알 수 없는 오류",
       "value_prop_atlassian": "Jira 이슈를 검색하고 Confluence 페이지를 읽습니다.",
-      "value_prop_github": "저장소, 풀 리퀘스트, 이슈를 읽습니다.",
+      "value_prop_github": "저장소, 풀 리퀘스트, 이슈를 읽습니다 — 이 권한은 쓰기도 가능합니다.",
       "value_prop_gitlab": "GitLab 이슈, 머지 리퀘스트, 파이프라인을 읽습니다 — 이 권한은 쓰기도 가능합니다.",
       "value_prop_linear": "Linear 이슈, 프로젝트, 사이클을 읽습니다 — 읽기 전용입니다.",
       "value_prop_notion": "Notion 워크스페이스를 검색하고 페이지와 데이터베이스를 읽습니다.",

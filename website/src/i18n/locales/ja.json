@@ -12150,7 +12150,7 @@
       "testing": "テスト中…",
       "unknown_error": "不明なエラー",
       "value_prop_atlassian": "Jira の課題を検索し、Confluence のページを読み取ります。",
-      "value_prop_github": "リポジトリ、プルリクエスト、課題を読み取ります。",
+      "value_prop_github": "リポジトリ、プルリクエスト、課題を読み取ります — この許可は書き込みも可能です。",
       "value_prop_gitlab": "GitLab の課題、マージリクエスト、パイプラインを読み取ります — この許可は書き込みも可能です。",
       "value_prop_linear": "Linear の課題、プロジェクト、サイクルを読み取ります — 読み取り専用です。",
       "value_prop_notion": "Notion ワークスペースを検索し、ページとデータベースを読み取ります。",

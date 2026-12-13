@@ -12466,7 +12466,7 @@
       "testing": "जाँच हो रही है…",
       "unknown_error": "अज्ञात त्रुटि",
       "value_prop_atlassian": "Jira इश्यू खोजें और Confluence पेज पढ़ें।",
-      "value_prop_github": "रिपॉज़िटरी, पुल रिक्वेस्ट और इश्यू पढ़ें।",
+      "value_prop_github": "रिपॉज़िटरी, पुल रिक्वेस्ट और इश्यू पढ़ो — यह अनुमति लिख भी सकती है।",
       "value_prop_gitlab": "GitLab issue, merge request और pipeline पढ़ें — यह अनुमति लिख भी सकती है।",
       "value_prop_linear": "Linear इश्यू, प्रोजेक्ट और साइकल पढ़ें — केवल पढ़ने के लिए।",
       "value_prop_notion": "Notion वर्कस्पेस में खोजें और पेज व डेटाबेस पढ़ें।",

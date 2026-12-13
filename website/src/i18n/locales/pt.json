@@ -12782,7 +12782,7 @@
       "testing": "Testando…",
       "unknown_error": "Erro desconhecido",
       "value_prop_atlassian": "Pesquisar issues do Jira e ler páginas do Confluence.",
-      "value_prop_github": "Ler seus repositórios, pull requests e issues.",
+      "value_prop_github": "Ler seus repositórios, pull requests e issues — esta autorização também pode escrever.",
       "value_prop_gitlab": "Ler suas issues, merge requests e pipelines do GitLab — esta autorização também pode escrever.",
       "value_prop_linear": "Ler suas issues, projetos e ciclos do Linear — somente leitura.",
       "value_prop_notion": "Pesquisar seu workspace do Notion e ler páginas e bancos de dados.",

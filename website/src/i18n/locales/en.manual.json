@@ -7166,7 +7166,7 @@
       "testing": "Testing…",
       "unknown_error": "Unknown error",
       "value_prop_atlassian": "Search Jira issues and read Confluence pages.",
-      "value_prop_github": "Read your repositories, pull requests, and issues.",
+      "value_prop_github": "Read your repositories, pull requests, and issues — this grant can also write.",
       "value_prop_gitlab": "Read your GitLab issues, merge requests, and pipelines — this grant can also write.",
       "value_prop_linear": "Read your Linear issues, projects, and cycles — read-only.",
       "value_prop_notion": "Search your Notion workspace and read pages and databases.",
