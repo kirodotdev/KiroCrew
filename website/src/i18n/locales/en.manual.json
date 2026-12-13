@@ -2640,7 +2640,20 @@
         "slack_approval_not_posted_title": "Slack: approval not posted",
         "slack_approval_not_posted_body": "Answer it in the dashboard, then reconnect Slack in Settings.",
         "slack_thread_not_tidied_title": "Slack: thread not tidied",
-        "slack_thread_not_tidied_body": "Reconnect Slack in Settings. The turn's progress line is still in its Slack thread."
+        "slack_thread_not_tidied_body": "Reconnect Slack in Settings. The turn's progress line is still in its Slack thread.",
+        "slack_undelivered_title": "Slack: message not delivered",
+        "slack_undelivered_text_named_body": "Reconnect Slack in Settings, then send it again: your message \"{{text}}\" in #{{channel}} was not delivered to the agent.",
+        "slack_undelivered_text_dm_body": "Reconnect Slack in Settings, then send it again: your message \"{{text}}\" in a direct message was not delivered to the agent.",
+        "slack_undelivered_text_channel_body": "Reconnect Slack in Settings, then send it again: your message \"{{text}}\" in a Slack channel was not delivered to the agent.",
+        "slack_undelivered_voice_memo_named_body": "Reconnect Slack in Settings, then send it again: a voice memo in #{{channel}} was not delivered to the agent.",
+        "slack_undelivered_voice_memo_dm_body": "Reconnect Slack in Settings, then send it again: a voice memo in a direct message was not delivered to the agent.",
+        "slack_undelivered_voice_memo_channel_body": "Reconnect Slack in Settings, then send it again: a voice memo in a Slack channel was not delivered to the agent.",
+        "slack_undelivered_attachment_named_body": "Reconnect Slack in Settings, then send it again: an attachment in #{{channel}} was not delivered to the agent.",
+        "slack_undelivered_attachment_dm_body": "Reconnect Slack in Settings, then send it again: an attachment in a direct message was not delivered to the agent.",
+        "slack_undelivered_attachment_channel_body": "Reconnect Slack in Settings, then send it again: an attachment in a Slack channel was not delivered to the agent.",
+        "slack_undelivered_message_named_body": "Reconnect Slack in Settings, then send it again: a message in #{{channel}} was not delivered to the agent.",
+        "slack_undelivered_message_dm_body": "Reconnect Slack in Settings, then send it again: a message in a direct message was not delivered to the agent.",
+        "slack_undelivered_message_channel_body": "Reconnect Slack in Settings, then send it again: a message in a Slack channel was not delivered to the agent."
       },
       "notificationBanner": {
         "dismiss_notification": "Dismiss notification",

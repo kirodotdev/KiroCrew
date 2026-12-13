@@ -4915,7 +4915,20 @@
         "slack_approval_not_posted_title": "Slack: Freigabe nicht gepostet",
         "slack_approval_not_posted_body": "Beantworte die Anfrage im Dashboard und verbinde Slack dann in den Einstellungen neu.",
         "slack_thread_not_tidied_title": "Slack: Thread nicht aufgeräumt",
-        "slack_thread_not_tidied_body": "Verbinde Slack in den Einstellungen neu. Die Fortschrittszeile des Durchlaufs steht noch im Slack-Thread."
+        "slack_thread_not_tidied_body": "Verbinde Slack in den Einstellungen neu. Die Fortschrittszeile des Durchlaufs steht noch im Slack-Thread.",
+        "slack_undelivered_title": "Slack: Nachricht nicht zugestellt",
+        "slack_undelivered_text_named_body": "Verbinde Slack in den Einstellungen neu und sende sie dann erneut. Deine Nachricht „{{text}}“ in #{{channel}} wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_text_dm_body": "Verbinde Slack in den Einstellungen neu und sende sie dann erneut. Deine Nachricht „{{text}}“ in einer Direktnachricht wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_text_channel_body": "Verbinde Slack in den Einstellungen neu und sende sie dann erneut. Deine Nachricht „{{text}}“ in einem Slack-Kanal wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_voice_memo_named_body": "Verbinde Slack in den Einstellungen neu und sende es dann erneut. Ein Sprachmemo in #{{channel}} wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_voice_memo_dm_body": "Verbinde Slack in den Einstellungen neu und sende es dann erneut. Ein Sprachmemo in einer Direktnachricht wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_voice_memo_channel_body": "Verbinde Slack in den Einstellungen neu und sende es dann erneut. Ein Sprachmemo in einem Slack-Kanal wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_attachment_named_body": "Verbinde Slack in den Einstellungen neu und sende ihn dann erneut. Ein Anhang in #{{channel}} wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_attachment_dm_body": "Verbinde Slack in den Einstellungen neu und sende ihn dann erneut. Ein Anhang in einer Direktnachricht wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_attachment_channel_body": "Verbinde Slack in den Einstellungen neu und sende ihn dann erneut. Ein Anhang in einem Slack-Kanal wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_message_named_body": "Verbinde Slack in den Einstellungen neu und sende sie dann erneut. Eine Nachricht in #{{channel}} wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_message_dm_body": "Verbinde Slack in den Einstellungen neu und sende sie dann erneut. Eine Nachricht in einer Direktnachricht wurde dem Agenten nicht zugestellt.",
+        "slack_undelivered_message_channel_body": "Verbinde Slack in den Einstellungen neu und sende sie dann erneut. Eine Nachricht in einem Slack-Kanal wurde dem Agenten nicht zugestellt."
       },
       "notificationBanner": {
         "dismiss_notification": "Benachrichtigung schließen",

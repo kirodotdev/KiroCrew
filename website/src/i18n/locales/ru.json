@@ -5091,7 +5091,20 @@
         "slack_approval_not_posted_title": "Запрос на одобрение не отправлен в Slack",
         "slack_approval_not_posted_body": "Ответь на него на панели, затем переподключи Slack в разделе Настройки.",
         "slack_thread_not_tidied_title": "Ветка Slack не прибрана",
-        "slack_thread_not_tidied_body": "Переподключи Slack в разделе Настройки. Строка прогресса этого хода всё ещё в ветке Slack."
+        "slack_thread_not_tidied_body": "Переподключи Slack в разделе Настройки. Строка прогресса этого хода всё ещё в ветке Slack.",
+        "slack_undelivered_title": "Сообщение из Slack не доставлено",
+        "slack_undelivered_text_named_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Твоё сообщение «{{text}}» в #{{channel}} не доставлено агенту.",
+        "slack_undelivered_text_dm_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Твоё сообщение «{{text}}» в личных сообщениях не доставлено агенту.",
+        "slack_undelivered_text_channel_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Твоё сообщение «{{text}}» в канале Slack не доставлено агенту.",
+        "slack_undelivered_voice_memo_named_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Голосовое сообщение в #{{channel}} не доставлено агенту.",
+        "slack_undelivered_voice_memo_dm_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Голосовое сообщение в личных сообщениях не доставлено агенту.",
+        "slack_undelivered_voice_memo_channel_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Голосовое сообщение в канале Slack не доставлено агенту.",
+        "slack_undelivered_attachment_named_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Вложение в #{{channel}} не доставлено агенту.",
+        "slack_undelivered_attachment_dm_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Вложение в личных сообщениях не доставлено агенту.",
+        "slack_undelivered_attachment_channel_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Вложение в канале Slack не доставлено агенту.",
+        "slack_undelivered_message_named_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Сообщение в #{{channel}} не доставлено агенту.",
+        "slack_undelivered_message_dm_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Сообщение в личных сообщениях не доставлено агенту.",
+        "slack_undelivered_message_channel_body": "Переподключи Slack в разделе Настройки, затем отправь его снова. Сообщение в канале Slack не доставлено агенту."
       },
       "notificationBanner": {
         "dismiss_notification": "Скрыть уведомление",
