@@ -604,10 +604,20 @@ def probe_agent_spec_dead_paths(ctx: ProbeContext) -> dict[str, Any]:
     ]
     unreadable = [r.spec for r in report.unreadable]
     # The default agent's rebuild leaves out a server whose program it cannot find,
-    # so its spec holds no dead path for it: the rebuild's own record names it.
+    # so its spec holds no dead path for it: the rebuild's own record names it. A
+    # server some MCP scope switches off is left out, as doctor and the MCP page leave
+    # it out: a toggle runs no rebuild, so the record can predate the switch.
+    from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
     from kiro_crew.mcp_dropped_servers import load_dropped
+    from kiro_crew.mcp_utils import mcp_server_alias
 
-    dropped = [{"server": name, "program": rec["command"]} for name, rec in load_dropped().items()]
+    recorded = load_dropped()
+    muted = mcp_scope_muted_aliases() if recorded else frozenset()
+    dropped = [
+        {"server": name, "program": rec["command"]}
+        for name, rec in recorded.items()
+        if mcp_server_alias(name) not in muted
+    ]
     if not dead and not unreadable and not dropped:
         return finding(pid, OK, "Every MCP command and path in the agent specs exists.")
     steps = []

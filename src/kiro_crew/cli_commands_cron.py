@@ -1323,10 +1323,11 @@ def _cron_preview(args: argparse.Namespace) -> None:
     sys.modules[spec.name] = module
     try:
         spec.loader.exec_module(module)
-    except Exception as e:
-        # A script that fails to import (a syntax error, a missing module) is the
-        # common case while debugging one: report it like the function-error path
-        # below, not as a traceback through the CLI, and still audit the run.
+    except (Exception, SystemExit) as e:
+        # A script that fails to import (a syntax error, a missing module, a
+        # ``sys.exit`` at module level) is the common case while debugging one:
+        # report it like the function-error path below, not as a traceback through
+        # the CLI or a silent exit, and still audit the run.
         sys.modules.pop(spec.name, None)
         print(f"Error: cannot load {script_path}: {type(e).__name__}: {e}", file=sys.stderr)
         traceback.print_exc()
@@ -1456,6 +1457,16 @@ def _cron_preview(args: argparse.Namespace) -> None:
         print(f"\n📢 Report:\n{r}")
     except Done as d:
         print(f"\n🏁 Done:\n{d}")
+    except SystemExit as e:
+        # A scheduled run's launcher child ends with the function, before its status
+        # line, so the gateway files a failed run ("Bad output", or the exit code).
+        outcome = "error"
+        print(
+            f"\n❌ Error: the function ended the process (SystemExit: {e.code!r}); "
+            "a scheduled run reads that as a failed run. Return, or raise Skip, Done "
+            "or Report, instead."
+        )
+        traceback.print_exc()
     except Exception as e:
         outcome = "error"
         print(f"\n❌ Error: {type(e).__name__}: {e}")
