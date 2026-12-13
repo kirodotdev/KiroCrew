@@ -9,6 +9,7 @@ are explicit policies, not claimed measurements from that experiment.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -79,6 +80,59 @@ def split_cjk(words: list[str]) -> list[str]:
 
 def _rest(piece: str) -> list[str]:
     return [piece] if any(char.isalnum() for char in piece) else []
+
+
+def spellings(text: str) -> dict[str, set[str]]:
+    """Each term of *text* that ``str.lower()`` spells apart from a piece of *text* as
+    typed, with the pieces that spell it: "Straße" for ``strasse``, "ＡＰＩ" for ``api``,
+    "ｶﾀ" for ``カタ``, and "Μαΐου" for both ``μαι`` and ``ου``.
+
+    A piece is a word (a run of characters whose NFKC + casefold holds a letter or a
+    digit and no CJK) or a pair of adjacent characters in a CJK run, each character read
+    with the marks it carries ("ｶ" with "ﾞ" reads as "ガ"). :func:`terms` folds each
+    piece on its own, so a piece spells exactly the terms of its own fold: both of
+    "Μαΐου", whose casefold cuts it in two ("ΐ" is "ι" and two marks), and all four of
+    "㍿の" ("株式会社の"). A CJK pair spells only CJK terms, a word only the others."""
+    wanted = terms(text)
+    result: dict[str, set[str]] = {}
+    for cjk, piece in _typed_pieces(text):
+        for term in terms(piece) & wanted:
+            if piece.lower() != term and bool(_CJK.search(term)) == cjk:
+                result.setdefault(term, set()).add(piece)
+    return result
+
+
+def _typed_pieces(text: str) -> list[tuple[bool, str]]:
+    units: list[str] = []
+    for char in text:
+        if units and _carries(units[-1], char):
+            units[-1] += char
+        else:
+            units.append(char)
+    pieces: list[tuple[bool, str]] = []
+    for kind, group in itertools.groupby(units, key=_unit_kind):
+        run = list(group)
+        if kind == "cjk":
+            pieces.extend((True, "".join(run[i : i + 2])) for i in range(max(1, len(run) - 1)))
+        elif kind == "word":
+            pieces.append((False, "".join(run)))
+    return pieces
+
+
+def _carries(unit: str, char: str) -> bool:
+    """Whether *char* is a mark *unit* carries: a combining mark, or one NFKC composes
+    into it (a half-width voicing mark)."""
+    if unicodedata.combining(char):
+        return True
+    joined, apart = (unicodedata.normalize("NFKC", part) for part in (unit + char, unit))
+    return len(joined) < len(apart) + len(unicodedata.normalize("NFKC", char))
+
+
+def _unit_kind(unit: str) -> str | None:
+    form = unicodedata.normalize("NFKC", unit).casefold()
+    if _CJK.search(form):
+        return "cjk"
+    return "word" if _WORD.search(form) else None
 
 
 def terms(text: str) -> frozenset[str]:
