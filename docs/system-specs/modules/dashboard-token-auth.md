@@ -1852,9 +1852,18 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   back), or narrowed as a linked channel's turn whoever typed it (a Slack thread,
   a channel hand-off's queued reply), marks its row `personAuthorityWithheld`
   (`turn_entry`), and the Regenerate withholds user origin from a row with that
-  mark, so it never runs as the person's own turn. The mark is only ever written
-  as `true`, so a hand-edited one can only take authority away. A row written
-  before the mark existed is read from its other marks alone.
+  mark, so it never runs as the person's own turn. A channel's text also marks
+  its row `channelOrigin`, and the Regenerate runs that row with channel origin,
+  so every check a channel turn meets (YOLO's reach, the guide's channel refusal,
+  a code channel's sender check) holds on it too. A steer opens no turn, so
+  `steer_into_running_turn` marks its own row: a peer's or a channel's steer
+  carries `personAuthorityWithheld`, and a channel's `channelOrigin`. Both marks
+  are only ever written as `true`, so a hand-edited one can only take authority
+  away. A row written before the marks existed is read from its other marks
+  alone for the person's authority, and regenerates without channel origin. A
+  Regenerate, and a recovery attempt that took over its target, is never allowed
+  to end quietly with `nothing_to_do`, whoever sent the row: the person pressed
+  it to get a new answer.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
   `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`, or when an
