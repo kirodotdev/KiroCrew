@@ -85,7 +85,7 @@ class TestHookEvents:
     """The five lifecycle events, as the page's own table lists them."""
 
     def test_event_table_lists_exactly_the_shipped_events_in_order(self, doc_text: str) -> None:
-        table = _section(doc_text, "### The six events")
+        table = _section(doc_text, "### The eight events")
         rows = [ln for ln in table.splitlines() if ln.startswith("|")]
         # Row 0 is the header, row 1 the alignment rule; the rest are events.
         listed = [_backticked(r)[0] for r in rows[2:] if _backticked(r)]
@@ -96,7 +96,7 @@ class TestHookEvents:
 
     def test_the_heading_counts_the_events(self, doc_text: str) -> None:
         """A sixth event would leave 'The five events' reading as a fact."""
-        words = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven"}
+        words = {3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
         assert f"### The {words[len(HOOK_EVENTS)]} events" in doc_text
 
     def test_pretooluse_is_named_as_the_only_deciding_event(self, doc_text: str) -> None:
@@ -106,7 +106,7 @@ class TestHookEvents:
         and makes every other non-zero exit there a block. If another event ever
         gains that power the doc's "the only event" sentence is wrong.
         """
-        body = _section(doc_text, "### The six events")
+        body = _section(doc_text, "### The eight events")
         assert "`PreToolUse` is the only event whose exit code can decide" in body
         # The carve-out belongs beside the contract: PreToolUse also fires as a
         # notification once kiro-cli has already approved the call, where no exit
@@ -158,7 +158,9 @@ class TestHookFields:
         para = body[body.index("**A tool matcher and a message matcher") :]
         # The paragraph is the last thing in its section, and its sentences wrap,
         # so it is read whole rather than sliced at a sentence boundary.
-        tool_events = {HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE}
+        from kiro_crew.hooks import HOOK_EVENTS_APPROVAL
+
+        tool_events = {HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE, *HOOK_EVENTS_APPROVAL}
         named = {t for t in _backticked(para) if t in HOOK_EVENTS}
         assert named == set(HOOK_EVENTS), (
             "the matcher-split paragraph must account for every event; " f"it names {named}"
