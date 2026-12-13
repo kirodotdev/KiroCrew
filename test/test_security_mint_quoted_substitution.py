@@ -765,6 +765,8 @@ def test_an_assignment_inside_a_read_body_is_not_read_again(
 ) -> None:
     """An assignment nested in a proven body runs in its subshell, so the text read
     reads each name's outermost value once instead of walking every nested body."""
+    from kiro_crew.security import credential_mint_unread as snu
+
     reads: list[int] = []
     real = snv._first_opener
 
@@ -773,7 +775,7 @@ def test_an_assignment_inside_a_read_body_is_not_read_again(
         return real(text, at)
 
     monkeypatch.setattr(snv, "_first_opener", count)
-    sn._self_unread_mint(line)
+    snu._self_unread_mint(line)
     assert 1 <= len(reads) <= 2
 
 
@@ -927,9 +929,11 @@ def _property_rows() -> "list[str]":
 def test_what_the_first_reading_refuses_stays_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     """The second read only adds: every command refused with it switched off (main's
     reading, on main's tokens) is refused with it on."""
+    from kiro_crew.security import credential_mint_unread as snu
+
     rows = _property_rows()
     with_second = [bool(security.is_denied(row)) for row in rows]
-    monkeypatch.setattr(sn, "_self_unread_mint", lambda *_a: False, raising=True)
+    monkeypatch.setattr(snu, "_self_unread_mint", lambda *_a: False, raising=True)
     first_only = [bool(security.is_denied(row)) for row in rows]
     lost = [row for row, first, both in zip(rows, first_only, with_second) if first and not both]
     assert not lost
@@ -940,7 +944,9 @@ def test_the_tokens_every_check_reads_are_the_first_readings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``_self_tokens`` resolves with no reference to the second read."""
-    monkeypatch.setattr(sn, "_self_unread_mint", lambda *_a: pytest.fail("called"))
+    from kiro_crew.security import credential_mint_unread as snu
+
+    monkeypatch.setattr(snu, "_self_unread_mint", lambda *_a: pytest.fail("called"))
     for row in _FUNCTION_AFTER_THE_MINT:
         assert sn._self_tokens(row) == sn._resolve_function_aliases(
             sn._resolve_local_assignments(sn.normalize_shell_command(sn._self_command(row)))

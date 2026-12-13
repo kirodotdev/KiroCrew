@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, NamedTuple
 # the reader module rather than bound here at import: the facade mirrors a patch
 # onto the owning module's namespace, so a name bound into THIS namespace would
 # keep resolving the unpatched object and the instrument would count nothing.
+from . import credential_mint_unread as _credential_mint_unread
 from . import inline_payload as _inline_payload
 from . import shell_normalizer as _shell_normalizer
 from .argv_floor_self_python import (  # noqa: F401  (served under these names from here too)
@@ -626,7 +627,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     )
     view = text_lower if cased is None or guarded else _heredoc_data_view(cased).lower()
     readings = _self_token_frames(view)
-    readings += _shell_normalizer._reader_readings(view)  # judged beside the others
+    readings += _credential_mint_unread._reader_readings(view)  # judged beside the others
     # PowerShell's reading of each source is judged BESIDE the bash one, never in its
     # place: bash runs ``$T = v`` as a command and ``[ $T = v ]`` as a test.
     for source, _tokens in _self_frames(view):
@@ -654,7 +655,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
             # missed it — the underscored import name is not a console-script spelling either,
             # so the regex tier could not see it.
             if not _is_self_program(token) and not _is_self_module_invocation(tokens, i):
-                if not _shell_normalizer._is_quoted_self_program(token):
+                if not _credential_mint_unread._is_quoted_self_program(token):
                     continue
             # The name is an ARGUMENT of a command that treats arguments as data
             # (``echo <name> <verb>`` prints two words) -- a mention, not a mint.
@@ -710,7 +711,7 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
                     break
                 depth = max(depth, 0)
     # A second read on its own copy of each frame; either one refuses.
-    return _shell_normalizer._unread_mint_in(view, [s for s, _ in _self_frames(view)])
+    return _credential_mint_unread._unread_mint_in(view, [s for s, _ in _self_frames(view)])
 
 
 _is_credential_mint = reads_escapes(reads_quoted_separators(_credential_mint_reading))
