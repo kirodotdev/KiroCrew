@@ -7865,8 +7865,11 @@ context, search, list and get, paging to the end and `status=all` for a provider
 keeps retired items; with `write`, put, idempotent put, the verbatim round-trip, kept
 timestamps and kept origin (each when the provider claims it) and delete (a read-only
 provider must refuse `put`). Write checks run only on a provider that can `delete`, use
-a kind it advertises (`Capabilities.kind_for`), and remove every probe they inserted
-whichever check fails. `python -m kiro_crew.memory_provider.conformance --app
+a kind it advertises (`Capabilities.kind_for`), and ask the provider to delete every probe
+a `put` answered as inserted whichever check fails (after a first `put` that raised
+`unavailable` or `invalid`, the same idempotency key is sent once more to learn the id of
+a write that may have landed); a run whose `put` passed with no new probe fails `delete`,
+since no delete was checked. `python -m kiro_crew.memory_provider.conformance --app
 <app>[/<provider>]` runs the read-only checks through the gateway. The route refuses
 Crew's own memory (400 `not_an_app_provider`): the kit's fixed `conformance` store is
 not one Crew declares. With `write` and a
