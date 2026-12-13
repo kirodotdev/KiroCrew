@@ -98,6 +98,8 @@ async def _run(monkeypatch: Any, scope: str) -> tuple[Any, ...]:
     monkeypatch.setattr("kiro_crew.teams.transport_dispatch.inbound_permitted", _permitted)
     d = _dispatcher(client, sessions)
     d.cfg.messaging.dm_scope = scope
+    d.cfg.teams.owner_id = "u1@example.com"  # only the owner's message steers
+    d._allowed_emails = frozenset({"u1@example.com", "u2@example.com"})
     d._live_cfg = lambda: d.cfg  # type: ignore[method-assign]
     d._drain_queue = _noop  # type: ignore[method-assign]
     turn = asyncio.ensure_future(d.handle_message(_from("u1@example.com", "C1", "a1", "long job")))

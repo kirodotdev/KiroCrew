@@ -20,7 +20,7 @@ import json
 import logging
 import math
 import struct
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import memory_schema
 from kiro_crew.vector_memory_runtime import migration as _migration
@@ -162,6 +162,28 @@ def _import_confidence(raw: object, replacement: float, *, writer: str = "memory
     if clamped != value:
         logger.warning("%s: confidence outside 0..1; using %s", writer, float(clamped))
     return float(clamped)
+
+
+# The importance an imported episodic row with no usable ``importance`` is stored at.
+IMPORT_IMPORTANCE_DEFAULT = 0.5
+
+
+def _import_importance(raw: Any) -> float:
+    """The importance an imported episodic row with *raw* is written at.
+
+    An import file is the user's own data, so an unreadable importance never skips its
+    row: a value ``float()`` reads is passed on (the write clamps it to ``0..1``), and
+    ``null``, text that is not a number, a list, a mapping or an integer too large for a
+    float take :data:`IMPORT_IMPORTANCE_DEFAULT`. A replaced value logs a warning that
+    never echoes it.
+    """
+    try:
+        return float(raw)
+    except (TypeError, ValueError, OverflowError):
+        logger.warning(
+            "memory import: importance is not a number; using %s", IMPORT_IMPORTANCE_DEFAULT
+        )
+        return IMPORT_IMPORTANCE_DEFAULT
 
 
 def _skip_undecodable(path: Path, counts: dict[str, int]) -> None:
@@ -376,7 +398,7 @@ def import_memory(self: VectorMemoryStore, data: dict) -> dict[str, int]:
             if self.write_episodic(
                 entry["text"],
                 embedding=self._try_embed(entry["text"]),
-                importance=float(entry.get("importance", 0.5)),
+                importance=_import_importance(entry.get("importance", IMPORT_IMPORTANCE_DEFAULT)),
                 source=entry.get("source", "import"),
                 tags=(
                     json.loads(entry["tags"])

@@ -175,6 +175,7 @@ _CREW_HOME_PREFIXES: tuple[str, ...] = (".kiro/crew", ".kirocrew")
 
 _CREW_SECRET_LEAVES: list[str] = [
     "scratch/.trees.json",  # Reads expose other trees; writes remap resumes.
+    "scratch/.owners.json",  # The index's overflow: the same ownership evidence.
     # Gateway diagnostics, for the reason the sandbox mask gives: the rows carry
     # frame labels, folded stacks and process detail, and the owner-gated read
     # routes redact them on the way out while the files themselves do not. A file
@@ -1252,8 +1253,9 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # forger reads the same spec it does.
     #
     # ``alias_record._write`` opens the path directly via ``atomic_write`` and does not route
-    # through this gate, so both record writes still work; only the agent's own file-edit
-    # tool is refused.
+    # through this gate, so both record writes still work; the agent's own file-edit tool is
+    # refused here, and a sandboxed shell meets the read-only seal
+    # (``sandbox._CREW_READONLY_LEAVES``).
     f"{prefix}/connections-tool-aliases.json"
     for prefix in _CREW_HOME_PREFIXES
 ]
@@ -1314,8 +1316,8 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # dashboard file viewer lists ``app-sources`` as a browsable root
     # (``apps.builtins.file_explorer.server``), knowledge indexing walks it, and
     # reading an installed app's code is how anyone debugs one. Classifying it
-    # read+write sensitive would break those. Shell writes sit on the same footing
-    # as ``config.json``'s, with the file-edit tool gate as the enforcement point.
+    # read+write sensitive would break those. Shell writes are refused by the OS
+    # sandbox, which seals the root read-only (``sandbox._CREW_READONLY_LEAVES``).
     #
     # The gateway's own installer is unaffected: ``_clone_build_app`` clones,
     # builds and prunes through direct Python/subprocess calls, which are not
@@ -1396,10 +1398,9 @@ _WRITE_PROTECTED_HOME_PATHS += list(_KIRO_MATE_STATE_LEAVES)
 # directly without routing through this gate, so app registration, health-check
 # promotion and that scrub keep working; only the agent's file-edit tool is refused.
 #
-# A LEAF, not the ``settings`` directory: that directory also holds
-# ``amazon-internal.json``, whose ``sandbox`` key ``sandbox.py`` reads, and fencing a
-# whole kiro-cli-owned directory on this file's account would claim a protection this
-# entry has not reasoned about.
+# A LEAF, not the ``settings`` directory: fencing a whole kiro-cli-owned directory on
+# this file's account would claim a protection this entry has not reasoned about. The
+# one other leaf there that a security decision reads has its own entry below.
 #
 # A literal, like the agents dir, to avoid a config->security import cycle, and
 # deliberately not resolved through a data-home helper:
@@ -1411,6 +1412,21 @@ _KIRO_SETTINGS_MCP_JSON = ".kiro/settings/mcp.json"
 
 
 _WRITE_PROTECTED_HOME_PATHS += [_KIRO_SETTINGS_MCP_JSON]
+
+
+# ── kiro-cli's internal-sandbox switch (~/.kiro/settings/amazon-internal.json) ──
+# Its ``sandbox`` key decides, on macOS, whether a kiro-cli spawn runs under Kiro Crew's
+# Seatbelt profile or under kiro-cli's own sandbox (``sandbox_delegation``), so only the
+# owner changes it, from a terminal. WRITE-protection only: the gateway reads it through
+# ``hooks.safe_read_file``, which refuses a read-sensitive path. kiro-cli's in-chat
+# settings writes to it are refused inside Crew's sandbox, as its writes to the registry
+# above are. ``$HOME`` only, so it stays off ``_KIRO_CLI_WRITE_TIER_LEAVES``: kiro-cli's
+# launcher reads this copy whatever ``KIRO_HOME`` says. The OS half is
+# ``sandbox_seals._resolved_kiro_internal_settings_targets``.
+_KIRO_SETTINGS_INTERNAL_JSON = ".kiro/settings/amazon-internal.json"
+
+
+_WRITE_PROTECTED_HOME_PATHS += [_KIRO_SETTINGS_INTERNAL_JSON]
 
 
 # ── The user's hook registrations (~/.kiro/hooks) ──

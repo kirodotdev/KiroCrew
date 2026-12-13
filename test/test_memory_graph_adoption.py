@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from datetime import datetime, timezone
 
 import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
 from test_memory_graph_layout_api import (
+    _build_here,
     _built_copy,
     _db,
     _finished_from,
@@ -99,3 +101,86 @@ async def test_a_reconcile_that_fails_before_adoption_leaves_the_build_for_the_n
     body = await _get(env, api.api_memory_graph_overview, name)
     assert body["status"] == memory_graph_service.STATUS_READY
     assert len(started) == 1
+
+
+def _held_rebuild(env, monkeypatch, name, built):
+    """Store *name* served from its own layout, a finished rebuild of it waiting,
+    and the reconcile of that rebuild held until the returned *go* is set."""
+    _build_here(env, name)
+    graph = memory_graph_service.graph_for(_db(env, name))
+    _spawned(monkeypatch, _finished_from(built))
+    with graph._lock:
+        assert graph._start_build()
+    real = graph._reconcile
+    entered, go = threading.Event(), threading.Event()
+
+    def held(tier, now, layout=None):
+        if layout is not None and layout.path != graph.sidecar.path:
+            entered.set()
+            assert go.wait(default_timeout())
+        return real(tier, now, layout)
+
+    monkeypatch.setattr(graph, "_reconcile", held)
+    return graph, entered, go
+
+
+def _answered_in_time(call) -> list:
+    """*call*'s answer, run on a thread that is waited on for a bounded time."""
+    answer: list = []
+    thread = threading.Thread(target=lambda: answer.append(call()), daemon=True)
+    thread.start()
+    thread.join(default_timeout())
+    return answer
+
+
+@pytest.mark.asyncio
+async def test_a_request_is_answered_while_a_rebuild_is_reconciled(env, monkeypatch):
+    """The pass reconciles a finished rebuild with the store's lock let go: a
+    request answers from the served file meanwhile, nobody else finishes that
+    build, and the build is adopted once its reconcile ends."""
+    name = "member-alice"
+    tier = _tier(env, name)
+    _seed(tier, 30)
+    built = await _built_copy(env, name, 1.25)
+    built_at = memory_graph_service.LayoutSidecar(built).meta()["built_at"]
+    graph, entered, go = _held_rebuild(env, monkeypatch, name, built)
+    served = graph.sidecar.revision()
+    passing = threading.Thread(target=graph.refresh, args=(tier,), daemon=True)
+    passing.start()
+    try:
+        assert entered.wait(default_timeout())
+        assert _answered_in_time(lambda: graph.serve(tier, ask=False)) == [
+            memory_graph_service.STATUS_READY
+        ]
+        assert graph.sidecar.revision() == served
+        with graph._lock:
+            assert graph._finish_build(tier, datetime.now(tz=timezone.utc)) is False
+    finally:
+        go.set()
+        passing.join(default_timeout())
+    assert not passing.is_alive()
+    assert graph._build is None
+    assert graph.sidecar.meta()["built_at"] == built_at
+
+
+@pytest.mark.asyncio
+async def test_a_rebuild_taken_away_during_its_reconcile_is_not_adopted(env, monkeypatch):
+    """The build changed while its reconcile ran (``stop`` takes ``_build`` this
+    way): the pass takes the lock again, finds another build, and adopts nothing."""
+    name = "member-alice"
+    tier = _tier(env, name)
+    _seed(tier, 30)
+    built = await _built_copy(env, name, 1.25)
+    graph, entered, go = _held_rebuild(env, monkeypatch, name, built)
+    served = graph.sidecar.meta()["built_at"]
+    passing = threading.Thread(target=graph.refresh, args=(tier,), daemon=True)
+    passing.start()
+    try:
+        assert entered.wait(default_timeout())
+        with graph._lock:
+            graph._build = None
+    finally:
+        go.set()
+        passing.join(default_timeout())
+    assert not passing.is_alive()
+    assert graph.sidecar.meta()["built_at"] == served

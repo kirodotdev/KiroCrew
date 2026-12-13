@@ -83,7 +83,6 @@ from kiro_crew.history_consolidation_span import (
     _RunCommitState,
     _slice_head_for_budget,
 )
-from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.lesson_validation import LESSON_APPLIES_INSTRUCTION
 from kiro_crew.llm_helpers import ToolApprovalPolicy, background_turn
 from kiro_crew.vector_memory_constants import (
@@ -503,18 +502,17 @@ async def _consolidate(
                 sub_offset_prompted,
                 sub_slice_is_last,
             ) = _slice_head_for_budget(prompt_rows[0], sub_offset_at_snapshot)
-            # Keep the display-only rows in the span's prompted extent: the
+            # Keep the unrendered rows in the span's prompted extent: the
             # marker must advance past them with the head on the final slice,
-            # or they would be re-counted into the next chunk forever. Rebuild
-            # the chunk as the display-only rows in their original order with
-            # the single rendered head replaced by its slice.
-            chunk = [
-                sliced_head if m is prompt_rows[0] else m
-                for m in chunk
-                if m is prompt_rows[0] or m.get("role") in DISPLAY_ONLY_ROLES
-            ]
+            # or they would be re-counted into the next chunk forever. Every
+            # row beside the head is one ``_prompt_rows`` leaves out (a
+            # display-only row or a warm task brief row), so rebuild the chunk
+            # as all of them in their original order with the single rendered
+            # head replaced by its slice. Dropping a brief row here would land
+            # the final slice's marker on the head and slice it all again.
+            chunk = [sliced_head if m is prompt_rows[0] else m for m in chunk]
             # The message marker advances past the WHOLE chunk prefix (head
-            # plus the display-only rows carried with it) ONLY on the final
+            # plus the unrendered rows carried with it) ONLY on the final
             # slice; a non-final slice leaves it at ``offset`` and records
             # progress through the sub-offset. ``sub_prompted`` carries the
             # char offset this slice reached so the retry accounting can tell
@@ -775,6 +773,7 @@ async def _consolidate(
         # operator's semantic table and let its consolidation turn delete it.
         has_vector = vector_store is not None
         refused_note: list[dict] = []
+        pref_mode = "off"
         if has_vector and vector_store is not None:
             private_policy = getattr(vector_store, "algorithm_version", "v1") == "v2"
             # Offload: each page of the fetch serializes on the store's _db_lock,
@@ -840,9 +839,9 @@ async def _consolidate(
             semantic_json += _refused_semantic_notice(refused_note)
             # The writers read every key as it was before the model call, but
             # only these fields of it: a correction is verified against all
-            # three, and the V1 writer retires the old ``value_json``. The full
-            # rows, their stored vectors and the entry list the block was cut
-            # from go here, so the model turn does not hold them.
+            # three, and the V1 writer retires the old ``value_json``. The page
+            # rows and the entry list the block was cut from go here, so the
+            # model turn does not hold them.
             semantic_snapshot = {
                 row["key"]: {
                     field: row[field]
@@ -864,11 +863,14 @@ async def _consolidate(
                 if private_policy
                 else '"delete": false}. '
             )
+            from kiro_crew import memory_pref_kind_routing as _pref_kinds
             from kiro_crew.memory_kind_routing import configured_kind_routing_mode
 
             # The prompt asks for no kind under any mode: enforce labels the items
             # in one separate call.
             routing_mode = configured_kind_routing_mode()
+            # Read once, so the prompt and the routing agree; only enforce adds a line.
+            pref_mode = _pref_kinds.configured_mode()
             deletion_policy = (
                 'To propose removal of a stale/invalidated key, set "delete": true. '
                 "Changes to existing values and deletions require owner review; confidence does not authorize overwrites. "
@@ -882,7 +884,8 @@ async def _consolidate(
                 + semantic_fields
                 + "Rules: keys must start with pref.*, project.*, or user.* "
                 "(e.g. pref.color, user.favorite_language, project.name). "
-                "confidence 1.0 = user stated, 0.8-0.9 = clearly implied, <0.8 = uncertain (rejected). "
+                + _pref_kinds.prompt_rule_for(pref_mode)
+                + "confidence 1.0 = user stated, 0.8-0.9 = clearly implied, <0.8 = uncertain (rejected). "
                 "value must be a JSON primitive (string, number, boolean) — NOT objects or arrays. "
                 f"Each value is at most {_MAX_CONSOLIDATION_SEMANTIC_VALUE_CHARS} characters: "
                 "a longer one is refused whole, never shortened, so split a long fact into "
@@ -1070,10 +1073,16 @@ async def _consolidate(
         # Kind routing's enforce labels: one label call on the fenced items,
         # before the writes and before the write-boundary check below, so a
         # transcript that moved during the call still discards the whole pass.
+        # Preference kind routing labels the pref.* / user.* items in its own call:
+        # under enforce here, beside kind routing's; under shadow after the writes.
         from kiro_crew import memory_kind_routing as _kinds
+        from kiro_crew import memory_pref_kind_routing as _pref_kinds
 
-        if vector_store is not None and routing_mode == _kinds.MODE_ENFORCE:
-            label_kw = {"memory_store": store_name} if member_memory else {}
+        label_kw = {"memory_store": store_name} if member_memory else {}
+        pref_routing = _pref_kinds.PrefRouting(result, pref_mode)
+        if vector_store is not None and (
+            routing_mode == _kinds.MODE_ENFORCE or pref_mode == _pref_kinds.MODE_ENFORCE
+        ):
             unsent: list[_ConsolidationNotDispatched] = []
 
             async def _label_call(prompt: str) -> object:
@@ -1083,24 +1092,41 @@ async def _consolidate(
                     unsent.append(exc)
                     raise
 
+            kinds_labelled = routing_mode != _kinds.MODE_ENFORCE
             try:
-                result = await _kinds.label_enforce_kinds(
-                    result,
-                    _withhold_unseen_deletes(result, semantic_visible, None)[0],
-                    _label_call,
-                )
+                fenced = _withhold_unseen_deletes(result, semantic_visible, None)[0]
+                if not kinds_labelled:
+                    result = await _kinds.label_enforce_kinds(result, fenced, _label_call)
+                    kinds_labelled = True
+                if pref_mode == _pref_kinds.MODE_ENFORCE:
+                    pref_routing = await _pref_kinds.label_pref_kinds(
+                        result, fenced, _label_call, pref_mode
+                    )
+                    result = pref_routing.result
             except _kinds.KindLabelUnavailable as exc:
                 # Writing unlabelled items would store every status as a fact.
-                self._logger.warning("Consolidation for %s wrote nothing: %s", key, exc)
-                if not include_history:
-                    return _CONSOLIDATION_EMPTY
-                if unsent:
-                    # Nothing was billed: back off as the main call does, uncharged.
-                    await self._note_environment_failure(key, str(unsent[0]))
+                if include_history and not unsent and self._next_charge_abandons(key, attempted):
+                    # That charge would abandon the span and every other item with it.
+                    self._logger.warning(
+                        "Consolidation for %s writes the span without its routed items: %s",
+                        key,
+                        exc,
+                    )
+                    if not kinds_labelled:
+                        result = _kinds.without_routed(result, fenced)
+                    if pref_mode == _pref_kinds.MODE_ENFORCE:
+                        result = _pref_kinds.without_routed(result, fenced)
+                else:
+                    self._logger.warning("Consolidation for %s wrote nothing: %s", key, exc)
+                    if not include_history:
+                        return _CONSOLIDATION_EMPTY
+                    if unsent:
+                        # Nothing was billed: back off as the main call does, uncharged.
+                        await self._note_environment_failure(key, str(unsent[0]))
+                        return None
+                    if not await self._note_failed_attempt(key, attempted, str(exc), lease):
+                        return _CONSOLIDATION_REFUSED
                     return None
-                if not await self._note_failed_attempt(key, attempted, str(exc), lease):
-                    return _CONSOLIDATION_REFUSED
-                return None
 
         # The lesson quotes: under the tier policy's enforce the answer's quotes are
         # checked and scored here, before the write-boundary check below, as the
@@ -1197,9 +1223,10 @@ async def _consolidate(
             # ordinary span that is the prompted message boundary. For a
             # sub-slice the message marker does NOT move (``attempted.prompted``
             # is the unmoved ``offset``), so pass the head's own boundary
-            # (``offset + len(chunk)`` == offset + 1) instead: it clears the
-            # guard, is reproducible on replay, and is never read as the
-            # durable advance — the sub-slice durable advance goes through
+            # (``offset + len(chunk)``: the head plus the unrendered rows
+            # carried with it) instead: it clears the guard, is reproducible
+            # on replay, and is never read as the durable advance — the
+            # sub-slice durable advance goes through
             # ``_advance_history_marker``, not ``source_total``.
             member_source_total = (
                 attempted.offset + len(chunk) if is_sub_slice else attempted.prompted
@@ -1440,6 +1467,31 @@ async def _consolidate(
 
             await _run_in_memory_background_pool(_record_fact_origin)
 
+        # Preference kind routing's shadow labels: the writes are done, so one
+        # separate label call only feeds the log below; a failed call logs nothing.
+        # It reads the answer the writers were handed, after every gate above, so an
+        # item another gate held back is neither labelled nor logged.
+        if vector_store is not None and pref_mode == _pref_kinds.MODE_SHADOW:
+            try:
+                pref_routing = await _pref_kinds.label_pref_kinds(
+                    result,
+                    _withhold_unseen_deletes(result, semantic_visible, None)[0],
+                    lambda prompt: self._call_llm(prompt, session_key=key, **label_kw),
+                    pref_mode,
+                )
+            except _kinds.KindLabelUnavailable as exc:
+                self._logger.info("Preference kind routing logged nothing for %s: %s", key, exc)
+        if pref_routing.loggable and vector_store is not None:
+            pref_store = vector_store
+            pref_log = pref_routing
+
+            def _record_pref_kinds() -> None:
+                with self._publication_hold_checked(key, commit_state) as publication:
+                    if _pref_kinds.record_pref_kind_routing(pref_store, pref_log, session_key=key):
+                        publication.mark_committed()
+
+            await _run_in_memory_background_pool(_record_pref_kinds)
+
         if tier.loggable and vector_store is not None and not _lesson_extraction_disabled():
             tier_store = vector_store
 
@@ -1602,35 +1654,40 @@ async def _consolidate(
             await self._note_environment_failure(key, "memory setup failed before the LLM call")
         raise
     finally:
-        self._running.discard(key)
         # First, so a cancellation landing in the awaits below cannot strand
         # the gate and stop every later pass in this process.
         if gate is not None:
             gate.release()
-        if lease_heartbeat is not None:
-            # The heartbeat stops before the release, so a renewal cannot
-            # land after the lease is cleared and race a peer's fresh
-            # acquisition into looking older than it is.
-            lease_heartbeat.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await lease_heartbeat
-        if lease is not None:
-            # Best effort, and deliberately still attempted while the task is
-            # unwinding under cancellation: an unreleased lease excludes this
-            # session's peers until the ceiling expires, which is the one
-            # outcome worse than a slow release. asyncio.shield keeps the
-            # to_thread call from being cancelled out from under us; if the
-            # loop is already gone the lease is left to the liveness test,
-            # which frees it as soon as this process is.
-            try:
-                await asyncio.shield(
-                    asyncio.to_thread(self._release_consolidation_lease, key, lease)
-                )
-            except Exception:
-                self._logger.debug(
-                    "Consolidation lease release did not complete for %s", key, exc_info=True
-                )
-        await end_member_consolidation_pass(self._sessions, member_pass)
+        try:
+            if lease_heartbeat is not None:
+                # The heartbeat stops before the release, so a renewal cannot
+                # land after the lease is cleared and race a peer's fresh
+                # acquisition into looking older than it is.
+                lease_heartbeat.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await lease_heartbeat
+            if lease is not None:
+                # Best effort, and deliberately still attempted while the task is
+                # unwinding under cancellation: an unreleased lease excludes this
+                # session's peers until the ceiling expires, which is the one
+                # outcome worse than a slow release. asyncio.shield keeps the
+                # to_thread call from being cancelled out from under us; if the
+                # loop is already gone the lease is left to the liveness test,
+                # which frees it as soon as this process is.
+                try:
+                    await asyncio.shield(
+                        asyncio.to_thread(self._release_consolidation_lease, key, lease)
+                    )
+                except Exception:
+                    self._logger.debug(
+                        "Consolidation lease release did not complete for %s", key, exc_info=True
+                    )
+            await end_member_consolidation_pass(self._sessions, member_pass)
+        finally:
+            # Last, in its own finally so a cancellation cannot strand it: the
+            # caller advances ``_prefs_offset`` only after the return, so a key
+            # dropped earlier lets a turn in the gap prompt the same window again.
+            self._running.discard(key)
     return None
 
 

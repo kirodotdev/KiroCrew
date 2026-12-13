@@ -2,7 +2,8 @@
 
 ``run_turn._run_inner_impl`` calls these in order: a continuation's protected memory mode
 (``restore_memory_mode``, before any session exists), the tool-approval policy the run
-inherits (``resolve_parent_policy``), the session it runs on, shared or dedicated
+inherits (``resolve_parent_policy``), the factory kwargs of its session start and the
+sharing plan they follow (``start_kwargs``), the session it runs on, shared or dedicated
 (``acquire_session``, which holds a new session until its agent spec's MCP servers report,
 at most ``UNATTENDED_MCP_WAIT_SECS``), the cleanup identity of that session (``capture_cleanup_identity``),
 the child's memory, crew activity and folder steering (``prepare_child_context``), the
@@ -24,7 +25,8 @@ The manager fields this module reads (it writes none): ``_agents``, ``_await_lat
 ``_create_shared_session``, ``_ctx_builder``, ``_ensure_dedicated_start_priced``,
 ``_fire_event``, ``_gate_exit_reset``, ``_gate_wait_mark``, ``_global_approval_mode``,
 ``_is_cc_provider``, ``_is_yolo``, ``_note_startup_progress``, ``_parent_steering_dirs``,
-``_provider_label_of``, ``_sessions``, ``_write_state_off_loop``, ``hook_store``.
+``_provider_label_of``, ``_sessions``, ``_sharing_plan``, ``_write_state_off_loop``,
+``hook_store``.
 """
 
 from __future__ import annotations
@@ -279,6 +281,89 @@ async def resolve_parent_policy(self: RunEventCoordinator, info: SubagentInfo) -
         lineage = ()
     info._approval_lineage = (lineage or ()) if parent_policy == "auto" else None
     return parent_policy, ask_key
+
+
+async def start_kwargs(
+    self: RunEventCoordinator, info: SubagentInfo, kind: str, execution: Any
+) -> tuple[dict[str, Any], Any]:
+    """The factory kwargs of the run's session start, and the sharing plan they follow.
+
+    Returns ``(extra_kwargs, plan)``. A required run's ``required_pick`` is not set here:
+    the turn body adds it, before it acquires the session.
+    """
+    extra_kwargs: dict[str, Any] = {
+        "crew_agent": execution.selection_name if kind == "member" else "",
+    }
+    # The owning app the spawn was vetted for (the turn body's ``_vet_spawn_governance``)
+    # is the child session's app too: its provider's ``owning_app`` is what
+    # the child's own governance reads, its git proxy's egress checks among
+    # them, so an app-owned chat's subagent keeps the app's profile. Passed as
+    # ``owning_app``, not ``app_name``: the child keeps the model the spawn
+    # path resolves and reports (``_spawn_effective_model``), not the app's pin.
+    if info.app:
+        extra_kwargs["owning_app"] = info.app
+    # An explicit per-spawn model wins; otherwise fall back to the
+    # configured sub-agent role model (agent.role_models['subagent']). When
+    # that role is unpinned the helper returns "" so we omit the kwarg and
+    # defer to the provider's configured default.
+    #
+    # The one sharing decision (``_sharing_plan``), which admission also read
+    # to price this start: template execution, not ``keep``, the eligibility
+    # predicate, no reasoning-effort pin, and a model only where the parent's
+    # runtime takes one per session.
+    #
+    # An UNPINNED start may take a model from ``model.route``'s derived tiers
+    # (``decisions.model_route_derive``, off by default). Decided before the
+    # sharing plan, which reads the routed model as a pin.
+    await _facade()._route_unpinned_start(info, kind, self._manager._sessions)
+    plan = self._manager._sharing_plan(
+        info, child_aws_profile=await self._resolve_child_aws_profile(info)
+    )
+    eff_model = plan.eff_model
+    # Record the EFFECTIVE pin (per-spawn OR the role_models['subagent']
+    # config pin, via ``_subagent_default_model()``) as the requested side of
+    # the downgrade comparison — keying off the bare per-spawn ``model`` would
+    # miss a config-pinned run served a different model.
+    # For completely unpinned spawns (no per-spawn pin, no role pin) ``eff_model``
+    # is ``""``; fall back to the literal ``"auto"`` sentinel so the frontend
+    # can show a neutral chip instead of nothing at all.
+    info.requested_model = eff_model or "auto"
+    if eff_model:
+        extra_kwargs["model"] = eff_model
+    # Sub-agent reasoning effort (per-call override -> role_efforts['subagent']
+    # -> chat default). Passed as an override so it wins over the factory's
+    # agent-derived default; "" leaves it to that default.
+    eff_effort = plan.eff_effort
+    if eff_effort:
+        extra_kwargs["reasoning_effort_override"] = eff_effort
+    # The per-spawn backend (spawn_run ``backend``). ``is not None``: ``""``
+    # is a Kiro request and must reach the factory under a non-Kiro default.
+    if info.backend is not None:
+        extra_kwargs["backend_override"] = info.backend
+    if info.bare:
+        extra_kwargs["bare"] = True
+    if info.allowed_tools:
+        extra_kwargs["allowed_tools"] = info.allowed_tools
+    if info.cwd:
+        extra_kwargs["cwd"] = info.cwd
+    # A run that withholds memory keeps the harness's own memory out too.
+    if not info.include_memory:
+        extra_kwargs["include_memory"] = False
+    # A dedicated process joins its parent's session tree: the parent's
+    # ``$KIROCREW_SCRATCH`` is mounted beside the child's own scratch and is
+    # what the child's ``$KIROCREW_SCRATCH`` names, so a brief the parent
+    # staged there is readable (agent_scratch). Inert on the shared-runtime
+    # arm, where the child already runs in the parent's process; None when
+    # the parent has no live provider or spawned without scratch. Also the
+    # signal that skips the warm pool, whose mounts were fixed at pre-spawn.
+    if info.parent_session_key:
+        from kiro_crew.session_allocation_parts.companions import parent_scratch
+
+        shared_scratch = await parent_scratch(self._manager._sessions, info.parent_session_key)
+        if shared_scratch is not None:
+            extra_kwargs["shared_scratch"] = shared_scratch
+        extra_kwargs["scratch_parent"] = info.parent_session_key
+    return extra_kwargs, plan
 
 
 async def acquire_session(

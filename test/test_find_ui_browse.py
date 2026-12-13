@@ -418,12 +418,13 @@ def test_a_cap_too_small_for_one_entry_is_a_bounded_answer(monkeypatch: pytest.M
 
 
 def test_sessions_in_english_and_chinese() -> None:
-    en = ui_index.browse_ui("sessions", "en")
-    zh = ui_index.browse_ui("sessions", "zh-CN")
+    # Every page: an entry added anywhere in the area can push one onto the next.
+    en_entries, (en, *_) = _listing("sessions", "en")
+    zh_entries, (zh, *_) = _listing("sessions", "zh-CN")
     assert en["title"] == "Sessions" and zh["title"] == "会话"
     assert zh["prose_locale"] == "en" and "prose_locale" not in en
     assert en["related"] == ["composer"]
-    by_id = {e["id"]: e for e in en["entries"]}
+    by_id = {e["id"]: e for e in en_entries}
     older = by_id["chat.older-sessions"]
     assert older["path"] == "Sessions > Older Sessions" and older["tier"] == "curated"
     assert older["needs"] == [
@@ -437,10 +438,10 @@ def test_sessions_in_english_and_chinese() -> None:
     }
     # Composer controls are their own area, not repeated here.
     assert not any(i.startswith("composer.") for i in by_id)
-    zh_ids = {e["id"]: e for e in zh["entries"]}
+    zh_ids = {e["id"]: e for e in zh_entries}
     assert zh_ids["chat.older-sessions"]["path"].startswith("会话 > ")
     # A menu's items follow the menu.
-    order = [e["id"] for e in en["entries"]]
+    order = [e["id"] for e in en_entries]
     menu = order.index("sessions.create-menu")
     assert order[menu + 1 : menu + 4] == [
         "sessions.create-menu.incognito",
@@ -450,7 +451,7 @@ def test_sessions_in_english_and_chinese() -> None:
 
 
 def test_a_live_data_label_is_a_description_never_a_label() -> None:
-    entries = {e["id"]: e for e in ui_index.browse_ui("composer", "en")["entries"]}
+    entries = {e["id"]: e for e in _listing("composer", "en")[0]}
     chip = entries["chat.model-picker"]
     assert "label" not in chip and chip["description"].startswith("The model button")
     assert chip["path"] == "Sessions"
@@ -471,7 +472,7 @@ def test_settings_lists_its_tabs_as_sub_areas_in_the_users_language() -> None:
 
 
 def test_a_shell_control_is_on_every_page() -> None:
-    entries = {e["id"]: e for e in ui_index.browse_ui("shell", "en")["entries"]}
+    entries = {e["id"]: e for e in _listing("shell", "en")[0]}
     assert entries["shell.search"]["on_every_page"] is True
     assert entries["shell.search"]["path"] == "Search sessions, files, and commands"
 
@@ -547,7 +548,7 @@ def test_auto_entries_come_last_marked_and_one_word_ones_are_counted_out(tmp_pat
         assert "needs" not in last
         # "Back" / 返回 is one word: never a find_ui answer, so not listed either.
         assert d["omitted_one_word_auto"] == 1
-        assert all(e["id"] != "auto:page.chat:k.t.back" for e in d["entries"])
+        assert all(e["id"] != "auto:page.chat:k.t.back" for e in entries)
 
 
 def _settings_tab_auto_file(tmp_path: Path) -> Path:

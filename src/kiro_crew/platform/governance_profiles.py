@@ -84,6 +84,10 @@ class _Snapshot:
     fallback_profiles: "frozenset[str]" = field(default_factory=frozenset)
     # Files whose read raised OSError, re-opened by ``ProfileStore._unreadable_reopens``.
     unreadable_files: "frozenset[str]" = field(default_factory=frozenset)
+    # Why each ``fallback_profiles`` stem was substituted, for ``kirocrew policy``.
+    # Not in ``Profile.fallback_reason``: a refusal reaches the agent, and a parse
+    # error can quote the file it may not read.
+    fallback_causes: Dict[str, str] = field(default_factory=dict)
     loaded: bool = False
 
 
@@ -687,6 +691,7 @@ class ProfileStore:
         by_bind: Dict[Tuple[str, str], str] = {}
         unrecoverable: list[str] = []
         fallback_stems: set[str] = set()
+        fallback_causes: Dict[str, str] = {}
         unreadable_files: set[str] = set()
         try:
             files = [p for p in sorted(directory.iterdir()) if p.suffix == ".json"]
@@ -701,7 +706,7 @@ class ProfileStore:
             # silently vanish, so it must fail closed via the OSError branch below,
             # NOT be treated as benign absence.)
             files = []
-        except OSError:
+        except OSError as exc:
             # The directory EXISTS but could not be enumerated: EACCES/EIO, OR a
             # NON-directory at the profiles path (NotADirectoryError, a subclass of
             # OSError — a misconfig where honouring "empty" would silently drop all
@@ -722,14 +727,14 @@ class ProfileStore:
             #     starting with zero (fail-open) profiles; a standalone host
             #     tolerates it (empty index → policy-only, no crash).
             logger.warning(
-                "profiles dir %s could not be enumerated; %s",
+                "profiles dir %s could not be enumerated (%s); %s",
                 directory,
+                exc,
                 (
                     "preserving last-known-good profiles"
                     if prior_by_name
                     else "no prior snapshot — a governed fleet fails closed at boot"
                 ),
-                exc_info=True,
             )
             if prior_by_name:
                 # WARM: keep the existing snapshot untouched (do not clear the
@@ -796,23 +801,24 @@ class ProfileStore:
                 fallback = _fallback_profile(stem, _unusable(path, "the file could not be read"))
                 if prior is not None and prior.bind is not None:
                     logger.warning(
-                        "profile %s is present but unreadable; denying its surface "
+                        "profile %s is present but unreadable (%s); denying its surface "
                         "(bind-preserving deny-all) until the file is fixed.",
                         path.name,
-                        exc_info=True,
+                        exc,
                     )
                     by_name[stem] = replace(fallback, bind=prior.bind)
                 else:
                     logger.warning(
-                        "profile %s is present but unreadable (no recoverable bind); "
+                        "profile %s is present but unreadable (%s; no recoverable bind); "
                         "deny-all fallback (unbound). A governed fleet fails closed "
                         "at boot.",
                         path.name,
-                        exc_info=True,
+                        exc,
                     )
                     by_name[stem] = fallback
                     unrecoverable.append(path.name)
                 fallback_stems.add(stem)
+                fallback_causes[stem] = f"the file could not be read: {exc}"
                 if isinstance(exc, OSError):  # a bad encoding opens fine: never re-opened
                     unreadable_files.add(path.name)
                 continue
@@ -821,11 +827,11 @@ class ProfileStore:
                 if not isinstance(data, dict):
                     raise PlatformCompositionError("profile is not a JSON object")
                 by_name[stem] = parse_profile(data)
-            except Exception:
+            except Exception as exc:
                 logger.warning(
-                    "profile %s is invalid; falling back to deny-all (fail-closed)",
+                    "profile %s is invalid (%s); falling back to deny-all (fail-closed)",
                     path.name,
-                    exc_info=True,
+                    exc,
                 )
                 # Fail CLOSED (deny-all), preserving a salvageable bind so the BOUND
                 # surface still resolves to that deny-all rather than dropping to
@@ -849,6 +855,7 @@ class ProfileStore:
                     by_name[stem] = fallback
                     unrecoverable.append(path.name)
                 fallback_stems.add(stem)
+                fallback_causes[stem] = f"it is not a valid profile: {exc}"
         # Pass 2: resolve ``extends`` (monotonic narrowing) now that all are parsed.
         # The "non-trivial chain" guard must read each parent's ORIGINAL ``extends``,
         # not the live dict: ``compose_profiles`` resets a composed profile's
@@ -885,13 +892,8 @@ class ProfileStore:
                         else "extends a profile itself (a profile can only extend one that "
                         "extends nothing)"
                     )
-                    fallback = _fallback_profile(
-                        name,
-                        _unusable(
-                            directory / f"{name}.json",
-                            f"it extends {profile.extends!r}, which {which}",
-                        ),
-                    )
+                    cause = f"it extends {profile.extends!r}, which {which}"
+                    fallback = _fallback_profile(name, _unusable(directory / f"{name}.json", cause))
                     if profile.bind is not None:
                         fallback = replace(fallback, bind=profile.bind)
                     by_name[name] = fallback
@@ -901,6 +903,7 @@ class ProfileStore:
                     # or mis-chained PARENT from rendering as a deliberate
                     # lockdown, which is the same symptom as an unparseable file.
                     fallback_stems.add(name)
+                    fallback_causes[name] = cause
                 else:
                     by_name[name] = compose_profiles(parent, profile)
                     if profile.extends in fallback_stems:
@@ -908,6 +911,9 @@ class ProfileStore:
                         # that parent's fallback controls: report it as one too, or
                         # ``policy validate`` would print this child as OK.
                         fallback_stems.add(name)
+                        fallback_causes[name] = (
+                            f"it extends {profile.extends!r}, which failed to load"
+                        )
         # Build the bind index.  Last writer wins on a duplicate bind, logged.
         for name, profile in by_name.items():
             if profile.bind is not None:
@@ -940,6 +946,7 @@ class ProfileStore:
                 by_bind=by_bind,
                 unrecoverable=unrec,
                 fallback_profiles=frozenset(fallback_stems),
+                fallback_causes=fallback_causes,
                 unreadable_files=frozenset(unreadable_files),
                 loaded=True,
             ),
@@ -1099,6 +1106,33 @@ def fallback_profile_names() -> "frozenset[str]":
     if not _store().resolved():
         return frozenset()
     return _store().snapshot().fallback_profiles
+
+
+def fallback_profile_cause(name: str) -> str:
+    """Why profile *name* runs as the fallback, in plain words, or "" when it does not.
+
+    For the operator's ``kirocrew policy`` output only, never a refusal reason (see
+    ``_Snapshot.fallback_causes``). Fail-quiet like :func:`fallback_profile_names`.
+    """
+    if not _store().resolved():
+        return ""
+    return _store().snapshot().fallback_causes.get(name, "")
+
+
+def profile_load_failed() -> bool:
+    """Whether a present profile, or the profiles dir, could not be loaded.
+
+    True for any fallback substitution or unrecoverable file, including one whose
+    bind was lost with it, so no surface resolves to it and its pins are unknown.
+    Off the event loop the store is refreshed first, as ``resolve_active_scope``
+    does, and a store that cannot be resolved counts as failed. On the loop only
+    the published snapshot is read, so the loop never walks the profiles dir.
+    """
+    store = _store()
+    if not _on_event_loop() and not store.resolved():
+        return True
+    snap = store.snapshot()
+    return bool(snap.fallback_profiles or snap.unrecoverable)
 
 
 def unknown_profile_scopes() -> "Dict[str, Tuple[str, ...]]":

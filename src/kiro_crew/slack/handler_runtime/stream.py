@@ -601,7 +601,7 @@ class _AnswerStream:
         if not self.stream_ts:
             return True
         if self.channel_activation == ACTIVATION_REVIEW:
-            return True  # Suppress streaming text in review mode
+            return True
         safe = self.redactor.feed(text)  # redacts the confirmed-safe prefix internally
         if not safe:
             return True  # whole delta withheld (partial credential) — nothing to send yet

@@ -18,6 +18,8 @@ _SKIPPED_READ_SETS = (
     ("kiro_crew.skills_review", "_UNREADABLE_PENDING_LOGGED"),
     ("kiro_crew.subagent_persistence_tombstones", "_UNREADABLE_PRIOR_LOGGED"),
     ("kiro_crew.hooks", "_VALIDATED_READ_REFUSALS_LOGGED"),
+    # A saved prompt read as UTF-8 that is UTF-16 or UTF-32 is warned about once per file.
+    ("kiro_crew.quick_prompts", "_WARNED_WIDE"),
     # A project hook-file cap is reported once per folder and file-name list.
     ("kiro_crew.agent_sdk.project_hook_files", "_truncation_audited"),
 )

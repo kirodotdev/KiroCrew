@@ -24,6 +24,7 @@ import { i18nT } from '../../i18n/t'
 import { toggleAppNavHidden, useAppNavHidden } from '../../lib/appNavHidden'
 import { BUILTIN_SURFACE_NAV } from '../../surfaces/surfaceData'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
+import { saveFailureText } from '../../api/apiError'
 
 /** The config path this row writes; the rail's Channels row reads the same one. */
 export const CHANNELS_SWITCH = BUILTIN_SURFACE_NAV.channels.configSwitch
@@ -44,7 +45,7 @@ export function ChannelsSetting() {
     path: () => CHANNELS_SWITCH,
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as ChannelsCfg, CHANNELS_SWITCH, value),
-    onFailure: () => setError(i18nT('pages.settings.displayPanel.channels_save_failed')),
+    onFailure: (err: unknown) => setError(saveFailureText(err, i18nT('pages.settings.displayPanel.channels_save_failed'))),
     onSupersede: () => setError(null),
   }))
   const unpinned = useAppNavHidden().has(BUILTIN_SURFACE_NAV.channels.navId)

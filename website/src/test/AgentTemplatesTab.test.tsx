@@ -118,8 +118,8 @@ function renderTab() {
 const EDITOR_CHAIN_TIMEOUT_MS = 5000
 const EDITOR_CHAIN = { timeout: EDITOR_CHAIN_TIMEOUT_MS }
 
-/** The six background-subagent refs the one-click button adds, in order. */
-const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'].map(t => `@kirocrew-core/${t}`)
+/** The seven background-subagent refs the one-click button adds, in order. */
+const SPAWN_FAMILY = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'].map(t => `@kirocrew-core/${t}`)
 
 const option = (name: string) => screen.getByRole('option', { name: new RegExp(`^${name}\\b`) })
 

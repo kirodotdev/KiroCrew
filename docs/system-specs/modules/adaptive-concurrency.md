@@ -55,6 +55,7 @@ writes the effective cap, and the controller's own sampling is unchanged.
 | `adaptive/signals.py` | `Sample` (one observation), `Thresholds`, `SpawnGateStats` (typed `stats.admission.spawn_gate`), and the pure `classify(sample, thresholds) -> PressureReport`. |
 | `adaptive/policy.py` | `AdaptivePolicy` -- the deterministic AIMD state machine over two tracks (execution cap, spawn-gate capacity). `PolicyParams`, `Decision`, `params_from_config`. No clock, no I/O. |
 | `adaptive/controller.py` | `AdaptiveController` -- the gateway-loop task: samples the host off-loop, feeds the policy, applies decisions through `SubagentManager.set_effective_cap` and `GatewayManager.set_spawn_capacity`, exposes `state()`, and the process registry `register/current/current_state` that `resource_status` reads. |
+| `adaptive/busy.py` | `LoopBusySampler` -- the daemon thread the controller arms before each sleep; if the controller has not woken by that deadline, it reads the loop thread's frame once and names the code running there (see *Visibility*). |
 
 ## Signals
 

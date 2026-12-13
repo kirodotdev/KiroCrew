@@ -66,7 +66,17 @@ class _ConvEntry:
     gen: int = 0
     awaiting_compact: bool = False
     last_active: float = 0.0
+    #: When the last turn ended (:meth:`ConversationState.record_turn_end`), 0.0 if never.
+    turn_ended: float = 0.0
     bucket: Hashable = None
+
+
+def _rotates(s: _ConvEntry, now: float, *, idle_minutes: int, daily_reset_hour: int) -> bool:
+    """The idle window runs from the later of the last message and the last turn end."""
+    idle_since = max(s.last_active, s.turn_ended) if s.last_active > 0 else 0.0
+    return should_rotate_generation(
+        idle_since, now, idle_minutes=idle_minutes
+    ) or should_rotate_generation(s.last_active, now, daily_reset_hour=daily_reset_hour)
 
 
 @dataclass
@@ -135,11 +145,14 @@ class ConversationState(Generic[K]):
     def maybe_rotate(
         self, key: K, now: float, *, idle_minutes: int = 0, daily_reset_hour: int = -1
     ) -> bool:
-        """Advance the generation on an idle/daily boundary, then record activity."""
+        """Advance the generation on an idle/daily boundary, then record activity.
+
+        The idle window runs from the later of the last message and the last turn
+        end, so a turn that outlasts the window does not leave its conversation
+        idle the moment it answers. The daily boundary reads the last message only.
+        """
         s = self._get(key)
-        rotate = should_rotate_generation(
-            s.last_active, now, idle_minutes=idle_minutes, daily_reset_hour=daily_reset_hour
-        )
+        rotate = _rotates(s, now, idle_minutes=idle_minutes, daily_reset_hour=daily_reset_hour)
         if rotate:
             self._pins.pop(key, None)
             s = self._get(key)
@@ -147,6 +160,24 @@ class ConversationState(Generic[K]):
             s.awaiting_compact = False
         s.last_active = now
         return rotate
+
+    def would_rotate(
+        self, key: K, now: float, *, idle_minutes: int = 0, daily_reset_hour: int = -1
+    ) -> bool:
+        """Whether :meth:`maybe_rotate` at *now* would advance *key*; records nothing."""
+        return _rotates(
+            self._get(key), now, idle_minutes=idle_minutes, daily_reset_hour=daily_reset_hour
+        )
+
+    def record_turn_end(self, key: K, now: float) -> None:
+        """Record that *key*'s turn ended at *now*; only the idle window reads it.
+
+        Touches an existing entry only, so it calls no seed or bucket hook and
+        cannot fail a turn; a conversation ``maybe_rotate`` never saw is skipped.
+        """
+        entry = self._state.get(key)
+        if entry is not None:
+            entry.turn_ended = max(entry.turn_ended, now)
 
     def current_gen(self, key: K) -> int:
         return self._get(key).gen

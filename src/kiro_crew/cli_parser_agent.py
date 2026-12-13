@@ -18,7 +18,7 @@ import argparse
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
-from kiro_crew.cli_arg_types import non_negative_int, positive_int
+from kiro_crew.cli_arg_types import interval_secs, non_negative_int, positive_int
 from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_MAX,
@@ -67,6 +67,7 @@ Examples:
   kirocrew chat                      # Interactive mode
   kirocrew chat -m 'check my CRs'    # Single message
   git diff | kirocrew chat -m -      # Single message read from stdin
+  kirocrew chat -m 'hi' --json       # Its result as one JSON line, for scripts
   kirocrew chat --model claude-opus  # Use specific model
   kirocrew chat --continue           # Reopen your last chat in this directory
   kirocrew chat --resume ID          # Reopen the chat --list shows with this id
@@ -173,10 +174,10 @@ Tool permission prompt (same keys as kiro-cli chat):
         help="Wall-clock cap (exit 4); default 6 hours, 0 turns it off",
     )
     headless.add_argument(
-        "--budget", type=float, default=0, metavar="CREDITS", help="Kiro credit cap (exit 5)"
+        "--budget", type=float, default=None, metavar="CREDITS", help="Kiro credit cap (exit 5)"
     )
     headless.add_argument(
-        "--json", action="store_true", help="Print the run's result as one JSON object"
+        "--json", action="store_true", help="Print the result as one JSON object (also with -m)"
     )
     headless.add_argument(
         "--keep-open",
@@ -184,6 +185,14 @@ Tool permission prompt (same keys as kiro-cli chat):
         action="store_true",
         help="On a done run, stop the chat's automation but leave it open, so a later "
         "--continue-slot run can send it the next turn",
+    )
+    headless.add_argument(
+        "--detach",
+        action="store_true",
+        help="Start the run, wait until its first turn has started, print the chat and exit 0. "
+        "The run then belongs to the gateway, like a chat opened in the dashboard: nothing "
+        "stops it when the CLI exits, and you stop it from the dashboard. Takes no "
+        "--until-done, --idle-grace, --timeout, --budget, --keep-open or --continue-slot",
     )
     headless.add_argument(
         "--continue-slot",
@@ -268,7 +277,9 @@ Examples:
         "for a --command job it is recorded but not used.",
     )
     cron_add_schedule = cron_add.add_mutually_exclusive_group()
-    cron_add_schedule.add_argument("--every", type=int, help="Interval in seconds")
+    cron_add_schedule.add_argument(
+        "--every", type=interval_secs, help="Interval in seconds, or with a unit: 90s, 30m, 1h, 1d"
+    )
     cron_add_schedule.add_argument(
         "--cron", dest="cron_expr", help='Cron expression (e.g. "0 9 * * MON-FRI")'
     )
@@ -451,7 +462,12 @@ Examples:
     cron_update.add_argument("job_id", help="Job ID to update")
     cron_update.add_argument("--name", help="New job name")
     cron_update.add_argument("--message", help="New message")
-    cron_update.add_argument("--every", type=int, dest="every_secs", help="New interval in seconds")
+    cron_update.add_argument(
+        "--every",
+        type=interval_secs,
+        dest="every_secs",
+        help="New interval in seconds, or with a unit: 90s, 30m, 1h, 1d",
+    )
     cron_update.add_argument(
         "--timeout-secs",
         type=int,
@@ -1045,6 +1061,7 @@ def register_memory_parser(sub: _Commands) -> None:
     mem_backup.add_argument(
         "--keep", type=positive_int, default=None, help="How many backups to keep per store"
     )
+    mem_backup.add_argument("--store", default=None, help="Back up only this store")
     mem_backups = mem_sub.add_parser("backups", help="List memory backups, newest first")
     mem_backups.add_argument("--store", default=None, help="Only this store")
     mem_restore = mem_sub.add_parser("restore", help="Restore a memory store from a backup")
@@ -1238,9 +1255,11 @@ def register_memory_parser(sub: _Commands) -> None:
         choices=[
             "lesson_tier_policy",
             "fact_origin_gate",
+            "pref_kind_routing",
             "member_lesson_dedup",
             "dream",
             "inject_lessons_per_turn",
+            "lesson_triggers",
             "lesson_topic_index",
         ],
         help="Only this stage, with its counts by day",

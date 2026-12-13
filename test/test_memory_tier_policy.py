@@ -287,8 +287,8 @@ def test_the_log_counts_by_mode_and_keeps_ids_only_in_shadow(tmp_path) -> None:
         ("pass", "<0.4"),
     ]
     assert all(set(i) - {"support"} == {"key", "path", "rules", "at", "quote"} for i in ids)
-    assert all(i["at"] == _T0.isoformat() and i["rules"] == 2 for i in ids)
-    assert log[mtp.RULES_VERSION_KEY] == "2"
+    assert all(i["at"] == _T0.isoformat() and i["rules"] == 3 for i in ids)
+    assert log[mtp.RULES_VERSION_KEY] == "3"
     assert log[mtp.RULES_CHANGED_KEY] == _T0.isoformat()
     text = json.dumps(log, ensure_ascii=False)
     assert QUOTE not in text and GUESSED["rule"] not in text and UNBACKED["user_quote"] not in text

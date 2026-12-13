@@ -10,6 +10,9 @@ The danda and double danda ``।॥`` and the Urdu full stop ``۔`` end a senten
 whitespace after a Latin mark, it needs it after these too, and a quote or bracket
 after one is read as it is after a Latin mark. The CJK ``。！？`` and the half-width
 ``｡`` are written with no space after them, so they end a sentence whatever follows.
+
+A line break ends a sentence at every check too, with or without a mark before it;
+each check spells it ``\\n`` in its own regex, so a lone carriage return is no break.
 """
 
 from __future__ import annotations

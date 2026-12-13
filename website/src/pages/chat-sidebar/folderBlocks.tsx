@@ -3,7 +3,7 @@
  *  sorted and dormant rows and the hidden-folder reveal, and the folder-scoped
  *  create-failure notice. Built once per shell render (`createFolderBlocks`). */
 import { Fragment } from 'react'
-import { X, Eye, EyeOff, FolderPlus, FolderX, XCircle, MessageSquare, MessageSquarePlus, Plus, Pencil, Pin, PinOff, Link2, MoreVertical, Settings } from 'lucide-react'
+import { X, Eye, EyeOff, FolderPlus, FolderX, XCircle, MessageSquare, MessageSquarePlus, Plus, Pencil, Pin, PinOff, Link2, MoreVertical, Settings, TextSearch } from 'lucide-react'
 import { FolderBody } from '../../components/FolderBody'
 import { FolderRail } from '../../components/FolderRail'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -50,7 +50,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     searchRanked, setEditName, setEditScope, setEditingId, setFolderCleanupRoot, setFolderCloseAllRoot, setFolderCreateError, setFolderModal, setFolderOfflineNotice, sidebarRows,
     slotFilter, slotFolders, splitStale, staleExpanded, startsAutomaticSection, suppressMenuRestore, kindSections,
     toggleCollapse, toggleFolderFilter, toggleReveal, unreadSet, updateFolderMutation,
-    conductorExpanded, subagentApprovalCounts } = shell
+    conductorExpanded, subagentApprovalCounts, searchScope } = shell
   /** The signals a folded crew's line reads: the same ones each worker's own row
    *  renders from, so the line and the rows it stands for agree. */
   /** Whether the person's menu on *folder* is its Delete-only menu: an empty
@@ -343,6 +343,9 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
         {privateChatRows}
         {/* Sessions closed from this folder, read when the submenu opens. */}
         <FolderRecentlyClosedSubmenu variant={variant} folderId={folder.id} testId={tid('recently-closed')} />
+        <Item data-testid={tid('search-in')} onClick={() => { suppressMenuRestore(); searchScope.scopeTo(folder.id) }}>
+          <TextSearch size={13} /> {i18nT('pages.chatSidebar.search_in_folder')}
+        </Item>
         <Separator />
         {/* Re-parent: move this folder under another folder or back to the
          *  top level. Self + descendants are excluded (cycle guard). */}

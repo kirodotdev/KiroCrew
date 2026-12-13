@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from kiro_crew.slack.gateway import (
         STEP_LIMIT_WHAT,
+        STOP_CLASS_CANCELLED,
+        STOP_CLASS_STALLED,
         STOP_REASON_MAX_TOKENS,
         STOP_REASON_MAX_TURN_REQUESTS,
         STOP_REASON_REFUSAL,
@@ -351,12 +353,14 @@ def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
     """Why a cron agent turn did not finish, or ``""`` when it did.
 
     ``stream_and_collect`` returns the text of a turn the engine ended at its
-    request cap (``max_turn_requests``), its output cap (``max_tokens``) or on a
-    ``refusal``, as it does for a finished one. The classifier every completion
-    consumer shares classes those ``failed``, and so does this: the reason is
-    the failed run's ``last_error``, its alert and the line put in front of its
-    result. Every other class keeps its own handling, so ``succeeded`` and
-    ``cancelled`` stay clean runs here.
+    request cap (``max_turn_requests``), its output cap (``max_tokens``), on a
+    ``refusal``, or because the tool-stall watchdog cancelled a call that hung
+    (``error: tool stall``), as it does for a finished one. The classifier every
+    completion consumer shares classes the first three ``failed`` and the stall
+    ``stalled``. A cron turn has no continue-nudge of its own, so a stall that
+    reaches it is as final as a failed stop: the reason is the failed run's
+    ``last_error``, its alert and the line put in front of its result. Only
+    ``succeeded`` and ``cancelled`` stay clean runs here.
 
     *teardown* is ``CronService.run_teardown`` for the job. A run a cancel or
     the reaper already took is theirs to record: its completion (an
@@ -364,7 +368,7 @@ def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
     as a failure, and the run ends as it does today.
     """
     stop = classify_stop_reason(stop_reason)
-    if teardown in ("cancelled", "reaped") or not stop.is_terminal_failure:
+    if teardown in ("cancelled", "reaped") or stop.is_success or stop.name == STOP_CLASS_CANCELLED:
         return ""
     if stop.stop_reason == STOP_REASON_MAX_TURN_REQUESTS:
         why = f"it hit {STEP_LIMIT_WHAT}"
@@ -372,6 +376,8 @@ def _cron_stopped_early(stop_reason: str | None, *, teardown: str = "") -> str:
         why = "the reply hit the model's output length limit"
     elif stop.stop_reason == STOP_REASON_REFUSAL:
         why = "the model refused to go on"
+    elif stop.name == STOP_CLASS_STALLED:
+        why = "a tool call hung and the tool-stall watchdog ended it"
     else:
         why = "the engine ended it"
     return (
@@ -399,6 +405,34 @@ def _dedup_text(result_text: str, tally: _GateTally, *, empty_reply: bool) -> st
     if not empty_reply:
         return result_text
     return result_text.replace(tally.empty_reply_placeholder(), tally.empty_reply_dedup_text(), 1)
+
+
+def _cron_quiet_end(
+    *,
+    empty_reply: bool,
+    directives: set[str],
+    tally: _GateTally,
+    stopped_early: str,
+    directive_refusals: list[str],
+) -> bool:
+    """Whether this run ended quietly: ``nothing_to_do`` and no reply text.
+
+    A worker turn's quiet end (``mate_thread_wakes.note_turn_end``), for a cron
+    run: the reply was empty (*empty_reply*, recorded where the placeholder is
+    substituted) and the turn completed a ``nothing_to_do`` call (*directives*,
+    named by the call's identity, never by its text). A run with something
+    else to say is not quiet even then: one stopped early, one whose
+    person-only directive was refused, and one with a call the gate refused or
+    left unresolved, because the result names each of those.
+    """
+    return (
+        empty_reply
+        and "nothing_to_do" in directives
+        and not stopped_early
+        and not directive_refusals
+        and not tally.refused
+        and not tally.unresolved
+    )
 
 
 def _result_hash(text: str) -> str:

@@ -13,6 +13,7 @@ and read what is left: the store, the history row, the notice and the next start
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 
 import pytest
@@ -442,3 +443,48 @@ def test_a_marker_the_previous_image_of_this_process_wrote_reads_as_gone(
 
     assert marker.owner_alive() is False
     assert [m.path for m in cron_inflight.abandoned_markers(tmp_path)] == [marker.path]
+
+
+def _write_older_build_marker(base_dir, job_id: str, name: str) -> None:
+    """The marker a build without the image id wrote in this process: the same pid,
+    PID domain and start id, and no ``image`` field."""
+    cron_inflight.write_marker(base_dir, job_id, name, run="tok1")
+    path = cron_inflight.marker_path(base_dir, job_id, "tok1")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["image"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_a_marker_an_older_build_of_this_process_wrote_reads_as_gone(tmp_path) -> None:
+    """The in-app update that installed this image ran in the older build and kept the
+    pid, so its marker names this very process with no image id at all."""
+    _write_older_build_marker(tmp_path, "abc123", "job")
+    (marker,) = cron_inflight.read_markers(tmp_path)
+    assert marker.image is None
+
+    assert marker.owner_alive() is False
+    assert cron_inflight.running_since_by_job(tmp_path) == {}
+    assert [m.path for m in cron_inflight.abandoned_markers(tmp_path)] == [marker.path]
+
+
+@pytest.mark.asyncio
+async def test_the_next_start_files_a_run_an_older_build_of_this_process_left(tmp_path) -> None:
+    """The older build's restart cut a started one-shot and left its marker: this
+    image's start files the run, parks the one-shot and tells once."""
+    svc = CronService(base_dir=tmp_path)
+    job = await svc.add_job_async(
+        "release-step", "run the release step", at_ts=_SLOT, delete_after_run=True
+    )
+    _write_older_build_marker(tmp_path, job.id, job.name)
+
+    ran, notices, nxt = await _next_start(tmp_path)
+    try:
+        rows = await _rows(nxt, job.id)
+        stored = nxt.get_job(job.id)
+    finally:
+        await finished(nxt.stop(), what="the next start's stop()")
+    assert ran == [], "the cut one-shot's payload ran again"
+    assert stored is not None and stored.enabled is False and stored.auto_paused is True
+    assert [r["status"] for r in rows] == ["cancelled"]
+    assert len(notices.sent) == 1 and notices.sent[0][0] == job.id
+    assert cron_inflight.abandoned_markers(tmp_path) == []

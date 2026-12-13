@@ -84,6 +84,9 @@ class LiveApproval:
     reason: str
     arguments: str
     client_id: str | None
+    #: The tool's name as the engine's trusted identity gave it, or ``""``. ``tool``
+    #: falls back to the call's title, which the model can write.
+    tool_name: str = ""
 
 
 def _cut(value: object, limit: int) -> str:
@@ -155,6 +158,7 @@ def live_approvals(state: Any) -> list[LiveApproval]:
                     reason=_cut(meta.get("tool_purpose"), REASON_MAX),
                     arguments=_cut(meta.get("tool_input"), ARGUMENTS_MAX),
                     client_id=_app_of(slot),
+                    tool_name=_cut(meta.get("tool_name"), TOOL_MAX),
                 )
             )
     return live
@@ -237,6 +241,7 @@ class ApprovalIndex:
                 "instance": "",
                 "request_id": "",
                 "tool": "",
+                "tool_name": "",
                 "reason": "",
                 "arguments": "",
                 "client_id": None,
@@ -377,6 +382,7 @@ class ApprovalIndex:
                 "instance": target[2],
                 "request_id": item.request_id,
                 "tool": item.tool,
+                "tool_name": item.tool_name,
                 "reason": item.reason,
                 "arguments": item.arguments,
                 "client_id": item.client_id,
@@ -604,7 +610,7 @@ async def read_approval(request: web.Request) -> web.Response:
     return web.json_response(body)
 
 
-def _answer(state: Any, request: web.Request, record: dict[str, Any], allow: bool) -> bool:
+def _answer(state: Any, request: web.Request | None, record: dict[str, Any], allow: bool) -> bool:
     """Answer the request *record* names, if it is still the one waiting.
 
     Run on the event loop with no await, so the request checked is the request
@@ -649,7 +655,7 @@ def _answer(state: Any, request: web.Request, record: dict[str, Any], allow: boo
 
 async def stop_turn_refusing_its_approvals(
     state: Any,
-    request: web.Request,
+    request: web.Request | None,
     slot_key: str,
     stop: Callable[[], Awaitable[Any]],
     refused: Callable[[ApprovalIndex, dict[str, Any]], None] | None = None,

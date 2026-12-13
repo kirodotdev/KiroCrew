@@ -5,6 +5,8 @@ restart's ``exec`` skips every cleanup hook while keeping the pid, so the same s
 is registered with :mod:`kiro_crew.pre_exec_stops` too; the cleanup hook
 unregisters it. Nothing starts the child here: it starts on the first desktop call.
 No pid is ever killed by number: a child whose gateway died exits on stdin EOF.
+The same stop releases the display-awake hold (:mod:`..display_awake`), whose
+helper follows this pid too.
 """
 
 from __future__ import annotations
@@ -19,8 +21,16 @@ PRE_EXEC_NAME = "Computer Use driver"
 
 
 async def _stop() -> None:
+    from kiro_crew.computer_use import display_awake
     from kiro_crew.computer_use.driver_runtime import supervisor
 
+    # First: the display helper follows this pid, which an in-place restart keeps,
+    # while the driver child exits on stdin EOF anyway. A driver stop that waits
+    # out a long desktop call must not leave the display held past the exec.
+    try:
+        await asyncio.to_thread(display_awake.stop_shared)
+    except Exception:  # noqa: BLE001 - a stop that fails must not block shutdown
+        logger.debug("computer-use display-awake stop failed", exc_info=True)
     try:
         await asyncio.to_thread(supervisor.stop_shared)
     except Exception:  # noqa: BLE001 - a stop that fails must not block shutdown

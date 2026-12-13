@@ -438,7 +438,7 @@ def _report_kas_backend(issues: list[str]) -> None:
         help_text = _kas_relay_help(binary)
         known = help_text is not None
         gap = kas_engine_gap(help_text) if help_text is not None else None
-    if not pick or offers_kas is True:
+    if not pick or (offers_kas is True and _kas_selectable()):
         _report_kas_spec_permissions(issues)
         _report_kas_tool_vocabulary(issues)
     if not known:

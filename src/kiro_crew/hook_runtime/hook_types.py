@@ -290,8 +290,11 @@ class HooksConfig:
     auto_replies: list[AutoReplyHook] = field(default_factory=list)
     transforms: list[TransformHook] = field(default_factory=list)
     context_rules: list[ContextRule] = field(default_factory=list)
-    # User-configurable denied-command opt-out state (Settings > Security),
-    # persisted nested under the ``hooks.denied_commands`` sub-object.
+    # User-configurable denied-command state (Settings > Security), persisted in the
+    # keystone ``denied_commands.json``. A built-in rule ships off: it is enforced
+    # only while its id is in ``enabled_ids`` (and not in ``disabled_ids``, with
+    # ``disable_all`` false) or a governance pin names it.
+    denied_commands_enabled_ids: list[str] = field(default_factory=list)
     denied_commands_disabled_ids: list[str] = field(default_factory=list)
     denied_commands_disable_all: bool = False
     denied_commands_user_added: list[UserDeniedPattern] = field(default_factory=list)
@@ -436,6 +439,12 @@ class HooksConfig:
         if not isinstance(raw_disabled_ids, list):
             raw_disabled_ids = []
         disabled_ids = [str(i) for i in raw_disabled_ids if isinstance(i, str) and i]
+        # Fail safe toward the default: anything but a list of non-empty strings
+        # turns nothing on.
+        raw_enabled_ids = dc.get("enabled_ids", [])
+        if not isinstance(raw_enabled_ids, list):
+            raw_enabled_ids = []
+        enabled_ids = [str(i) for i in raw_enabled_ids if isinstance(i, str) and i]
         return cls(
             auto_approve_tools=merged_approve,
             auto_approve_tool_identities=_str_list(data.get("auto_approve_tool_identities", [])),
@@ -463,10 +472,11 @@ class HooksConfig:
             auto_replies=auto_replies,
             transforms=transforms,
             context_rules=context_rules,
+            denied_commands_enabled_ids=enabled_ids,
             denied_commands_disabled_ids=disabled_ids,
             # Fail safe: a malformed ``disable_all`` (incl. the string "false",
             # which is truthy under plain bool()) must NOT silently disable every
-            # built-in protection — unknown junk defaults to False (denies stay on).
+            # built-in rule the owner turned on — unknown junk defaults to False.
             denied_commands_disable_all=_coerce_bool(dc.get("disable_all", False), default=False),
             denied_commands_user_added=user_added,
         )
@@ -507,8 +517,9 @@ class HooksConfig:
         }
 
     def denied_commands_state(self) -> dict:
-        """The opt-out state as the keystone ``denied_commands.json`` object."""
+        """The denied-command state as the keystone ``denied_commands.json`` object."""
         return {
+            "enabled_ids": list(self.denied_commands_enabled_ids),
             "disabled_ids": list(self.denied_commands_disabled_ids),
             "disable_all": self.denied_commands_disable_all,
             "user_added": [p.to_dict() for p in self.denied_commands_user_added],

@@ -99,8 +99,8 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
     """
     servers: dict[str, Any] = {}
     try:
-        # Imported lazily: kiro_crew.apps imports back into agent/security, so a
-        # module-level import here would close a cycle.
+        # Imported lazily: kiro_crew.apps imports back into agent/security (an import cycle).
+        from kiro_crew.apps import bridges as app_bridges
         from kiro_crew.apps.bridges import is_app_backend_mcp_url, registered_app_mcp_servers
         from kiro_crew.apps.manager import get_app_manifest, is_app_enabled, list_apps
     except Exception:  # noqa: BLE001 — apps subsystem unavailable
@@ -147,7 +147,7 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
                         continue
                     chosen = dict(spec)
                 else:
-                    chosen = dict(spec)  # stdio/command: nothing to resolve
+                    chosen = app_bridges.with_app_mcp_env(name, spec)  # as _register_mcp_servers
                 servers[ref] = auto_approve._ceiling_filtered_spec(ref, chosen, audit=audit)
         except Exception:  # noqa: BLE001 — one bad app must not poison the rest
             agent_mod.logger.warning("Skipping MCP servers for app %s (manifest error)", name)

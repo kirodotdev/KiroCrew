@@ -17,6 +17,7 @@ export interface CardQuestion {
   header?: string
   options: Array<{ label: string; description?: string }>
   multiSelect?: boolean
+  choicesOnly?: boolean
 }
 
 export type NeedsMeAsk =

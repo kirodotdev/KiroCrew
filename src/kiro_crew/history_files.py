@@ -533,9 +533,10 @@ def archive_segments_of(adir: Path, stem: str) -> list[Path]:
 
     Globs ``<stem>__*.jsonl`` and keeps what the glob matched, under the OS's
     case and suffix rule, except a name whose LAST delimiter is not right after
-    *stem*, which belongs to a longer stem such as ``<stem>__more``. The list is
-    built here, so any ``OSError`` the glob raises surfaces from this call,
-    inside the caller's own handler.
+    *stem*, which belongs to a longer stem such as ``<stem>__more``.
+    ``Path.glob`` yields nothing for a folder it cannot list, so such a folder
+    yields no segments here; a caller that must tell the two apart uses
+    :func:`archive_segments_listed`.
     """
     kept = []
     for p in adir.glob(f"{stem}{ARCHIVE_SEGMENT_DELIMITER}*.jsonl"):
@@ -548,7 +549,9 @@ def archive_segments_of(adir: Path, stem: str) -> list[Path]:
 
 
 def archive_segments_listed(adir: Path, stem: str) -> list[Path]:
-    """The segments of transcript *stem* in *adir*, for a delete: an unreadable folder raises.
+    """The segments of transcript *stem* in *adir*, for a delete or a rotated read.
+
+    An unreadable folder raises.
 
     :func:`archive_segments_of` globs, and ``Path.glob`` yields nothing for a
     directory it cannot list, which a delete would read as "no segments" and

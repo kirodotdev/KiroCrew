@@ -66,9 +66,9 @@ def test_the_pin_free_set_omits_it(monkeypatch) -> None:
 
 
 def test_a_rule_the_user_still_enforces_appears_in_both(monkeypatch) -> None:
-    """Without an opt-out there is no provenance question to answer."""
+    """A rule the owner turned on is theirs as well as the pin's: no provenance question."""
     monkeypatch.setattr(security, "pinned_builtin_command_ids", lambda: {_PINNED_ID})
-    mgr = HookManager()
+    mgr = HookManager(HooksConfig(denied_commands_enabled_ids=[_PINNED_ID]))
 
     pattern = _pattern_of(_PINNED_ID)
     assert pattern in mgr.effective_denied_regexes()

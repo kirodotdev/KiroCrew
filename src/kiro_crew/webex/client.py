@@ -734,7 +734,10 @@ class WebexClient:
                 reason = "server closed connection immediately"
 
             attempt += 1
-            delay = min(1.0 * (2 ** (attempt - 1)), 60.0)
+            # The exponent is capped before the power is taken: past 1,024 failures
+            # ``2 ** (attempt - 1)`` does not fit a float, and the OverflowError
+            # would end this loop.
+            delay = min(1.0 * (2 ** min(attempt - 1, 16)), 60.0)
             self.last_error = str(reason)[:120]
             self._notify_state(False, self.last_error)
             logger.warning("Webex WS disconnected (%s), reconnect in %.1fs", reason, delay)

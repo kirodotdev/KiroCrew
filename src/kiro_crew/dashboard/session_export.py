@@ -86,7 +86,7 @@ from aiohttp import hdrs, web
 
 from kiro_crew.config.loader import _raw_config
 from kiro_crew.dashboard.chat_utils import slot_history_key
-from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+from kiro_crew.dashboard.handlers.source_providers import owner_view_for_request
 from kiro_crew.dashboard.session_markdown import (
     MARKDOWN_FILE_SUFFIX,
     write_markdown_file,
@@ -490,8 +490,8 @@ async def api_chat_slot_export(request: web.Request) -> web.StreamResponse:
                 and _export_layer_b_permitted()
                 and _export_layer_b_requested(request)
                 # The raw model context, never redacted: the machine owner's alone,
-                # as everything unredacted is.
-                and is_host_owner_dashboard_request(request)
+                # as everything unredacted is (never through the pane relay).
+                and owner_view_for_request(request)
             ),
         )
     except TranscriptBusy:

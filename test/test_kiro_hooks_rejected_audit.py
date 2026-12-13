@@ -8,7 +8,10 @@ them, so a refused matcher is never written as ``command=``.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 from redaction_structured_cases import github_classic
 
 import kiro_crew.agent as agent_mod
@@ -16,7 +19,11 @@ from kiro_crew.agent_materialization.kiro_hooks import (
     _MAX_HOOK_NAME_LEN,
     _MAX_HOOK_PAYLOAD_LEN,
     _MAX_SPEC_HOOK_DOCUMENTS,
+    _MAX_TOTAL_USER_HOOKS,
+    _MAX_USER_HOOKS_PER_EVENT,
+    _autoimport_kiro_hooks,
     normalize_spec_hooks,
+    resolve_kiro_hooks_dir,
 )
 
 _CMD = "/usr/local/bin/guard.sh"
@@ -225,3 +232,82 @@ def test_object_form_entry_without_a_command_names_the_entry(events) -> None:
     _apply_user_kiro_hooks(config, cfg)
     rows = [e.resources for e in events if e.operation == "kiro_hooks_rejected"]
     assert "event=preToolUse field=entry value={'matcher': 'x'}" in rows, rows
+
+
+def test_an_unresolvable_hooks_dir_is_the_value(events, monkeypatch) -> None:
+    hooks_dir = Path("hooks")
+    real_resolve = Path.resolve
+
+    def _resolve(self, *args, **kwargs):
+        if self == hooks_dir:
+            raise OSError("simulated resolve failure")
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", _resolve)
+    assert _autoimport_kiro_hooks(hooks_dir) == {}
+    assert _only_row(events) == "event=autoimport field=hooks_dir value=hooks"
+    assert events[0].error == "cannot resolve hooks_dir"
+
+
+def test_an_unreadable_hooks_dir_is_the_value(events, tmp_path, monkeypatch) -> None:
+    (tmp_path / "hooks-file").write_text("x")
+    monkeypatch.chdir(tmp_path)
+    assert _autoimport_kiro_hooks(Path("hooks-file")) == {}
+    assert _only_row(events) == "event=autoimport field=hooks_dir value=hooks-file"
+    assert events[0].error == "cannot read hooks_dir"
+
+
+def test_a_refused_kiro_hooks_dir_is_the_value(events) -> None:
+    resolve_kiro_hooks_dir({"kiro_hooks_dir": "/etc"})
+    assert _only_row(events) == f"event=autoimport field=hooks_dir value={Path('/etc')}"
+    assert events[0].error == "kiro_hooks_dir outside HOME or sensitive"
+
+
+def _scripts(tmp_path: Path, count: int) -> list[dict]:
+    """*count* entries, each an executable script that passes validation."""
+    entries = []
+    for i in range(count):
+        script = tmp_path / f"h{i:02d}.sh"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+        entries.append({"command": str(script)})
+    return entries
+
+
+def _capped_rows(events: list, tmp_path: Path, limit: str, extra: object) -> list[str]:
+    """The *limit* rows written when valid hooks fill *limit* and *extra* comes next."""
+    from kiro_crew.agent import _apply_user_kiro_hooks
+
+    if limit == "per-event":
+        hooks = {"preToolUse": [*_scripts(tmp_path, _MAX_USER_HOOKS_PER_EVENT), extra]}
+    else:
+        spread = ("preToolUse", "postToolUse", "userPromptSubmit")
+        hooks = {event: [] for event in spread}
+        for i, entry in enumerate(_scripts(tmp_path, _MAX_TOTAL_USER_HOOKS)):
+            hooks[spread[i % len(spread)]].append(entry)
+        hooks["stop"] = [extra]
+    cfg = {"agent": {"kiro_hooks": hooks, "kiro_hooks_autoimport": False}}
+    _apply_user_kiro_hooks({"hooks": {}}, cfg)
+    reason = f"{limit} limit exceeded"
+    return [
+        e.resources for e in events if e.operation == "kiro_hooks_rejected" and e.error == reason
+    ]
+
+
+_LIMITS = pytest.mark.parametrize(
+    ("limit", "event"),
+    [("per-event", "preToolUse"), ("global", "stop")],
+    ids=["per-event", "global"],
+)
+
+
+@_LIMITS
+def test_a_capped_entry_that_is_not_an_object_is_the_value(events, tmp_path, limit, event) -> None:
+    rows = _capped_rows(events, tmp_path, limit, "x")
+    assert rows == [f"event={event} field=entry value=x"]
+
+
+@_LIMITS
+def test_a_capped_object_entry_still_writes_its_command(events, tmp_path, limit, event) -> None:
+    rows = _capped_rows(events, tmp_path, limit, {"command": _CMD})
+    assert rows == [f"event={event} command={_CMD}"]

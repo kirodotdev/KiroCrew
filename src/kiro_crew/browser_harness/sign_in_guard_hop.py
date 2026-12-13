@@ -29,19 +29,44 @@ logger = logging.getLogger("kiro_crew.browser_harness.sign_in_guard")
 
 #: The most sign-in steps one tab has the provider answer within the guard's
 #: ``RETRY_WINDOW_S`` (:mod:`sign_in_hop`); past it a chain that keeps coming
-#: back goes on as the browser's own. One sign-in can take several: a Microsoft 365
+#: back goes on as the browser's own, with one ``RATE_CAP`` row a window. One sign-in can take several: a Microsoft 365
 #: sign-in passes the identity provider twice, then once more for the app it opens.
 HOPS_MAX = 6
 #: The most of a page's own requests to a sign-in host one tab has the provider answer
-#: within the guard's ``RETRY_WINDOW_S`` (:data:`sign_in_hop.FETCH_METHOD`); a page
-#: asks for one result per API it calls, so more than :data:`HOPS_MAX`, but never
-#: unbounded.
+#: on one page load within the guard's ``RETRY_WINDOW_S``
+#: (:data:`sign_in_hop.FETCH_METHOD`); a page asks for one result per API it calls, so
+#: more than :data:`HOPS_MAX`, but never unbounded. A page that lands starts it again.
 FETCHES_MAX = 12
+#: The most of a tab's page requests the provider answers within the window across
+#: every load, a landing included: a page that reloads itself is not signed without
+#: bound. As many loads as :data:`HOPS_MAX` lets a sign-in chain make.
+FETCHES_WINDOW_MAX = FETCHES_MAX * HOPS_MAX
 
 
 def _guard_module() -> ModuleType:
     """The guard module, looked up at call time: it imports this one."""
     return sys.modules["kiro_crew.browser_harness.sign_in_guard"]
+
+
+def _rate_capped(guard: SignInGuard, target_id: str, host: str, via: str, now: float) -> None:
+    """A cap stopped the provider answering on *target_id*: one ``not_signed`` row with
+    ``RATE_CAP`` for that cap (*via*) per tab and *host* a window, never a URL."""
+    g = _guard_module()
+    # A page chooses the host it moves to, so a key past the window is dropped, never kept.
+    guard._capped_at = {k: t for k, t in guard._capped_at.items() if now - t < g.RETRY_WINDOW_S}
+    key = (target_id, via, host)
+    if key in guard._capped_at:
+        return
+    guard._capped_at[key] = now
+    outcome = {
+        "outcome": g.OUTCOME_NOT_SIGNED,
+        "provider": credentials.provider_name(guard.provider),
+        "host": host or "-",
+        "reason": g.RATE_CAP,
+        "via": via,
+    }
+    g._audit(outcome)
+    guard._record(target_id, outcome)
 
 
 def hop_hosts(guard: SignInGuard, target_id: str, event: Mapping[str, Any]) -> tuple[str, ...]:
@@ -72,7 +97,9 @@ def hop_hosts(guard: SignInGuard, target_id: str, event: Mapping[str, Any]) -> t
     recent = [t for t in guard._hop_times.get(target_id, []) if now - t < g.RETRY_WINDOW_S]
     guard._hop_times[target_id] = recent
     if len(recent) >= HOPS_MAX:
-        return ()  # a chain that keeps coming back: the browser's own from here
+        # A chain that keeps coming back: the browser's own from here.
+        _rate_capped(guard, target_id, host_of(url), sign_in_hop.VIA_HOP, now)
+        return ()
     recent.append(now)
     return guard._callback_hosts(target_id) if site in guard.hosts else (site,)
 
@@ -168,8 +195,8 @@ def fetch_origin(guard: SignInGuard, target_id: str, event: Mapping[str, Any]) -
     one the provider may answer (:data:`sign_in_hop.FETCH_METHOD`), else ``""``:
     sent by the page the tab shows (its ``Origin`` header names that page), asking
     for a result issued to that page's own host (:func:`sign_in_hop.issued_to`),
-    while the person does not hold the tab, at most :data:`FETCHES_MAX` asked a
-    window."""
+    while the person does not hold the tab, at most :data:`FETCHES_MAX` asked on one
+    page load a window."""
     g = _guard_module()
     request = event.get("request") or {}
     shown = guard._shown_host.get(target_id, "")
@@ -188,9 +215,13 @@ def fetch_origin(guard: SignInGuard, target_id: str, event: Mapping[str, Any]) -
     now = time.monotonic()
     recent = [t for t in guard._fetch_times.get(target_id, []) if now - t < g.RETRY_WINDOW_S]
     guard._fetch_times[target_id] = recent
-    if len(recent) >= FETCHES_MAX:
+    window = [t for t in guard._fetch_window.get(target_id, []) if now - t < g.RETRY_WINDOW_S]
+    guard._fetch_window[target_id] = window
+    if len(recent) >= FETCHES_MAX or len(window) >= FETCHES_WINDOW_MAX:
+        _rate_capped(guard, target_id, shown, sign_in_hop.VIA_FETCH, now)
         return ""
     recent.append(now)
+    window.append(now)
     return origin
 
 
@@ -265,6 +296,7 @@ def callback_hosts(guard: SignInGuard, target_id: str) -> tuple[str, ...]:
 
 __all__ = [
     "FETCHES_MAX",
+    "FETCHES_WINDOW_MAX",
     "HOPS_MAX",
     "answer_page",
     "callback_hosts",

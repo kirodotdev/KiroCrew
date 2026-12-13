@@ -74,6 +74,7 @@ __all__ = [
     "forget_cached_resolution",
     "is_auth_failure_output",
     "is_recoverable_auth_failure",
+    "is_tool_interrupted_marker",
     "kas_engine_gap",
     "kas_engine_start_verdict",
     "kas_engine_unsupported_reason",
@@ -90,6 +91,7 @@ __all__ = [
     "resolve_usable_model",
     "run_kiro_native_commands",
     "settings_default_model",
+    "strands_model_is_foreign",
     "drain_skill_view_aliases",
     "prune_skill_view_aliases_at_stop",
     "skill_view_alias_census",
@@ -127,6 +129,13 @@ def finish_suspended_spawn(process: object, pid: int, *, label: str) -> bool:
     except AcpError:
         return False
     return True
+
+
+def is_tool_interrupted_marker(chunk: str) -> bool:
+    """Whether *chunk* is the text a backend ends a turn with after interrupting its tool use."""
+    from kiro_crew.acp.client import _is_tool_interrupted_marker as _impl
+
+    return _impl(chunk)
 
 
 def provider_data_text(error: object) -> str:
@@ -426,6 +435,19 @@ def advertised_model_ids(entries: object) -> list[str]:
     from kiro_crew.acp.client import advertised_model_ids as _impl
 
     return _impl(entries)
+
+
+def strands_model_is_foreign(model_id: str) -> bool:
+    """Whether the Strands launch drops *model_id* as another harness's id.
+
+    Thin delegation to :func:`kiro_crew.acp.harness.strands.strands_model_is_foreign`,
+    so the spawn route (``dashboard/messaging_api/spawn.py``) refuses such a pin
+    through the SDK surface instead of importing the ACP layer. Function-local import
+    for the same reason as :func:`resolve_pin_spelling`.
+    """
+    from kiro_crew.acp.harness.strands import strands_model_is_foreign as _impl
+
+    return _impl(model_id)
 
 
 def pick_served_default(current: str, advertised: object) -> str:
@@ -1109,6 +1131,20 @@ def claude_adapter_disk_version() -> str:
     if not adapter_argv:
         return ""
     return _claude_adapter_installed_version(adapter_argv)
+
+
+def claude_required_run_build() -> str:
+    """The Claude Code build the installed claude-agent-acp ships, or ``""``.
+
+    The build a required run is pinned to (``harness.claude.required_run_claude_code``):
+    the SDK's native package of the exact version the adapter's manifest names.
+    ``""`` when the adapter does not resolve or ships no such build. Blocking
+    (small file reads).
+    """
+    from kiro_crew.acp.client import _resolve_claude_acp_bin
+    from kiro_crew.acp.harness.claude import required_run_claude_code
+
+    return required_run_claude_code(_resolve_claude_acp_bin()) or ""
 
 
 def claude_adapter_version_is_below_floor(version: str) -> bool:

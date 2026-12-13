@@ -17,6 +17,7 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -28,6 +29,25 @@ from kiro_crew import windows_acl
 # Each test starts with the macOS libc and libproc handle caches unbuilt and puts them
 # back after, as every test of the test_platform_compat family does (see conftest.py).
 pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
+
+
+def _route_dir_chmod(monkeypatch, action):
+    """Hand ``restrict_dir_to_owner``'s own ``os.chmod`` calls to *action*, and no others.
+
+    ``pc.os`` IS the stdlib ``os``, so a bare patch also catches every other thread's
+    chmod, the SEL writer's per-append lockdown of its log among them. A counting spy
+    counts only the calls the code under test makes (testing-conventions), so every
+    call from any other frame goes to the real ``os.chmod``.
+    """
+    real = os.chmod
+    under_test = pc.restrict_dir_to_owner.__code__
+
+    def chmod(path, mode, *args, **kwargs):
+        if sys._getframe(1).f_code is under_test:
+            return action(path, mode)
+        return real(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(pc.os, "chmod", chmod)
 
 
 class TestChmodShims:
@@ -204,9 +224,15 @@ class TestRestrictToOwnerArgvOnLinux:
         # a directory without the execute bit is not traversable at all.
         monkeypatch.setattr(pc, "IS_POSIX", True)
         monkeypatch.setattr(pc, "IS_WINDOWS", False)
+        # Loose first: an already owner-only directory takes no write at all.
+        loose = tmp_path / "loose"
+        loose.mkdir()
+        # A deliberately loose fixture under tmp_path, so the tighten has a write to make.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        os.chmod(loose, 0o755)
         modes: list[int] = []
-        monkeypatch.setattr(pc.os, "chmod", lambda p, m: modes.append(m))
-        pc.restrict_dir_to_owner(tmp_path)
+        _route_dir_chmod(monkeypatch, lambda _path, mode: modes.append(mode))
+        pc.restrict_dir_to_owner(loose)
         assert modes == [0o700], modes
 
 
@@ -722,6 +748,85 @@ class TestOwnerOnlyDaclIsIdempotent:
         # File shape, so the grants must NOT be inheritable.
         assert probed[0]["inherit"] is False
         assert probed[0]["sids"] == ("S-1-3-4", "S-1-5-21-1-2-3-1000")
+
+
+@pytest.mark.skipif(pc.IS_WINDOWS, reason="POSIX mode bits")
+class TestOwnerOnlyModeIsIdempotent:
+    """The POSIX lockdown must stat before writing, and must fail TOWARD writing.
+
+    A process the agent sandbox confines can stat the data home but not chmod it: the
+    macOS Seatbelt profile write-denies the home's own entry, a literal ancestor guard
+    of the read-only ceilings inside it. A confined child that re-applies ``0o700`` to
+    the already owner-only home therefore gets ``EPERM`` for a write that changes
+    nothing, and ``make_owner_only_dir`` logs a SECURITY warning with a traceback.
+    These pin both directions: the write is skipped only when it would change nothing,
+    and is still made in every other state.
+    """
+
+    @staticmethod
+    def _owner_only_dir(tmp_path):
+        d = tmp_path / "home"
+        d.mkdir()
+        # 0o700 is the owner-only mode under test, the restrictive one for a directory.
+        # nosemgrep: python.lang.security.audit.insecure-file-permissions.insecure-file-permissions
+        os.chmod(d, 0o700)
+        return d
+
+    @staticmethod
+    def _record_writes(monkeypatch):
+        writes: list[int] = []
+        _route_dir_chmod(monkeypatch, lambda _path, mode: writes.append(mode))
+        return writes
+
+    def test_an_owner_only_directory_is_not_rewritten(self, tmp_path, monkeypatch):
+        d = self._owner_only_dir(tmp_path)
+        writes = self._record_writes(monkeypatch)
+        pc.restrict_dir_to_owner(d)
+        assert writes == [], "an unchanged mode must not be re-applied"
+
+    @pytest.mark.parametrize("mode", [0o755, 0o750, 0o701, 0o500, 0o1700])
+    def test_any_other_mode_is_still_written(self, tmp_path, monkeypatch, mode):
+        # Exact equality, not "no group or other bits": 0o500 lacks the owner's write
+        # and 0o1700 carries the sticky bit, and the write turns both into 0o700.
+        d = tmp_path / "home"
+        d.mkdir()
+        os.chmod(d, mode)
+        writes = self._record_writes(monkeypatch)
+        pc.restrict_dir_to_owner(d)
+        assert writes == [0o700], oct(mode)
+
+    def test_a_directory_owned_by_another_account_is_still_written(self, tmp_path, monkeypatch):
+        # Another account's 0o700 is not this user's owner-only directory, so the
+        # write is made and its EPERM still reaches the caller.
+        d = self._owner_only_dir(tmp_path)
+        monkeypatch.setattr(pc, "stat_owned_by_current_user", lambda _st: False)
+        writes = self._record_writes(monkeypatch)
+        pc.restrict_dir_to_owner(d)
+        assert writes == [0o700]
+
+    def test_a_failed_stat_falls_back_to_the_write(self, tmp_path, monkeypatch):
+        # Fail-safe direction: an unanswerable stat costs the write, never a skipped
+        # lockdown, so the caller sees the chmod's own error.
+        writes = self._record_writes(monkeypatch)
+        pc.restrict_dir_to_owner(tmp_path / "missing")
+        assert writes == [0o700]
+
+    def test_make_owner_only_dir_is_quiet_when_a_needless_write_is_refused(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        # The confined child's case end to end: the home is already owner-only and
+        # every chmod of it raises EPERM, so tightening it must log nothing.
+        d = self._owner_only_dir(tmp_path)
+
+        def _refused(path, _mode):
+            raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), os.fspath(path))
+
+        _route_dir_chmod(monkeypatch, _refused)
+        with caplog.at_level(logging.WARNING, logger=pc.logger.name):
+            pc.make_owner_only_dir(d)
+        refused = [r.getMessage() for r in caplog.records]
+        assert [m for m in refused if "could not restrict directory" in m] == []
+        assert stat.S_IMODE(d.stat().st_mode) == 0o700
 
 
 class TestOwnerOnlyDaclMatchesIsConservative:

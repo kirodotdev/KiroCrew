@@ -118,6 +118,7 @@ from kiro_crew.hooks import (
     _normalize_hook_timeout,
 )
 from kiro_crew.security.paths import MAX_SCANNABLE_COMMAND_CHARS
+from kiro_crew.shell_audit_record import bundled_audit_hook_ids
 
 if TYPE_CHECKING:
     from kiro_crew.providers.mirrors.base import Concern
@@ -1070,9 +1071,16 @@ def _agent_spec_with_origin(
     # this module; resolved at call time like the other driver seams here.
     from kiro_crew.acp.kas_agents import agent_spec_absent, load_agent_spec
     from kiro_crew.acp.session_mcp import trusted_project_agent_spec
-    from kiro_crew.agent_files import is_mate_service_agent
+    from kiro_crew.agent_files import LITE_AGENT_FILENAME, is_mate_service_agent
     from kiro_crew.config.paths import spec_dir_for
 
+    if kas_folder is not None and agent_id == Path(LITE_AGENT_FILENAME).stem:
+        # On KAS (*kas_folder* is set only there) Crew sends its own template for it
+        # (``lite_spec_for_kas``), so the hooks it fires come from that template. On
+        # every other harness the session runs the file, so its hooks are read there.
+        from kiro_crew.agent import lite_spec_for_kas
+
+        return lite_spec_for_kas(), "user"
     if session_key and is_mate_service_agent(agent_id):
         from kiro_crew.mate_worker import mate_service_scope_spec
 
@@ -1198,6 +1206,7 @@ def crew_fired_spec_hooks(
     discards_mcp_oauth: bool = False,
     withholds_oauth_secret: bool = False,
     sends_oauth_secret: bool = False,
+    oauth_features: frozenset[str] = frozenset(),
     governance_session_key: str = "",
     governance_app: str | None = None,
     kas_checkout: str | None = None,
@@ -1219,7 +1228,8 @@ def crew_fired_spec_hooks(
     nothing, on any engine, from a block that names a ``clientSecret`` or keeps no
     key it can send, except that *sends_oauth_secret* (the engine announced
     ``mcpOAuthClientSecret``) lets a confidential block with a ``clientId``
-    through without its secret. *session_key*
+    through without its secret. *oauth_features* are the engine's ``oauth`` wire
+    features by version (``agent_sdk.kas_engine.oauth_version_features``). *session_key*
     reads a crewmate's worker as that session's merged spec (:func:`_agent_spec`).
     *governance_session_key* and *governance_app* are the session and app the KAS
     projection judged a ``trustedAgents`` allow for, so the notice judges it alike.
@@ -1239,12 +1249,16 @@ def crew_fired_spec_hooks(
         discards_mcp_oauth=discards_mcp_oauth,
         withholds_oauth_secret=withholds_oauth_secret,
         sends_oauth_secret=sends_oauth_secret,
+        oauth_features=oauth_features,
         session_key=governance_session_key,
         governance_app=governance_app,
     )
     # Copies, so the cached conversion keeps no origin: the same hooks can come
     # from a user-level spec in one session and a project spec in another.
-    tagged = [dataclasses.replace(h, spec_origin=origin) for h in hooks]
+    bundled = bundled_audit_hook_ids(agent_id, spec.get("hooks"), _OBJECT_EVENT_TO_HOOK_EVENT)
+    tagged = [
+        dataclasses.replace(h, spec_origin=origin, bundled_audit=h.id in bundled) for h in hooks
+    ]
     return tagged, lost, unconfirmable
 
 
@@ -1644,7 +1658,11 @@ async def turn_spec_hooks(
     session_key = provider_session_key(provider)
     # The keys the session runs without, read as the chat turn reads them.
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.agent_sdk.kas_engine import discards_mcp_oauth, sends_mcp_client_secret
+    from kiro_crew.agent_sdk.kas_engine import (
+        discards_mcp_oauth,
+        oauth_version_features,
+        sends_mcp_client_secret,
+    )
     from kiro_crew.project_hooks_consent import HookFilesUnreadable
 
     on_kas = capabilities_of(provider).backend == ACP_BACKEND_KAS  # harness-ok: kas_engine flags
@@ -1658,6 +1676,7 @@ async def turn_spec_hooks(
                 discards_mcp_oauth=on_kas and discards_mcp_oauth(provider),
                 withholds_oauth_secret=on_kas,
                 sends_oauth_secret=on_kas and sends_mcp_client_secret(provider),
+                oauth_features=oauth_version_features(provider) if on_kas else frozenset(),
                 session_key=session_key,
                 kas_checkout=kas_hook_checkout(provider) if project_hooks else None,
                 kas_folder=kas_session_folder(provider),

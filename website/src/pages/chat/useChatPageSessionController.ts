@@ -77,6 +77,8 @@ interface UseChatPageSessionControllerArgs {
   filteredSlots: ChatSlot[]
   filteredSlotsRef: MutableRefObject<ChatSlot[]>
   history: SessionInfo[]
+  /** "Open Sessions in Their Own Tab": a new chat opens its own tab too. */
+  createdChatOpensTab: boolean
   /** Whether the composer holds any non-whitespace text. A boolean, not the
    *  text: the page must not re-render per keystroke to feed this hook. */
   inputNonBlank: boolean
@@ -122,6 +124,7 @@ export function useChatPageSessionController({
   filteredSlots,
   filteredSlotsRef,
   history,
+  createdChatOpensTab,
   inputNonBlank,
   isMobile,
   locationKey,
@@ -204,7 +207,8 @@ export function useChatPageSessionController({
   // gateway can drop between renders.
   const connectedRef = useRef(connected)
   connectedRef.current = connected
-  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs)
+  const lastCreatedActivation = useAppSelector(s => s.chat.lastCreatedActivation)
+  const sessionTabs = useSessionTabs(mode, activeSlot, filteredSlots, ownsSessionTabs, lastCreatedActivation, createdChatOpensTab)
   /**
    * Every tab path that activates a session is gated on `connected`, for the
    * reason the sidebar row's own click already documents: an offline
@@ -241,7 +245,7 @@ export function useChatPageSessionController({
   tabsRef.current = sessionTabs.tabs
   /**
    * Give `key` its own tab beside the active one, unless it has one. Backs
-   * "Open Sidebar Sessions in a Session Tab": a sidebar or flyout click calls it
+   * "Open Sessions in Their Own Tab": a sidebar or flyout click calls it
    * right after dispatching `switchSlot`. The hook replaces the active tab's
    * session only from an effect that runs after this update is queued, and
    * that effect's functional update then finds `key` in the set, so the tab
@@ -1364,6 +1368,7 @@ export function useChatPageSessionController({
   // The popout's own chat once the server confirmed it was closed or deleted
   // somewhere else. The empty state shows the closed-session notice for it.
   const [ownChatClosedElsewhere, setOwnChatClosedElsewhere] = useState<string | null>(null)
+  const ownChatClosedElsewhereRef = useRef(ownChatClosedElsewhere); ownChatClosedElsewhereRef.current = ownChatClosedElsewhere
   // Only this window's own `deleteSlot` holds a key in `closingSlots`. A close
   // started here gets no notice.
   const closingSlots = useAppSelector(s => s.dashboard.closingSlots)
@@ -1421,7 +1426,9 @@ export function useChatPageSessionController({
       if (shown) lastShownLineageRef.current = slotLineage(shown)
       slotHintRef.current = null
       closedHereRef.current = null
-      setOwnChatClosedElsewhere(null)
+      // Clearing a notice that is already clear still costs the page a second
+      // render after every write to another session's row.
+      if (ownChatClosedElsewhereRef.current !== null) setOwnChatClosedElsewhere(null)
       return
     }
     // The user asked for a new chat and it is on its way. Opening another

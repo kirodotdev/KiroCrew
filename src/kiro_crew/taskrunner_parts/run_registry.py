@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -32,15 +31,12 @@ from kiro_crew.task_reporter import (
     load_checkpoint,
     save_progress,
 )
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX, _auto_approve_scope
 from kiro_crew.workflow_memory import TaskSnapshotError
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 def _home_runs_file(work_dir: Path, default: str) -> str:
@@ -252,6 +248,9 @@ def _serialize_runs(self: TaskRunner) -> str:
                             # possibly-executed step.
                             "resume_hint": t.resume_hint or "",
                             "superseded": t.superseded,
+                            # Written only when set: a passed step's work that no
+                            # commit took keeps the worktree after a restart too.
+                            **({"uncommitted_work": True} if t.uncommitted_work else {}),
                             "verification": t.verification,
                         }
                         for t in run.tasks
@@ -468,6 +467,7 @@ def _load_runs(self: TaskRunner) -> None:
                     result=t.get("result", ""),
                     resume_hint=t.get("resume_hint", ""),
                     superseded=t.get("superseded", False) is True,
+                    uncommitted_work=t.get("uncommitted_work") is True,
                     verification=str(t.get("verification", "")),
                     attempts=t.get("attempts", 1),
                     depends_on=t.get("depends_on", []),

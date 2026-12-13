@@ -228,6 +228,10 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "_stream_safe: the live log stream and its ring replay reach every dashboard-user "
             "socket, a relayed teammate's and a log-scoped app's among them"
         ),
+        "dashboard/instance_pane_body_redaction.py": (
+            "redact_body: a text or JSON body a remote crew returns through the pane relay "
+            "goes to a capability holder's browser, never the remote owner alone"
+        ),
         "dashboard/redaction_audience.py": (
             "for_socket, SseEvents and redaction_audience_middleware: what a socket, a chat "
             "SSE stream or an HTTP request the owner does not alone read receives is redacted "

@@ -19,6 +19,7 @@ import { appsMutingSessions } from '../../hooks/sessionMute'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
 import { setConfigPathValue, useOptimisticConfigPaths } from './useOptimisticConfigPaths'
+import { saveFailureText } from '../../api/apiError'
 
 type Overlay = ReturnType<typeof useOptimisticConfigPaths>
 
@@ -46,7 +47,7 @@ function AppMuteRow({
       path: () => path,
       displayValue: value => value,
       applyToCache: (cached, value) => setConfigPathValue(cached, path, value),
-      onFailure: () => onFailure(path, i18nT('pages.settings.appSessionMutes.failed_to_save', { app: name })),
+      onFailure: (err: unknown) => onFailure(path, saveFailureText(err, i18nT('pages.settings.appSessionMutes.failed_to_save', { app: name }))),
       onSupersede,
     }),
     // One save per path at a time, so two quick clicks reach the server in

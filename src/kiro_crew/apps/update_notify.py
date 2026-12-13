@@ -128,16 +128,23 @@ def _write_ledger(versions: dict[str, str]) -> bool:
 
 
 def _updatable(row: dict[str, Any]) -> bool:
-    """Whether the store could actually update this listing row.
+    """Whether this listing row's update is one to ring the bell for.
 
-    The same three conditions the Discover Updates list applies
-    (``useAppsData.ts``), so the note and that list agree about what is pending;
-    the rail badge counts only the list's enabled apps. ``lifecycle`` matters
-    most: an ``app``- or ``locked``-lifecycle app updates itself, so announcing
-    one would point the user at an Update button the store cannot press.
+    The Discover badge's rule (``shell/nav/railBadges.ts``): the three
+    conditions the Updates list applies (``useAppsData.ts``), plus ``enabled``.
+    A disabled app does not run, so its update needs nothing from the person
+    until they turn it back on, and the Updates list still shows it. Left out
+    here, it is neither announced nor recorded, so enabling it later announces
+    its pending version once.
+    ``lifecycle`` matters too: an ``app``- or ``locked``-lifecycle app updates
+    itself, so announcing one would point the user at an Update button the
+    store cannot press.
     """
     return bool(
-        row.get("installed") and row.get("updateAvailable") and row.get("lifecycle") == "gateway"
+        row.get("installed")
+        and row.get("enabled")
+        and row.get("updateAvailable")
+        and row.get("lifecycle") == "gateway"
     )
 
 

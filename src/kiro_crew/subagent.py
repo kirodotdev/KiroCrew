@@ -136,6 +136,7 @@ from kiro_crew.llm_helpers import (
     _billing_stats,
     _sum_usage,
     acp_error_is_session_not_found,
+    acp_error_is_throttle,
     acp_error_is_transient,
     advance_fallback_after_activity,
     advance_fallback_candidate,
@@ -302,6 +303,7 @@ from kiro_crew.subagent_parts.delivery import (  # noqa: F401
     _injection_notice_outcome,
     completion_notes,
     delivery_is_parked,
+    read_worktree_note,
 )
 from kiro_crew.subagent_parts.host_memory import (  # noqa: F401
     _CGROUP_FLAGS_READ_CAP,
@@ -350,6 +352,7 @@ from kiro_crew.subagent_parts.model_choice import (  # noqa: F401
     _apply_shared_start_model,
     _effort_channel,
     _effort_judged_at_session_start,
+    _launch_effort_note,
     _names_one_model,
     _pinned_model_shares,
     _refused_spawn_pin,
@@ -438,6 +441,9 @@ from kiro_crew.subagent_parts.run_record import (  # noqa: F401
     _context_groups_of,
     _DoneFlag,
     idle_since_activity,
+    queue_record_write,
+    queue_records_write,
+    seed_run_folder,
     wait_done,
 )
 from kiro_crew.subagent_parts.spawn_allowlists import (  # noqa: F401
@@ -712,6 +718,7 @@ _COMPONENT_GLOBAL_BINDINGS = (
     _subagents_dir,
     _ws_result_path,
     acp_error_is_session_not_found,
+    acp_error_is_throttle,
     acp_error_is_transient,
     advance_fallback_after_activity,
     advance_fallback_candidate,

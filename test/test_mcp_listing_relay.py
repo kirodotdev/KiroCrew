@@ -63,7 +63,8 @@ COMMANDS = sorted(mcp_entry.EARLY_ANSWERS)
 def test_the_repeated_names_are_the_ones_their_owners_define() -> None:
     assert relay.SESSION_TOKEN_ENV == STUB_SESSION_TOKEN_ENV
     assert relay.CALLER_META_KEY == mcp_caller.CALLER_META_KEY
-    assert relay.RELAY_FRAME_WAIT_SECS == listing.EARLY_FRAME_WAIT_SECS
+    # Longer than the server's own: the relay waits on the engine's busy thread.
+    assert relay.RELAY_FRAME_WAIT_SECS > listing.EARLY_FRAME_WAIT_SECS
 
 
 @pytest.mark.parametrize("name", ["KIROCREW_PORT", "KIROCREW_BOUND_PORT"])
@@ -1112,7 +1113,8 @@ def answer_then_stop(command, relayed=None):
 
 mcp_entry._relay_before_boot = relay_then_note
 mcp_entry._answer_before_handlers = answer_then_stop
-mcp_entry.slim_server([sys.argv[1]])
+if mcp_entry.slim_server([sys.argv[1]]) is mcp_entry._ended:
+    raise SystemExit(0)  # a relayed list and no request after it: nothing to boot
 raise SystemExit("the entry returned without answering")
 """
 

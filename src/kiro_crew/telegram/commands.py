@@ -228,6 +228,28 @@ def is_bare_mid_turn_override(text: str, bot_username: str = "") -> bool:
     )
 
 
+def command_after_leading_mention(text: str, bot_username: str = "") -> str:
+    """*text* without a leading ``@ThisBot`` when what follows is a command.
+
+    In a forum Topic served in ``mention`` mode the typed handle is how a person
+    addresses the bot, so ``@ThisBot /stop`` is how they stop a reply there. Only
+    this bot's own handle (case-blind), only one leading token, and only when the
+    rest is a command or a ``/queue`` / ``/steer`` directive (a bare one included,
+    so it gets its usage reply); any other message is returned as written.
+    """
+    parts = text.split(None, 1)
+    if not bot_username or len(parts) != 2 or parts[0].lower() != f"@{bot_username.lower()}":
+        return text
+    rest = parts[1]
+    if (
+        parse_command(rest, bot_username) is None
+        and parse_mid_turn_override(rest, bot_username)[0] is None
+        and not is_bare_mid_turn_override(rest, bot_username)
+    ):
+        return text
+    return rest
+
+
 # ── Command catalogue (help card + Bot API menu) ──
 
 #: Ordered ``(command, description)`` rows rendered by BOTH ``/help`` and the

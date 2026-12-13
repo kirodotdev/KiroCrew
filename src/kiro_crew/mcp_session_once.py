@@ -8,8 +8,9 @@ client stopped waiting for its reply. Each call therefore carries one request id
 the post is repeated under that id while the reply is lost, and the gateway answers
 a repeat with the first post's reply (``dashboard.session_control_replay``).
 ``session_broadcast`` posts once: its one wait fills the MCP call, so its lost reply
-is reported without a resend. :mod:`kiro_crew.mcp_dashboard_session_runs` calls
-these helpers.
+is reported without a resend. ``session_close`` is not replayed and posts once, but
+its lost reply is reported the same way, because the close can still finish.
+:mod:`kiro_crew.mcp_dashboard_session_runs` calls these helpers.
 """
 
 from __future__ import annotations
@@ -142,6 +143,22 @@ def lost_reply_error(
         f"({refused.error}). The {outcome}. Do NOT {again or verb} it again: "
         f"{check} first."
     )
+
+
+#: The outcome :func:`lost_reply_error` names for a ``session_close`` whose reply was
+#: lost. The close route is not replayed: its repeat answers ``target_not_found``
+#: once the first close lands, which reads as a failure of a close that worked.
+CLOSE_MAY_STILL_LAND = (
+    "close may still finish, and once it does a repeat answers that no open session matches"
+)
+
+#: The same outcome for a crew close. A landed crew close drops the hub's record of
+#: the dispatch (``remote_dispatch_routes._close``), so a repeat or a read of the
+#: target is refused by the hub's fence, or by the crew when an item still binds it.
+CREW_CLOSE_MAY_STILL_LAND = (
+    "close may still finish, and once it does a repeat or a read of the target answers "
+    "crew_target_not_dispatched or crew_slot_not_found"
+)
 
 
 def possible_double(what: str) -> str:

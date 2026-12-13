@@ -117,7 +117,12 @@ def _off_dashboard(name: str, reason: str) -> str:
 def _error(d: dict[str, Any]) -> str | None:
     if d.get("error"):
         code = d.get("code")
-        return redact(f"Error: {d['error']}" + (f" ({code})" if code else ""))
+        text = f"Error: {d['error']}" + (f" ({code})" if code else "")
+        # The place a refusal names for the fix (``AdditionError.fix``), on its own line.
+        fix = d.get("remediation")
+        if isinstance(fix, str) and fix:
+            text += f"\n{fix}"
+        return redact(text)
     return None
 
 

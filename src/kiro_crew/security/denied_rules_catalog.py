@@ -1,9 +1,10 @@
 """The built-in denied-command catalog: the row type and every built-in row.
 
 Each row is a regex with a stable id (the opt-out key and the SEL audit key), a
-category for UI grouping and a human description. Rows are default-on,
-user-disableable and force-pinnable by a governance policy, so nothing that must
-always hold may live here alone. The AWS environment rows build their variable
+category for UI grouping and a human description. Default rows are user-disableable
+and force-pinnable by a governance policy; separate pin-only compatibility rows
+are inactive unless pinned. Nothing that must always hold may live here alone.
+The AWS environment rows build their variable
 selectors from one word list declared beside them, so the grep, awk/sed and
 printenv rows agree on which variable names are secret-bearing.
 
@@ -249,6 +250,21 @@ _NETCAT_EXEC_PATTERN = r"(?<![\w.-])(?<!\w=)nc\s+-e"
 # on the subprocess. ``_AWS_SECRET_VAR_NAMES`` above still denies retrieval of the
 # variables that hold a SECRET rather than a path; that set is closed and
 # enumerable, which is why a name-based rule is defensible there and not here.
+
+
+# Compatibility rows are enforced only by an explicit governance pin. Keeping
+# them separate leaves the default catalog and its golden manifest unchanged.
+PIN_ONLY_DENIED_RULES: tuple[DeniedCommandRule, ...] = (
+    DeniedCommandRule(
+        id="credential-exfil-ada-credentials-print",
+        pattern=r"ada\s+credentials\s+print",
+        category="credential-exfil",
+        description=(
+            "Blocks `ada credentials print` when pinned by governance. Other `ada` "
+            "commands are allowed."
+        ),
+    ),
+)
 
 
 BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
@@ -523,16 +539,7 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "setting that holds no secret, such as `region`, is allowed."
         ),
     ),
-    DeniedCommandRule(
-        id="credential-exfil-ada-credentials-print",
-        pattern=r"ada\s+credentials\s+print",
-        category="credential-exfil",
-        description=(
-            "Blocks `ada credentials print`, which prints AWS credentials. Other `ada` "
-            "commands are allowed."
-        ),
-    ),
-    # A speed bump like the three above. The file is named by its leaf and its
+    # A speed bump like the two above. The file is named by its leaf and its
     # name (``aws_vend.helper``), which a relocated data home keeps.
     DeniedCommandRule(
         id="credential-exfil-aws-handout-helper",
@@ -1455,6 +1462,45 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "allow-list of interlopers would need extending on each new spelling. A single '&' "
             "is allowed through because '2>&1' is a redirection, while '&&' still ends the "
             "match: the three words have to belong to ONE simple command."
+        ),
+    ),
+    DeniedCommandRule(
+        id="self-protection-grants-approve-argv",
+        # Companion to the ``self-protection-grants-approve`` argv floor (no catalog
+        # row) for an INTERPRETER payload that spawns the CLI through a library call,
+        # which that floor never reads as a shell command; modelled on
+        # ``credential-exfil-kirocrew-token-argv``:
+        # (a) the words as adjacent QUOTED argv elements, (b) the words in one quoted
+        # string handed to a call that executes it.  The separator class and the sink
+        # list are that rule's, for the same reasons (a regex literal and prose stay
+        # unmatched).  Both are matched in code (``denied_rules_tables._grants_argv_hit``),
+        # not by a regex: as regexes, (a)'s two gaps and (b)'s three backtracked
+        # polynomially on a long run of their own words (a 6 KB payload took seconds,
+        # 20 KB minutes), and a length cap on a gap let a padded payload through.  The
+        # code reads each quoted span once.  So the pattern below never matches: it is
+        # the row's identity (refusals, SEL, the golden fixture, pins), and the row's
+        # ``_DenyMatcher`` and the interpreter copy in ``deny_gate`` call the code.  It
+        # spells ``crew`` because every hit of the code does, which is what lets
+        # ``deny_gate`` skip the interpreter copy for a text without it.
+        # This row is in the interpreter set (``_INTERPRETER_RULE_IDS``), so it is also
+        # matched against the copy of the text with adjacent string literals joined, a
+        # ``%`` format applied and simple name bindings inlined.  On Windows the
+        # host-process check accepts every caller
+        # (``member_memory_auth._verified_host_process``), so the floor and this row
+        # are the stop there.
+        pattern=(
+            "[^\\s\\S]self-protection-grants-approve-argv is matched in code; "
+            "every hit spells crew"
+        ),
+        category="self-protection",
+        description=(
+            "Blocks an interpreter payload that runs 'kirocrew grants approve' or 'kirocrew "
+            "grants resume' through a library call rather than as a shell command -- the "
+            "CLI name, 'grants' and the verb as adjacent QUOTED arguments, as in "
+            "`python -c \"subprocess.run(['kirocrew','grants','approve','greq_1'])\"`, or "
+            "all three in one quoted string handed to a call that executes it (an "
+            '`os.system` call given "kirocrew grants approve greq_1"). A quoted string with '
+            "no executing call (a regex literal, prose) is not matched."
         ),
     ),
     DeniedCommandRule(

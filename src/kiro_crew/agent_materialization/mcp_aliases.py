@@ -150,7 +150,7 @@ def _apply_connection_tool_aliases(
     the two unreachable -- kiro-cli addresses a tool by bare name, so the later
     mount shadows the earlier one silently.
 
-    :mod:`kiro_crew.connections.tool_aliases` owns invariants 1-6, which decide
+    :mod:`kiro_crew.connections.tool_aliases` owns invariants 1-7, which decide
     WHICH aliases resolve (registry-sourced, collision-only, exposed-and-verified
     providers). The THREE below are this function's, and govern how a resolution
     is written into a spec that a user also edits:
@@ -403,10 +403,6 @@ def _normalize_mcp_server_keys(
     managed = set(agent_mod._MANAGED_MCP_SERVERS)
     mounted_aliases = {key: key for key in servers}
 
-    def _is_family(key: str, base: str) -> bool:
-        """True if ``key`` is ``base`` or a ``base-<n>`` numeric-suffixed sibling."""
-        return _is_alias_family(key, base)
-
     def _rewrite_ref(ref: object, old_ref: str, new_ref: str) -> object:
         if isinstance(ref, str) and ref in _immovable:
             return ref
@@ -475,7 +471,9 @@ def _normalize_mcp_server_keys(
         # Reuse an existing home for an equivalent spec — the canonical alias or
         # any already-suffixed sibling — instead of minting a new suffix, so
         # repeated re-merges converge rather than accumulate.
-        equal = [k for k in servers if _is_family(k, base) and _norm_mcp_spec(servers[k]) == spec]
+        equal = [
+            k for k in servers if _is_alias_family(k, base) and _norm_mcp_spec(servers[k]) == spec
+        ]
         alias = equal[0] if equal else None
         if alias is not None and stamp is None and isinstance(servers[alias], dict):
             stamp = servers[alias].get(SOURCE_KEY)

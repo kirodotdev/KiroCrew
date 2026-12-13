@@ -8,7 +8,8 @@ exactly one row however it leaves; the registry is read, and edited
 only inside the registry's own lock, under the registry's own rules; the artifact library
 is listed and read, never written, every read through a pinned, no-follow open; and the
 grant is shown at install, disclosed before a store install, held to the wheel copy at
-adoption and counted by the pin tool.
+adoption but for an entry only the owner approves, which the adoption carries held
+(``test_builtin_host_data_owner_only.py``), and counted by the pin tool.
 """
 
 from __future__ import annotations
@@ -781,10 +782,11 @@ def test_an_adopted_copy_may_declare_it_only_where_the_wheel_copy_does() -> None
     assert widening_refusal(adopted, _baseline(hostData=list(grants.DECLARABLE))) is None
 
 
-def test_the_wheel_copy_declares_every_entry() -> None:
+def test_the_wheel_copy_declares_every_entry_but_the_chat_pictures() -> None:
+    """The pictures entry is the app repository's to adopt; the wheel copy keeps the rest."""
     wheel = Path(__file__).parents[1] / "src/kiro_crew/apps/builtins/aws_control/app.json"
     declared = json.loads(wheel.read_text(encoding="utf-8"))["permissions"]["hostData"]
-    assert declared == list(grants.DECLARABLE)
+    assert declared == [e for e in grants.DECLARABLE if e != grants.EXPORT_SESSIONS_ATTACHMENTS]
 
 
 def test_the_pin_tool_holds_the_grant_and_the_seams_at_level_thirty_nine(

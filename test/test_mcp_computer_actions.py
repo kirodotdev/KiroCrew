@@ -18,6 +18,7 @@ from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
 from skill_script_helpers import skill_text
 
 from kiro_crew import mcp_computer, platform_compat
+from kiro_crew.computer_use import effect
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import policy as cu_policy
 from kiro_crew.computer_use import service as cu_service
@@ -28,16 +29,19 @@ from kiro_crew.computer_use.types import (
     CLICK_METHODS,
     ERROR_PREFIX,
     POINTER_MOVING_METHODS,
+    READBACK_MATCHED,
     TOOL_CLICK,
     TOOL_DRAG,
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
     TOOL_SET_VALUE,
     TOOL_TYPE_TEXT,
     AppRef,
+    EffectFact,
 )
 from kiro_crew.testing.fake_computer_use import (
     FAKE_CREDENTIAL_FIXTURE,
@@ -530,6 +534,129 @@ class TestDragTool:
         _get_state()
         result = _dispatch(TOOL_DRAG, app=FAKE_FILES_APP.name, from_x=1, from_y=2, to_x=3, to_y=4)
         assert "Refreshed state:" in result
+
+
+def _index_titled(title: str) -> int:
+    """The fake Files tree's index for the node titled *title*, from the cached walk."""
+    snap = cu_index.get_shared_index().get(FAKE_FILES_APP.window_key, session_key=_SESSION)
+    assert snap is not None, "call _get_state() first"
+    return next(rec.index for rec in snap.elements if rec.title == title)
+
+
+def _effect_rows(text: str) -> list[str]:
+    return [row for row in text.split("\n") if row.startswith(effect.EFFECT_PREFIX)]
+
+
+#: One ok call of every mutating verb on the fake Files window, keyed for the test id.
+_MUTATIONS = {
+    "click-element": (TOOL_CLICK, lambda: {"element_index": _index_titled("Save")}),
+    "click-point": (TOOL_CLICK, lambda: {"x": 10, "y": 20}),
+    "drag": (TOOL_DRAG, lambda: {"from_x": 1, "from_y": 2, "to_x": 3, "to_y": 4}),
+    "type-text": (TOOL_TYPE_TEXT, lambda: {"element_index": _index_titled("Search"), "text": "q"}),
+    "press-key": (TOOL_PRESS_KEY, lambda: {"element_index": _index_titled("Search"), "key": "a"}),
+    "set-value": (
+        TOOL_SET_VALUE,
+        lambda: {"element_index": _index_titled("Search"), "value": "annual"},
+    ),
+    "scroll": (TOOL_SCROLL, lambda: {"element_index": _index_titled("Search"), "direction": "up"}),
+    "perform-action": (
+        TOOL_PERFORM_ACTION,
+        lambda: {"element_index": _index_titled("Save"), "action": "AXShowMenu"},
+    ),
+}
+
+
+class TestEveryMutationCarriesOneEffectLine:
+    """One Effect line per ok mutation, between the action's line and ``Refreshed state:``.
+
+    Only ``service._act`` adds it, so a second writer anywhere on the path shows up here
+    as a doubled line. A launch, an observation and every refusal carry none.
+    """
+
+    @pytest.mark.parametrize("name", sorted(_MUTATIONS))
+    def test_it_sits_right_before_the_refreshed_state(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend, name: str
+    ):
+        _enable(keystone)
+        _get_state()
+        tool, args = _MUTATIONS[name]
+        out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
+        assert not out.startswith(ERROR_PREFIX), out
+        header, marker, _ = out.partition("\n\nRefreshed state:\n")
+        assert marker, out
+        detail, _, last = header.rpartition("\n")
+        assert detail, "the action's own line comes first"
+        assert last.startswith(effect.EFFECT_PREFIX), header
+        assert _effect_rows(out) == [last], "exactly one Effect line"
+
+    @pytest.mark.parametrize("name", sorted(set(_MUTATIONS) - {"set-value"}))
+    def test_a_verb_that_reads_nothing_back_says_so(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend, name: str
+    ):
+        _enable(keystone)
+        _get_state()
+        tool, args = _MUTATIONS[name]
+        out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
+        assert _effect_rows(out) == [effect.line(None)]
+
+    def test_the_fake_set_value_reads_its_own_element_back(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        """The shipped fake confirms from its model, so the confirmed path runs end to end."""
+        _enable(keystone)
+        _get_state()
+        tool, args = _MUTATIONS["set-value"]
+        out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
+        confirmed = effect.line(EffectFact(readback=READBACK_MATCHED, same_handle=True))
+        assert _effect_rows(out) == [confirmed]
+        assert "annual" not in out.partition("\n\nRefreshed state:\n")[0], "no value quoted"
+
+    def test_a_refusal_carries_none(self, keystone: Path, fake_backend: FakeComputerUseBackend):
+        _enable(keystone)
+        _get_state()
+        fake_backend.force_error = "the driver refused it"
+        tool, args = _MUTATIONS["set-value"]
+        out = _dispatch(tool, app=FAKE_FILES_APP.name, **args())
+        assert out.startswith(ERROR_PREFIX)
+        assert not _effect_rows(out)
+
+    def test_a_drift_refusal_carries_none(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        _get_state()
+        save = _index_titled("Save")
+        fake_backend.restage_title(FAKE_FILES_APP.key, save, "Delete")
+        out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save)
+        assert out.startswith(ERROR_PREFIX)
+        assert not _effect_rows(out)
+
+    def test_a_launch_and_an_observation_carry_none(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        """The launch header is the action header, and still carries no Effect line."""
+        _enable(keystone)
+        launched = _dispatch(TOOL_LAUNCH_APP, app="Fake Draw")
+        assert not launched.startswith(ERROR_PREFIX), launched
+        assert "Refreshed state:" in launched
+        assert not _effect_rows(launched)
+        assert not _effect_rows(_get_state())
+        assert not _effect_rows(_dispatch(TOOL_LIST_APPS))
+
+    def test_a_launch_with_no_window_yet_carries_none(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        fake_backend.launched_with_window = False
+        launched = _dispatch(TOOL_LAUNCH_APP, app="Fake Draw")
+        assert not launched.startswith(ERROR_PREFIX), launched
+        assert not _effect_rows(launched)
+
+    def test_the_redacted_header_keeps_it(self, keystone: Path, fake_backend):
+        """The header is redacted as one piece, Effect line included, and loses nothing."""
+        out = TestTheActionHeaderIsRedacted()._dispatch_click(keystone, fake_backend)
+        assert FAKE_CREDENTIAL_FIXTURE not in out
+        assert _effect_rows(out) == [effect.line(None)]
 
 
 class TestTheActionHeaderIsRedacted:

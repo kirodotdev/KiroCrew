@@ -128,6 +128,8 @@ interface AppPermissions {
   mcpInventory?: boolean
   /** `permissions.slack`: its own messages in the Slack channels the owner set up. */
   slack?: boolean
+  /** `permissions.pods`: a pinned pod's API, and its sign-in link for the owner. */
+  pods?: boolean
   /** `permissions.awsCli`: the AWS CLI operations it runs with the person's profiles. */
   awsCli?: string[]
   /** `permissions.hostData`: the gateway's own records it reads or edits (profiles, artifacts). */
