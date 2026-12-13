@@ -104,13 +104,14 @@ from kiro_crew.task_models import (
 from kiro_crew.task_planner import group_parallel_tasks
 from kiro_crew.task_review_verdict import read_review_verdict
 from kiro_crew.task_status_file import fail_on_declared_failure
-from kiro_crew.task_test_program import _test_command_start_problem, windows_batch_argv
+from kiro_crew.task_test_program import _test_command_start_problem
 from kiro_crew.task_unattended import (
     HEADLESS_DENY_REASON,
     HEADLESS_RUNG,
     fail_on_unattended_refusals,
 )
 from kiro_crew.tracing import surfaces as trace_surfaces
+from kiro_crew.windows_programs import windows_batch_argv
 from kiro_crew.wrapper_chain import effective_agent
 
 if TYPE_CHECKING:
