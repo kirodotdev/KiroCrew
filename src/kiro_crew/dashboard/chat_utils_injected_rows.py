@@ -679,6 +679,15 @@ TEXT_INJECTED_META_KEY = "textInjected"
 #: editor's own.
 MENTION_TYPED_WORDS_META_KEY = "mentionTypedWords"
 
+#: Queue-entry meta key: the one user segment of a message its producer marked as
+#: partly context (an API request's last user message), as a string. A recovery
+#: requeue of such a turn writes it, because the requeued text is a plain string
+#: that does not say where that segment is. The drain runs the entry with
+#: ``_carried_user_segment``, which ``_turn_dispatch_prep`` reads as what the
+#: person asked, so a retry inside the same request reads the earlier messages for
+#: no ``$skill`` and no skill trigger. An edit drops it.
+CARRIED_USER_SEGMENT_META_KEY = "carriedUserSegment"
+
 #: Queue-entry meta key: this entry is an AUTOMATION steer (a work-ledger wake)
 #: that the running turn ended before taking. Its value is the row's
 #: ``meta.nudge`` (``{"cycle", "loop_id"}``). The drain writes the entry as a
