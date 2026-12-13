@@ -202,44 +202,18 @@ test("DIAG timing", { skip }, () => withScratch(async (root) => {
     execFile("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd],
       { timeout: 60000, windowsHide: true }, (err, out) => resolve(`${err ? "ERR " : ""}${out}`.trim()));
   });
-  const runChild = async (exe) => {
-    const child = spawn(exe, ["-e", "setTimeout(() => {}, 120000)"], { stdio: "ignore", windowsHide: true });
-    await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
-    return child;
-  };
-  const stop = (child) => {
-    const done = new Promise((resolve) => child.once("exit", resolve));
-    child.kill();
-    return done;
-  };
   console.log(`DIAG os ${os.release()} node ${process.version} exe ${process.execPath} size ${fs.statSync(process.execPath).size}`);
-  await lap("ps-noop-1", () => ps("1"));
-  await lap("ps-noop-2", () => ps("1"));
-  await lap("probe-self-1", () => windowsProcessCommand(process.pid, CIM_WARMUP_BUDGET));
-  await lap("probe-self-2", () => windowsProcessCommand(process.pid, CIM_WARMUP_BUDGET));
-  console.log(`DIAG defender ${await lap("mp-status", () => ps("$s = Get-MpComputerStatus; \"rtp=$($s.RealTimeProtectionEnabled) am=$($s.AMServiceEnabled) ver=$($s.AMProductVersion)\""))}`);
-  console.log(`DIAG mp-prefs ${await ps("$p = Get-MpPreference; \"excl=$($p.ExclusionPath -join ';') cloud=$($p.MAPSReporting)\"")}`);
-  const copied = path.join(root, "copied.exe");
-  await lap("copy", () => fs.copyFileSync(process.execPath, copied));
-  let c = await lap("spawn-copied-1", () => runChild(copied));
-  await lap("probe-copied-1", () => windowsProcessCommand(c.pid, CI_PROBE_BUDGET));
-  await stop(c);
-  c = await lap("spawn-copied-2", () => runChild(copied));
-  await stop(c);
-  const linked = path.join(root, "linked.exe");
-  try {
-    await lap("hardlink", () => fs.linkSync(process.execPath, linked));
-    c = await lap("spawn-linked", () => runChild(linked));
-    await lap("probe-linked", () => windowsProcessCommand(c.pid, CI_PROBE_BUDGET));
-    await stop(c);
-  } catch (err) {
-    console.log(`DIAG hardlink failed: ${err.message}`);
-  }
-  c = await lap("spawn-node", () => runChild(process.execPath));
-  await lap("probe-node", () => windowsProcessCommand(c.pid, CI_PROBE_BUDGET));
-  await stop(c);
+  const m = (label, body) => lap(label, async () => console.log(`DIAG ${label} out ${await ps(body)}`));
+  const pidf = `ProcessId = ${process.pid}`;
+  await m("cim-proc", `(Get-CimInstance -ClassName Win32_Process -Filter "${pidf}").ExecutablePath`);
+  await m("cim-os", "(Get-CimInstance -ClassName Win32_OperatingSystem).Caption");
+  await m("wmi-proc", `(Get-WmiObject -Class Win32_Process -Filter "${pidf}").ExecutablePath`);
+  await m("cim-dcom", `$o = New-CimSessionOption -Protocol Dcom; $c = New-CimSession -SessionOption $o; (Get-CimInstance -CimSession $c -ClassName Win32_Process -Filter "${pidf}").ExecutablePath`);
+  await m("cim-inproc-split", `$a = Measure-Command { $x = Get-CimInstance -ClassName Win32_OperatingSystem }; $b = Measure-Command { $y = Get-CimInstance -ClassName Win32_Process -Filter "${pidf}" }; $c2 = Measure-Command { $z = Get-CimInstance -ClassName Win32_Process -Filter "${pidf}" }; "first=$([int]$a.TotalMilliseconds) proc=$([int]$b.TotalMilliseconds) proc2=$([int]$c2.TotalMilliseconds)"`);
+  await m("svc", "Get-Service winmgmt,WinRM,RpcSs -ErrorAction SilentlyContinue | % { \"$($_.Name)=$($_.Status)\" }");
+  await m("env", "\"user=$env:USERNAME computer=$env:COMPUTERNAME container=$(Test-Path HKLM:\\SYSTEM\\CurrentControlSet\\Control\\ContainerType) procs=$((Get-Process).Count)\"");
+  await m("proc-path", `(Get-Process -Id ${process.pid}).Path`);
 }));
-
 describe("gatewayCliInvocation on a real Windows host", { skip: IS_WIN ? false : "a .cmd launcher and its EINVAL refusal exist only on Windows" }, () => {
   it("unwraps the bundled kirocrew.cmd to the bundled python.exe with -s -P -m kiro_crew", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "kc-cli-inv-"));
