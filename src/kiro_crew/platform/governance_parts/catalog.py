@@ -249,7 +249,8 @@ SCOPE_CATALOG: Dict[str, ScopeSpec] = {
     "capabilities.script_hooks": ScopeSpec(
         CAPABILITY,
         capability_default=False,
-        scope_matchers={"events": "identifier", "hooks": "identifier"},
+        # ``commands`` names a hook by its whole command string, compared exactly.
+        scope_matchers={"events": "identifier", "hooks": "identifier", "commands": "exact"},
     ),
     "capabilities.cron": ScopeSpec(CAPABILITY, capability_default=False),
     "capabilities.messaging": ScopeSpec(CAPABILITY, capability_default=False),
