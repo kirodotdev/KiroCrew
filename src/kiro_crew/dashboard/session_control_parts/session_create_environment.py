@@ -58,8 +58,9 @@ async def bind_child_environment(
     (``environment_started_here``, 409) rather than recording a choice the child
     does not run on. The write runs to completion even when the create is
     cancelled, so the retraction that follows sees the row it has to drop. A
-    written row is recorded in the SEL (``create_environment``): where a
-    dispatched worker runs.
+    local shell another tab opened for the child before the bind is closed once
+    the row lands, as the other binds do. A written row is recorded in the SEL
+    (``create_environment``): where a dispatched worker runs.
     """
     from kiro_crew.llm_helpers_parts.model_fallback import slot_switch_session_lock
 
@@ -89,6 +90,14 @@ async def _bind_locked(
 
     async def _write() -> str:
         await _record_placement(choices, child_key, profile, provider)
+        # The child was published before this bind, so another tab may already
+        # have opened a local shell for it; a connected socket is never re-checked,
+        # so close it now that its commands belong in the remote workspace.
+        terminals = getattr(state, "_terminal_sessions", None)
+        if isinstance(terminals, dict):
+            from kiro_crew.dashboard.handlers.terminal import retire_local_shells_of_chat
+
+            await retire_local_shells_of_chat(terminals, child.key)
         return profile
 
     try:

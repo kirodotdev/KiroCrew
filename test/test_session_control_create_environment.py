@@ -470,3 +470,41 @@ def test_a_write_that_fails_after_the_preflight_refuses_and_leaves_nothing(world
     assert set(state._slots) == slots_before
     assert set(json.loads(choices.path.read_text())["sessions"]) == {parent}
     assert arms == []
+
+
+def test_a_local_shell_opened_before_the_bind_is_closed_once_it_lands(world, monkeypatch):
+    """The child is readable before its placement lands, so a tab can open a local
+    shell for it first: the bind closes that shell, and only that one."""
+    from kiro_crew.dashboard.handlers import terminal
+
+    state, caller, choices, _arms = world
+    choices.set(effective_session_key(caller), "dev")
+    killed: list[str] = []
+
+    async def kill(sess):
+        killed.append(sess.session_id)
+
+    monkeypatch.setattr(terminal, "_kill_session", kill)
+
+    def shell(sid, chat, remote=False):
+        return SimpleNamespace(session_id=sid, chat_slot=chat, remote=remote, ws=None)
+
+    real = sc_env._record_placement
+
+    async def open_a_shell_then_write(choices_, child_key, profile, provider):
+        child_slot = next(
+            slot for slot in state._slots.values() if effective_session_key(slot) == child_key
+        )
+        state._terminal_sessions["early"] = shell("early", child_slot.key)
+        await real(choices_, child_key, profile, provider)
+
+    state._terminal_sessions = {
+        "creator": shell("creator", caller.key),
+        "remote": shell("remote", "anything", remote=True),
+    }
+    monkeypatch.setattr(sc_env, "_record_placement", open_a_shell_then_write)
+
+    _create(state, caller)
+
+    assert killed == ["early"]
+    assert set(state._terminal_sessions) == {"creator", "remote"}
