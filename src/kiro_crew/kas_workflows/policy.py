@@ -313,7 +313,8 @@ async def step_gate(
     to it: either refusal refuses, either hold holds.
     A *chat* of None (no reader, or one that raised) refuses. A re-judgement
     passes ``fire_hooks=False``: the hooks fired once for the request, as the chat
-    path fires them once and re-judges an overridden call on the gate alone.
+    path fires them once and re-judges an overridden call on the gate alone, and
+    the unattended audit row was written once with them.
     Fails closed: a gate that cannot be built and a hook fire that raises both
     refuse.
     """
@@ -350,9 +351,12 @@ async def step_gate(
 
     # A cloud command that cannot be undone is not a call a step holds for a
     # person: it runs as before and leaves an audit row (``security.soft_confirm``).
-    await soft_confirm.audit_unattended(
-        event, session_key=session_key, agent=agent, surface="workflow"
-    )
+    # Written at admission only: a re-judgement gets a fresh copy of the event, so
+    # the row's own once-per-call mark would not stop a second row.
+    if fire_hooks:
+        await soft_confirm.audit_unattended(
+            event, session_key=session_key, agent=agent, surface="workflow"
+        )
     return StepGate(held=held or bool(await person_ask.held_phrases(copy.copy(event))))
 
 
