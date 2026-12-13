@@ -8,8 +8,7 @@ The agent half of two ``kirocrew-mate`` tools, under the strict
   what this gateway has loaded that the worker lacks, and -- given a ``query`` --
   what the MCP registry offers, through the same search the MCP page runs
   (:func:`handlers.mcp_discover.search_registry`). Data only; a read, so any
-  turn in the crewmate's own thread may ask. With the crewmate's Dynamic
-  capabilities off it answers only :func:`mate_capability_catalog.lookup`.
+  turn in the crewmate's own thread may ask.
 * :func:`additions_to_draft` turns the ``additions`` a ``request_capabilities``
   draft names into the operations of a ``crewmate.capabilities`` card
   (:mod:`handlers.member_self`). The card applies them to the crewmate's own
@@ -235,7 +234,6 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
     or more characters, ``registry`` (MCP registry results, redacted), plus
     ``next`` saying how to ask for one.
     """
-    from kiro_crew import crewmate_dynamic_capabilities
     from kiro_crew.dashboard.handlers.mcp_discover import search_registry
     from kiro_crew.dashboard.handlers.member_self import _caller_member
     from kiro_crew.mate_worker import WorkerKitUnreadable
@@ -253,31 +251,6 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
     query = body.get("query", "")
     if not isinstance(query, str) or len(query) > _QUERY_MAX:
         return _deny(400, "invalid_query", f"'query' is text of at most {_QUERY_MAX} characters")
-    if not await asyncio.to_thread(crewmate_dynamic_capabilities.enabled_for, member):
-        # The crewmate-driven capability path, this crewmate's own preview
-        # (``kiro_crew.crewmate_dynamic_capabilities``), read on every call, so a
-        # Turn on takes effect at once even in a running session. Off, only the
-        # read every conductor has stays: the worker's server names, or a yes/no
-        # for a query. Nothing here leads to a card.
-        if len(query) > catalog_mod.LOOKUP_QUERY_MAX:
-            return _deny(
-                400,
-                "invalid_query",
-                f"'query' is text of at most {catalog_mod.LOOKUP_QUERY_MAX} characters",
-            )
-        try:
-            spec = await asyncio.to_thread(catalog_mod.worker_spec, member)
-        except WorkerKitUnreadable as exc:
-            logger.warning("worker kit of %s unreadable: %s", member, exc)
-            return _deny(409, "worker_kit_unreadable", "your worker's settings cannot be read now")
-        found = await asyncio.to_thread(catalog_mod.lookup, spec, query)
-        unusable, omitted = await _unusable(request.app, member, spec)
-        if unusable:
-            found["unusable"] = await asyncio.to_thread(_unusable_rows, unusable)
-        if omitted:
-            found["unusable_omitted"] = omitted
-        _audit(sk, OP_FIND_CAPABILITIES, "ok")
-        return web.json_response(found)
     if not await asyncio.to_thread(_is_mate, member):
         return _no_file()
     service = _service(request.app)

@@ -1896,21 +1896,16 @@ def _reset_create_rate_limit_buckets():
 
 
 @per_test_guard
-def _crewmate_dynamic_capabilities_on():
-    """Run every test with every crewmate's Dynamic capabilities ON unless it says otherwise.
+def _forget_shared_crew_capability_sources():
+    """Drop the Shared Crew capability sources a test registered (``shared_crew.capabilities``).
 
-    The per-crewmate preview (``KiroCrewAgentConfig.dynamic_capabilities``) ships
-    off, but the suite pins the crewmate-driven capability path it holds
-    (find_capabilities, the card, the hand-off summary, the nudge). A test of the
-    per-crewmate read sets ``crewmate_dynamic_capabilities._override = None``
-    itself (``test/test_crewmate_dynamic_capabilities.py``).
+    A source registers once per name, so one left by a test would make the next
+    registration of that name raise.
     """
-    from kiro_crew import crewmate_dynamic_capabilities
+    from kiro_crew.shared_crew import capabilities
 
-    prior = crewmate_dynamic_capabilities._override
-    crewmate_dynamic_capabilities._override = True
     yield
-    crewmate_dynamic_capabilities._override = prior
+    capabilities._reset_capability_sources_for_tests()
 
 
 @per_test_guard

@@ -665,7 +665,8 @@ describe('CrewProfileSettings worker model and effort', () => {
 describe('CrewProfileSettings without a dashboard lock', () => {
   it('offers no lock switch and does not read the dashboard', async () => {
     setup(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
+    await screen.findByTestId('crew-profile-worker-conducts')
+    expect(screen.queryByTestId('crew-profile-dynamic-capabilities')).toBeNull()
     expect(screen.queryByRole('switch', { name: 'Lock dashboard layout' })).toBeNull()
     expect(screen.queryByTestId('crew-profile-dashboard-lock')).toBeNull()
     expect(group()).not.toHaveTextContent("can't replace its dashboard")
@@ -698,53 +699,6 @@ function setupRosterBacked(m: MemberRosterRow) {
     </QueryClientProvider>,
   )
 }
-
-describe('CrewProfileSettings Dynamic capabilities preview', () => {
-  const sw = () => within(screen.getByTestId('crew-profile-dynamic-capabilities')).getByRole('switch')
-
-  it('follows a later change to the stored flag after its own save', async () => {
-    setupRosterBacked(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    fireEvent.click(sw())
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('true'))
-    // An undo from elsewhere writes the roster row back to off.
-    act(() => {
-      lastQc.setQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY, (rows) =>
-        rows?.map((r) => ({ ...r, dynamic_capabilities: false })))
-    })
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('false'))
-  })
-
-  it('is off for a new crewmate and carries a Preview tag', async () => {
-    setup(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    expect(sw().getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByTestId('crew-profile-dynamic-capabilities-preview')).toHaveTextContent('Preview')
-  })
-
-  it('writes only this crewmate\'s record', async () => {
-    setupRosterBacked(member())
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    fireEvent.click(sw())
-    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { dynamic_capabilities: true }))
-    expect(mockApi.updateKirocrewAgent).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('true'))
-  })
-
-  it('turns an on crewmate back off', async () => {
-    setupRosterBacked(member({ dynamic_capabilities: true }))
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    fireEvent.click(sw())
-    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { dynamic_capabilities: false }))
-    await waitFor(() => expect(sw().getAttribute('aria-checked')).toBe('false'))
-  })
-
-  it('shows a crewmate\'s stored flag', async () => {
-    setup(member({ dynamic_capabilities: true }))
-    await screen.findByTestId('crew-profile-dynamic-capabilities')
-    expect(sw().getAttribute('aria-checked')).toBe('true')
-  })
-})
 
 /* The owner's Workers can conduct switch (`agents.<name>.worker_conducts`), off by
  * default: an older gateway sends no field, and a Bot never switched on has false.
