@@ -1253,6 +1253,7 @@ _OWNER_ORDER = (
     "store",
     "maintenance",
     "timers",
+    "patrol_floor",
     "gate",
     "subject_reads",
     "judge_tick",

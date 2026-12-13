@@ -343,8 +343,8 @@ the patrol armed until it merges. Green checks are not landed: a reviewer can
 still ask for changes, and main can still conflict.
 
 """,
-    "wake_check": """**A wake with no news is a check.** When the patrol wakes you (about hourly when
-nobody reports) and the ledger shows no report since your last turn, do not just
+    "wake_check": """**A wake with no news is a check.** When the patrol wakes you (its code check
+found something, or two hours passed with nobody reporting) and the ledger shows no report since your last turn, do not just
 re-read the board: for each open item, compare its elapsed time with its
 `budget: <N>m` and look for the files its brief named. Re-plan now, and say why,
 any item that is stalled, past budget with nothing to show, or on a wrong brief.
