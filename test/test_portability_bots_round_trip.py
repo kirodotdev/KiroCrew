@@ -39,6 +39,7 @@ from portability_bot_helpers import (
     get_dashboard,
     install_fixture_catalog,
     open_thread,
+    remove_when_free,
     rewrite_archive,
     tree_bytes,
 )
@@ -1037,7 +1038,7 @@ async def test_a_self_restore_brings_back_the_first_crewmates_lost_dm_chat(
     thread = _thread_files(mc, mate)
     assert thread
     for name in thread:
-        (mc / "sessions" / name).unlink()
+        await remove_when_free((mc / "sessions" / name).unlink)
 
     summary = apply_import_zip(archive, mode=mode)
 
@@ -1111,13 +1112,41 @@ async def test_an_archive_entry_naming_another_bots_slug_opens_no_thread_on_it(
 
 
 @pytest.mark.asyncio
+async def test_remove_when_free_tries_again_while_the_file_is_in_use() -> None:
+    calls: list[int] = []
+
+    def remove() -> None:
+        calls.append(1)
+        if len(calls) < 3:
+            raise PermissionError(13, "in use")
+
+    await remove_when_free(remove)
+
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_remove_when_free_raises_any_other_error_at_once() -> None:
+    calls: list[int] = []
+
+    def remove() -> None:
+        calls.append(1)
+        raise FileNotFoundError(2, "gone")
+
+    with pytest.raises(FileNotFoundError):
+        await remove_when_free(remove)
+
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_s2b_merge_of_its_own_export_restores_a_lost_dm_transcript(homes, tmp_path) -> None:
     atlas, board, archive = await _source(homes, tmp_path)
     sessions = data_home() / "sessions"
     lost = sorted(p for p in sessions.iterdir() if p.name.startswith(f"dashboard_{atlas.slot_key}"))
     assert lost
     for path in lost:
-        path.unlink()
+        await remove_when_free(path.unlink)
 
     summary = apply_import_zip(archive, mode="merge")
 
@@ -1223,7 +1252,7 @@ async def test_s2e_restore_into_a_fresh_data_home_on_the_same_kiro_home(
     crewmate = mate_config.mate_config_path("Atlas")
     before = crewmate.read_bytes()
     mc = data_home()
-    shutil.rmtree(mc)
+    await remove_when_free(lambda: shutil.rmtree(mc))
     mc.mkdir(parents=True)
     _invalidate_config_cache()
 

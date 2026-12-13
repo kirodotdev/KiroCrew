@@ -40,6 +40,7 @@ from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig, _invalidate_config_cache
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard_templates import catalog, instance
+from kiro_crew.testing.wait import async_wait_until
 
 #: The top directory of an archive this module writes from nothing.
 ARCHIVE_PREFIX = "kirocrew-export"
@@ -342,6 +343,21 @@ def rewrite_archive(
         members[rel] = json.dumps(change(json.loads(members[rel]))).encode()
     members.update(add or {})
     return write_archive(dst, members, archive_prefix(src))
+
+
+async def remove_when_free(remove: Callable[[], None]) -> None:
+    """Run *remove* off the loop, again while the host answers ``PermissionError``.
+
+    The conversation log closes a transcript's lock sidecar off the event loop
+    (``history_locks._schedule_flock_release``), so right after a chat or an export
+    that file can still be open, and Windows refuses to delete an open file.
+    """
+
+    def attempt() -> bool:
+        remove()
+        return True
+
+    await async_wait_until(attempt, ignoring=(PermissionError,), off_loop=True)
 
 
 def tree_bytes(root: Path) -> dict[str, bytes | None]:
