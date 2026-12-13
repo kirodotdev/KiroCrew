@@ -207,13 +207,14 @@ def set_target(path: Optional[Path], pool: Any) -> None:
 async def publish() -> bool:
     """Write this daemon's record now: its live backends and its copies' scope units.
 
-    ``False`` when the write failed, so the old record stands; ``True`` once it is
-    on disk, or with no target, where this daemon keeps no record.
+    ``True`` once it is on disk. ``False`` when the write failed, so the old record
+    stands, or with no target (before ``run_gatewayd`` sets it, or once a stop
+    has cleared it), where nothing is written.
     """
     global _PUBLISH_LOCK
     path, pool = _TARGET.get("path"), _TARGET.get("pool")
     if path is None or pool is None:
-        return True
+        return False
     from kiro_crew.mcp_gateway import per_chat_copy
 
     if _PUBLISH_LOCK is None:
@@ -221,8 +222,9 @@ async def publish() -> bool:
     async with _PUBLISH_LOCK:
         record = render(pool.live_backend_identities(), per_chat_copy.live_scopes())
         # Held until the thread ends, even when cancelled: an older record written
-        # beside a newer publish could otherwise land last.
-        thread = asyncio.ensure_future(asyncio.to_thread(write, path, record))
+        # beside a newer publish could otherwise land last. A future, not a task,
+        # so no teardown that cancels every task can end this wait early.
+        thread = asyncio.get_running_loop().run_in_executor(None, write, path, record)
         cancelled: Optional[BaseException] = None
         while not thread.done():
             try:

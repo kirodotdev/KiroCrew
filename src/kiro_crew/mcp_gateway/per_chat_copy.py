@@ -437,7 +437,7 @@ async def spawn_copy(
             _LIVE_SCOPES[unit] = (0, None)
             if not await backend_record.publish():
                 # Unrecorded, a gatewayd that died would leave the scope to nobody.
-                raise RuntimeError("per-chat copy not started: its scope unit was not recorded")
+                raise RuntimeError(_NOT_RECORDED)
         process = await create_subprocess_limited(
             *argv,
             profile=launch.rlimit_profile,
@@ -491,6 +491,8 @@ async def spawn_copy(
     return backend
 
 
+#: What a chat is told when its copy is refused for want of a saved record.
+_NOT_RECORDED = "the MCP server was not started: gatewayd could not save its process record"
 #: unit -> (pid, start id) of every copy whose scope this daemon has not stopped yet.
 _LIVE_SCOPES: dict[str, tuple[int, Optional[str]]] = {}
 

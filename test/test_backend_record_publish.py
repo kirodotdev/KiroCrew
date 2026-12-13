@@ -135,17 +135,32 @@ async def test_a_failed_write_starts_no_copy_and_the_chat_gets_the_error(
     assert frames == [
         {
             "type": "rejected",
-            "reason": "internal error: per-chat copy not started: "
-            "its scope unit was not recorded",
+            "reason": "internal error: the MCP server was not started: "
+            "gatewayd could not save its process record",
         }
     ]
 
 
 @pytest.mark.asyncio
-async def test_a_cancel_during_the_write_cannot_let_an_older_record_land_last(
+async def test_a_write_that_fails_with_a_bug_is_raised_not_read_as_a_full_disk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A second publish waits for the cancelled one's write thread to end."""
+    def _bug(path: Path, record: str) -> None:
+        raise ValueError("bug")
+
+    monkeypatch.setattr(backend_record, "write", _bug)
+    backend_record.set_target(tmp_path / "gw.sock.backends", _pool([]))
+    with pytest.raises(ValueError):
+        await backend_record.publish()
+
+
+@pytest.mark.parametrize("every_task", [False, True], ids=["the_caller", "every_task"])
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_write_cannot_let_an_older_record_land_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, every_task: bool
+) -> None:
+    """A second publish waits for the cancelled one's write thread to end, also when
+    the cancel reaches every task, as a loop's teardown sends it."""
     record = tmp_path / "gw.sock.backends"
     real_write = backend_record.write
     entered, release = threading.Event(), threading.Event()
@@ -163,11 +178,13 @@ async def test_a_cancel_during_the_write_cannot_let_an_older_record_land_last(
     pool = MagicMock()
     pool.live_backend_identities = MagicMock(side_effect=lambda: list(identities))
     backend_record.set_target(record, pool)
+    before = asyncio.all_tasks()
     older = asyncio.ensure_future(backend_record.publish())
     newer = None
     try:
         await async_wait_until(entered.is_set)
-        older.cancel()
+        for task in asyncio.all_tasks() - before if every_task else {older}:
+            task.cancel()
         per_chat_copy._LIVE_SCOPES[UNIT_A] = (0, None)
         identities.append((2222, "new"))
         newer = asyncio.ensure_future(backend_record.publish())
@@ -295,5 +312,88 @@ async def test_the_daemon_clears_the_target_even_when_its_heartbeat_never_ran(
     await finished(daemon, "the daemon starts and stops")
     assert seen == [backend_record.record_path(sock)]
     assert backend_record._TARGET == {}
-    assert await backend_record.publish() is True
+    assert await backend_record.publish() is False
     assert not backend_record.record_path(sock).exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a copy's scope unit is systemd's")
+@pytest.mark.asyncio
+async def test_a_copy_that_reaches_its_write_while_the_stop_drains_is_refused(
+    tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The heartbeat clears the target when the stop begins, while the front still
+    drains its calls: a copy that reaches its write then starts no process."""
+    from kiro_crew import sandbox
+    from kiro_crew.mcp_gateway import gatewayd as gw
+    from kiro_crew.mcp_gateway import http_front, http_listener, transport
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    sock = short_sock_dir / "gw.sock"
+    await asyncio.to_thread(transport.prepare_dir, sock)
+    monkeypatch.setattr(
+        per_chat_copy,
+        "wrap_argv_for_copy",
+        lambda launch, cmd, args, **kw: (["systemd-run", "--unit", UNIT_A, "--", cmd], None),
+    )
+    started: list[Any] = []
+
+    async def _process_starts(*argv: Any, **_kw: Any) -> Any:
+        started.append(argv)
+        raise OSError(errno.EAGAIN, "stop here")
+
+    monkeypatch.setattr(sandbox, "create_subprocess_limited", _process_starts)
+    launch = per_chat_copy.parse_launch(
+        {
+            "wrap": {"mode": "standard"},
+            "background": False,
+            "scoped": True,
+            "wrapped": False,
+            "rlimit": "session-host",
+            "env": {"PATH": "/usr/bin"},
+            "work_dir": str(tmp_path),
+            "scope_owner": "dashboard:chat-1",
+            "slice": "kirocrew-agents-i.slice",
+        }
+    )
+    assert launch is not None
+    key = PoolKey(
+        server_name="browser",
+        command_args_hash="a" * 8,
+        effective_env_hash="e" * 8,
+        work_dir=str(tmp_path),
+        binary_version="1",
+        os_uid=1000,
+    )
+    stop = asyncio.Event()
+    refused: list[BaseException] = []
+    copies: list[asyncio.Future[None]] = []
+
+    async def _late_copy() -> None:
+        await stop.wait()
+        await async_wait_until(lambda: backend_record._TARGET == {})  # the heartbeat's
+        try:
+            await per_chat_copy.spawn_copy(
+                key, launch, "node", [], {}, str(tmp_path), 10.0, "g", "a"
+            )
+        except Exception as exc:
+            refused.append(exc)
+
+    async def _front_starts(*_a: Any) -> None:
+        copies.append(asyncio.ensure_future(_late_copy()))
+
+    monkeypatch.setattr(http_listener, "adopt_handed", lambda fd: object())
+    monkeypatch.setattr(http_front, "start", _front_starts)
+    # The front's call is in flight until the copy start has ended: the stop drains it.
+    monkeypatch.setattr(http_front, "calls_in_flight", lambda: int(not copies[0].done()))
+    daemon = asyncio.ensure_future(
+        gw.run_gatewayd(  # flake-ok: no backend starts, so no idle bound runs out
+            sock, max_backends=1, idle_timeout_secs=60, stop_event=stop
+        )
+    )
+    await async_wait_until(lambda: bool(copies) and bool(backend_record._TARGET))
+    stop.set()
+    await finished(daemon, "the daemon drains the copy start and stops")
+    assert started == []
+    assert [str(exc) for exc in refused] == [
+        "the MCP server was not started: gatewayd could not save its process record"
+    ]
