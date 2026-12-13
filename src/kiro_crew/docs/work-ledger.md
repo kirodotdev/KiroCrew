@@ -388,10 +388,11 @@ the last skip reasons, counted under `skipped_omitted`. A `pass` is
 then recorded and closed by one write, a `close` that carries the `verdict`.
 With the Runtime Fabric feature preview on, with `settle=true` the tool makes those writes itself, from the evaluator's
 answers only: it records each verdict (a `fail` counts one more in `fails`),
-closes each `pass` `accepted` (both writes carry the `acceptance` it evaluated, and
-the ledger refuses either one, under `write_failed` with nothing closed, when the
-item's bar was replaced meanwhile; a verdict or close without `acceptance` is not
-checked), leaves a `fail` it already recorded alone until
+closes each `pass` `accepted` (both writes carry the `acceptance` it evaluated, as
+stored, and the ledger refuses either one, under `write_failed` with nothing closed,
+when the item's bar was replaced meanwhile; with the preview on, any `verdict` or
+`close` that carries `acceptance` is checked against the stored bar, not only
+settle's, and one without it is not checked), leaves a `fail` it already recorded alone until
 the worker reports `done` again (a `done` report after that verdict in the item's
 event list, by position, not by time stamp), and answers with counts and only the items that
 did not close (too large, it drops rows from the end of `skipped`, `not_settled`,

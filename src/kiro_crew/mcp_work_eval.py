@@ -88,7 +88,11 @@ class LedgerEval(DeferredTool):
             and self._rows.get(str(e.get("id", "")), {}).get("verdict")
             in ("pending", "fail", "refused", "error"),
         )
-        self._queue: list[tuple[Any, dict[str, str] | None]] = [screen(e) for e in entries]
+        # Each entry beside its screened form: the evaluator judges the screened one, and
+        # settle names the bar as stored, which the screen may have rewritten.
+        self._queue: list[tuple[Any, dict[str, str] | None, Any]] = [
+            (*screen(e), e) for e in entries
+        ]
         self._results: list[dict[str, Any]] = []
         self._evaluate_one = evaluate_one
         self._finish = finish
@@ -107,13 +111,13 @@ class LedgerEval(DeferredTool):
     def step(self) -> str | None:
         slice_end = self._clock() + STEP_SLICE_SECS
         while self._queue:
-            item, refused = self._queue.pop(0)
+            item, refused, stored = self._queue.pop(0)
             # A held item costs a read too, so it meets the same slice and budget.
             if not (self._settle and refused is None and self._held(item)):
                 result = refused if refused is not None else self._evaluate_one(item)
                 self._results.append(result)
                 if self._settle:
-                    self._settle_one(result, item)
+                    self._settle_one(result, stored)
             if self._clock() >= slice_end:
                 break
             if self._clock() - self._started >= CALL_BUDGET_SECS:
@@ -171,8 +175,8 @@ class LedgerEval(DeferredTool):
         item_id = str(result.get("id") or "")
         verdict = str(result.get("verdict") or "error")
         row = self._rows.get(item_id, {})
-        # Both writes name the bar that was evaluated: the ledger refuses them once the
-        # item holds another, so a result never lands on a bar it did not measure.
+        # Both writes name the bar that was evaluated, as stored: the ledger refuses them
+        # once the item holds another, so a result never lands on a bar it did not measure.
         bar = item.get("accept") if isinstance(item, dict) else None
         fence = {"acceptance": bar} if isinstance(bar, dict) else {}
         body: dict[str, Any] = {"action": "verdict", "item_id": item_id, "verdict": verdict}
@@ -204,7 +208,7 @@ class LedgerEval(DeferredTool):
     # -- the answer -----------------------------------------------------------
 
     def _left(self) -> list[str]:
-        return [str((item or refused or {}).get("id", "")) for item, refused in self._queue]
+        return [str((item or refused or {}).get("id", "")) for item, refused, _ in self._queue]
 
     def _answer(self) -> str:
         left = self._left()

@@ -1216,3 +1216,87 @@ def test_off_a_verdict_ignores_the_bar_it_carries(tmp_path, monkeypatch):
         CONDUCTOR_A, "verdict", item_id=item_id, verdict="pass", acceptance={"kind": "x"}
     )
     assert wl.read_work_item(CONDUCTOR_A, item_id).verdict == "pass"
+
+
+def _bar_as_written(tmp_path, monkeypatch, written: str) -> dict[str, Any]:
+    """A bar whose path the screen rewrites, though it names the same place.
+
+    The home is a link to another folder, so ``~`` and a path through it differ from
+    the canonical one the evaluator reads.
+    """
+    from test_accept_eval_git_commit import _git
+
+    real, link = tmp_path / "real", tmp_path / "link"
+    (real / "x").mkdir(parents=True)
+    (real / "notes.md").write_text("ok")
+    link.symlink_to(real, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(link))
+    if written.startswith("file"):
+        path = {
+            "file ~": "~/notes.md",
+            "file through a link": str(link / "notes.md"),
+            "file x/..": str(real / "x" / ".." / "notes.md"),
+            "file trailing slash": f"{real / 'notes.md'}/",
+        }[written]
+        return {"kind": "file", "path": path}
+    repo = real / "repo"
+    repo.mkdir()
+    for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.com")):
+        _git(repo, *args)
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "base")
+    base = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "feat/x")
+    _git(repo, "commit", "-q", "--allow-empty", "--no-gpg-sign", "-m", "work")
+    return {"kind": "git_commit", "repo": str(link / "repo"), "branch": "feat/x", "base": base}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "written",
+    [
+        "file ~",
+        "file through a link",
+        "file x/..",
+        "file trailing slash",
+        "git_commit through a link",
+    ],
+)
+async def test_an_unchanged_bar_settles_whatever_spelling_its_path_has(
+    tmp_path, monkeypatch, written
+):
+    """The fence is the bar as stored; the evaluator reads the screened path."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    bar = _bar_as_written(tmp_path, monkeypatch, written)
+    wl.ensure_conductor(CONDUCTOR_A, goal="fleet")
+    item_id = wl.apply_conductor_action(CONDUCTOR_A, "create", title="t", acceptance=bar)[
+        "item"
+    ].item_id
+    _dispatched("w-bar", CONDUCTOR_A)
+    wl.apply_conductor_action(CONDUCTOR_A, "bind", item_id=item_id, worker_session_key="w-bar")
+    wl.apply_worker_report(CONDUCTOR_A, item_id, status="done", summary="did it")
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    assert runtime_fabric_on()
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    assert doc["settled"] == {"accepted": 1} and "write_failed" not in doc, doc
+    item = wl.read_work_item(CONDUCTOR_A, item_id)
+    assert (item.state, item.acceptance) == ("accepted", bar)
+
+
+@pytest.mark.asyncio
+async def test_a_bar_the_read_tool_would_elide_settles_against_itself(tmp_path, monkeypatch):
+    """Settle reads the route's document, which carries every bar whole: an
+    oversized one is elided only in the read tool's rendered reply."""
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+    big = {**wl.read_work_item(CONDUCTOR_A, item_id).acceptance, "note": "n" * 5_000}
+    wl.apply_acceptance_update(CONDUCTOR_A, item_id, acceptance=big)
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    sent: list[Any] = []
+    post = mcp_work._post
+    monkeypatch.setattr(
+        mcp_work, "_post", lambda path, body, **kw: sent.append(body) or post(path, body, **kw)
+    )
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    assert doc["settled"] == {"accepted": 1}, doc
+    assert [body["acceptance"] for body in sent] == [big, big]
