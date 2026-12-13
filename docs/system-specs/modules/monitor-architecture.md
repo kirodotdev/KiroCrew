@@ -685,12 +685,15 @@ other two. A plain prompt loop with `gate=False` that names one pull request
 sleeps in read-interval chunks (`subject_reads.sleep_until_cycle`) and reads
 the pull request's state between them. A head that newly conflicts with its
 base ends the sleep early, once per head, and the cycle runs through the normal
-ladder. `BEHIND` does not wake it: where protection requires an up-to-date head,
+ladder. A cycle a busy session refuses leaves that wake owed, so the next sleep
+ends again at its first read of the same conflict; a delivered cycle answers it,
+and so, for the next sleep, does a tick cancelled before its fire.
+`BEHIND` does not wake it: where protection requires an up-to-date head,
 every sync is behind again at the next base commit. That is the read's only effect: it never suppresses a cycle and never
 acts on a terminal reading, which remains the opt-out's promise. It keeps no
 `MonitorState`, because a monitor on an ungated row would make it the third
-shape; its one fingerprint lives in memory, so a restart wakes a standing
-conflict once more.
+shape; its fingerprint and any wake it still owes live in memory, so a restart
+wakes a standing conflict once more.
 
 What follows for this spec is that the substrate is not a new subsystem to build
 beside the loop. It is a change to what that one field holds and to which
