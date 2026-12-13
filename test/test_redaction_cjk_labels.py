@@ -310,6 +310,128 @@ def test_the_nfkc_reading_folds_runs_as_short_as_the_shortest_token_format() -> 
     assert _MIN_RUN <= min(shortest(row) for row in TABLE.formats)
 
 
+# A Cookie header or a command-line credential (``mysql -p``, ``docker login``, ``.netrc``)
+# in full-width forms reads as its ASCII form, and CJK punctuation ends its value; a cookie
+# that grants nothing and a CJK sentence after a full-width separator stay.
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        (f"Cookie：sessionid={PW}", f"Cookie：sessionid={TAG}"),
+        (
+            f"Ｃｏｏｋｉｅ：　ｓｅｓｓｉｏｎｉｄ＝{_WIDE_PW}",
+            f"Ｃｏｏｋｉｅ：　ｓｅｓｓｉｏｎｉｄ＝{TAG}",
+        ),
+        (f"Ｃｏｏｋｉｅ: sessionid={PW}", f"Ｃｏｏｋｉｅ: sessionid={TAG}"),
+        (f"Set-Cookie：sessionid={PW}; Path=/", f"Set-Cookie：sessionid={TAG}; Path=/"),
+        (f"你的Cookie：sessionid＝{PW}。请保管好", f"你的Cookie：sessionid＝{TAG}。请保管好"),
+        (
+            f"ｍｙｓｑｌ　－ｕｒｏｏｔ　－ｐ{_WIDE_PW}　ａｐｐｄｂ",
+            f"ｍｙｓｑｌ　－ｕｒｏｏｔ　－ｐ{TAG}　ａｐｐｄｂ",
+        ),
+        (f'ｍｙｓｑｌ　－ｐ"ab。cd{PW}"', f'ｍｙｓｑｌ　－ｐ"{TAG}"'),
+        (
+            f"ｄｏｃｋｅｒ　ｌｏｇｉｎ　－ｕ　ｍｅ　－ｐ　{_WIDE_PW}",
+            f"ｄｏｃｋｅｒ　ｌｏｇｉｎ　－ｕ　ｍｅ　－ｐ　{TAG}",
+        ),
+        (
+            f"ｍａｃｈｉｎｅ　ａｐｉ．ｅｘａｍｐｌｅ　ｌｏｇｉｎ　ｍｅ　ｐａｓｓｗｏｒｄ　{_WIDE_PW}",
+            f"ｍａｃｈｉｎｅ　ａｐｉ．ｅｘａｍｐｌｅ　ｌｏｇｉｎ　ｍｅ　ｐａｓｓｗｏｒｄ　{TAG}",
+        ),
+        ("Ｃｏｏｋｉｅ：　ｔｈｅｍｅ＝ｄａｒｋ",) * 2,
+        ("请在Ｃｏｏｋｉｅ：里填写会话值，不要提交。",) * 2,
+        ("浏览器会把Cookie：sessionid＝用户登录后服务器下发的标识，用于保持会话状态。",) * 2,
+        ("ｍｙｓｑｌ　－ｕ　ｒｏｏｔ　－ｐ密码不要写在命令行里",) * 2,
+    ],
+)
+def test_a_full_width_cookie_or_command_line_credential_is_read(text: str, want: str) -> None:
+    assert redact(text) == want
+    r = StreamRedactor()
+    assert "".join(r.feed(ch) for ch in text) + r.flush() == want
+
+
+# A full-width Cookie line longer than the stream's look-behind: the look-behind keeps
+# the name, so a pair far down the line is read in a stream as in the whole text.
+@pytest.mark.parametrize("size", [1, 7, 64])
+@pytest.mark.parametrize(
+    "name",
+    ["Ｃｏｏｋｉｅ：　", "Cookie：", "Ｃｏｏｋｉｅ: "],
+    ids=["wide", "wide-colon", "wide-name"],
+)
+def test_a_long_full_width_cookie_line_streams_as_the_whole_text(name: str, size: int) -> None:
+    text = (
+        name + "；".join(f"ｎ{i}＝ｖ{i}" for i in range(300)) + f"；ｓｅｓｓｉｏｎｉｄ＝{_WIDE_PW}"
+    )
+    want = text[: -len(_WIDE_PW)] + TAG
+    assert len(text) > 2 * CONTEXT
+    assert redact(text) == want
+    for stream in (StreamRedactor(), StructuredStream()):
+        chunks = (text[i : i + size] for i in range(0, len(text), size))
+        assert "".join(stream.feed(c) for c in chunks) + stream.flush() == want
+
+
+def _streamed(text: str, size: int) -> str:
+    r = StreamRedactor()
+    chunks = (text[i : i + size] for i in range(0, len(text), size))
+    return "".join(r.feed(c) for c in chunks) + r.flush()
+
+
+# A long Cookie line whose name has a full-width character next to it, which the stream
+# reads past its look-behind: the stream masks the later session pair as the whole text.
+@pytest.mark.parametrize("size", [1, 7, 64])
+@pytest.mark.parametrize("name", ["Set－Cookie: ", "１Cookie: ", "ＨＴＴＰCookie: "])
+def test_a_cookie_name_beside_a_full_width_character_streams_as_the_whole_text(
+    name: str, size: int
+) -> None:
+    text = name + "a=1; " * 250 + f"sessionid={PW}"
+    want = text[: -len(PW)] + TAG
+    assert redact(text) == want
+    assert _streamed(text, size) == want
+
+
+# A Cookie line with a later name that only its full-width reading finds: the stream
+# reads the later pairs from the first name, as the whole text does.
+@pytest.mark.parametrize("size", [1, 7, 64])
+def test_a_cookie_line_with_a_later_full_width_name_streams_as_the_whole_text(size: int) -> None:
+    text = "Cookie: a=1; 说明Cookie：b=2; " + "x=1; " * 300 + f"sessionid=値{PW}"
+    want = text[: text.index("値")] + TAG
+    assert redact(text) == want
+    assert _streamed(text, size) == want
+
+
+# A name with CJK text glued to it is no header, in the whole text and in a stream.
+@pytest.mark.parametrize("size", [3, 64])
+@pytest.mark.parametrize("name", ["Cookie头: sessionid=", "Authorization头: Bearer "])
+def test_a_name_with_cjk_text_glued_to_it_is_not_a_header(name: str, size: int) -> None:
+    text = "（示例）\n" + "x" * 2000 + "\n" + name + PW
+    assert redact(text) == text
+    assert _streamed(text, size) == text
+
+
+# A full-width Cookie name with a zero-width character in it and a long zero-width run
+# before its separator: the stream keeps the name as the whole text reads it.
+@pytest.mark.parametrize("size", [1, 3, 64])
+def test_a_full_width_cookie_name_past_an_ignorable_run_streams_as_the_whole_text(
+    size: int,
+) -> None:
+    text = "Ｃｏｏｋ\u200bｉｅ" + "\u200b" * 5000 + f"：ｓｅｓｓｉｏｎｉｄ＝{_WIDE_PW}"
+    want = text[: -len(_WIDE_PW)] + TAG
+    assert redact(text) == want
+    assert _streamed(text, size) == want
+
+
+# The same name before a gap of zero-width characters and blanks longer than the
+# look-behind: the stream masks the line from the name's end, as it masks the ASCII form.
+@pytest.mark.parametrize("size", [1, 3, 64])
+def test_a_full_width_cookie_name_past_a_long_mixed_gap_streams_as_its_ascii_form(
+    size: int,
+) -> None:
+    text = "Ｃｏｏｋ\u200bｉｅ" + "\u200b\u3000 " * 350 + f":ｓｅｓｓｉｏｎｉｄ＝{_WIDE_PW}"
+    ascii_form = "Cook\u200bie" + "\u200b  " * 350 + f":sessionid={PW}"
+    assert redact(text) == text[: -len(_WIDE_PW)] + TAG
+    assert _streamed(ascii_form, size) == "Cook\u200bie\u200b" + TAG
+    assert _streamed(text, size) == "Ｃｏｏｋ\u200bｉｅ\u200b" + TAG
+
+
 _LABEL_SHAPES = (
     "{k}={v}",
     "{k}: {v}",
