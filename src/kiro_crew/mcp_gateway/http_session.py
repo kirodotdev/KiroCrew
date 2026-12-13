@@ -276,6 +276,7 @@ async def serve_over_http(
         e["name"]: argv
         for e in entries
         if (argv := _stub_argv(e)) is not None
+        and e["name"] not in (".", "..")  # every client folds these out of the URL
         and (e["name"] in _CONTROL_PLANE or not (confined or _env_value(e, PER_CHAT_ENV) == "1"))
     }
     if not servers or not socket_path or not session_key or pid <= 1:
@@ -292,10 +293,7 @@ async def serve_over_http(
     )
     frame.update(type="http_grant", token=token, servers=servers)
     # Noted before the answer: a start that fails after a timed-out or cancelled
-    # grant revokes it too, and a revoke of a grant never applied drops nothing.
-    # shortcut: a revoke that reaches gatewayd before a slow grant does finds
-    # nothing, and that grant waits for its engine's exit; close it with a
-    # daemon-side note of revoked stub tokens if such grants are seen.
+    # grant revokes it too. gatewayd refuses a grant that lands after its revoke.
     sent = _START_SENT.get()
     if sent is not None and stub_session_token:
         sent.append(stub_session_token)

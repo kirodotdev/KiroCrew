@@ -121,6 +121,10 @@ _ANSWER_AS_JSON_SECS = 10.0
 #: that session keeps its stubs (``http_session.serve_over_http``); a live grant is
 #: never dropped to make room (:func:`_make_room`).
 _MAX_GRANTS = 65536
+#: Stub tokens revoked, oldest first and as many as :data:`_MAX_GRANTS`: a grant
+#: for one that lands after its revoke (a start cancelled while gatewayd prepared
+#: it) is refused. Each start mints its own stub token, so none is granted again.
+_REVOKED_STUBS: dict[str, None] = {}
 #: Open MCP sessions one grant keeps at least (:func:`_session_cap`); past the cap
 #: the oldest is closed. A KAS session opens one per server, and again after one
 #: expires.
@@ -378,6 +382,8 @@ def apply_grant(
         return {"type": "http-refused", "reason": "no session"}
     control_plane = {MANAGED_STUB_LEADER, *MANAGED_STUB_FOLLOWERS}
     stub_token = str(frame.get("stub_session_token") or "")
+    if stub_token in _REVOKED_STUBS:
+        return {"type": "http-refused", "reason": "revoked"}
     # A re-grant after a gatewayd restart: that session already holds an http
     # element for every server in it, so all are served.
     rejoin = frame.get("regrant") is True
@@ -669,6 +675,9 @@ def apply_revoke(frame: dict[str, Any], peer_pid: Optional[int], owner_pid: int)
         _drop(token_digest(token), "revoked")
     stub = frame.get("stub_session_token")
     if isinstance(stub, str) and stub:
+        _REVOKED_STUBS[stub] = None
+        if len(_REVOKED_STUBS) > _MAX_GRANTS:
+            del _REVOKED_STUBS[next(iter(_REVOKED_STUBS))]
         for digest in [d for d, g in _GRANTS.items() if g.stub_session_token == stub]:
             _drop(digest, "revoked")
     return {"type": "http-revoked"}

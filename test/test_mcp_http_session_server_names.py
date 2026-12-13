@@ -75,3 +75,15 @@ async def test_a_server_with_any_name_is_served_to_its_session_through_the_front
     assert element.get("type") == "http"
     status, body, _ = await _post(element, _init())
     assert status == 200 and body["result"] == {"server": name, "caller": "dashboard:chat-a"}
+
+
+@pytest.mark.asyncio
+async def test_a_server_named_dot_or_dot_dot_keeps_its_stub(
+    front,  # noqa: F811 -- the fixture imported above
+) -> None:
+    out = await http_session.serve_over_http(
+        "/sock", ME, "dashboard:chat-a", "stub-a", [_stub("."), _stub(".."), _stub("plain")]
+    )
+
+    assert [e.get("type") for e in out] == [None, None, "http"]
+    assert out[:2] == [_stub("."), _stub("..")]

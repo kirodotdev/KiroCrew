@@ -2825,7 +2825,8 @@ answer's `served` list names with
 "http://127.0.0.1:<port>/kiro-mcp/oauth/callback"}}}}` (`http_session.http_element`).
 `<server>` is the name percent-encoded as one path segment: a key a person wrote into
 their own agent spec reaches the stubs as written (`@org/server`), and the front's
-one-segment route hands its handlers the name decoded.
+one-segment route hands its handlers the name decoded. A server named `.` or `..`
+keeps its stub: every client folds such a segment out of the URL.
 The pin is there because KAS binds a loopback OAuth callback listener on port 0 for
 every http element it connects and holds it for the connection's life, unless
 `oauth.redirectUri` pins it; then it binds only when a browser sign-in starts. While
@@ -2888,8 +2889,13 @@ on `create_session` and `load_session`); a start that timed out sends it once it
 late-start collector settles, unless the session it adopted holds the grant. The start
 notes the grant before gatewayd answers it, so a grant whose answer timed out or was
 cancelled is revoked the same way (gatewayd may have applied it after the gateway
-stopped waiting; a revoke of one it never applied drops nothing), and a re-grant whose
-session ended while it was on the wire is revoked again. A full table (65536 grants) makes room by dropping
+stopped waiting). A revoke can reach gatewayd before the grant it names, as when the
+start is cancelled while gatewayd still prepares the grant, so gatewayd notes every
+stub token it was asked to revoke (at most 65536, the oldest dropped first;
+`http_front._REVOKED_STUBS`) and refuses a grant for one of them. Each start attempt
+mints its own stub token and a re-grant names only a live session's, so no live grant
+is refused; a restarted gatewayd starts with an empty note, as with an empty table. A
+re-grant whose session ended while it was on the wire is revoked again. A full table (65536 grants) makes room by dropping
 grants whose runtime is gone first, then the oldest grant whose MCP sessions were
 opened and have all closed; a grant not opened yet or with an open session is never
 dropped, so with every grant live the new grant is refused and that session keeps
