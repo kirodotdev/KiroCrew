@@ -81,10 +81,11 @@ test("realpathSync.native follows a real directory junction to the versioned tre
 // `windowsProcessCommand`'s defaults (PowerShell 8 s, WMIC 5 s) are the
 // launcher's stop-path budget: a probe that overruns them returns "" so the
 // caller treats the process as foreign. This test proves the spelling
-// contract, not that budget, and a hosted Windows runner's first
-// Win32_Process query can take longer than 8 s while wmic.exe is absent on
-// current runner images. The asserted probe therefore gets a CI-sized budget,
-// and the CIM cold start is paid once beforehand against our own pid.
+// contract, not that budget, and a loaded runner can stall the WMI provider's
+// cold start while wmic.exe is absent on current runner images. The asserted
+// probe therefore gets a CI-sized budget, and the cold start is paid once
+// beforehand against our own pid. The step's run time, not this budget, is
+// what shows a slow probe.
 const CI_PROBE_BUDGET = { powershellTimeoutMs: 30000, wmicTimeoutMs: 15000 };
 const CIM_WARMUP_BUDGET = { powershellTimeoutMs: 60000, wmicTimeoutMs: 15000 };
 
@@ -122,6 +123,10 @@ test("a process launched through a junction is matched however Win32_Process spe
     );
     const reported = /^"([^"]+)"/.exec(identity);
     assert.ok(reported, `identity starts with a quoted ExecutablePath: ${identity}`);
+    assert.ok(
+      identity.endsWith("-e \"setTimeout(() => {}, 120000)\""),
+      `identity ends with the child's real command line: ${identity}`
+    );
 
     // The reported spelling is whatever Windows chose. Canonicalised, it is
     // the same file the resolver spelled through the junction.

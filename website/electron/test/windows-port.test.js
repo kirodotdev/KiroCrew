@@ -182,9 +182,16 @@ test("windowsProcessCommand's PowerShell script runs no cmdlet", async () => {
     callback(null, '"C:\\Program Files\\KiroCrew\\kirocrew.exe" gateway\r\n');
   };
   await windowsProcessCommand(4242, { execFileFn, tools: TEST_TOOLS });
-  const script = calls[0].args.at(-1);
-  assert.match(script, /\[wmisearcher\]'SELECT ExecutablePath, CommandLine FROM Win32_Process WHERE ProcessId = 4242'/);
-  assert.doesNotMatch(script, /\b[A-Z][a-z]+-[A-Z][A-Za-z]+\b/, "no Verb-Noun cmdlet in the script");
+  // The whole script is pinned: PowerShell names are case-insensitive and
+  // have aliases, so no pattern can prove a cmdlet is absent.
+  assert.strictEqual(
+    calls[0].args.at(-1),
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+      + "foreach ($p in ([wmisearcher]'SELECT ExecutablePath, CommandLine FROM Win32_Process "
+      + "WHERE ProcessId = 4242').Get()) { "
+      + "if ($p.ExecutablePath) { "
+      + "[Console]::Out.Write(('\"' + $p.ExecutablePath + '\" ' + $p.CommandLine).Trim()) } }"
+  );
 });
 
 test("a non-ASCII install path is ours only when it matches exactly", () => {

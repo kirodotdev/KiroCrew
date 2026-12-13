@@ -806,9 +806,12 @@ step went from 7 s to 75 s. On a stock EC2 Windows Server 2022 box, narrowing
 `Program Files\WindowsPowerShell\Modules`, which holds the AWS modules), so
 setting the variable is not a fix. A short PowerShell script the product runs
 uses no cmdlet: .NET calls and type accelerators such as `[wmisearcher]` load
-no module and took 0.2 s under every module path tried. A test never hides this
-cost by raising the probe's timeout. Look for it first when a PowerShell call is
-fast in a terminal and slow on CI.
+no module and took 0.2 s under every module path tried. A correctness test may
+still give the probe a CI-sized budget ([Production deadlines are not test
+boundaries](#production-deadlines-are-not-test-boundaries)), but a raised budget
+is not a fix for a slow call: the step time shows it, and the call is fixed in
+the code. Look for it first when a PowerShell call is fast in a terminal and
+slow on CI.
 
 ### Shell stand-ins that trap a group signal
 
