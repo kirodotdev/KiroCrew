@@ -4282,6 +4282,7 @@ class DashboardConfig:
     tips_recency_decay: float = 0.6    # weighted-random newer-bias decay (clamped to [0, 1])
     tips_model: str = "auto"  # model for tips generation ("auto" inherits the account's governed model)
     tips_explore_ratio: float = 0.2    # probability of random catalog pick vs personalized (clamped to [0, 1])
+    tips_contextual: bool = False      # contextual tips: a matching trigger picks the tip (tips_context.py); live-read
 
 @dataclass
 class TelegramConfig:

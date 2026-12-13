@@ -861,6 +861,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         # deepseek_env's type coercion (a str -> str map); the values are judged where
         # they are read (``tool_gate.harness_sandbox_mode``).
         harness_sandbox=_sections.coerce_deepseek_env(section.get("harness_sandbox")),
+        codex_external_sandbox=section.read("codex_external_sandbox", _safe_bool),
         sandbox_allow_no_isolation=bool(section.get("sandbox_allow_no_isolation")),
         sandbox_allow_unsandboxed_exec=bool(
             agent_data.get(
@@ -1642,6 +1643,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         tips_recency_decay=section.read("tips_recency_decay", _safe_float, lo=0.0, hi=1.0),
         tips_model=str(section.get("tips_model")),
         tips_explore_ratio=section.read("tips_explore_ratio", _safe_float, lo=0.0, hi=1.0),
+        tips_contextual=section.read("tips_contextual", _safe_bool),
         github_hosts=github_hosts,
         gitlab_hosts=gitlab_hosts,
         jira_hosts=jira_hosts,

@@ -76,6 +76,31 @@ KAS_FAIL_CLOSED_WEB_FETCH_BLOCKED_HELP = (
 )
 
 
+#: ``agent.codex_external_sandbox`` help text, kept here for the same line budget.
+CODEX_EXTERNAL_SANDBOX_HELP = (
+    "When true, a codex chat whose codex-acp offers the external-sandbox mode "
+    "runs in it: commands run inside Kiro Crew's sandbox under Codex's "
+    "'untrusted' approvals, so a command Codex counts as safe (such as a plain "
+    "file read) runs without asking Kiro Crew. When false (the default), Kiro "
+    "Crew keeps Codex in its read-only mode even when the adapter offers "
+    "external-sandbox, so each command that leaves Codex's own sandbox asks "
+    "Kiro Crew's gate first. Either way, a command that runs can read every "
+    "file Codex reads, including ~/.codex/auth.json. Applies to sessions "
+    "started after the change."
+)
+
+
+def _chat_runtime_sharing_harness_defaults() -> dict:
+    """``{harness: default}`` for ``agent.chat_runtime_sharing_harnesses``.
+
+    Imported here rather than at module level so this owner binds no new imported
+    name the sections facade would have to bind too.
+    """
+    from kiro_crew.acp_backends import CHAT_RUNTIME_SHARING_HARNESSES
+
+    return dict(CHAT_RUNTIME_SHARING_HARNESSES)
+
+
 #: ``agent.kas_auth``: who gives the bundled engine its credential. ``acp-callback``
 #: asks Crew over ACP, which answers from its own sign-in. ``machine`` has the
 #: engine read a token file the host issues (``kiro_crew.agent_sdk.kas_machine``), and is

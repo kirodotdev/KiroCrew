@@ -1527,6 +1527,40 @@
       }
     },
     {
+      "name": "kirocrew.tips.context_pick",
+      "kind": "counter",
+      "unit": "1",
+      "scope": "kiro_crew",
+      "temporality": "delta",
+      "status": "active",
+      "attributes": {
+        "placement": {
+          "values": [
+            "card",
+            "other",
+            "thinking"
+          ]
+        },
+        "result": {
+          "values": [
+            "matched",
+            "no_match",
+            "other"
+          ]
+        },
+        "signal": {
+          "values": [
+            "first_use",
+            "none",
+            "not_used",
+            "other",
+            "rate_limited",
+            "turn_draft"
+          ]
+        }
+      }
+    },
+    {
       "name": "kirocrew.tips.feedback",
       "kind": "counter",
       "unit": "1",
@@ -1550,6 +1584,13 @@
         "Feature": {
           "values": [
             "tips"
+          ]
+        },
+        "pick": {
+          "values": [
+            "context",
+            "other",
+            "rotation"
           ]
         },
         "source": {

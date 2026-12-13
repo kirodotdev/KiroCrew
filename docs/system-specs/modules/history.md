@@ -3833,9 +3833,15 @@ mechanisms enforce the drop:
   content.
 
 **Draining.** One history pass consolidates one budget's worth, so a tail larger
-than the budget needs several. In the gateway the rate is one budget per history
-pass: the idle sweep (once per `history_idle_secs` idle window, behind its own
-post-pass throttle) or a session-end hook. Per-turn callers do not drain it —
+than the budget needs several. In the gateway a history trigger, the idle sweep
+(once per `history_idle_secs` idle window, behind its own post-pass throttle) or
+a session-end hook, runs passes back to back through `_drain_history`, up to
+`_HISTORY_PASSES_PER_TRIGGER` (8). A later pass runs only while the last one
+moved the cursor forward within one generation, rows are left, no row was
+appended since the trigger's first pass, and no other entry point claimed the
+key; the next trigger resumes the rest. A busy session gets few triggers (a
+Slack member about one per session expiry), and at one pass per trigger its tail
+could grow faster than it drained. Per-turn callers do not drain it —
 they go through `maybe_consolidate`, whose `include_history=False` passes never
 advance `last_consolidated`. `consolidate_now()` (the `kirocrew consolidate`
 CLI, whose process exits when it returns) has no sweep behind it, so it loops
