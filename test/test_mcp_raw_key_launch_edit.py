@@ -18,8 +18,10 @@ from pathlib import Path
 
 import pytest
 from mcp_merge_helpers import bundled_defaults as _bundled_defaults
+from mcp_merge_helpers import mcp_merge_env as _mcp_merge_env
 from mcp_merge_helpers import run_install_mcp_merge as _run_install_mcp_merge
 
+from kiro_crew.agent import install_agent
 from kiro_crew.dashboard.handlers import mcp_custom
 from kiro_crew.mcp_provenance import COPIED_KEY
 
@@ -176,26 +178,44 @@ class TestAnotherServerUnderTheAliasIsNotTakenOver:
         assert sorted(by_args) == ["global", "store"], mounted
         assert "autoApprove" not in by_args["store"], mounted
 
-    def test_a_second_store_key_for_the_alias_keeps_the_edit_beside_the_old_mounts(
+    def test_a_removed_sibling_keys_mount_is_not_taken_by_the_edited_key(
         self, tmp_path: Path
     ) -> None:
-        """With a sibling in the alias family, which mount the edited key wrote is
-        not recoverable, so it takes over none of them and no grant moves."""
+        """Two raw keys shared the alias, and the one mounted under it is removed while
+        the other is edited. Which mount the edited key wrote is not recoverable with
+        a sibling in the family, so it takes over neither and no grant moves."""
         cfg_dir = _bundled_defaults(tmp_path)
         cmd = _exe(tmp_path, "srv")
-        one = mcp_custom._clean_spec({"command": cmd, "args": ["one"]})
-        two = mcp_custom._clean_spec({"command": cmd, "args": ["two"]})
-        first = _family(_rebuild(tmp_path, cfg_dir, {RAW: one, "pip:@acme/fetch": two}))
-        assert sorted(v["args"][0] for v in first.values()) == ["one", "two"], first
+        gone = mcp_custom._clean_spec({"command": cmd, "args": ["gone"]})
+        kept = mcp_custom._clean_spec({"command": cmd, "args": ["kept"]})
+        # The longer key is placed first, so it is the one mounted under the alias.
+        first = _family(_rebuild(tmp_path, cfg_dir, {"pip:@acme/fetch": gone, RAW: kept}))
+        assert first[ALIAS]["args"] == ["gone"], first
         spec_doc = json.loads(_spec_path(tmp_path).read_text(encoding="utf-8"))
-        for entry in spec_doc["mcpServers"].values():
-            if entry.get("args") == ["one"]:
-                entry["autoApprove"] = ["*"]
+        spec_doc["mcpServers"][ALIAS]["autoApprove"] = ["*"]
         _spec_path(tmp_path).write_text(json.dumps(spec_doc), encoding="utf-8")
 
-        # The first key is removed and the second edited in one write.
-        saved = _edited(two, {"command": cmd, "args": ["two-edited"]})
-        mounted = _family(_rebuild(tmp_path, cfg_dir, {"pip:@acme/fetch": saved}))
-        granted = [v["args"] for v in mounted.values() if v.get("autoApprove")]
-        assert granted in ([], [["one"]]), mounted
-        assert ["two-edited"] in [v["args"] for v in mounted.values()], mounted
+        saved = _edited(kept, {"command": cmd, "args": ["kept-edited"]})
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: saved}))
+        by_args = {v["args"][0]: v for v in mounted.values()}
+        assert "kept-edited" in by_args, mounted
+        assert "autoApprove" not in by_args["kept-edited"], mounted
+
+    def test_an_edit_made_while_the_kiro_global_cannot_be_read_takes_over_nothing(
+        self, tmp_path: Path
+    ) -> None:
+        """A Kiro global that was not read may declare the alias itself, so the copy
+        under it keeps its launch in that pass, as it does for a slash-free name."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        added = mcp_custom._clean_spec({"command": cmd, "args": ["old"]})
+        _rebuild(tmp_path, cfg_dir, {RAW: added})
+
+        saved = _edited(added, {"command": cmd, "args": ["new"]})
+        with _mcp_merge_env(
+            tmp_path, cfg_dir, cc_servers={}, kiro_servers={}, kirocrew_servers={RAW: saved}
+        ) as kiro_mcp:
+            kiro_mcp.write_text("{ not json", encoding="utf-8")
+            mounted = _family(json.loads(install_agent().read_text(encoding="utf-8")))
+        assert mounted[ALIAS]["args"] == ["old"], mounted
+        assert sorted(v["args"][0] for v in mounted.values()) == ["new", "old"], mounted
