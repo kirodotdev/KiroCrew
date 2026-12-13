@@ -207,6 +207,11 @@ test("DIAG timing", { skip }, () => withScratch(async (root) => {
     await new Promise((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
     return child;
   };
+  const stop = (child) => {
+    const done = new Promise((resolve) => child.once("exit", resolve));
+    child.kill();
+    return done;
+  };
   console.log(`DIAG os ${os.release()} node ${process.version} exe ${process.execPath} size ${fs.statSync(process.execPath).size}`);
   await lap("ps-noop-1", () => ps("1"));
   await lap("ps-noop-2", () => ps("1"));
@@ -218,22 +223,21 @@ test("DIAG timing", { skip }, () => withScratch(async (root) => {
   await lap("copy", () => fs.copyFileSync(process.execPath, copied));
   let c = await lap("spawn-copied-1", () => runChild(copied));
   await lap("probe-copied-1", () => windowsProcessCommand(c.pid, CI_PROBE_BUDGET));
-  c.kill();
+  await stop(c);
   c = await lap("spawn-copied-2", () => runChild(copied));
-  c.kill();
+  await stop(c);
   const linked = path.join(root, "linked.exe");
   try {
     await lap("hardlink", () => fs.linkSync(process.execPath, linked));
     c = await lap("spawn-linked", () => runChild(linked));
     await lap("probe-linked", () => windowsProcessCommand(c.pid, CI_PROBE_BUDGET));
-    c.kill();
+    await stop(c);
   } catch (err) {
     console.log(`DIAG hardlink failed: ${err.message}`);
   }
   c = await lap("spawn-node", () => runChild(process.execPath));
   await lap("probe-node", () => windowsProcessCommand(c.pid, CI_PROBE_BUDGET));
-  c.kill();
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await stop(c);
 }));
 
 describe("gatewayCliInvocation on a real Windows host", { skip: IS_WIN ? false : "a .cmd launcher and its EINVAL refusal exist only on Windows" }, () => {
