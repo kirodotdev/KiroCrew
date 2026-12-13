@@ -1757,11 +1757,11 @@ class KiroCrewConfig:
             # carried, pinned or not -- the same vocabulary a live change accepts.
             _at_launch = _backend in ACP_BACKENDS_EFFORT_AT_LAUNCH
             if _at_launch:
-                # Only a level picked for this session reaches the launch argv. An
-                # inherited default (agent.reasoning_effort, a crew or role effort)
-                # was set for other harnesses, and a project that cannot take a
-                # launch effort would refuse every start on it.
-                _eff = reasoning_effort_override or ""
+                # Only a level picked for this session, or the owner's level for its
+                # named task kind, reaches the launch argv. An inherited default
+                # (agent.reasoning_effort, a crew or role-default effort) was set for
+                # other harnesses, and a project that cannot take one refuses a start.
+                _eff = reasoning_effort_override or self.agent.task_kind_effort(task_kind) or ""
                 _launch_ok = launch_effort_supported(_backend, _eff)
             else:
                 _launch_ok = False

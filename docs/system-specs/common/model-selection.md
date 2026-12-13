@@ -1386,6 +1386,9 @@ caller's pick and still outranks the kind.
 The model tier is placed in `resolve_effective_model`, `session._session_model`
 and `KiroCrewConfig.acp_effective_model` (the factory's selection, which the
 effort gate keys on); the effort tier is in `KiroCrewConfig.resolve_session_effort`.
+On a launch-effort harness (`ACP_BACKENDS_EFFORT_AT_LAUNCH`, Strands) the factory
+passes only a level picked for the start, and the kind's effort counts as one: it
+reaches the launch below the call's own level, while an inherited default does not.
 All take `task_kind`, so the chip, the wire and the spawn receipt agree. Before
 the sharing plan or receipt judges whether a kind model displaces a role pin, the
 spawn resolves the worker's start backend from its admitted execution off the

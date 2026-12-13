@@ -604,6 +604,33 @@ def test_a_global_effort_never_reaches_the_strands_launch() -> None:
     assert strands_mod.strands_effort_args(provider._client) == []
 
 
+def test_a_task_kind_effort_reaches_the_strands_launch_below_the_slot_pick() -> None:
+    """The owner's level for the named kind is a pick for this start, not an inherited
+    default: it reaches the launch, a call's own level still wins, and a start that
+    names no kind keeps the global default off the launch."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.sections import coerce_task_kind_efforts
+
+    cfg = KiroCrewConfig()
+    cfg.agent.provider = "acp"
+    cfg.agent.acp_backend = STRANDS
+    cfg.agent.reasoning_effort = "medium"
+    cfg.agent.task_kind_efforts = coerce_task_kind_efforts({"coding": "high"})
+
+    def _effort(**kwargs) -> dict:
+        with patch("kiro_crew.providers.acp.AcpProvider") as made:
+            made.return_value = MagicMock()
+            cfg.create_provider_factory()(
+                session_key="dashboard:1", model_override="openai/gpt-a", **kwargs
+            )
+        return made.call_args.kwargs.get("effort_per_model") or {}
+
+    assert _effort(task_kind="coding") == {"openai/gpt-a": "high"}
+    assert _effort(task_kind="coding", reasoning_effort_override="low") == {"openai/gpt-a": "low"}
+    assert _effort() == {}
+    assert _effort(task_kind="review") == {}
+
+
 def test_a_slot_effort_still_reaches_the_strands_launch_over_a_global_one() -> None:
     from kiro_crew.config.loader import KiroCrewConfig
 
