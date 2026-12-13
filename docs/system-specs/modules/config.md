@@ -2082,7 +2082,7 @@ summary are byte-identical to one built without the Bot work.
   scans is left alone, judged by the own-file rule below, and the added Bot runs on it).
   In a Replace, an existing crewmate file at
   the name of a Bot this install did not have as the same Bot counts as the imported
-  Bot's own only when it is minimal, or when this install had no `config.json` before
+  Bot's own only when it is minimal, or when this install had neither config file before
   the import and the owner record names this data home; never when the record names
   another data home or cannot be read ([crew-mode](crew-mode.md) has the table); the
   first crewmate's boot-time file is not
@@ -2156,7 +2156,7 @@ summary are byte-identical to one built without the Bot work.
   of its own type (`""`, `[]` or `{}`), so the boot
   migration's shorter file counts too; it grants nothing whoever wrote it); or
   the owner record already names this data home (`mate_config.crewmate_file_recorded_here`,
-  a pure read) AND this install had no `config.json` before the import (`fresh_home`). A
+  a pure read) AND this install had neither config file before the import (`fresh_home`). A
   Bot whose name a user-level agent
   file declares gets no crewmate file: its part is `not_needed` with
   `user_agent_named` when its slug is owned or the home is fresh (the fresh-home case
@@ -2197,7 +2197,7 @@ or when the Bot is new to this install and the crewmate file it kept is minimal
 `minimal=` set, not a second read);
 `rules_not_carried` or `goals_not_carried` only when this install has no record of
 that kind for the slug after the import; `runs_on_user_agent` for a Bot new here,
-accepted only because this install had no `config.json`, that runs on the user-level
+accepted only because this install had neither config file, that runs on the user-level
 agent file of its name (`restore_crewmate_files(notices=...)`, see
 [crew-mode](crew-mode.md)); `older_pages_not_restored` when the record's current page
 is in place (or it runs its template) and some retained version of the Bot's dashboard

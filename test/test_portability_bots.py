@@ -1514,3 +1514,17 @@ def test_a_merge_with_no_archive_config_skips_a_bot_the_overlay_names(tmp_path):
     )
 
     assert [(o.bot, o.reason) for o in step.skipped] == [("Nova", "config_rejected")]
+
+
+def test_a_home_with_only_the_overlay_is_not_fresh_and_has_its_bots(tmp_path):
+    snap, mc = tmp_path / "snap", tmp_path / "home"
+    mc.mkdir()
+    assert portability_bots.before_import(snap, mc, {}).had_config is False
+    overlay = {"agents": {"Nova": {"member_id": "nova", "memory_store": "nova"}}}
+    (mc / "config.local.json").write_text(json.dumps(overlay))
+
+    pre = portability_bots.before_import(snap, mc, {})
+
+    assert pre.had_config is True
+    assert pre.destination == {"Nova": ("nova", "nova")}
+    assert portability_bots.PreparedBots(pre=pre).fresh_home is False

@@ -1701,8 +1701,8 @@ Bot is imported and each is `config_rejected`. What the code does
   `restore_crewmate_files`, and never when another data home owns it: an owned slug, a
   minimal file (`is_minimal_crewmate_file`: every key but `name` holds the empty
   value of its own type; it grants nothing), or a file the owner record already names
-  this data home for (`crewmate_file_recorded_here`) when this install had no
-  `config.json` before the import (`fresh_home`). Outside
+  this data home for (`crewmate_file_recorded_here`) when this install had neither
+  config file before the import (`fresh_home`). Outside
   such a fresh data home, a file with additions another Bot of this data home was
   given is never adopted, because it carries that Bot's grants.
 - **A Bot imported with the archive's roster runs on the file at its name.** A

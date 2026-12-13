@@ -6580,7 +6580,7 @@ of its own type, so the boot migration's shorter file counts as well as
 `mate_config.minimal_mate_spec`; it grants nothing whoever wrote it); or when the
 owner record already names this data home (`mate_config.crewmate_file_recorded_here`,
 a pure read, unlike `crewmate_file_on_record`, which would record a file the
-just-installed roster binds) AND this install had no `config.json` before the import
+just-installed roster binds) AND this install had neither config file before the import
 (`fresh_home`), so a backup restored into a fresh data home on the same machine keeps
 its own file. Any other existing file is `not_written` with `held_by_other_bot`. That
 includes the first crewmate's boot-time file on a host whose user-level Kiro MCP
@@ -6597,8 +6597,8 @@ every archive name, but what it finds never stops the same Bot. A Replace
 installs the archive config as given and rewrites nothing in it, and a Merge into an
 install with no `config.json` installs the archive's (`merge_roster_step` then imports
 its whole roster; when that install fails, no Bot is imported and each is
-`config_rejected`); neither runs that scan. In the table a fresh data home had no
-`config.json` before the import; the same Bot was here before it (`owned_slugs`); a
+`config_rejected`); neither runs that scan. In the table a fresh data home had neither
+`config.json` nor `config.local.json` before the import; the same Bot was here before it (`owned_slugs`); a
 Bot not here as the same Bot lands in an install that has a `config.json` but not this
 Bot (another Bot of that name may be there); and a Bot new here lands in an install
 whose config lacks the name. Each cell is the `crewmate_file` status / reason
@@ -6655,7 +6655,7 @@ the loader's write-back) gets no crewmate file: it runs on that file whatever th
 import writes, because a user-level file of that name wins
 (`mate_worker._mate_file_on_disk`; main's rule, from #23010 and #24894). Its part is
 `not_needed` with reason `user_agent_named`, which is whole, when this install had the
-same Bot (its slug is in `owned_slugs`) or had no `config.json` before the import
+same Bot (its slug is in `owned_slugs`) or had neither config file before the import
 (`fresh_home`): a legacy template crew the agent sync wrote, restored onto its own
 install or into a fresh data home on the same Kiro home, runs on the person's own
 agent as before. A Bot accepted only through `fresh_home` also gets the notice
