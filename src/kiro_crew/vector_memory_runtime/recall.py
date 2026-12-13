@@ -236,6 +236,11 @@ def recall_once(
             facts = []
         elif store.algorithm_version == "v2":
             facts = store._semantic_candidates_v2(query_text, recall_query=query)
+            if not query_text:
+                # A question with no recall term is still a request, but an empty
+                # term string is the fact read's no-request path, which keeps every
+                # fact: keep only the ones its evidence admits.
+                facts = [fact for fact in facts if fact["retrieval"]["admitted"]]
         else:
             facts = store._semantic_candidates_v1(query_text, recall_query=query)
         # A date filter narrows a ranked list, so look further down it first.
