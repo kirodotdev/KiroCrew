@@ -1023,8 +1023,9 @@ class ContinuationCoordinator(ManagerComponent):
         # the caller pinned at spawn and the effort that went with it, unless the
         # caller names a model. Only the caller's own pin is kept: a model the run
         # took from ``agent.role_models['subagent']`` or from a ``model.route``
-        # tier is not one (``requested_model`` records the effective pin and holds
-        # both), so it resolves again, as it does for a run still in memory. After
+        # tier is not one (``requested_model`` records the effective requested
+        # model and also holds a kind pin, role pin or routed tier), so it
+        # resolves again, as it does for a run still in memory. After
         # a gateway restart the run is gone from memory and state.json holds what
         # the spawn recorded.
         #

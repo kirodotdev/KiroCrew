@@ -174,7 +174,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Model per task kind",
-      "help": "Optional default model per kind of work (keys 'coding', 'research', 'writing', 'review'), used by a spawned worker whose caller names that kind (spawn_run task_kind). Each value is a model id the provider advertises to your account. Empty by default: nothing changes until you set a kind. Only a per-spawn model outranks it; it outranks the sub-agent role pin (agent.role_models.subagent), a crew's own model, an agent-spec pin and the chat default (agent.model). A caller can only name a kind, never the model it maps to.",
+      "help": "Optional default model per kind of work (keys 'coding', 'research', 'writing', 'review'), used by a spawned worker whose caller names that kind (spawn_run task_kind). Each value is a model id the provider advertises to your account. Empty by default: nothing changes until you set a kind. Only a per-spawn model outranks it; it outranks the sub-agent role pins (agent.role_models.subagent and agent.role_models.subagent_light), a crew's own model, an agent-spec pin and the chat default (agent.model). A caller can only name a kind, never the model it maps to.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
@@ -202,7 +202,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Reasoning effort per task kind",
-      "help": "Optional default reasoning effort per kind of work, paired with task_kind_models (same keys). Same precedence: only a per-spawn effort outranks it; it outranks the sub-agent role effort, a crew's own effort and the chat default (agent.reasoning_effort). Only applies on reasoning-capable models.",
+      "help": "Optional default reasoning effort per kind of work, paired with task_kind_models (same keys). Same precedence: only a per-spawn effort outranks it; it outranks the plain and light sub-agent role efforts, a crew's own effort and the chat default (agent.reasoning_effort). Only applies on reasoning-capable models.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
@@ -2350,7 +2350,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Light Sub-agent Tier",
-      "help": "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, summarize) as light. A light spawn runs on the model in agent.role_models.subagent_light and the effort in agent.role_efforts.subagent_light for whichever of the two its call left unset; a model or effort the call names always wins. A spawn that names an agent, a crew or a backend is not changed. A pinned model or effort decides whether the sub-agent shares its parent's process the way any per-spawn pin does. Off by default: with it off every spawn picks the model and effort it always has.",
+      "help": "Let a spawn mark a helper sub-agent (search, lookup, run-and-report, summarize) as light. A light spawn runs on the model in agent.role_models.subagent_light and the effort in agent.role_efforts.subagent_light for whichever of the two both its call and an applicable task-kind pin left unset. A model or effort the call names always wins, then the task-kind pin, then the light role pin. A spawn that names an agent, a crew or a backend is not changed. A pinned model or effort decides whether the sub-agent shares its parent's process the way any per-spawn pin does. Off by default: with it off every spawn picks the model and effort it always has.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

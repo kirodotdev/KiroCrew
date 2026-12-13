@@ -190,9 +190,10 @@ def _pinned_model_shares(sessions: Any, info: "SubagentInfo", cfg: Any = None) -
 async def _apply_shared_start_model(info: "SubagentInfo", handle: Any, runtime: Any) -> None:
     """Put a run's session on its parent's runtime on the model the run started on.
 
-    ``info.requested_model`` is that model: the per-call model, else the
-    sub-agent role model, else a routed tier, the same value a dedicated start
-    hands the provider factory. It goes through the factory's own selection
+    ``info.requested_model`` is that model: the per-call model, else an applicable
+    per-kind model, else the sub-agent role model, else a routed tier, the same
+    value a dedicated start records as requested provenance. It goes through the
+    factory's own selection
     (``acp_effective_model``: pin scope, then the id spelling of the backend
     *runtime* serves) and then through the one function that applies a start's
     model (``apply_configured_model``), so a pin is judged the same on either

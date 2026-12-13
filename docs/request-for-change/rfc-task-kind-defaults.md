@@ -98,15 +98,16 @@ Highest first:
 |---|---|
 | explicit per-spawn / per-session `model` | explicit per-spawn / per-session effort |
 | **`agent.task_kind_models.<kind>`** | **`agent.task_kind_efforts.<kind>`** |
-| `agent.role_models.subagent` (sub-agent role pin) | `agent.role_efforts.subagent` |
+| `agent.role_models.subagent` or `.subagent_light` (applicable role pin) | `agent.role_efforts.subagent` or `.subagent_light` |
 | the crew's own `model`, the template's `model` (spec pin), an app's `model` | the crew's own `reasoning_effort` |
 | `agent.model` | role default (background workers), else `agent.reasoning_effort` |
 | installed agent file / backend default | provider default |
 
-The kind sits above the sub-agent role pin because it is the narrower choice. The
-role pin covers every sub-agent, and every `spawn_run` worker is a sub-agent. If
-the role pin ranked first, an owner who had set it would see every kind default
-ignored, and the feature would do nothing for them.
+The kind sits above the sub-agent role pins because it is the narrower choice.
+This includes the `subagent_light` model and effort pins a light helper takes.
+Those role pins cover sub-agents broadly, and every `spawn_run` worker is a
+sub-agent. If a role pin ranked first, an owner who had set it would see every
+kind default ignored, and the feature would do nothing for them.
 
 The kind also outranks a crew's, a template's and an app's pin. That follows from
 the row above: the role pin already outranks those pins for a spawn, because the
@@ -125,13 +126,23 @@ An explicit model or effort on the call outranks everything, as it does today.
   `session._session_model` read), place the kind just under the caller's pick.
 - `KiroCrewConfig.resolve_session_effort` returns the kind's effort before the
   crew's pin and the defaults.
-- The spawn passes the role pin to the factory as its own pick. So the sharing plan
-  (`run_start._sharing_plan`) and the spawn receipt
-  (`model_choice._spawn_effective_model`) drop a role pin that a pinned kind
-  displaces, through one helper, `model_choice._kind_displaces_role_pins`. The model
-  and the effort are judged apart: a kind that pins only an effort leaves the role
-  model in place, and the other way round. A kind model the start's backend does not
-  serve reads as unset, as it does on the factory's ladder, so it displaces nothing.
+- The spawn passes a role pin to the factory as its own pick. Before the sharing
+  plan (`run_start._sharing_plan`) or spawn receipt
+  (`model_choice._spawn_effective_model`) decides whether a kind pin displaces
+  it, the spawn resolves the worker's backend from the admitted execution through
+  `subagent_start_backend` off-loop. The admission pricing probe cannot make that
+  blocking read, so it conservatively retains the role model; a pinned kind still
+  prices the start as dedicated. The model and the effort are judged apart: a
+  kind that pins only an effort leaves the role model in place, and the other way
+  round. A kind model outside the start backend's namespace reads as unset and
+  displaces nothing.
+- The light tier fills only fields left unset by both the call and an applicable
+  kind pin. Its `subagent_light` model and effort therefore remain role pins below
+  the narrower kind.
+- `SubagentInfo.requested_model` records an applicable kind model independently
+  of the factory override. The kind still reaches the factory through
+  `task_kind`, while requested-versus-served comparison can report a backend that
+  withheld the requested model.
 
 ### Placement and routing
 
@@ -155,14 +166,17 @@ sets a kind and a caller names it. Then:
 | Owner has set | Spawn names that kind | Result |
 |---|---|---|
 | only a kind pin | yes | the kind's model and effort |
-| a kind pin and the sub-agent role pin | yes | the kind wins over the role pin |
+| a kind pin and a plain or light sub-agent role pin | yes | the kind wins over the role pin |
 | a kind pin and a crew, template or app pin | yes | the kind wins, except an app's background spawn |
+| a kind model that the backend later withholds | yes | the run records the kind model as requested and reports the different served model |
 | anything | no, or an unpinned kind | unchanged |
 | anything, plus a model or effort on the call | yes | the call's own pick wins |
 
-The second and third rows are the change an owner can notice: someone who already
-pins the sub-agent role, or a crew or template model, and then sets a kind, sees
-workers of that kind leave that pin.
+The role-pin and lower-pin rows are the change an owner can notice: someone who
+already pins a sub-agent role, crew or template model and then sets a kind sees
+workers of that kind leave that pin. Recording the kind model as requested adds a
+warning only when the backend serves a different model; it does not change model
+selection.
 
 Turning the feature off is clearing the maps. A `git revert` of the pull request
 removes the fields; a saved `task_kind_models` or `task_kind_efforts` key in
@@ -214,6 +228,3 @@ an agent may do. `model_owner_only` is untouched.
 ## Open questions
 
 - Is the closed list of four kinds the right size for a first version?
-- A worker whose model came from its kind records its requested model as `auto`,
-  like any unpinned start, so the downgrade check that compares requested and served
-  models does not cover it. Should the kind's model count as requested?

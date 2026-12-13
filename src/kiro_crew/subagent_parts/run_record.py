@@ -502,15 +502,14 @@ class SubagentInfo:
     # completion too. Surfaced on the subagent WS frames and completion meta so a
     # model-pinned review's actual model is auditable.
     resolved_model: str = ""
-    # The EFFECTIVE requested model — the per-spawn pin (``model``) OR, when that
-    # is empty, the ``agent.role_models['subagent']`` config pin
-    # (docs/system-specs/common/model-selection.md names
-    # the config pin as *the* way to pin a subagent model). This is the side the
-    # downgrade comparison must use: a config-pinned run served a different model
-    # is exactly the "unverifiable pin" this feature exists to catch, and keying
-    # off the bare per-spawn ``model`` would miss it.
-    # ``"auto"`` ⇒ unpinned (no per-spawn pin, no role pin — the provider picks
-    # the model). Resolved once at spawn.
+    # The EFFECTIVE requested model: the per-spawn pin (``model``), else an
+    # applicable ``agent.task_kind_models`` pin, else the
+    # ``agent.role_models['subagent']`` config pin or routed tier. This is the
+    # side the downgrade comparison must use: any owner-pinned run served a
+    # different model is exactly the "unverifiable pin" this feature exists to
+    # catch, and keying off the bare per-spawn ``model`` would miss it.
+    # ``"auto"`` means none of those tiers pinned a model and the provider picks
+    # it. Resolved once at spawn.
     requested_model: str = ""
     # The model ``model.route`` picked for an UNPINNED start and the tier it ran
     # at; both "" when the start was not routed. Kept apart from ``model``, which

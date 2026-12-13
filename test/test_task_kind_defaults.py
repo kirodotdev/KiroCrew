@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import threading
 import unittest.mock
 from pathlib import Path
 from types import SimpleNamespace
@@ -305,7 +306,7 @@ class TestKindOutranksTheRolePin:
             parent_session_key="dashboard:slot1",
             task_kind=task_kind,
         )
-        return manager._sharing_plan(info, cfg=cfg)
+        return manager._sharing_plan(info, cfg=cfg, start_backend=cfg.agent.acp_backend)
 
     def test_the_receipt_serves_the_kind_over_the_role_pin(
         self, specs_dir: Path, monkeypatch: pytest.MonkeyPatch
@@ -352,6 +353,118 @@ class TestKindOutranksTheRolePin:
         )
         assert _kind_displaces_role_pins(cfg, "coding") == (False, False)
         assert self._plan(cfg, task_kind="coding").eff_model == ROLE_MODEL
+
+    @pytest.mark.asyncio
+    async def test_the_plan_judges_the_kind_on_the_admitted_workers_backend(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.config import load_memo
+        from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+        from kiro_crew.mate_worker import MATE_WORKER_AGENT
+        from kiro_crew.subagent import SubagentInfo
+        from kiro_crew.subagent_manager.turn_session import start_kwargs
+
+        cfg = self._role_and_kind_cfg(kind_models={"coding": KIND_MODEL})
+        cfg.agent.acp_backend = "kas"
+        monkeypatch.setattr(load_memo, "memoized", lambda *_args, **_kwargs: cfg)
+        loop_thread = threading.get_ident()
+        execution_context = ExecutionContext(
+            "alpha",
+            MemoryStoreRef("member-alpha", "alpha"),
+            "template",
+            MATE_WORKER_AGENT,
+        )
+
+        def _start_backend(config, execution, backend):
+            assert threading.get_ident() != loop_thread
+            assert (config, execution, backend) == (cfg, execution_context, None)
+            return "claude"
+
+        monkeypatch.setattr("kiro_crew.mate_worker.subagent_start_backend", _start_backend)
+        monkeypatch.setattr(
+            "kiro_crew.config.loader._model_scope_filter",
+            lambda _cfg, backend=None: lambda pin: (
+                pin if pin != KIND_MODEL or backend == "claude" else ""
+            ),
+        )
+        info = SubagentInfo(
+            id="actual-backend",
+            task="t",
+            parent_session_key="dashboard:slot1",
+            execution_context=execution_context,
+            task_kind="coding",
+        )
+        _, plan = await start_kwargs(
+            TestSubagentPlacement._manager()._run_events,
+            info,
+            "template",
+            SimpleNamespace(selection_name=""),
+        )
+        assert plan.eff_model == ""
+
+    @pytest.mark.asyncio
+    async def test_light_role_defaults_stay_below_each_applicable_kind_pin(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.dashboard.messaging_api.spawn import _light_tier_pins
+        from kiro_crew.execution_context import execution_for_store
+
+        cfg = self._role_and_kind_cfg(
+            kind_models={"coding": KIND_MODEL}, kind_efforts={"coding": "high"}
+        )
+        cfg.agent.subagent_light_tier = True
+        cfg.agent.role_models["subagent_light"] = "light-model"
+        cfg.agent.role_efforts["subagent_light"] = "low"
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
+        execution = execution_for_store("")
+
+        selected = await _light_tier_pins(
+            {"light": True, "task_kind": "coding"},
+            "",
+            "",
+            named_elsewhere=False,
+            execution=execution,
+            backend=None,
+        )
+        assert selected[:4] == ("", "", "", "")
+        explicit = await _light_tier_pins(
+            {"light": True, "task_kind": "coding"},
+            "caller-model",
+            "max",
+            named_elsewhere=False,
+            execution=execution,
+            backend=None,
+        )
+        assert explicit[:2] == ("caller-model", "max")
+
+    @pytest.mark.asyncio
+    async def test_an_applicable_kind_model_is_requested_model_provenance(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.config import load_memo
+        from kiro_crew.execution_context import execution_for_store
+        from kiro_crew.subagent import SubagentInfo
+        from kiro_crew.subagent_manager.turn_session import start_kwargs
+
+        cfg = self._role_and_kind_cfg(kind_models={"coding": KIND_MODEL})
+        monkeypatch.setattr(load_memo, "memoized", lambda *_args, **_kwargs: cfg)
+        info = SubagentInfo(
+            id="kind-provenance",
+            task="t",
+            parent_session_key="dashboard:slot1",
+            execution_context=execution_for_store(""),
+            task_kind="coding",
+        )
+        extra, _ = await start_kwargs(
+            TestSubagentPlacement._manager()._run_events,
+            info,
+            "template",
+            SimpleNamespace(selection_name=""),
+        )
+        assert info.requested_model == KIND_MODEL
+        assert "model" not in extra
+        info.resolved_model = "served-default"
+        assert info.served_model_downgrade == (f"model served-default (asked for {KIND_MODEL})")
 
 
 # ── the spawn surface: a caller names a KIND, never a model ──────────────────

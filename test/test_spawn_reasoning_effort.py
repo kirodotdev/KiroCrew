@@ -854,6 +854,19 @@ class TestApiSpawnEffortDropped:
         assert "effort_dropped" not in data
         assert data["id"] == "a1"
 
+    def test_a_gateway_default_start_keeps_the_default_receipt(self):
+        """A run that starts on the gateway default is reported as it always was,
+        naming the model's own effort field, not the default backend's config option."""
+        data = self._spawn(
+            {
+                "task": "x",
+                "model": "sonnet-test-model",
+                "reasoning_effort": "high",
+                "parent_session": "dashboard:1",
+            }
+        )
+        assert "output_config.effort" in data.get("effort_applied", "")
+
     @pytest.mark.parametrize(
         "selection",
         [

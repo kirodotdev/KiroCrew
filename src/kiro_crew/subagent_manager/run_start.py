@@ -220,6 +220,7 @@ def _sharing_plan_impl(
     *,
     cfg: Any,
     child_aws_profile: ResolvedAwsProfile | None = None,
+    start_backend: str | None = None,
 ) -> _SharingPlan:
     """Decide how *info* will start: the ONE decision behind both callers.
 
@@ -244,9 +245,12 @@ def _sharing_plan_impl(
     done here: the run resolves it off the event loop and passes it as
     *child_aws_profile*. Without it -- the admission probe -- a split that is
     possible at all (a binding in the map, or one on the parent) is read as
-    dedicated, the price the run may need. Only a real ``True`` from the
-    session manager's answers rules sharing out, so a double that cannot
-    answer them keeps the decision above.
+    dedicated, the price the run may need. The run and receipt resolve
+    *start_backend* from the admitted execution off-loop. The admission probe
+    leaves it ``None``; it then retains a role-model pin conservatively rather
+    than judging a kind model against the gateway default. Only a real ``True``
+    from the session manager's answers rules sharing out, so a double that
+    cannot answer them keeps the decision above.
     """
     kind = _selection_kind(info)
     # The owner's per-kind default (agent.task_kind_models / task_kind_efforts)
@@ -254,8 +258,14 @@ def _sharing_plan_impl(
     # displaces that role pin here. The kind itself resolves INSIDE the provider
     # factory, below only the caller's own pick, so it is never an override
     # here; but like a pin it cannot reach the parent's already-started
-    # runtime, so a kind the owner pinned starts dedicated.
-    kind_model, kind_effort = _kind_displaces_role_pins(cfg, info.task_kind, info.backend)
+    # runtime, so a kind the owner pinned starts dedicated. Model applicability
+    # is judged only against the admitted run's resolved start backend; the
+    # admission probe has no safe backend answer and keeps the role model.
+    if start_backend is None:
+        kind_model = False
+        _, kind_effort = _kind_displaces_role_pins(cfg, info.task_kind, None)
+    else:
+        kind_model, kind_effort = _kind_displaces_role_pins(cfg, info.task_kind, start_backend)
     eff_model = (
         info.model or ("" if kind_model else _subagent_default_model(cfg)) or info.routed_model
     )

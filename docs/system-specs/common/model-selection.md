@@ -1365,10 +1365,11 @@ wide; a `tasks[]` object may override it), carried as `POST /api/spawn`
 `task_kind`. There is no classifier, and no Decisions dimension.
 
 **Order, highest first.** A kind sits below only the caller's own pick, and
-above the sub-agent role pin. A kind is narrower than that pin, which covers every
-sub-agent, and every `spawn_run` worker is a sub-agent, so a role pin ranked first
-would leave every kind default unused. The role pin already outranks a crew's, a
-template's and an app's pin, so the kind outranks them too. An app's background
+above the sub-agent role pins. A kind is narrower than those pins, which cover
+sub-agents by role, and every `spawn_run` worker is a sub-agent, so a role pin
+ranked first would leave every kind default unused. This includes the
+`subagent_light` role pins that a light helper takes. The plain role pin already
+outranks a crew's, a template's and an app's pin, so the kind outranks them too. An app's background
 spawn is the one exception in practice: `resolve_app_spawn_model` fills that
 spawn's own `model` from `apps.<name>.model`, so there the app's pin is the
 caller's pick and still outranks the kind.
@@ -1377,7 +1378,7 @@ caller's pick and still outranks the kind.
 |---|---|
 | explicit per-spawn / per-session `model` | explicit per-spawn / per-session effort |
 | **`agent.task_kind_models.<kind>`** | **`agent.task_kind_efforts.<kind>`** |
-| `agent.role_models.subagent` (sub-agent role pin) | `agent.role_efforts.subagent` |
+| `agent.role_models.subagent` or `.subagent_light` (applicable role pin) | `agent.role_efforts.subagent` or `.subagent_light` |
 | the crew's own `model`, the template's `model` (spec pin), an app's `model` | the crew's own `reasoning_effort` |
 | `agent.model` | role default (background workers), else `agent.reasoning_effort` |
 | installed agent file / backend default | provider default |
@@ -1385,13 +1386,25 @@ caller's pick and still outranks the kind.
 The model tier is placed in `resolve_effective_model`, `session._session_model`
 and `KiroCrewConfig.acp_effective_model` (the factory's selection, which the
 effort gate keys on); the effort tier is in `KiroCrewConfig.resolve_session_effort`.
-All take `task_kind`, so the chip, the wire and the spawn receipt agree. The spawn
-passes the role pin as its own pick, so the sharing plan (`run_start._sharing_plan`)
-and the spawn receipt (`model_choice._spawn_effective_model`) drop a role pin that
-a pinned kind displaces (`model_choice._kind_displaces_role_pins`); a kind model
-the start's backend does not serve reads as unset and displaces nothing. A
-session that names no kind resolves exactly as before, and so does a kind the
-owner left unpinned.
+All take `task_kind`, so the chip, the wire and the spawn receipt agree. Before
+the sharing plan or receipt judges whether a kind model displaces a role pin, the
+spawn resolves the worker's start backend from its admitted execution off the
+gateway loop. This covers a crewmate worker whose own harness differs from the
+gateway default. The admission-only pricing probe cannot perform that blocking
+read, so it keeps a role model conservatively; a pinned kind still prices the
+start as dedicated. The spawn passes a role pin as its own pick, so the sharing
+plan (`run_start._sharing_plan`) and the spawn receipt
+(`model_choice._spawn_effective_model`) drop a role pin that a pinned kind
+displaces (`model_choice._kind_displaces_role_pins`). The light-tier fill applies
+the same rule per field: a caller model or effort wins, then an applicable kind
+pin, then the `subagent_light` role pin. A kind model outside the start backend's
+namespace reads as unset and displaces nothing.
+
+`SubagentInfo.requested_model` records the applicable kind model even though the
+factory still selects it from `task_kind` rather than receiving it as a caller
+override. Requested-versus-served comparison therefore reports a backend that
+withholds a kind model and runs its default. A session that names no kind resolves
+exactly as before, and so does a kind the owner left unpinned.
 
 **Safety.** The caller names a KIND, never a model or a level: `task_kind` is an
 allow-list (a model id or a level is refused), and what a kind runs on is the
