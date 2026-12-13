@@ -57,7 +57,9 @@ in the caller's own process, an install argv only builds a list the caller's own
 spawn runs, a limited spawn starts only a plan the chokepoint issued, under a ceiling
 never above the caller's own, and stops only a child it started, the strict git runner
 runs only at the strict tier and refuses where it cannot, the nested-repo probe only
-reads config with sandboxed git and only refuses, a write-tier read only lists what the
+reads config with sandboxed git and only refuses, the two git names for a git the caller
+runs itself run only read-only git in the caller's own process, which that process could
+run anyway, and only turn hooks off or refuse, a write-tier read only lists what the
 write gate already refuses, the MCP argument check only refuses, and an audit row is
 attributed to the app the gateway named.
 
@@ -145,6 +147,10 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.git_packs import reap_stale_tmp_packs  # noqa: F401
     from kiro_crew.apps.backend_sdk.git_scope import (  # noqa: F401
         worktree_probe_failure_is_empty_scope,
+    )
+    from kiro_crew.apps.backend_sdk.git_unsandboxed import (  # noqa: F401
+        git_hook_disable_args_unsandboxed,
+        nested_repo_driver_reason_unsandboxed,
     )
     from kiro_crew.apps.backend_sdk.host_data_errors import (  # noqa: F401
         ArtifactNotFoundError,
@@ -314,6 +320,8 @@ _LAZY_EXPORTS: dict[str, str] = {
     "nested_repo_driver_reason": "git_nested",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
+    "git_hook_disable_args_unsandboxed": "git_unsandboxed",
+    "nested_repo_driver_reason_unsandboxed": "git_unsandboxed",
     "ArtifactNotFoundError": "host_data_errors",
     "ArtifactValidationError": "host_data_errors",
     "frontend_build_argv": "host_install",
@@ -512,6 +520,8 @@ _EXPORT_LEVELS: dict[str, int] = {
     "write_tier_home_paths": 89,
     "check_mcp_tool_arguments": 92,
     "redact_log_line": 96,
+    "git_hook_disable_args_unsandboxed": 98,
+    "nested_repo_driver_reason_unsandboxed": 98,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

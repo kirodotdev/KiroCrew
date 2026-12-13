@@ -981,6 +981,8 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # stdin, reads attributes and runs no driver. With the nested probe's
         # `run=` set, every git goes through that runner instead (the backend
         # SDK's sandboxed one).
+        # The backend SDK's `nested_repo_driver_reason_unsandboxed` sets none, so its
+        # gits run here, in the calling process.
         "platform/update_governance.py::_git_probe",
         # `git config --system|--global --includes -z --get-all safe.directory`,
         # run so `git_command_env` can forward those values after it stops git

@@ -103,6 +103,8 @@ def test_no_sdk_name_is_a_private_spelling_the_pin_tool_would_count() -> None:
         "write_protected_home_paths",
         "validate_mcp_tool_arguments",
         "redact_log_via_context",
+        "config_hook_disable_args",
+        "nested_repo_exec_driver_reason",
     ):
         assert private not in sdk._EXPORT_LEVELS
         assert private not in sdk._KEYWORD_LEVELS
