@@ -390,6 +390,13 @@ _SEMANTIC_UPSERT_V1: Final = (
 #: SQLite refuses ``ON CONFLICT`` on a view ("cannot UPSERT a view"), so the crew
 #: spelling names the physical table. It conflicts on ``key`` for the same reason
 #: v1 does — one row per key.
+#:
+#: A row that is FORGOTTEN when this statement runs starts its five carve axes over
+#: at ``''``: they name whoever wrote the forgotten value, and the facet stamp that
+#: follows a write is additive, so a writer that stamps nothing would inherit them.
+#: A live row keeps its own. Every SET expression reads the row as it was before this
+#: statement, so ``memory_items.is_deleted`` below is the forgotten row's, not the 0
+#: set beside it.
 _SEMANTIC_UPSERT_CREW: Final = (
     "INSERT INTO memory_items (id, kind, key, text, value_json, confidence, source, "
     "created_at, updated_at, is_deleted) "
@@ -398,7 +405,14 @@ _SEMANTIC_UPSERT_CREW: Final = (
     "text=excluded.text, confidence=excluded.confidence, source=excluded.source, "
     "updated_at=excluded.updated_at, is_deleted=0, "
     "embedding=CASE WHEN memory_items.value_json = excluded.value_json "
-    "THEN memory_items.embedding ELSE NULL END"
+    "THEN memory_items.embedding ELSE NULL END, "
+    "scope=CASE WHEN memory_items.is_deleted THEN '' ELSE memory_items.scope END, "
+    "surface=CASE WHEN memory_items.is_deleted THEN '' ELSE memory_items.surface END, "
+    "crew=CASE WHEN memory_items.is_deleted THEN '' ELSE memory_items.crew END, "
+    "session_key=CASE WHEN memory_items.is_deleted THEN '' "
+    "ELSE memory_items.session_key END, "
+    "derived_from=CASE WHEN memory_items.is_deleted THEN '' "
+    "ELSE memory_items.derived_from END"
 )
 
 #: v1's episodic insert, byte-identical to the literal it replaced.

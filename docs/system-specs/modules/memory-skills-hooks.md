@@ -1756,7 +1756,10 @@ through `FACET_STAMP_SQL` and returns immediately on v1, where the columns do no
 
 **A stamp is additive, and never fails a write.** Each axis is written through a
 `CASE WHEN ? = '' THEN <column> ELSE ? END`, so a second writer that knows only the
-surface cannot blank a scope the first established. `_stamp_facets` swallows every
+surface cannot blank a scope the first established. The semantic upsert does not carry
+a forgotten row's attribution into the row it brings back: `_SEMANTIC_UPSERT_CREW`
+resets the five facet columns of a row that is forgotten when it runs, so only the
+write's own stamp attributes it. `_stamp_facets` swallows every
 exception and logs, because a raise would land inside `HistoryConsolidator._consolidate`'s
 try while `billed` is still `False` — the attempt would be recorded as never having
 happened and all four consolidation entry points would re-arm on every idle tick, forever,
