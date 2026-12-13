@@ -7,6 +7,7 @@ vi.mock('../guide/GuideContext', () => ({
     guides: [
       { guide_id: 'g1', slot_key: 'slot-A', status: 'offered', actions: [], action_index: 0 },
       { guide_id: 'g2', slot_key: 'slot-A', status: 'completed', actions: [], action_index: 0 },
+      { guide_id: 'g3', slot_key: 'slot-A', status: 'target_missing', actions: [], action_index: 0 },
     ],
     guidesLoaded: true,
     busy: false,
@@ -50,6 +51,9 @@ it('shows an engine failure beside the live guide and retries without handing of
   rerender(<><GuideOfferCard guideId="g2" slotKey="slot-A" /><ErrorProbe /></>)
   expect(screen.queryByTestId('guide-engine-error')).toBeNull()
   expect(document.querySelector('[data-guide-status="completed"]')).not.toBeNull()
+  // A started guide still needs the engine: it shows the notice, not "In progress".
+  rerender(<><GuideOfferCard guideId="g3" slotKey="slot-A" /><ErrorProbe /></>)
+  expect(screen.getByTestId('guide-engine-error')).not.toBeNull()
   rerender(<><GuideOfferCard guideId="g1" slotKey="slot-A" /><ErrorProbe /></>)
 
   const retryLoad = vi.fn(() => { throw new Error('guide chunk still unavailable') })

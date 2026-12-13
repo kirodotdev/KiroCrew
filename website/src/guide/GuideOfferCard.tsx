@@ -184,8 +184,9 @@ export default function GuideOfferCard({ guideId, slotKey, recordedStatus = null
   }, [showLine])
 
   if (!ctx) return null
-  // Only an offer needs the engine to draw; an ended line waits for nothing.
-  if (offered && !engine) {
+  // A guide still running (offered, active, target_missing) needs the engine;
+  // an ended line waits for nothing.
+  if (live && !GUIDE_TERMINAL_STATUSES.has(live.status) && !engine) {
     // No hand-off: this card sits beside the composer's unsent chat draft.
     // The line names the fix; the import error (a chunk URL) is not for the reader.
     // Reload page is the person's own choice: the automatic load skips main.tsx's
