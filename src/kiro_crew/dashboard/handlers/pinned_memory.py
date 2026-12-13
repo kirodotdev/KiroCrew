@@ -252,9 +252,10 @@ async def _worker_of(
 
     Answers ``(worker's session key, caller's slot key, caller's binding)``. The caller
     must be the slot's creator (the creator fence ``session_create`` stamps; a handoff
-    does not move it), and a refusal names neither the target nor any record, so a
-    wrong key learns nothing about another chat. The stores are compared again under
-    the worker's lock.
+    does not move it), and the log that made the worker must be one of the caller's
+    own (:func:`_made_by`), since a slot key can be taken again by a later chat. A
+    refusal names neither the target nor any record, so a wrong key learns nothing
+    about another chat. The stores are compared again under the worker's lock.
     """
     from kiro_crew.dashboard.chat_utils_slots import slot_history_key
     from kiro_crew.dashboard.session_control_parts.caller_access import (
@@ -269,17 +270,22 @@ async def _worker_of(
     caller = caller_slot_key(state, session_key)
     if not caller:
         return _refusal("not_your_worker")
+    lineage = _caller_lineage(state, caller)
     target_key = caller_slot_key(state, chat.strip())
     slot = state.get_slot(target_key) if target_key else None
     if slot is not None:
-        if slot.key == caller or _created_by_other(slot, caller):
+        if (
+            slot.key == caller
+            or _created_by_other(slot, caller)
+            or not _made_by(slot.key, slot, caller, lineage)
+        ):
             return _refusal("not_your_worker")
         worker_key = slot_history_key(slot)
     else:
         # A worker not held in memory (closed, or left unrestored after a restart):
         # the crew log's creation record, which no sandboxed process writes, names its
         # creator. The pin lands in its stored list and is sent at its next injection.
-        worker_key = await asyncio.to_thread(_stored_worker_of, chat.strip(), caller)
+        worker_key = await asyncio.to_thread(_stored_worker_of, chat.strip(), caller, lineage)
         if not worker_key:
             return _refusal("not_your_worker")
     own = await _bind(session_key, _conversation_log(state))
@@ -288,7 +294,7 @@ async def _worker_of(
     return worker_key, caller, own
 
 
-def _stored_worker_of(chat: str, caller: str) -> str:
+def _stored_worker_of(chat: str, caller: str, lineage: frozenset[str]) -> str:
     """The session key of the stored chat *chat* names, when *caller* created it; else ``""``."""
     from kiro_crew.dashboard.chat_utils_slots import _history_key_for
     from kiro_crew.dashboard.session_control_parts.session_status import _creation_parent
@@ -296,7 +302,41 @@ def _stored_worker_of(chat: str, caller: str) -> str:
     slot_key = chat.removeprefix("dashboard:")
     if not slot_key or slot_key == caller or _creation_parent(slot_key) != caller:
         return ""
+    if not _made_by(slot_key, None, caller, lineage):
+        return ""
     return _history_key_for(slot_key)
+
+
+def _caller_lineage(state: DashboardState, caller: str) -> frozenset[str]:
+    """The ACP session ids *caller*'s chat runs under now and ran under before. No I/O.
+
+    Its live session id and the earlier logs its crew log chains back to
+    (:func:`session_tree_projection.slot_lineage`); empty when it has no session.
+    """
+    from kiro_crew.crew_log import emit as crew_log_emit
+    from kiro_crew.crew_log.session_tree_projection import slot_lineage
+
+    slot = state.get_slot(caller)
+    return slot_lineage(caller, crew_log_emit.session_id_of(getattr(slot, "_acp_client", None)))
+
+
+def _made_by(slot_key: str, slot: Any, caller: str, lineage: frozenset[str]) -> bool:
+    """Whether a log in *lineage*, the caller's own, made the worker *slot_key*. No I/O.
+
+    The creator's slot key alone does not say it: a later chat can hold a deleted
+    chat's key. A worker this process minted carries the creator's session id
+    ``session_create`` froze (``_created_by_sid``); any other is matched on the
+    creator's own ``session/spawned`` record, which names the creating log. So a
+    starter whose creating log left the crew log does not reach that worker.
+    """
+    from kiro_crew.crew_log.session_tree_projection import spawned_by_lineage
+
+    minted = ""
+    if getattr(slot, "_lineage_minted", False):
+        minted = str(getattr(slot, "_created_by_sid", "") or "")
+    if minted:
+        return minted in lineage
+    return spawned_by_lineage(slot_key, caller, lineage)
 
 
 async def _bind(session_key: str, log: Any) -> pm.Binding | web.Response:
