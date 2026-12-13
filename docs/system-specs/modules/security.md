@@ -1594,6 +1594,8 @@ The archive is untrusted input, so each Bot store is either carried through a na
 allowlist or regenerated on the destination from `config.json`, which is itself
 vetted on the way in. Below, "a Merge" is a Merge into an install that keeps its own
 `config.json`. A Merge into an install with none installs the archive's `config.json`
+(a Bot its `config.local.json` adds or re-identifies is entered unfiltered, as the
+whole document is here; the result is vetted again)
 and, when that write lands, imports every Bot of it as a Replace does, with none of the
 roster checks below (`portability_bots.merge_roster_step`); when it does not land, no
 Bot is imported and each is `config_rejected`. What the code does

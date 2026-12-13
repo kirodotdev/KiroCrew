@@ -1871,7 +1871,9 @@ other merge in the product, and it is honest about it
 - A document this install LACKS is installed from the vetted archive copy and
   reported `<label> (restored)`: `config.json` through `update_config_locked`
   (absence re-checked under the lock; owner-only; this install's `meta`
-  stamped; the live watcher woken), `ui-prefs.json` through
+  stamped; the live watcher woken; a Bot the archive's `config.local.json` adds or
+  gives another identity is entered, `portability_bots.archive_config_to_install`),
+  `ui-prefs.json` through
   `ui_prefs.install_imported_ui_prefs` (see
   [Browser UI preferences](#browser-ui-preferences-ui-prefsjson)),
   `notification_settings.json` through the running gateway's

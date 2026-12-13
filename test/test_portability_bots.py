@@ -1559,3 +1559,69 @@ def test_a_home_with_only_the_overlay_is_not_fresh_and_has_its_bots(tmp_path):
     assert pre.had_config is True
     assert pre.destination == {"Nova": ("nova", "nova")}
     assert portability_bots.PreparedBots(pre=pre).fresh_home is False
+
+
+_NOVA = {
+    "agents": {"Nova": {"member_id": "nova", "memory_store": "nova", "workspace": "nova"}},
+    "memory_stores": {"nova": {}},
+    "workspaces": {"nova": "n"},
+}
+
+
+@pytest.mark.parametrize(
+    ("config", "overlay", "installed"),
+    [
+        (_ARCHIVE, {"gateway": {"port": 9}, "agents": {"Atlas": {"model": "m"}}}, _ARCHIVE),
+        (_ARCHIVE, {"agents": []}, _ARCHIVE),
+        (
+            _ARCHIVE,
+            {"agents": {"Atlas": {"member_id": "atlas-7"}}},
+            {"agents": {**_ARCHIVE["agents"], "Atlas": {**_ATLAS, "member_id": "atlas-7"}}},
+        ),
+        ({"agents": [], "gateway": {"port": 1}}, _NOVA, {**_NOVA, "gateway": {"port": 1}}),
+    ],
+)
+def test_the_config_a_merge_installs_takes_only_new_bots_from_the_overlay(
+    config, overlay, installed
+):
+    vetted = {"config.json": config, "config.local.json": overlay}
+    before = copy.deepcopy(vetted)
+
+    document = portability_bots.archive_config_to_install(vetted)
+
+    assert document == installed
+    assert vetted == before
+    assert portability.config_document_refusal(document) is None
+    assert portability_bots.archive_config_to_install({"config.local.json": overlay}) is None
+
+
+def test_a_merge_installs_no_config_its_second_vetting_refuses(dest, monkeypatch):
+    vetted = {"config.json": _ARCHIVE, "config.local.json": {"agents": {"Nova": {}}}}
+
+    def refuse(doc):
+        return "nova" if "Nova" in doc["agents"] else None
+
+    monkeypatch.setattr(portability, "config_document_refusal", refuse)
+    summary: dict = {"items": []}
+
+    assert portability._merge_settings(dest, vetted, summary, None) is False
+
+    assert not (dest / "config.json").exists()
+    assert summary["items"][0] == "config (skipped: the archive's config.json is unsafe: nova)"
+    assert summary["refused_merges"] == ["config"]
+
+
+def test_bots_a_merge_installs_keep_their_rows_when_the_config_is_unread(tmp_path, monkeypatch):
+    before_import, snap = portability_bots.before_import, tmp_path / "snap"
+    vetted = {"config.json": _ARCHIVE, "config.local.json": {"agents": []}}
+    pre = before_import(snap, tmp_path, vetted)
+    monkeypatch.setattr(portability_bots, "_installed_config", lambda: 1 / 0)
+
+    prepared = portability_bots.prepare_bots(tmp_path, portability_bots.RosterStep(), pre)
+
+    assert [(o.bot, o.reason) for o in prepared.outcomes] == [
+        ("Atlas", "unreadable_record"),
+        ("Zed", "unreadable_record"),
+    ]
+    only = before_import(snap, tmp_path, {"config.local.json": {"agents": {"Nova": {}}}})
+    assert portability_bots.PreparedBots(pre=only).archive_bots is True

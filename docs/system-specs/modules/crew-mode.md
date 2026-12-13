@@ -6595,7 +6595,8 @@ install's `config.json` judges a Bot it would add by the same rule before it add
 `held_by_other_bot`) and does not add a Bot whose name is held; the scan runs for
 every archive name, but what it finds never stops the same Bot. A Replace
 installs the archive config as given and rewrites nothing in it, and a Merge into an
-install with no `config.json` installs the archive's (`merge_roster_step` then imports
+install with no `config.json` installs the archive's, with each Bot its
+`config.local.json` adds or re-identifies entered (`merge_roster_step` then imports
 its whole roster; when that install fails, no Bot is imported and each is
 `config_rejected`); neither runs that scan. In the table a fresh data home had neither
 `config.json` nor `config.local.json` before the import; the same Bot was here before it (`owned_slugs`); a

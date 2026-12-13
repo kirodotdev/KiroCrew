@@ -404,7 +404,8 @@ def _merge_settings(
 
     * ``config.json`` -- installed through `update_config_locked`, which re-checks the
       absence under the config lock, writes owner-only, stamps this install's ``meta``
-      and wakes the live watcher.
+      and wakes the live watcher. The copy is ``portability_bots.archive_config_to_install``
+      (a Bot the archive's overlay adds or re-identifies is entered), vetted again.
     * ``config.local.json`` -- NEVER installed by a Merge, even where this install has
       none: the overlay outranks ``config.json`` at load, so an installed copy would set
       every key it names over this install's own config -- the rule ``snapshot._do_merge``
@@ -427,7 +428,7 @@ def _merge_settings(
         kept.append(name)
         summary["items"].append(f"{label} ({note})")
 
-    incoming = vetted.get("config.json")
+    incoming = portability_bots.archive_config_to_install(vetted)
     if isinstance(incoming, dict):
         target = mc / "config.json"
 
@@ -440,6 +441,8 @@ def _merge_settings(
 
         if os.path.lexists(target):
             _keep("config.json", "config")
+        elif why := config_document_refusal(incoming):
+            _skip_setting(summary, "config", f"the archive's config.json is unsafe: {why}")
         else:
             try:
                 update_config_locked(target, mutate=_install_if_absent)

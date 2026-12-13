@@ -147,7 +147,9 @@ class PreImport:
 
     ``claims`` is :func:`collect_claims`. ``destination`` holds each Bot this install
     had before the import, name -> ``(member_id, memory_store)``, from its own
-    config document. ``archive_config`` is the vetted archive ``config.json``.
+    config document. ``archive_config`` is the archive's roster document
+    (:func:`archive_config_to_install`; with no vetted archive ``config.json``,
+    :func:`archive_effective_config`): every Bot either archive config file names.
     ``had_config`` says the destination had a config file, a ``config.json`` or a
     ``config.local.json`` entry (unread is had).
     ``sessions`` is the archive's ``sessions/`` listing
@@ -335,7 +337,8 @@ def before_import(snap: Path, mc: Path, vetted_settings: Mapping[str, object]) -
         destination=destination_bots(mc, doc),
         destination_slugs=_destination_slugs(doc),
         reserved_slugs=_destination_reserved_slugs(doc),
-        archive_config=vetted_settings.get("config.json"),
+        archive_config=archive_config_to_install(vetted_settings)
+        or archive_effective_config(vetted_settings),
         had_config=any(os.path.lexists(mc / f) for f in ("config.json", "config.local.json")),
         member_stems=_archive_member_stems(snap, sessions),
         sessions=sessions,
@@ -384,6 +387,43 @@ def archive_effective_config(vetted_settings: Mapping[str, object]) -> object:
     if not isinstance(overlay, dict):
         return base
     return _deep_merge(base if isinstance(base, dict) else {}, overlay)
+
+
+def archive_config_to_install(vetted_settings: Mapping[str, object]) -> object:
+    """The document a Merge installs as ``config.json`` in an install that has none.
+
+    The vetted archive ``config.json``, changed only for each Bot of
+    :func:`archive_effective_config` that it does not hold as the same Bot
+    (``portability_bot_roster.same_bot``): that Bot's ``agents`` entry, and the
+    ``memory_stores`` and ``workspaces`` entries it names, are set to the effective
+    document's, so a Bot the archive's overlay adds or re-identifies is installed as
+    the export named its files. Nothing else of the overlay is taken. A section that
+    is not an object counts as empty when an entry is set in it. ``None`` with no
+    vetted ``config.json``. Neither input is written.
+    """
+    from kiro_crew.portability_bot_roster import same_bot
+
+    base = vetted_settings.get("config.json")
+    effective = archive_effective_config(vetted_settings)
+    if not isinstance(base, dict) or not isinstance(effective, dict):
+        return base
+    out = dict(base)
+    held = base.get("agents") if isinstance(base.get("agents"), dict) else {}
+    for name, entry in _archive_agents(effective).items():
+        if same_bot(name, entry, held):
+            continue
+        named = entry if isinstance(entry, dict) else {}
+        for key, ref in (
+            ("agents", name),
+            ("memory_stores", named.get("memory_store")),
+            ("workspaces", named.get("workspace")),
+        ):
+            section = effective.get(key)
+            if isinstance(ref, str) and isinstance(section, dict) and ref in section:
+                if out.get(key) is base.get(key):
+                    out[key] = dict(base[key]) if isinstance(base.get(key), dict) else {}
+                out[key][ref] = section[ref]
+    return out
 
 
 def merge_roster_step(
