@@ -22,6 +22,7 @@ this checkout, and coverage then attributes the executed lines elsewhere.
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict
@@ -132,3 +133,29 @@ def test_gateway_reaches_the_cli_with_cyclic_gc_off(
         else:
             gc.disable()
     assert seen == [gc_on_at_main]
+
+
+def test_run_as_main_from_a_desktop_bundle_names_its_staged_kas_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``python -m kiro_crew`` from the desktop bundle, started without the app.
+
+    The bundled ``kirocrew.cmd`` on a headless Windows host and the bundle's macOS
+    launcher both land here with no shell to export the staged engine root, so the
+    entry point names it before the CLI, and every process the CLI starts, reads it.
+    """
+    from kiro_crew.constants import BUNDLED_KAS_DIR_ENV
+
+    dist = tmp_path / "resources" / "backend-dist"
+    (dist / "kas").mkdir(parents=True)
+    (dist / "kas" / "BUNDLED-VERSION").write_text("0.66.33\n", encoding="utf-8")
+    seen: list[str | None] = []
+    monkeypatch.setattr(sys, "argv", ["kiro_crew", "kas", "status"])
+    monkeypatch.setattr(sys, "executable", str(dist / "kirocrew-backend" / "python.exe"))
+    # Blank, not deleted: monkeypatch then restores the variable the entry point sets.
+    monkeypatch.setenv(BUNDLED_KAS_DIR_ENV, "")
+    monkeypatch.setattr("kiro_crew.platform_compat.ensure_utf8_console", lambda: None)
+    monkeypatch.setattr("kiro_crew._ssl_compat._ensure_ssl_certs", lambda: None)
+    monkeypatch.setattr(cli_mod, "main", lambda: seen.append(os.environ.get(BUNDLED_KAS_DIR_ENV)))
+    _exec_entrypoint("__main__")
+    assert seen == [str(dist / "kas")]

@@ -38,10 +38,11 @@
 #     layout), carries the `BUNDLED-VERSION` file and install record the shell
 #     reads before exporting `KIROCREW_BUNDLED_KAS_DIR`, and the installed
 #     `kirocrew kas status`, run from the installed interpreter with that
-#     variable naming the root, reports the engine as `(built into the app)`
-#     from inside it. This smoke boots the gateway directly rather than through
-#     the Electron shell, so the variable is set here the way the shell sets it
-#     and the macOS smoke is where the shell's own export is read back.
+#     variable unset, reports the engine as `(built into the app)` from inside
+#     it. This smoke boots the gateway directly rather than through the
+#     Electron shell, as a headless host does, so the backend's own entry point
+#     has to name the root (src/kiro_crew/desktop_kas_root.py), and the macOS
+#     smoke is where the shell's own export is read back.
 #   * that the installed tree can actually BOOT. The packaged interpreter ships
 #     checked-hash bytecode for the gateway import closure, so a prune that drops
 #     a module produces an artifact that installs green and refuses to start.
@@ -635,9 +636,10 @@ if ($isLts) {
     }
   }
 
-# The installed product must READ the bundled KAS engine the way the desktop
-# shell hands it over: KIROCREW_BUNDLED_KAS_DIR naming the staged root found
-# above. `kirocrew kas status` runs the same reader a session spawn uses
+# The installed product must FIND the bundled KAS engine with no shell to hand
+# it over, as on a headless host that runs the bundled kirocrew.cmd:
+# KIROCREW_BUNDLED_KAS_DIR is cleared, and the entry point names the staged root
+# found above itself. `kirocrew kas status` runs the same reader a session spawn uses
 # (acp.kas_bundle.installed_bundle: the data home's engines\kas first, then this
 # root) and its `installed:` row says which one answered; `(built into the app)`
 # is the staged root, and the `engine:` row must sit inside it. The data home is
@@ -649,7 +651,7 @@ if ($env:BUNDLE_KAS -ne "0") {
   $kasStatusErr = Join-Path $requestedRoot "kas-status.err"
   $kasEnv = @{
     KIROCREW_HOME = $gatewayHome
-    KIROCREW_BUNDLED_KAS_DIR = $bundledKasDir
+    KIROCREW_BUNDLED_KAS_DIR = $null
     KIROCREW_SKIP_MODEL_DOWNLOAD = "1"
     # Bytecode this run compiles stays OUTSIDE the installed tree, for the same
     # uninstall-residue reason the gateway boot above gives.
@@ -702,7 +704,7 @@ if ($env:BUNDLE_KAS -ne "0") {
   if (-not $kasStatusRow -or ($kasStatusRow -notmatch [Regex]::Escape("(built into the app)"))) {
     Write-Host "kas status stdout tail:"; Get-Content -LiteralPath $kasStatusOut -Tail 40 -ErrorAction SilentlyContinue
     Write-Host "kas status stderr tail:"; Get-Content -LiteralPath $kasStatusErr -Tail 20 -ErrorAction SilentlyContinue
-    throw "The installed kirocrew kas status did not report the bundled KAS engine as built into the app (KIROCREW_BUNDLED_KAS_DIR=$bundledKasDir)."
+    throw "The installed kirocrew kas status did not report the bundled KAS engine as built into the app (KIROCREW_BUNDLED_KAS_DIR unset; staged root $bundledKasDir)."
   }
   if (-not $kasEngineRow -or ($kasEngineRow -notmatch [Regex]::Escape($bundledKasDir + "\"))) {
     Write-Host "kas status stdout tail:"; Get-Content -LiteralPath $kasStatusOut -Tail 40 -ErrorAction SilentlyContinue

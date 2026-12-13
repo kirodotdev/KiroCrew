@@ -324,6 +324,11 @@ nightly builds, the build already probed the staged Node, and a copy that cannot
 run on this machine fails at session spawn, only on a build where the switch is on. A build
 without the payload or a source checkout exports nothing, and the backend then
 sees only the data home, exactly as an unbundled build does.
+A backend the shell did not start (the bundled `kirocrew.cmd` a headless Windows
+gateway runs, the bundle's macOS launcher) names the same root itself: the
+`python -m kiro_crew` entry point exports it when `KIROCREW_BUNDLED_KAS_DIR` is
+unset and the build wrote `BUNDLED-VERSION` beside its interpreter
+(`desktop_kas_root.py`), and leaves the record to the backend's own reader.
 The two values the shell joins onto the staged tree, the version and the
 record's `node_bin`, must be relative and free of `.`/`..`/empty segments
 (`staysWithinStagedTree`); and because that record chooses a program the gateway
@@ -351,8 +356,9 @@ the app)` with its `engine:` row inside the root. The Windows smoke
 (`scripts/smoke-windows-install.ps1`) boots the gateway from the installed
 interpreter rather than through the shell, so it checks the same layout under
 `resources\backend-dist\kas\` (`BUNDLED-VERSION` and the install record), then
-sets `KIROCREW_BUNDLED_KAS_DIR` itself the way the shell does and runs the
-installed `kirocrew kas status` with it, asserting the same two rows.
+runs the installed `kirocrew kas status` with `KIROCREW_BUNDLED_KAS_DIR` unset, as
+a headless host runs it, asserting the same two rows: the entry point has to find
+the root on its own.
 `BUNDLE_KAS=0` in the smoke's environment skips these assertions with a logged
 line: an opted-out build stages no root for the shell to export. Only the macOS
 smoke reads the shell's export off a real gateway child, so a build whose root
