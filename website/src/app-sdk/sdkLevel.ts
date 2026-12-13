@@ -305,5 +305,8 @@
  * reports its own composer's draft the way the chat page does.
  * Level 96 adds `redact_log_line` to the backend SDK, the gateway's own pass for an
  * app's log line; a page gains nothing at that level.
+ * Level 97 adds `permissions.pullRequests` and the gateway's `ctx.source`, reads of a pull
+ * request and its checks through the gateway's own provider cache; a page gains nothing at
+ * that level.
  */
-export const APP_SDK_LEVEL = 96
+export const APP_SDK_LEVEL = 97

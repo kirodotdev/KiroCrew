@@ -125,7 +125,7 @@ export type RegistryApp = {
     // global shortcuts, tray). A UX gate only — the marker is client-side.
     requiresDesktopApp?: boolean }
   manifest?: {
-    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; hostData?: string[] }
+    permissions?: { api?: string[]; sessionApproval?: boolean; memberThreads?: boolean; workerAutoApprove?: boolean; chatSlots?: boolean; hiddenSessions?: boolean; chatLaunch?: unknown; reachableByUserSessions?: string[]; desktopCapabilities?: string[]; browser?: string[]; webhookSource?: boolean; mcpInventory?: boolean; sandboxedChildren?: boolean; githubCli?: string[]; crewApi?: string[]; awsCli?: string[]; workflows?: string[]; members?: boolean; unattended?: boolean; slack?: boolean; pods?: boolean; pullRequests?: boolean; hostData?: string[] }
     mcpServers?: Record<string, McpServerView>
     platform?: { requiresDesktopApp?: boolean }
     /** The manifest `agentTools` block, as written: the install card lists its tools. */
@@ -180,6 +180,8 @@ export type StagedGrantRows = {
   slackGrant?: { approved: boolean; staged: boolean }
   /** Whether the owner approved `permissions.pods`; absent when undeclared. */
   podsGrant?: { approved: boolean; staged: boolean }
+  /** Whether the owner approved `permissions.pullRequests`; absent when undeclared. */
+  pullRequestsGrant?: { approved: boolean; staged: boolean }
   /** `permissions.reachableByUserSessions` verbs the owner approved, and the ones an update holds back; absent when undeclared. */
   userSessionReachGrant?: { approved: string[]; staged: string[] }
   /** `permissions.desktopCapabilities` the owner approved, and the ones an update holds back; absent when undeclared. */
@@ -343,6 +345,8 @@ export type InstalledApp = StagedGrantRows & {
       slack?: boolean
       /** A pinned pod's API, and its sign-in link for the owner (apps/pods_sdk.py). */
       pods?: boolean
+      /** Reads of a pull request and its checks under the owner's code site sign-in (apps/source_sdk.py). */
+      pullRequests?: boolean
       /** The gateway's own records it reads or edits (apps/host_data_grants.py). */
       hostData?: string[]
       /** Bot scopes, `"read"` and `"wake"` (apps/bot_grants.py). */
