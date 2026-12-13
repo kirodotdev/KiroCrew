@@ -22,6 +22,7 @@ from kiro_crew.acp.kas_hook_mcp import (
     _names_mcp_tools,
     auto_approved_mcp_servers,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 # The projection's permission trail is read under this name.
 logger = logging.getLogger("kiro_crew.acp.kas_permissions")
@@ -340,12 +341,15 @@ def hook_held_grants(
     # candidate against both rule lists was 4% of the gateway's held GIL at 100
     # chats. The answer is a function of the two rule lists and the candidates
     # alone, so it is kept under exactly those (canonical JSON), never by object.
+    # Main keeps none: with the runtime fabric off every call matches afresh.
+    key = None
     try:
-        key = (
-            json.dumps(before, sort_keys=True, default=str),
-            json.dumps(after, sort_keys=True, default=str),
-            tuple(sorted(candidates)),
-        )
+        if runtime_fabric_on():
+            key = (
+                json.dumps(before, sort_keys=True, default=str),
+                json.dumps(after, sort_keys=True, default=str),
+                tuple(sorted(candidates)),
+            )
     except (TypeError, ValueError):
         key = None
     if key is not None and key in _HELD_GRANTS:
@@ -357,7 +361,11 @@ def hook_held_grants(
     )
     if key is not None:
         if len(_HELD_GRANTS) >= _HELD_GRANTS_MAX:
-            _HELD_GRANTS.pop(next(iter(_HELD_GRANTS)))
+            # A start on another thread may have evicted this oldest key first.
+            try:
+                del _HELD_GRANTS[next(iter(_HELD_GRANTS))]
+            except (KeyError, RuntimeError, StopIteration):
+                pass
         _HELD_GRANTS[key] = tuple(granted)
     return granted
 

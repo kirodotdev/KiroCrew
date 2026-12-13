@@ -41,7 +41,13 @@ def _fresh(_floor_monkeypatch):
     _floor_monkeypatch.setattr(cov, "_HELD_GRANTS", {})
 
 
-def test_the_kept_answer_equals_a_fresh_match(monkeypatch):
+@pytest.fixture
+def fabric(request):
+    """The answer is kept only with the runtime fabric on; main keeps none."""
+    request.getfixturevalue("runtime_fabric_on")
+
+
+def test_the_kept_answer_equals_a_fresh_match(fabric, monkeypatch):
     for before, after in _policies():
         cov._HELD_GRANTS.clear()
         fresh = cov.hook_held_grants(before, after, mcp_tool_names=_names)
@@ -49,7 +55,7 @@ def test_the_kept_answer_equals_a_fresh_match(monkeypatch):
         assert kept == fresh
 
 
-def test_a_second_ask_matches_nothing_again(monkeypatch):
+def test_a_second_ask_matches_nothing_again(fabric, monkeypatch):
     before, after = next(iter(_policies()))
     cov.hook_held_grants(before, after, mcp_tool_names=_names)
     calls = {"n": 0}
@@ -64,9 +70,47 @@ def test_a_second_ask_matches_nothing_again(monkeypatch):
     assert calls["n"] == 0
 
 
-def test_a_changed_rule_is_matched_afresh():
+def test_a_changed_rule_is_matched_afresh(fabric):
     before = {"rules": [{"capability": "mcp", "effect": "allow", "match": ["git/*"]}]}
     after = {"rules": list(before["rules"])}
     assert cov.hook_held_grants(before, after, mcp_tool_names=_names) == []
     after["rules"].append({"capability": "mcp", "effect": "ask", "match": ["git/push"]})
     assert cov.hook_held_grants(before, after, mcp_tool_names=_names) == ["@git/push"]
+
+
+def test_off_nothing_is_kept_and_each_ask_matches_afresh(monkeypatch):
+    """Off, as on main, the answer is matched on every call and nothing is stored."""
+    before, after = next(iter(_policies()))
+    first = cov.hook_held_grants(before, after, mcp_tool_names=_names)
+    assert cov._HELD_GRANTS == {}
+    calls = {"n": 0}
+    real = batch_guard._auto_approved
+
+    def counted(rules, resource):
+        calls["n"] += 1
+        return real(rules, resource)
+
+    monkeypatch.setattr(batch_guard, "_auto_approved", counted)
+    assert cov.hook_held_grants(before, after, mcp_tool_names=_names) == first
+    assert calls["n"] > 0
+
+
+class _EvictedMeanwhile(dict):
+    """A full table whose oldest key another start evicts just as this one reads it:
+    the interleaving of two worker threads evicting at once, made deterministic."""
+
+    def __iter__(self):
+        first = next(super().__iter__())
+        super().__delitem__(first)
+        return iter([first])
+
+
+def test_on_an_eviction_raced_by_another_start_still_answers(fabric, _floor_monkeypatch):
+    full = _EvictedMeanwhile({("x", "y", (str(i),)): () for i in range(cov._HELD_GRANTS_MAX)})
+    _floor_monkeypatch.setattr(cov, "_HELD_GRANTS", full)
+    before = {"rules": [{"capability": "mcp", "effect": "allow", "match": ["git/*"]}]}
+    after = {
+        "rules": [*before["rules"], {"capability": "mcp", "effect": "ask", "match": ["git/push"]}]
+    }
+    assert cov.hook_held_grants(before, after, mcp_tool_names=_names) == ["@git/push"]
+    assert len(full) <= cov._HELD_GRANTS_MAX
