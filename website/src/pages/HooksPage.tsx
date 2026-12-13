@@ -358,7 +358,9 @@ function HookForm({ hook, bots, onSave, onCancel, focusScope }: {
           />
         </div>
         <div>
-          <Input className="w-full font-mono" placeholder={i18nT('pages.hooksPage.echo_hook_fired')} aria-label={i18nT('pages.hooksPage.command')} value={command} onChange={e => setCommand(e.target.value)} />
+          {/* A textarea, not the single-line Input: an input drops a stored
+              command's line breaks, and the next keystroke saves the joined text. */}
+          <textarea className="block w-full bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-mono outline-hidden transition-colors focus-ring resize-y" rows={3} placeholder={i18nT('pages.hooksPage.echo_hook_fired')} aria-label={i18nT('pages.hooksPage.command')} value={command} onChange={e => setCommand(e.target.value)} />
         </div>
         <div className="flex gap-2 items-center flex-wrap">
           {/* The shared Input is `flex-1 min-w-0`, i.e. `flex-basis: 0%`, so its

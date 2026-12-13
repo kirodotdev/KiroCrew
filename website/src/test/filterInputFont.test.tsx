@@ -150,7 +150,7 @@ describe('dropdown filter inputs follow the Font Family setting', () => {
     // command, so it EARNS monospace under the #1008 classification — a sweep
     // that stripped it too would be a regression, not a fix.
     const src = readFileSync(join(SRC, 'pages/HooksPage.tsx'), 'utf8')
-    const cmd = src.split('\n').find(l => l.includes('<Input') && l.includes('setCommand'))
+    const cmd = src.split('\n').find(l => l.includes('<textarea') && l.includes('setCommand'))
     expect(cmd).toBeDefined()
     expect(cmd).toContain('font-mono')
   })

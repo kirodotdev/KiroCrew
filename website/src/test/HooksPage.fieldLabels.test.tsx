@@ -58,7 +58,8 @@ describe('hooks page — text field labels', () => {
     const command = screen.getByLabelText(i18nT('pages.hooksPage.command'))
     const matcher = screen.getByLabelText(i18nT('pages.hooksPage.matcher'))
     const timeout = screen.getByLabelText(i18nT('pages.hooksPage.timeout'))
-    for (const el of [name, command, matcher, timeout]) expect(el.tagName).toBe('INPUT')
+    for (const el of [name, matcher, timeout]) expect(el.tagName).toBe('INPUT')
+    expect(command.tagName).toBe('TEXTAREA')
     expect(timeout).toHaveAttribute('type', 'number')
 
     fireEvent.change(command, { target: { value: 'echo hi' } })
