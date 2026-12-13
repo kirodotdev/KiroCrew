@@ -11,8 +11,9 @@ from it without reading the window first. What these tests pin:
   from that tree with no read in between;
 * the read takes the configured budgets, without pixels, and is cached for this session
   only, and the audit names the window read;
-* a window the target policy refuses, and a read that fails, get the plain refusal,
-  which says to read the window;
+* a window the target policy refuses gets that policy's refusal, without its title,
+  and is not read;
+* a read that fails gets the plain refusal, which says to read the window;
 * a window holding a password field shows no value; a credential in the window title is
   redacted from the line and the tree;
 * the driver's refusal text is the same sentence as before, and it carries the window;
@@ -37,6 +38,7 @@ from kiro_crew.computer_use import service
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
+    REFUSAL_DENIED_APP,
     TOOL_CLICK,
     TOOL_LAUNCH_APP,
     AppRef,
@@ -169,17 +171,23 @@ class TestTheRunningWindowIsShown:
         assert len(named) == 1 and named[0] < read, rows
 
 
-class TestThePlainRefusalStays:
-    def test_a_window_the_policy_refuses_is_not_read(
+class TestARefusedWindowIsNotNamed:
+    def test_a_window_the_policy_refuses_gets_its_refusal_and_is_not_read(
         self, keystone: Path, files: FakeComputerUseBackend
     ) -> None:
         # The name the caller typed passes; the window found is titled with a denied
-        # name, so it is not read and only today's sentence comes back.
+        # name, so the reply is the refusal any verb gives for it, without its title.
         _enable(keystone, extra_denied_apps=["Documents"])
-        assert _launch() == _PLAIN_FILES
+        apps = files.apps
+        assert _launch() == ERROR_PREFIX + REFUSAL_DENIED_APP.format(
+            app=FAKE_FILES_APP.bundle_id, reason="added to the blocked list by the operator"
+        )
         assert _calls(files, "snapshot") == []
         assert _cached() is None
+        assert files.apps == apps
 
+
+class TestThePlainRefusalStays:
     def test_a_read_that_fails_leaves_the_plain_refusal(
         self, files: FakeComputerUseBackend, monkeypatch: pytest.MonkeyPatch
     ) -> None:
