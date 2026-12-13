@@ -4238,13 +4238,20 @@ as a rename is never a deletion. With nothing to omit, the output is exactly git
 
 **A reviewer is never sent an image, a video or an audio file.** A section for a file
 with one of the builder's `MEDIA_EXTENSIONS` (`png`, `jpg`, `gif`, `webp`, `mp4`, `mov`,
-`mp3` and the like, matched without regard to case) keeps its git header, whether the
-file was added, changed, renamed or deleted, and gets one stub line in place of its body:
+`mp3` and the like, matched without regard to case) whose new bytes are not text keeps
+its git header, whether the file was added, changed or renamed, and gets one stub line
+in place of its body:
 
     [review-diff] body omitted: <path> is an image, video or audio file
 
-That covers both a binary file and the bytes of a clip that git rendered as text. The
-rule needs no gate list, so it holds when the lists cannot be read. An SVG stays in the
+The file is media by its extension AND only when its new bytes are not text: the blob
+the section's `index` line names as its new side holds a NUL byte or is not UTF-8.
+That covers both a binary file and the bytes of a clip that git rendered as text,
+while a text file under a media name keeps its full body, so a name alone never hides
+a line. A section with no new blob to read (a pure rename or mode change, or a
+deletion, which the deletion rule above handles) or a blob git cannot read keeps its
+body too. Like the other two rules, this one never applies on a security-relevant
+path, and when the gate lists cannot be read it omits nothing. An SVG stays in the
 diff: it is text that can carry script. A font or an archive is not media.
 
 **The cap is a model window, not a taste.** The capped lanes read the diff with `Read`
@@ -4294,8 +4301,8 @@ already keeps, read from the base commit with git and parsed, never imported:
   of them removes a check. They are kept out of `SENSITIVE_GLOBS` because adding them
   there would widen what Sensitive Change Review demands.
 
-A catalog on that set keeps every hunk too. When a gate list cannot be read at the
-base, nothing is omitted.
+A catalog on that set keeps every hunk too, and a media file on it keeps its body.
+When a gate list cannot be read at the base, nothing is omitted.
 
 **The builder runs from the base commit, never from the checkout.** A same-repo
 lane's checkout is the merge ref, which is the change under review, and the program

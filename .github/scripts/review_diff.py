@@ -16,10 +16,14 @@ no behaviour left to judge line by line, so this prints
   path and its removed-line count, and the key paths those hunks remove are listed
   once at the top, names only, never values. A hunk with even one added line keeps
   its full body;
-* each image, video or audio file (``MEDIA_EXTENSIONS``) keeps its git header and
-  gets one stub line in place of its body, so a reviewer of code is never sent a
-  picture, a clip or the bytes of one that git rendered as text. The file is still
-  listed as changed. An SVG is not in the set: it is XML that can carry script.
+* each image, video or audio file keeps its git header and gets one stub line in
+  place of its body, so a reviewer of code is never sent a picture, a clip or the
+  bytes of one that git rendered as text. A file is media by its extension
+  (``MEDIA_EXTENSIONS``) AND only when its new bytes are not text: the blob its
+  ``index`` line names as the new side holds a NUL byte or is not UTF-8. Text under
+  a media name keeps its body, and so does a section with no new blob to read or
+  one git cannot read. The file is still listed as changed. An SVG is not in the
+  set: it is XML that can carry script.
 
 One line at the top says how many bodies were omitted, per rule. Every other file
 keeps every hunk, removed lines included, and with nothing to omit the output is
@@ -50,7 +54,8 @@ It is the union of:
 Both gate lists are read with git from ``--base-commit`` (the base commit) and
 parsed, never imported or executed, so a pull request cannot narrow the set that
 decides which of its own deletions get read. A catalog on that set keeps every
-hunk too. When either list cannot be read, nothing is omitted.
+hunk too, and a media file on it keeps its body. When either list cannot be read,
+nothing is omitted.
 
 The lanes run this file from its base-commit blob, never from the checkout: the
 checkout holds the change under review, and the program that decides which of
@@ -112,16 +117,20 @@ KEPT_BEYOND_THE_GATE_LISTS: tuple[str, ...] = (
     "test/test_flake_pattern_ratchet.py",
 )
 
-#: Image, video and audio files. A code review reads none of them, so a section
-#: for one keeps its header and a stub line. SVG is left out on purpose: it is text
-#: that can run script, so a reviewer reads it. Fonts and archives are not media.
+#: Image, video and audio file extensions. A code review reads no media, so a
+#: section for one keeps its header and a stub line, but only when its new bytes are
+#: not text (a NUL byte, or not UTF-8), its path is not security-relevant and the
+#: gate lists could be read: the name alone never hides a line. SVG is left out on
+#: purpose: it is text that can run script, so a reviewer reads it. Fonts and
+#: archives are not media.
 MEDIA_EXTENSIONS: tuple[str, ...] = (
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff",
     "avif", "heic", "psd",
     "mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "flv",
     "mp3", "wav", "ogg", "flac", "m4a", "aac",
 )  # fmt: skip
-# The b-side path on a section's first line, quoted or not, and whether it is media.
+# The b-side path on a section's first line, quoted or not, and whether it has a
+# media extension.
 _SECTION_B_PATH = re.compile(rb' "?b/(.*?)"?$')
 _MEDIA_PATH = re.compile(
     rb"\.(?:" + b"|".join(e.encode("ascii") for e in MEDIA_EXTENSIONS) + rb')"?$', re.I
@@ -160,8 +169,8 @@ _CATALOG_HEADER = re.compile(rb"diff --git a/(" + _CATALOG_PATH + rb") b/(" + _C
 # starts with " ", "+", "-" or "\".
 _HUNK_START = re.compile(rb"(?m)^(?=@@ )")
 _HUNK_HEADER = re.compile(rb"@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
-# The blob the section's old side is, as git abbreviates it.
-_INDEX_LINE = re.compile(rb"(?m)^index ([0-9a-f]+)\.\.[0-9a-f]+(?: [0-7]+)?$")
+# The blobs the section's old and new sides are, as git abbreviates them.
+_INDEX_LINE = re.compile(rb"(?m)^index ([0-9a-f]+)\.\.([0-9a-f]+)(?: [0-7]+)?$")
 _JSON_WS = " \t\n\r"
 _JSON_SCALAR = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?|true|false|null")
 
@@ -358,7 +367,7 @@ def _kept_paths(
     except (GitError, SyntaxError, TypeError, UnicodeDecodeError, ValueError) as exc:
         _warn(
             f"the security-relevant path lists at {base_commit} could not be read ({exc}); "
-            "omitting no deletion body"
+            "omitting no body"
         )
         return None
 
@@ -413,7 +422,7 @@ def _stub(section: bytes, path: bytes, removed: str) -> bytes:
 
 
 def _media_path(first_line: bytes) -> Optional[bytes]:
-    """The path a section's first line names, when it is an image, video or audio file."""
+    """The path a section's first line names, when it has a ``MEDIA_EXTENSIONS`` extension."""
     found = _SECTION_B_PATH.search(first_line)
     if found is None or _MEDIA_PATH.search(first_line) is None:
         return None
@@ -636,6 +645,28 @@ def _blob_before(section: bytes, cwd: Optional[str], env: Optional[Mapping[str, 
     return _git(["cat-file", "blob", index[1].decode("ascii")], cwd, env)
 
 
+def _new_side_is_not_text(
+    section: bytes, cwd: Optional[str], env: Optional[Mapping[str, str]]
+) -> bool:
+    """Whether a section's new-side blob holds a NUL byte or is not UTF-8; False if unread."""
+    index = _INDEX_LINE.search(_HUNK_START.split(section, maxsplit=1)[0])
+    # A deleted file's new side is the all-zero id, which names no blob.
+    if index is None or not index[2].strip(b"0"):
+        return False
+    try:
+        after = _git(["cat-file", "blob", index[2].decode("ascii")], cwd, env)
+    except GitError as exc:
+        _warn(f"a media file's new side could not be read ({exc}); its body is kept")
+        return False
+    if b"\0" in after:
+        return True
+    try:
+        after.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return False
+
+
 def _deletion_summary(count: int) -> bytes:
     if count == 1:
         what = b"1 whole-file deletion below shows only its git header"
@@ -716,7 +747,12 @@ def build(
         if hit is not None and _is_deletion(section):
             sections.append(_stub(section, *hit))
             omitted += 1
-        elif (media_path := _media_path(first_line)) is not None:
+        elif (
+            (media_path := _media_path(first_line)) is not None
+            and kept is not None
+            and not kept.keeps(media_path.decode("utf-8", "surrogateescape"))
+            and _new_side_is_not_text(section, cwd, env)
+        ):
             sections.append(
                 _cut(
                     section,
