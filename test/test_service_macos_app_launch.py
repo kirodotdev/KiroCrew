@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.service import macos as svc
 from kiro_crew.testing.wait import default_timeout
@@ -112,6 +113,7 @@ class TestAppDetection:
         _with_app(monkeypatch, tmp_path, bundle_id="com.example.other")
         assert svc.service_app_executable() is None
 
+    @pytest.mark.skipif(os.name == "nt", reason="Windows has no executable bit")
     def test_ignores_a_bundle_whose_executable_cannot_run(self, monkeypatch, tmp_path):
         exe = Path(_with_app(monkeypatch, tmp_path))
         exe.chmod(0o644)  # fmt: skip
@@ -293,6 +295,17 @@ const fs = require("fs");
 const os = require("os");
 const vm = require("vm");
 const shim = process.execArgv[process.execArgv.indexOf("-e") + 1];
+const on = process.on.bind(process);
+let armed = false;
+process.on = (event, fn) => {
+  const result = on(event, fn);
+  const forwarded = ["SIGTERM", "SIGINT", "SIGHUP"];
+  if (!armed && forwarded.every((sig) => process.listenerCount(sig) > 0)) {
+    armed = true;
+    fs.writeSync(1, "armed\n");
+  }
+  return result;
+};
 const replay = (finish) => {
   const seen = { exits: [], kills: [], timers: [] };
   const childEvents = {};
@@ -387,7 +400,7 @@ def shim_run(tmp_path_factory):
         "SHIM_VERDICTS": str(verdicts),
     }
     stderr_path = tmp / "stderr"
-    with stderr_path.open("w", encoding="utf-8") as stderr:
+    with stderr_path.open("w", encoding="utf-8") as stderr, unblocked_signals():
         # Own session, so _reap can end the whole tree (shim and child) by group.
         proc = subprocess.Popen(
             [str(launcher), "gateway", "--no-open", "a b", "it's"],
@@ -398,14 +411,16 @@ def shim_run(tmp_path_factory):
         )
     deadline = time.monotonic() + default_timeout()
     try:
-        # "up" is the barrier: the shim registers its signal handlers in the same
-        # synchronous tick as spawn(), before the child can start and print.
-        passed, barrier = _lines_before(proc, 2, deadline, stderr_path)
+        lines = _lines_before(proc, 3, deadline, stderr_path)
+        passed = next((line for line in lines if line.startswith("{")), "")
+        if "armed" not in lines:
+            _shim_run_failed("never armed its signal handlers", lines, stderr_path)
+        barrier = "up" if "up" in lines else ""
         proc.send_signal(signal.SIGTERM)
         try:
             returncode = proc.wait(timeout=max(deadline - time.monotonic(), 0))
         except subprocess.TimeoutExpired:
-            _shim_run_failed(f"went past {default_timeout()} s", passed + barrier, stderr_path)
+            _shim_run_failed(f"went past {default_timeout()} s", lines, stderr_path)
     finally:
         _reap(proc)
     return {
