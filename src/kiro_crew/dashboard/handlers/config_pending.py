@@ -343,7 +343,9 @@ def _note_text(entry: dict) -> tuple[str, str]:
     if not lp.touches_slack(leaf, rows):
         return (
             "Your config was changed outside Kiro Crew",
-            f"{leaf} was edited outside Kiro Crew. Review to apply or discard it.",
+            f"{leaf} was edited outside Kiro Crew. Review it with `kirocrew config pending` in a "
+            "terminal on the machine that raised this note, or in Settings > Security on that "
+            "machine's own dashboard.",
         )
     lines = lp.change_lines(rows, bool(entry.get("truncated")))
     return (
@@ -351,7 +353,9 @@ def _note_text(entry: dict) -> tuple[str, str]:
         f"{leaf} was edited outside Kiro Crew and changes Slack settings (slack.*). "
         "It is held for review and not in effect; a restart does not apply it. "
         f"Changed keys:\n\n{_fenced(lines)}\n\n"
-        "Review it and apply or discard it with `kirocrew config pending`, or here.",
+        "Review it and apply or discard it with `kirocrew config pending` in a terminal on the "
+        "machine that raised this note, or in Settings > Security on that machine's own "
+        "dashboard.",
     )
 
 
