@@ -387,9 +387,6 @@ export function ConnectionCallsBox({ grant }: { grant?: ConnectionCallsGrant }) 
           ))}
         </div>
       </div>
-      <div className="mt-1.5 text-[11px] text-muted">
-        {i18nT('pages.appDetailPage.session_approval_manifest_key')}: <code>connectionCalls</code>
-      </div>
     </div>
   )
 }

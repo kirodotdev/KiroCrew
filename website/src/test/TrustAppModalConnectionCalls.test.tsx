@@ -93,7 +93,8 @@ describe('Connection tools in the permissions card', () => {
     expect(box.getByTestId(`connection-call-${READ}`).className).toContain('break-words')
     expect(box.getByTestId(`connection-call-${READ}`).className).not.toContain('break-all')
     expect(box.getByText('pages.appDetailPage.grant_not_approved').className).toContain('block')
-    expect(box.getByText('connectionCalls')).toBeTruthy()
+    // The card names what the app may do, never its manifest key.
+    expect(box.queryByText('connectionCalls')).toBeNull()
   })
 
   it('links a Connection that is not connected to Connect, and says when a sign-in could not be read', () => {
