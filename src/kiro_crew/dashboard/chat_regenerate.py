@@ -180,7 +180,7 @@ def _turn_opening_inject_kind(row: dict) -> str | None:
     if row.get("role") != "inject" or not isinstance(meta, dict):
         return None
     kind = meta.get("injectKind")
-    return kind if kind in TURN_OPENING_INJECT_KINDS else None
+    return kind if isinstance(kind, str) and kind in TURN_OPENING_INJECT_KINDS else None
 
 
 def _opens_wake_turn(row: dict) -> bool:
