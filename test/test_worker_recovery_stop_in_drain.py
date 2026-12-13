@@ -278,8 +278,13 @@ def test_a_stop_while_an_inserted_resume_waits_in_the_drain_drops_it(monkeypatch
     assert worker.key not in rec.held_stops
 
 
-@pytest.mark.parametrize("stop", [True, False], ids=["stop", "no-stop"])
-def test_an_inserted_resume_leaves_a_handler_already_held_alone(monkeypatch, stop) -> None:
+@pytest.mark.parametrize(
+    "stop, planted",
+    [(True, True), (False, True), (False, False)],
+    ids=["stop", "no-stop", "no-stop-no-handler"],
+)
+def test_an_inserted_resume_leaves_a_handler_already_held_alone(monkeypatch, stop, planted) -> None:
+    """A handler already held is kept; with none, the resume's stand-in leaves with it."""
     from kiro_crew.dashboard import chat_handlers as ch
 
     _bound_item()
@@ -295,7 +300,8 @@ def test_an_inserted_resume_leaves_a_handler_already_held_alone(monkeypatch, sto
         asked.append(came)
         return True
 
-    rec.held_stops[worker.key] = held
+    if planted:
+        rec.held_stops[worker.key] = held
 
     async def fake_continue(state, slot, *, prepare_dispatch=None, before_dispatch=None, **_kw):
         if prepare_dispatch is not None:
@@ -323,8 +329,10 @@ def test_an_inserted_resume_leaves_a_handler_already_held_alone(monkeypatch, sto
     if stop:
         assert answer is not None and asked == [True] and started == []
         assert worker.key not in rec.held_stops
-    else:
+    elif planted:
         assert started == ["resume"] and rec.held_stops[worker.key] is held and asked == []
+    else:
+        assert started == ["resume"] and worker.key not in rec.held_stops
 
 
 def _drop_recovery(on_stop, slot) -> bool:
