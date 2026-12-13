@@ -536,9 +536,9 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.chat_delivery import start_queue_persist  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _folder_declared_project  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _resolve_folder_project_dir  # noqa: F401
+    from kiro_crew.dashboard.chat_folders import _resolve_project_dir  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _slot_meta_txn_lock  # noqa: F401
     from kiro_crew.dashboard.chat_folders import _unhide_folder  # noqa: F401
-    from kiro_crew.dashboard.chat_folders import _validate_project_dir  # noqa: F401
     from kiro_crew.dashboard.chat_folders import note_folder_filed  # noqa: F401
     from kiro_crew.dashboard.chat_fork import _FORK_DIRECTION_HEAD  # noqa: F401
     from kiro_crew.dashboard.chat_fork import ForkResult  # noqa: F401

@@ -37,7 +37,7 @@ from kiro_crew.config.loader import (
     reset_dangling_default_agent,
 )
 from kiro_crew.config.sections import KiroCrewAgentConfig
-from kiro_crew.dashboard.chat_folders_paths import _validate_project_dir
+from kiro_crew.dashboard.chat_folders_paths import _resolve_project_dir
 from kiro_crew.dashboard.conditional_get import conditional_json_response
 from kiro_crew.dashboard.handlers._shared import _read_session_key, requesting_slot_project
 from kiro_crew.dashboard.handlers.agents import (
@@ -382,7 +382,7 @@ def _named_project_scope(named_project: str) -> Path | None:
             error="refused by path screen",
         )
     elif os.path.isabs(os.path.expanduser(named_project)):
-        resolved, _error = _validate_project_dir(screened)
+        resolved, _error = _resolve_project_dir(screened)
     return Path(resolved) if resolved else None
 
 
