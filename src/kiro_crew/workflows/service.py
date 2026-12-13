@@ -19,7 +19,6 @@ the produced script passes ``validate``.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import functools
 import hashlib
@@ -78,7 +77,7 @@ from .registry import (
 )
 from .runner import WorkflowRunner, clamp_run_timeout
 from .store import WorkflowRunStore
-from .validate import validate
+from .validate import _ends_mid_construct, _strip_fence, validate
 
 #: Decimal width of the largest run number the allocator issues.
 _RUN_ID_DIGITS = len(str(_RUN_ID_MAX))
@@ -96,18 +95,6 @@ _AUTHOR_ERRORS_PER_ATTEMPT = 5
 _AUTHOR_ERROR_CHARS = 300
 # ACP ``StopReason`` for a turn that ended on the model's output-token limit.
 _STOP_REASON_MAX_TOKENS = "max_tokens"
-# Best-effort substrings of the SyntaxError messages CPython raises when the
-# source ENDS inside an unfinished construct: an open bracket, an open
-# triple-quoted string, or bare end of input. The list is not exhaustive and
-# the wording is CPython's, so ``_ends_mid_construct`` also treats any syntax
-# error reported on the source's last line as cut off; that fallback covers
-# shapes with other messages, such as an unterminated one-line string or a
-# statement left unfinished at end of input.
-_CUT_OFF_SYNTAX_MARKERS = (
-    "was never closed",
-    "unterminated triple-quoted string",
-    "unexpected EOF",
-)
 _AUTHOR_REFERENCE_LIMIT = 3
 #: A dashboard request named the workflow by a ref that now reaches another one.
 _REF_MOVED_ERROR = "that name now reaches a different saved workflow; reload the library"
@@ -229,6 +216,7 @@ class WorkflowService:
         pool_agents: bool = True,
         nudge_authorizer: Optional[Callable[..., Any]] = None,
         session_port: Any = None,
+        approval_port: Any = None,
         timeout_secs: Optional[int] = None,
         definition_library: Any = None,
         task_runner: Any = None,
@@ -271,6 +259,7 @@ class WorkflowService:
         # None in tests / non-dashboard hosts, and then the three ctx methods are
         # not wired, so a script naming them is rejected before exec.
         self._session_port = session_port
+        self._approval_port = approval_port
         self._now_fn = now_fn or (lambda: "1970-01-01T00:00:00Z")
         self._concurrency = concurrency
         # Default wall-clock ceiling for runs started through this service. The
@@ -831,6 +820,14 @@ class WorkflowService:
             self._nudge_port(run_id=run_id, **kw)
 
         ports: dict[str, Any] = {"nudge": _nudge}
+        approval_port = self._approval_port
+        if approval_port is not None:
+            # Bind the run and originating session so a script cannot redirect
+            # the question to another chat. The runner supplies the prompt and
+            # the run-unique approval id.
+            ports["approve"] = functools.partial(
+                approval_port.approve, run_id=run_id, session_key=session_key
+            )
         session_port = self._session_port
         if session_port is not None:
             # Bound to THIS run's id so the gateway's audit names the run, and to
@@ -1847,49 +1844,6 @@ class WorkflowService:
             "replayed_before": replay_before,
             "edited": edited,
         }
-
-
-def _strip_fence(text: str) -> str:
-    """Strip a leading/trailing ``` fence if the model wrapped the script."""
-    t = text.strip()
-    if t.startswith("```"):
-        # Peel ONLY the opening-fence line and the trailing fence — never split
-        # on every ```, or a literal triple-backtick inside the script body
-        # (e.g. ``return "```"``) would truncate the script mid-statement.
-        if t.endswith("```"):
-            t = t[:-3]
-        newline = t.find("\n")
-        if newline != -1:
-            t = t[newline + 1 :]  # drop ``` / ```python / ```py opening line
-        else:
-            t = t[3:]  # single-line fence: drop just the opening ```
-            if t.startswith("python"):
-                t = t[len("python") :]
-            elif t.startswith("py"):
-                t = t[len("py") :]
-    return t.strip() + "\n"
-
-
-def _ends_mid_construct(source: str, errors: list[str]) -> bool:
-    """True when ``source`` failed to parse because it stops mid-construct.
-
-    That is what a reply cut off at the output limit looks like: an open
-    bracket or string at end of input, or a syntax error on the last line.
-    Only consulted after ``validate`` reported a syntax error, so the re-parse
-    runs on the failure path and never on a size-rejected script.
-    """
-    if not any(error.startswith("syntax error:") for error in errors):
-        return False
-    try:
-        ast.parse(source)
-    except SyntaxError as exc:
-        if any(marker in (exc.msg or "") for marker in _CUT_OFF_SYNTAX_MARKERS):
-            return True
-        last_line = len(source.rstrip().splitlines())
-        return exc.lineno is not None and exc.lineno >= last_line
-    except (RecursionError, MemoryError, ValueError):
-        return False
-    return False
 
 
 def _authoring_references(matches: list[dict[str, Any]]) -> str:

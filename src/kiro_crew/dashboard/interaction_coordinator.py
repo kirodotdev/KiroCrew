@@ -147,6 +147,7 @@ class ApprovalCoordinator:
         on_host_decision: Callable[[str], object] | None = None,
         person_only: bool = False,
         aws_first_use: str = "",
+        timeout_secs: int | None = None,
     ) -> bool:
         """Wait for a person's answer; an expired or cancelled wait answers ``False``.
 
@@ -155,6 +156,9 @@ class ApprovalCoordinator:
         cancellation is raised to it, because nobody refused. *person_only* marks
         a request a trust grant's sweep must leave open (``web_ask_rule``).
         *aws_first_use* is a first-use AWS card's mark (``person_ask.aws_card_mark``).
+        *timeout_secs* overrides the source default, capped at the interactive
+        window, so a caller with its own deadline can let the script see an
+        expiry before that deadline kills the run.
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
@@ -203,7 +207,13 @@ class ApprovalCoordinator:
         # keep reading the slot as idle until some unrelated push happens.
         _push_slots(state)
         timeout = (
-            state._BACKGROUND_APPROVAL_TIMEOUT_SECS if is_background else state._APPROVAL_TIMEOUT
+            max(1, min(int(timeout_secs), state._APPROVAL_TIMEOUT))
+            if timeout_secs is not None
+            else (
+                state._BACKGROUND_APPROVAL_TIMEOUT_SECS
+                if is_background
+                else state._APPROVAL_TIMEOUT
+            )
         )
         try:
             return await asyncio.wait_for(future, timeout=timeout)

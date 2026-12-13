@@ -457,3 +457,90 @@ class WorkflowSessionPort:
             mode=mode,
         )
         return {"ok": True, "mode": mode, "slot": resolved.key}
+
+
+class WorkflowApprovalPort:
+    """The workflow ``ctx.approve`` port: one person's decision, asked live.
+
+    A workflow step has no chat of its own, so the request is posted to the
+    dashboard slot that launched the run. The card is a coordinator approval
+    (the same registry as tool approvals) and ``person_only`` keeps a trust or
+    YOLO grant from answering it: an explicit workflow gate is always a
+    person's decision. A run with no live launching slot is refused with
+    ``False`` instead of waiting for a card nobody can see.
+    """
+
+    def __init__(self, state: "DashboardState") -> None:
+        self._state = state
+
+    async def approve(
+        self,
+        prompt: str,
+        *,
+        run_id: str,
+        session_key: str,
+        approval_id: str,
+        timeout_secs: int | None = None,
+    ) -> bool:
+        state = self._state
+
+        def _refuse(reason: str) -> bool:
+            # A refusal is a security decision like the admitted call below, so it
+            # leaves the same SEL row, marked denied with why.
+            try:
+                from kiro_crew.sel import sel
+
+                sel().log_tool_invocation(
+                    session_key=session_key or f"workflow:{run_id}",
+                    source="workflow",
+                    tool_name="workflow_approval",
+                    outcome="denied",
+                    request_id=approval_id,
+                    error=reason,
+                )
+            except Exception:
+                pass
+            return False
+
+        if not session_key:
+            return _refuse("no_launching_session")
+        if session_key.startswith(sc.CRON_LINK_PREFIX):
+            return _refuse("cron_session")
+        slot_key = sc.caller_slot_key(state, session_key)
+        if not slot_key:
+            return _refuse("no_launching_slot")
+        if slot_key.startswith(sc.UNATTENDED_SLOT_PREFIXES):
+            return _refuse("unattended_session")
+        try:
+            if state.get_slot(slot_key) is None:
+                return _refuse("no_launching_slot")
+        except Exception:
+            return _refuse("no_launching_slot")
+        try:
+            from kiro_crew.sel import sel
+
+            sel().log_tool_invocation(
+                session_key=session_key,
+                source="workflow",
+                tool_name="workflow_approval",
+                outcome="invoked",
+                request_id=approval_id,
+            )
+        except Exception:
+            pass
+        extra: dict[str, Any] = {}
+        if timeout_secs is not None:
+            extra["timeout_secs"] = timeout_secs
+        approved = await state.request_approval(
+            approval_id,
+            "workflow",
+            "Workflow approval",
+            tool_input=str(prompt),
+            tool_purpose=f"Workflow {run_id} is waiting for your decision",
+            slot=slot_key,
+            is_background=False,
+            person_only=True,
+            on_host_decision=lambda _cause: None,
+            **extra,
+        )
+        return bool(approved)

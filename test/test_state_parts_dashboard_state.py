@@ -653,7 +653,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "'str' = '', tool_purpose: 'str' = '', slot: 'str' = '', is_background: "
         "'bool' = False, run_task_id: 'str' = '', task_index: 'int | None' = None, "
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
-        "'bool' = False, aws_first_use: 'str' = '') -> 'bool'",
+        "'bool' = False, aws_first_use: 'str' = '', timeout_secs: 'int | None' = None) "
+        "-> 'bool'",
     ),
     "request_question": (
         "function",
