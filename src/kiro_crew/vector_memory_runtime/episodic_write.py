@@ -550,14 +550,26 @@ def restore_episodic(self: VectorMemoryStore, mem_id: str, source: str = "user_e
             metadata={"status": "active"},
             operation="restore",
         )
+        # Logged so a restore is as auditable as the retire was, and so a row that keeps
+        # being retired and restored is visible as a loop rather than as churn. It
+        # commits with the restore, as a retirement's event does, so event ids order the
+        # two and ``get_retired_episodic`` can tell whose tombstone a row holds; an
+        # event that comes back unwritten raises, so the restore rolls back with it.
+        if (
+            self._log_event(
+                "restore", "episodic", mem_id, None, row["text"][:200], source, commit=False
+            )
+            is None
+        ):
+            raise RuntimeError(
+                f"episode {mem_id!r}: the restore event INSERT failed "
+                "(the database error is logged at debug level)"
+            )
         self.db.commit()
         # A warm NumPy set or FAISS index may have been built while this
         # episode was retired. A commit on this connection does not bump
         # PRAGMA data_version, so invalidate both derived populations now.
         self.invalidate_episode_content()
-    # Logged so a restore is as auditable as the retire was, and so a row that keeps
-    # being retired and restored is visible as a loop rather than as churn.
-    self._log_event("restore", "episodic", mem_id, None, row["text"][:200], source)
     logger.info("Restored retired episodic entry %s", mem_id[:8])
     return True
 
@@ -573,9 +585,20 @@ def delete_episodic(self: VectorMemoryStore, mem_id: str, source: str = "user_ex
             (mem_id,),
         )
         self._record_mutation("episode", mem_id, existing, source, operation="forget")
+        # Commits with the tombstone, or raises and rolls it back, as
+        # ``restore_episodic``'s event does.
+        if (
+            self._log_event(
+                "delete", "episodic", mem_id, existing["text"][:200], None, source, commit=False
+            )
+            is None
+        ):
+            raise RuntimeError(
+                f"episode {mem_id!r}: the delete event INSERT failed "
+                "(the database error is logged at debug level)"
+            )
         self.db.commit()
         _episodic_search.patch_episodic_scoring(self, removed=(mem_id,))
-    self._log_event("delete", "episodic", mem_id, existing["text"][:200], None, source)
     return True
 
 

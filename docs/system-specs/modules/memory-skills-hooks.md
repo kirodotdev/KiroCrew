@@ -5006,8 +5006,10 @@ Three bounds make it acceptable, and each is pinned by
   is empty, so its vector browser and statistics refresh after restoration.
 
 The listing keys on the `conflict_retire` / `semantic_update` event pair rather than on
-`is_deleted` alone, so a user's own delete is **not** offered for restoration — the two
-deletions mean different things and only one of them was a guess.
+`is_deleted` alone, and drops a row with a `restore` or `delete` event newer than its
+last retirement, so a user's own delete is **not** offered for restoration, even of a
+row they restored once — the two deletions mean different things and only one of them
+was a guess.
 
 Reversibility is only worth what its surfaces reach. `GET /api/memory/retired` and
 `POST /api/memory/retired/restore` take the shared `?store=` / `"store"` field, so the

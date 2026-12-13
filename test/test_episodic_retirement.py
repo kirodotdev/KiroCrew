@@ -8,13 +8,15 @@ algorithm suite.
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from unittest import mock
 
 import pytest
 from member_memory_helpers import declare_v2_store
 
-from kiro_crew import memory_stores
+from kiro_crew import memory_stores, vector_memory
+from kiro_crew.testing.wait import default_timeout
 from kiro_crew.vector_memory import VectorMemoryStore, open_member_database
 from kiro_crew.vector_memory_constants import _MAX_EPISODIC_RETIRED_PER_WRITE
 
@@ -264,6 +266,126 @@ class TestSupersessionIsReversible:
         mine = store.get_episodic_list(limit=50)[0]
         assert store.delete_episodic(mine["id"]) is True
         assert mine["text"] not in _texts(store.get_retired_episodic(limit=50))
+
+    @pytest.mark.parametrize(
+        "forget",
+        [
+            pytest.param(lambda st, mem_id: st.delete_episodic(mem_id), id="memory-tab-delete"),
+            pytest.param(lambda st, mem_id: st._delete_episodic_row(mem_id), id="dedup-delete"),
+        ],
+    )
+    def test_a_row_restored_and_then_deleted_is_not_listed(
+        self, store: VectorMemoryStore, forget
+    ) -> None:
+        """Its old ``conflict_retire`` event stays in the append-only log, but the
+        tombstone it has now is a delete: Restore there would undo the person's own."""
+        with _force_vector_arm(store):
+            store._retire_stale_episodic(_KEY, _OLD_VALUE)
+        mem_id = store.get_retired_episodic(limit=50)[0]["id"]
+        assert store.restore_episodic(mem_id) is True
+        forget(store, mem_id)
+        assert mem_id not in {a["id"] for a in store.get_episodic_list(limit=50)}
+        assert mem_id not in {r["id"] for r in store.get_retired_episodic(limit=50)}
+
+    def test_a_row_restored_and_retired_again_is_listed_by_its_new_retirement(
+        self, store: VectorMemoryStore, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clock = ["2026-03-01T00:00:00+00:00"]
+        monkeypatch.setattr(vector_memory, "_now_iso", lambda: clock[0])
+        with _force_vector_arm(store):
+            store._retire_stale_episodic(_KEY, _OLD_VALUE)
+        mem_id = store.get_retired_episodic(limit=50)[0]["id"]
+        assert store.restore_episodic(mem_id) is True
+        clock[0] = "2026-03-02T00:00:00+00:00"
+        with _force_vector_arm(store):
+            store._retire_stale_episodic(_KEY, _OLD_VALUE)
+        listed = [row for row in store.get_retired_episodic(limit=50) if row["id"] == mem_id]
+        assert len(listed) == 1
+        assert listed[0]["retired_at"] == clock[0]
+        assert listed[0]["retired_times"] == 2
+        assert listed[0]["superseded_by"] == _KEY
+
+    @pytest.mark.parametrize("transition", ["restore", "delete"])
+    def test_a_retirement_racing_the_event_write_leaves_the_row_listed(
+        self, store: VectorMemoryStore, transition: str
+    ) -> None:
+        """Restore and delete write their event with their change, so a retirement on
+        another thread lands before both or after both. Between them, its event would
+        be older than the transition's and hide the rule's own tombstone."""
+        with _force_vector_arm(store):
+            store._retire_stale_episodic(_KEY, _OLD_VALUE)
+        mem_id = store.get_retired_episodic(limit=50)[0]["id"]
+        if transition == "delete":
+            assert store.restore_episodic(mem_id) is True
+
+        def _the_rule_retires_it_again() -> None:
+            if transition == "delete":
+                assert store.restore_episodic(mem_id) is True
+            store._retire_stale_episodic(_KEY, _OLD_VALUE)
+
+        raced: list[bool] = []
+
+        def _another_writer() -> None:
+            # It takes the store's lock only while the transition does not hold it.
+            raced.append(store._db_lock.acquire(blocking=False))
+            if raced[-1]:
+                try:
+                    _the_rule_retires_it_again()
+                finally:
+                    store._db_lock.release()
+
+        log_event = store._log_event
+
+        def _log_event_after_another_writer(event_type: str, *args, **kwargs):
+            if event_type == transition and not raced:
+                writer = threading.Thread(target=_another_writer)
+                writer.start()
+                writer.join(timeout=default_timeout())
+                assert not writer.is_alive(), "the other writer never finished"
+            return log_event(event_type, *args, **kwargs)
+
+        with mock.patch.object(store, "_log_event", side_effect=_log_event_after_another_writer):
+            assert getattr(store, f"{transition}_episodic")(mem_id) is True
+        if raced == [False]:
+            _the_rule_retires_it_again()
+        listed = [row for row in store.get_retired_episodic(limit=50) if row["id"] == mem_id]
+        assert len(listed) == 1
+        assert listed[0]["retired_times"] == 2
+
+    @pytest.mark.parametrize("transition", ["restore", "delete"])
+    def test_an_unwritten_event_rolls_its_change_back(
+        self, store: VectorMemoryStore, transition: str
+    ) -> None:
+        """The listing orders the transitions by their events, so none commits without one."""
+        with _force_vector_arm(store):
+            store._retire_stale_episodic(_KEY, _OLD_VALUE)
+        mem_id = store.get_retired_episodic(limit=50)[0]["id"]
+        if transition == "delete":
+            assert store.restore_episodic(mem_id) is True
+        with (
+            mock.patch.object(store, "_log_event", return_value=None),
+            pytest.raises(RuntimeError, match=f"the {transition} event INSERT failed"),
+        ):
+            getattr(store, f"{transition}_episodic")(mem_id)
+        live = {a["id"] for a in store.get_episodic_list(limit=50)}
+        assert (mem_id in live) is (transition == "delete")
+
+    def test_global_v1_leaves_a_row_restored_and_then_deleted_off_too(self, tmp_path: Path) -> None:
+        st = VectorMemoryStore(db_path=tmp_path / "memory.db")
+        st.init()
+        try:
+            for text in _RESTATES:
+                st.write_episodic(text, conversation_id="c1", importance=0.6)
+            with _force_vector_arm(st):
+                st._retire_stale_episodic(_KEY, _OLD_VALUE)
+            retired = st.get_retired_episodic(limit=50)
+            assert retired, "the V1 rule must retire a restating episode for this to count"
+            mem_id = retired[0]["id"]
+            assert st.restore_episodic(mem_id) is True
+            assert st.delete_episodic(mem_id) is True
+            assert mem_id not in {r["id"] for r in st.get_retired_episodic(limit=50)}
+        finally:
+            st.close()
 
 
 class TestConsolidationRetireScan:
