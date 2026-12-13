@@ -300,7 +300,8 @@ def merge_roster(
 ) -> RosterMerge:
     """Decide every archive Bot's roster outcome in ONE locked config write.
 
-    *archive_config* is the vetted archive ``config.json`` object; *mc* the data
+    *archive_config* is the archive's effective config
+    (``portability_bots.archive_effective_config``); *mc* the data
     home; *stores_added* the names of the stores THIS import's named-store merge
     created under ``mc / memory_stores``. The reserved ``default`` agent is never a
     Bot and is not considered. An archive Bot that is the same Bot as the destination

@@ -161,10 +161,8 @@ async def test_s1_replace_into_a_fresh_home_keeps_the_bot_whole(homes, tmp_path)
     await _assert_bot_usable(atlas, board, "hello from the first install")
 
 
-@pytest.mark.asyncio
-async def test_s1_replace_restores_the_stores_of_a_bot_only_the_overlay_names(
-    homes, tmp_path
-) -> None:
+def _overlay_only_atlas(homes: Homes, tmp_path: Path) -> Path:
+    """Home ``a`` exported: Bot Atlas, with a dashboard and a briefing, named by the overlay alone."""
     from kiro_crew.config.loader import update_config_locked
     from kiro_crew.members import member_dir
 
@@ -178,13 +176,37 @@ async def test_s1_replace_restores_the_stores_of_a_bot_only_the_overlay_names(
     )
     (mc / "config.local.json").write_text(json.dumps({"agents": {"Atlas": moved}}), "utf-8")
     _invalidate_config_cache()
-    archive = export_archive(tmp_path / "a.zip")
+    return export_archive(tmp_path / "a.zip")
+
+
+@pytest.mark.asyncio
+async def test_s1_replace_restores_the_stores_of_a_bot_only_the_overlay_names(
+    homes, tmp_path
+) -> None:
+    archive = _overlay_only_atlas(homes, tmp_path)
     homes.use("b")
 
     summary = apply_import_zip(archive, mode="replace")
 
     row = _row(summary, "Atlas")
     assert (row["dashboard"], row["briefing"]) == ("restored", "restored"), row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("own_config", "roster"), [(True, "added")])
+async def test_s1_merge_restores_a_bot_only_the_overlay_names(
+    homes, tmp_path, own_config, roster
+) -> None:
+    archive = _overlay_only_atlas(homes, tmp_path)
+    homes.use("b")
+    if own_config:
+        create_bot("Zed")
+
+    summary = apply_import_zip(archive, mode="merge")
+
+    assert "Atlas" in [r["bot"] for r in summary["bots"]]
+    row = _row(summary, "Atlas")
+    assert (row["roster"], row["dashboard"], row["briefing"]) == (roster, "restored", "restored")
 
 
 def _destination_with_own_data(homes: Homes) -> tuple[Path, dict[str, dict[str, bytes | None]]]:

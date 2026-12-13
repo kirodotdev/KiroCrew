@@ -7,6 +7,7 @@ these tests pin the order, the error capture and the summary, not the units' wor
 
 from __future__ import annotations
 
+import copy
 import io
 import json
 import types
@@ -1456,3 +1457,60 @@ def test_destination_bots_lists_a_bot_only_the_overlay_names(tmp_path, linked):
         "Atlas": ("atlas", "atlas-store"),
         "Nova": ("nova", "nova-store"),
     }
+
+
+_ATLAS = {"member_id": "atlas", "memory_store": "atlas"}
+_ARCHIVE = {"agents": {"Atlas": _ATLAS, "Zed": {"member_id": "zed", "memory_store": "zed"}}}
+
+
+@pytest.mark.parametrize(
+    ("overlay", "agents"),
+    [
+        ({"agents": {"Nova": {}}}, {**_ARCHIVE["agents"], "Nova": {}}),
+        (
+            {"agents": {"Atlas": {"member_id": "atlas-7"}}},
+            {**_ARCHIVE["agents"], "Atlas": {"member_id": "atlas-7", "memory_store": "atlas"}},
+        ),
+        ({"agents": []}, []),
+    ],
+)
+def test_the_archives_effective_config_is_its_overlay_merged_over_its_config(overlay, agents):
+    vetted = {"config.json": _ARCHIVE, "config.local.json": overlay}
+    before = copy.deepcopy(vetted)
+
+    assert portability_bots.archive_effective_config(vetted)["agents"] == agents
+    assert vetted == before
+
+
+def test_the_archives_effective_config_with_one_document_is_that_document():
+    effective = portability_bots.archive_effective_config
+    assert effective({"config.json": _ARCHIVE}) is _ARCHIVE
+    assert effective({"config.json": _ARCHIVE, "config.local.json": [1]}) is _ARCHIVE
+    assert effective({"config.local.json": {"agents": {"Nova": {}}}}) == {"agents": {"Nova": {}}}
+    assert effective({}) is None
+
+
+@pytest.mark.parametrize("agents", [[], None])
+def test_a_merge_skips_the_configs_bots_when_the_overlays_agents_is_no_object(tmp_path, agents):
+    vetted = {"config.json": _ARCHIVE, "config.local.json": {"agents": agents}}
+    kept = {"settings_kept": ["config.json"]}
+
+    step = portability_bots.merge_roster_step(
+        tmp_path, vetted, kept, stores_added=(), config_installed=False
+    )
+
+    assert step.names == []
+    assert [(o.bot, o.reason) for o in step.skipped] == [
+        ("Atlas", "config_rejected"),
+        ("Zed", "config_rejected"),
+    ]
+
+
+def test_a_merge_with_no_archive_config_skips_a_bot_the_overlay_names(tmp_path):
+    vetted = {"config.local.json": {"agents": {"Nova": {"member_id": "nova"}}}}
+
+    step = portability_bots.merge_roster_step(
+        tmp_path, vetted, {}, stores_added=(), config_installed=False
+    )
+
+    assert [(o.bot, o.reason) for o in step.skipped] == [("Nova", "config_rejected")]

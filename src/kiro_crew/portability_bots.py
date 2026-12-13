@@ -367,6 +367,24 @@ def _archive_agents(archive_config: object) -> dict[str, Any]:
     return {str(k): v for k, v in agents.items() if not is_reserved_bot_name(k)}
 
 
+def archive_effective_config(vetted_settings: Mapping[str, object]) -> object:
+    """The archive's config as its source install ran it, from the two vetted documents.
+
+    The vetted ``config.local.json`` object merged over the vetted ``config.json``
+    object by the loader's merge (``config.resolution._deep_merge``); ``config.json``
+    counts as empty when the archive carried none or it was refused. With no vetted
+    overlay object, the ``config.json`` value as it is (``None`` for none). Neither
+    input is written.
+    """
+    from kiro_crew.config.resolution import _deep_merge
+
+    base = vetted_settings.get("config.json")
+    overlay = vetted_settings.get("config.local.json")
+    if not isinstance(overlay, dict):
+        return base
+    return _deep_merge(base if isinstance(base, dict) else {}, overlay)
+
+
 def merge_roster_step(
     mc: Path,
     vetted_settings: Mapping[str, object],
@@ -386,16 +404,20 @@ def merge_roster_step(
     into an install that had none), that config is the roster and all of it is
     imported. Otherwise no Bot is imported: when the archive carried a config
     naming Bots that could not be installed, each of them gets a roster row
-    ``skipped`` with reason ``config_rejected``. *teams_installed* says this Merge
+    ``skipped`` with reason ``config_rejected``. The archive's Bots are those of
+    :func:`archive_effective_config`; when it names none in a Merge that kept this
+    install's config (an overlay whose ``agents`` is not an object replaces the
+    section), each Bot of the archive's ``config.json`` gets that row instead.
+    *teams_installed* says this Merge
     installed the archive's ``crew-teams`` document, whose memberships are then the
     imported Bots' own (``merge_roster`` releases no added name).
     """
-    archive_config = vetted_settings.get("config.json")
+    archive_config = archive_effective_config(vetted_settings)
     agents = _archive_agents(archive_config)
     if "config.json" not in summary.get("settings_kept", ()):
         return RosterStep() if config_installed else _rejected_step(agents)
     if not agents or not isinstance(archive_config, Mapping):
-        return RosterStep(names=[])
+        return _rejected_step(_archive_agents(vetted_settings.get("config.json")))
     try:
         merged = portability_bot_roster.merge_roster(
             archive_config,
