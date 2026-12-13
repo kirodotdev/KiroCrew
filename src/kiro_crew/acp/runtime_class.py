@@ -727,6 +727,10 @@ class AcpRuntime:
             tuple[int, int, float, asyncio.Future[tuple[float, int | None]]] | None
         ) = None
         self._tree_cpu_seq = 0
+        #: Session ids whose teardown request is on the wire (``_set_close_in_flight``).
+        self._closes_in_flight: set[str] = set()
+        #: The engine's spawn inputs (``child_spawn_record``), set by ``launch``.
+        self._child_spawn_record: Any = None
         # Two independent clocks so a failure never extends the life of an old
         # success: ``_entitlement_probe_result_at`` is stamped ONLY when a
         # non-empty result is stored (that result may be replayed until it

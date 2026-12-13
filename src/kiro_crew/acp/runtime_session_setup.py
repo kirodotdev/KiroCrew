@@ -999,8 +999,11 @@ async def _mirrored_session_mcp(
         return projection, snapshot, withdrawn, dropped, guard_scope(session_key)
 
     projection, ref_spec, withdrawn, spec_dropped, scope = await asyncio.to_thread(_project_all)
-    if harness_state is not None:
-        # Its envelope reads it as the per-session client's compose writes it (claude).
+    from kiro_crew.acp.claude_shared_session import ClaudeSharedSession
+
+    if isinstance(harness_state, ClaudeSharedSession):
+        # Its envelope reads it as the per-session client's compose writes it. Only
+        # Claude's state declares the field: Goose's and DeepSeek's are slotted.
         harness_state._mcp_ref_scope = scope
     servers = projection.params.get("mcpServers") or []
     servers = _drop_withdrawn_stubs(list(servers) if isinstance(servers, list) else [], withdrawn)

@@ -100,6 +100,7 @@ def test_the_shared_runtime_hop_hands_the_scope_to_the_session_state(
     which the mirror's projection hop gives the scope it read."""
     from kiro_crew.acp import runtime as setup
     from kiro_crew.acp import runtime_session_setup as setup_owner
+    from kiro_crew.acp.claude_shared_session import ClaudeSharedSession
     from kiro_crew.acp.runtime import AcpRuntime
 
     assert fabric_is_on()
@@ -125,7 +126,8 @@ def test_the_shared_runtime_hop_hands_the_scope_to_the_session_state(
         return stubs, "tok"
 
     monkeypatch.setattr(rt, "_own_stub_session", _own)
-    state = SimpleNamespace()
+    # Claude's own state type, the only one the hop writes the scope on; unbuilt.
+    state = ClaudeSharedSession.__new__(ClaudeSharedSession)
     asyncio.run(
         rt._mirrored_session_mcp(
             "kirocrew-worker",

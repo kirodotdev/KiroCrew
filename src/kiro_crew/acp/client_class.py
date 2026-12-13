@@ -301,6 +301,7 @@ class AcpClient:
         self._mcp_ref_spec: dict[str, Any] | None = None
         #: ``(selection, bare)`` the last composed array was narrowed by, for the ref guard.
         self._mcp_ref_scope: tuple[tuple[str, ...] | None, bool] = (None, False)
+        self._child_spawn_record: Any = None  # set by ``launch`` (``child_spawn_record``)
         self._mcp_json_names: tuple[str, ...] = ()
         # What the pre-spawn freshness gate verified for THIS child, captured in
         # _spawn and re-verified in _initialize_session once the child has read its
