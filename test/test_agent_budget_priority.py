@@ -228,3 +228,19 @@ async def test_a_persons_claim_on_a_key_background_work_holds_is_a_persons():
     budget.release("chat-1")
     budget.release("chat-1")
     assert not budget.holds("chat-1") and not budget.is_person("chat-1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("person_first", [True, False], ids=["person-first", "background-first"])
+async def test_a_persons_mark_lasts_until_the_keys_last_claim_ends(person_first):
+    """The mark is the key's, not the claim's: background work that holds the key on after
+    the person's claim ended keeps the person's throttle handling until its own claim ends.
+    A change to this is a choice, not a side effect."""
+    budget = AgentBudget(read_free=lambda: 4, floor=0)
+    order = [PRIORITY_PERSON, PRIORITY_BACKGROUND]
+    for priority in order if person_first else reversed(order):
+        await finished(budget.acquire("chat-1", priority=priority), "claim")
+    budget.release("chat-1")  # the person's claim ends; the background one runs on
+    assert budget.holds("chat-1") and budget.is_person("chat-1")
+    budget.release("chat-1")  # the key's last claim ends
+    assert not budget.holds("chat-1") and not budget.is_person("chat-1")

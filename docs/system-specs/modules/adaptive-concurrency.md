@@ -685,7 +685,12 @@ count these rules read is read with the parks swept (`_sweep_parked`),
 so a hold never depends on a status read. A person's throttle
 pauses the release of return holds only (an `off_cap` waiter keeps main's rule)
 until that person's retry has run (a grant, then its release), at most
-`PERSON_PAUSE_SECS`. Only three kinds are ever held: a sub-agent's or workflow step's
+`PERSON_PAUSE_SECS`. A throttle is a person's when its key is marked a person's (`AgentBudget.is_person`): a
+person's claim marks the key, and the mark goes only when the key's last claim ends
+(`_forget`). So background work that still holds the key after the person's claim has
+ended, whichever of the two claims came first, keeps the person's handling (the short
+retry, and this pause with a person's cap cut in place of an agent throttle's lowered
+level) until that last claim ends. Only three kinds are ever held: a sub-agent's or workflow step's
 key (`runtime_spread.is_busy_key`), a session running the Bot worker agent now
 (`kas_projected_agent == MATE_WORKER_AGENT`), or a work-item-bound session (a stat of
 its binding, run last). The hold point asks the kind before `takes_return`, so a turn
