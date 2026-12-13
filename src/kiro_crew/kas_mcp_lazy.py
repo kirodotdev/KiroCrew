@@ -290,13 +290,18 @@ def list_key(method: str, params: Any) -> str:
     return _list_key(method, params)
 
 
+def _same_json(a: Any, b: Any) -> bool:
+    """JSON equality: ``1``, ``true`` and ``1.0`` differ, as they do to a client."""
+    return json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
 def with_handshake(data: dict[str, Any], init_key: str, result: Any) -> tuple[dict[str, Any], bool]:
     """*data* with the handshake answer *result*, and whether it was already the record.
 
     A new handshake answer may come with other lists, so it keeps none of the old.
     """
     entry = {"key": init_key, "result": result}
-    if data.get("init") == entry:
+    if _same_json(data.get("init"), entry):
         return data, True
     return {"init": entry, "lists": {}}, False
 
@@ -304,7 +309,7 @@ def with_handshake(data: dict[str, Any], init_key: str, result: Any) -> tuple[di
 def with_list(data: dict[str, Any], list_key: str, result: Any) -> bool:
     """Record the list answer *result* in *data*; whether that changed it."""
     lists = data.setdefault("lists", {})
-    if not isinstance(lists, dict) or lists.get(list_key) == result:
+    if not isinstance(lists, dict) or _same_json(lists.get(list_key), result):
         return False
     lists[list_key] = result
     return True

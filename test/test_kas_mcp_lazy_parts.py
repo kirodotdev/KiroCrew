@@ -77,6 +77,17 @@ def test_a_handshake_answer_replaces_the_lists_and_a_list_is_kept() -> None:
     assert not kas_mcp_lazy.with_list({"lists": []}, "l", 2)
 
 
+@pytest.mark.parametrize("retyped", [True, 1.0])
+def test_an_answer_that_differs_only_in_json_type_is_recorded(retyped) -> None:
+    """``1``, ``true`` and ``1.0`` are one value to Python and three to the client."""
+    data, _ = kas_mcp_lazy.with_handshake({}, "i", {"v": 1})
+    again, same = kas_mcp_lazy.with_handshake(data, "i", {"v": retyped})
+    assert not same and again["init"]["result"] == {"v": retyped}
+    assert kas_mcp_lazy.with_list(again, "l", {"default": 1})
+    assert kas_mcp_lazy.with_list(again, "l", {"default": retyped})
+    assert type(again["lists"]["l"]["default"]) is type(retyped)
+
+
 def test_a_list_key_leaves_out_only_the_envelope() -> None:
     key = kas_mcp_lazy.list_key("tools/list", {"_meta": {"a": 1}, "cursor": "c"})
     assert key == 'tools/list\0{"cursor":"c"}'
