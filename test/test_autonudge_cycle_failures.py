@@ -976,6 +976,59 @@ async def test_a_hundred_worker_pushes_after_a_persons_press_buy_no_more_cycles(
     await _stop_and_drain(svc)
 
 
+@pytest.mark.asyncio
+async def test_reports_refused_during_a_back_off_reach_the_next_turn(
+    svc, _nosleep, runtime_fabric_on, tmp_path, monkeypatch
+):
+    """The refusal loses nothing: the back-off's own tick reads the real board through
+    the real probe, and the turn it fires names every report made meanwhile."""
+    from kiro_crew import work_ledger
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
+    work_ledger.ensure_conductor(SLOT, goal="ship it")
+    items = []
+    for n in range(2):
+        created = work_ledger.apply_conductor_action(
+            SLOT, "create", title=f"item {n}", acceptance={"kind": "human_approval"}
+        )
+        item_id = str(created["item"].item_id)
+        work_ledger.apply_conductor_action(
+            SLOT, "bind", item_id=item_id, worker_session_key=f"chat-worker-{n}"
+        )
+        items.append(item_id)
+    loop = await _armed(svc)
+    svc._cancel_timer(loop.id)
+    delays, _events, fired = _recorded(svc)
+    live = svc._loops[loop.id]
+    live.monitor = MonitorState(
+        kind="work-ledger", target=SLOT, objective="review_ready", created_ts=1_000.0
+    )
+    live.gate = True
+    briefs: list[str] = []
+
+    async def on_fire(lp, *_args, **_kwargs):
+        fired.append(lp)
+        briefs.append(svc.pending_wake_briefs(lp.id))
+        return True
+
+    svc._on_fire = on_fire
+    assert await svc._monitor_tick_is_quiet(live) is True  # no report yet
+    live.consecutive_failed_cycles = 5
+    await _tick(svc, loop)  # backing off
+    for item_id, status in zip(items, ("done", "blocked")):
+        work_ledger.apply_worker_report(SLOT, item_id, status=status, summary="reported")
+        push = await svc.fire_now(loop.id, defer_if_firing=True, delay=5.0)
+        assert push[1:] == ("loop is backing off after failed cycles", 409)
+    assert fired == [] and delays == [600]
+
+    await _tick(svc, loop)  # the back-off's own tick
+
+    assert len(fired) == 1
+    assert f"item={items[0]} status=done" in briefs[0]
+    assert f"item={items[1]} status=blocked" in briefs[0]
+    await _stop_and_drain(svc)
+
+
 # -- With the runtime fabric off the patrol stands down and takes pushes as main -----
 
 
