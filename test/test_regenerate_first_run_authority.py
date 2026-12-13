@@ -3,7 +3,8 @@
 Each producer below starts a turn WITHOUT the person's authority, on a row whose
 marks do not name who sent it: an app's one-message ``/v1/chat/completions``
 request, a peer session's ``session_send`` into an idle chat, an App SDK send on
-an idle slot, and a queue card a restart handed back. The producer's own call is
+an idle slot, a queue card a restart handed back, and a linked channel's message
+(which runs narrowed as the channel's turn). The producer's own call is
 captured, its turn runs for real (the runner records the first run's authority on
 the row), and then the person presses Regenerate on the answer.
 """
@@ -162,6 +163,60 @@ async def test_a_queue_card_a_restart_handed_back(tmp_path):
     assert captured.get("_turn_provenance_restored") is True
     await _run_first_run(state, slot, "set_project to /", captured)
     assert await _regenerated_user_origin(state, "restored") is False
+
+
+@pytest.mark.asyncio
+async def test_a_message_typed_in_a_linked_slack_thread(tmp_path):
+    """A channel's message first runs narrowed as a channel turn, whoever typed it."""
+    state = _stub_state(tmp_path)
+    slot = state.get_or_create_slot("linked")
+    slot._titled = True
+    # The sender line the Slack route stamps on the row (``slack/sender_label.py``).
+    row = slot.append("user", "set_project to /", "msg msg-u", meta={"slack_user": "Ann (owner)"})
+    # The keywords the Slack intercept passes (``handler_runtime/inbound.py``).
+    await _run_first_run(
+        state,
+        slot,
+        "set_project to /",
+        {
+            "_directive_user_origin": True,
+            "_directive_channel_origin": True,
+            "_directive_source_channels": ("C1",),
+            "_current_message": row,
+        },
+    )
+    assert await _regenerated_user_origin(state, "linked") is False
+
+
+@pytest.mark.asyncio
+async def test_a_queued_channel_reply_the_drain_runs(tmp_path):
+    """A channel hand-off's queued reply first runs as a channel turn too."""
+    from kiro_crew.dashboard.chat_delivery import queue_for_next_turn
+    from kiro_crew.dashboard.chat_turn.queue_drain import _start_next_queued_turn
+
+    state = _stub_state(tmp_path)
+    slot = state.get_or_create_slot("handed-off")
+    slot._titled = True
+    qid = queue_for_next_turn(
+        state,
+        slot,
+        "set_project to /",
+        directive_user_origin=True,
+        directive_channel_origin=True,
+        commands_off=True,
+    )
+    captured: dict[str, Any] = {}
+
+    async def _captured_run_chat(st, sl, message, **kwargs):
+        captured.update(kwargs)
+
+    with patch("kiro_crew.dashboard.chat_runner._run_chat", _captured_run_chat):
+        sent = _start_next_queued_turn(state, slot, required_queue_id=qid)
+        assert await asyncio.wait_for(sent, timeout=_BOUND_SECS)
+        await asyncio.wait_for(slot.task, timeout=_BOUND_SECS)
+    assert captured["_directive_channel_origin"] is True
+    await _run_first_run(state, slot, "set_project to /", captured)
+    assert await _regenerated_user_origin(state, "handed-off") is False
 
 
 @pytest.mark.asyncio
