@@ -324,7 +324,9 @@ def merge_roster(
     renamed into place. The overlay is never written; every entry the mutation adds
     goes to ``config.json`` and into the view. A Bot whose workspace directory under the
     data home already exists is skipped with ``workspace_taken``: a folder already
-    here is never adopted. For each Bot that passed every check, the mutation adds a
+    here is never adopted. So is one whose directory ``publish_member_workspace``
+    finds named by a workspace of either config file.
+    For each Bot that passed every check, the mutation adds a
     ``workspaces`` entry naming a fresh directory under the data home (the archive's
     own ``dir`` is never used: it is a path the archive chose) and then, right
     before the Bot is written, runs ``crew_teams.release_for_create`` as every create
@@ -478,10 +480,14 @@ def merge_roster(
                 skipped[name] = _skip(name, "workspace_taken")
                 continue
             try:
-                # Re-checks the name and the directory against this document and
-                # makes the directory; a collision refuses this one Bot.
+                # Re-checks the name against this document, and the directory against
+                # it and the view, and makes the directory; a collision refuses this
+                # one Bot.
                 publish_member_workspace(
-                    data, workspace, WorkspaceConfig(dir=workspace_dir_name(workspace))
+                    data,
+                    workspace,
+                    WorkspaceConfig(dir=workspace_dir_name(workspace)),
+                    also_declared=view["workspaces"].values(),
                 )
             except MemberWorkspaceUnavailable:
                 skipped[name] = _skip(name, "workspace_taken")
