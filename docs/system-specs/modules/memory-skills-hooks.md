@@ -11727,8 +11727,11 @@ the query has a single term), ranked by matches with ties in reverse path order
 (so the newest dated history file comes first), so an older notebook line that
 the old first turn showed unconditionally stays reachable from a natural
 question. A single shared word never admits a line on a multi-term query.
-English terms use quoted
-FTS matches; Chinese pairs match original index content without rebuilding it.
+English terms use quoted FTS matches and Chinese pairs match original index
+content without rebuilding it, each together with any question word whose fold
+gives the term but whose lowercase spells it otherwise ("Straße" for `strasse`,
+"ＡＰＩ" for `api`), as one alternative, so a line counts the term once and its
+snippet opens at whichever comes first.
 At most five snippets are selected, each at most 1,000 characters. Ordinary
 `MemoryStore.search` retains literal AND semantics; explicit `match_any=True`
 uses topic coverage. Because recall is now the only road to the notebook, an empty or unreadable

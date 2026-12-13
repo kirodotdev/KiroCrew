@@ -230,7 +230,20 @@ def recall_once(
     query_embedding = query.vector
     # Embed the original question once; lexical scoring uses its topic
     # terms so CJK question endings cannot suppress known facts.
-    query_text = " ".join(sorted(memory_recall.recall_terms(query_text)))
+    terms = memory_recall.recall_terms(query_text)
+    # The V1 fact scan and lesson ranking fold stored text with ``str.lower()``
+    # and V1's keyword episode search with SQLite ``LIKE``, so a word those folds
+    # spell apart from its term ("Straße") would never match itself there. Those
+    # three also get each such word as the question spells it, after every term,
+    # so a five-word keyword window still holds the same terms.
+    # shortcut: once a question has five or more terms that window holds no
+    # spelling, so there V1's keyword episode search still misses such a word;
+    # upgrade if that search reads more words or folds case itself.
+    spellings = memory_recall.recall_spellings(query_text)
+    query_text = " ".join(sorted(terms))
+    spelled_text = " ".join(
+        [query_text, *sorted(word for words in spellings.values() for word in words)]
+    )
     with recall_filters.as_of_scope(filters):
         if filters is not None and not filters.wants("fact"):
             facts = []
@@ -242,7 +255,7 @@ def recall_once(
                 # fact: keep only the ones its evidence admits.
                 facts = [fact for fact in facts if fact["retrieval"]["admitted"]]
         else:
-            facts = store._semantic_candidates_v1(query_text, recall_query=query)
+            facts = store._semantic_candidates_v1(spelled_text, recall_query=query)
         # A date filter narrows a ranked list, so look further down it first.
         episodic_limit = store._episodic_limit * (4 if filters is not None and filters.timed else 1)
         episodes = (
@@ -250,7 +263,7 @@ def recall_once(
             if filters is not None and not filters.wants("episode")
             else store.search_episodic(
                 query_embedding=query_embedding,
-                query_text=query_text,
+                query_text=query_text if store.algorithm_version == "v2" else spelled_text,
                 limit=episodic_limit,
                 relevance_filter=True,
                 recall_query=query,
@@ -332,7 +345,7 @@ def recall_once(
             ""
             if filters is not None and not filters.wants("lesson")
             else store.get_lessons_context(
-                query_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+                spelled_text, cap=lessons_share, project_dir=project_dir, recall_query=query
             )
         )
     # Over the share means the one top-ranked lesson alone did not fit, so it
