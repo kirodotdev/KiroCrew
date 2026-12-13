@@ -187,6 +187,9 @@ class WorkLedgerProbe(irq.Probe):
             Defaults to :func:`_never_looping`, which never suppresses a flag.
         worker_loop_held: ``session_key -> its session holds an active loop that
             cannot fire``, which voids a ``wake_at``. Defaults to never.
+        worker_background: ``session_key -> seconds since its harness last launched
+            background work, or None``. Read only for the stall wake's text, never to
+            decide whether it fires. Defaults to none.
     """
 
     def __init__(
@@ -196,8 +199,10 @@ class WorkLedgerProbe(irq.Probe):
         worker_closed: Callable[[str], bool] | None = None,
         worker_looping: Callable[[str], bool] | None = None,
         worker_loop_held: Callable[[str], bool] | None = None,
+        worker_background: Callable[[str], float | None] | None = None,
     ) -> None:
         self._worker_running = worker_running or _always_idle
+        self._worker_background = worker_background
         self._worker_closed = worker_closed or _always_open
         self._worker_looping = worker_looping or _never_looping
         self._worker_loop_held = worker_loop_held or _never_looping
@@ -606,11 +611,31 @@ class WorkLedgerProbe(irq.Probe):
                         ledger_wake.stall_brief(
                             item_id=item.item_id,
                             status=item.status,
+                            closed=closed,
+                            background_launch_secs=self._background_secs(item, closed),
                         ),
                         irq.ResetsOn.NEVER,
                     )
                 )
         return found
+
+    def _background_secs(self, item: work_ledger.WorkItem, closed: bool) -> float | None:
+        """The stall text's background-launch age for a local, open worker, or None.
+
+        A remote item's key names nothing in this gateway, and a closed session has
+        no harness left to ask. A resolver that raises answers None: this is text,
+        and a read must not fail the tick.
+        """
+        key = item.worker_session_key or ""
+        if self._worker_background is None or closed or item.worker_instance_id or not key:
+            return None
+        try:
+            secs = self._worker_background(key)
+        except Exception:
+            return None
+        if isinstance(secs, bool) or not isinstance(secs, (int, float)):
+            return None
+        return float(secs)
 
     def _spend(
         self,
