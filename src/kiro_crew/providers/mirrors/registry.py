@@ -174,11 +174,12 @@ class McpProjection:
     tracking: str = ""
     #: ``external`` only: the dotted module path holding the projection.
     projection: str = ""
-    #: ``mirror`` only: how far this backend honours a per-TOOL MCP restriction.
-    #: Required there and refused elsewhere, because a mirror is what performs the
-    #: projection and so is the only kind that can answer -- a ``native`` backend
-    #: reads the spec itself, and an ``external`` projection's answer belongs with
-    #: its own module when that moves into this folder (RFC section 5).
+    #: How far this backend honours a per-TOOL MCP restriction. Required on a
+    #: ``mirror`` (the projection performs it) and allowed on ``broker-only``
+    #: (the launch composes the server set, so it can withhold whole -- pi's
+    #: reach), and refused elsewhere: a ``native`` backend reads the spec itself,
+    #: and an ``external`` projection's answer belongs with its own module when
+    #: that moves into this folder (RFC section 5).
     per_tool_deny: PerToolDeny | None = None
 
     def __post_init__(self) -> None:
@@ -220,8 +221,13 @@ class McpProjection:
                 "(per_tool_deny) — leaving it unsaid puts a reader back to inferring "
                 "it from source, which is the state this record replaced"
             )
-        if self.kind is not ProjectionKind.MIRROR and self.per_tool_deny is not None:
-            raise ValueError("per_tool_deny is only meaningful for a mirror projection")
+        if (
+            self.kind not in (ProjectionKind.MIRROR, ProjectionKind.BROKER_ONLY)
+            and self.per_tool_deny is not None
+        ):
+            raise ValueError(
+                "per_tool_deny is only meaningful for a mirror or broker-only projection"
+            )
 
 
 #: Backends whose spec projection lives in this folder.
@@ -353,6 +359,11 @@ PROJECTIONS: dict[str, McpProjection] = {
             "that name's tools"
         ),
         tracking="docs/request-for-change/rfc-agent-config-mirror.md#5-migration",
+        # Declared here (broker-only may answer) because the launch composition
+        # enforces it by withholding: _broker_only_spec_mounts drops every server
+        # named in the session's switched-off tools, Crew's control plane
+        # included, so one tool off costs the whole server on pi.
+        per_tool_deny=PerToolDeny.WHOLE_SERVER,
     ),
     ACP_BACKEND_GOOSE: McpProjection(
         kind=ProjectionKind.MIRROR,

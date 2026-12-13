@@ -162,8 +162,9 @@ class McpAbility:
 
     #: ``PerToolDeny``'s own value, or ``""`` where the declaration carries none.
     #:
-    #: Only a mirror answers: a native harness reads the spec itself, and the other
-    #: kinds project nothing to narrow. The one value with a consequence an operator
+    #: Only a mirror or broker-only backend answers: a native harness reads the spec
+    #: itself, and the other kinds project nothing to narrow. The one value with a
+    #: consequence an operator
     #: meets by accident is ``whole-server``, where switching ONE tool off withholds
     #: the whole server -- Crew's own control plane included.
     per_tool_deny: str
