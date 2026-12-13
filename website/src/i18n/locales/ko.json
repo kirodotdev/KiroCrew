@@ -7533,11 +7533,9 @@
       "field_model": "모델",
       "field_reasoning_effort": "추론 강도",
       "field_approval_mode": "승인 모드",
-      "field_dynamic_capabilities": "도구를 요청할 수 있음",
       "approval_mode_hint_normal": "파일 읽기, 웹 검색, 읽기 전용 셸 명령 실행처럼 찾아보는 일은 스스로 하고, 나머지는 물어봅니다.",
       "approval_mode_hint_trust_reads": "자신의 메모리, 지난 채팅, 스킬, 지식 라이브러리를 포함해 찾아보는 일은 스스로 하고, 나머지는 물어봅니다.",
       "approval_mode_hint_trust": "자기 채팅에서는 먼저 묻지 않고 작업합니다.",
-      "dynamic_capabilities_hint": "작업자에게 필요한 도구와 스킬을 카드로 요청할 수 있습니다. 각각 여전히 승인이 필요합니다.",
       "kind_crewmate_goal": "Bot 목표",
       "primary_crewmate_goal": "목표 설정",
       "kind_crewmate_key_results": "마일스톤",
@@ -7610,11 +7608,6 @@
       "mcp_server_learn_more": "자세히 보기",
       "reason_why": "이유",
       "carried_show_code": "코드 보기",
-      "tool_access_title": "{{name}}이(가) 작업자에게 필요한 도구를 요청하도록 허용할까요? 각각 여전히 승인이 필요합니다.",
-      "tool_access_allowed": "허용",
-      "tool_access_not_allowed": "허용 안 함",
-      "tool_access_turn_on": "켜기",
-      "tool_access_not_now": "나중에",
       "kind_workflow_save": "저장할 워크플로",
       "kind_workflow_update": "워크플로 업데이트",
       "primary_workflow_save": "워크플로 저장",
@@ -8261,6 +8254,13 @@
       "edit_by_hand": "파일은 직접 편집하세요. 변경은 conductor 가 다음에 맡기는 작업부터 적용됩니다.",
       "item_chip_hint": "{{path}} 의 워커 가이드",
       "omitted": "{{n}}개 파일이 더 있지만 목록에 없습니다. conductor 는 이름으로 쓸 수 있습니다."
+    },
+    "softConfirm": {
+      "high_risk": "높은 위험: 이 클라우드 명령은 되돌릴 수 없습니다. 한 번 허용은 이 호출만 실행합니다.",
+      "manage_link": "설정에서 먼저 확인할 클라우드 명령 선택",
+      "always_allow": "항상 허용",
+      "always_hint": "모든 채팅에서 이 명령에 대해 더 이상 묻지 않습니다. 설정에서 다시 켤 수 있습니다.",
+      "always_failed": "이 명령을 끌 수 없습니다. 아무것도 승인되지 않았습니다."
     }
   },
   "hooks": {
@@ -15089,6 +15089,7 @@
         "ref_folder": "채팅 폴더",
         "ref_webhook": "Webhook",
         "ref_private_copy": "Bot의 자체 복사본",
+        "ref_conductor": "Conductor mode 에이전트",
         "private_copy_of": "Bot {{name}}",
         "open": "열기",
         "open_crewmate": "Bot 열기",
@@ -15096,6 +15097,7 @@
         "runs_as_no_crewmate": "이 에이전트를 쓰는 Bot 없음",
         "override_line": "Bot {{crew}}의 {{template}} 자체 복사본",
         "is_default_agent": "새 세션에서 사용",
+        "is_conductor_mode_agent": "Conductor mode에서 사용",
         "schedules_count_other": "스케줄 {{count}}개",
         "webhooks_count_other": "Webhook {{count}}개",
         "folders_count_other": "채팅 폴더 {{count}}개",
@@ -17500,7 +17502,8 @@
           "discard_body": "{{productName}}이(가) 마지막으로 저장한 버전으로 {{file}}을(를) 덮어씁니다. {{productName}} 밖에서 한 변경은 사라집니다.",
           "nav_dot": "{{productName}} 밖에서 변경된 설정 파일",
           "search_description": "{{productName}} 밖에서 설정 파일에 한 변경을 검토한 뒤 적용하거나 버리세요.",
-          "read_failed": "{{productName}} 밖에서 변경된 설정 파일을 확인하지 못했습니다."
+          "read_failed": "{{productName}} 밖에서 변경된 설정 파일을 확인하지 못했습니다.",
+          "hint_soft_confirm": "되돌릴 수 없는 클라우드 명령 중 먼저 묻지 않고 실행되는 명령을 바꿉니다."
         },
         "add": "추가",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "사용자 지정 거부 패턴(정규식)을 추가하세요. 예: rm -rf /tmp/mine",
@@ -18051,6 +18054,24 @@
             "end_crew_runs": "{{productName}}의 검사 후 실행됩니다.",
             "end_card": "승인 카드. 사람이 결정합니다."
           }
+        },
+        "softConfirm": {
+          "section_title": "되돌릴 수 없는 클라우드 명령",
+          "desc": "일반 및 신뢰 모드에서 {{productName}}은(는) 되돌릴 수 없는 클라우드 CLI 명령을 실행하기 전에 한 번 확인합니다. YOLO는 묻지 않습니다. cron 작업, 작업 실행기, 워크플로는 묻지 않고 실행하며 매번 보안 로그에 기록합니다.",
+          "more_verbs": "외 {{number}}개",
+          "off_title": "내가 끈 항목",
+          "all_title": "모든 명령",
+          "search_placeholder": "명령 필터",
+          "owner_only": "이 {{productName}}의 소유자만 이 목록을 보거나 변경할 수 있습니다.",
+          "load_failed": "목록을 불러올 수 없습니다.",
+          "write_failed": "변경 사항을 저장할 수 없습니다.",
+          "turn_all_off": "모두 끄기",
+          "turn_all_on": "모두 켜기",
+          "all_off_title": "되돌릴 수 없는 클라우드 명령을 모두 끌까요?",
+          "all_off_body": "이후 이 {{number}}개 명령은 일반 및 신뢰 모드를 포함한 모든 채팅에서 카드 없이 실행됩니다. 여기에서 행을 하나씩, 또는 모두 켜기로 한 번에 다시 켤 수 있습니다.",
+          "cancel": "취소",
+          "all_off_notice": "모두 꺼짐: 이 명령은 카드 없이 실행됩니다. 아래에서 행을 다시 켜거나 모두 켜기를 사용하세요.",
+          "switch_label": "먼저 확인"
         }
       },
       "shortcutsPanel": {
@@ -20112,11 +20133,6 @@
       "fresh_start_failed_busy": "Bot이 아직 일하고 있고 멈추지 않았어요. 먼저 멈춘 뒤 다시 시도해 주세요.",
       "fresh_start_unsaved_fold": "이 대화는 잉었고 메시지는 접혀 있지만, 접은 시간이 저장되지 않았어요. 페이지를 다시 불러오면 다시 펵추어져요.",
       "create_advanced_settings": "고급 설정",
-      "profile_dynamic_capabilities": "동적 기능",
-      "profile_dynamic_capabilities_switch": "{{name}}이(가) 도구를 요청하도록 허용",
-      "profile_dynamic_capabilities_hint": "{{name}}은(는) 작업자에게 필요한 스킬이나 도구를 이 채팅의 카드로 요청할 수 있습니다. 각각 여전히 승인이 필요합니다. 꺼짐: {{name}}의 고급 설정에서 직접 추가해야 합니다.",
-      "profile_preview_tag": "미리 보기",
-      "profile_dynamic_capabilities_failed": "이 설정을 저장하지 못했습니다. 다시 시도하세요.",
       "profile_worker_conducts": "워커가 지휘할 수 있음",
       "profile_worker_conducts_switch": "{{name}}의 워커가 작업의 일부를 다른 워커에게 맡기도록 허용",
       "profile_worker_conducts_hint": "켜짐: {{name}}이(가) 여는 각 워커는 작업을 추적되는 항목으로 나누고, 그 항목을 위해 {{name}}의 워커를 더 열고, 진행을 지켜보며 결과를 확인할 수 있습니다. 이 워커는 {{name}}의 정체성, 메모리, 권한, 제한을 그대로 유지하며 ‘동시 워커 수’에 포함됩니다. 이 설정이 켜져 있고 ‘동시 워커 수’가 ‘제한 없음’이면 {{name}}의 워커는 동시에 최대 4개까지 열립니다. 꺼짐(기본값): 워커가 작업을 직접 처리합니다.",

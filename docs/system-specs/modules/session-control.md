@@ -3010,7 +3010,11 @@ the conductor checks the worker's `session_status`, its item (`work_ledger_read`
 and CI on the forge (`gh pr list --head <branch>`, or `--state all --search` by issue or title
 when no branch is known, then `gh pr checks`), then states what it found; `last_status=(none
 yet)` or an empty `pr`/`branch` only means no report arrived, and a quiet worker may have
-finished and failed to report. It never claims a worker "stopped
+finished and failed to report. The wake also carries `worker=closed` or `worker=idle`, and for
+an idle worker whose harness launched background work (a backgrounded command)
+`background_launched=<N>m_ago` (`ledger_wake.stall_brief`), so a worker parked on its own
+command reads apart from one that died; that is the newest launch's age, not proof it still
+runs, and it never changes whether the wake fires. It never claims a worker "stopped
 without telling me why", nor "PR: none yet" unless `gh` found none. The checks use only verbs
 the exemption admits; `read`/`summary` stay refused.
 A worker is one level deep: `code_channel_root` reads the worker record `create_session`

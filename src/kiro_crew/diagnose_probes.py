@@ -501,6 +501,7 @@ def probe_deprecated_agent_spec(ctx: ProbeContext) -> dict[str, Any]:
             continue
         _add(f"crew {crew_name}", crew.kiro_agent, skip_crews=False)
     _add("agent.default_agent", cfg.agent.default_agent)
+    _add("agent.crew_mode_agent", cfg.agent.crew_mode_agent, skip_crews=False)
     _add("session.pool_agent", cfg.session.pool_agent)
     for channel_id, channel in cfg.slack_channels.items():
         _add(f"slack channel {channel_id}", channel.agent)

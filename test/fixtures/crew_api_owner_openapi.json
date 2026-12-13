@@ -614,7 +614,6 @@
           "approval_mode": {"type": "string"},
           "worker_model": {"type": "string"},
           "worker_reasoning_effort": {"type": "string"},
-          "dynamic_capabilities": {"type": "boolean"},
           "avatar": {"type": "object"},
           "source": {"type": "string"},
           "starred": {"type": "boolean"},

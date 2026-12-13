@@ -7805,11 +7805,9 @@
       "field_model": "Modello",
       "field_reasoning_effort": "Impegno di ragionamento",
       "field_approval_mode": "Modalità di approvazione",
-      "field_dynamic_capabilities": "Può chiederti strumenti",
       "approval_mode_hint_normal": "Cerca informazioni da solo, come leggere file, cercare sul web o eseguire comandi shell di sola lettura, e per tutto il resto ti chiede.",
       "approval_mode_hint_trust_reads": "Cerca informazioni da solo, anche nella sua memoria, nelle chat passate, nelle skill e nella libreria delle conoscenze, e per tutto il resto ti chiede.",
       "approval_mode_hint_trust": "Lavora nella sua chat senza chiederti prima.",
-      "dynamic_capabilities_hint": "Può chiederti con una scheda strumenti e skill di cui ha bisogno il suo worker. Ognuno richiede comunque la tua approvazione.",
       "kind_crewmate_goal": "Obiettivo del Bot",
       "primary_crewmate_goal": "Imposta obiettivo",
       "kind_crewmate_key_results": "Traguardi",
@@ -7902,11 +7900,6 @@
       "mcp_server_learn_more": "Scopri di più",
       "reason_why": "Perché",
       "carried_show_code": "Mostra codice",
-      "tool_access_title": "Consentire a {{name}} di chiederti gli strumenti di cui ha bisogno il suo worker? Ognuno richiede comunque la tua approvazione.",
-      "tool_access_allowed": "Consentito",
-      "tool_access_not_allowed": "Non consentito",
-      "tool_access_turn_on": "Attiva",
-      "tool_access_not_now": "Non ora",
       "kind_workflow_save": "Workflow da salvare",
       "kind_workflow_update": "Aggiornamento del workflow",
       "primary_workflow_save": "Salva workflow",
@@ -8583,6 +8576,13 @@
       "edit_by_hand": "Modifica i file a mano. Le modifiche valgono dalla prossima attività che il conductor assegna.",
       "item_chip_hint": "Indicazioni per i worker da {{path}}",
       "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome."
+    },
+    "softConfirm": {
+      "high_risk": "Rischio alto: questo comando cloud non si può annullare. Consenti una volta lascia passare solo questa chiamata.",
+      "manage_link": "Scegli nelle Impostazioni quali comandi cloud chiedono prima",
+      "always_allow": "Consenti sempre",
+      "always_hint": "Smetti di chiedere per questo comando in tutte le chat. Puoi riattivarlo nelle Impostazioni.",
+      "always_failed": "Impossibile disattivare questo comando. Nulla è stato approvato."
     }
   },
   "hooks": {
@@ -15887,6 +15887,7 @@
         "ref_folder": "Cartella chat",
         "ref_webhook": "Webhook",
         "ref_private_copy": "Copia propria del Bot",
+        "ref_conductor": "Agente del Conductor mode",
         "private_copy_of": "Bot {{name}}",
         "open": "Apri",
         "open_crewmate": "Apri Bot",
@@ -15894,6 +15895,7 @@
         "runs_as_no_crewmate": "Nessun Bot lo usa",
         "override_line": "Copia propria di {{template}} per il Bot {{crew}}",
         "is_default_agent": "Usato dalle nuove sessioni",
+        "is_conductor_mode_agent": "Usato dal Conductor mode",
         "schedules_count_one": "{{count}} pianificazione",
         "schedules_count_many": "{{count}} pianificazioni",
         "schedules_count_other": "{{count}} pianificazioni",
@@ -18420,7 +18422,8 @@
           "discard_body": "{{productName}} sovrascriverà {{file}} con l’ultima versione salvata. La modifica fatta fuori da {{productName}} andrà persa.",
           "nav_dot": "File di impostazioni modificati fuori da {{productName}}",
           "search_description": "Controlla le modifiche fatte ai file di impostazioni fuori da {{productName}}, poi applicale o scartale.",
-          "read_failed": "Impossibile controllare i file di impostazioni modificati fuori da {{productName}}."
+          "read_failed": "Impossibile controllare i file di impostazioni modificati fuori da {{productName}}.",
+          "hint_soft_confirm": "Cambia quali comandi cloud irreversibili vengono eseguiti senza chiedere prima."
         },
         "add": "Aggiungi",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Aggiungi un pattern di blocco personalizzato (regex), ad es. rm -rf /tmp/mine",
@@ -18979,6 +18982,24 @@
             "end_crew_runs": "Eseguita dopo i controlli di {{productName}}.",
             "end_card": "Scheda di approvazione. Decide una persona."
           }
+        },
+        "softConfirm": {
+          "section_title": "Comandi cloud irreversibili",
+          "desc": "Nelle modalità Normale e Fiducia, {{productName}} chiede una volta prima di eseguire un comando CLI cloud che non si può annullare. YOLO non chiede mai. I job cron, l'esecutore di attività e i flussi di lavoro li eseguono senza chiedere e registrano ognuno.",
+          "more_verbs": "+{{number}} altri",
+          "off_title": "Disattivati da te",
+          "all_title": "Tutti i comandi",
+          "search_placeholder": "Filtra comandi",
+          "owner_only": "Solo il proprietario di questo {{productName}} può vedere o modificare questo elenco.",
+          "load_failed": "Impossibile caricare l'elenco.",
+          "write_failed": "Impossibile salvare la modifica.",
+          "turn_all_off": "Disattiva tutti",
+          "turn_all_on": "Attiva tutti",
+          "all_off_title": "Disattivare tutti i comandi cloud irreversibili?",
+          "all_off_body": "Questi {{number}} comandi verranno quindi eseguiti senza scheda in tutte le chat, anche nelle modalità Normale e Fiducia. Puoi riattivare le righe qui una alla volta, o tutte insieme con Attiva tutti.",
+          "cancel": "Annulla",
+          "all_off_notice": "Tutti disattivati: questi comandi vengono eseguiti senza scheda. Riattiva una riga qui sotto o usa Attiva tutti.",
+          "switch_label": "Chiedi prima"
         }
       },
       "shortcutsPanel": {
@@ -21098,11 +21119,6 @@
       "fresh_start_failed_busy": "Il Bot sta ancora lavorando e non si è fermato. Fermalo prima, poi riprova.",
       "fresh_start_unsaved_fold": "Ha dimenticato questa conversazione e i messaggi sono ripiegati, ma il momento in cui sono stati ripiegati non è stato salvato. Dopo un ricaricamento tornano a dispiegarsi.",
       "create_advanced_settings": "Impostazioni avanzate",
-      "profile_dynamic_capabilities": "Capacità dinamiche",
-      "profile_dynamic_capabilities_switch": "Lascia che {{name}} ti chieda strumenti",
-      "profile_dynamic_capabilities_hint": "{{name}} può chiederti con una scheda in questa chat skill o strumenti di cui ha bisogno il suo worker. Ognuno richiede comunque la tua approvazione. Disattivo: li aggiungi solo tu, nelle impostazioni avanzate di {{name}}.",
-      "profile_preview_tag": "Anteprima",
-      "profile_dynamic_capabilities_failed": "Impossibile salvare questa impostazione. Riprova.",
       "profile_worker_conducts": "I worker possono orchestrare",
       "profile_worker_conducts_switch": "Lascia che i worker di {{name}} affidino parti di un compito ad altri worker",
       "profile_worker_conducts_hint": "Attivo: ogni worker che {{name}} apre può suddividere il suo compito in elementi tracciati, aprire altri worker di {{name}} per gestirli, seguirli e verificarne i risultati. Questi worker mantengono l’identità, la memoria, le autorizzazioni e i limiti di {{name}} e rientrano in «Worker contemporaneamente». Finché questa opzione è attiva e «Worker contemporaneamente» è su «Nessun limite», {{name}} ha al massimo 4 worker aperti contemporaneamente. Disattivo (predefinito): un worker svolge il suo compito da solo.",

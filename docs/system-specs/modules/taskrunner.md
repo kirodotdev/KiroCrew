@@ -1167,7 +1167,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Session reset | Watchdog: cancelling stalled task | Minutes + resetting |
 | Process died | Error: Task N: process died | Recovery count; for the death that fails the step, the give-up reason |
 | Resumed after a restart | Resumed after a gateway restart | The run continues from its checkpoint |
-| Lesson learned | Lesson learned | Rule text |
+| Lesson learned | Lesson learned | Rule text (only for a lesson the store kept; one it declined as a copy is logged with its reason, never announced or listed) |
 | Replan started | Re-planning (attempt N/2) | Failed step title + error |
 | Revised plan | Revised plan | New step count + titles |
 | Possible loop | Warning: Possible loop | Same error repeated Nx |

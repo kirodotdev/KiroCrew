@@ -182,7 +182,6 @@ One roster row. The fields are the ones GET /api/members returns today; the Owne
 | `approval_mode` | string | no |  |
 | `worker_model` | string | no |  |
 | `worker_reasoning_effort` | string | no |  |
-| `dynamic_capabilities` | boolean | no |  |
 | `avatar` | object | no |  |
 | `source` | string | no |  |
 | `starred` | boolean | no |  |

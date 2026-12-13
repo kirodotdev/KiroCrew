@@ -459,6 +459,7 @@ class AutoNudgeService:
         worker_running: Callable[[str], bool] | None = None,
         worker_closed: Callable[[str], bool] | None = None,
         pull_remote_reports: Callable[[str], Awaitable[Any]] | None = None,
+        worker_background: Callable[[str], float | None] | None = None,
     ) -> None:
         self._base_dir = base_dir or config_dir()
         # The durable store's state and file protocol (see autonudge_service.store).
@@ -491,6 +492,10 @@ class AutoNudgeService:
         #: different question: a closed worker is stale AT ONCE, where an idle one waits
         #: out the staleness window. Absent means "not closed", which keeps the window.
         self._worker_closed_resolver = worker_closed
+        #: ``session_key -> seconds since its harness last launched background work``.
+        #: Injected for the same reason; read only for a stall wake's text, so it
+        #: never changes whether that wake fires. ``None`` leaves the text without it.
+        self._worker_background_resolver = worker_background
         #: ``conductor key -> pull that board's remote worker reports``, awaited at the
         #: start of each work-ledger tick so the hold and the probe read them on that
         #: tick. Injected because the pull needs ``DashboardState``. ``None`` pulls
@@ -1380,6 +1385,21 @@ class AutoNudgeService:
         except Exception:  # pragma: no cover - a slot read must not fail a tick
             logger.debug("AutoNudge: worker close read failed for %s", session_key)
             return False
+
+    def _worker_background(self, session_key: str) -> float | None:
+        """Seconds since *session_key*'s harness last launched background work, or None.
+
+        None when no resolver was injected or it raises: the answer only adds text to
+        a stall wake, and a read must not fail a tick.
+        """
+        resolver = self._worker_background_resolver
+        if resolver is None or not session_key:
+            return None
+        try:
+            return resolver(session_key)
+        except Exception:  # pragma: no cover - a session read must not fail a tick
+            logger.debug("AutoNudge: worker background read failed for %s", session_key)
+            return None
 
     # ── Owner methods ──
     # Each name below IS its owner's function, bound here by name: one

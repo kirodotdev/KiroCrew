@@ -92,6 +92,7 @@ from kiro_crew.slack.handler import (
     is_shared_listed,
     is_slack_session_trusted,
     is_thread_temporary,
+    is_yolo_mode,
     maybe_apply_privacy_modifiers,
     maybe_handle_keyword_command,
     maybe_route_linked_thread,
@@ -1191,6 +1192,8 @@ async def handle_message_transport(
             TeeRenderer(renderer, _live) if _live is not None else renderer,
             approval_mode=approval_mode,
             decider=decider,
+            # Slack's own YOLO (a dashboard-only CLI grant does not reach Slack).
+            soft_confirm_yolo=is_yolo_mode,
             # Preserve native handle_message's auto_approve_subagent_spawn hook:
             # auto-approve spawn_run when the context builder's hook is enabled,
             # regardless of the interactive ladder. The predicate takes the

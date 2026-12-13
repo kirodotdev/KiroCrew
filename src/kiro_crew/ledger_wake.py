@@ -904,7 +904,13 @@ def wake_brief(*, item_id: str, status: str) -> str:
     return f"[work-ledger wake] item={item_id} status={status or '(unset)'}"
 
 
-def stall_brief(*, item_id: str, status: str | None) -> str:
+def stall_brief(
+    *,
+    item_id: str,
+    status: str | None,
+    closed: bool = False,
+    background_launch_secs: float | None = None,
+) -> str:
     """Text for a SILENCE wake, marked as such.
 
     A different shape from :func:`wake_brief` because it says the opposite thing:
@@ -912,9 +918,25 @@ def stall_brief(*, item_id: str, status: str | None) -> str:
     longer running". A conductor that could not tell them apart would go looking
     for a report that does not exist.
 
-    Structural only, for the reason :func:`wake_brief` gives.
+    ``worker=`` says which silence it is: the session is gone (``closed``) or still
+    open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
+    long ago its harness last launched work that runs on after the turn (a
+    backgrounded command), so a conductor can tell a worker parked on its own
+    command from one that died. It is the newest launch, not proof the work is still
+    running: the harness reports no end. Text only; it never decides whether this
+    wake fires.
+
+    Structural only, for the reason :func:`wake_brief` gives. The launch's own
+    description is left out for the same reason: it is the command the worker ran.
     """
-    return f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+    text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+    if closed:
+        return f"{text} worker=closed"
+    text = f"{text} worker=idle"
+    if background_launch_secs is not None and math.isfinite(background_launch_secs):
+        minutes = max(0, int(background_launch_secs // 60))
+        text = f"{text} background_launched={minutes}m_ago"
+    return text
 
 
 def recheck_brief(*, item_id: str) -> str:

@@ -661,9 +661,15 @@ class TurnDriver:
         hook_agent: str = "",
         is_new_session: bool = False,
         still_due: Callable[[], bool] | None = None,
+        soft_confirm_yolo: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
         self.still_due = still_due  # opts in to the pre-output re-send (_events)
+        # A surface a person drives passes its own YOLO check: a cloud command
+        # that cannot be undone then waits for its decider unless that YOLO is on
+        # (``security.soft_confirm``). None (a background wake) runs it as before
+        # and audits it.
+        self.soft_confirm_yolo = soft_confirm_yolo
         # The turn the Hooks page's hooks that cannot refuse a call, and the user's
         # standalone hook files on those events, run for
         # (:mod:`kiro_crew.messaging.script_hooks`). None runs none of those; the
@@ -792,6 +798,12 @@ class TurnDriver:
                 self.resends += 1
                 curve = be.throttle_retry_delay if cause == "throttle" else be.transient_retry_delay
                 delay = curve(self.resends)
+
+    def _soft_confirm_asks(self) -> bool:
+        """Whether a cloud command that cannot be undone waits for this turn's person."""
+        if self.decider is None or self.soft_confirm_yolo is None:
+            return False
+        return not self.soft_confirm_yolo()
 
     def _trace_channel(self) -> str:
         """The channel this turn's message arrived on, from a closed vocabulary.
@@ -1468,7 +1480,16 @@ class TurnDriver:
                     await asyncio.to_thread(
                         held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
                     )
-                ) + await held_phrases(event)
+                ) + await held_phrases(event, soft_confirm=self._soft_confirm_asks())
+                if not self._soft_confirm_asks():
+                    from kiro_crew.security import soft_confirm
+
+                    await soft_confirm.audit_unattended(
+                        event,
+                        session_key=self.audit_session_key,
+                        agent=self.audit_agent,
+                        surface="channel",
+                    )
                 if _gate == "auto_approve" and not _held:
                     # The gate's hook granted this by NAME (the
                     # `auto_approve_tools` globs, or the read-only

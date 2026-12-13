@@ -761,6 +761,7 @@ def read_config_document() -> ConfigDocument:
     _clamp_security_bounds(data)
     # The builders report a clamped value again for each disk read, as validation does.
     _sections._REPORTED_CLAMPS.clear()
+    _sections._WARNED_AGENT_FIELDS.clear()
     # Cache under the PRE-read fingerprint and generation. A mid-read
     # write either changes the fingerprint or advances the generation;
     # both paths force the next load to re-read. The base shadow rides
@@ -1165,8 +1166,6 @@ def build_config(
                     # A junk or negative position collapses to 0 (not placed),
                     # which only moves the row to the bottom of the dock.
                     star_order=crew.read("star_order", _safe_int, lo=0, hi=STAR_ORDER_MAX),
-                    # Strictly a bool, like ``starred``: a stray string reads as off.
-                    dynamic_capabilities=crew.read("dynamic_capabilities", _safe_bool),
                     # The owner's switch for conducting workers: a stray string
                     # reads as off, the way every other per-Bot bool does.
                     worker_conducts=crew.read("worker_conducts", _safe_bool),

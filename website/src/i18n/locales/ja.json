@@ -7533,11 +7533,9 @@
       "field_model": "モデル",
       "field_reasoning_effort": "推論の深さ",
       "field_approval_mode": "承認モード",
-      "field_dynamic_capabilities": "ツールを頼める",
       "approval_mode_hint_normal": "ファイルの読み取り、ウェブ検索、読み取り専用のシェルコマンドの実行など、調べものは自分で行い、それ以外は確認します。",
       "approval_mode_hint_trust_reads": "自分のメモリ、過去のチャット、スキル、ナレッジライブラリも含め、調べものは自分で行い、それ以外は確認します。",
       "approval_mode_hint_trust": "そのチャット内では確認せずに作業します。",
-      "dynamic_capabilities_hint": "ワーカーに必要なツールやスキルをカードであなたに頼めます。どれも引き続きあなたの承認が必要です。",
       "kind_crewmate_goal": "Bot の目標",
       "primary_crewmate_goal": "目標を設定",
       "kind_crewmate_key_results": "マイルストーン",
@@ -7610,11 +7608,6 @@
       "mcp_server_learn_more": "詳細",
       "reason_why": "理由",
       "carried_show_code": "コードを表示",
-      "tool_access_title": "ワーカーに必要なツールを {{name}} があなたに頼めるようにしますか？どれも引き続きあなたの承認が必要です。",
-      "tool_access_allowed": "許可",
-      "tool_access_not_allowed": "許可しない",
-      "tool_access_turn_on": "オンにする",
-      "tool_access_not_now": "今はしない",
       "kind_workflow_save": "保存するワークフロー",
       "kind_workflow_update": "ワークフローの更新",
       "primary_workflow_save": "ワークフローを保存",
@@ -8261,6 +8254,13 @@
       "edit_by_hand": "ファイルは手で編集します。変更は conductor が次に渡すタスクから使われます。",
       "item_chip_hint": "{{path}} のワーカーガイダンス",
       "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。"
+    },
+    "softConfirm": {
+      "high_risk": "高リスク：このクラウドコマンドは元に戻せません。「1 回だけ許可」はこの呼び出しのみ実行します。",
+      "manage_link": "設定で、先に確認するクラウドコマンドを選ぶ",
+      "always_allow": "常に許可",
+      "always_hint": "すべてのチャットでこのコマンドの確認をやめます。設定で再びオンにできます。",
+      "always_failed": "このコマンドをオフにできませんでした。何も承認されていません。"
     }
   },
   "hooks": {
@@ -15089,6 +15089,7 @@
         "ref_folder": "チャットフォルダー",
         "ref_webhook": "Webhook",
         "ref_private_copy": "Bot の独自コピー",
+        "ref_conductor": "Conductor mode のエージェント",
         "private_copy_of": "Bot {{name}}",
         "open": "開く",
         "open_crewmate": "Bot を開く",
@@ -15096,6 +15097,7 @@
         "runs_as_no_crewmate": "これを使う Bot はありません",
         "override_line": "Bot {{crew}} 用の {{template}} の独自コピー",
         "is_default_agent": "新しいセッションで使用",
+        "is_conductor_mode_agent": "Conductor mode で使用",
         "schedules_count_other": "{{count}} 件のスケジュール",
         "webhooks_count_other": "{{count}} 個の Webhook",
         "folders_count_other": "{{count}} 個のチャットフォルダー",
@@ -17500,7 +17502,8 @@
           "discard_body": "{{productName}} は最後に保存したバージョンで {{file}} を上書きします。{{productName}} の外で行った変更は失われます。",
           "nav_dot": "{{productName}} の外で変更された設定ファイル",
           "search_description": "{{productName}} の外で設定ファイルに加えられた変更を確認し、反映または破棄します。",
-          "read_failed": "{{productName}} の外で変更された設定ファイルを確認できませんでした。"
+          "read_failed": "{{productName}} の外で変更された設定ファイルを確認できませんでした。",
+          "hint_soft_confirm": "元に戻せないクラウドコマンドのうち、確認なしで実行されるものを変更します。"
         },
         "add": "追加",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "カスタム拒否パターン(正規表現)を追加します。例: rm -rf /tmp/mine",
@@ -18051,6 +18054,24 @@
             "end_crew_runs": "{{productName}} のチェックの後に実行されます。",
             "end_card": "承認カード。人が判断します。"
           }
+        },
+        "softConfirm": {
+          "section_title": "元に戻せないクラウドコマンド",
+          "desc": "通常モードと信頼モードでは、元に戻せないクラウド CLI コマンドの実行前に {{productName}} が 1 回確認します。YOLO では確認しません。cron ジョブ、タスクランナー、ワークフローは確認なしで実行し、毎回セキュリティログに記録します。",
+          "more_verbs": "他 {{number}} 件",
+          "off_title": "あなたがオフにしたもの",
+          "all_title": "すべてのコマンド",
+          "search_placeholder": "コマンドを絞り込む",
+          "owner_only": "この {{productName}} の所有者だけがこの一覧を表示・変更できます。",
+          "load_failed": "一覧を読み込めませんでした。",
+          "write_failed": "変更を保存できませんでした。",
+          "turn_all_off": "すべてオフ",
+          "turn_all_on": "すべてオン",
+          "all_off_title": "元に戻せないクラウドコマンドをすべてオフにしますか？",
+          "all_off_body": "この {{number}} 件のコマンドは、通常モードと信頼モードを含むすべてのチャットで、カードなしで実行されるようになります。ここで 1 行ずつ、または「すべてオン」でまとめて再びオンにできます。",
+          "cancel": "キャンセル",
+          "all_off_notice": "すべてオフ：これらのコマンドはカードなしで実行されます。下で行を再びオンにするか、「すべてオン」を使ってください。",
+          "switch_label": "先に確認"
         }
       },
       "shortcutsPanel": {
@@ -20112,11 +20133,6 @@
       "fresh_start_failed_busy": "Bot はまだ作業中で止まりませんでした。先に止めてから、もう一度お試しください。",
       "fresh_start_unsaved_fold": "この会話は忘れられ、メッセージは折りたたまれていますが、折りたたんだ時刻を保存できませんでした。再読み込み後にまた開きます。",
       "create_advanced_settings": "詳細設定",
-      "profile_dynamic_capabilities": "動的な機能追加",
-      "profile_dynamic_capabilities_switch": "{{name}} があなたにツールを頼めるようにする",
-      "profile_dynamic_capabilities_hint": "{{name}} は、ワーカーに必要なスキルやツールをこのチャットのカードであなたに頼めます。どれも引き続きあなたの承認が必要です。オフ: 追加するのはあなただけで、{{name}} の詳細設定から行います。",
-      "profile_preview_tag": "プレビュー",
-      "profile_dynamic_capabilities_failed": "この設定を保存できませんでした。もう一度お試しください。",
       "profile_worker_conducts": "ワーカーによる指揮",
       "profile_worker_conducts_switch": "{{name}} のワーカーがタスクの一部を別のワーカーに任せられるようにする",
       "profile_worker_conducts_hint": "オン: {{name}} が開く各ワーカーは、タスクを追跡される項目に分け、その項目のために {{name}} のワーカーをさらに開き、進み具合を見守って結果を確認できます。これらのワーカーは {{name}} のアイデンティティ、メモリ、権限、上限を引き継ぎ、「同時に開けるワーカー」の数に含まれます。この設定がオンで「同時に開けるワーカー」が「上限なし」のときは、同時に開ける {{name}} のワーカーは最大 4 つです。オフ（既定）: ワーカーはタスクを自分で処理します。",

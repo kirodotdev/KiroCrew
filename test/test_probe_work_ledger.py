@@ -544,6 +544,23 @@ class TestBriefs:
         assert "reason=stall" in text
         assert "last_status=(none yet)" in text
 
+    def test_a_stall_brief_says_whether_the_worker_is_closed_or_idle(self):
+        assert lw.stall_brief(item_id=ITEM, status="progress").endswith(" worker=idle")
+        closed = lw.stall_brief(item_id=ITEM, status="progress", closed=True)
+        assert closed.endswith(" worker=closed")
+
+    def test_a_stall_brief_names_an_idle_workers_newest_background_launch(self):
+        text = lw.stall_brief(item_id=ITEM, status="progress", background_launch_secs=1530.0)
+        assert text.endswith(" worker=idle background_launched=25m_ago")
+
+    def test_a_closed_worker_or_an_unusable_age_names_no_launch(self):
+        closed = lw.stall_brief(
+            item_id=ITEM, status="progress", closed=True, background_launch_secs=60.0
+        )
+        assert "background" not in closed
+        nan = lw.stall_brief(item_id=ITEM, status="progress", background_launch_secs=float("nan"))
+        assert "background" not in nan
+
 
 class TestLivenessIsNotReimplemented:
     """The conjunction belongs to the store, and this pins that it stays there."""
@@ -1035,8 +1052,8 @@ def test_progress_reports_that_keep_the_status_raise_one_stall(monkeypatch):
     assert sum(f"item={item} status=blocked" in brief for brief in briefs) == 1
     stalls = [brief for brief in briefs if f"item={item} reason=stall" in brief]
     assert stalls == [
-        f"[work-ledger wake] item={item} reason=stall last_status=blocked",
-        f"[work-ledger wake] item={item} reason=stall last_status=progress",
+        f"[work-ledger wake] item={item} reason=stall last_status=blocked worker=idle",
+        f"[work-ledger wake] item={item} reason=stall last_status=progress worker=idle",
     ]
 
 
@@ -1097,6 +1114,55 @@ def test_a_closed_session_re_arms_the_stall(monkeypatch):
     assert _stalls(item) == []
     gone = WorkLedgerProbe(worker_closed=lambda _k: True)
     assert len(_stalls(item, gone)) == 1, "the session ending is news"
+
+
+def _bind(item: str, worker: str = "chat-worker") -> None:
+    work_ledger.apply_conductor_action(CONDUCTOR, "bind", item_id=item, worker_session_key=worker)
+
+
+def test_a_stall_names_the_idle_workers_background_launch(monkeypatch):
+    """A worker parked on its own backgrounded command still stalls, and the wake
+    says how long ago it launched that command, so the conductor can tell it from a
+    worker that died."""
+    from kiro_crew.probes.work_ledger import WorkLedgerProbe
+
+    monkeypatch.setattr(work_ledger, "is_stale", lambda _item, **_kw: True)
+    _open_ledger()
+    item = _create()
+    _bind(item)
+    _report(item, "progress", summary="running the suite in the background")
+    asked: list[str] = []
+
+    def background(key: str) -> float:
+        asked.append(key)
+        return 600.0
+
+    stalls = _stalls(item, WorkLedgerProbe(worker_background=background))
+    assert stalls == [
+        f"[work-ledger wake] item={item} reason=stall last_status=progress "
+        "worker=idle background_launched=10m_ago"
+    ]
+    assert asked == ["chat-worker"]
+
+
+def test_a_closed_worker_or_a_failed_background_read_still_stalls(monkeypatch):
+    from kiro_crew.probes.work_ledger import WorkLedgerProbe
+
+    def broken(_key: str) -> float:
+        raise RuntimeError("no session")
+
+    monkeypatch.setattr(work_ledger, "is_stale", lambda _item, **_kw: True)
+    _open_ledger()
+    item = _create()
+    _bind(item)
+    _report(item, "progress", summary="working")
+    assert _stalls(item, WorkLedgerProbe(worker_background=broken)) == [
+        f"[work-ledger wake] item={item} reason=stall last_status=progress worker=idle"
+    ]
+    gone = WorkLedgerProbe(worker_closed=lambda _k: True, worker_background=lambda _k: 60.0)
+    assert _stalls(item, gone) == [
+        f"[work-ledger wake] item={item} reason=stall last_status=progress worker=closed"
+    ]
 
 
 def test_an_item_waiting_on_a_person_raises_no_stall(monkeypatch):

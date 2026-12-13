@@ -52,7 +52,11 @@ from kiro_crew.dashboard.handlers.source_providers import (
 )
 from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
 from kiro_crew.executors import discovery_executor
-from kiro_crew.members import is_member_session_key
+from kiro_crew.members import (
+    is_crewmate_worker_session,
+    is_member_session_key,
+    session_backend_pick,
+)
 from kiro_crew.memory_stores import DEFAULT_MEMORY_STORE
 from kiro_crew.platform import current_context, safe_context_call
 from kiro_crew.sel import sel
@@ -184,7 +188,7 @@ def _own_setup(name: str, member: KiroCrewAgentConfig, config: KiroCrewConfig) -
     listed only when it has nothing of its own (``withoutCoveredCrewmates`` in
     ``website/src/hooks/useAgents.ts``). The row's own fields (workspace, model,
     effort, label, description, triggers) are judged there. This answers for the
-    rest: a harness, worker model or effort, approval mode or dynamic capabilities
+    rest: a harness, worker model or effort, approval mode
     chosen for this crewmate, and its permanent rules, goals or briefing on disk.
     A record that cannot be read counts as setup, so the crewmate stays offered:
     an extra row is the only way this can err. Blocking file IO.
@@ -194,7 +198,6 @@ def _own_setup(name: str, member: KiroCrewAgentConfig, config: KiroCrewConfig) -
         or _is_set(member.worker_model)
         or _is_set(member.worker_reasoning_effort)
         or _is_set(member.approval_mode)
-        or member.dynamic_capabilities is True
     ):
         return True
     try:
@@ -226,24 +229,53 @@ def _session_backend(config: KiroCrewConfig, session_key: str) -> str:
     """The harness a session on *session_key* runs, in the config-file spelling.
 
     The same split the provider factory's selection makes
-    (``members.select_provider_backend``): a crewmate's DM runs on
-    ``agent.member_acp_backend``, every other chat and a picker with no chat on
-    ``agent.acp_backend``. Both fields are already resolved runtime ids after
-    ``KiroCrewConfig.load``, so this reads them rather than calling that gate,
-    which logs every member routing. Display-only: no spawn reads this. A
-    crewmate's own harness pin outranks the member route, read as the harness
-    it runs on (a stored ``kiro`` may run on KAS). Known pins that cannot start
-    are shown as stored; unknown text is replaced by a placeholder.
+    (``members.select_provider_backend``): a session created on a harness
+    (``members.session_backend_pick``) runs on it, judged by the gate's own
+    selectable set, so a pick since denied reads as the floor. A crewmate's
+    DM and its worker sessions run on ``agent.member_acp_backend``, every other
+    chat and a picker with no chat on ``agent.acp_backend``. Both fields are
+    already resolved runtime ids after ``KiroCrewConfig.load``, so this reads
+    them rather than calling that gate, which logs every member routing.
+    Display-only: no spawn reads this. A crewmate's own harness pin outranks the
+    member route, read as the harness it runs on (a stored ``kiro`` may run on
+    KAS, and a pin to a harness Bots cannot run on lands where the gate's
+    pre-check sends it: KAS, else the floor). Known pins that cannot start are
+    shown as stored; unknown text is replaced by a placeholder.
     """
-    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, crewmate_stored_pin
+    from kiro_crew.agent_sdk.backends import (
+        ACP_BACKEND_KAS,
+        governance_floor_backend,
+        selectable_backends,
+    )
+    from kiro_crew.crewmate_harness import (
+        CrewmateHarnessUnavailable,
+        bots_cannot_run_on,
+        crewmate_stored_pin,
+    )
 
+    # The gate's first tier, ahead of any pin. A pick since denied reads as the
+    # floor the gate degrades it to, without the gate's warning: every catalog
+    # fetch reads this.
+    pick = session_backend_pick(session_key)
+    if pick is not None:
+        return backend_to_stored(
+            pick if pick in selectable_backends() else governance_floor_backend()
+        )
     pin = crewmate_stored_pin(config, session_key)
     if pin is not None:
         try:
-            return backend_to_stored(pin.resolve())
+            runtime = pin.resolve()
         except CrewmateHarnessUnavailable:
             return pin.display_stored
-    if is_member_session_key(session_key):
+        if bots_cannot_run_on(runtime):
+            # Where ``CrewBackendPin.checked`` lands it, without its log and bell
+            # notice, which belong to a start, not to a catalog read.
+            selectable = selectable_backends()
+            runtime = (
+                ACP_BACKEND_KAS if ACP_BACKEND_KAS in selectable else governance_floor_backend()
+            )
+        return backend_to_stored(runtime)
+    if is_member_session_key(session_key) or is_crewmate_worker_session(session_key):
         return backend_to_stored(config.agent.member_acp_backend)
     return backend_to_stored(config.agent.acp_backend)
 

@@ -200,7 +200,6 @@ export type BotRosterRow = {
     dashboard_created?: boolean;
     description?: string;
     display_name?: string;
-    dynamic_capabilities?: boolean;
     has_dm_message?: boolean;
     kiro_agent?: string;
     last_active_ts?: number;

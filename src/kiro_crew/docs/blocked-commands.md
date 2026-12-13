@@ -417,6 +417,31 @@ or a bare name checked as both a command and a tool). Neither covers the refusal
 These are CLI-only on purpose: the governed agent does not get a tool for
 enumerating its own ceiling.
 
+## Cloud commands that ask once
+
+Separate from the rules above, Kiro Crew asks before an agent runs a cloud CLI
+command that cannot be undone: deleting a stack, a bucket, a database or a
+project, terminating an instance, releasing an address, and similar commands for
+`aws`, `az`, `gcloud`, `gsutil`, `bq`, `oci` and `aliyun`. Nothing is refused.
+
+- In Normal and Trust modes the call waits on a card that says it is high risk
+  and cannot be undone. **Allow once** runs this one call. **Reject** refuses it.
+  **Always allow** (on your own dashboard chat only) stops asking about that
+  command in every chat.
+- YOLO never asks.
+- A run with nobody to ask (a cron job, the task runner, a workflow step, a
+  background sub-agent) runs the command as before and records it in the
+  security log.
+- Reads (`describe`, `get`, `list`, `show`) never ask.
+
+Manage the list in **Settings > Security > Irreversible cloud commands**: the
+rows you turned off are listed first, and turning one back on makes it ask again.
+**Turn all off** stops every row from asking at once, after a confirm step;
+you can still turn single rows back on, and **Turn all on** makes every row ask
+again.
+Only commands typed through a CLI are seen; SDK calls (boto3, Terraform, CDK) are
+not.
+
 ## Related
 
 - [configuration.md](configuration.md) — sandbox modes and config reference

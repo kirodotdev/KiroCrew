@@ -1372,7 +1372,7 @@ async def _stream_task(
                 # (``mate_held_rules``), or a call only a person may approve
                 # (``person_ask``): neither YOLO, channel trust nor a trusted
                 # command answers a call it covers; it reaches the card.
-                _web_held = bool(await person_ask.held_phrases(event))
+                _web_held = bool(await person_ask.held_phrases(event, soft_confirm=not _yolo))
                 _held = (
                     bool(
                         await asyncio.to_thread(
