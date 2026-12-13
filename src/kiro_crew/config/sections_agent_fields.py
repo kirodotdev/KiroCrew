@@ -28,10 +28,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.config.loader")
 
 #: The load-path warnings this module logged since the last disk read of the config,
-#: keyed on the logged text. Every ``KiroCrewConfig.load()`` rebuilds the ``agent``
-#: section, cached document or not, and a gateway loads config many times a minute, so
-#: a cached load does not repeat them. The loader clears it on each disk read, as it
-#: clears ``_REPORTED_CLAMPS``, so a file read again warns once again.
+#: keyed on the logged text: its ``agent`` coercers', and those of the config readers
+#: that log through :func:`_warn_agent_field_once` (the ``memory.history_idle_hours``,
+#: ``work_ledger.max_depth`` and two ``session`` readers in ``config.section_builders``
+#: and ``config.loader_builders``, and the ``skills`` and ``session_summary`` checks in
+#: ``config.memory_sections``). Every ``KiroCrewConfig.load()`` rebuilds every section,
+#: cached document or not, and a gateway loads config many times a minute, so a cached
+#: load does not repeat them. The loader clears it on each disk read, as it clears
+#: ``_REPORTED_CLAMPS``, so a file read again warns once again.
 _WARNED_AGENT_FIELDS: dict[str, object] = {}
 
 

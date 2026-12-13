@@ -9,14 +9,26 @@ loader, schema or validation.
 
 from __future__ import annotations
 
-import logging
 import unicodedata as _unicodedata
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, field_default
 from kiro_crew.effort import EFFORT_LEVELS
 
-logger = logging.getLogger("kiro_crew.config.loader")
+
+def _warn_once_per_read(msg: str, *args: object) -> None:
+    """Log a section check's WARNING once per disk read of the config files.
+
+    ``load()`` builds :class:`SkillsConfig` and :class:`SessionSummaryConfig` on every
+    call, cached document or not, so their checks log through the warn-once set the
+    loader clears on each read, ``sections_agent_fields._warn_agent_field_once``. It
+    is imported at call time: ``fields`` is this module's only config import at module
+    scope, and a value that passes its check logs nothing.
+    """
+    from kiro_crew.config.sections_agent_fields import _warn_agent_field_once
+
+    _warn_agent_field_once(msg, *args)
+
 
 #: Ceiling of ``memory.startup_recall_timeout_secs``. The dashboard's early embed
 #: keeps its own allowance above it, so a build never outwaits the embed it joined.
@@ -1571,40 +1583,40 @@ class SkillsConfig:
 
     def __post_init__(self) -> None:
         if self.max_triggered < 0:
-            logger.warning("max_triggered %d < 0, using 0", self.max_triggered)
+            _warn_once_per_read("max_triggered %d < 0, using 0", self.max_triggered)
             object.__setattr__(self, "max_triggered", 0)
         if self.auto_min_tool_calls < 2:
-            logger.warning("auto_min_tool_calls %d < 2, using 2", self.auto_min_tool_calls)
+            _warn_once_per_read("auto_min_tool_calls %d < 2, using 2", self.auto_min_tool_calls)
             object.__setattr__(self, "auto_min_tool_calls", 2)
         if not 0.0 <= self.auto_similarity_threshold <= 1.0:
             threshold = field_default(SkillsConfig, "auto_similarity_threshold")
-            logger.warning(
+            _warn_once_per_read(
                 "auto_similarity_threshold %.2f out of range [0.0, 1.0], using %.2f",
                 self.auto_similarity_threshold,
                 threshold,
             )
             object.__setattr__(self, "auto_similarity_threshold", threshold)
         if self.auto_refine_on_deviation and not self.auto_create_from_sessions:
-            logger.warning(
+            _warn_once_per_read(
                 "auto_refine_on_deviation requires auto_create_from_sessions; "
                 "disabling auto_refine_on_deviation"
             )
             object.__setattr__(self, "auto_refine_on_deviation", False)
         if self.max_auto_skills < 1:
-            logger.warning("max_auto_skills %d < 1, using 1", self.max_auto_skills)
+            _warn_once_per_read("max_auto_skills %d < 1, using 1", self.max_auto_skills)
             object.__setattr__(self, "max_auto_skills", 1)
         if self.stale_after_days < 1:
-            logger.warning("stale_after_days %d < 1, using 1", self.stale_after_days)
+            _warn_once_per_read("stale_after_days %d < 1, using 1", self.stale_after_days)
             object.__setattr__(self, "stale_after_days", 1)
         if self.archive_after_days < self.stale_after_days:
-            logger.warning(
+            _warn_once_per_read(
                 "archive_after_days %d < stale_after_days %d, using stale_after_days",
                 self.archive_after_days,
                 self.stale_after_days,
             )
             object.__setattr__(self, "archive_after_days", self.stale_after_days)
         if self.pending_ttl_days < 1:
-            logger.warning("pending_ttl_days %d < 1, using 1", self.pending_ttl_days)
+            _warn_once_per_read("pending_ttl_days %d < 1, using 1", self.pending_ttl_days)
             object.__setattr__(self, "pending_ttl_days", 1)
 
 
@@ -1687,19 +1699,21 @@ class SessionSummaryConfig:
 
     def __post_init__(self) -> None:
         if self.min_user_turns < 1:
-            logger.warning("min_user_turns %d < 1, using 1", self.min_user_turns)
+            _warn_once_per_read("min_user_turns %d < 1, using 1", self.min_user_turns)
             object.__setattr__(self, "min_user_turns", 1)
         if self.regenerate_after_turns < 1:
-            logger.warning("regenerate_after_turns %d < 1, using 1", self.regenerate_after_turns)
+            _warn_once_per_read(
+                "regenerate_after_turns %d < 1, using 1", self.regenerate_after_turns
+            )
             object.__setattr__(self, "regenerate_after_turns", 1)
         if self.max_intents < 1:
-            logger.warning("max_intents %d < 1, using 1", self.max_intents)
+            _warn_once_per_read("max_intents %d < 1, using 1", self.max_intents)
             object.__setattr__(self, "max_intents", 1)
         if self.max_constraints < 0:
-            logger.warning("max_constraints %d < 0, using 0", self.max_constraints)
+            _warn_once_per_read("max_constraints %d < 0, using 0", self.max_constraints)
             object.__setattr__(self, "max_constraints", 0)
         if self.assistant_excerpt_chars < 80:
-            logger.warning(
+            _warn_once_per_read(
                 "assistant_excerpt_chars %d < 80, using 80",
                 self.assistant_excerpt_chars,
             )
