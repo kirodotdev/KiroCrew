@@ -57,6 +57,7 @@ def write_episodic(
     metadata: dict | None = None,
     before_commit: "Callable[[str], None] | None" = None,
     after_commit: "list[Callable[[], None]] | None" = None,
+    exact_text: bool = False,
 ) -> bool:
     """Write an episodic memory; ``True`` only if a row was written.
 
@@ -79,6 +80,7 @@ def write_episodic(
             metadata=metadata,
             before_commit=before_commit,
             after_commit=after_commit,
+            exact_text=exact_text,
         )
         is EpisodicWriteOutcome.WRITTEN
     )
@@ -89,18 +91,22 @@ def _lower_text(value: str | bytes | int | float | None) -> str | bytes | int | 
     return value.lower() if isinstance(value, str) else value
 
 
-def duplicate_episode_id(self: VectorMemoryStore, text: str) -> str | None:
+def duplicate_episode_id(
+    self: VectorMemoryStore, text: str, *, exact_text: bool = False
+) -> str | None:
     """The live episode the text-hash dedup takes *text* for, else ``None``.
 
     The one rule :func:`write_episodic_outcome` refuses a duplicate by: the same text
-    on v2, the same first 80 characters ignoring case on v1. The store's lock is
-    reentrant, so the writer calls this again under the lock it holds for the insert.
+    on v2, the same first 80 characters ignoring case on v1. *exact_text* asks for the
+    same text on v1 too, for a writer that dedups by exact text (the agent import, whose
+    edited chunk is a new row). The store's lock is reentrant, so the writer calls this
+    again under the lock it holds for the insert.
     """
     text = text.strip()
     # A plain locked read, as the writer's dedup always was: the patch of the
     # resident scoring set is the only writer-side caller of ``_fetch_one_locked``.
     with self._db_lock:
-        if self.algorithm_version == "v2":
+        if self.algorithm_version == "v2" or exact_text:
             predicate, value = "text = ?", text
         elif text[:80].isascii():
             # An ASCII prefix can only equal a stored prefix that lowers to ASCII, and
@@ -139,6 +145,7 @@ def write_episodic_outcome(
     metadata: dict | None = None,
     before_commit: "Callable[[str], None] | None" = None,
     after_commit: "list[Callable[[], None]] | None" = None,
+    exact_text: bool = False,
 ) -> "EpisodicWriteOutcome":
     """Write an episodic memory with optional embedding and dedup.
 
@@ -185,6 +192,9 @@ def write_episodic_outcome(
     event, which commits, is appended to the list for the caller to run after
     its own commit.
     Without it, nothing changes for other callers.
+
+    ``exact_text`` makes the text dedup refuse only the same text on v1 too
+    (see :func:`duplicate_episode_id`); the similarity dedup is unchanged.
     """
     if before_commit is not None and not preserve_existing:
         raise ValueError("before_commit needs preserve_existing")
@@ -254,7 +264,7 @@ def write_episodic_outcome(
     # Text-hash dedup: reject near-identical text before expensive embedding.
     # The store shares one SQLite connection across worker threads, so even
     # this read must use the same lock as the write-side double-check.
-    duplicate = self.duplicate_episode_id(text)
+    duplicate = self.duplicate_episode_id(text, exact_text=exact_text)
     if duplicate is not None:
         logger.debug("Episodic text-hash dedup: prefix matches id=%s", duplicate)
         return EpisodicWriteOutcome.DUPLICATE
@@ -315,7 +325,7 @@ def write_episodic_outcome(
         # unnecessary embed in the common case, but cannot prevent a native
         # writer from inserting the same text between that check and this
         # critical section.
-        duplicate = self.duplicate_episode_id(text)
+        duplicate = self.duplicate_episode_id(text, exact_text=exact_text)
         if duplicate is not None:
             logger.debug("Episodic text-hash dedup under lock: prefix matches id=%s", duplicate)
             return EpisodicWriteOutcome.DUPLICATE
