@@ -35,7 +35,9 @@ _BULLETS = ("- ", "* ", "+ ", "\u2022 ")
 
 def _fact_from_line(raw: str) -> str:
     """The fact a line states, or ``""`` for a blank, heading, fence, label or separator line."""
-    line = raw.strip()
+    # Each whitespace run is one space before the marker checks, so a tab or a no-break
+    # space after a list marker takes the marker off as a plain space does.
+    line = " ".join(raw.split())
     if line.startswith(("#", "```", "---")) or line.endswith(":"):
         return ""
     for mark in _BULLETS:
@@ -68,7 +70,7 @@ def parse_facts(text: str) -> tuple[list[str], int]:
     seen: set[str] = set()
     skipped = 0
     for raw in text.splitlines():
-        fact = " ".join(_fact_from_line(safe_terminal_line(raw)).split())
+        fact = _fact_from_line(safe_terminal_line(raw))
         if len(fact) < 3 or normalize(fact) in seen:
             continue
         if len(fact) > MAX_FACT_CHARS:

@@ -67,6 +67,39 @@ def test_a_line_with_a_letter_or_digit_in_any_script_is_still_a_fact() -> None:
     assert skipped == 0
 
 
+#: Every list marker the parser takes off: its bullets, then the two numbered forms.
+_MARKS = tuple(mark.strip() for mark in memory_import_text._BULLETS) + ("1.", "2)")
+_FACTS = [f"Likes item {number}" for number in range(1, len(_MARKS) + 1)]
+
+
+def _marked_list(gap: str) -> str:
+    """One line per fact in ``_FACTS``, each after its own marker, with *gap* between them."""
+    return "".join(f"{mark}{gap}{fact}\n" for mark, fact in zip(_MARKS, _FACTS, strict=True))
+
+
+@pytest.mark.parametrize("gap", [" ", "\t", "\u00a0", "\u3000"])
+def test_a_list_marker_comes_off_whatever_space_follows_it(gap: str) -> None:
+    assert memory_import_text.parse_facts(_marked_list(gap)) == (_FACTS, 0)
+
+
+def test_a_line_with_no_list_marker_keeps_its_text() -> None:
+    text = "Drinks\toat milk\n\u2013\tWalks to work\n1984\twas a good year\n"
+    facts = ["Drinks oat milk", "\u2013 Walks to work", "1984 was a good year"]
+    assert memory_import_text.parse_facts(text) == (facts, 0)
+
+
+def test_a_list_imported_with_spaces_adds_nothing_when_imported_with_tabs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cc._memory_cmd(_args(_write(tmp_path, _marked_list(" ")), yes=True))
+    assert f"Saved {len(_FACTS)} fact(s)" in capsys.readouterr().out
+    cc._memory_cmd(_args(_write(tmp_path, _marked_list("\t")), yes=True))
+    out = capsys.readouterr().out
+    assert f"0 new fact(s) in about-me.md; {len(_FACTS)} already known," in out
+    assert "Nothing saved." in out
+    assert sorted(json.loads(row["value_json"]) for row in _rows().values()) == sorted(_FACTS)
+
+
 def test_a_long_file_is_offered_in_runs_after_known_facts_are_left_out(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
