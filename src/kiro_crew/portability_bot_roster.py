@@ -156,9 +156,9 @@ def merged_store_entry(name: str, member_id: str, entry: Any) -> dict | None:
 
     Validated as :func:`merged_entry` validates the agent entry: ``owner_member`` is
     the Bot's name, whatever the archive says; ``owner_member_id`` must equal
-    *member_id* and ``memory_version`` must be the integer 2; every other key must be
-    a ``MemoryStoreConfig`` field and its value of that field's declared type, else
-    the entry is rejected.
+    *member_id* and ``memory_version`` must be the integer 2; every other
+    ``MemoryStoreConfig`` field must hold a value of its declared type, else the entry
+    is rejected. A key the schema does not model is not copied.
     """
     if not isinstance(entry, dict):
         return None
@@ -170,9 +170,9 @@ def merged_store_entry(name: str, member_id: str, entry: Any) -> dict | None:
     types = _store_field_types()
     out: dict[str, Any] = {}
     for key, value in entry.items():
-        if key == "owner_member":
+        if key == "owner_member" or key not in types:
             continue
-        if not isinstance(key, str) or key not in types or not _field_value_ok(types[key], value):
+        if not _field_value_ok(types[key], value):
             return None
         out[key] = copy.deepcopy(value)
     out["owner_member"] = name
@@ -183,10 +183,10 @@ def merged_entry(name: str, entry: Any) -> dict | None:
     """The ``agents`` entry a Merge adds for archive Bot *name*, or ``None`` when it is rejected.
 
     What a create path sets for a Bot that runs as its own agent: ``kiro_agent`` is
-    the Bot's own name (its own crewmate file), whatever the archive says. Every key
-    must be a ``KiroCrewAgentConfig`` field, else the whole entry is rejected. Only
+    the Bot's own name (its own crewmate file), whatever the archive says. Only
     the fields in ``_COPIED_FIELDS`` are copied, so every other field takes this
-    install's default; a copied value must be of its field's declared type (``bool``
+    install's default and a key the schema does not model (one main retired, say) is
+    ignored, as the loader never reads it; a copied value must be of its field's declared type (``bool``
     is no ``int``; a ``float`` is finite; a ``list[str]`` holds only ``str``), else
     the whole entry is rejected. ``starters``
     keeps only what a save keeps (``member_starters.clean_starters``, which leaves out
@@ -199,9 +199,7 @@ def merged_entry(name: str, entry: Any) -> dict | None:
     types = _agent_field_types()
     out: dict[str, Any] = {}
     for key, value in entry.items():
-        if not isinstance(key, str) or key not in types:
-            return None
-        if key not in _COPIED_FIELDS:
+        if key not in _COPIED_FIELDS or key not in types:
             continue
         if not _field_value_ok(types[key], value):
             return None

@@ -245,7 +245,6 @@ def test_an_added_entry_drops_the_harness_model_and_approval_fields(home):
 @pytest.mark.parametrize(
     "extra",
     [
-        {"unknown_field": "x"},
         {"starred": "yes"},
         {"star_order": True},
         {"avatar": ["x"]},
@@ -262,6 +261,19 @@ def test_an_entry_field_that_does_not_validate_is_config_rejected(home, extra):
 
     assert _reasons(result) == {"Nova": "config_rejected"}
     assert _read(home) == before
+
+
+@pytest.mark.parametrize(("section", "record"), [("agents", "Nova"), ("memory_stores", "nova-mem")])
+def test_a_key_the_schema_does_not_model_is_ignored_and_not_written(home, section, record):
+    entry, store = _bot("nova", "nova-mem", "member-nova"), _store("nova")
+    (entry if section == "agents" else store)["retired_key"] = True
+
+    result = roster.merge_roster(
+        _archive(Nova=(entry, store)), home, stores_added=_carry(home, "nova-mem")
+    )
+
+    assert result.added == ["Nova"]
+    assert "retired_key" not in _read(home)[section][record]
 
 
 def test_a_wrong_typed_field_that_is_not_copied_does_not_reject_the_entry(home):
@@ -346,7 +358,6 @@ def test_an_added_entry_drops_the_owner_switches(home):
     [
         {"owner_member_id": "nova", "memory_version": True},
         {"owner_member_id": "nova", "memory_version": 2.0},
-        {"owner_member_id": "nova", "memory_version": 2, "unknown_field": "x"},
         {"owner_member_id": "nova", "memory_version": 2, "description": 5},
         {"owner_member_id": "nova", "memory_version": 2, "embedding_provider": None},
         {"owner_member_id": "", "memory_version": 2},
