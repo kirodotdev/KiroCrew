@@ -8,11 +8,13 @@ package gets no cache, and the servers keep their plain launch.
 
 from __future__ import annotations
 
+import json
 import os
 import py_compile
 import subprocess
 import sys
 import threading
+from importlib.machinery import SourcelessFileLoader
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,8 @@ from kiro_crew.sandbox_plan import (
 )
 from kiro_crew.testing.wait import default_timeout, wait_until
 
+#: Its tests start interpreters (fills, server imports): one worker runs them all.
+pytestmark = pytest.mark.xdist_group(name="opt2_pycache")
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="the -OO launch is POSIX-only")
 _TAG = f"py{sys.version_info[0]}{sys.version_info[1]}"
 
@@ -194,6 +198,30 @@ def test_refresh_fills_once_and_drops_other_versions(packaged, tmp_path, monkeyp
     opt2_pycache.refresh(sys.executable)
     assert os.lstat(target).st_ino != filled
     assert sorted(p.name for p in target.parent.iterdir()) == [target.name]
+
+
+@_POSIX_ONLY
+def test_the_cache_is_compiled_without_column_ranges(packaged, tmp_path, monkeypatch):
+    """The servers run ``-X no_debug_ranges`` and the fill compiles the same way; a cache
+    recorded before the mode was part of its record is filled again."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "m.py").write_text("def f(a):\n    return a.x + a.y\n", encoding="utf-8")
+    _script(tmp_path, monkeypatch, _compile_src(src))
+    target = opt2_pycache.cache_dir()
+    opt2_pycache.refresh(sys.executable)
+    code = SourcelessFileLoader("m", str(_mirror(target, src))).get_code("m")
+    f = next(c for c in code.co_consts if hasattr(c, "co_positions"))
+    assert {column for _, _, column, _ in f.co_positions()} == {None}
+
+    complete = target / ".complete"
+    mode = f"|{opt2_pycache.NO_DEBUG_RANGES}"
+    recorded = json.loads(complete.read_text(encoding="utf-8"))["fingerprint"]
+    assert recorded.endswith(mode)
+    complete.write_text(json.dumps({"fingerprint": recorded.removesuffix(mode)}), encoding="utf-8")
+    filled = os.lstat(target).st_ino
+    opt2_pycache.refresh(sys.executable)
+    assert os.lstat(target).st_ino != filled
 
 
 @_POSIX_ONLY
