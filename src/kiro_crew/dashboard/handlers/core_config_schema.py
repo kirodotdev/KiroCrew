@@ -755,7 +755,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     },
     # The Preview tab's allowlist (Settings -> Browser -> Local preview). A list
     # of `host:port` loopback origins, or owner-typed dev names (`myapp.test:80`)
-    # for the agent's browser only; `item_pattern` refuses any other shape at
+    # and RFC 1918 IPv4 addresses (`10.0.0.1:80`, a router) for the agent's
+    # browser only; `item_pattern` refuses any other shape at
     # the write so the editor can say so, and the loader's
     # `coerce_browser_local_origins` drops anything that still slips in (a
     # hand-edited file). Bounded like the other `str_list` entries. TWO readers:
