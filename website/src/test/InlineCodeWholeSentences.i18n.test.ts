@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest'
 import { i18next } from '../i18n/all'
 
 const SRC = path.resolve(__dirname, '..')
-const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'ko', 'zh-CN', 'hi', 'bn']
+const LANGS = ['de', 'es', 'fr', 'it', 'pt', 'ru', 'ja', 'tr', 'ko', 'zh-CN', 'hi', 'bn']
 
 /** Sentences once built from catalog pieces around bold text, now one message each. */
 const BOLD_SENTENCES: Array<[string, string, string[]]> = [
