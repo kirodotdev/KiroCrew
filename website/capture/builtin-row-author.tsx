@@ -89,7 +89,7 @@ const ROWS: {
   // `iconUrl` is each app's own value, copied from its app.json — the same
   // string the store serves, so the tile in the frame is the tile in the UI.
   { name: 'projects', displayName: 'Projects', iconUrl: '/app-assets/projects/icon.svg', localAuthor: 'kirocrew', catalogAuthor: 'Kiro Crew' },
-  { name: 'papyrus', displayName: 'Papyrus', iconUrl: '/app-assets/papyrus/icon.svg', localAuthor: 'tricatte', catalogAuthor: 'tricatte' },
+  { name: 'auto-improvement', displayName: 'Auto Improvement', iconUrl: '/app-assets/auto-improvement/icon.svg', localAuthor: 'zedmor', catalogAuthor: 'zedmor' },
 ]
 
 function rowFor(r: (typeof ROWS)[number]): RegistryApp {

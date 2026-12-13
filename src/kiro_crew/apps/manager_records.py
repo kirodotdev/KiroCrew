@@ -29,7 +29,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 from kiro_crew import member_records
-from kiro_crew.apps import agent_readonly_dirs, credential_masks, protected_app_state
+from kiro_crew.apps import (
+    agent_readonly_dirs,
+    credential_masks,
+    protected_app_state,
+)
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
 from kiro_crew.apps.manifest import AppManifest, Permissions
@@ -101,11 +105,23 @@ def _is_sidecar_entry(entry_name: str) -> bool:
 #: the last change is not trusted.
 _RECORDED_NAMES_SETTLE_NS = 3_000_000_000
 
-#: apps folder path -> (its (st_dev, st_ino, st_mtime_ns), the names found there).
-_recorded_names_cache: dict[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {}
+
+class _FolderSignature(NamedTuple):
+    st_dev: int
+    st_ino: int
+    st_mtime_ns: int
+
+
+class _RecordedNames(NamedTuple):
+    signature: _FolderSignature
+    names: tuple[str, ...]
+
+
+#: apps folder path -> its last scan.
+_recorded_names_cache: dict[str, _RecordedNames] = {}
 
 #: The signature of a cached scan that must not be reused; its names are still kept.
-_STALE_SIGNATURE = (-1, -1, -1)
+_STALE_SIGNATURE = _FolderSignature(-1, -1, -1)
 
 #: Errors that mean an app entry or its record is not there (or not a directory).
 _MISSING_RECORD_ERRNOS = frozenset((errno.ENOENT, errno.ENOTDIR, errno.ELOOP))
@@ -134,11 +150,11 @@ def _recorded_app_names(root: Path) -> tuple[str, ...]:
     if not stat.S_ISDIR(st.st_mode):
         return ()
     settled = time.time_ns() - st.st_mtime_ns >= _RECORDED_NAMES_SETTLE_NS
-    signature = (st.st_dev, st.st_ino, st.st_mtime_ns)
+    signature = _FolderSignature(st.st_dev, st.st_ino, st.st_mtime_ns)
     cached = _recorded_names_cache.get(str(root))
-    if cached is not None and cached[0] == signature:
-        return cached[1]
-    listed_before = frozenset(cached[1]) if cached is not None else frozenset()
+    if cached is not None and cached.signature == signature:
+        return cached.names
+    listed_before = frozenset(cached.names) if cached is not None else frozenset()
     names: list[str] = []
     skipped = 0
     inspection_failed = False
@@ -173,9 +189,9 @@ def _recorded_app_names(root: Path) -> tuple[str, ...]:
         logger.info("%s: skipped %d entries with no %s", root, skipped, INSTALLED_META_FILENAME)
     result = tuple(sorted(names))
     # A recent or incomplete scan is not reused, but its names are still kept.
-    _recorded_names_cache[str(root)] = (
-        signature if settled and not inspection_failed else _STALE_SIGNATURE,
-        result,
+    _recorded_names_cache[str(root)] = _RecordedNames(
+        signature=signature if settled and not inspection_failed else _STALE_SIGNATURE,
+        names=result,
     )
     return result
 
@@ -537,12 +553,29 @@ def _now_iso() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _read_installed(name: str, *, manifest: AppManifest | None = None) -> InstalledApp | None:
+def _read_installed(
+    name: str,
+    *,
+    manifest: AppManifest | Callable[[], AppManifest | None] | None = None,
+    check_consent: bool = True,
+) -> InstalledApp | None:
     """Read installed.json for an app, or None if not installed.
 
     *manifest* is the live manifest the caller already read. A permission
     check passes it so the pending decision uses the same manifest that
-    showed the grant, rather than a second read that could differ.
+    showed the grant, rather than a second read that could differ. It may
+    also be a reader from :func:`_manifest_reader`, which the consent check
+    calls only when it needs the manifest and the caller then reuses, or one
+    that only stats it (``staged_app_grants``, ``held_back_app_grants``); with
+    that one, as with ``check_consent=False``, ``sessionApprovalConsentPending``
+    is only the value decoded from the file.
+
+    ``check_consent=False`` skips the consent check, and with it the manifest
+    read that check can make, so ``sessionApprovalConsentPending`` is only the
+    value decoded from the file, not the effective one (a record with no key
+    reads False). Only ``builtin_owns_installed``, the frame-sources scan and the
+    app-loop disabled check pass it; they never read that flag. The owner's
+    disable still applies.
     """
     meta_path = app_dir(name) / INSTALLED_META_FILENAME
     if not meta_path.is_file():
@@ -553,7 +586,7 @@ def _read_installed(name: str, *, manifest: AppManifest | None = None) -> Instal
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
         logger.warning("Failed to read %s: %s", meta_path, exc)
         return None
-    if _session_approval_consent_unrecorded(name, data, manifest=manifest):
+    if check_consent and _session_approval_consent_unrecorded(name, data, manifest=manifest):
         meta.sessionApprovalConsentPending = True
     if meta.enabled and protected_app_state.owner_disabled(name):
         # The owner's disable stands outside the app's tree; this file can be
@@ -567,7 +600,10 @@ MEMBER_THREADS_CONSENT_KEY = "memberThreadsConsented"
 
 
 def _session_approval_consent_unrecorded(
-    name: str, data: Any, *, manifest: AppManifest | None = None
+    name: str,
+    data: Any,
+    *,
+    manifest: AppManifest | Callable[[], AppManifest | None] | None = None,
 ) -> bool:
     """Whether a record predates the consent marker while its manifest needs one.
 
@@ -590,14 +626,21 @@ def _session_approval_consent_unrecorded(
             return False
         if data.get(MEMBER_THREADS_CONSENT_KEY) is True:
             return False
-        if manifest is None:
-            manifest = get_app_manifest(name)
-        return bool(
-            manifest and manifest.permissions.sessionApproval and manifest.permissions.memberThreads
-        )
+        live = _live_manifest(name, manifest)
+        return bool(live and live.permissions.sessionApproval and live.permissions.memberThreads)
+    live = _live_manifest(name, manifest)
+    return bool(live and live.permissions.sessionApproval)
+
+
+def _live_manifest(
+    name: str, manifest: AppManifest | Callable[[], AppManifest | None] | None
+) -> AppManifest | None:
+    """The manifest a caller passed, read through its reader, or read now."""
     if manifest is None:
-        manifest = get_app_manifest(name)
-    return bool(manifest and manifest.permissions.sessionApproval)
+        return get_app_manifest(name)
+    if callable(manifest):
+        return manifest()
+    return manifest
 
 
 def _credential_free_source_metadata(value: str) -> str:
@@ -782,8 +825,8 @@ def _write_installed(
         # A record written into an existing entry does not move the apps folder's
         # mtime, which is what other processes key their listing on. Cached scans
         # here go stale but keep their names (see _recorded_app_names).
-        for key, (_, kept) in list(_recorded_names_cache.items()):
-            _recorded_names_cache[key] = (_STALE_SIGNATURE, kept)
+        for key, scan in list(_recorded_names_cache.items()):
+            _recorded_names_cache[key] = scan._replace(signature=_STALE_SIGNATURE)
         from kiro_crew.apps import execution  # module, not name: the facade serves names
 
         execution.invalidate_shipped_builtin_apps()  # an install, update or re-registration
@@ -817,6 +860,11 @@ def _write_installed(
             # Same revoke-only rule for the app's worker auto-approve grants: one
             # minted while a disable was in flight ends once the record says so.
             revoke_worker_auto_approve(name)
+        # Pause-or-narrow only, for the same reason: never makes or resumes a grant.
+        # Deferred: keeps the Crew API grant code off the facade's import path.
+        from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+        crew_api_grant.after_record_write(name, credential_free_meta.enabled)
         # An enable, disable or manifest change decides whether the app may still
         # hide its open chats.
         from kiro_crew.apps.hidden_sessions import request_hiding_refresh
@@ -940,6 +988,10 @@ def _disabled_before_upgrade(name: str, meta_path: Path) -> bool:
 
 
 def _import_app_tree_grants_locked() -> None:
+    # Deferred, as ``approved_manifest_permissions`` defers it: the MCP servers' listing
+    # path imports this module.
+    from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED  # noqa: PLC0415
+
     root = apps_dir()
     entries = sorted(root.iterdir()) if root.is_dir() else []
     for entry in entries:
@@ -987,8 +1039,11 @@ def _import_app_tree_grants_locked() -> None:
                 continue
             grants = nothing
         # The owner approves these families only on the app's page, so a file in the
-        # app's tree never carries one over.
-        grants = {**grants, **{family: [] for family in _OWNER_APPROVED_FAMILIES}}
+        # app's tree never carries one over. Nor an unattended grant, for any app: no
+        # build wrote this family to an app tree, so a file there that names it is not
+        # the owner's (a built-in's start carries the stored one, ``builtin_approved_grants``).
+        never_carried = (*_OWNER_APPROVED_FAMILIES, UNATTENDED)
+        grants = {**grants, **{family: [] for family in never_carried}}
         protected_app_state.write_grants_text_locked(name, _approved_grants_text(grants))
     protected_app_state.mark_grants_imported()
 
@@ -1042,7 +1097,9 @@ def _freeze_declared(
     write to the agent-writable ``app.json`` is held back like any other widening.
     An explicit-only family takes nothing even then: no owner saw it in a prompt
     before approved sets existed, so it waits for the owner's approval.
-    Built-ins never get here: they store their shipped set at every start.
+    A built-in gets here only when its start reads a legacy set, to carry the owner's
+    unattended approval (``manager.builtin_approved_grants``); that start then stores
+    its shipped set over the result.
 
     Nothing is stored inside a sandbox, during an update's tree swap, without a
     readable manifest, or when the stored set changed since *text* was read; each
@@ -1158,6 +1215,10 @@ def _declared_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: ``browser``: the verbs ``ctx.browser`` and ``BrowserView`` use on its own slots' tabs.
 #: ``browserRecipes``: the fixed clicks Crew runs on the app's own agent's tab.
 #: ``browserRecipeWatch``: the separate yes for a watch recipe to run by itself.
+#: ``agentTools``: a third-party app's agent tools. An install approves only the
+#: entries its trust card listed (``install_app(agent_tools_consent=...)``).
+#: ``harnessRequirements``: the guarantees an app's runs may require, which may move
+#: such a run off the owner's default harness.
 _OWNER_APPROVED_FAMILIES = (
     BOT_GRANT_FAMILY,
     "browserSites",
@@ -1165,7 +1226,27 @@ _OWNER_APPROVED_FAMILIES = (
     "kiroOperations",
     "browserRecipes",
     "browserRecipeWatch",
+    "agentTools",
+    "harnessRequirements",
 )
+
+
+def _card_approved_agent_tools(name: str, declared: Any, consent: Any) -> list[str]:
+    """The declared ``agentTools`` entries an install card's *consent* approves.
+
+    Only entries the card listed and the manifest declares, and never a tool the
+    owner turned off on the app's page (``read_revoked_agent_tools``): that tool
+    waits for the owner's turn-on. A revoked list that cannot be read approves none.
+    """
+    shown = {e for e in consent if isinstance(e, str)}
+    revoked = protected_app_state.revoked_agent_tools_or_none(name)
+    if revoked is None:
+        return []
+    return [
+        e
+        for e in (declared or {}).get("agentTools", ())
+        if e in shown and e.partition("@")[0] not in revoked
+    ]
 
 
 def _consented_grant_entries(permissions: Any) -> dict[str, list[str]]:
@@ -1227,6 +1308,41 @@ def _held_back_entries(
         # One set per family: a link-preview provider may list any number of hosts.
         granted = set(approved[family]) if family in approved else None
         held[family] = [] if granted is None else [e for e in declared[family] if e not in granted]
+    return held
+
+
+def _widening_entries(
+    name: str,
+    approved: dict[str, list[str]] | None,
+    permissions: Any,
+    *,
+    third_party: bool | None = None,
+) -> dict[str, list[str]]:
+    """The held-back entries that make an update or re-registration widen *name*'s grants.
+
+    ``agentTools`` counts only for a third-party app, and only the tools its page
+    offers to approve: a first-party or adopted app's tools need no grant, and a
+    tool the owner turned off is an off switch there, not a new permission. An
+    unreadable revoked list offers none (``agent_tools_grant_row``). On-loop callers
+    pass provenance computed off-loop; ``None`` computes it here when tools are held.
+    """
+    held = _held_back_entries(approved, permissions)
+    if not held.get("agentTools"):
+        return held
+    if third_party is None:
+        # Deferred: ``app_agent_tools`` reads the manager facade, which imports this module.
+        from kiro_crew.apps import app_agent_tools  # noqa: PLC0415
+
+        third_party = app_agent_tools.is_third_party(name)
+    if not third_party:
+        held.pop("agentTools", None)
+    else:
+        revoked = protected_app_state.revoked_agent_tools_or_none(name)
+        held["agentTools"] = (
+            []
+            if revoked is None
+            else [e for e in held["agentTools"] if e.partition("@")[0] not in revoked]
+        )
     return held
 
 
@@ -1383,7 +1499,14 @@ def staged_app_grants(
     declared = read_declared()
     if declared is None:
         return []
-    meta = _read_installed(name)
+
+    # The store alone decides what is approved, so the record's consent check gets a
+    # reader that makes only the stat get_app_manifest() would make where it parses.
+    def stat_only() -> None:
+        # Keeps main's exception when app.json cannot be stat-ed; open and parse are skipped.
+        (app_dir(name) / APP_MANIFEST_FILENAME).is_file()
+
+    meta = _read_installed(name, manifest=stat_only)
     if meta is None:
         # The moved-aside tree first, then the live one: an update that ends
         # between the two checks has put the live tree back by the second.
@@ -1399,7 +1522,7 @@ def staged_app_grants(
             # No set file beside a record that never stored one. The record
             # must still be the one read, with still no file, or an update
             # (in this process or another) moved the tree in between.
-            if _read_installed(name) != meta:
+            if _read_installed(name, manifest=stat_only) != meta:
                 return []
             granted = list(declared)
         else:
@@ -1434,7 +1557,15 @@ def held_back_app_grants(name: str, family: str, declared: Sequence[str]) -> lis
     live = get_app_manifest(name)
     if live is None or [e for e in getattr(live.permissions, family) if e] != list(declared):
         return None
-    meta = _read_installed(name)
+
+    # The store alone decides what is held back, so the record's consent check gets a
+    # reader that makes only the stat get_app_manifest() would make where it parses;
+    # meta's consent flag is then the decoded value, which nothing here reads.
+    def stat_only() -> None:
+        # Keeps main's exception when app.json cannot be stat-ed; open and parse are skipped.
+        (app_dir(name) / APP_MANIFEST_FILENAME).is_file()
+
+    meta = _read_installed(name, manifest=stat_only)
     if meta is None:
         return []
     held = _held_back_entries(_effective_approved_grants(name, meta), {family: list(declared)})
@@ -1443,7 +1574,9 @@ def held_back_app_grants(name: str, family: str, declared: Sequence[str]) -> lis
 
 def _approved_grants_row(name: str) -> dict[str, Any]:
     """The ``approvedGrants`` key for an app row, absent when no set is stored."""
-    grants = _effective_approved_grants(name, _read_installed(name))
+    # The protected store alone decides what an app holds, so the row reads the store
+    # and not the install record its caller has already read.
+    grants = _read_approved_grants(name)
     if grants is None:
         return {}
     # An empty link-preview family says nothing an app row needs: the row's
@@ -1462,16 +1595,37 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     For the hook-context builders, which start from a ``get_app``/``list_apps``
     row; the live manifest and record are re-read through ``staged_app_grants``.
     """
+    # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
+    from kiro_crew.apps import pull_requests_grant  # noqa: PLC0415
+    from kiro_crew.apps import unattended_grant  # noqa: PLC0415
+    from kiro_crew.apps import members_grant, pods_grant, slack_grant  # noqa: PLC0415
+    from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
 
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
     permissions = dict(manifest.get("permissions") or {})
+    flags = (
+        unattended_grant.GRANT_FAMILY,
+        slack_grant.GRANT_FAMILY,
+        pods_grant.GRANT_FAMILY,
+        pull_requests_grant.GRANT_FAMILY,
+    )
     for family in STAGED_GRANT_FAMILIES:
-        if family not in permissions or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES:
-            # ``permissions.workerAutoApprove`` is a flag, not an entry list: it stays
-            # as declared, because every grant re-reads the owner's approval itself
-            # (``worker_auto_approve.app_holds_worker_auto_approve``).
+        if (
+            family not in permissions
+            or family in WORKER_AUTO_APPROVE_GRANT_FAMILIES
+            or family in members_grant.MEMBERS_GRANT_FAMILIES
+            or family in flags
+            or family == HOST_DATA_KEY
+        ):
+            # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
+            # ``pods`` and ``pullRequests`` are flags, not entry lists, and
+            # ``permissions.hostData`` builds its seams from what is declared: each stays
+            # as declared, because every use re-reads the owner's approval
+            # (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # owner approves after an update works with no restart.
             continue
 
         if family == browser_recipes.GRANT_FAMILY:
@@ -1613,6 +1767,27 @@ def get_app_manifest(name: str) -> AppManifest | None:
         return AppManifest.from_json_file(manifest_path)
     except Exception:
         return None
+
+
+def _manifest_reader(name: str) -> Callable[[], AppManifest | None]:
+    """A reader of *name*'s manifest for one call, keeping the first one it parses.
+
+    A caller hands it to ``_read_installed`` and then calls it itself, so the
+    record's consent check and the caller share one read, and only when the record
+    was read first. A missing or unparseable manifest is not kept, so a later use
+    reads again, as two separate reads would. Make one per call: nothing outlives it.
+    """
+    kept: list[AppManifest] = []
+
+    def read() -> AppManifest | None:
+        if not kept:
+            manifest = get_app_manifest(name)
+            if manifest is None:
+                return None
+            kept.append(manifest)
+        return kept[0]
+
+    return read
 
 
 # Scan and central publication are one ordered operation. Lifecycle changes for

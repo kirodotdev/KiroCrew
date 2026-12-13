@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 from typing import Iterable
 
+from kiro_crew import platform_compat
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared_workspace import active_project_dir
 from kiro_crew.dashboard.state import DashboardState
@@ -81,6 +82,16 @@ def _canonical_skill_roots() -> list[Path]:
     return out
 
 
+def _path_identity(path: Path) -> Path:
+    r"""*path* resolved and spelled one way, for comparing and naming roots and files.
+
+    Windows' ``Path.resolve()`` keeps a ``\\?\`` prefix it was given, so a root and
+    its extended-length spelling would otherwise read as two places. Raises what
+    ``resolve()`` raises.
+    """
+    return platform_compat.strip_extended_length_prefix(path.resolve())
+
+
 def _resolved_set(paths: Iterable[Path]) -> set[Path]:
     """Resolved forms of *paths*, skipping any that cannot be resolved.
 
@@ -91,7 +102,7 @@ def _resolved_set(paths: Iterable[Path]) -> set[Path]:
     out: set[Path] = set()
     for p in paths:
         try:
-            out.add(p.resolve())
+            out.add(_path_identity(p))
         except (OSError, RuntimeError):
             continue
     return out
@@ -112,7 +123,7 @@ def _edition_package_roots(canonical: set[Path] | None = None) -> list[Path]:
     out: list[Path] = []
     for root in _edition_skill_roots():
         try:
-            resolved = root.resolve()
+            resolved = _path_identity(root)
         except (OSError, RuntimeError):
             out.append(root)
             continue
@@ -130,17 +141,19 @@ def _dedupe_resolved(paths: list[Path]) -> list[Path]:
     both a directory and a symlink into it — and that is NOT an ambiguity. Only
     distinct FILES are.
 
-    ``Path.resolve()`` raises ``RuntimeError`` (not ``OSError``) on a symlink
-    loop, and a looping ``SKILL.md`` is yielded by ``glob`` because a literal
-    pattern matches the dirent without following it. Catching only ``OSError``
-    would turn that into a 500 on a browser-triggered request, so an
-    unresolvable path is skipped instead: it cannot be read anyway.
+    ``platform_compat.resolve_refusing_loops`` raises ``RuntimeError`` (not
+    ``OSError``) on a symlink loop, and a looping ``SKILL.md`` is yielded by
+    ``glob`` because a literal pattern matches the dirent without following it.
+    Catching only ``OSError`` would turn that into a 500 on a browser-triggered
+    request, so an unresolvable path is skipped instead: it cannot be read anyway.
     """
     out: list[Path] = []
     seen: set[Path] = set()
     for p in paths:
         try:
-            key = p.resolve()
+            key = platform_compat.strip_extended_length_prefix(
+                platform_compat.resolve_refusing_loops(p)
+            )
         except (OSError, RuntimeError):
             continue
         if key in seen:
@@ -155,12 +168,13 @@ def package_root_qualifier(root: Path) -> str | None:
 
     Two package roots can bundle the same relative path, and ``package/<rel>``
     then names two files. The qualifier picks one root. It is a digest of the
-    root's canonical path, so an alias of a root shares its token, the token
-    survives restarts and unrelated installs, and it never carries ``:``, ``/``
-    or a glob character. ``None`` when the root cannot be canonicalised.
+    root's canonical path, so an alias of a root (its Windows extended-length
+    spelling included) shares its token, the token survives restarts and
+    unrelated installs, and it never carries ``:``, ``/`` or a glob character.
+    ``None`` when the root cannot be canonicalised.
     """
     try:
-        basis = os.fsencode(str(root.resolve()))
+        basis = os.fsencode(str(_path_identity(root)))
     except (OSError, RuntimeError, ValueError):
         return None
     return hashlib.blake2b(basis, digest_size=_PACKAGE_QUALIFIER_BYTES).hexdigest()
@@ -178,7 +192,7 @@ def resolved_skill_file(raw: object) -> Path | None:
         path = Path(str(raw))
         if path.is_dir():
             path = path / "SKILL.md"
-        return path.resolve()
+        return _path_identity(path)
     except (OSError, RuntimeError, ValueError):
         return None
 
@@ -200,7 +214,7 @@ def fold_package_keys(per_root: list[tuple[Path, dict[str, Path]]]) -> dict[str,
         distinct: dict[Path, tuple[Path, Path]] = {}
         for root, skill_md in copies:
             try:
-                distinct.setdefault(skill_md.resolve(), (root, skill_md))
+                distinct.setdefault(_path_identity(skill_md), (root, skill_md))
             except (OSError, RuntimeError):
                 continue
         if len(distinct) == 1:

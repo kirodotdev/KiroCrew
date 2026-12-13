@@ -93,6 +93,19 @@ describe('McpTab restructure', () => {
     expect(screen.getAllByRole('button', { name: 'Uninstall' })).toHaveLength(2)
   })
 
+  it('shows a cut-off command or URL in the tip on keyboard focus, never in a native title', async () => {
+    mockApi.mcpServers.mockResolvedValue([server('alpha'), { ...server('docs'), command: '', url: 'https://mcp.example.test/v1/mcp' }])
+    renderTab()
+    for (const text of ['alpha-cmd', 'https://mcp.example.test/v1/mcp']) {
+      const line = await screen.findByText(text)
+      expect(line).toHaveAttribute('title', '')
+      expect(line).toHaveAttribute('tabindex', '0')
+      fireEvent.focus(line)
+      expect(screen.getByRole('tooltip')).toHaveTextContent(text)
+      fireEvent.blur(line)
+    }
+  })
+
   it('badges a registry-managed remote server', async () => {
     mockApi.mcpServers.mockResolvedValue([{
       ...server('notion'),
@@ -146,11 +159,11 @@ describe('McpTab needs_auth status', () => {
     // the two facts that make the badge honest instead of alarming.
     expect(hint).toContain('atlassian')
     expect(hint).toContain('Kiro CLI')
-    expect(hint).toMatch(/cannot see the authorization/)
+    expect(hint).toMatch(/can't check it/)
     expect(badge).not.toHaveAttribute('title')
 
     fireEvent.click(trigger)
-    expect(await screen.findByText(/cannot see the authorization/i)).toBeInTheDocument()
+    expect(await screen.findByText(/can't check it/i)).toBeInTheDocument()
   })
 
   /**

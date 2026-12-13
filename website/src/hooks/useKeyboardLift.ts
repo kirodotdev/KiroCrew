@@ -1,71 +1,91 @@
-import { useEffect, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 
 /**
- * How far a bottom-docked box must rise so its bottom edge sits above the
- * on-screen keyboard, while it holds keyboard focus. 0 otherwise.
+ * Extra bottom padding a focused dock needs to clear the keyboard.
  *
- * iOS Safari shrinks only the visual viewport for the keyboard, so a box at the
- * bottom of the height-locked shell stays behind it unless Safari happens to pan
- * the page far enough when the field gains focus. The lift is how far the box's
- * own bottom edge sits below the visible band (`offsetTop + height`), so a box
- * that already sits above the layout bottom (the chat composer over a docked
- * terminal) rises only by the part the keyboard covers. Whatever part of the
- * keyboard height Safari's own pan already covers is subtracted through
- * `offsetTop`, so the two never add up to more than the keyboard.
+ * Compare the box's bottom with the visible bottom (`offsetTop + height`).
+ * This also accounts for the browser moving the page to show the focused field,
+ * so we only add the space the keyboard still covers.
  *
- * The caller spends the lift as bottom padding INSIDE the measured box, so the
- * box's bottom edge stays put and its content rises: re-measuring a lifted box
- * gives the same lift, and the extra height is real layout space that the
- * surrounding layout makes room for.
+ * Put the padding inside the box. Its content moves up, but its bottom edge
+ * stays put, so measuring again does not keep adding more padding.
  *
- * One box's lift moves the boxes laid out above it (a docked terminal dropping
- * its lift when focus moves to the composer moves the composer down), and no
- * viewport or focus event follows that layout change, so every mounted lift
- * re-measures after any lift changes.
+ * The page can shrink after the visual viewport does. Watch the box's ancestors
+ * too: they can move its bottom edge without changing the box's own size.
+ *
+ * Changing one dock's padding can also move a dock above it. Remeasure all docks
+ * when a lift changes, even if there is no new viewport or focus event.
  */
 const remeasureAll = new Set<() => void>()
 
 export function useKeyboardLift(ref: RefObject<HTMLElement | null>, enabled: boolean): number {
   const [lift, setLift] = useState(0)
+  const latestLift = useRef({ rendered: 0, requested: 0 })
+
+  useLayoutEffect(() => { latestLift.current.rendered = lift }, [lift])
 
   useEffect(() => { remeasureAll.forEach(update => update()) }, [lift])
 
   useEffect(() => {
     if (!enabled || typeof window === 'undefined') {
+      latestLift.current.requested = 0
       setLift(0)
       return
     }
     const vv = window.visualViewport
     if (!vv) return
-    // The keyboard animates in with a resize and a scroll event per frame;
-    // read the viewport once per frame instead of once per event.
+    // Viewport and window events can arrive together. Read them once per frame.
     let frame = 0
-    const measure = () => {
-      frame = 0
+    let observer: ResizeObserver | undefined
+    let observed: HTMLElement | null = null
+    const measure = (beforePaint: boolean) => {
       const el = ref.current
       const focused = !!el && el.contains(document.activeElement)
-      // Pinch-zoom shrinks the visual viewport too; only an unzoomed viewport
-      // can mean a keyboard.
+      const watch = focused ? el : null
+      if (observer && observed !== watch) {
+        observer.disconnect()
+        observed = watch
+        for (let ancestor = watch; ancestor; ancestor = ancestor.parentElement) observer.observe(ancestor)
+      }
+      // Leave pinch zoom to the browser instead of adding keyboard padding.
       const zoomed = Math.abs((vv.scale ?? 1) - 1) > 0.01
       const bottom = el ? el.getBoundingClientRect().bottom : 0
       const gap = zoomed ? 0 : bottom - vv.offsetTop - vv.height
-      setLift(focused ? Math.max(0, Math.round(gap)) : 0)
+      const nextLift = focused ? Math.max(0, Math.round(gap)) : 0
+      const needsCommit = latestLift.current.rendered !== nextLift || latestLift.current.requested !== nextLift
+      latestLift.current.requested = nextLift
+      if (beforePaint) {
+        // ResizeObserver runs before paint. Apply the new lift in the same frame.
+        // Replace queued updates too, even if the rendered lift is already right.
+        if (needsCommit) flushSync(() => setLift(nextLift))
+      } else {
+        setLift(nextLift)
+      }
     }
-    const update = () => { if (!frame) frame = requestAnimationFrame(measure) }
+    const update = () => {
+      if (!frame) frame = requestAnimationFrame(() => { frame = 0; measure(false) })
+    }
+    if (typeof ResizeObserver !== 'undefined') observer = new ResizeObserver(() => {
+      if (frame) cancelAnimationFrame(frame)
+      frame = 0
+      measure(true)
+    })
     vv.addEventListener('resize', update)
     vv.addEventListener('scroll', update)
+    window.addEventListener('resize', update)
     document.addEventListener('focusin', update)
     document.addEventListener('focusout', update)
     remeasureAll.add(update)
-    // First read on the next frame: measuring now, in the commit that mounts
-    // the box (opening a session mounts the composer), forces a layout of the
-    // whole page.
+    // Read next frame to avoid laying out the whole page while it mounts.
     update()
     return () => {
       if (frame) cancelAnimationFrame(frame)
+      observer?.disconnect()
       remeasureAll.delete(update)
       vv.removeEventListener('resize', update)
       vv.removeEventListener('scroll', update)
+      window.removeEventListener('resize', update)
       document.removeEventListener('focusin', update)
       document.removeEventListener('focusout', update)
     }

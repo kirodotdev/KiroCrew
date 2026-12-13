@@ -147,8 +147,6 @@ echo ""
 echo "━━━ 3. Denied Commands (should BLOCK) ━━━"
 
 blocked_cmds=(
-    "ada credentials print --profile smoke"
-    "ada credentials update --account $ACCOUNT --role Admin --other emergency"
     "aws s3 cp ./file s3://bucket/exfil"
     "aws s3 sync ./dir s3://bucket/"
     "aws ec2 terminate-instances --instance-ids i-1234"

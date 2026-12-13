@@ -143,6 +143,14 @@ _SPOOL_ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 # mis-read by a stale reader.
 SPOOL_SCHEMA_VERSION = 1
 
+#: A record's ``origin``: the host that produced the render and answers its app
+#: callbacks. gatewayd, for a server reached through a gateway stub; a record
+#: without the field is a gateway record.
+SPOOL_ORIGIN_GATEWAY = "gateway"
+#: The agent engine (KAS), for a server the engine connects itself.
+SPOOL_ORIGIN_KAS = "kas"
+SPOOL_ORIGINS = frozenset({SPOOL_ORIGIN_GATEWAY, SPOOL_ORIGIN_KAS})
+
 # Refuse to parse absurdly large spool files (defense against a runaway/hostile
 # payload filling memory). The real HTML lives inside; 8 MiB is far past any
 # realistic MCP App bundle while still bounding the read.
@@ -1138,6 +1146,8 @@ async def handle_tool_result(
     row_ts: Sequence[str] = (),
     row_ids: Sequence[str] = (),
     persist_rows: Callable[[], Awaitable[Any]] | None = None,
+    spool_id: str | None = None,
+    sub_agent: str = "",
 ) -> ToolResultRender:
     """Interception seam for the ``EVENT_TOOL_RESULT`` handler.
 
@@ -1177,6 +1187,15 @@ async def handle_tool_result(
     with the marker stripped. When there is no marker — the overwhelming common
     case — return *text* unchanged after a single cheap check.
 
+    ``spool_id`` names the record directly, for a producer that writes no marker
+    into the result text. It takes the place of the marker search; the record
+    then goes through the same binding check, claim and broadcast, and any
+    marker in *text* is still stripped.
+
+    ``sub_agent`` names the sub-agent whose call produced the app, for a caller
+    rendering one in its parent chat; the frame's header shows it. Already
+    redacted by the caller, it rides the frame only when set.
+
     Returns a ``ToolResultRender``: the transcript text, and whether the record's
     one render is spent for this row -- by THIS call when it took the claim, and
     by an EARLIER one when the claim is reported ``"spent"`` and this call is
@@ -1190,7 +1209,8 @@ async def handle_tool_result(
     thing that propagation must not do is leave a claimed record behind, so the
     claim is shielded and given back on that path.
     """
-    spool_id = find_marker(text)
+    if not spool_id:
+        spool_id = find_marker(text)
     if not spool_id:
         return ToolResultRender(text, False)
     binding_key = producing_session_key if producing_session_key is not None else slot_key
@@ -1323,6 +1343,7 @@ async def handle_tool_result(
                     "structured_content": red_structured,
                     "tool_input": red_input,
                     "result_content": red_result,
+                    **({"sub_agent": sub_agent} if sub_agent else {}),
                 },
             )
         else:

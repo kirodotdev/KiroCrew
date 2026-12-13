@@ -90,6 +90,7 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatSidebar from '../pages/ChatSidebar'
+import { waitForMenuFocusRestore } from './focusRestore'
 
 const SLOTS = [
   { key: 'k-a', title: 'Idle A', running: false, messages: 1 },
@@ -661,5 +662,6 @@ describe('ChatSidebar — Switch All Sessions effort', () => {
     expect(screen.queryByTestId('bulk-model-running-caveat')).toBeNull()
     fireEvent.click(screen.getByRole('option', { name: /sonnet-4\.7/ }))
     expect(screen.getByTestId('bulk-model-running-caveat')).toBeTruthy()
+    await waitForMenuFocusRestore()
   })
 })

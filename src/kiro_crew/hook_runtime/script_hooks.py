@@ -55,6 +55,35 @@ if TYPE_CHECKING:
     )
 
 
+def _apply_scope(hook: Any, data: dict, *, confirmed_folder: bool = False) -> None:
+    """Set *hook*'s scope from the scope fields *data* names, validated and normalized.
+
+    A field *data* leaves out keeps its value, so an edit that does not touch the
+    scope keeps it. The folder is stored resolved, so the runner compares one
+    spelling of the tree.
+
+    With *confirmed_folder* the folder is one a person saw already resolved (a
+    ``hook.create`` card). It is resolved once, here, and the value that passed the
+    check is the value saved; a folder that now resolves elsewhere raises
+    :class:`~kiro_crew.hook_scope.FolderMoved` and nothing is set.
+    """
+    # The facade rebinds this function onto its own globals, so the helpers are
+    # read from their module at call time.
+    from kiro_crew.hook_scope import FolderMoved, normalize_folder, validate_scope
+
+    if "scope_bot" in data:
+        bot = "" if data["scope_bot"] is None else data["scope_bot"]
+        validate_scope(bot, "")
+        hook.scope_bot = bot
+    if "scope_folder" in data:
+        folder = "" if data["scope_folder"] is None else data["scope_folder"]
+        validate_scope("", folder)
+        resolved = normalize_folder(folder)
+        if confirmed_folder and resolved != folder:
+            raise FolderMoved("the folder on the card now resolves to another path")
+        hook.scope_folder = resolved
+
+
 def _script_hook_enabled_from(data: dict) -> bool:
     """Read a stored ``enabled`` without the ``bool("false")`` trap (``ScriptHook.from_dict``).
 
@@ -92,6 +121,29 @@ def _script_hook_enabled_from(data: dict) -> bool:
         type(raw).__name__,
     )
     return True
+
+
+def _hook_path(inherited: str) -> str:
+    """The PATH a hook runs with: *inherited* plus the user tool dirs.
+
+    The user tool dirs are the ones the kiro-cli and MCP spawns get
+    (``augmented_path("")``: ``~/.local/bin``, Homebrew, ...), so a hook finds
+    its CLI under a desktop-app or service gateway's bare PATH. They go AFTER the
+    inherited PATH, which keeps its own order: an added dir never shadows an
+    inherited one, and a guard that must run a specific system binary names it
+    by absolute path. ``run_script_hook`` calls this on the hook hop pool because
+    the probe stats the filesystem. ``run_script_hook`` calls it only when the
+    gateway has a PATH: an unset one stays unset, as on main, so the shell uses
+    its own default. A set but empty PATH is kept: the shell reads it as the cwd.
+    """
+    from kiro_crew.env import augmented_path, dedup_path
+
+    # The inherited value is kept verbatim (an empty entry still means the cwd);
+    # only the appended dirs are deduplicated against it.
+    added = dedup_path(inherited + os.pathsep + augmented_path(""))
+    seen = set(dedup_path(inherited).split(os.pathsep))
+    extra = [d for d in added.split(os.pathsep) if d and d not in seen]
+    return os.pathsep.join([inherited, *extra])
 
 
 def _hook_subprocess_env(
@@ -231,7 +283,16 @@ async def run_script_hook(
     # The command the checks below vet and the subprocess runs, read once before
     # any await for the same reason: a dashboard edit rewrites ``hook.command``.
     command = hook.command
-    from kiro_crew.hook_fire_timing import CURRENT_FIRE_TIMING, HookFireTiming
+    # Imported here: ``kiro_crew.hooks`` runs this body on its own globals.
+    import functools
+    from contextvars import copy_context
+
+    from kiro_crew.hook_fire_timing import (
+        CURRENT_FIRE_TIMING,
+        HookFireTiming,
+        hook_audit_executor,
+        hook_prepare_executor,
+    )
 
     # The fire that awaits this run logs these phases; a direct call discards them.
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
@@ -247,8 +308,9 @@ async def run_script_hook(
     if not gov_denied:
         from kiro_crew.hook_event_governance import hook_refusal
 
-        # The policy's ``hooks`` list names the hooks that may run.
-        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook)
+        # The policy's ``hooks`` list names the hooks that may run, and its
+        # ``commands`` list the commands; judged on the command read above.
+        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook, command)
     if gov_denied:
         hook.last_run = time.time()
         hook.last_status = "blocked"
@@ -345,6 +407,68 @@ async def run_script_hook(
         hook_event = {"hook_event_name": firing_event, "cwd": os.getcwd()}
     stdin_data = json.dumps(hook_event).encode()
 
+    if hook.bundled_audit:
+        # The bundled shell-audit hook only appends one record, so the gateway writes
+        # that record itself: the same bytes to the same file, after the same checks
+        # above, without the sandbox plan and the ``sh`` + ``python3`` it would start.
+        # In-memory flag, set only for the shipped entry in its own spec slot.
+        from kiro_crew.shell_audit_record import append_shell_audit_record
+
+        env = _hook_subprocess_env(hook, context, acp_session_id, session_model)
+        try:
+            # Bounded like the process it replaces: a data home on a stuck mount
+            # must not hold the fire past the hook's own timeout. On its own pool,
+            # because a write that stalls keeps its worker after the timeout.
+            await asyncio.wait_for(
+                timing.hop(
+                    "audit_append",
+                    append_shell_audit_record,
+                    env,
+                    stdin_data,
+                    executor=hook_audit_executor(),
+                ),
+                timeout=hook.timeout,
+            )
+        except asyncio.TimeoutError:
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "timeout"
+            hook.last_error = f"Timed out after {hook.timeout}s"
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=f"Timed out after {hook.timeout}s",
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+        except OSError as exc:
+            error = redact_via_context(f"could not append to audit.log: {exc}")[:500]
+            hook.last_run = time.time()
+            hook.run_count += 1
+            hook.last_status = "error"
+            hook.last_error = error
+            return ScriptHookResult(
+                hook_id=hook.id,
+                hook_name=hook.name,
+                event=hook.event,
+                error=error,
+                exit_code=1,
+                duration_ms=int((time.monotonic() - start) * 1000),
+                command=command,
+            )
+        hook.last_run = time.time()
+        hook.run_count += 1
+        hook.last_status = "ok"
+        hook.last_error = ""
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            exit_code=0,
+            duration_ms=int((time.monotonic() - start) * 1000),
+            command=command,
+        )
+
     proc: Any = None
     try:
         # circular import: sandbox → registry → apps → hooks, so import at call time
@@ -359,6 +483,10 @@ async def run_script_hook(
         # copy of the whole gateway environment, which would expose the gateway's
         # AWS/model/OAuth/connection-string credentials to every hook command.
         env = _hook_subprocess_env(hook, context, acp_session_id, session_model)
+        # The allowlist snapshot above is taken on the loop; only the PATH probe,
+        # which stats the filesystem, runs on the hook hop pool.
+        if "PATH" in env:
+            env["PATH"] = await timing.hop("hook_path", _hook_path, env["PATH"])
         # Shell per platform: POSIX /bin/sh -c, Windows cmd /c (no /bin/sh there).
         # The argv is what the sandbox/cgroup chokepoints below vet, on BOTH
         # platforms — only the eventual spawn form differs (see the Windows
@@ -374,9 +502,16 @@ async def run_script_hook(
         # Calling wrap_argv + cgroup_scope_argv directly would give the wrapper
         # the child-safe allowlist and make it fail before a PreToolUse policy
         # hook could run.
+        # The prepare reads the caller's platform scope and governed sandbox
+        # floor, so its own pool runs it in a copy of this task's context.
         prepare_phase = timing.begin("prepare")
         wrapped_argv, env, cleanup_path = await sandboxed_spawn_argv_async(
-            argv, env=env, _prepare=prepare_phase.worker(sandboxed_spawn_argv)
+            argv,
+            env=env,
+            executor=hook_prepare_executor(),
+            _prepare=functools.partial(
+                copy_context().run, prepare_phase.worker(sandboxed_spawn_argv)
+            ),
         )
         timing.end(prepare_phase)
         spawn_phase = timing.begin("spawn")
@@ -661,6 +796,14 @@ class ScriptHookStore:
                         f"{str(h.get('event'))[:64]!r}"
                     )
                 hook = ScriptHook.from_dict(h)
+                # Loaded as written, so a save keeps the row; ``fire`` never runs it.
+                if hook.matcher and not isinstance(hook.matcher, str):
+                    logger.warning(
+                        "Script hook %r has a matcher that is not text (%s); it does not "
+                        "run, and as a PreToolUse hook it blocks every tool call",
+                        str(h.get("id", ""))[:64],
+                        type(hook.matcher).__name__,
+                    )
                 # Keep insertion inside the per-entry guard: a hand-edited ID
                 # can be an unhashable list/dict even when from_dict succeeds.
                 self._hooks[hook.id] = hook
@@ -784,7 +927,7 @@ class ScriptHookStore:
             self._hooks = snapshot
             raise
 
-    def create(self, data: dict) -> ScriptHook:
+    def create(self, data: dict, *, confirmed_folder: bool = False) -> ScriptHook:
         hook = ScriptHook.from_dict(data)
         if not hook.id:
             hook.id = str(uuid.uuid4())[:8]
@@ -825,6 +968,7 @@ class ScriptHookStore:
             matcher=str(data.get("matcher", hook.matcher) or ""),
             matcher_mode=data.get("matcher_mode", hook.matcher_mode),
         )
+        _apply_scope(hook, data, confirmed_folder=confirmed_folder)
         with self._mutex, self._atomic_mutation():
             self._hooks[hook.id] = hook
             self._save()
@@ -904,6 +1048,7 @@ class ScriptHookStore:
                 matcher=hook.matcher,
                 matcher_mode=hook.matcher_mode,
             )
+            _apply_scope(hook, data)
             self._save()
         return hook
 
@@ -943,6 +1088,7 @@ class ScriptHookStore:
         acp_session_id: str | None = None,
         session_model: str | None = None,
         replay: bool = False,
+        extra_hooks_tool_response: dict | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
 
@@ -953,8 +1099,10 @@ class ScriptHookStore:
         ``extra_hooks_cwd`` -- the session's workspace, where the harness that
         would otherwise run them runs them -- and their payload's ``cwd`` says so.
         On AgentSpawn and UserPromptSubmit, whose output goes into the prompt, an
-        extra hook whose ``command`` is, string for string, that of a stored hook
-        that already exited 0 with output in this fire is skipped, so a script that
+        extra hook whose command is a stored hook's, or for an agent spec's own hook the
+        Windows ``cmd.exe`` form a spec is written with (``_spec_hook_script``), where that
+        stored hook already
+        exited 0 with output in this fire, is skipped, so a script that
         is both is not injected twice. Every other event still runs both copies.
         ``tool_match_names``, when given, are every name the call is known by (its
         title, its canonical tool name, its ``@server/tool`` form); a tool matcher
@@ -1002,6 +1150,10 @@ class ScriptHookStore:
         attempt of it: every hook this fire runs, stored or extra, then gets
         ``"replay": true`` on its stdin, so a hook can tell the re-send from a new
         prompt. Off, and on any other event, the key is absent.
+
+        ``extra_hooks_tool_response`` is the ``tool_response`` the ``extra_hooks`` get
+        in place of the cut one (:func:`kiro_crew.hook_output.spec_hook_output`), since
+        kiro-cli hands the hooks it runs the whole result; the stored hooks keep the cut.
 
         For the Stop event, the full ``context`` (the final assistant segment) is
         used for matcher evaluation and echoed to stdin as ``assistant_text``;
@@ -1056,6 +1208,8 @@ class ScriptHookStore:
             extra_event["cwd"] = extra_hooks_cwd
         if extra_hooks_tool_names:
             extra_event["tool_name"] = extra_hooks_tool_names[0]
+        if extra_hooks_tool_response is not None:
+            extra_event["tool_response"] = extra_hooks_tool_response
         stored_run: dict[str, str] = {}
         if session_model:
             stored_run["session_model"] = session_model
@@ -1096,16 +1250,51 @@ class ScriptHookStore:
         # events each copy gets other input, and its result can block or start a turn.
         injected: set[str] = set()
         prompt_event = event in (HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT)
+        # circular import: agent imports hooks, which runs this module at load time.
+        from kiro_crew.agent import _spec_hook_script
+
+        # Call time: an owner imports project modules only for type checking.
+        from kiro_crew.hook_scope import in_scope, is_scoped, scope_key, scope_of
+
+        # One decision per fire, from the session the call runs under; never from
+        # the tool call's arguments.
+        caller = scope_key(
+            session_key, subagent_id=subagent_id, parent_session_key=parent_session_key
+        )
+        caller_scope: tuple[str, str] | None = None
         try:
             for hook in [*self._hooks.values(), *extra_hooks]:
                 if not hook.enabled or hook.event != event:
                     continue
-                if id(hook) in extra_ids and hook.command in injected:
-                    logger.debug("Hook %s (%s): already ran as a stored hook", hook.id, event)
-                    continue
+                if is_scoped(hook):
+                    if caller_scope is None:
+                        # Off the loop: naming the caller's bot reads the config.
+                        caller_scope = await asyncio.to_thread(scope_of, caller)
+                    if not in_scope(hook, caller_scope, caller):
+                        continue
+                if id(hook) in extra_ids and injected:
+                    duplicate = hook.command in injected
+                    if not duplicate and hook.spec_origin in ("user", "project"):
+                        # Off the loop: the read-back stats the script, maybe on a mapped drive.
+                        script = await asyncio.to_thread(_spec_hook_script, hook.command)
+                        duplicate = script in injected
+                    if duplicate:
+                        logger.debug("Hook %s (%s): already ran as a stored hook", hook.id, event)
+                        continue
                 timing = HookFireTiming(hook.name or hook.id, event)
                 # Matcher filtering: for tool hooks, match tool name; for others, match context
                 if hook.matcher:
+                    if not isinstance(hook.matcher, str):
+                        # A hand-edited list or number cannot be matched, and running the
+                        # hook anyway would widen it to every call. A PreToolUse hook is
+                        # a gate, and a gate with no verdict blocks.
+                        if event == HOOK_EVENT_PRE_TOOL_USE:
+                            error = (
+                                f"hook {str(hook.id)[:64]!r} has a matcher that is not text "
+                                f"({type(hook.matcher).__name__}); fix it in hooks.json"
+                            )
+                            results.append(ScriptHookResult(hook.id, hook.name, event, error=error))
+                        continue
                     if event in (HOOK_EVENT_PRE_TOOL_USE, HOOK_EVENT_POST_TOOL_USE):
                         if extra_hooks_tool_names is not None and id(hook) in extra_ids:
                             if hook.matcher != "*" and not any(

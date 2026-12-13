@@ -29,6 +29,7 @@ from typing import Any
 
 from kiro_crew.security import redact_credentials
 from kiro_crew.slack.code_channels.models import (
+    MAX_TITLE_CHARS,
     ChannelInfo,
     CodeChannelApiError,
     CodeChannelRequestError,
@@ -251,10 +252,17 @@ class CodeChannelsClient:
         await self._call("agents.conversations.setProperties", body)
 
     async def list_views(self, channel_id: str) -> list[dict[str, Any]]:
-        """``agents.conversations.listViews``: every view tab (at most five)."""
+        """``agents.conversations.listViews``: every view of every type.
+
+        Slack lists them in ``session_views``; its older ``views`` list holds html
+        views only (no pull request, Block Kit or canvas view) and is read only
+        when the answer carries no ``session_views``.
+        """
         _check_id(channel_id, "channel_id")
         data = await self._call("agents.conversations.listViews", {"channel_id": channel_id})
-        views = data.get("views")
+        views = data.get("session_views")
+        if not isinstance(views, list):
+            views = data.get("views")
         return [v for v in views if isinstance(v, dict)] if isinstance(views, list) else []
 
     async def set_diff_view(
@@ -335,6 +343,12 @@ def parse_channel_info(channel_id: str, raw: Any) -> ChannelInfo:
             channel.get("is_archived") if isinstance(channel.get("is_archived"), bool) else None
         ),
         mpim=channel.get("is_mpim") if isinstance(channel.get("is_mpim"), bool) else None,
+        session_status=(
+            str(session.get("status"))
+            if session.get("status") in ("active", "processing", "suspended", "closed")
+            else ""
+        ),
+        session_title=str(session.get("title") or "")[:MAX_TITLE_CHARS],
     )
 
 

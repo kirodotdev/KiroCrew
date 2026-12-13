@@ -56,8 +56,8 @@ def _app_resource_root(app_name: str) -> Path:
     Delegates to :func:`shipped_builtin_app_root` rather than deriving the
     directory from the name. That primitive matches on the shipped manifest's own
     ``name`` field after ``resolve(strict=True)`` + containment, so it also
-    handles the hyphen/underscore convention (`auto-research` ships as
-    `builtins/auto_research`) without a normalising step here, and the path comes
+    handles the hyphen/underscore convention (`dev-fleet` ships as
+    `builtins/dev_fleet`) without a normalising step here, and the path comes
     from a directory listing rather than from the input. Same resolution the
     lifecycle hook loader uses, so the two cannot disagree about where an app is.
     """

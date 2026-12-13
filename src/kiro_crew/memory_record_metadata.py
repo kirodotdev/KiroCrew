@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -176,6 +177,14 @@ _SCHEMA_OBJECTS: tuple[tuple[str, str], ...] = (
             created_at TEXT NOT NULL)""",
     ),
     (
+        # One token per life of a record. A fact deleted and later saved again
+        # under the same key keeps its id; the token is what tells the two lives
+        # apart, so a pin taken on the first never resolves to the second.
+        "memory_record_incarnation",
+        """CREATE TABLE IF NOT EXISTS memory_record_incarnation (
+            record_id TEXT PRIMARY KEY, token TEXT NOT NULL)""",
+    ),
+    (
         "idx_memory_revision_record",
         "CREATE INDEX IF NOT EXISTS idx_memory_revision_record "
         "ON memory_revisions(record_id, id)",
@@ -276,6 +285,65 @@ def get_record_metadata(db: sqlite3.Connection, record_id: str) -> dict:
     result = dict(zip((column[0] for column in cursor.description), row))
     result["email_addresses"] = json.loads(result["email_addresses"])
     return result
+
+
+#: The statement that creates the incarnation table, for an open path that admits
+#: writes but does not run :func:`ensure_schema` (an existing member database).
+INCARNATION_TABLE_SQL = dict(_SCHEMA_OBJECTS)["memory_record_incarnation"]
+
+
+def _new_life_id() -> str:
+    """A fresh random id for one life of a record. Tests that compare two runs byte
+    for byte replace it with a seeded source."""
+    return secrets.token_hex(8)
+
+
+def has_incarnation_table(db: sqlite3.Connection) -> bool:
+    """Whether *db* keeps life ids at all; a store without the table cannot pin."""
+    return bool(
+        db.execute("SELECT 1 FROM sqlite_schema WHERE name='memory_record_incarnation'").fetchone()
+    )
+
+
+def assign_life(db: sqlite3.Connection, record_id: str) -> str:
+    """The life id of *record_id*, minting one for a record that has none. The caller commits."""
+    db.execute(
+        "INSERT OR IGNORE INTO memory_record_incarnation (record_id, token) VALUES (?, ?)",
+        (record_id, _new_life_id()),
+    )
+    return incarnation_of(db, record_id)
+
+
+def _begin_life(db: sqlite3.Connection, record_id: str, token: str) -> None:
+    """Record *token* as the id of *record_id*'s current life.
+
+    Minted at insert and at revival, kept by every edit, and copied with the
+    database into a backup, so a restored backup cannot give a later, unrelated
+    record the id an old pin holds.
+    """
+    try:
+        db.execute(
+            "INSERT OR REPLACE INTO memory_record_incarnation (record_id, token) VALUES (?, ?)",
+            (record_id, token),
+        )
+    except sqlite3.OperationalError as exc:
+        # A database opened on a path that could not add the table: the write
+        # still lands, and a pin on this record reads it as a token-less life.
+        if "no such table" not in str(exc):
+            raise
+        logger.warning("memory metadata: no incarnation table; life id not kept for %s", record_id)
+
+
+def incarnation_of(db: sqlite3.Connection, record_id: str) -> str:
+    """The token of *record_id*'s current life, or ``""`` for a record whose life began
+    before tokens were kept (or that has no metadata row). Reads only."""
+    try:
+        row = db.execute(
+            "SELECT token FROM memory_record_incarnation WHERE record_id = ?", (record_id,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return ""
+    return str(row[0]) if row else ""
 
 
 def _timestamp(value: Any, field: str) -> str:
@@ -568,6 +636,10 @@ def sync_record(
             f"VALUES ({', '.join('?' for _ in columns)})",
             values,
         )
+    if current["status"] == "active" and old.get("status", "") != "active":
+        # A new life gets a new random id; an undelete keeps the life it had.
+        if operation != "restore" or not incarnation_of(db, record_id):
+            _begin_life(db, record_id, _new_life_id())
     _append_revision(
         db,
         record_id=record_id,
@@ -585,7 +657,12 @@ def sync_record(
         limit_v1_accepted_history(db, record_id)
     if db.execute("SELECT 1 FROM sqlite_schema WHERE name='member_database'").fetchone():
         # The index is published in the same transaction as content and revisions.
-        db.execute("DELETE FROM memory_fts WHERE path=?", (record_id,))
+        # By rowid through memory_schema.MEMBER_FTS_PATH_INDEX_SQL: `path` is UNINDEXED.
+        db.execute(
+            "DELETE FROM memory_fts WHERE rowid IN "
+            "(SELECT id FROM memory_fts_content WHERE c0=?)",
+            (record_id,),
+        )
         if after and not after.get("is_deleted") and current["status"] == "active":
             body = " ".join(str(after.get(key) or "") for key in ("key", "text", "value_json"))
             db.execute("INSERT INTO memory_fts (path,content) VALUES (?,?)", (record_id, body))

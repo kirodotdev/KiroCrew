@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from kiro_crew.messaging.approval import INPUT_HIDDEN
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
 from kiro_crew.webex.client import WEBEX_MAX_TEXT
 from kiro_crew.webex.renderer import _STATUS_EDIT_BUDGET, WebexRenderer
@@ -730,3 +731,75 @@ class TestApprovalCardToolLabel:
         text, prompt = await self._card_and_prompt("mcp__server__fs_write")
         assert text == '"mcp__server__fs_write"'
         assert "`mcp__server__fs_write`" in prompt
+
+
+class TestApprovalPromptArguments:
+    """The approval prompt shows the request's own arguments, in the text and the card.
+
+    A card-capable client may show the card alone, so both carry them: a code block
+    in the text, a monospace ``TextRun`` (which renders no markdown) on the card. An
+    input that cannot be shown exactly as the tool gets it becomes the notice, and a
+    request with no input gets the prompt it always had.
+    """
+
+    _ASK = "🔐 Approve `email_send`?"
+    _REPLY = "Reply **1** to approve or **2** to deny."
+
+    @staticmethod
+    async def _prompt(tool_input: str, identity: tuple[str, str] = ("", "")) -> tuple[str, list]:
+        c = FakeClient()
+        r = WebexRenderer(c, "ROOM", WEBEX_CAPABILITIES, mint_approval_nonce=lambda rid: "N")
+        r.prompt_mcp_identity = identity
+        await r.on_prompt_choice(
+            [{"label": "yes"}], "rq", tool_title="email_send", tool_input=tool_input
+        )
+        ((_room, text, kw),) = c.sent_full
+        return text, kw["attachments"][0]["content"]["body"]
+
+    @staticmethod
+    def _card_input(body: list) -> str:
+        (block,) = [b for b in body if b["type"] == "RichTextBlock"]
+        (run,) = block["inlines"]
+        assert run["type"] == "TextRun" and run["fontType"] == "Monospace"
+        return run["text"]
+
+    @pytest.mark.asyncio
+    async def test_the_arguments_are_shown_as_written(self) -> None:
+        args = '{"to": "ops@example.com",\n  "body": "see  https://x.example/a"}'
+        text, body = await self._prompt(args)
+        assert text == f"{self._ASK}\n```\n{args}\n```\n\n{self._REPLY}"
+        shown = self._card_input(body)
+        # Word joiners break the URL's separators on the card and read as nothing.
+        assert "://" not in shown and shown.replace("\u2060", "") == args
+
+    @pytest.mark.asyncio
+    async def test_a_fence_or_mention_in_the_input_cannot_form(self) -> None:
+        args = "```\n<@all> done\n```"
+        text, body = await self._prompt(args)
+        assert text.count("```") == 2 and "<@all>" not in text
+        assert f"```\n{args}\n```" in text.replace("\u200b", "")
+        assert self._card_input(body) == args
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "args", ["rm \u202e-rf x", f"echo {_SPLIT_TOKEN}"], ids=["bidi-override", "split-token"]
+    )
+    async def test_an_input_that_cannot_be_shown_exactly_is_hidden(self, args: str) -> None:
+        text, body = await self._prompt(args)
+        assert text == f"{self._ASK}\n{INPUT_HIDDEN}\n\n{self._REPLY}"
+        assert [b.get("text") for b in body][2:] == [INPUT_HIDDEN]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args", ["", " \n\t"])
+    async def test_no_input_leaves_the_prompt_unchanged(self, args: str) -> None:
+        text, body = await self._prompt(args)
+        assert text == f"{self._ASK}\n\n{self._REPLY}"
+        assert [b["text"] for b in body] == ["Approve this tool?", "email_send"]
+
+    @pytest.mark.asyncio
+    async def test_a_long_input_is_cut_and_the_reply_line_survives(self) -> None:
+        text, body = await self._prompt("😀" * 3000, identity=("m" * 300, "t" * 300))
+        cut = "😀" * 899 + "…"
+        assert f"```\n{cut}\n```\n\n{self._REPLY}" in text
+        assert text.endswith(self._REPLY) and len(text.encode()) <= WEBEX_MAX_TEXT
+        assert self._card_input(body) == cut

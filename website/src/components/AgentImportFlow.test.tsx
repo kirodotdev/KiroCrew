@@ -7,11 +7,13 @@ import type {
   AgentImportScanResponse,
 } from '../api/client'
 import { api, ApiError } from '../api/client'
+import { CONFIG_UNREADABLE_URL, FILE_PENDING_REVIEW_URL, filePendingReviewMessage } from '../api/apiError'
 import { renderWithProviders } from '../test/helpers'
 import { namedCeiling } from '../test/namedCeiling'
 import AgentImportFlow, { skipReasonText } from './AgentImportFlow'
 import { i18next } from '../i18n/all'
 import { LocalOverlayRoot } from './overlayRoot'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 // Spread the real module rather than replacing it: the component branches on
 // `error instanceof ApiError`, which needs the real class identity.
@@ -116,6 +118,9 @@ async function startImport() {
   await goToReview()
   await userEvent.click(screen.getByRole('button', { name: 'Import selected' }))
 }
+
+const unreadable = () => new ApiError(500, 'failed to read config file', JSON.stringify({ error: 'failed to read config file', code: 'config_unreadable' }))
+const pendingReview = () => new ApiError(409, 'settings file changed', JSON.stringify({ error: 'settings file changed', code: 'file_pending_review' }))
 
 describe('AgentImportFlow', () => {
   beforeEach(() => {
@@ -332,6 +337,47 @@ describe('AgentImportFlow', () => {
     expect(button.textContent).toBe('Importing')
   })
 
+  it.each([
+    { name: 'flyout', priority: ESCAPE_PRIORITY.flyout },
+    { name: 'list menu', priority: ESCAPE_PRIORITY.menu },
+  ])('one Escape skips all and leaves the $name open under it alone', async ({ priority }) => {
+    // A lower layer open before the chapter, as the sidebar flyout or a list
+    // menu registers one (#25202).
+    mockSuccessfulRequests()
+    const log: string[] = []
+    const onSkipAll = vi.fn()
+    function Below() {
+      useEscapeLayer(true, () => { log.push('below'); return 'take' }, priority)
+      return null
+    }
+    renderWithProviders(<><Below /><AgentImportFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} /></>)
+    await screen.findByRole('dialog', { name: 'Import agent setup' })
+
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    await waitFor(() => expect(onSkipAll).toHaveBeenCalledTimes(1))
+    expect(log).toEqual([])
+  })
+
+  it('leaves a press from inside another dialog in front, or one that ends IME composition, alone', async () => {
+    mockSuccessfulRequests()
+    const onSkipAll = vi.fn()
+    const foreign = vi.fn()
+    renderWithProviders(
+      <>
+        <AgentImportFlow initialOpen onComplete={vi.fn()} onSkipAll={onSkipAll} />
+        {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- test harness listener only */}
+        <div role="dialog" aria-label="foreign" onKeyDown={e => { if (e.key === 'Escape') foreign() }}>
+          <input aria-label="foreign field" />
+        </div>
+      </>,
+    )
+    await screen.findByRole('dialog', { name: 'Import agent setup' })
+    expect(fireEvent.keyDown(screen.getByRole('textbox', { name: 'foreign field' }), { key: 'Escape' })).toBe(true)
+    expect(foreign).toHaveBeenCalledTimes(1)
+    expect(fireEvent.keyDown(document.body, { key: 'Escape', isComposing: true })).toBe(true)
+    expect(onSkipAll).not.toHaveBeenCalled()
+  })
+
   it('treats Escape as "Skip all", not "Skip import"', async () => {
     mockSuccessfulRequests()
     const onComplete = vi.fn()
@@ -347,6 +393,7 @@ describe('AgentImportFlow', () => {
     // chapters (and route through the mandatory Privacy chapter) rather than
     // continue into Customize as a plain "Skip import" would.
     await waitFor(() => expect(onSkipAll).toHaveBeenCalledTimes(1))
+    expect(onSkipAll).toHaveBeenCalledWith('skip')
     expect(onComplete).not.toHaveBeenCalled()
   })
 
@@ -443,6 +490,38 @@ describe('AgentImportFlow', () => {
     expect(onComplete).not.toHaveBeenCalled()
     resolveState?.({ ok: true })
     await waitFor(() => expect(onComplete).toHaveBeenCalledOnce())
+    expect(onComplete).toHaveBeenCalledWith('done')
+  })
+
+  it('ends as done when an import ran, even if a later scan finds nothing and the chapter closes by itself', async () => {
+    mockSuccessfulRequests()
+    const onComplete = vi.fn()
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={onComplete} />)
+
+    await startImport()
+    await screen.findByText('Import complete')
+    vi.mocked(api.onboardingImportScan).mockResolvedValue({ sources: [], skipped: [], merge_only: true })
+    await userEvent.click(screen.getByRole('button', { name: 'Import another' }))
+
+    await waitFor(() => expect(onComplete).toHaveBeenCalledOnce())
+    expect(onComplete).toHaveBeenCalledWith('done')
+  })
+
+  it('starts a new opening with no import run', async () => {
+    mockSuccessfulRequests()
+    const onComplete = vi.fn()
+    const { rerender } = renderWithProviders(<AgentImportFlow initialOpen onComplete={onComplete} />)
+    await startImport()
+    await screen.findByText('Import complete')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(onComplete).toHaveBeenLastCalledWith('done'))
+
+    rerender(<AgentImportFlow initialOpen={false} onComplete={onComplete} />)
+    rerender(<AgentImportFlow initialOpen onComplete={onComplete} />)
+    await screen.findByRole('heading', { name: 'Choose sources' })
+    await userEvent.click(screen.getByRole('button', { name: 'Skip import' }))
+
+    await waitFor(() => expect(onComplete).toHaveBeenLastCalledWith('skip'))
   })
 
   it('keeps state errors visible and does not complete until retry succeeds', async () => {
@@ -512,6 +591,8 @@ describe('AgentImportFlow', () => {
       expect(onComplete).toHaveBeenCalledOnce()
       expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument()
     }, namedCeiling('AUTO_COMPLETE_CLOSED', 5000))
+    // The host is told the chapter passed by itself.
+    expect(onComplete).toHaveBeenCalledWith('empty')
   })
   // The scan runs because the user asked for it (Settings, Import from another
   // agent), not because first run reached the chapter. First run ends the chapter
@@ -549,6 +630,7 @@ describe('AgentImportFlow', () => {
       await userEvent.click(screen.getByRole('button', { name: 'Skip import' }))
 
       await waitFor(() => expect(onComplete).toHaveBeenCalledOnce())
+      expect(onComplete).toHaveBeenCalledWith('skip')
       expect(api.onboardingImportState).toHaveBeenCalledOnce()
       expect(api.onboardingImportState).toHaveBeenCalledWith({ completed: true })
     })
@@ -657,6 +739,43 @@ describe('AgentImportFlow', () => {
     expect(screen.queryByRole('dialog', { name: 'Import agent setup' })).not.toBeInTheDocument()
     // Leaving is local: no further write is attempted on the way out.
     expect(api.onboardingImportState).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['config_unreadable', unreadable, "config.json can't be read, so setup couldn't be marked done.", 'Open the note in Notifications', CONFIG_UNREADABLE_URL],
+    ['file_pending_review', pendingReview, null, 'Review the change', FILE_PENDING_REVIEW_URL],
+  ] as const)('a %s refusal of Skip import says why and links the place to fix it, in a new tab', async (_code, refusal, sentence, linkName, href) => {
+    mockSuccessfulRequests()
+    vi.mocked(api.onboardingImportState).mockRejectedValue(refusal())
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={vi.fn()} />)
+    await screen.findByRole('heading', { name: 'Choose sources' })
+    await userEvent.click(screen.getByRole('button', { name: 'Skip import' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(sentence ?? filePendingReviewMessage())
+    expect(alert).not.toHaveTextContent('Could not save onboarding state')
+    const link = within(alert).getByRole('link', { name: linkName })
+    expect(link).toHaveAttribute('href', href)
+    expect(link).toHaveAttribute('target', '_blank')
+    // The way out stays beside it.
+    expect(within(alert).getByRole('button', { name: 'Close setup for now' })).toBeEnabled()
+  })
+
+  it('after a finished import, an unreadable config.json says only the done mark failed and the items are kept', async () => {
+    mockSuccessfulRequests()
+    vi.mocked(api.onboardingImportState).mockRejectedValue(unreadable())
+    renderWithProviders(<AgentImportFlow initialOpen onComplete={vi.fn()} />)
+
+    await startImport()
+    await screen.findByText('Import complete')
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent("config.json can't be read, so setup couldn't be marked done.")
+    expect(alert).toHaveTextContent('Your imported items are kept.')
+    // Not the settings line: the import was written, so "nothing was saved" is false.
+    expect(alert).not.toHaveTextContent('nothing was saved')
+    expect(within(alert).getByRole('link', { name: 'Open the note in Notifications' })).toHaveAttribute('href', CONFIG_UNREADABLE_URL)
   })
 
   it('lets a finished import continue when only the completed flag failed to save', async () => {

@@ -45,6 +45,9 @@ from kiro_crew.autonudge_service.model import (
     RUNTIME_BUDGET_REASON,
     SERVICE_SHUTTING_DOWN_MESSAGE,
     STOP_SENTINEL_REASON,
+    UNVERIFIED_ROW_HOLD_DETAIL,
+    UNVERIFIED_ROW_REASON,
+    UNVERIFIED_WATCH_HOLD_DETAIL,
     AutoNudgeStaleBaseline,
     MonitorUpdateConflict,
     NudgeAdmissionReason,
@@ -54,6 +57,7 @@ from kiro_crew.autonudge_service.model import (
     _stopped_row_is_replaceable,
     budget_elapsed,
     cap_reached,
+    is_app_stop_marker,
     is_structured_monitor_loop,
     new_goal_token,
     reason_in,
@@ -398,6 +402,16 @@ async def _add_unserialized(
                 and not displaces_default
                 and not _stopped_row_is_replaceable(existing)
             ):
+                if existing.stopped_reason == UNVERIFIED_ROW_REASON:
+                    hold_detail = (
+                        UNVERIFIED_WATCH_HOLD_DETAIL
+                        if is_structured_monitor_loop(existing)
+                        else UNVERIFIED_ROW_HOLD_DETAIL
+                    )
+                    raise MonitorUpdateConflict(
+                        "the session's automation is held stopped (stop reason: "
+                        f"{UNVERIFIED_ROW_REASON}): {hold_detail}"
+                    )
                 # Owner ruling (option A): only system-imposed stops are
                 # re-armable. A stop recorded FOR a consumer — a research
                 # tombstone, a manual pause, a user stop, session-close
@@ -953,8 +967,9 @@ async def _update_unserialized(
             loop.max_cycles = max(0, int(max_cycles))
         if max_runtime_secs is not None:
             loop.max_runtime_secs = max(0, int(max_runtime_secs))
-        #: Set when ``active=True`` reached a FINISHED row, or a row with an
-        #: unreadable stored bound, and was declined.
+        #: Set when ``active=True`` reached a FINISHED row, a row with an
+        #: unreadable stored bound, or a row held for the owner's review, and was
+        #: declined.
         refused_revival = False
         if active is not None:
             if (
@@ -1008,6 +1023,28 @@ async def _update_unserialized(
                     unreadable_bound_field(loop),
                 )
                 refused_revival = True
+            elif (
+                active
+                and not loop.active
+                and loop.stopped_reason == UNVERIFIED_ROW_REASON
+                and not fresh_run
+            ):
+                # Loaded stopped because the gateway did not commit the stored row:
+                # only a resume through the dashboard route (``fresh_run``) re-arms it,
+                # never an in-process app reconciler or an agent's update.
+                logger.info(
+                    "AutoNudge: loop %s is held for the owner's review — not reviving it",
+                    loop.id,
+                )
+                refused_revival = True
+            elif not active and not loop.active and loop.stopped_reason == UNVERIFIED_ROW_REASON:
+                # Any later stop keeps the hold: a reason over it would hand the
+                # revival back to a plain ``active=True`` caller.
+                logger.info(
+                    "AutoNudge: loop %s stays held for the owner's review on a %s stop",
+                    loop.id,
+                    stopped_reason or MANUAL_STOP_REASON,
+                )
             # TERMINAL-TRANSITION ATOMICITY: a bound-tagged deactivation (the timer's
             # cycle_cap / runtime_budget, with stopped_reason) must never OVERWRITE one
             # that landed first, or a user pause just before it becomes budget-revivable.
@@ -1045,6 +1082,16 @@ async def _update_unserialized(
                     "AutoNudge: loop %s keeps its %s stop on reasonless inactive update",
                     loop.id,
                     loop.stopped_reason,
+                )
+            elif not active and not loop.active and is_app_stop_marker(loop.stopped_reason):
+                # An app's own marker (``app:<name>:<marker>``) is its durable verdict on
+                # why the loop stopped, and the app reads it back instead of reviving the
+                # loop. A later stop of the stopped loop, reasoned or not and whoever
+                # sends it, is not a new transition, so it never writes over the marker.
+                logger.info(
+                    "AutoNudge: loop %s keeps its app stop marker on a %s stop",
+                    loop.id,
+                    stopped_reason or MANUAL_STOP_REASON,
                 )
             elif reason_in(stopped_reason, _KEPT_STOP_REASONS) and not active and not loop.active:
                 # A bound or the stop file landing on a loop already inactive --
@@ -1175,6 +1222,10 @@ async def _update_unserialized(
                 # Same restore for the floor claim.
                 self._pending_floor_tick.add(loop.id)
             raise
+        if not loop.active:
+            # A deactivation owes nothing, even when a person's message already
+            # retired the timer: a revive starts a fresh countdown.
+            self._boot_replays.discard(loop_id)
         # Re-arm the timer with the new settings — but NEVER while its
         # callback is mid-fire. Cancelling a firing timer cancels the
         # in-flight turn itself (channel loops run the turn inline in
@@ -1191,7 +1242,8 @@ async def _update_unserialized(
                 loop.id,
             )
         else:
-            self._cancel_timer(loop_id)
+            # New settings replace the timer, not the cycle; only a pause drops an owed wake.
+            self._cancel_timer(loop_id, drop_claims=not loop.active, owe_push=loop.active)
             # Arm only when a schedule exists (deadline set) or this update
             # REVIVED the loop (fresh full countdown for a paused loop —
             # nothing else will arm it). An active loop with a cleared

@@ -9,14 +9,15 @@ import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 /**
  * Staged session references, rendered in the composer as chips.
  *
- * Deliberately mirrors `FilePreviewStrip`'s container geometry (same padding,
- * top border, chrome tint, single scrolling row) so a staged session reads as
- * the same class of thing as a staged attachment rather than a second,
- * differently-styled mechanism. Like attachments, the chip is a real element
- * ABOVE the textarea — not a token painted inside it. A `<textarea>` cannot
- * render styled inline children, which is why the collapsed-paste chip has to
- * fake itself with a transparent mirror layer; a chip strip has no such limit
- * and can carry an icon and a secondary line.
+ * Deliberately mirrors `FilePreviewStrip`'s container geometry (same side
+ * padding, top border, chrome tint, single scrolling row) so a staged session
+ * reads as the same class of thing as a staged attachment rather than a second,
+ * differently-styled mechanism. The tray's extra top padding is room for its
+ * tiles' corner buttons, which these chips do not have. Like attachments, the
+ * chip is a real element ABOVE the textarea — not a token painted inside it.
+ * A `<textarea>` cannot render styled inline children, which is why the
+ * collapsed-paste chip has to fake itself with a transparent mirror layer; a
+ * chip strip has no such limit and can carry an icon and a secondary line.
  *
  * The composer reserves space for this strip by MEASURING it (`rootRef`, wired
  * to `useMeasuredHeight` in chat-input/sizing.ts) rather than by predicting its

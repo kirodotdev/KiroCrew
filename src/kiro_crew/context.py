@@ -31,6 +31,7 @@ import asyncio
 import functools
 import hashlib  # noqa: F401 - kept bound on the facade
 import inspect
+import itertools
 import json  # noqa: F401 - kept bound on the facade
 import logging
 import os  # noqa: F401 - kept bound on the facade
@@ -73,6 +74,7 @@ from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
 from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import aws_access as _aws_access  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import budget as _budgets  # noqa: F401 - loaded eagerly
+from kiro_crew.context_assembly import cancelled_turn_rows as _cancelled_turn_rows
 from kiro_crew.context_assembly import delivery_records as _delivery_records
 from kiro_crew.context_assembly import inclusion as _inclusion  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import markers as _markers  # noqa: F401 - loaded eagerly
@@ -93,6 +95,7 @@ from kiro_crew.context_assembly.agent_spec import (  # noqa: F401
     _read_include_crew_context,
     _read_prompt_file,
     steering_target_admissible,
+    steering_target_refusal,
 )
 from kiro_crew.context_assembly.budget import (  # noqa: F401
     _COMPRESSED_HISTORY_CAP,
@@ -415,12 +418,65 @@ def release_cached_memory_store(name: str) -> None:
         if memory.vector_store is not None:
             vectors[id(memory.vector_store)] = memory.vector_store
         memory.vector_store = None
+    _clear_released_caches(memory, lessons)
+    for store in vectors.values():
+        store.close()
+
+
+def _clear_released_caches(memory: MemoryStore | None, lessons: LessonStore | None) -> None:
+    """Drop the read caches of stores just popped from the module caches."""
+    if memory is not None:
         memory._invalidate_history_cache()
     if lessons is not None:
         with lessons._lock:
             lessons._cache = None
-    for store in vectors.values():
-        store.close()
+
+
+_workspace_config_sub: "live.Subscription | None" = None
+
+
+async def forget_moved_workspace_stores(change: "live.ConfigChange") -> None:
+    """Drop the ``ws:`` stores of every workspace whose folder changed or that was removed.
+
+    The next ``get_memory_for`` / ``get_lessons_for`` opens the new folder. The
+    shared global vector store stays open: a ``ws:`` store only borrows it.
+    Read from ``change.changed``, never by comparing ``old`` with ``new``: a
+    retry of a failed apply hands over one snapshot as both. A bare
+    ``workspaces`` path names no workspace, so it drops them all. Off-loop,
+    because ``_stores_lock`` is held while a store is first opened.
+
+    Fail-closed on a degraded ``workspaces`` section: the loader put defaults in
+    its place, so a reopened store would land in the base folder. The open
+    stores stay, and the watcher retries once the document validates.
+    """
+    if "workspaces" in change.new.degraded_sections:
+        raise live.ConfigDeferred(change.under("workspaces"))
+    if change.under("workspaces"):
+        await asyncio.to_thread(_forget_workspace_stores, change)
+
+
+def _forget_workspace_stores(change: "live.ConfigChange") -> None:
+    whole = "workspaces" in change.changed
+    with _stores_lock:
+        keys = [
+            key
+            for key in _memory_stores.keys() | _lesson_stores.keys()
+            if key.startswith(_WS_KEY_PREFIX)
+            and (whole or change.touched("workspaces." + key[len(_WS_KEY_PREFIX) :]))
+        ]
+        popped = [(_memory_stores.pop(key, None), _lesson_stores.pop(key, None)) for key in keys]
+    for memory, lessons in popped:
+        _clear_released_caches(memory, lessons)
+
+
+def watch_workspace_config() -> None:
+    """Follow live edits of ``workspaces`` (Settings, the CLI, a hand edit), once per process."""
+    global _workspace_config_sub
+    if _workspace_config_sub is not None:
+        return
+    _workspace_config_sub = live.subscribe(
+        "workspaces", callback=forget_moved_workspace_stores, name="context-workspace-stores"
+    )
 
 
 def _resolved_store_name(memory_store: str | None) -> str:
@@ -955,14 +1011,19 @@ _PROMPT_BUILD_EMBED_TIMEOUT_SECS = 5.0
 def _resolve_caps(window_tokens: int | None) -> _ResolvedCaps:
     """Fixed activity/discovery caps with separate window-scaled thread caps.
 
-    No character count is converted to a model token or cost estimate here.
+    No character count is converted to a model token or cost estimate here. The
+    skill index and project always-on allowances carry the operator's setting
+    (``_budgets.with_skill_allowances``), read at call time.
     """
-    return _resolve_caps_cached(_effective_window(window_tokens))
+    caps = _resolve_caps_cached(_effective_window(window_tokens))
+    return _budgets.with_skill_allowances(caps, window_tokens)
 
 
 # Global ceiling at the reference (1M) window, DERIVED from the single section-sum
 # in ``_ResolvedCaps.max_context`` so it can never drift from the per-section caps.
-_MAX_CONTEXT_CHARS = _resolve_caps(_REFERENCE_WINDOW_TOKENS).max_context
+# Read from the cached derivation: the operator's skill allowances do not change it,
+# and the config is not read while the facade imports.
+_MAX_CONTEXT_CHARS = _resolve_caps_cached(_REFERENCE_WINDOW_TOKENS).max_context
 
 
 def _build_stop_event_notes(conversation_log: "ConversationLog", session_key: str) -> str:
@@ -994,7 +1055,9 @@ def _config_scoped_groups(
     describes per-spawn narrowing, not the operator's standing choice.
     """
     if cfg is None:
-        cfg = KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     withheld: set[str] = set()
     if not (cfg.memory.persistence_enabled and cfg.memory.inject_memory):
         withheld.add(CONTEXT_GROUP_MEMORY)
@@ -1194,12 +1257,12 @@ def build_cancelled_turn_preamble(
     try:
         # Whole rows: ``recent()`` keeps only role and content, and the walk reads
         # ``meta`` to step past a steer the person took back. Every caller runs this
-        # in a worker thread, since it reads the whole transcript.
-        rows = _without_warm_task_brief_messages(conversation_log.read_messages(session_key))
+        # in a worker thread, since it may read the whole transcript.
+        rows = conversation_log.read_newest_first(session_key, _newest_turn_rows)
     except Exception:
         return ""
     return _replay.cancelled_turn_preamble(
-        rows[-20:],
+        rows,
         user_cap=user_cap,
         assist_cap=assist_cap,
         newest_request=newest_request,
@@ -1207,11 +1270,24 @@ def build_cancelled_turn_preamble(
     )
 
 
+_newest_turn_rows = _cancelled_turn_rows.newest_turn_rows
+
+
 # ── Provider-Agnostic Session Replay ──
 
 
 def _without_warm_task_brief_messages(messages: list[dict]) -> list[dict]:
     return [row for row in messages if not is_warm_task_brief_message(row)]
+
+
+def _rows_since_clear(rows: Iterator[dict]) -> Iterator[dict]:
+    """*rows* (newest first) a replay may carry, up to the newest ``/clear`` row."""
+    for row in rows:
+        if is_warm_task_brief_message(row) or _replay.is_context_cap_notice(row):
+            continue
+        if is_clear_command_row(row):
+            return
+        yield row
 
 
 def _replay_rows(
@@ -1232,13 +1308,41 @@ def _replay_rows(
     transcript but not the agent's memory of it, so a later replay must not
     hand the earlier turns back.
     """
-    messages = conversation_log.read_messages_chained(session_key) if conversation_log else []
-    if pending_messages is not None or current_message is not None:
-        messages = _merge_replay_rows(
-            messages, pending_messages or [], current_message, exclude_messages
+    if pending_messages is None and current_message is None:
+        if conversation_log is None:
+            return []
+
+        # Only the newest rows survive the quotas, so a long transcript is read
+        # from its end rather than parsed whole.
+        def _newest(rows: Iterator[dict]) -> list[dict]:
+            rows = itertools.islice(rows, max(0, exclude_last_n), None)
+            return _replay._quota_tail_newest_first(
+                _rows_since_clear(rows),
+                conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
+                inject_max=_REPLAY_INJECT_MAX_ROWS,
+            )
+
+        return conversation_log.read_newest_first(session_key, _newest, chained=True)
+    pending = pending_messages or []
+    live_rows = [*pending, *([current_message] if current_message is not None else [])]
+    live_rows += exclude_messages or []
+
+    # The merge may reorder rows by timestamp, so every disk row is read, in one
+    # pass, but only the rows that can decide the result are held.
+    def _candidates(rows: Iterator[dict]) -> list[dict]:
+        return _replay._merge_candidates(
+            rows,
+            live_rows,
+            conv_max=_REPLAY_CONVERSATION_MAX_ROWS,
+            inject_max=_REPLAY_INJECT_MAX_ROWS,
         )
-    elif exclude_last_n > 0:
-        messages = messages[:-exclude_last_n]
+
+    disk = (
+        conversation_log.read_oldest_first(session_key, _candidates, chained=True)
+        if conversation_log is not None
+        else []
+    )
+    messages = _merge_replay_rows(disk, pending, current_message, exclude_messages)
     messages = _without_warm_task_brief_messages(messages)
     messages = [row for row in messages if not _replay.is_context_cap_notice(row)]
     for i in range(len(messages) - 1, -1, -1):
@@ -1277,11 +1381,16 @@ def _recall_rows(
     Stripping HERE is what makes the guarantee hold for its consumer, the
     thread-history fallback in ``build_session_context``.
     """
-    messages = conversation_log.read_messages(session_key)
-    if exclude_last_n > 0:
-        messages = messages[:-exclude_last_n]
-    messages = _without_warm_task_brief_messages(messages)
-    return _replay._quota_tail(messages, conv_max=conv_max, inject_max=inject_max)
+
+    def _newest(rows: Iterator[dict]) -> list[dict]:
+        rows = itertools.islice(rows, max(0, exclude_last_n), None)
+        return _replay._quota_tail_newest_first(
+            (row for row in rows if not is_warm_task_brief_message(row)),
+            conv_max=conv_max,
+            inject_max=inject_max,
+        )
+
+    return conversation_log.read_newest_first(session_key, _newest)
 
 
 def build_session_replay(
@@ -1465,9 +1574,13 @@ class ContextBuilder:
         requests for the same target must not double-init the store.
         """
         key, store_name = _target_key(workspace, memory_store)
-        if key not in _memory_stores:
+        # One read into a local: a live ``workspaces`` edit can pop the entry
+        # between a membership check and an index.
+        store = _memory_stores.get(key)
+        if store is None:
             with _stores_lock:
-                if key not in _memory_stores:
+                store = _memory_stores.get(key)
+                if store is None:
                     if store_name:
                         from kiro_crew.memory_stores import (
                             UnknownMemoryStore,
@@ -1502,7 +1615,7 @@ class ContextBuilder:
                         if default is not None and default.vector_store is not None:
                             store.vector_store = default.vector_store
                     _memory_stores[key] = store
-        return _memory_stores[key]
+        return store
 
     @staticmethod
     def get_lessons_for(
@@ -1517,17 +1630,20 @@ class ContextBuilder:
         Thread-safe — same double-checked locking as :meth:`get_memory_for`.
         """
         key, store_name = _target_key(workspace, memory_store)
-        if key not in _lesson_stores:
+        lessons = _lesson_stores.get(key)
+        if lessons is None:
             with _stores_lock:
-                if key not in _lesson_stores:
+                lessons = _lesson_stores.get(key)
+                if lessons is None:
                     if store_name:
                         from kiro_crew.memory_stores import ensure_memory_store_dir
 
                         base = ensure_memory_store_dir(store_name)
                     else:
                         base = workspace_dir_for(workspace or _DEFAULT_KEY)
-                    _lesson_stores[key] = LessonStore(base_dir=base)
-        return _lesson_stores[key]
+                    lessons = LessonStore(base_dir=base)
+                    _lesson_stores[key] = lessons
+        return lessons
 
     @staticmethod
     async def ensure_store(memory_store: str | None) -> "VectorMemoryStore | None":
@@ -1686,6 +1802,7 @@ class ContextBuilder:
             # change what the model is told to answer to.
             self._bot_name = "KiroCrew" if is_claude_code(provider) else "Kiro"  # brand-ok
         _memory_stores[_DEFAULT_KEY] = self.memory
+        watch_workspace_config()
 
     # ── Per-session delivery records (context_assembly/delivery_records.py) ──
     _remember_startup_lessons = _delivery_records._remember_startup_lessons

@@ -27,6 +27,7 @@ from kiro_crew.auth.login.endpoints import (
     oidc_url,
     social_service_url,
 )
+from kiro_crew.auth.login.external_idp import granted_scope
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.http_proxy import resolve_proxy
 from kiro_crew.loop_lock import LoopBoundLock
@@ -191,6 +192,15 @@ async def ensure_fresh(
                     raise IdentitySignedOut(f"identity {token.identity} was signed out")
                 if _keep(current):
                     return current
+                # The issuer already refused this very refresh token in this
+                # process: asking again cannot change the answer, and a KAS engine
+                # asks about twice a second while signed out, so each ask would be
+                # one more issuer call. A new sign-in saves another refresh token,
+                # which this check does not match.
+                if store.refused_in_process(current):
+                    raise RefreshRejected(
+                        f"{current.identity} refresh token was already refused by the issuer"
+                    )
                 try:
                     refreshed = await _refresh(current, session=session)
                 except RefreshRejected:
@@ -300,6 +310,10 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
     }
     if token.client_id:
         form["client_id"] = token.client_id
+    if token.scopes:
+        form["scope"] = token.scopes
+    if token.audience:
+        form["audience"] = token.audience
     async with session.post(
         endpoint,
         data=form,
@@ -321,6 +335,8 @@ async def _refresh_external_idp(token: KasToken, *, session: aiohttp.ClientSessi
         auth_method="external_idp",
         client_id=token.client_id,
         token_endpoint=token.token_endpoint,
+        scopes=granted_scope(data, token.scopes or ""),
+        audience=token.audience,
         extra=dict(token.extra),
     )
 

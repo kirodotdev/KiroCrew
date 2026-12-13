@@ -11,6 +11,7 @@ import os
 from types import SimpleNamespace
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.feishu.client import LarkInbound
@@ -49,7 +50,7 @@ class FakeProvider:
     def has_active_turn(self) -> bool:
         return self.active_turn
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.steered.append(text)
         return True
 
@@ -509,10 +510,13 @@ class TestTurn:
 
             await d.handle_message(_inbound("one", message_id="m1"))
 
-            # Backdate the recorded activity past the idle window; the next inbound
-            # must land on a NEW generation rather than resuming the stale one.
+            # Backdate the recorded activity and the turn's end past the idle window;
+            # the next inbound must land on a NEW generation rather than resuming the
+            # stale one.
             route = d._route(_inbound("two", message_id="m2"))
-            d._conv._get(route).last_active -= 31 * 60
+            entry = d._conv._get(route)
+            entry.last_active -= 31 * 60
+            entry.turn_ended -= 31 * 60
 
             await d.handle_message(_inbound("two", message_id="m2"))
 
@@ -567,7 +571,9 @@ class TestTurn:
 
             # Idle-eligible AND busy: the busy branch must win, leaving the
             # generation untouched so the steer reaches the running turn.
-            d._conv._get(route).last_active -= 31 * 60
+            entry = d._conv._get(route)
+            entry.last_active -= 31 * 60
+            entry.turn_ended -= 31 * 60
             sessions._busy = True
             await d.handle_message(_inbound("two", message_id="m2"))
 
@@ -670,7 +676,9 @@ class TestTurn:
         chart.write_bytes(_PNG)
         provider = FakeProvider(
             [
-                AcpEvent(kind=EVENT_TEXT_CHUNK, text=f"Plotted.\n\n![chart]({chart})"),
+                AcpEvent(
+                    kind=EVENT_TEXT_CHUNK, text=f"Plotted.\n\n![chart]({md_image_dest(chart)})"
+                ),
                 AcpEvent(kind=EVENT_COMPLETE),
             ]
         )
@@ -686,7 +694,7 @@ class TestTurn:
             assert ("m1", "Plotted.") in client.replies
             assert client.images == [("m1", _PNG)]
         else:
-            assert ("m1", f"Plotted.\n\n![chart]({chart})") in client.replies
+            assert ("m1", f"Plotted.\n\n![chart]({md_image_dest(chart)})") in client.replies
             assert client.images == []
 
     @pytest.mark.asyncio
@@ -1080,12 +1088,43 @@ class TestStopCommand:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("outcome", "reply"),
-        [("error", "⚠ 停止失败，请重试。"), ("no_turn", "ℹ 当前没有正在生成的回复。")],
+        [("error", "⚠ 停止失败，请重试。")],
     )
     async def test_stop_reports_the_returned_cancel_outcome(self, outcome, reply) -> None:
         provider = CancellableProvider(outcome)
         sessions = FakeSessions(provider)
         sessions._busy = True
+        client = FakeClient()
+        d = _dispatcher(sessions, FakeCtx(), client)
+
+        await d.handle_message(_inbound("/stop"))
+
+        assert client.replies == [("msg1", reply)]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("still_held", "reply"),
+        [
+            # A turn still building its prompt holds the session with no provider
+            # turn; the recorded Stop ends it before the prompt goes out.
+            (True, "⏹ 正在停止当前回复…"),
+            # The turn finished during the cancel and gave the session back.
+            (False, "ℹ 当前没有正在生成的回复。"),
+        ],
+    )
+    async def test_stop_on_a_no_turn_cancel_follows_whether_the_session_is_still_held(
+        self, still_held, reply
+    ) -> None:
+        provider = CancellableProvider("no_turn")
+        sessions = FakeSessions(provider)
+        sessions._busy = True
+
+        async def cancel(wait_ack_timeout: float = 0.0) -> str:
+            provider.cancels.append(wait_ack_timeout)
+            sessions._busy = still_held
+            return "no_turn"
+
+        provider.cancel = cancel
         client = FakeClient()
         d = _dispatcher(sessions, FakeCtx(), client)
 
@@ -1383,7 +1422,7 @@ class TestInboundFiles:
         )
         log = ConversationLog(base_dir=tmp_path / "sessions")
         d = _dispatcher(FakeSessions(provider), FakeCtx(), FakeClient(), conv_log=log)
-        inbound = dataclasses.replace(_image_inbound(), text=f"![mine]({typed})")
+        inbound = dataclasses.replace(_image_inbound(), text=f"![mine]({md_image_dest(typed)})")
 
         await d.handle_message(inbound)
 
@@ -1394,7 +1433,10 @@ class TestInboundFiles:
         assert store.is_dir(), user_text
         (stored,) = store.iterdir()
         stored_dest = str(stored).replace(os.sep, "/")
-        assert user_text.splitlines() == [f"![mine]({typed})", f"![image]({stored_dest})"]
+        assert user_text.splitlines() == [
+            f"![mine]({md_image_dest(typed)})",
+            f"![image]({md_image_dest(stored_dest)})",
+        ]
 
     @pytest.mark.asyncio
     async def test_a_governance_deny_fetches_nothing(self, monkeypatch) -> None:

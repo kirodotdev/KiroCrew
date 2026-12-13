@@ -39,10 +39,11 @@ from slack_code_channel_view_tabs_helpers import (  # noqa: F401 - fixtures by n
     env_fixture,
     no_host_dns_fixture,
     stop_world_fixture,
+    two_pr_slots_fixture,
 )
 from slack_code_channels_helpers import OWNER
 
-from kiro_crew.slack.code_channels import actions, surface, tabs, views, worker_stop
+from kiro_crew.slack.code_channels import actions, surface, tabs, worker_stop
 from kiro_crew.slack.code_channels.board import model, publisher, render, source
 from kiro_crew.slack.code_channels.store import Binding
 from kiro_crew.slack.code_channels.surface_store import SurfaceStore
@@ -438,31 +439,6 @@ async def test_a_repeat_and_a_missing_dashboard_are_audited(
 
 
 @pytest.mark.asyncio
-async def test_a_pr_tab_that_gives_way_to_the_diff_reruns_the_refresh(monkeypatch: Any) -> None:
-    from kiro_crew.slack.code_channels.models import CodeChannelApiError
-    from kiro_crew.slack.code_channels.workspace import service as svc
-
-    calls = {"n": 0}
-
-    class _Client:
-        async def set_diff_view(self, channel: str, *a: Any, **k: Any) -> str:
-            calls["n"] += 1
-            if calls["n"] == 1:
-                raise CodeChannelApiError("agents.conversations.setView", "too_many_views")
-            return "Vdiff"
-
-    async def make_room(client: Any, channel: str, *, for_key: str, **_kw: Any) -> str:
-        assert for_key == "diff"
-        return "pr-12"
-
-    monkeypatch.setattr(views, "make_room", make_room)
-    service = svc.WorkspaceService(lambda: _Client())
-    record = SimpleNamespace(channel_id=CH, key=f"T1:{CH}", session_key=SLOT, slack_off="")
-    assert await service._call("set_diff_view", record, "diff --git", room_for="diff") == "Vdiff"
-    assert record.key in service._again
-
-
-@pytest.mark.asyncio
 async def test_a_workers_tab_stop_shows_who_stopped_it_on_the_board_and_the_tab(
     env: Any, stop_world: Any
 ) -> None:
@@ -702,7 +678,9 @@ async def test_stop_then_refresh_reads_stopped_on_board_and_tab_until_the_next_t
 
 
 @pytest.mark.asyncio
-async def test_newer_unseen_pr_tabs_are_not_removed_for_older_confirmed_prs(env: Any) -> None:
+async def test_newer_unseen_pr_tabs_are_not_removed_for_older_confirmed_prs(
+    env: Any, two_pr_slots: None
+) -> None:
     binding = _bind(env)
     _set_views(env)
     newer = [
@@ -792,7 +770,7 @@ def test_item_ids_have_the_exact_shape(value: str, ok: bool) -> None:
 
 @pytest.mark.asyncio
 async def test_a_pass_whose_board_read_failed_removes_no_workers_pr_tab(
-    env: Any, monkeypatch: Any
+    env: Any, monkeypatch: Any, two_pr_slots: None
 ) -> None:
     binding = _bind(env)
     _set_views(env)

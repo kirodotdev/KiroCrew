@@ -47,10 +47,12 @@ it passes the same ceiling the derived rules do, or it does not travel.
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from kiro_crew import verdict_log
 from kiro_crew.acp.kas_deny_alternatives import deny_alternatives
 from kiro_crew.acp.kas_hook_mcp import (  # noqa: F401 - cached_mcp_tool_names is re-exported
     APPROVED_MCP_SERVER_PREFIX,
@@ -93,6 +95,7 @@ from kiro_crew.platform import allowed_commands as allowed_commands_mod
 from kiro_crew.platform import allowed_paths as allowed_paths_mod
 from kiro_crew.platform.tool_names import KIRO_TOOL_ALIASES, canonical_kiro_cli_tool_name
 from kiro_crew.platform.tools_settings_aliases import (
+    _TOOLS_SETTINGS_CANONICAL,
     _TOOLS_SETTINGS_FAMILY,
     canonical_tools_settings,
 )
@@ -842,7 +845,10 @@ def allowed_tools_to_permissions(
     behaviour as having no policy at all, and a WARNING for a tool the user
     never asked to auto-approve would be noise.
     """
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("no allow rule", agent_id)
     if not isinstance(allowed_tools, list):
+        verdict_log.end(logger, verdict)
         return None
 
     mcp_patterns: set[str] = set()
@@ -889,11 +895,15 @@ def allowed_tools_to_permissions(
             entry,
             KAS_SPELLINGS[entry],
         )
-    if withheld:
+    if not withheld:
+        verdict_log.end(logger, verdict)
+    else:
         # Louder than `unclassified`, and separate from it: this one is a policy
         # decision the spec asked us to reverse, so a reader comparing the spec
         # against the projected policy should not have to guess which it was.
-        logger.info(
+        verdict_log.say(
+            logger,
+            verdict,
             "agent %r: projecting no KAS allow rule for %s — an auto-approved call "
             "raises no permission request, so Crew's deny floor and sensitive-path "
             "check would not run for it; Crew answers those requests itself instead "
@@ -1061,8 +1071,9 @@ def projection_accepts(raw: Any) -> bool:
 
 
 def projection_dropped_rules(raw: Any) -> list[int]:
-    """The indices of the ``allow`` rules a relayed *raw* leaves out for an ``exclude``
-    too long to send, asked as quietly as :func:`projection_accepts`.
+    """The indices of the ``allow`` rules a relayed *raw* leaves out alone, asked as
+    quietly as :func:`projection_accepts`: one whose ``exclude`` is too long to send,
+    and one for kiro-cli's AWS tool, which KAS does not have.
 
     For the session-start notice, so a grant that keeps prompting is named. Empty
     for a block refused whole, which that notice names as ``permissions`` instead.
@@ -1122,6 +1133,28 @@ def _skip_bundle(
 _DROPPED: dict[str, Any] = {}
 
 
+def _drop_aws_allow(
+    agent_id: str, where: str, capability: str, audit_decision: _AuditDecision
+) -> None:
+    """Report one authored ``allow`` for kiro-cli's AWS tool, left out alone."""
+    if audit_decision is _asking_only or isinstance(audit_decision, RefusalReason):
+        return
+    audit_decision(
+        f"the authored `permissions` {where}",
+        "withheld",
+        f"an allow for kiro-cli's AWS tool ({capability!r}), which KAS does not have",
+    )
+    # The authored spelling stays in the audit row only: the log names the rule by index.
+    logger.warning(
+        "agent %r: not relaying %s of its `permissions` block -- an allow for "
+        "kiro-cli's AWS tool, which KAS does not have: AWS calls run as `aws` "
+        "shell commands under the shell's own rules, so what that allow covered "
+        "keeps prompting; the rest of the block still travels",
+        agent_id,
+        where,
+    )
+
+
 def _drop_rule(agent_id: str, where: str, count: int, audit_decision: _AuditDecision) -> None:
     """Report one authored ``allow`` left out for an ``exclude`` list too long to send."""
     if audit_decision is _asking_only or isinstance(audit_decision, RefusalReason):
@@ -1169,7 +1202,9 @@ def _parse_rule(
     A ``match`` over :data:`_MAX_PATTERNS_PER_RULE` patterns is accepted here and
     split on the way out (:func:`_split_authored_rule`). An ``allow`` whose
     ``exclude`` is over that bound returns :data:`_DROPPED`: it cannot be split, and
-    leaving one allow out only narrows the block.
+    leaving one allow out only narrows the block. So does an ``allow`` for kiro-cli's
+    AWS tool in any of its spellings: KAS has no such tool, an AWS call there is an
+    ``aws`` shell command under the shell's own rules, so the allow grants nothing.
 
     Every other failure here is fatal to the BLOCK, not to the rule: a block that is
     half relayed is a policy nobody wrote, and the half that survives is the half
@@ -1199,6 +1234,16 @@ def _parse_rule(
         )
         return None
     capability = entry.get("capability")
+    if (
+        isinstance(capability, str)
+        and capability not in KAS_CAPABILITIES
+        and _TOOLS_SETTINGS_CANONICAL.get(capability) == "use_aws"
+        and entry.get("effect") == "allow"
+    ):
+        # Only an allow: a `deny` or `ask` naming the AWS tool is a limit its
+        # author wrote, so it still costs the block rather than vanishing.
+        _drop_aws_allow(agent_id, where, capability, audit_decision)
+        return _DROPPED
     if not isinstance(capability, str) or capability not in KAS_CAPABILITIES:
         _refuse_block(
             agent_id,
@@ -1408,6 +1453,7 @@ def _user_allow_travels(
     ceiling_permits: Callable[[str], bool],
     audit_decision: _AuditDecision,
     agent_id: str,
+    say: Callable[..., None],
 ) -> bool:
     """Rules 3 and 4 for one user ``allow``.
 
@@ -1424,12 +1470,13 @@ def _user_allow_travels(
     The ``reason`` argument is what tells the classes apart in the log: a ceiling
     withhold, Crew's own standing refusal of the shell and filesystem families, and
     a whole-block refusal are three different decisions and a reader of the trail
-    has to be able to see which one happened.
+    has to be able to see which one happened. Each line goes through ``say``, which
+    logs it at INFO once per process while it stays the same; the audit call does not.
     """
     capabilities = META_CAPABILITY_EXPANSION.get(rule["capability"], (rule["capability"],))
     withheld = sorted(set(capabilities) & WITHHELD_CAPABILITIES)
     if withheld:
-        logger.info(
+        say(
             "agent %r: not relaying its `permissions` allow for %r -- %s cannot be "
             "auto-approved on this backend, because an auto-approved call raises no "
             "permission request and Crew's deny floor and sensitive-path check run on "
@@ -1445,7 +1492,7 @@ def _user_allow_travels(
         if capability == _MCP_CAPABILITY:
             servers = _bounded_mcp_servers(rule.get("match"))
             if servers is None:
-                logger.info(
+                say(
                     "agent %r: not relaying its `permissions` allow for %r -- its "
                     "`match` names no literal server, so the ceiling cannot be asked "
                     "about the servers it would cover",
@@ -1458,7 +1505,7 @@ def _user_allow_travels(
                 return False
             refused = sorted({s for s in servers if not ceiling_permits(f"{_MCP_PREFIX}{s}")})
             if refused:
-                logger.info(
+                say(
                     "agent %r: not relaying its `permissions` allow for %r -- the "
                     "governance ceiling withholds auto-approval for %s",
                     agent_id,
@@ -1474,7 +1521,7 @@ def _user_allow_travels(
             continue
         refs = CEILING_REFS_BY_CAPABILITY.get(capability, ())
         if not refs:
-            logger.info(
+            say(
                 "agent %r: not relaying its `permissions` allow for %r -- %s has no "
                 "tool ref to put to the governance ceiling, and a grant travels only "
                 "on an affirmative answer",
@@ -1486,7 +1533,7 @@ def _user_allow_travels(
             return False
         withheld_refs = sorted(ref for ref in refs if not ceiling_permits(ref))
         if withheld_refs:
-            logger.info(
+            say(
                 "agent %r: not relaying its `permissions` allow for %r -- the "
                 "governance ceiling withholds auto-approval for %s",
                 agent_id,
@@ -1568,8 +1615,11 @@ def merge_user_permissions(
     kept: list[dict[str, Any]] = []
     for rule in rules:
         if rule["effect"] == "allow":
+            # Every start merges the same block again: say each verdict once, per rule.
+            verdict = ("not relaying", agent_id, source, rule)
+            say = functools.partial(verdict_log.say, logger, verdict)
             if allowlist_present and _deriver_could_emit(rule):
-                logger.info(
+                say(
                     "agent %r: not relaying its `permissions` allow for %r -- this spec "
                     "has an `allowedTools` list, which is the governed input for a grant "
                     "of that shape and is re-derived every projection, so the block "
@@ -1584,8 +1634,10 @@ def merge_user_permissions(
                 ceiling_permits=ceiling_permits,
                 audit_decision=audit_decision,
                 agent_id=agent_id,
+                say=say,
             ):
                 continue
+            verdict_log.end(logger, verdict)
         kept.append(rule)
     if not kept:
         return derived

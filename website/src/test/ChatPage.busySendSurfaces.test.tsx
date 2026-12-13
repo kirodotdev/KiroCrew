@@ -81,8 +81,13 @@ const voice = vi.hoisted(() => ({
   onEndpoint: null as (() => void) | null,
 }))
 vi.mock('../hooks/useVoiceInput', () => ({
-  useVoiceInput: (_onText: unknown, opts?: { onPartial?: (t: string) => void; onEndpoint?: () => void }) => {
-    voice.onPartial = opts?.onPartial ?? null
+  useVoiceInput: (_onText: unknown, opts?: {
+    onPartial?: (t: string, session: string | null, parts: { parts: readonly string[]; finals: number }) => void
+    onEndpoint?: () => void
+  }) => {
+    voice.onPartial = opts?.onPartial
+      ? text => opts.onPartial?.(text, null, { parts: [text], finals: 0 })
+      : null
     voice.onEndpoint = opts?.onEndpoint ?? null
     const on = () => { voice.recording = true }
     const off = () => { voice.recording = false }

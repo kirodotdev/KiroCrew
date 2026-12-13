@@ -129,7 +129,7 @@ from kiro_crew.agent_sdk.host_auth import (
 from kiro_crew.agent_sdk.native_commands import NativeCommandBatch, run_kiro_native_commands
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable
 
     from kiro_crew.acp.client_spawn_env import CodexCliResolution
     from kiro_crew.acp.managed_agent_shadow import AgentNameClaim
@@ -252,6 +252,14 @@ def harness_id_tool_name(tool_id: str) -> str:
     return parts[1] if parts else ""
 
 
+def claude_fused_mcp_tool(stamp: str, server: str, servers: Iterable[str]) -> str:
+    """The tool half of claude-agent-acp's ``mcp__<server>__<tool>`` *stamp*, or ""
+    when *server* is not one of *servers*. Imported lazily, as above."""
+    from kiro_crew.acp.harness_tool_names import claude_fused_mcp_tool as fused
+
+    return fused(stamp, server, servers)
+
+
 def cached_mcp_tool_names(server: str) -> list[str] | None:
     """The tool names the MCP probe cache lists for *server*, or ``None`` when it
     holds no list. Imported lazily, as above."""
@@ -300,6 +308,7 @@ __all__ = [
     "mcp_call_arguments",
     "cached_mcp_tool_names",
     "harness_id_tool_name",
+    "claude_fused_mcp_tool",
     "watch_agent_turns",
     "tool_row_text",
     "agents_dir_competing_claim",

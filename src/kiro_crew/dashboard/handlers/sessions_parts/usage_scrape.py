@@ -18,6 +18,7 @@ import os
 import re
 
 from kiro_crew.cloud.login_target import parse_whoami_output
+from kiro_crew.config.loader import inject_kiro_cli_api_key
 from kiro_crew.dashboard.handlers import kiro_usage_api
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.kiro_cli import chat_agent_engines_at, pin_kiro_cli
@@ -37,7 +38,8 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
 _MAX_BONUS_GRANTS = 32
 _MAX_BONUS_NAME_CHARS = 100
-_MAX_BONUS_CREDITS = 1_000_000.0
+# One bound for every bonus-grant source: the usage API's credit cap.
+_MAX_BONUS_CREDITS = kiro_usage_api._MAX_CREDITS
 _MAX_BONUS_DAYS_LEFT = 3_650
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 _BONUS_DASH_RE = re.compile(r"^([\d.]+)/([\d.]+)\s+used\s+\((\d+)\s+days?\s+left\)$")
@@ -642,6 +644,19 @@ def _wrap_argv_usage_scrape(kiro_bin: str) -> tuple[list[str] | None, str | None
     return _wrap_argv_at_configured_tier(argv)
 
 
+def _kiro_cli_child_env(env: dict[str, str]) -> dict[str, str]:
+    """The environment the ``whoami`` and ``/usage`` children start with, from *env*.
+
+    *env* is the caller's copy of the gateway's environment. kiro-cli's own
+    ``KIRO_API_KEY`` is added to it (``config.loader.inject_kiro_cli_api_key``) before
+    the agent scrub, in the order the ``/api/models`` spawn uses: the Docker entrypoint
+    keeps the key only in the data home's ``.env``, and kiro-cli reads it from its own
+    environment. Blocking (reads ``.env``): call off the event loop.
+    """
+    inject_kiro_cli_api_key(env)
+    return scrub_agent_subprocess_env(env)
+
+
 def _wrap_argv_whoami(kiro_bin: str) -> tuple[list[str], str | None]:
     """Executor entrypoint for the ``whoami`` identity fetch's wrap (see
     :func:`_wrap_argv_at_configured_tier` for why this runs off the loop)."""
@@ -705,13 +720,14 @@ async def _fetch_whoami_or_none(kiro_bin: str) -> dict[str, object] | None:
             subprocess_executor(), _wrap_argv_whoami, kiro_bin
         )
         argv = cgroup_scope_argv(argv)
+        env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
         # Supervised so the call ends what it leaves behind (see
         # spawn_supervised_oneshot).
         proc = await spawn_supervised_oneshot(
             argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=scrub_agent_subprocess_env(),
+            env=env,
             # Windows: the gateway has no console, so a helper spawned without
             # CREATE_NO_WINDOW gets a fresh console allocated and flashes on
             # screen ~every 30s. Suppress it (no-op on POSIX, where the flag is

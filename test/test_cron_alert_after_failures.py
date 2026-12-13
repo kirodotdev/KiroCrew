@@ -194,8 +194,25 @@ def _orchestrator() -> Any:
     return orch
 
 
+def _bell(orch: Any) -> list[tuple[str, str]]:
+    """``(title, "sounds" | "no_sound")`` per bell row, in order.
+
+    A row that sounds goes through ``notify`` at the channel's priority; a
+    no-sound one is pushed on the bus at that same priority with ``no_sound`` set.
+    """
+    rows: list[tuple[str, str]] = []
+    for name, args, _kwargs in orch.dashboard_state.mock_calls:
+        if name == "notify":
+            rows.append((args[1], "sounds"))
+        elif name == "notification_bus.push":
+            payload = args[0]
+            assert payload.priority is None, "a no-sound row keeps the channel's priority"
+            rows.append((payload.title, "no_sound" if payload.no_sound else "sounds"))
+    return rows
+
+
 def _bell_titles(orch: Any) -> list[str]:
-    return [call.args[1] for call in orch.dashboard_state.notify.call_args_list]
+    return [title for title, _priority in _bell(orch)]
 
 
 async def _script_failure(orch: Any, job: CronJob, reason: str, *, denied: bool = False) -> None:
@@ -248,7 +265,35 @@ async def test_the_failure_reaching_the_threshold_alerts_with_an_identical_reaso
     assert "boom" in orch.slack.post_message.await_args.args[1]
     assert job.last_failure_hash != ""
     assert job.consecutive_failures == 2
-    assert _bell_titles(orch)[-1] == "Cron: watcher"
+    assert _bell_titles(orch)[-1] == "Cron: watcher (failure 2 of 2, alert sent)"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [_script_failure, _agent_failure])
+async def test_an_alert_from_before_a_resume_does_not_mute_the_new_streak(fail, tmp_path) -> None:
+    """A job that alerted, paused itself and was resumed alerts at its new threshold."""
+    orch = _orchestrator()
+    svc = CronService(base_dir=tmp_path)
+    svc._load()
+    job = svc.add_job(name="watcher", message="m", every_secs=600)
+    while not job.auto_paused:
+        await fail(orch, job, "boom")
+    svc._merge_job_result(job)
+    assert job.last_failure_hash != ""
+    svc.update_job(job.id, alert_after_failures=3)
+    assert svc.enable_job(job.id, True) is True
+    job = svc.get_job(job.id)
+    assert (job.last_failure_hash, job.last_failure_at) == ("", 0.0)
+    orch.slack.post_message.reset_mock()
+    orch.dashboard_state.reset_mock()
+    for _ in range(3):
+        await fail(orch, job, "boom")
+    orch.slack.post_message.assert_awaited_once()
+    assert _bell(orch) == [
+        ("Cron: watcher (failure 1 of 3)", "no_sound"),
+        ("Cron: watcher (failure 2 of 3)", "no_sound"),
+        ("Cron: watcher (failure 3 of 3, alert sent)", "sounds"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -327,7 +372,7 @@ async def test_a_silent_job_is_unchanged(fail) -> None:
     await fail(orch, job, "boom")
     await fail(orch, job, "boom")
     orch.slack.post_message.assert_not_awaited()
-    orch.dashboard_state.notify.assert_not_called()
+    assert _bell(orch) == []
     assert job.consecutive_failures == 2
 
 
@@ -386,3 +431,45 @@ async def test_a_held_failure_is_audited(fail, tmp_path, monkeypatch) -> None:
         if r.get("operation") == "cron_failure_alert_held"
     ]
     assert held == [(f"cron:{job.id}", "held", "none")]
+
+
+# ── which bell rows sound ────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail", [_script_failure, _agent_failure])
+async def test_a_held_failure_lands_in_the_bell_without_a_sound(fail) -> None:
+    """The owner asked not to hear about it until failure N, so the held row plays no sound."""
+    orch = _orchestrator()
+    job = _job(alert_after_failures=2)
+    await fail(orch, job, "boom")
+    await fail(orch, job, "boom")
+    assert _bell(orch) == [
+        ("Cron: watcher (failure 1 of 2)", "no_sound"),
+        ("Cron: watcher (failure 2 of 2, alert sent)", "sounds"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fail", "repeat_title"),
+    [
+        (_script_failure, "Cron: watcher (repeat)"),
+        (_agent_failure, "Cron: watcher (dup failure #2)"),
+    ],
+)
+async def test_only_the_first_of_identical_failures_sounds(fail, repeat_title) -> None:
+    orch = _orchestrator()
+    job = _job()
+    await fail(orch, job, "boom")
+    await fail(orch, job, "boom")
+    assert _bell(orch) == [("Cron: watcher", "sounds"), (repeat_title, "no_sound")]
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_wait_keeps_its_sound() -> None:
+    orch = _orchestrator()
+    job = _job(alert_after_failures=2)
+    with patch.object(gw, "sel", lambda: MagicMock()):
+        await orch._alert_cron_failure(job, "sign in again", awaiting_sign_in=True)
+    assert _bell(orch) == [("Cron: watcher", "sounds")]

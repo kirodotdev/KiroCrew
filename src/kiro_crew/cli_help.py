@@ -47,6 +47,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("mcp", "Reload one MCP server's running processes without a restart"),
             ("logs", "Show gateway logs"),
             ("token", "Print a dashboard access URL with auth token"),
+            ("grants", "Answer an app's grant request and manage its grants, from a terminal"),
             ("open", "Open the desktop app on a session (kirocrew:// deep link)"),
             ("logout", "Revoke all active dashboard sessions"),
             ("ledger-sweep", "List finished session/work ledgers; --purge deletes them"),
@@ -74,7 +75,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
             ("spawn", "Manage background subagents"),
             ("models", "List the model names --model accepts"),
             ("computer", "Computer-use (desktop automation) diagnostics"),
-            ("trace", "Show one traced turn as a waterfall from the local span files"),
+            ("trace", "List traced turns, or show one as a waterfall, from the local span files"),
         ),
     ),
     (
@@ -92,6 +93,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         (
             ("app", "Manage Kiro Crew apps"),
             ("agent", "Manage Kiro Crew agent definitions"),
+            ("skills", "List and inspect skill candidates"),
             ("workspace", "Manage workspace definitions"),
             ("acceptance-check", "Answer a goal acceptance check an installed edition provides"),
         ),
@@ -100,7 +102,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         "Security and privacy",
         (
             ("secrets", "Encrypted secret vault: import .env credentials, authorize origins"),
-            ("security", "Security audit and deny list"),
+            ("security", "Security audit, deny list and evidence report"),
             ("policy", "Inspect the governance security policy + profiles"),
             ("telemetry", "Inspect or turn off usage data (local metrics and the beacon)"),
         ),
@@ -109,6 +111,7 @@ COMMAND_GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
         "Move it and back it up",
         (
             ("cloud", "Run Kiro Crew on your own AWS EC2 instance"),
+            ("crew-bundle", "Package a crew into a reviewed bundle for a remote crew image"),
             ("tailnet", "Publish this dashboard on your tailnet (Tailscale)"),
             ("remote-control", "Turn personal Remote Control on or off, or see whether it is on"),
             (

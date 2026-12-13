@@ -684,9 +684,9 @@ class TestAdapterVersionIsNamedAtHandshake:
     def test_a_release_is_named_once_per_process(self, tmp_path, caplog):
         """A gateway on a newer adapter is told once, not on every session."""
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
-            self._client(tmp_path, "0.0.35")._note_pi_adapter_version()
-            self._client(tmp_path, "0.0.35")._note_pi_adapter_version()
             self._client(tmp_path, "0.0.36")._note_pi_adapter_version()
+            self._client(tmp_path, "0.0.36")._note_pi_adapter_version()
+            self._client(tmp_path, "0.0.37")._note_pi_adapter_version()
         hits = [r for r in caplog.records if "gate extension contract" in r.getMessage()]
         assert len(hits) == 2
 
@@ -695,7 +695,7 @@ class TestAdapterVersionIsNamedAtHandshake:
             self._client(tmp_path, acp_client.PI_ACP_VERIFIED_VERSION)._note_pi_adapter_version()
         assert not [r for r in caplog.records if "gate extension contract" in r.getMessage()]
 
-    @pytest.mark.parametrize("version", ["0.0.35", ""])
+    @pytest.mark.parametrize("version", ["0.0.36", ""])
     def test_another_or_unknown_release_is_logged_with_both_versions(
         self, tmp_path, caplog, version
     ):
@@ -711,7 +711,7 @@ class TestAdapterVersionIsNamedAtHandshake:
     def test_other_harnesses_are_untouched(self, tmp_path, caplog):
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             self._client(tmp_path, "9.9.9", ACP_BACKEND_OPENCODE)._note_pi_adapter_version()
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == "kiro_crew.acp.client"]
 
     def test_it_runs_at_the_handshake(self):
         source = inspect.getsource(AcpClient._initialize_session)

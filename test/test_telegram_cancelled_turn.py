@@ -37,6 +37,9 @@ def _stopped(d: Any, sess: Any) -> SimpleNamespace:
         {"role": "user", "content": "write the release notes"},
         {"role": "assistant", "content": "Here is a first draft of"},
     ]
+    log.read_newest_first.side_effect = lambda _key, consume, **_kw: consume(
+        reversed(log.read_messages.return_value)
+    )
     d.ctx_builder.conversation_log = log
     session = SimpleNamespace(prev_turn_cancelled=True)
     sess._sessions = _AnyKey(session)

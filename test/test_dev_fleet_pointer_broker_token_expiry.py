@@ -2,7 +2,7 @@
 
 The broker presents its app token as ``?token=``, which the gateway accepts only
 until the token's ``exp`` (the 5-minute link window). A broker that kept the token
-until a read was refused sent one doomed ``GET /api/apps/dev-fleet/live-target``
+until a read was refused sent one doomed ``GET /api/gateway/live-target``
 per window, and each one wrote a ``token expired`` denial to the security log.
 The exchange now answers ``expires_in``, and the broker re-exchanges before it
 runs out. The 401/403 re-exchange stays as the fallback for a gateway that sends
@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import json
 import math
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -64,8 +65,8 @@ def _fake_gateway(clock: ManualClock, *, expires_in: Any = _WINDOW):
 
     app = web.Application()
     app.router.add_post("/api/apps/dev-fleet/token", token)
-    app.router.add_get("/api/apps/dev-fleet/live-target", state)
-    app.router.add_post("/api/apps/dev-fleet/live-target/removal-lease", lease)
+    app.router.add_get(pointer_broker.POINTER_ROUTE, state)
+    app.router.add_post(pointer_broker.LEASE_ROUTE, lease)
     return app, seen
 
 
@@ -185,6 +186,9 @@ class _Req:
     def __init__(self) -> None:
         self.match_info = {"name": "dev-fleet"}
         self.headers = {"X-App-Secret": "ok"}
+        # An empty body, as a request that sends none has.
+        self.content_length = 0
+        self.content = SimpleNamespace(read=AsyncMock(return_value=b""))
 
 
 @pytest.mark.asyncio

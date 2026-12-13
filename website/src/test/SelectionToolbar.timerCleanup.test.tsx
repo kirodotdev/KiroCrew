@@ -75,6 +75,9 @@ describe('SelectionToolbar timer cleanup', () => {
       containerRef.current!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
     })
     expect(vi.getTimerCount()).toBeGreaterThan(0)
+    act(() => {
+      containerRef.current!.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    })
 
     view.unmount()
     expect(vi.getTimerCount()).toBe(0)

@@ -80,7 +80,11 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_KNOWN,
 )
-from kiro_crew.kiro_cli_bundle import KIRO_CLI_LOGIN_COMMAND, spawn_login_command
+from kiro_crew.kiro_cli_bundle import (
+    KIRO_CLI_LOGIN_COMMAND,
+    powershell_single_quoted,
+    spawn_login_command,
+)
 
 # ── Where a harness's entitlement comes from ──
 # Named sources rather than a free string: the doctor row, the panel and the
@@ -690,10 +694,11 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
         # still reach its model.
         host_logout_retires_children=False,
         entitlement_source=ENTITLEMENT_OWN_CREDENTIAL_FILE,
-        # goose 1.50.1 and 1.52.0, driven live with no provider configured, answer
-        # ``session/new`` with -32603 and ``Failed to resolve provider:
-        # Configuration value not found: GOOSE_PROVIDER``. No session opens, so no
-        # retry can help until ``goose configure`` has run.
+        # goose 1.61.1, driven live with no provider configured, answers
+        # ``session/new`` with -32603 and ``Failed to resolve provider and model:
+        # Configuration value not found: GOOSE_PROVIDER`` (1.50.1 and 1.52.0 say
+        # ``Failed to resolve provider:``). No session opens, so no retry can help
+        # until ``goose configure`` has run.
         signed_out_signature="Failed to resolve provider",
     ),
     AgentAuthDeclaration(
@@ -953,7 +958,8 @@ AGENT_AUTH_DECLARATIONS: Tuple[AgentAuthDeclaration, ...] = (
             "host, set auth.type to oauth-personal in "
             "$GEMINI_HOME/antigravity-acp/settings.json and start a new chat; the "
             f"runtime opens Google sign-in in the browser. {HOST_TERMINAL_NOTE} Kiro "
-            "Crew verifies Google Antigravity ACP 1.4.4 only and refuses other versions."
+            "Crew verifies Google Antigravity ACP 1.4.4 and 1.5.2 only and refuses other "
+            "versions."
         ),
         signed_out_message=(
             "Google Antigravity ACP is not signed in. In a terminal on the gateway host, "
@@ -1131,7 +1137,35 @@ def _with_kas_route(backend: str, text: str, *, quoted: bool, route: Any = _LAST
             # one that failed, so both remedies are named.
             return f"{route.describe()}. Run {command} in your terminal, or: {text}"
         return f"{route.describe()}. Run {command} in your terminal, then send your message again."
-    return text if route is None else f"{route.describe()}. {text}"
+    if route is None:
+        return text
+    note = kas_key_waits_note(quoted=quoted) if getattr(route, "key_waits", False) else ""
+    # After the sentence, so the sentence still reads back as its route
+    # (:func:`kas_sentence_route`).
+    return f"{route.describe()}. {text} {note}" if note else f"{route.describe()}. {text}"
+
+
+def kas_key_waits_note(*, quoted: bool, environ: Optional[Mapping[str, str]] = None) -> str:
+    """What to do when a stored Kiro Crew sign-in keeps ``KIRO_API_KEY`` from signing in.
+
+    For a caller that knows it does (``KasRoute.key_waits``,
+    ``auth.bridge.api_key_waits_on_sign_out``): the stored sign-in wins over the
+    key, expired or not, so signing in again is one way out and removing the
+    sign-in is the other. *quoted* wraps the commands in backticks, the message
+    form; the panel renders a remedy as plain text. ``""`` inside a pod, whose
+    own data home and restart the bare commands would miss: they would sign out
+    and restart the host's Kiro Crew. Reads the environment only.
+    """
+    if (os.environ if environ is None else environ).get("KIROCREW_POD") == "1":
+        return ""
+    logout, restart = "kirocrew kas logout", "kirocrew restart"
+    if quoted:
+        logout, restart = f"`{logout}`", f"`{restart}`"
+    return (
+        "KIRO_API_KEY is set and agent.kas_api_key_sign_in is on, but the sign-in stored "
+        "in Kiro Crew is used first, even an expired one. To sign in with the key instead, "
+        f"run {logout}, then {restart}."
+    )
 
 
 def sign_in_remedy(
@@ -1250,9 +1284,11 @@ def pod_kas_login_command(environ: Mapping[str, str]) -> str:
     if environ.get("KIROCREW_POD") != "1" or not home:
         return ""
     if os.name == "nt":
-        # PowerShell needs an environment assignment, with single quotes doubled.
-        # Restore the prior home even if login fails, so later commands target the host.
-        quoted = "'" + home.replace("'", "''") + "'"
+        # PowerShell needs an environment assignment, with every single-quote
+        # character doubled: the ASCII apostrophe and U+2018 to U+201B, any of which
+        # ends a single-quoted string. Restore the prior home even if login fails, so
+        # later commands target the host.
+        quoted = powershell_single_quoted(home)
         return (
             f"$prev=$env:KIROCREW_HOME; $env:KIROCREW_HOME={quoted}; "
             "try { kirocrew kas login } finally { $env:KIROCREW_HOME=$prev }"

@@ -18,14 +18,22 @@ from typing import Any, NamedTuple
 
 from kiro_crew.agent_discovery import expand_skill_uri, parsed_agent_specs
 from kiro_crew.config.paths import kiro_agents_dir
-from kiro_crew.dashboard.handlers._shared_skill_catalog import package_skill_catalog
+from kiro_crew.dashboard.handlers._shared_skill_catalog import (
+    _resolved_path_is_sensitive,
+    package_skill_catalog,
+)
 from kiro_crew.dashboard.handlers._shared_skill_roots import (
     _edition_skill_roots,
     resolved_skill_file,
     split_package_key,
 )
 from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.link_screen_memo import ancestor_link_memo
+from kiro_crew.security import (
+    gate_expands_spelling,
+    is_sensitive_canonical_path,
+    is_sensitive_path,
+)
 from kiro_crew.skill_trust import is_project_trusted as _is_project_trusted
 from kiro_crew.skills import _with_canonical_globs
 
@@ -51,7 +59,7 @@ def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]
 
     out: list[tuple[str, Path]] = []
     user_dir = Path.home() / ".kiro" / "skills"
-    if user_dir.is_dir() and not is_sensitive_path(str(user_dir)):
+    if user_dir.is_dir() and not _skill_root_is_sensitive(user_dir):
         out.append(("kiro-user", user_dir))
     out.extend(replica_skill_roots())
     if project_dir:
@@ -59,6 +67,28 @@ def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]
         if ws_dir.is_dir() and not is_sensitive_path(str(ws_dir)):
             out.append(("kiro-workspace", ws_dir))
     return out
+
+
+def _skill_root_is_sensitive(root: Path) -> bool:
+    """The gate's verdict on the user skills root, asked from the listing's worker.
+
+    The bounded gate judges the root as spelled and as resolved. Once its strict
+    ``realpath`` completes, the canonical gate judges those same two inline, so a
+    stall cooldown does not read as a match; the spelling is never asked about alone.
+    A root the gate reads through ``~`` or a variable, one that does not fully
+    resolve, or one whose ``realpath`` the gate would expand keeps
+    :func:`is_sensitive_path`.
+    """
+    spelled = str(root)
+    if gate_expands_spelling(spelled):
+        return is_sensitive_path(spelled)
+    try:
+        resolved = os.path.realpath(spelled, strict=True)
+    except OSError:
+        return is_sensitive_path(spelled)
+    if gate_expands_spelling(resolved):
+        return is_sensitive_path(spelled)
+    return is_sensitive_canonical_path(spelled) or is_sensitive_canonical_path(resolved)
 
 
 def _parse_skill_description(skill_md: Path) -> tuple[str, bool]:
@@ -71,7 +101,7 @@ def _parse_skill_description(skill_md: Path) -> tuple[str, bool]:
         resolved_md = skill_md.resolve(strict=True)
     except OSError:
         return "", False
-    if is_sensitive_path(str(resolved_md)):
+    if _resolved_path_is_sensitive(resolved_md):
         return "", False
     # ``utf-8-sig`` drops a leading byte-order mark, so a file saved as
     # "UTF-8 with BOM" still opens with the column-0 ``---`` fence, as it
@@ -430,7 +460,8 @@ def skill_rows_for_globs(
     when ANY spelling matches, so a glob naming only the dropped spelling (a
     crew skill symlinked into ``~/.kiro/skills``) still finds the skill.
     """
-    index = _build_agent_match_index([("", _with_canonical_globs(globs, project_dir))])
+    with ancestor_link_memo():
+        index = _build_agent_match_index([("", _with_canonical_globs(globs, project_dir))])
     return [
         row
         for row in rows
@@ -510,10 +541,15 @@ def annotate_skills_with_agents(
     glob — the same project the runtime resolves it against. Without it such a
     row is never credited to a user-dir agent, so the agent-scoped listing
     would drop every project skill for that agent.
+
+    The Windows link screen behind each glob's canonicalisation, and the skills
+    root's, keeps each ancestor's answer for the call
+    (:func:`~kiro_crew.link_screen_memo.ancestor_link_memo`), so globs that share
+    parent folders test each folder once.
     """
-    index = _build_agent_match_index(
-        _expand_agent_globs(_load_parsed_agents(), project_dir=project_dir)
-    )
+    parsed = _load_parsed_agents()
+    with ancestor_link_memo():
+        index = _build_agent_match_index(_expand_agent_globs(parsed, project_dir=project_dir))
     for s in skills:
         path = s.get("path") or ""
         if not path:
@@ -635,7 +671,9 @@ def _qualify_colliding_package_rows(rows: list[dict[str, Any]], project_dir: Pat
     colliding = [
         group
         for group in groups.values()
-        if len({resolved_skill_file(row.get("path")) for row in group} - {None}) > 1
+        # A row alone under its leaf shares it with no other file.
+        if len(group) > 1
+        and len({resolved_skill_file(row.get("path")) for row in group} - {None}) > 1
     ]
     if not colliding:
         return

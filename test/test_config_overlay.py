@@ -2,18 +2,23 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from kiro_crew import atomic_write as aw
+from kiro_crew import platform_compat
 from kiro_crew.config.loader import (
+    DEGRADED_WHOLE_CONFIG,
     KiroCrewConfig,
     _deep_merge,
     _subtract_overlay,
     config_local_path,
 )
+from kiro_crew.config.resolution import observed_degraded_sections
 
 
 class TestDeepMerge:
@@ -103,24 +108,19 @@ class TestConfigOverlayLoad:
 
         assert cfg.agent.dangerously_skip_permissions is False
 
-    def test_invalid_local_json_ignored(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "local_text",
+        [
+            pytest.param("not valid json {{{", id="invalid_local_json"),
+            pytest.param('"just a string"', id="non_dict_local_json"),
+        ],
+    )
+    def test_bad_local_json_ignored(self, tmp_path: Path, local_text: str) -> None:
         config_dir = tmp_path / ".kirocrew"
         config_dir.mkdir()
         base_config = {"agent": {"yolo": False}}
         (config_dir / "config.json").write_text(json.dumps(base_config))
-        (config_dir / "config.local.json").write_text("not valid json {{{")
-
-        with patch("kiro_crew.config.loader.config_dir", return_value=config_dir):
-            cfg = KiroCrewConfig.load()
-
-        assert cfg.agent.dangerously_skip_permissions is False
-
-    def test_non_dict_local_json_ignored(self, tmp_path: Path) -> None:
-        config_dir = tmp_path / ".kirocrew"
-        config_dir.mkdir()
-        base_config = {"agent": {"yolo": False}}
-        (config_dir / "config.json").write_text(json.dumps(base_config))
-        (config_dir / "config.local.json").write_text('"just a string"')
+        (config_dir / "config.local.json").write_text(local_text)
 
         with patch("kiro_crew.config.loader.config_dir", return_value=config_dir):
             cfg = KiroCrewConfig.load()
@@ -169,7 +169,7 @@ class TestConfigOverlayLoad:
     ) -> None:
         """One failed read of config.json must not pin its settings at defaults.
 
-        A failed base read (Windows sharing violation, EIO) still builds from the
+        A failed base read (EIO, which no retry covers) still builds from the
         overlay; caching that under the same stat fingerprint would pin defaults, so
         the next load must read the base again.
         """
@@ -187,7 +187,7 @@ class TestConfigOverlayLoad:
         def _flaky_read_text(self: Path, *args, **kwargs):
             if self == base_file and failures["left"]:
                 failures["left"] -= 1
-                raise PermissionError(13, "sharing violation", str(self))
+                raise OSError(errno.EIO, "I/O error", str(self))
             return real_read_text(self, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", _flaky_read_text)
@@ -200,6 +200,37 @@ class TestConfigOverlayLoad:
         assert first.dashboard.auto_open_browser is False
         assert second.timezone == "Asia/Shanghai"
         assert second.dashboard.auto_open_browser is False
+
+    def test_a_windows_sharing_violation_on_the_base_is_retried_not_degraded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A read that loses one Windows sharing-violation window reads the base on
+        the retry, so the load neither drops its settings nor marks the file
+        degraded, which would stick for the life of the process."""
+        config_dir = tmp_path / ".kirocrew"
+        config_dir.mkdir()
+        base_file = config_dir / "config.json"
+        base_file.write_text(json.dumps({"timezone": "Asia/Shanghai"}))
+
+        real_read_text = Path.read_text
+        failures = {"left": 1}
+
+        def _locked_once(self: Path, *args, **kwargs):
+            if self == base_file and failures["left"]:
+                failures["left"] -= 1
+                raise PermissionError(13, "being used by another process", str(self))
+            return real_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+        monkeypatch.setattr(Path, "read_text", _locked_once)
+        with patch("kiro_crew.config.loader.config_dir", return_value=config_dir):
+            loaded = KiroCrewConfig.load()
+
+        assert failures["left"] == 0, "the injected sharing violation never fired"
+        assert loaded.timezone == "Asia/Shanghai"
+        assert DEGRADED_WHOLE_CONFIG not in loaded.degraded_sections
+        assert DEGRADED_WHOLE_CONFIG not in observed_degraded_sections()
 
     def test_save_does_not_leak_overlay_into_config_json(self, tmp_path: Path) -> None:
         config_dir = tmp_path / ".kirocrew"
@@ -835,36 +866,21 @@ class TestCliConfigSetLocal:
         # The base file's own streaming value stays, though the overlay sets it too.
         assert saved["agent"]["streaming"] is True
 
-    def test_local_set_handles_corrupt_existing_file(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            pytest.param("not json {{{", id="corrupt_existing_file"),
+            pytest.param('"just a string"', id="non_dict_existing_file"),
+        ],
+    )
+    def test_local_set_handles_bad_existing_file(self, tmp_path: Path, existing: str) -> None:
         import argparse
 
         from kiro_crew.cli_config import _config_cmd
 
         config_dir = tmp_path / ".kirocrew"
         config_dir.mkdir()
-        (config_dir / "config.local.json").write_text("not json {{{")
-
-        args = argparse.Namespace(
-            config_action="set", key="agent.streaming", value="false", file=None, local=True
-        )
-
-        with patch(
-            "kiro_crew.cli_config.config_local_path", return_value=config_dir / "config.local.json"
-        ):
-            with patch("kiro_crew.cli_config.sel"):
-                _config_cmd(args)
-
-        data = json.loads((config_dir / "config.local.json").read_text(encoding="utf-8"))
-        assert data["agent"]["streaming"] is False
-
-    def test_local_set_handles_non_dict_existing_file(self, tmp_path: Path) -> None:
-        import argparse
-
-        from kiro_crew.cli_config import _config_cmd
-
-        config_dir = tmp_path / ".kirocrew"
-        config_dir.mkdir()
-        (config_dir / "config.local.json").write_text('"just a string"')
+        (config_dir / "config.local.json").write_text(existing)
 
         args = argparse.Namespace(
             config_action="set", key="agent.streaming", value="false", file=None, local=True

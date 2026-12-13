@@ -56,9 +56,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import asset_downloader  # noqa: F401 - re-export
+from kiro_crew import step_progress  # noqa: F401 - re-export
 from kiro_crew import extras as _extras
 from kiro_crew.config.paths import data_home  # noqa: F401 - re-export
 from kiro_crew.extras import dist_name as _dist_name
+from kiro_crew.platform import wheel_engine_extras as _wheel_engine_extras
 from kiro_crew.platform.tree_liveness import LIVENESS_LOCK, TREE_MARKER
 from kiro_crew.platform_compat import (  # noqa: F401 - re-export
     IS_POSIX,
@@ -409,9 +411,9 @@ def parse_and_validate_manifest(
         )
     version = manifest["version"]
     check_release_version(version)
-    if not _SHA256_RE.match(manifest["sha256"]):
+    if not _SHA256_RE.fullmatch(manifest["sha256"]):
         raise WheelUpdateError("manifest sha256 fails validation")
-    if not _PUB_DATE_RE.match(manifest["pub_date"]):
+    if not _PUB_DATE_RE.fullmatch(manifest["pub_date"]):
         raise WheelUpdateError("manifest pub_date fails validation")
     requires = manifest["python_requires"]
     if len(requires) > 128 or any(not (0x20 <= ord(c) <= 0x7E) for c in requires):
@@ -798,6 +800,7 @@ def build_shadow_venv(
             + _carried_extra_hint(missing, extras)
             + f" (pip said: {exc})"
         ) from exc
+    _wheel_engine_extras.add_memory_index_extra(shadow_pip, policy, wheel_path, extras, ctx)
 
 
 def _carried_extras() -> tuple[str, ...]:

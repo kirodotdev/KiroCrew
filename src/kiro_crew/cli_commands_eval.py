@@ -264,8 +264,17 @@ async def _run_eval(args: argparse.Namespace) -> None:
     Exits 1 when a scenario name is unknown (nothing runs), when a session refuses
     the ``--model`` at start (nothing is scored or saved), or when any scenario
     fails or checks nothing (after the report is written); returns normally when
-    every one passes.
+    every one passes. ``capture KEY`` as the first name saves a recorded chat as a
+    scenario instead (``eval.capture``) and exits with that command's code.
     """
+
+    if (getattr(args, "scenarios", None) or [])[:1] == ["capture"] and not getattr(
+        args, "all_scenarios", False
+    ):
+        # `kirocrew eval capture KEY` saves a recorded chat as a scenario file; it runs nothing.
+        from kiro_crew.eval.capture import run_capture
+
+        sys.exit(await asyncio.to_thread(run_capture, args))
 
     scenarios = await asyncio.to_thread(_load_eval_scenarios, args)
     if scenarios is None:
@@ -415,6 +424,10 @@ _EVAL_RUN_ONLY = (
     "json",
     "check",
     "use_operator_credentials",
+    "keep_run_logs",
+    "crew_model",
+    "claude_model",
+    "effort",
 )
 #: Scenario flags ``kirocrew eval run`` does not take (dest names).
 _SCENARIO_ONLY = (
@@ -426,6 +439,8 @@ _SCENARIO_ONLY = (
     "baseline",
     "max_drop",
     "junit",
+    # Each harness names the model its own way: --crew-model and --claude-model.
+    "model",
 )
 
 
@@ -439,7 +454,12 @@ def _eval_run_flag_refusal(args: argparse.Namespace) -> str:
         if stray:
             return f"kirocrew eval run does not take --{stray[0].replace('_', '-')}"
         return ""
-    stray = [n for n in _EVAL_RUN_ONLY if getattr(args, n, None)]
+    stray = [
+        n
+        for n in _EVAL_RUN_ONLY
+        # `capture KEY --out FILE` names the scenario file it writes.
+        if getattr(args, n, None) and not (n == "out" and names[:1] == ["capture"])
+    ]
     if stray:
         return f"--{stray[0].replace('_', '-')} needs kirocrew eval run"
     return ""
@@ -485,14 +505,36 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
     except ValueError as exc:
         print(safe_terminal_line(f"Error: {exc}"), file=sys.stderr)
         return 2
-    operator = bool(getattr(args, "use_operator_credentials", False))
-    if operator:
-        import copy
+    import copy
 
-        arms = [copy.copy(arm) for arm in arms]  # never the shared ARMS instances
-        for arm in arms:
-            arm.operator_credentials = True
+    from kiro_crew.effort import is_valid_effort
+    from kiro_crew.eval import arms as eval_arms
+
+    effort = getattr(args, "effort", None) or eval_arms.EFFORT
+    if not is_valid_effort(effort):
+        print(safe_terminal_line(f"Error: unknown --effort {effort!r}."), file=sys.stderr)
+        return 2
+    # One model and one effort on every arm, so the arms compare (each its own spelling).
+    crew_model = getattr(args, "crew_model", None) or eval_arms.CREW_MODEL
+    claude_model = getattr(args, "claude_model", None) or eval_arms.CLAUDE_MODEL
+    if eval_arms.AUTO_MODEL in (crew_model.lower(), claude_model.lower()):
+        print("Error: an eval pins a concrete model; 'auto' names none.", file=sys.stderr)
+        return 2
+    models = {
+        eval_arms.CrewChatArm.name: crew_model,
+        eval_arms.CrewConductorArm.name: crew_model,
+        eval_arms.ClaudeCodeArm.name: claude_model,
+    }
+    arms = [copy.copy(arm) for arm in arms]  # never the shared ARMS instances
+    operator = bool(getattr(args, "use_operator_credentials", False))
+    for arm in arms:
+        arm.effort = effort
+        arm.operator_credentials = operator
+    if operator:
         print(safe_terminal_line(tasks.OPERATOR_RISK_LINE), file=sys.stderr)
+    keep_logs = bool(getattr(args, "keep_run_logs", False))
+    if keep_logs:
+        print(tasks.KEEP_RUN_LOGS_LINE, file=sys.stderr)
     if not args.eval_home:
         print(
             "Error: --suite tasks needs --eval-home DIR; each run gets a fresh home under it.",
@@ -520,7 +562,15 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
     mkdirs_owner_only(eval_root)
     out_dir.mkdir(parents=True, exist_ok=True)
     records = tasks.run_batch(
-        cases, arms, args.repeat, eval_root, out_dir, suite_dir, args.model or "", env
+        cases,
+        arms,
+        args.repeat,
+        eval_root,
+        out_dir,
+        suite_dir,
+        models,
+        env,
+        keep_logs=keep_logs,
     )
     rows = tasks.summarize(records, tasks.requested_runs(cases, args.repeat))
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")

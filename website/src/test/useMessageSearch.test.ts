@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useMessageSearch } from '../hooks/useMessageSearch'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 
 describe('useMessageSearch', () => {
   it('initial state', () => {
@@ -17,11 +18,14 @@ describe('useMessageSearch', () => {
     expect(result.current.focusNonce).toBe(1)
   })
 
-  it('close() closes it', () => {
+  it('close() closes it', async () => {
     const { result } = renderHook(() => useMessageSearch('slot-1'))
     act(() => result.current.open())
     act(() => result.current.close())
     expect(result.current.isOpen).toBe(false)
+    // close() hands focus to the composer one frame later; let that frame land
+    // in this test.
+    await new Promise<void>(r => requestAnimationFrame(() => r()))
   })
 
   it('Ctrl/Cmd+F opens the search and bumps focusNonce (select-all trigger)', () => {
@@ -66,9 +70,6 @@ describe('useMessageSearch when the host does not offer it', () => {
   })
 
   it('closes an open search when the host stops offering it, leaving focus where the user moved it', async () => {
-    // An earlier case's close() hands focus over one frame later; let that
-    // frame pass before a composer exists to receive it.
-    await new Promise<void>(r => requestAnimationFrame(() => r()))
     const other = document.createElement('input')
     const composer = document.createElement('textarea')
     composer.setAttribute('data-composer-input', '')
@@ -272,5 +273,99 @@ describe('close() hands focus back to the composer', () => {
     await flushFrame()
     expect(result.current.isOpen).toBe(false)
     expect(document.activeElement).not.toBe(composer)
+  })
+})
+
+describe('useMessageSearch Escape through the Escape stack (#25202)', () => {
+  const unclaimed = vi.fn()
+  const onUnclaimed = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented) unclaimed() }
+  const press = (target: EventTarget = document.body) => {
+    const e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    act(() => { target.dispatchEvent(e) })
+    return e
+  }
+  beforeEach(() => {
+    vi.useFakeTimers()
+    unclaimed.mockReset()
+    // A listener that acts only on an unclaimed press, as the notification banner does.
+    window.addEventListener('keydown', onUnclaimed)
+  })
+  afterEach(() => {
+    window.removeEventListener('keydown', onUnclaimed)
+    document.querySelectorAll('[data-test-host]').forEach(el => el.remove())
+    vi.useRealTimers()
+  })
+
+  it('a layer opened over the search closes first, the next Escape closes the search, and neither press goes further', () => {
+    const { result } = renderHook(() => useMessageSearch('slot-1'))
+    act(() => result.current.open())
+    const closeFlyout = vi.fn()
+    const flyout = renderHook(({ open }) => useEscapeLayer(open, closeFlyout, ESCAPE_PRIORITY.flyout), { initialProps: { open: true } })
+    press()
+    expect(closeFlyout).toHaveBeenCalledTimes(1)
+    expect(result.current.isOpen).toBe(true)
+    flyout.rerender({ open: false })
+    press()
+    expect(result.current.isOpen).toBe(false)
+    expect(closeFlyout).toHaveBeenCalledTimes(1)
+    expect(unclaimed).not.toHaveBeenCalled()
+    flyout.unmount()
+  })
+
+  it('answers after a handler on the way: one that stops the press keeps the search open', () => {
+    const { result } = renderHook(() => useMessageSearch('slot-1'))
+    act(() => result.current.open())
+    // A picker in the composer that closes on Escape and stops the press.
+    const picker = document.createElement('div')
+    picker.dataset.testHost = ''
+    picker.addEventListener('keydown', e => e.stopPropagation())
+    document.body.appendChild(picker)
+    press(picker)
+    act(() => { vi.runAllTimers() })
+    expect(result.current.isOpen).toBe(true)
+    press()
+    expect(result.current.isOpen).toBe(false)
+  })
+
+  it('a docked panel layer under the search stays open while the search closes', () => {
+    const closePanel = vi.fn()
+    const panel = renderHook(() => useEscapeLayer(true, closePanel, ESCAPE_PRIORITY.panel))
+    const { result } = renderHook(() => useMessageSearch('slot-1'))
+    act(() => result.current.open())
+    press()
+    expect(result.current.isOpen).toBe(false)
+    expect(closePanel).not.toHaveBeenCalled()
+    press()
+    expect(closePanel).toHaveBeenCalledTimes(1)
+    panel.unmount()
+  })
+
+  it('an Escape from inside a dialog in front of the search is that dialog\'s', () => {
+    const { result } = renderHook(() => useMessageSearch('slot-1'))
+    act(() => result.current.open())
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.dataset.testHost = ''
+    const button = document.createElement('button')
+    dialog.appendChild(button)
+    document.body.appendChild(dialog)
+    press(button)
+    expect(result.current.isOpen).toBe(true)
+    expect(unclaimed).toHaveBeenCalledTimes(1)
+  })
+
+  it('a search off screen leaves the press to the layers under it', () => {
+    const host = document.createElement('div')
+    host.setAttribute('data-history-search-off-screen', '')
+    host.dataset.testHost = ''
+    document.body.appendChild(host)
+    const closePanel = vi.fn()
+    const panel = renderHook(() => useEscapeLayer(true, closePanel, ESCAPE_PRIORITY.panel))
+    const { result } = renderHook(() => useMessageSearch('slot-1'))
+    act(() => result.current.open())
+    press()
+    expect(result.current.isOpen).toBe(true)
+    expect(closePanel).toHaveBeenCalledTimes(1)
+    panel.unmount()
   })
 })

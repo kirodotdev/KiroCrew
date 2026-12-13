@@ -21,6 +21,8 @@ interface Props {
  * How long the current recording has run, counting up from the moment this
  * mounts. Both recording surfaces mount it only while a recording is live, so
  * mount time is the recording's start and no start time has to be threaded in.
+ * The status bar's drain notice mounts one as well, so the wait after Stop
+ * reads from the moment that notice appears.
  *
  * It only counts up. It knows no limit and shows no countdown: the length a
  * recording may reach belongs to whichever speech provider is transcribing it.

@@ -131,8 +131,10 @@ def canonical_key(project_dir: str | Path | None) -> str | None:
     """
     if not project_skill_traversal_supported() or project_dir is None:
         return None
-    raw = str(project_dir).strip()
-    if not raw:
+    # Kept as given: a folder name can end in a space, and a trimmed key would name
+    # a sibling folder and hand it this folder's grant.
+    raw = str(project_dir)
+    if not raw.strip():
         return None
     try:
         expanded = os.path.expanduser(raw)
@@ -628,7 +630,7 @@ def revoke_project_trust(project_dir: str | Path, *, session_key: str = "") -> b
     deleted or moved, so this matches on the stored string as well as on the
     canonical project_key.
     """
-    raw = str(project_dir).strip()
+    raw = str(project_dir)
     expanded = os.path.expanduser(raw)
     project_key: str | None = None
     removed = False

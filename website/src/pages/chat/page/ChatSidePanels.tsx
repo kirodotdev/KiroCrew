@@ -1,5 +1,5 @@
 import type { MotionValue } from 'motion-dom'
-import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Search } from 'lucide-react'
@@ -12,15 +12,18 @@ import type { PullRequestLink } from '../../../utils/pullRequestLinks'
 import { shouldMountSidePanel, isSidePanelHidden, SIDE_PANEL_DOCK_TRANSITION, type SidePanelDockMotion } from '../sidePanelMount'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import type { PreviewActions } from '../../../components/chatHistorySearch/ChatHistoryPreview'
-import SidePanel, { type SidePanelLeadingTab } from '../SidePanel'
+import type { SidePanelLeadingTab, SideTerminalAsk } from '../SidePanel'
+import SidePanel from '../LazySidePanel'
 import { lazyRetry } from '../../../components/lazyRetry'
 import { i18nT } from '../../../i18n/t'
+import { useLanguageGeneration } from '../../../i18n/useLanguageGeneration'
 import { coversPaneProps } from '../../../hooks/paneVisibility'
 import { useSidePanelHealth } from '../../../hooks/useSidePanelHealth'
 import { historySearchHostMarks } from '../../../hooks/useMessageSearch'
 import { CHAT_HISTORY_SEARCH_TAB_ID, useChatHistorySearchTab } from '../useChatHistorySearchTab'
 import { useAppDispatch } from '../../../store'
 import { closeActivityPanel } from '../../../store/chatSlice'
+import { AdoptPaneHost, KeptHostMovesProvider, useKeptPaneHost } from '../../../components/AdoptPaneHost'
 
 // A chunk that fails to load shows its notice in the Search tab, with Try Again.
 // No hand-off: the chat composer beside the pane may hold an unsent draft.
@@ -89,6 +92,9 @@ interface ChatSidePanelsProps {
   panelMaximized: boolean
   pinSummary: boolean
   trackpad: ChatPanelTrackpadSwipe
+  /** The closed-panel side-terminal press the panel answers (messageActions). */
+  sideTerminalAsk: SideTerminalAsk | null
+  dropSideTerminalAsk: () => void
 }
 
 /** No tween: a target's own `transition` outranks the element's. */
@@ -103,13 +109,36 @@ const DESK_SLIDE_MOTION = {
 /**
  * The panels beside the chat pane: the inline side panel (phone overlay or embed width reveal), and the side panel portaled into the shell's activity column.
  */
-export default function ChatSidePanels({
+export default memo(ChatSidePanels, sameSidePanelsProps)
+
+/** Props whose value is a hook's result object, rebuilt by the page on every
+ *  render with the same members. Compared one level down, member by member. */
+const RESULT_OBJECT_PROPS: ReadonlySet<string> = new Set(['search', 'chatNav', 'trackpad'])
+
+/** `memo`'s shallow compare, except that the hook-result props above compare
+ *  their members: the page renders on every slot-list change, and the panels
+ *  show none of it unless one of their own inputs moved. */
+function sameSidePanelsProps(a: ChatSidePanelsProps, b: ChatSidePanelsProps): boolean {
+  const keys = Object.keys(a) as (keyof ChatSidePanelsProps)[]
+  if (keys.length !== Object.keys(b).length) return false
+  return keys.every(k => Object.is(a[k], b[k]) || (RESULT_OBJECT_PROPS.has(k) && sameMembers(a[k], b[k])))
+}
+
+function sameMembers(a: unknown, b: unknown): boolean {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  const ka = Object.keys(a)
+  if (ka.length !== Object.keys(b).length) return false
+  return ka.every(k => Object.is((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+}
+
+function ChatSidePanels({
   mode, activeSlot, connected, isMobile, activityOpen, insertDashboardReply, addSourceCommentToChat, handleArtifactOpen, handleFileOpen, handleFileSave,
   handleOpenWorkingTreeDiff, hasBrowserTab, hasLiveAppTab, panelIssues, panelSources, dismissSource, reconcileIssueUrl, reconcileSourceUrl, search, selectedIssueUrl, selectedSourceUrl, selectIssueUrl,
   selectSourceUrl, tabsCtl, submitComments, currentSlot, handleAddToContext, sidePanelDock, sidePanelDockAnim, effectiveSidebarWidth, toggleAct, chatNav, chatPins, chatPinsLoading, handleJumpToPin, handlePutPinInComposer,
   handleUnpinById, historyActions, activeSlotTitle, activitySlot, refreshActivitySlot, embedded, chatPaneEl, hasTaskDashboard, sidebarOpen, sideOverlayPanelRef, sideOverlayPhase, sideOverlayX, panelFillWidth, panelMaximized,
-  pinSummary, trackpad,
+  pinSummary, trackpad, sideTerminalAsk, dropSideTerminalAsk,
 }: ChatSidePanelsProps) {
+  useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const { deskSlide, deskSpacerW, deskPanelWrapRef } = trackpad
   // The render that hands a settled drag back to the column must not run the
   // column's width reveal: the column already stands at the panel's width.
@@ -165,6 +194,32 @@ export default function ChatSidePanels({
       close: () => dispatch(closeActivityPanel()),
     },
   })
+  // ONE side panel for both forms. The desktop form shows it in the shell's
+  // activity column and the phone form in an overlay over the chat, so it
+  // renders into a kept host that the showing surface adopts: a fold or an
+  // unfold moves the panel instead of mounting a new one, and what it holds
+  // only in its own state (a Dashboard tab's half-typed answer) comes through,
+  // with its scroll offsets and focus.
+  const panelHost = useKeptPaneHost({ keepScrollAndFocus: true })
+  // Surfaces holding the host. The panel mounts only once one does: its first
+  // effects (following the newest activity, revealing the active tab, a
+  // terminal taking the focus) do nothing off the page. It then stays mounted
+  // while a surface holds it, so one that animates out takes the panel along,
+  // and while the store wants it, so it waits in its host through the frames
+  // of a form switch where neither surface is up yet.
+  const [panelSurfaces, setPanelSurfaces] = useState(0)
+  // Each adoption moves the host, and the browser reloads every iframe the
+  // panel holds in its new place: the frames remount on this count
+  // (RemountOnHostMove), so an app tab gets a fresh bridge and an artifact a
+  // fresh document instead of a dead one.
+  const [panelMoves, setPanelMoves] = useState(0)
+  const onPanelSurface = useCallback((mounted: boolean) => {
+    setPanelSurfaces(n => n + (mounted ? 1 : -1))
+    if (mounted) setPanelMoves(n => n + 1)
+  }, [])
+  const panelWasMounted = useRef(false)
+  const panelMounted = panelSurfaces > 0 || (panelWasMounted.current && shouldMountSidePanel(mountInput))
+  useEffect(() => { panelWasMounted.current = panelMounted })
   // A narrow desktop window where the panel fills the chat column needs no mark:
   // it squeezes the transcript to zero width, which the on-screen backstop sees
   // (paneVisibility, #23564), and a bottom-docked panel leaves it on screen.
@@ -222,28 +277,7 @@ export default function ChatSidePanels({
                   : { x: sideOverlayX })
               : (isSidePanelHidden(mountInput) ? { display: 'none' } : undefined)}
           >
-            <SidePanel
-              tabsCtl={tabsCtl}
-              slot={activeSlot || ''}
-              panelHidden={isSidePanelHidden(mountInput)}
-              onFileOpen={handleFileOpen}
-              onArtifactOpen={handleArtifactOpen}
-              onAddToContext={handleAddToContext} onComposerInsert={insertDashboardReply}
-              onOpenWorkingTreeDiff={handleOpenWorkingTreeDiff}
-              projectDir={currentSlot?.project || undefined} navLinks={chatNav.links} navResolving={chatNav.resolving}
-              sources={panelSources} selectedSourceUrl={selectedSourceUrl} onSelectSource={selectSourceUrl} onReconcileSource={reconcileSourceUrl} onDismissSource={dismissSource}
-              issues={panelIssues} selectedIssueUrl={selectedIssueUrl} onSelectIssue={selectIssueUrl} onReconcileIssue={reconcileIssueUrl}
-              onAddSourceToChat={addSourceCommentToChat}
-              onSubmitComments={submitComments} connected={connected} onFileSave={handleFileSave} onClose={toggleAct}
-              pins={chatPins} pinsLoading={chatPinsLoading} onJumpToPin={handleJumpToPin} onPutPinInComposer={handlePutPinInComposer && putPinInComposer} onUnpin={handleUnpinById}
-              slotTitle={activeSlotTitle} chatMode={mode} pinSummary={pinSummary}
-              expanded={panelMaximized}
-              fillWidth={panelFillWidth}
-              extraReserveW={!isMobile && sidebarOpen ? effectiveSidebarWidth : 0}
-              canDockBottom={false}
-              onOpenHistorySearch={activeSlot ? search.open : undefined}
-              leadingTabs={leadingTabs}
-            />
+            <AdoptPaneHost host={panelHost} onMountChange={onPanelSurface} />
           </motion.div>
         )}
       </AnimatePresence>
@@ -272,7 +306,7 @@ export default function ChatSidePanels({
                 // While it slides the panel keeps its size and only moves: its own
                 // layer (`will-change`) and containment let the browser move it
                 // without repainting or re-laying out its content each frame.
-                ? 'h-full relative overflow-hidden flex [&>:first-child]:absolute [&>:first-child]:inset-y-0 [&>:first-child]:left-0 [&>:first-child]:will-change-transform [&>:first-child]:[contain:layout_paint]'
+                ? 'h-full relative overflow-hidden flex [&_[data-testid=side-panel-root]]:absolute [&_[data-testid=side-panel-root]]:inset-y-0 [&_[data-testid=side-panel-root]]:left-0 [&_[data-testid=side-panel-root]]:will-change-transform [&_[data-testid=side-panel-root]]:[contain:layout_paint] [&_[data-testid=side-panel-loading]]:absolute [&_[data-testid=side-panel-loading]]:inset-y-0 [&_[data-testid=side-panel-loading]]:left-0'
                 : sidePanelDock === 'bottom' ? 'w-full overflow-visible flex flex-col justify-end' : 'h-full overflow-visible flex justify-end'}
               style={!deskSlide && isSidePanelHidden(mountInput) ? { display: 'none' } : undefined}
               data-testid="side-panel-column"
@@ -283,33 +317,42 @@ export default function ChatSidePanels({
               // whole drag and settle; docking shows it at the new rect.
               data-native-overlay={deskSlide ? '' : undefined}
             >
-              <SidePanel
-                tabsCtl={tabsCtl}
-                slot={activeSlot || ''}
-                panelHidden={isSidePanelHidden(mountInput) && !deskSlide}
-                onFileOpen={handleFileOpen}
-                onArtifactOpen={handleArtifactOpen}
-                onAddToContext={handleAddToContext} onComposerInsert={insertDashboardReply}
-                onOpenWorkingTreeDiff={handleOpenWorkingTreeDiff}
-                projectDir={currentSlot?.project || undefined} navLinks={chatNav.links} navResolving={chatNav.resolving}
-                sources={panelSources} selectedSourceUrl={selectedSourceUrl} onSelectSource={selectSourceUrl} onReconcileSource={reconcileSourceUrl} onDismissSource={dismissSource}
-              issues={panelIssues} selectedIssueUrl={selectedIssueUrl} onSelectIssue={selectIssueUrl} onReconcileIssue={reconcileIssueUrl}
-              onAddSourceToChat={addSourceCommentToChat}
-                onSubmitComments={submitComments} connected={connected} onFileSave={handleFileSave} onClose={toggleAct}
-                pins={chatPins} pinsLoading={chatPinsLoading} onJumpToPin={handleJumpToPin} onPutPinInComposer={handlePutPinInComposer && putPinInComposer} onUnpin={handleUnpinById}
-                slotTitle={activeSlotTitle} chatMode={mode} pinSummary={pinSummary}
-                expanded={panelMaximized}
-                fillWidth={panelFillWidth}
-                extraReserveW={!isMobile && sidebarOpen ? effectiveSidebarWidth : 0}
-                onOpenHistorySearch={activeSlot ? search.open : undefined}
-                leadingTabs={leadingTabs}
-              />
-              {/* After the panel, so the panel keeps its place and never remounts. */}
+              <AdoptPaneHost host={panelHost} onMountChange={onPanelSurface} />
+              {/* After the panel, so the panel keeps its place. */}
               {deskSlide && <motion.div data-testid="side-panel-swipe-spacer" className="h-full shrink-0" style={{ width: deskSpacerW }} />}
             </motion.div>
           )}
         </AnimatePresence>,
         activitySlot
+      )}
+      {panelMounted && panelHost && createPortal(
+        <KeptHostMovesProvider value={panelMoves}>
+          <SidePanel
+            tabsCtl={tabsCtl}
+            slot={activeSlot || ''}
+            panelHidden={isSidePanelHidden(mountInput) && !deskSlide}
+            onFileOpen={handleFileOpen}
+            onArtifactOpen={handleArtifactOpen}
+            onAddToContext={handleAddToContext} onComposerInsert={insertDashboardReply}
+            onOpenWorkingTreeDiff={handleOpenWorkingTreeDiff}
+            projectDir={currentSlot?.project || undefined} navLinks={chatNav.links} navResolving={chatNav.resolving}
+            sources={panelSources} selectedSourceUrl={selectedSourceUrl} onSelectSource={selectSourceUrl} onReconcileSource={reconcileSourceUrl} onDismissSource={dismissSource}
+            issues={panelIssues} selectedIssueUrl={selectedIssueUrl} onSelectIssue={selectIssueUrl} onReconcileIssue={reconcileIssueUrl}
+            onAddSourceToChat={addSourceCommentToChat}
+            onSubmitComments={submitComments} connected={connected} onFileSave={handleFileSave} onClose={toggleAct}
+            pins={chatPins} pinsLoading={chatPinsLoading} onJumpToPin={handleJumpToPin} onPutPinInComposer={handlePutPinInComposer && putPinInComposer} onUnpin={handleUnpinById}
+            slotTitle={activeSlotTitle} chatMode={mode} pinSummary={pinSummary}
+            expanded={panelMaximized}
+            fillWidth={panelFillWidth}
+            extraReserveW={!isMobile && sidebarOpen ? effectiveSidebarWidth : 0}
+            // The phone overlay and the embed reveal have no bottom row to dock in.
+            canDockBottom={!!activitySlot}
+            onOpenHistorySearch={activeSlot ? search.open : undefined}
+            leadingTabs={leadingTabs}
+            sideTerminalAsk={sideTerminalAsk} onSideTerminalAskDone={dropSideTerminalAsk}
+          />
+        </KeptHostMovesProvider>,
+        panelHost,
       )}
     </>
   )

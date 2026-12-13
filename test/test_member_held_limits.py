@@ -148,6 +148,29 @@ async def test_a_limits_credential_is_redacted_and_the_shown_list_still_releases
     assert BOT not in _held(ledger)
 
 
+async def test_a_credential_in_a_limits_paths_is_redacted_and_the_shown_list_still_releases(
+    ledger, sel, monkeypatch
+):
+    _reloads(monkeypatch)
+    token = github_classic()
+    rule = {
+        "text": "deny writes under the token folder",
+        "capability": "fs_write",
+        "paths": [f"/h/{token}/**", "/tmp/**"],
+    }
+    ledger.write_text(json.dumps({"held_rules": {BOT: {"member_id": MEMBER_ID, "rules": [rule]}}}))
+    async with _client(user=OWNER, app="") as client:
+        read = await client.get(URL, params={"member": BOT})
+        assert read.status == 200
+        assert token not in await read.text()
+        shown = (await read.json())["limits"]
+        assert shown[0]["paths"][1] == "/tmp/**"
+        release = await client.post(URL + "/release", json={"member": BOT, "limits": shown})
+        assert release.status == 200
+
+    assert BOT not in _held(ledger)
+
+
 async def test_a_release_of_a_list_that_changed_is_409_and_clears_nothing(ledger, sel, monkeypatch):
     reloaded = _reloads(monkeypatch)
     async with _client(user=OWNER, app="") as client:

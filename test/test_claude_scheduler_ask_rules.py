@@ -8,7 +8,8 @@ carries those rules: the seed on disk for an ordinary chat, for one whose spec a
 gives deny rules and that runs an adopted substitute model, and for a chat that asked
 for ``auto``, the inline settings of the exclusion path (merged with the project's own
 ask rules), a Side Chat session's inline settings, and the re-seed of a seed an older
-build left behind. A session that runs without the seed says it loses these rules.
+build left behind. A session that runs without the seed still carries them in its
+session envelope.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from acp_seed_provenance_helpers import _empty_claude_settings_tiers  # noqa: F401
 from acp_seed_provenance_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_seed_provenance_helpers import isolated_records  # noqa: F401
 from acp_seed_provenance_helpers import (
@@ -34,6 +36,10 @@ from kiro_crew.acp import seed_provenance as sp
 from kiro_crew.acp.types import CC_PERMISSION_MODE_AUTO
 
 _SCHEDULER_TOOLS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_TOOLS, *_GATE_ASKS]
 
 
 def _cold_cache(monkeypatch) -> None:
@@ -63,7 +69,7 @@ class TestSchedulerAskRules:
         client._write_claude_local_settings()
 
         assert client._claude_settings_authored is True
-        assert _seed(tmp_path) == {"permissions": {"ask": _SCHEDULER_TOOLS}}
+        assert _seed(tmp_path) == {"permissions": {"ask": _CREW_ASKS}}
 
     def test_a_seed_with_deny_rules_and_a_model_still_asks(self, tmp_path, monkeypatch, agents_dir):
         """The rules ride beside the spec's deny rules and an adopted substitute model, not
@@ -84,7 +90,7 @@ class TestSchedulerAskRules:
         seed = _seed(tmp_path)
         assert "mcp__srv__danger" in seed["permissions"]["deny"]
         assert seed["model"] == "claude-sonnet-4-5"
-        assert seed["permissions"].get("ask") == _SCHEDULER_TOOLS
+        assert seed["permissions"].get("ask") == _CREW_ASKS
 
     def test_a_requested_auto_chat_seed_still_asks(self, tmp_path, monkeypatch):
         """``auto`` lets Claude's classifier approve a call; an ask rule outranks it."""
@@ -112,10 +118,10 @@ class TestSchedulerAskRules:
         options = client._claude_session_meta()["claudeCode"]["options"]
         assert options["settingSources"] == ["user"]
         assert options["settings"]["permissions"]["ask"] == [
-            *_SCHEDULER_TOOLS,
+            *_CREW_ASKS,
             "Bash(git push:*)",
         ]
-        assert {("ask", tool) for tool in _SCHEDULER_TOOLS} <= client._claude_shipped_restrictions
+        assert {("ask", tool) for tool in _CREW_ASKS} <= client._claude_shipped_restrictions
 
     def test_a_side_chat_on_the_exclusion_path_keeps_both_rule_sets(self, tmp_path, monkeypatch):
         _cold_cache(monkeypatch)
@@ -129,7 +135,10 @@ class TestSchedulerAskRules:
         ask = client._claude_session_meta()["claudeCode"]["options"]["settings"]["permissions"][
             "ask"
         ]
-        assert ask == [*_SCHEDULER_TOOLS, *client_mod._CLAUDE_SIDE_READ_ONLY_ASK_RULES]
+        assert ask == [
+            *_CREW_ASKS,
+            *(r for r in client_mod._CLAUDE_SIDE_READ_ONLY_ASK_RULES if r not in _CREW_ASKS),
+        ]
 
     def test_a_seed_an_older_build_left_behind_is_upgraded(self, tmp_path, monkeypatch):
         """An orphan with no ask rules is adopted by digest and re-seeded with them."""
@@ -145,9 +154,7 @@ class TestSchedulerAskRules:
         client._write_claude_local_settings()
 
         assert client._claude_settings_authored is True
-        assert _seed(tmp_path) == {
-            "permissions": {"defaultMode": "default", "ask": _SCHEDULER_TOOLS}
-        }
+        assert _seed(tmp_path) == {"permissions": {"defaultMode": "default", "ask": _CREW_ASKS}}
 
     def test_a_live_older_seed_without_the_rules_is_not_shared(self, tmp_path, monkeypatch):
         """A sibling's seed that lacks the ask rules does not govern this session."""
@@ -166,12 +173,13 @@ class TestSchedulerAskRules:
         assert path.read_text(encoding="utf-8") == older
 
     @pytest.mark.parametrize("cause", ["declined", "link"])
-    def test_a_session_without_the_seed_says_it_loses_the_rules(
+    def test_a_session_without_the_seed_still_asks_through_its_envelope(
         self, tmp_path, monkeypatch, caplog, cause
     ):
         """A project file the session cannot leave out, or a ``.claude`` Crew may not
-        write through, keeps the seed off; the log line names these ask rules among
-        what the session runs without."""
+        write through, keeps the seed off; the session envelope still carries these
+        ask rules, and the log line names them as lost only on an adapter too old to
+        take the session options."""
         _cold_cache(monkeypatch)
         if cause == "declined":
             _project_owned(tmp_path, {"permissions": {}})
@@ -185,8 +193,12 @@ class TestSchedulerAskRules:
 
         assert client._claude_settings_authored is False
         assert client._claude_local_settings_excluded is False
+        options = client._claude_session_meta()["claudeCode"]["options"]
+        assert options["settings"]["permissions"]["ask"] == _CREW_ASKS
         lines = [r.getMessage() for r in caplog.records if r.name == client_claude_seed.logger.name]
         assert any(
-            "runs without" in line and "ask rules for Claude's own cron and wake-up tools" in line
+            "runs without" in line
+            and "too old to take Crew's session options, the ask rules for Claude's own cron"
+            in line
             for line in lines
         )

@@ -853,6 +853,38 @@ def test_every_route_reason_reads_back_from_its_own_sentence():
         assert host_auth.kas_sentence_route(text) == route, route
 
 
+def test_a_kas_message_names_the_sign_out_that_lets_a_waiting_key_in(monkeypatch):
+    """``agent.kas_api_key_sign_in`` is on and the key is set, but the engine was
+    started on a stored sign-in: "sign in again" alone hides the way to the key, so
+    the message ends with the sign-out, and only for a route that recorded it."""
+    from kiro_crew.acp import kas_route
+
+    monkeypatch.delenv("KIROCREW_POD", raising=False)
+    plain = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_CONFIGURED)
+    waiting = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_CONFIGURED, key_waits=True)
+    base = host_auth.signed_out_message("kas", route=plain)
+    assert "kirocrew kas logout" not in base
+
+    text = host_auth.signed_out_message("kas", route=waiting)
+    assert text == f"{base} {host_auth.kas_key_waits_note(quoted=True)}"
+    assert text.endswith("run `kirocrew kas logout`, then `kirocrew restart`.")
+    # The sentence still reads back as its route, so the row stays a signed-out
+    # row: the dashboard keeps its sign-in strip and Resume.
+    assert host_auth.kas_sentence_route(text) == plain
+    assert host_auth.kas_signed_out_route(text) == "bundle"
+
+    # A caller with no runtime reads the last spawn: the model-refused message,
+    # where an expired sign-in also lands, in the panel's plain form.
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", waiting)
+    refused = host_auth.bedrock_auth_remedy("kas")
+    assert refused.endswith("run kirocrew kas logout, then kirocrew restart.")
+    assert "`" not in refused
+
+    # Inside a pod the bare commands would act on the host's Kiro Crew.
+    monkeypatch.setenv("KIROCREW_POD", "1")
+    assert host_auth.signed_out_message("kas", route=waiting) == base
+
+
 # The kiro-cli command named is the one this host's spawn runs
 
 _BUNDLED_POSIX_DIR = "/Applications/Kiro Crew.app/Contents/Resources/kiro-cli"
@@ -1107,6 +1139,24 @@ def test_terminal_kas_sign_in_names_the_pod_home_inside_a_pod(
 
     monkeypatch.setenv("KIROCREW_POD", "0")
     assert host_auth.KAS_TERMINAL_SIGN_IN in host_auth.for_terminal(sentence)
+
+
+@pytest.mark.parametrize("quote", ["'", "\u2018", "\u2019", "\u201a", "\u201b"])
+def test_pod_sign_in_command_doubles_every_powershell_single_quote(
+    monkeypatch: pytest.MonkeyPatch, quote: str
+) -> None:
+    """PowerShell ends a single-quoted string on U+2018..U+201B as well as on ASCII
+    ', so a pod home such as ``O\u2019Brien`` must have each one doubled or the
+    pasted sign-in command stops at the path."""
+    home = f"C:\\Users\\O{quote}Brien\\pod"
+    env = {"KIROCREW_POD": "1", "KIROCREW_HOME": home}
+    with monkeypatch.context() as nt:
+        nt.setattr(host_auth.os, "name", "nt")
+        command = host_auth.pod_kas_login_command(env)
+    assert command == (
+        f"$prev=$env:KIROCREW_HOME; $env:KIROCREW_HOME='C:\\Users\\O{quote * 2}Brien\\pod'; "
+        "try { kirocrew kas login } finally { $env:KIROCREW_HOME=$prev }"
+    )
 
 
 def test_doctor_keeps_the_pod_sign_in_command_on_one_line(

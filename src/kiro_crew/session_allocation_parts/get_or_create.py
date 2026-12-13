@@ -28,17 +28,17 @@ start's announcement (``speculative_starts``), which a real claim joins when it 
 no higher start priority, and whatever its priority when the start is a resume prefetch
 past its spawn door. A person's claim that finds a resume prefetch short of that door
 marks it superseded (``superseded_speculative_starts``) and starts the session itself;
-the prefetch stands down at the door.
+the prefetch stands down at the door. A person's wait on a prefetch past the door is
+bounded (``joined_start``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import itertools
-import os
 import threading
 import time
+import weakref
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -46,8 +46,8 @@ from typing import TYPE_CHECKING, Any, cast
 from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
-    ACP_BACKENDS_CWD_BOUND_SESSIONS,
-    ACP_BACKENDS_MODEL_AT_LAUNCH,
+    ACP_BACKEND_CLAUDE,
+    ACP_BACKEND_OPENCODE,
 )
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
 from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
@@ -56,7 +56,6 @@ from kiro_crew.aws_project_profiles import (
     bound_profile_env,
     configured_project_profiles,
 )
-from kiro_crew.config.loader import template_model_pin
 from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
 from kiro_crew.kiro_prerequisite import pre_spawn_identity, spawn_pid, stamp_spawn_identity
 from kiro_crew.metrics.sessions import (
@@ -65,6 +64,7 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
     record_session_started,
 )
+from kiro_crew.required_harness import recheck_replayed_pick, session_start_mark
 from kiro_crew.runtime_ownership import (
     acquire_session_lease,
     is_shared_chat_runtime,
@@ -72,9 +72,11 @@ from kiro_crew.runtime_ownership import (
 )
 from kiro_crew.session_allocation_parts import memory_policy as _memory_policy
 from kiro_crew.session_allocation_parts.cold_start_reads import (
+    _bot_chat_mount_key,
     _crew_oauth_bridges_chat,
     _held_to_parent_denies,
     _is_crewmate_worker_key,
+    _resume_would_move_the_session,
     _session_masks_need_cold_start,
     _worker_tool_limited_servers,
 )
@@ -85,13 +87,23 @@ from kiro_crew.session_allocation_parts.errors import (
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
-from kiro_crew.session_allocation_parts.pool_claim import _revalidated_pin
+from kiro_crew.session_allocation_parts.joined_start import _start_is_ending
+from kiro_crew.session_allocation_parts.pool_claim import (
+    _model_is_a_launch_argument,
+    _pool_template_pick,
+    _revalidated_pin,
+)
 from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-exported)
     HIDDEN_SCRATCH_CWD_NOTICE,
     _note_skipped_hidden_cwd,
     _stored_cwd_is_hidden_scratch,
 )
+from kiro_crew.session_allocation_parts.scratch_ownership import (  # noqa: F401 -- _record_scratch_tree is re-exported
+    _record_scratch_tree,
+    _recorded_tree_of_own_session_tree,
+)
 from kiro_crew.session_lifecycle import adopt_parked_queue, allocation_identity
+from kiro_crew.session_map_selection import require_app_conversation
 from kiro_crew.start_priority import (
     START_QUEUE_COLD_START,
     START_QUEUE_LOG_MIN_MS,
@@ -100,17 +112,18 @@ from kiro_crew.start_priority import (
 )
 
 if TYPE_CHECKING:
-    from kiro_crew.session_allocation import LLMProvider, ProviderFactory, SessionAllocationService
-
-#: Registration-order ticket for scratch tree records: handed out at CALL time
-#: (registration order), so a delayed executor write cannot retire a successor.
-_scratch_record_tickets = itertools.count()
+    from kiro_crew.session_allocation import (
+        LLMProvider,
+        ProviderFactory,
+        SessionAllocationService,
+        SpeculativeStart,
+    )
 
 
 async def _end_started_provider(owner: Any, provider: Any) -> None:
     """End a provider whose start returned but which will not be registered.
 
-    An unshared provider is hard-killed, as before. A provider on a SHARED chat
+    An unshared provider is hard-killed. A provider on a SHARED chat
     runtime (``chat_runtime_sharing`` preview) is ended through its own shutdown:
     co-tenants may be mid-turn on that process, so it evicts this session and
     kills only when it held the last lease. A Bot chat whose start already
@@ -142,57 +155,6 @@ async def _end_started_provider(owner: Any, provider: Any) -> None:
             inner = getattr(provider, "_client", None)
             owner = getattr(inner, "_runtime", None) or inner
             note_unobserved_kill(bot_key, f"refused-start:{id(provider)}", owner=owner)
-
-
-def _bot_chat_mount_key(provider: Any) -> str | None:
-    """The session key of *provider* when it is a Bot chat with app servers recorded."""
-    key = getattr(getattr(provider, "_client", None), "_session_key", None)
-    if not isinstance(key, str) or not key:
-        key = getattr(provider, "_session_key", None)
-    if not isinstance(key, str) or not key:
-        return None
-    from kiro_crew.bot_chat_app_tools import session_has_app_mount
-
-    return key if session_has_app_mount(key) else None
-
-
-def _pool_template_pick(cfg: Any, pool_agent: str, provider: Any, deps: Any) -> str:
-    """The pool template's ``templates.<name>.model`` scoped to *provider*'s harness.
-
-    ``""`` when the pool runs the built-in template, when no pick is set, and when
-    the harness cannot claim the pick: the factory's fallback then launched the
-    warm process on the spec pin.
-    """
-    if not pool_agent or pool_agent == "kirocrew":
-        return ""
-    pick = template_model_pin(cfg, pool_agent)
-    if not pick:
-        return ""
-    namespace = deps.provider_model_namespace(provider)
-    return model_scope.scoped_pin(pick, namespace, source=f"templates.{pool_agent}.model")
-
-
-def _model_is_a_launch_argument(provider: Any) -> bool:
-    """Whether *provider*'s harness reads its model at launch, so a switch relaunches it."""
-    backend = getattr(getattr(provider, "client", None), "backend", None)
-    return isinstance(backend, str) and backend in ACP_BACKENDS_MODEL_AT_LAUNCH
-
-
-def _resume_would_move_the_session(provider: Any, stored_cwd: str) -> bool:
-    """Whether loading *provider*'s saved session would restore it outside its own folder.
-
-    Only for a harness in ``ACP_BACKENDS_CWD_BOUND_SESSIONS``, which serves a session
-    only in the directory it was created in. A saved session with no recorded folder
-    (its project was cleared) counts as moved: a fresh session with the conversation
-    replayed is always correct there, and a load in the wrong folder is not.
-    """
-    backend = getattr(getattr(provider, "client", None), "backend", None)
-    if not (isinstance(backend, str) and backend in ACP_BACKENDS_CWD_BOUND_SESSIONS):
-        return False
-    cwd = getattr(provider, "cwd", "")
-    if not stored_cwd or not isinstance(cwd, str) or not cwd:
-        return True
-    return os.path.normpath(stored_cwd) != os.path.normpath(cwd)
 
 
 async def _session_runs_remotely(session_key: str) -> bool:
@@ -304,9 +266,10 @@ async def _crew_pins_effort(
     rather than once per turn, and never on a session that was already
     skipping the pool for a cheaper reason.
 
-    Failure answers False -- the pre-field behaviour. An unreadable config
-    must not stop a session from starting, and pooling it is only wrong for a
-    crew that pins an effort, which is exactly what could not be read.
+    Failure answers False: the session may still take a pooled process. An
+    unreadable config must not stop a session from starting, and pooling it is
+    only wrong for a crew that pins an effort, which is exactly what could not
+    be read.
     """
     try:
         config = await asyncio.to_thread(self._deps.load_config)
@@ -334,35 +297,6 @@ def _dispatch_hard_kill(self: SessionAllocationService, provider: LLMProvider) -
         # During executor shutdown, a daemon thread is safer than running
         # waitpid/taskkill inline and wedging the event loop.
         threading.Thread(target=kill, args=(provider,), daemon=True).start()
-
-
-async def _record_scratch_tree(self: SessionAllocationService, key: str, tree: Path) -> bool:
-    """Attempt best-effort persistence off-loop before publishing the session identity.
-
-    Return False when *tree* did not become *key*'s binding, or when a disk
-    row naming another tree survives a failed drop; the caller then retires
-    the binding. Otherwise a failed write of an admitted binding returns True:
-    the in-memory binding is the tree this session is using, so it is kept.
-    """
-    persisted = await run_to_completion(
-        asyncio.to_thread(
-            agent_scratch_trees.record_tree,
-            key,
-            tree,
-            ticket=next(_scratch_record_tickets),
-        )
-    )
-    if persisted:
-        return True
-    self._deps.logger.warning(
-        "Could not persist scratch binding; continuing session allocation. "
-        "This session may start a fresh tree after a gateway restart."
-    )
-    if not agent_scratch_trees.holds_live_tree(key, tree):
-        return False
-    # A row naming another tree that could not be dropped would resume the
-    # discarded tree after a restart, so the caller's retirement handles it.
-    return await run_to_completion(asyncio.to_thread(agent_scratch_trees.drop_other_row, key, tree))
 
 
 def _remove_reservation_now(self: SessionAllocationService, key: str, token: object) -> None:
@@ -488,14 +422,35 @@ async def get_or_create(
                 # join it (``_get_or_create_impl``) instead of spawning a
                 # second process for the key. The reservation token says
                 # whether it is past its spawn door yet.
+                #
+                # A newer eager start takes over the announcement of one whose
+                # task was cancelled, as an agent switch or a project pick
+                # cancels the start it replaces. The cancelled start is
+                # unwinding, and its cleanup deletes only its own entry, so
+                # left in place that entry would hide this start from every
+                # claim until the unwind ends, and a message sent meanwhile
+                # would cold-start a second process for the key. Its joiners
+                # are woken now: they come back through this door and find
+                # this start's announcement, or the session it registered.
                 starts = self.state.speculative_starts
+                if speculative and reserved_key not in self._sessions:
+                    superseded = starts.get(reserved_key)
+                    if superseded is not None and _start_is_ending(superseded):
+                        superseded[0].set()
+                        del starts[reserved_key]
                 if (
                     speculative
                     and reserved_key not in starts
                     and reserved_key not in self._sessions
                 ):
                     started = asyncio.Event()
-                    starts[reserved_key] = (started, start_priority, speculative_resume, token)
+                    starts[reserved_key] = (
+                        started,
+                        start_priority,
+                        speculative_resume,
+                        token,
+                        asyncio.current_task(),
+                    )
         if held:
             fence_deadline = await self.wait_for_ending_fence(reserved_key, fence_deadline)
             continue
@@ -619,6 +574,8 @@ async def _get_or_create_impl(
     # default directory. Any other caller keeps its cwd, so a start there fails loudly
     # instead of running in another repository. Never handed to a factory.
     fallback_hidden_cwd = bool(extra_factory_kwargs.pop("fallback_hidden_cwd", False))
+    # The session the gateway spawned this subagent for, from the spawn call.
+    scratch_parent = str(extra_factory_kwargs.pop("scratch_parent", "") or "")
     from kiro_crew.execution_context import read_session_execution
 
     execution = await asyncio.to_thread(read_session_execution, key)
@@ -627,7 +584,7 @@ async def _get_or_create_impl(
     stale_provider: LLMProvider | None = None
     stale_session: Any | None = None
     claimed: Any | None = None
-    joined_start: asyncio.Event | None = None
+    joined_start: SpeculativeStart | None = None
     factory: ProviderFactory
     try:
         async with self._lock:
@@ -710,16 +667,22 @@ async def _get_or_create_impl(
                 # back to a fresh session plus history replay. One still short
                 # of the door has no process and no lock yet: the claim starts
                 # the session itself, and the prefetch stands down at its door
-                # (below).
+                # (below). The person's wait on a joined prefetch is bounded
+                # (``joined_start``); a prefetch it gave up on is superseded and
+                # never joined again.
                 entry = self.state.speculative_starts.get(key)
                 if not speculative and entry is not None:
                     if not (
                         start_priority is StartPriority.FOREGROUND
                         and entry[1] is StartPriority.BACKGROUND
                     ):
-                        joined_start = entry[0]
-                    elif entry[2] and entry[3] in self.state.spawning_reservations:
-                        joined_start = entry[0]
+                        joined_start = entry
+                    elif (
+                        entry[2]
+                        and entry[3] in self.state.spawning_reservations
+                        and entry[3] not in self.state.superseded_speculative_starts
+                    ):
+                        joined_start = entry
                     elif entry[2]:
                         self.state.superseded_speculative_starts.add(entry[3])
     finally:
@@ -740,7 +703,7 @@ async def _get_or_create_impl(
         # the session that start registered, or -- when the start failed or
         # was refused -- no session and no announcement, and cold-starts as
         # this claim would have without the join.
-        await joined_start.wait()
+        await self._wait_for_joined_start(key, joined_start, start_priority)
         return await owner.get_or_create(
             key,
             agent=agent,
@@ -759,6 +722,7 @@ async def _get_or_create_impl(
             app_launch_agent=app_launch_agent,
             owning_app=owning_app,
             fallback_hidden_cwd=fallback_hidden_cwd,
+            scratch_parent=scratch_parent,
             **extra_factory_kwargs,
         )
 
@@ -828,6 +792,7 @@ async def _get_or_create_impl(
             focus_resume=focus_resume,
             app_name=app_name,
             fallback_hidden_cwd=fallback_hidden_cwd,
+            scratch_parent=scratch_parent,
             **claim,
         )
 
@@ -840,6 +805,10 @@ async def _get_or_create_impl(
         or key in constants.stateless_keys
         or any(key.startswith(prefix) for prefix in constants.stateless_prefixes)
     ) and not owner._is_continuable_key(key)
+    # An app's own ``<app>-<id>`` key: asked here and at registration whose it is.
+    app_keyed = bool(owning_app) and not is_stateless and key.startswith(f"{owning_app}-")
+    if app_keyed:
+        require_app_conversation(owner._session_map, key, owning_app)
     if not is_stateless:
         resume_sid = owner._session_map.get(key)
         if not resume_sid:
@@ -891,7 +860,7 @@ async def _get_or_create_impl(
         if readable_scratch is None and memory_mode == "persistent" and resume_sid:
             # A resume rejoins its recorded tree (bound as ``shared_scratch`` below),
             # so a cwd inside that tree stays readable to the new process.
-            readable_scratch = await asyncio.to_thread(agent_scratch_trees.recorded_tree, key)
+            readable_scratch = await _recorded_tree_of_own_session_tree(key, self._deps.logger)
             cwd_kept_by_recorded_tree = readable_scratch is not None
         cwd_is_hidden = await asyncio.to_thread(
             _stored_cwd_is_hidden_scratch,
@@ -1005,6 +974,11 @@ async def _get_or_create_impl(
     cwd_blocks_pool = bool(cwd and cwd != owner._pool_cwd)
     if not owner._pool_size:
         pool_decision = "disabled"
+    elif extra_factory_kwargs.get("required_pick") is not None:
+        # A required run (``required_harness``): a pooled child's start was built
+        # with no session key and checked against no claim, so the run cold-starts
+        # whatever else this call carries.
+        pool_decision = "bypass_required_run"
     elif preparation.revision:
         pool_decision = "bypass_member_capabilities"
     elif resume_sid or native_fork:
@@ -1074,6 +1048,14 @@ async def _get_or_create_impl(
         # Crew-owned Connection on it kept the vendor's own element instead of
         # the gateway bridge. Cold-starting projects the bridge for this key.
         pool_decision = "bypass_crew_oauth_bridge"
+    elif key.startswith("subagent:") and owner._cfg.agent.acp_backend in (
+        ACP_BACKEND_OPENCODE,
+        ACP_BACKEND_CLAUDE,
+    ):
+        # A pooled opencode child's inline config, and a pooled claude child's session/new,
+        # were built with no session key, so neither keeps out the harness's own servers.
+        # Cold-starting builds them for this run.
+        pool_decision = "bypass_subagent_mcp"
     elif key.startswith("subagent:") and await asyncio.to_thread(
         _held_to_parent_denies, owner, key, agent
     ):
@@ -1311,6 +1293,8 @@ async def _get_or_create_impl(
             from kiro_crew.crewmate_harness import refresh_session_verdict
 
             await refresh_session_verdict(key)
+        # A required run's pick is checked again on every start, a replacement's included.
+        required_pick = await recheck_replayed_pick(extra_factory_kwargs)
 
         def build_provider() -> LLMProvider:
             candidate = factory(
@@ -1370,7 +1354,6 @@ async def _get_or_create_impl(
 
         if memory_mode != "persistent":
             resume_sid = None
-        provider_switched = False
         if resume_sid:
             is_claude_now = self._deps.is_claude_provider(provider) or self._deps.is_claude_backend(
                 provider
@@ -1403,7 +1386,7 @@ async def _get_or_create_impl(
             and resume_sid
             and extra_factory_kwargs.get("shared_scratch") is None
         ):
-            recorded_scratch = await asyncio.to_thread(agent_scratch_trees.recorded_tree, key)
+            recorded_scratch = await _recorded_tree_of_own_session_tree(key, self._deps.logger)
             if recorded_scratch is not None:
                 extra_factory_kwargs["shared_scratch"] = recorded_scratch
                 provider = build_provider()
@@ -1546,7 +1529,9 @@ async def _get_or_create_impl(
                             getattr(owner, "spawn_identity_reader", None),
                         )
                     try:
-                        await provider.start()
+                        # Held by this provider: the KAS harness checks each projection.
+                        with session_start_mark(key, required_pick, provider):
+                            await provider.start()
                     except agent_scratch.SharedScratchJoinError:
                         if attempt or recorded_scratch is None:
                             raise
@@ -1661,6 +1646,8 @@ async def _get_or_create_impl(
             # and ``get_or_create`` allocates again once the fence has
             # lifted, so the request lands under the recorded key.
             self._refuse_if_ending(key, _reservation)
+            if app_keyed:
+                require_app_conversation(owner._session_map, key, owning_app)
             # Through the spawn door's far side: from here to the end of
             # this lock hold there is no await, and the process is either
             # published below (visible to any map read) or a won race's
@@ -1716,6 +1703,7 @@ async def _get_or_create_impl(
                 # what keeps the id sent and the id read identical.
                 session.requested_model = model or ""
                 session.backend_override = extra_factory_kwargs.get("backend_override")
+                session.required_pick = extra_factory_kwargs.get("required_pick")
                 session.app_launch_agent = app_launch_agent
                 session.include_memory = extra_factory_kwargs.get("include_memory") is not False
                 session.extra_env = dict(caller_env) if caller_env else None
@@ -1738,6 +1726,9 @@ async def _get_or_create_impl(
                 if replay_needed and provider_label != constants.provider_label_default:
                     owner._session_map.clear_sid(key)
                 self._install_work_dir_claim_probe(key, provider)
+                session.registering_task = asyncio.current_task()
+                if (registering := session.registering_task) is not None:
+                    session.registered_by = weakref.ref(registering)
                 self._sessions[key] = session
                 if _reservation is not None:
                     self.forget_starting_agent(key, _reservation)
@@ -1756,15 +1747,31 @@ async def _get_or_create_impl(
                         # declare it must retire any predecessor binding.
                         work_scratch = getattr(provider, "work_scratch_dir", None)
                         if isinstance(work_scratch, Path):
-                            must_retire = not await self._record_scratch_tree(key, work_scratch)
+                            # The binding and its spawn parent go in one checked write.
+                            recorded = await self._record_scratch_tree(
+                                key, work_scratch, scratch_parent
+                            )
+                            if recorded == "unrecorded":
+                                # Fail closed: drop the live binding, and the existing
+                                # rollback below closes the provider and publishes nothing.
+                                await run_to_completion(
+                                    asyncio.to_thread(agent_scratch_trees.abandon_tree, key)
+                                )
+                                raise RuntimeError(
+                                    f"could not record session {key} as an owner of the "
+                                    f"shared scratch directory {work_scratch.name!r}"
+                                )
+                            must_retire = recorded == "retire"
                         else:
                             must_retire = had_resume_sid or await run_to_completion(
                                 asyncio.to_thread(agent_scratch_trees.has_live_tree, key)
                             )
-                        # A retirement the index did not take still drops the
-                        # in-memory binding (``abandon_tree``), so this process
-                        # never hands that tree back: warn and start, the rule
-                        # a failed binding write follows too.
+                        # A retirement the index did not take drops the in-memory
+                        # binding once its directory's owners are recorded or held
+                        # (``abandon_tree``), so this process never hands that tree
+                        # back; when no hold fits the binding stays as their record.
+                        # Either way: warn and start, the rule a failed binding
+                        # write follows too.
                         if must_retire and not await run_to_completion(
                             asyncio.to_thread(agent_scratch_trees.abandon_tree, key)
                         ):
@@ -1839,14 +1846,18 @@ async def _get_or_create_impl(
                             cwd=provider_cwd,
                             kas_memory="",
                         )
+                if app_keyed:
+                    # Beside the id just recorded: the app this conversation is (``ctx.turns``).
+                    owner._session_map.stamp_app_owner(key, owning_app)
 
                 # Cleanup owns its task slot; allocation only asks the
-                # facade to ensure it at the original registration point.
+                # facade to ensure it once the new session is registered.
                 owner._ensure_cleanup_task()
                 # Fresh semaphore acquisition is synchronous and cannot
                 # wait, so doing it under _lock does not invert lock order.
                 await session.semaphore.acquire()
                 session.turn_owner = asyncio.current_task()
+                session.registering_task = None
                 self._deps.inc_session_created()
                 result = (provider, True, resumed)
     except BaseException:
@@ -1927,6 +1938,7 @@ async def _get_or_create_impl(
             app_launch_agent=app_launch_agent,
             owning_app=owning_app,
             fallback_hidden_cwd=fallback_hidden_cwd,
+            scratch_parent=scratch_parent,
             **extra_factory_kwargs,
         )
 

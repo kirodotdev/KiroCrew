@@ -138,6 +138,9 @@ async def start_api_server(
     )
     state._hook_store = ScriptHookStore()
     set_global_hook_store(state._hook_store)
+    from kiro_crew.dashboard.handlers._shared import install_hook_scope_projects
+
+    install_hook_scope_projects(state)
 
     # API-only gateways share the orchestrator's context builder. Standalone
     # callers may omit it; try the task runner's loader before reporting a miss.
@@ -406,6 +409,10 @@ async def start_api_server(
     # The headless gateway serves the ``browser`` tool too, so its browser plane
     # stops with it and a stray daemon is reclaimed at its start, as on the dashboard.
     _register_browser_harness_lifecycle(app, state)
+    # The computer-use driver child stops with the gateway and before a restart.
+    from kiro_crew.computer_use.driver_runtime import lifecycle as _cu_driver_lifecycle
+
+    _cu_driver_lifecycle.register(app)
     _register_connections_warm_lifecycle(app, state)
     _register_workflow_lifecycle(app, state)
     # Slack KAS sessions reach the registry loopback site too, as on the dashboard.
@@ -434,7 +441,7 @@ async def start_api_server(
     # After the bind, never on the boot path (no-new-work-on-gateway-boot-path):
     # from here an app cron naming a missing folder creates it through the
     # dashboard's own folder service. Boot-time registration stays read-only.
-    from kiro_crew.dashboard.handlers.cron_board import wire_app_cron_folder_creator
+    from kiro_crew.dashboard.handlers.cron import wire_app_cron_folder_creator
 
     wire_app_cron_folder_creator(state)
     await registry_loopback.start_if_declared(_cfg)

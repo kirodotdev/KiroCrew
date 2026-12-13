@@ -194,6 +194,20 @@ describe('finding again once the swap lands', () => {
   })
 })
 
+describe('moving to a match', () => {
+  it('jumps to the first match and to each stepped match instantly', () => {
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    const m = mount()
+    m.preview.append(para('echo one'), para('echo two'))
+    find(m, 'echo')
+    expect(scroll).toHaveBeenCalledTimes(1)
+    expect(scroll).toHaveBeenLastCalledWith({ block: 'center', behavior: 'auto' })
+    act(() => m.result.current.stepFind(1))
+    expect(scroll).toHaveBeenCalledTimes(2)
+    expect(scroll).toHaveBeenLastCalledWith({ block: 'center', behavior: 'auto' })
+  })
+})
+
 describe('watching the preview', () => {
   it('stops when the find closes', async () => {
     const m = mount()

@@ -57,7 +57,6 @@ def test_the_levels_parser_reads_the_table(tmp_path) -> None:
 #: differently, and a count that only grows cannot tell a new reader from a
 #: hard-coded one that slipped in beside a correct one.
 _PROVIDER_EFFORT_ID_SITES = (
-    "the advertised-option CHECK in ``_set_effort_config_option``",
     "the skip-if-unadvertised check in ``change_effort``",
     "the capability answer in ``supports_effort``, for a harness whose ADVERTISED "
     "option decides that a level applies at all "
@@ -74,19 +73,23 @@ _PROVIDER_EFFORT_ID_SITES = (
 def test_no_site_that_asks_about_effort_spells_the_id_itself() -> None:
     """Membership in the effort set is worth nothing if a consumer hard-codes the id.
 
-    The levels parser is one site; ``_PROVIDER_EFFORT_ID_SITES`` names the ones in
-    ``providers/acp_model_effort.py``. A literal at any of them makes the whole channel a silent
+    The shared writer resolves the option it checks and writes;
+    ``_PROVIDER_EFFORT_ID_SITES`` names the remaining provider readers.
+    A literal at any of them makes the whole channel a silent
     no-op for this harness: the check reports the option unsupported, the push never
     happens, and the dropdown still offers levels that can never be applied.
     """
+    from kiro_crew.acp.client_model_selection import apply_effort_config_option
     from kiro_crew.providers import acp as provider_module
 
     # The class and the owner modules its members live in.
     body = inspect.getsource(provider_module.AcpProvider) + "".join(
         inspect.getsource(sys.modules[name]) for name in provider_module._ACP_PROVIDER_OWNERS
     )
-    assert 'supports_config_option("effort")' not in body
-    assert 'set_config_option("effort"' not in body
+    writer = inspect.getsource(apply_effort_config_option)
+    assert 'supports_config_option("effort")' not in body + writer
+    assert 'set_config_option("effort"' not in body + writer
+    assert writer.count("effort_config_option_id(backend)") == 1
     assert body.count("effort_config_option_id(self._client.backend)") == len(
         _PROVIDER_EFFORT_ID_SITES
     )

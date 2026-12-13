@@ -19,6 +19,7 @@ import ntpath
 import os
 import pathlib
 import stat
+import sys
 from ctypes import wintypes
 from pathlib import Path
 from typing import TypeVar
@@ -145,6 +146,72 @@ def strip_extended_length_prefix(path: _StrOrPath) -> _StrOrPath:
     return path
 
 
+#: Whether non-strict ``Path.resolve()`` returns a symlink loop unresolved instead of
+#: raising ``RuntimeError`` (CPython 3.13 and later).
+_RESOLVE_RETURNS_LOOPS = sys.version_info >= (3, 13)
+#: ``ERROR_CANT_RESOLVE_FILENAME``: Windows' answer to a reparse-point loop.
+_WINERROR_CANT_RESOLVE_FILENAME = 1921
+
+
+def is_symlink_loop_error(exc: OSError) -> bool:
+    """Whether *exc* is the OS refusing a symlink loop (``ELOOP``, or Windows error 1921)."""
+    return (
+        exc.errno == errno.ELOOP or getattr(exc, "winerror", 0) == _WINERROR_CANT_RESOLVE_FILENAME
+    )
+
+
+def resolve_refusing_loops(path: Path) -> Path:
+    """Non-strict ``path.resolve()`` that raises ``RuntimeError`` on a symlink loop.
+
+    Python 3.12's own non-strict ``resolve()`` stat-checks its result and turns an
+    ``ELOOP`` (or Windows error 1921) into ``RuntimeError("Symlink loop from ...")``;
+    3.13 dropped that check and returns the loop unresolved, so a containment check
+    that refused a loop on 3.12 passes it. This puts the 3.12 check back on 3.13+ and
+    is plain ``resolve()`` below. Any other ``OSError`` from the stat is ignored, as
+    3.12 ignored it: a path that does not exist yet still resolves, which
+    ``resolve(strict=True)`` would refuse.
+    """
+    resolved = path.resolve()
+    if not _RESOLVE_RETURNS_LOOPS:
+        return resolved
+    try:
+        resolved.stat()
+    except OSError as exc:
+        if is_symlink_loop_error(exc):
+            raise RuntimeError("Symlink loop from %r" % exc.filename) from None
+    return resolved
+
+
+#: The errors Python 3.12 and 3.13's ``Path.exists()``, ``is_dir()`` and ``is_symlink()``
+#: read as "absent"; they raised every other ``OSError``.
+_PROBE_ABSENT_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
+#: Their Windows twins: ``ERROR_NOT_READY``, ``ERROR_INVALID_NAME`` and error 1921.
+_PROBE_ABSENT_WINERRORS = (21, 123, _WINERROR_CANT_RESOLVE_FILENAME)
+
+
+def stat_unless_absent(
+    path: str | os.PathLike, *, follow_symlinks: bool = True
+) -> os.stat_result | None:
+    """``os.stat(path)``, or ``None`` where Python 3.12's ``Path`` probes read *path* as absent.
+
+    From 3.14, ``Path.exists()``, ``is_dir()`` and ``is_symlink()`` answer ``False`` for
+    every ``OSError``, so a probe the OS refused or failed (``EPERM``, ``ESTALE``, ``EIO``)
+    reads as a missing path; 3.12 and 3.13 raised it. A check that must tell the two apart
+    asks this instead: ``None`` for the errors those versions ignored and for a path
+    ``os.stat`` cannot take, every other ``OSError`` raised.
+    """
+    try:
+        return os.stat(path, follow_symlinks=follow_symlinks)
+    except OSError as exc:
+        if exc.errno in _PROBE_ABSENT_ERRNOS:
+            return None
+        if getattr(exc, "winerror", None) in _PROBE_ABSENT_WINERRORS:
+            return None
+        raise
+    except ValueError:
+        return None
+
+
 def names_a_verbatim_only_file(path: str | os.PathLike) -> bool:
     r"""True when *path* carries Windows' extended-length prefix and its plain
     spelling would name a DIFFERENT file.
@@ -211,10 +278,25 @@ def first_linked_ancestor(path: str | os.PathLike) -> str | None:
 
     The leaf is deliberately excluded -- pair this with
     :func:`is_link_or_junction` on the path itself.
+
+    Inside :func:`kiro_crew.link_screen_memo.ancestor_link_memo` each ancestor's
+    answer is kept for the rest of that block, so paths that share parents test
+    each parent once; the order and the first-hit stop are the same.
     """
+    # Deferred: a module-level import binds a new name here, and the platform_compat
+    # facade serves every name of this owner from a pinned set.
+    from kiro_crew.link_screen_memo import active_memo
+
+    memo = active_memo()
     for ancestor in reversed(pathlib.Path(os.fspath(path)).parents):
-        if is_link_or_junction(ancestor):
-            return str(ancestor)
+        key = str(ancestor)
+        linked = None if memo is None else memo.get(key)
+        if linked is None:
+            linked = is_link_or_junction(ancestor)
+            if memo is not None:
+                memo[key] = linked
+        if linked:
+            return key
     return None
 
 

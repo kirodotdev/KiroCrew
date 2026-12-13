@@ -26,6 +26,8 @@ CI_WORDS = _wrapup._CI_WORDS
 
 FALLBACK_PREFIX = "Work board"
 
+#: A Conductor thread's board links its channel's canvas under these words.
+CANVAS_LINK_TEXT = "All Conductor work in this channel"
 #: The built-in Code tab's static ``tab_id`` (it has no persisted view id).
 CODE_TAB_ID = "code"
 #: A Slack id we put into a ``channel`` element, a channel id or a view id: 1 to
@@ -55,6 +57,9 @@ class Tabs:
     code: bool = False
     #: ``(PR number, view id)`` of each native pull-request tab.
     prs: tuple[tuple[int, str], ...] = ()
+    #: The permalink of the canvas that holds the channel's Conductor work (a
+    #: Conductor thread's board links it; ``""`` while the channel has none).
+    canvas: str = ""
 
     def pr(self, number: int) -> str:
         for n, view_id in self.prs:
@@ -64,7 +69,9 @@ class Tabs:
 
     @property
     def any(self) -> bool:
-        return bool(self.channel_id) and bool(self.plan or self.workers or self.code or self.prs)
+        return bool(self.channel_id) and bool(
+            self.plan or self.workers or self.code or self.prs or self.canvas
+        )
 
 
 def tab_element(channel_id: str, tab_id: str) -> dict | None:
@@ -230,7 +237,9 @@ def board_blocks(
     edit, as Slack requires of a plan; ``""`` leaves ids out (the digest's render).
     *tabs* deep-links the channel's own tabs: a ``Workers · Code`` line under the
     header and each task's ``PR #n`` to its pull-request tab. The mrkdwn rows
-    carry no tab links (mrkdwn has no way to name a tab).
+    carry no tab links (mrkdwn has no way to name a tab). A canvas of the
+    channel's Conductor work (``tabs.canvas``) is linked from the header in
+    either look.
 
     *brief* is a Conductor thread's board: the same message, one status row per
     worker (title, state, PR and CI), with no step, summary or branch, and the
@@ -246,6 +255,8 @@ def board_blocks(
     context = stamp
     if conductor_link:
         context += " · " + _link(conductor_link, "Open the lead session in the dashboard")
+    if tabs is not None and _linkable(tabs.canvas):
+        context += " · " + _link(tabs.canvas, CANVAS_LINK_TEXT)
     blocks: list[dict] = [{"type": "context", "elements": [{"type": "mrkdwn", "text": context}]}]
     links = tab_links(tabs) if look == "plan" else []
     if links:

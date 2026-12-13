@@ -219,6 +219,20 @@ def owner_name(*, token_subject: str = "") -> str:
     3. The owner's Tailscale display name, else their Tailscale login.
     4. This machine's name (:func:`machine_name`).
     """
+    return _person_name() or machine_name(token_subject=token_subject)
+
+
+def owner_named_by_machine() -> bool:
+    """Whether :func:`owner_name` names the owner only by this machine's name.
+
+    True when no person's name is known (step 4), so a surface can say "Crew
+    owner" instead of a host name such as an EC2 private DNS name.
+    """
+    return not _person_name()
+
+
+def _person_name() -> str:
+    """Steps 2 and 3 of :func:`owner_name`: a name that is the owner's, not the machine's."""
     import kiro_crew.shared_crew.access_set as access_set
 
     email = login_email()
@@ -226,11 +240,7 @@ def owner_name(*, token_subject: str = "") -> str:
         return email
     with _LOCK:
         tailnet_name = _tailnet_display_name
-    return (
-        tailnet_name
-        or _clean(access_set.owner_login())
-        or machine_name(token_subject=token_subject)
-    )
+    return tailnet_name or _clean(access_set.owner_login())
 
 
 def is_owner_subject(subject: str) -> bool:
@@ -280,14 +290,17 @@ def is_owner_principal(principal: Principal, owner_id: str = "") -> bool:
 
 
 def viewer_ids(viewer: Principal, owner_id: str = "") -> frozenset[str]:
-    """The other principal ids that name *viewer* themself.
+    """Every principal id *viewer* writes as: the one answer to "is this row theirs?".
 
     The owner is one person under every id in :func:`owner_principal_ids`; any
-    other viewer has only their own id.
+    other viewer, an Unknown or app (system) one included, has only their own
+    id, so an Unknown viewer never speaks for the owner. The edit rule
+    (``edit_rule``), the mode route's ``viewer_ids`` and the session list's
+    ``mine`` all read it.
     """
     if is_owner_principal(viewer, owner_id):
-        return owner_principal_ids(owner_id)
-    return frozenset()
+        return owner_principal_ids(owner_id) | {viewer.id}
+    return frozenset({viewer.id})
 
 
 def reset_for_tests() -> None:
@@ -310,6 +323,7 @@ __all__ = [
     "login_email",
     "machine_name",
     "owner_name",
+    "owner_named_by_machine",
     "owner_principal",
     "owner_principal_ids",
     "owner_subject",

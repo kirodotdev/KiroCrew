@@ -129,7 +129,10 @@ describe('the shared primitives own reveal scopes', () => {
     }
     const { getByTestId } = render(<Host />)
     expect(scopeOpen('open:connections.mcp-servers-tab')).toBe(false)
-    act(() => { getByTestId('tab-b').dispatchEvent(new MouseEvent('mousedown', { bubbles: true })) })
+    act(() => {
+      getByTestId('tab-b').dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      getByTestId('tab-b').dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+    })
     expect(scopeOpen('open:connections.mcp-servers-tab')).toBe(true)
   })
 

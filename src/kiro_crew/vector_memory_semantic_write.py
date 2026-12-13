@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from kiro_crew import memory_record_metadata as record_meta
@@ -29,6 +31,22 @@ if TYPE_CHECKING:
 
 # The store's own logger: callers and tests filter on it by name.
 logger = logging.getLogger("kiro_crew.vector_memory")
+
+# The V1 conflict rule's gap: a less confident automated write needs a gap under this.
+_CONFIDENCE_GAP = Decimal("0.1")
+
+
+def _less_confident_by_a_tenth(stored: float, incoming: float) -> bool:
+    """Whether *incoming* is at least a tenth below *stored*, on the decimals passed.
+
+    The gap is taken on each value's shortest decimal form (0.9, not its binary
+    value): on raw floats 0.9 - 0.8 is just under 0.1 and 0.8 - 0.7 just over it,
+    so an exact tenth would refuse or overwrite depending on the pair. A value
+    with no decimal form (an infinity or NaN) keeps the float comparison.
+    """
+    if not (math.isfinite(stored) and math.isfinite(incoming)):
+        return stored - incoming >= float(_CONFIDENCE_GAP)
+    return Decimal(repr(float(stored))) - Decimal(repr(float(incoming))) >= _CONFIDENCE_GAP
 
 
 def _log_kept_value(key: str, reason: str, event_id: int | None) -> None:
@@ -105,7 +123,7 @@ def _write_semantic(
                         reason = (
                             "Existing entry set by user cannot be overwritten by automated source"
                         )
-                    elif confidence <= old_conf and abs(confidence - old_conf) >= 0.1:
+                    elif _less_confident_by_a_tenth(old_conf, confidence):
                         reason = f"Existing entry has higher confidence ({old_conf:.2f} vs {confidence:.2f})"
                 if reason:
                     self.db.rollback()
@@ -124,6 +142,18 @@ def _write_semantic(
             current = record_meta.get_record_metadata(self.db, f"key:{key}")
             if expected_revision is not None and expected_revision != current.get("revision", 0):
                 if _consolidation:
+                    if (
+                        existing is not None
+                        and not existing["is_deleted"]
+                        and existing["source"] == source
+                        and _semantic._json_value_equal(existing["value_json"], value_json)
+                    ):
+                        # The row holds this value from this session's consolidation, and
+                        # one pass of a session runs at a time (its lease), so an earlier
+                        # item of this span wrote it. This copy is skipped whole, that
+                        # item's value and metadata standing, rather than failing the
+                        # span. Any other change since the snapshot fails it.
+                        return "Memory already holds this value"
                     raise ValueError("Memory changed since extraction")
                 self.db.rollback()
                 return "Memory changed since it was read; reload before correcting"

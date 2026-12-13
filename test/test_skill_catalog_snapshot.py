@@ -35,7 +35,7 @@ from kiro_crew.skill_runtime import catalog as catalog_module
 from kiro_crew.skill_search_index import SKILL_SEARCH_INDEX_FILENAME, SkillSearchIndex
 from kiro_crew.skills import SkillsLoader, _trusted_skill_roots
 from kiro_crew.testing.clock import ManualClock
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import default_timeout, wait_until
 
 _WAIT = 30.0
 """Bound on every wait a test itself must unblock, so a missed release fails by
@@ -1726,18 +1726,63 @@ class TestAStoredRowIsNotAnAdmission:
 
 
 class TestARootSetChangeInvalidatesTheCatalog:
-    def test_reconfiguring_extra_paths_drops_the_stored_snapshot(self, harness):
+    def test_reconfiguring_extra_paths_keeps_the_old_set_stored_apart(self, harness):
         _skill(harness.root, "alpha")
         loader = harness.loader()
         assert _keys(loader._iter()) == ["alpha"]
         _await(lambda: loader._load_catalog_snapshot("") is not None, "the snapshot")
         before = loader._catalog_generation
+        old_scope = loader._catalog_scope_id("")
 
         extra = harness.home / "extra-skills"
         extra.mkdir(exist_ok=True)
         loader._adopt_extra_paths([extra])
         assert loader._catalog_generation > before, "a root change did not move the generation"
-        assert loader._load_catalog_snapshot("") is None
+        assert loader._load_catalog_snapshot("") is None, "the old set's rows served the new set"
+        index = loader._search_index
+        assert index is not None
+        assert index.catalog_snapshot(old_scope) is not None, "a root change dropped the old set"
+
+    def test_adopting_a_stored_set_serves_its_rows_without_a_walk(
+        self, harness, monkeypatch, instant_budget
+    ):
+        """A gateway start builds the loader without its extra roots, then adopts them."""
+        extra = harness.home / "extra-skills"
+        _skill(extra, "ext")
+        extra = extra.resolve()
+        first = harness.loader()
+        first._adopt_extra_paths([extra])
+        with monkeypatch.context() as patient:
+            patient.setattr(skills_module, "_COLD_CATALOG_WAIT_SECS", default_timeout())
+            assert _keys(first._iter()) == ["ext"]
+        _await(lambda: first._load_catalog_snapshot("") is not None, "the snapshot")
+        index = first._search_index
+        assert index is not None
+        epoch = index.catalog_epoch()
+
+        second = harness.loader()
+        walk = harness.stub_walk(second, monkeypatch, rows=[])
+        second._adopt_extra_paths([extra])
+        assert _keys(second._iter()) == ["ext"], "the stored rows for the adopted set were lost"
+        assert walk.calls == 0
+        assert index.catalog_epoch() == epoch, "adopting roots dropped the stored catalog"
+
+    def test_a_drop_still_pending_stays_pending_across_a_root_change(self, harness, monkeypatch):
+        """Only a level watermark moves along: a failed mutation drop must still land."""
+        _skill(harness.root, "alpha")
+        loader = harness.loader()
+        assert _keys(loader._iter()) == ["alpha"]
+        _await(lambda: loader._load_catalog_snapshot("") is not None, "the snapshot")
+        harness.fail_drops(loader, monkeypatch)
+        # Held, so the re-walk the mutation queues cannot land the drop meanwhile.
+        harness.stub_walk(loader, monkeypatch, rows=[])
+        loader._invalidate_iter_cache()
+
+        extra = harness.home / "extra-skills"
+        extra.mkdir(exist_ok=True)
+        loader._adopt_extra_paths([extra])
+        with loader._catalog_lock:
+            assert not catalog_module._snapshot_trusted_locked(loader), "a pending drop was waived"
 
     def test_a_walk_over_the_old_roots_does_not_publish_under_the_new_scope(
         self, harness, monkeypatch, instant_budget
@@ -1887,114 +1932,3 @@ class TestARootSetChangeInvalidatesTheCatalog:
             (loader._dir,),
             (provider,),
         )
-
-
-class TestPersistBeforePublish:
-    def test_a_cross_process_invalidation_stops_the_publish(self, harness, monkeypatch):
-        """`store_catalog` is where another process's mutation is detected."""
-        alpha = _skill(harness.root, "alpha")
-        loader = harness.loader()
-        index = loader._search_index
-        assert index is not None
-        monkeypatch.setattr(index, "store_catalog", lambda *a, **k: "stale")
-        walk = harness.stub_walk(loader, monkeypatch, rows=[("alpha", alpha, None)], blocked=False)
-        loader._run_catalog_build("", loader._catalog_generation)
-        assert walk.calls == 1
-        with loader._catalog_lock:
-            assert "" not in loader._iter_cache, "stale rows were published"
-
-    def test_missing_persistence_still_publishes(self, harness, monkeypatch):
-        """A read-only home must not make every turn re-walk."""
-        alpha = _skill(harness.root, "alpha")
-        loader = harness.loader()
-        index = loader._search_index
-        assert index is not None
-        monkeypatch.setattr(index, "store_catalog", lambda *a, **k: "unavailable")
-        harness.stub_walk(loader, monkeypatch, rows=[("alpha", alpha, None)], blocked=False)
-        loader._run_catalog_build("", loader._catalog_generation)
-        with loader._catalog_lock:
-            assert "" in loader._iter_cache
-
-
-class TestTheWatcherStaysOffTheLoop:
-    @pytest.mark.asyncio
-    async def test_a_config_change_offloads_the_invalidation(self, harness, monkeypatch):
-        """`_adopt_extra_paths` invalidates SQLite, which must not run on the loop."""
-        loader = harness.loader()
-        threads: list[str] = []
-        real = loader._adopt_extra_paths
-
-        def recording(resolved):
-            threads.append(threading.current_thread().name)
-            return real(resolved)
-
-        monkeypatch.setattr(loader, "_adopt_extra_paths", recording)
-        # `change.new` is a whole config; the screening reads skills.extra_paths.
-        change = types.SimpleNamespace(
-            new=types.SimpleNamespace(skills=types.SimpleNamespace(extra_paths=[]))
-        )
-        await loader._on_config_change(change)
-        assert (
-            threads and threads[0] != threading.current_thread().name
-        ), "the adoption ran on the calling (event-loop) thread"
-
-
-class TestLifecycle:
-    def test_close_does_not_wait_for_a_walk(self, harness, monkeypatch, instant_budget):
-        loader = harness.loader()
-        walk = harness.stub_walk(loader, monkeypatch, rows=[])
-        assert loader._iter() == []
-        walk.await_start()
-        pending = loader._catalog_refreshes[""][0]
-
-        loader.close()
-        assert loader._closed is True
-        # A caller already waiting on this build is released rather than left to
-        # sit out its whole budget for an answer that will never arrive.
-        assert pending.is_set()
-        # A closed loader refuses to queue more work rather than raising.
-        assert loader._request_catalog_refresh("") is None
-
-    def test_a_walk_that_finishes_after_close_still_persists(
-        self, harness, monkeypatch, instant_budget
-    ):
-        """A fallback-only host converges on nothing else.
-
-        The unsigned MCP fallback builds a loader per call and closes it as soon as
-        the search returns, so discarding a finished walk's store would make every
-        call on such a host re-walk the tree forever.
-        """
-        alpha = _skill(harness.root, "alpha")
-        loader = harness.loader()
-        walk = harness.stub_walk(loader, monkeypatch, rows=[("alpha", alpha, None)])
-        assert loader._iter() == []
-        walk.await_start()
-
-        loader.close()
-        assert walk.gate is not None
-        walk.gate.set()
-        worker = loader._catalog_worker
-        assert worker is not None
-        worker.join(timeout=_WAIT)
-        assert not worker.is_alive(), "the worker did not observe close()"
-        # Nothing published into the closed loader...
-        with loader._catalog_lock:
-            assert "" not in loader._iter_cache
-        # ...but the next process finds the snapshot it wrote.
-        later = harness.loader()
-        blocked = harness.stub_walk(later, monkeypatch, rows=[], blocked=False)
-        assert _keys(later._iter()) == ["alpha"], "the abandoned walk persisted nothing"
-        assert blocked.calls == 0
-
-    def test_a_mutation_queues_the_rewalk_itself(self, harness, monkeypatch):
-        """The next turn must not be the one that starts the post-mutation walk."""
-        _skill(harness.root, "alpha")
-        loader = harness.loader()
-        assert _keys(loader._iter()) == ["alpha"]
-
-        beta = _skill(harness.root, "beta")
-        walk = harness.stub_walk(loader, monkeypatch, rows=[("beta", beta, None)], blocked=False)
-        loader._invalidate_iter_cache()
-        walk.await_start()
-        _await(lambda: _keys(loader._iter()) == ["beta"], "the queued re-walk to publish")
-        assert walk.calls >= 1

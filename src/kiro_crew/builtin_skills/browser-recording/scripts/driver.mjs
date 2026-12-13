@@ -41,7 +41,8 @@ try {
   } catch {
     console.error(
       'playwright not resolvable from the project. Install it in the project ' +
-        'first: npm i -D playwright && npx playwright install chromium'
+        'first, running each command on its own:\n  npm i -D playwright\n' +
+        '  npx playwright install chromium'
     )
     process.exit(3)
   }

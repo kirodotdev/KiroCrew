@@ -4,7 +4,7 @@
  * against it: a Crew Mode root never shows a mate's session, nor a mate a crew
  * member. Rule: docs/request-for-change/rfc-crewmate-workers-under-the-crewmate.md
  * section 4. */
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -24,6 +24,7 @@ import CrewApprovalCards, { MateApprovalCards, crewApprovalRequests } from './Cr
 import MateWorkerQuestions, { mateQuestionWorkers } from './MateWorkerQuestions'
 import { __resetForTests as resetDrafts, loadDrafts } from '../../utils/chatDrafts'
 import { ApiError } from '../../api/apiError'
+import { useTranscriptAnnouncement } from '../../hooks/useTranscriptAnnouncement'
 
 const info = (key: string) => ({
   origin: 'native', request_id: `rid-${key}`, request_mid: `mid-${key}`,
@@ -168,6 +169,20 @@ describe("a crewmate's chat: its sessions' question cards", () => {
     fireEvent.click(screen.getByText('Submit'))
     await settle()
     expect(sendTurn).toHaveBeenCalledWith({ slot: 'm1', message: 'us-east-1' })
+  })
+
+  it("speaks the answer in a transcript showing that session, as its own chat's answer is", async () => {
+    sendTurn.mockResolvedValue({ status: 'dispatched', body: {} })
+    const you = { speaker: 'You', own: true }
+    const session = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, 'm1', undefined, 0, you, true))
+    const mate = renderHook(() => useTranscriptAnnouncement(undefined, false, undefined, MATE, undefined, 0, you, true))
+    await mount(<MateWorkerQuestions root={MATE} />, slots, cards({ serverCardId: 'card-1' }))
+    fireEvent.click(screen.getByText('us-east-1'))
+    fireEvent.click(screen.getByText('Submit'))
+    await settle()
+    expect(sendTurn).toHaveBeenCalledTimes(1)
+    expect(session.result.current.announcement).toBe('You: us-east-1')
+    expect(mate.result.current.announcement).toBe('')
   })
 
   it("says so here when the answer is refused, and puts it back in the session's own composer", async () => {

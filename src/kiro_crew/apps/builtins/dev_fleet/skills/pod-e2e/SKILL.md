@@ -43,14 +43,11 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5476/api/sessions   # 
 **If you are an agent session, reach for the `pod_up` / `pod_restart`
 / `pod_down` / `pod_status` / `pod_ls` / `pod_api` / `pod_provision_start` / `pod_provision_status`
 MCP tools before a shell.** A pod is a systemd `--user` unit, so every
-pod verb needs the systemd user bus. Whether your shell can reach that bus depends
-on the sandbox your session runs behind: under Kiro Crew's own sandbox it can (see
-`security.md`, "Scoped user-bus locator forward"), but behind an outer sandbox with
-its own user namespace it cannot, and `kirocrew pod up` then fails with
-`Permission denied`. `systemctl --user is-system-running` tells you which case you
-are in. The tools work either way -- the gateway holds the host bus and does the
-systemd part -- so they are the portable choice, and the only one on a host that
-denies you the bus.
+pod verb needs the systemd user bus. On Linux, Kiro Crew's own sandbox keeps that
+bus from your shell (see `security.md`, "Sandboxed commands cannot reach the user
+service manager"), and so may an outer sandbox, so `kirocrew pod up` from a shell
+fails to connect. The tools work either way -- the gateway holds the host bus and
+does the systemd part -- so they are the way to drive a pod from an agent session.
 
 ```
 pod_up     {"worktree": "<wt>"}   -> prose: port, base_url, checkout, token (+ its two limits)
@@ -571,7 +568,10 @@ test -d <scratch path> && \
 ```
 
 A detached scratch tree needs a branch first (`git -C <scratch path> switch -c
-<branch>`): removing it deletes its HEAD, which would orphan your new commit.
+<branch>`): removing it deletes its HEAD, which would orphan your new commit. A
+locked one (`git worktree list` marks it `locked`) needs `git -C <repo> worktree
+unlock <scratch path>` after the `test -d`, since `worktree remove` refuses a locked
+tree.
 
 `<wt>` is a pod name (up to 61 letters, digits, `.`, `_`, `-`, starting with a
 letter or digit; no `/`) that names a worktree `git worktree list` shows: its

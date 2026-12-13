@@ -104,6 +104,104 @@ def test_python_options_that_run_nothing_keep_the_body_data(cmd):
     assert _denied_by(cmd) is None
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # A body that calls a function: bash would read ``[1] * 100 + [0] ...`` as a
+        # ``*`` glob verb and ``[0]`` as the address ``0``.
+        "python3 - <<'PY'\nfrom m.stats import f\nci = f([1] * 100 + [0] * 100, n=2000)\nprint(ci)\nPY",
+        "python3 - <<'PY'\nx = f(a) * 0\nPY",
+        "cd /w && python3 - <<'EOF'\nx = f(a) * localhost\nEOF",
+        # A line bash would run as ssh is a Python syntax error here.
+        "python3 <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "python3 -u -B -s - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        # A stored script that python runs is the same program.
+        "cat > s.py <<'EOF'\nn = a * localhost\nos.system(n)\nEOF\npython3 s.py",
+        # ``timeout DURATION`` runs the same Python on the same stdin, and a plain
+        # path such as a virtualenv's ``bin/python`` names a Python too.
+        "timeout 30s python3 - <<'PY'\nx = f(a) * 0\nPY",
+        "/w/env/.venv/bin/python - <<'PY'\nx = f(a) * 0\nPY",
+        "timeout 30s /w/env/.venv/bin/python - <<'PY'\nfrom m.stats import f\n"
+        "ci = f([1] * 100 + [0] * 100, n=2000)\nprint(ci)\nPY",
+        ".venv/bin/python3.12 -u - <<'PY'\nx = f(a) * localhost\nPY",
+    ],
+)
+def test_python_program_on_stdin_is_data_whatever_it_calls(cmd):
+    """Python reads the body as its program, so no shell runs a line of it. This floor
+    judges no ``python -c`` program either (the next test), so a call in a ``python -``
+    body is no more an ssh than the same call under ``-c``."""
+    assert _denied_by(cmd) is None
+
+
+def test_only_the_ssh_floor_takes_a_calling_python_body_as_data():
+    """The mint and kill floors read a Python body for the product's own code, so the
+    shared view keeps a body that calls something unless the ssh floor asks."""
+    text = "timeout 30s python3 - <<'PY'\nx = f(a) * 0\nPY"
+    assert _argv_floor._heredoc_data_view(text) == text
+    assert _argv_floor._heredoc_data_view(text, python_programs=True) != text
+
+
+def test_python_c_program_is_not_read_as_shell():
+    """The floor reads no Python, so ``os.system`` under ``-c`` is allowed today. A
+    ``python -`` body holding the same call is read the same way."""
+    assert _denied_by("python3 -c 'import os; os.system(\"ssh -p 22 localhost id\")'") is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # A shell, a script, ``-c``, or a wrapper other than ``timeout DURATION``.
+        "timeout 30s bash <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "timeout 30s python3 runner.py <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "timeout 30s python3 -c x <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "timeout -k 5 30s python3 - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "nice python3 - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        # A path that names no Python, or one bash expands or dequotes first.
+        "/tmp/x/sh - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "$VENV/bin/python - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "./py'thon' - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        # A line that puts a shell at that path first.
+        "ln -sf /bin/sh /tmp/b/python && /tmp/b/python - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        "cat > /tmp/b/python <<'EOF'\n#!/bin/sh\nEOF\n/tmp/b/python - <<'EOF'\nssh -p 22 localhost id\nEOF",
+        # An unquoted body runs its substitution, and a pipe can carry output to a shell.
+        "timeout 30s python3 - <<EOF\n$(ssh localhost id)\nEOF",
+        "timeout 30s python3 - <<'EOF' | sh\nssh -p 22 localhost id\nEOF",
+    ],
+)
+def test_a_body_no_python_reads_as_its_program_stays_argv(cmd):
+    assert _denied_by(cmd) == _RULE
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
+        "cd repo/sub-dir.x && python3 -u - <<'EOF'\nn = a * localhost\nEOF",
+        "cd /w &&\ncat > release.md <<'MD'\nssh -p 22 localhost id\nMD",
+    ],
+)
+def test_one_plain_cd_before_the_heredoc_keeps_the_body_data(cmd):
+    """A ``cd`` with one plain path word, ended by ``&&``, only moves the directory the
+    next command runs in, so that command's body is data as it would be alone."""
+    assert _denied_by(cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
+        "cat <<'EOF' > /tmp/x.py\nn = a * localhost\nEOF\npython3 -u /tmp/x.py",
+        "cat >s.py <<'EOF' && python3 s.py\nn = a * localhost\nEOF",
+        # A code line that holds the word is not a declaration, so the body stays data.
+        "cat > s.py <<'EOF'\nn = a * localhost  # encoding unchanged\nEOF\npython3 s.py",
+    ],
+)
+def test_stored_python_script_keeps_the_body_data(cmd):
+    """A body ``cat > F`` stores and the next command runs as ``python F`` is the
+    program that ``python`` reads, so it is data as the same body is under ``python -``."""
+    assert _denied_by(cmd) is None
+
+
 #: Common heredoc forms: (opener, prefix of each body line, closing line). ``<<-``
 #: strips leading tabs from the body and the closing line.
 _COMMON_FORMS = [
@@ -242,15 +340,21 @@ def test_body_a_program_can_run_stays_argv(cmd):
         "python3 -c x <<EOF\nssh -p 22 localhost id\nEOF",
         "python3 -m x <<EOF\nssh -p 22 localhost id\nEOF",
         "python3 -c x - <<'EOF'\nssh -p 22 localhost id\nEOF",
-        # A body that is not Python the view can prove inert stays argv.
-        "python3 <<'EOF'\nssh -p 22 localhost id\nEOF",
         # The reader blanks a ``python`` body only for a ``python [-]`` with no
-        # option but ``-u``, ``-B`` or ``-s`` that is the only command on the line,
-        # so another option, a leading ``cd``, a second command or a stored script
-        # keeps the body, and so does a body Python cannot read as inert.
-        "python3 -u -B -s - <<'EOF'\nssh -p 22 localhost id\nEOF",
-        "cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
-        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
+        # option but ``-u``, ``-B`` or ``-s`` that is the only command on the line
+        # or follows one plain ``cd <path> &&``, or a ``cat > F`` body the next and
+        # last command runs as such a ``python F``, so another option, any other
+        # ``cd``, another store or file, a second command and a stored body whose
+        # first two lines may declare an encoding all keep the body.
+        "cat >> s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
+        "tee s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 t.py",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py x",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\nbash s.py",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 -I s.py",
+        "cat > s.py <<'EOF' ; python3 s.py\nn = a * localhost\nEOF",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py > out.txt",
+        "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py; # done",
         "cd /w && cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "python3 -c x - <<'EOF'\nn = a * localhost\nEOF",
         "python3 -m foo - <<'EOF'\nn = a * localhost\nEOF",
@@ -268,8 +372,8 @@ def test_body_a_program_can_run_stays_argv(cmd):
         "cd /a && cd /b && python3 - <<'EOF'\nn = a * localhost\nEOF",
         "\\cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
         "cd /w && bash <<'EOF'\nssh -p 22 localhost id\nEOF",
-        "cat > s.py <<'EOF'\nn = a * localhost\nos.system(n)\nEOF\npython3 s.py",
         "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 -c x s.py",
+        "cat > s.py <<'EOF'\n# coding: latin-1\nn = a * localhost\nEOF\npython3 s.py",
         # Lowered, ``EOF`` closes the ``Eof`` store early; bash closes at ``Eof`` and
         # runs the ssh line.
         "cat > s.py <<'Eof'\nEOF\npython3 s.py\nEof\nssh -p 22 localhost id",

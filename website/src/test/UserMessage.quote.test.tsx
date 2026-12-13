@@ -80,6 +80,8 @@ describe('UserMessage action row with Quote offered', () => {
     openMore()
     expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['Quote message', 'Copy link to message', 'Pin message', 'Edit & Resend'])
     fireEvent.click(screen.getByTestId('quote-message-menu-item'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
     expect(onQuote).toHaveBeenCalledTimes(1)
   })
 })
@@ -113,6 +115,8 @@ describe('UserMessage context menu', () => {
     const items = screen.getAllByRole('menuitem').map(i => i.textContent)
     expect(items).toEqual(['Quote message', 'Copy text', 'Copy link to message', 'Pin message', 'Edit & Resend'])
     fireEvent.click(screen.getByTestId('message-context-quote'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
     expect(onQuote).toHaveBeenCalledWith('hi')
   })
 })
@@ -124,6 +128,8 @@ describe('UserMessage quotes what the bubble shows', () => {
     render(<UserMessage content="see [ Paste #1 · 3 lines ] please" meta={{ pastes: [block] }} renderContent={renderContent} onQuoteMessage={onQuote} />)
     fireEvent.contextMenu(screen.getByTestId('content'))
     fireEvent.click(screen.getByTestId('message-context-quote'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
     expect(onQuote).toHaveBeenCalledWith('see line a\nline b\nline c please')
   })
   it('ignores a malformed meta.pastes entry', () => {
@@ -131,6 +137,8 @@ describe('UserMessage quotes what the bubble shows', () => {
     render(<UserMessage content="see [ Paste #1 · 3 lines ]" meta={{ pastes: [{ id: 'x' }, null, 'junk'] }} renderContent={renderContent} onQuoteMessage={onQuote} />)
     fireEvent.contextMenu(screen.getByTestId('content'))
     fireEvent.click(screen.getByTestId('message-context-quote'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
     expect(onQuote).toHaveBeenCalledWith('see [ Paste #1 · 3 lines ]')
   })
   it('quoting a row that itself carries a quote quotes only its own words, never the old block', () => {
@@ -139,6 +147,8 @@ describe('UserMessage quotes what the bubble shows', () => {
     render(<UserMessage content={prependQuote('my follow-up', carried)} meta={{ quote: carried }} renderContent={renderContent} onQuoteMessage={onQuote} />)
     fireEvent.contextMenu(screen.getByTestId('content'))
     fireEvent.click(screen.getByTestId('message-context-quote'))
+    // Quote runs once the menu has closed and released focus (useMenuOpensDialog).
+    act(() => { vi.advanceTimersByTime(0) })
     expect(onQuote).toHaveBeenCalledWith('my follow-up')
   })
   it('a row that is ONLY a carried quote withholds Quote from the row and both menus (nothing of its own to quote)', () => {
@@ -394,10 +404,10 @@ describe('the sent quote card renders its quote as markdown, clamped', () => {
     expect(c.querySelector('iframe')).toBeNull()
   })
 
-  it('a quoted user message keeps its Shift+Enter line breaks; an assistant one does not', () => {
+  it('a quoted message keeps its line breaks, the user\'s and the agent\'s alike', () => {
     expect(card('line one\nline two', 'user').querySelector('br')).not.toBeNull()
     cleanup()
-    expect(card('line one\nline two', 'assistant').querySelector('br')).toBeNull()
+    expect(card('line one\nline two', 'assistant').querySelector('br')).not.toBeNull()
   })
 
   it('an image in the quote never loads: no img, only its alt text', () => {

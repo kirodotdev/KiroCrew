@@ -157,6 +157,9 @@ describe('storage reads at boot with site data blocked', () => {
   })
 
   it('skips the git panel auto-open for a chat in a git project', async () => {
+    // The pane layout takes only the fill-width rule from the side panel, whose whole
+    // module graph is most of a fresh load's cost; its sizing owner holds that rule.
+    mockModule('../pages/chat/SidePanel', () => import('../pages/chat/useSidePanelSize'))
     const { usePaneLayoutState } = await import('../pages/chat/page/paneLayout')
     const openView = vi.fn()
     const noop = vi.fn()
@@ -190,7 +193,10 @@ describe('storage reads at boot with site data blocked', () => {
     expect(screen.queryByText(/went wrong/i)).toBeNull()
   })
 
-  it('mounts the chat page and opens a chat with no saved layout, chat or prefill', async () => {
+  // The chat page's whole module graph loads fresh here for the same reason as the
+  // shell's above, and a reader that runs at module load is what this test is for,
+  // so the graph cannot be stood in for; the same ceiling covers that load.
+  it('mounts the chat page and opens a chat with no saved layout, chat or prefill', { timeout: 45_000 }, async () => {
     // The page's first render reads the sessions-list pin and width; once the
     // list arrives it reads the chat to reopen, and the opened chat's composer
     // reads the prefill a launcher may have left.

@@ -106,6 +106,11 @@ class _Watchdog:
     def beat(self) -> None:
         self.calls.append(("beat", threading.current_thread().name))
 
+    def take_reasons_pending(self) -> bool:
+        # The first beat follows a held silence: its reasons are pending once.
+        self.reasons_taken = getattr(self, "reasons_taken", 0) + 1
+        return self.reasons_taken == 1
+
     def log_lag_enrichment(self, lag: float) -> None:
         self.calls.append(("log", threading.current_thread().name))
 
@@ -128,6 +133,9 @@ async def test_the_heartbeat_claims_the_capture_before_it_beats_and_logs_off_the
         await intervals.acquire()
 
     monkeypatch.setattr(asyncio, "sleep", _sleep)
+    # The beat after a held silence hands the watchdog's reasons to delivery once.
+    spawned: list[object] = []
+    monkeypatch.setattr(server, "_spawn_watchdog_reasons", spawned.append)
     state = MagicMock()
     state.resource_pressure_notifier.maybe_sample = AsyncMock()
     trimmer = MagicMock()
@@ -148,6 +156,7 @@ async def test_the_heartbeat_claims_the_capture_before_it_beats_and_logs_off_the
     assert [thread for name, thread in watchdog.calls if name == "log"] != [main]
     assert all(thread == main for name, thread in watchdog.calls if name != "log")
     assert ticks and set(ticks) == {5.0}
+    assert spawned == [state]
     source = inspect.getsource(server._start_loop_heartbeat)
     assert "await asyncio.wait_for(asyncio.shield(capture), 2.0)" in source
     assert "None, _loop_watchdog.log_lag_enrichment, lag" in source
@@ -307,18 +316,21 @@ async def test_a_staged_skill_rings_the_bell_on_the_serving_loop(
     on_staged, on_consumed = _skill_hooks(monkeypatch, state)
     info = {"slug": "tidy-up", "name": "Tidy", "kind": "update", "target": "tidy"}
     await asyncio.to_thread(on_staged, info)
+    push = state.notification_bus.push
     await async_wait_until(
-        lambda: state.notify.called,
+        lambda: push.called,
         describe=lambda: (
-            f"notify calls: {state.notify.call_args_list!r}; "
+            f"push calls: {push.call_args_list!r}; "
             f"broadcast calls: {state.broadcast_ws.call_args_list!r}"
         ),
     )
     payload = {"slug": "tidy-up", "candidate_kind": "update", "target": "tidy"}
     title, body, url, actions = server._pending_skill_notification(info)
-    state.notify.assert_called_once_with(
-        "skills", title, body, meta=payload, url=url, actions=actions
-    )
+    push.assert_called_once()
+    note = push.call_args.args[0]
+    assert (note.kind, note.title, note.body, note.meta) == ("skills", title, body, payload)
+    assert (note.url, note.actions, note.priority, note.no_sound) == (url, actions, None, True)
+    state.notify.assert_not_called()
     state.broadcast_ws.assert_called_once_with("skills.pending_changed", payload)
     await asyncio.to_thread(on_consumed, {"slug": "tidy-up", "consumed_at": "t1"})
     await asyncio.to_thread(on_consumed, {"slug": "", "consumed_at": "t2"})
@@ -340,12 +352,13 @@ def test_without_a_serving_loop_the_bell_rings_inline_and_retires_nothing(
 ) -> None:
     state = MagicMock()
     state.serving_loop = None
-    state.notify.side_effect = RuntimeError("feed unavailable")
+    state.notification_bus.push.side_effect = RuntimeError("feed unavailable")
     on_staged, on_consumed = _skill_hooks(monkeypatch, state)
     on_staged({"slug": "tidy-up", "name": "Tidy"})
-    state.notify.assert_called_once()
-    assert state.notify.call_args.args[0] == "skills"
-    assert state.notify.call_args.kwargs["meta"]["slug"] == "tidy-up"
+    state.notification_bus.push.assert_called_once()
+    note = state.notification_bus.push.call_args.args[0]
+    assert note.kind == "skills"
+    assert note.meta["slug"] == "tidy-up"
     state.broadcast_ws.assert_not_called()
     on_consumed({"slug": "tidy-up", "consumed_at": "t1"})
     state.resolve_skill_review_notifications.assert_not_called()
@@ -355,6 +368,21 @@ def test_without_a_serving_loop_the_bell_rings_inline_and_retires_nothing(
 
     monkeypatch.setattr(server, "set_pending_staged_hook", _refuse)
     server._register_pending_skill_hooks(state)
+
+
+def test_an_invalid_skill_note_is_dropped_and_the_queue_still_refreshes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.notifications.bus import NotificationValidationError
+
+    state = MagicMock()
+    state.serving_loop = None
+    state.notification_bus.push.side_effect = NotificationValidationError("bad url")
+    on_staged, _on_consumed = _skill_hooks(monkeypatch, state)
+    on_staged({"slug": "tidy-up", "name": "Tidy"})
+    state.broadcast_ws.assert_called_once_with(
+        "skills.pending_changed", {"slug": "tidy-up", "candidate_kind": "new", "target": ""}
+    )
 
 
 class _Recorder:
@@ -480,13 +508,24 @@ async def test_the_watchdog_budget_falls_back_to_the_managed_service_grace(
     monkeypatch.setattr(server, "resolve_loop_stall_exit_after", lambda *, environ: 40)
     watchdog = MagicMock()
     monkeypatch.setattr(server, "LoopStallWatchdog", watchdog)
+    monkeypatch.setattr(server, "hosted_by_desktop", lambda: False)
     assert await server._open_loop_watchdog({"KIROCREW_MANAGED": "1"}) is watchdog.return_value
     assert steps == ["sweep", "rotate"]
-    expected: dict[str, Any] = {"dump_file": "dump.txt", "exit_after": 40.0}
+    expected: dict[str, Any] = {
+        "dump_file": "dump.txt",
+        "exit_after": 40.0,
+        "desktop_hosted": False,
+        "host_stalled": server.host_memory_stalled,
+    }
     if is_macos:
         expected["loop_major_faults"] = server.read_loop_pageins_under_pressure
         expected["paging_grace_max"] = server.PAGING_GRACE_MAX_SECS_MACOS
-    watchdog.assert_called_once_with(**expected)
+    watchdog.assert_called_once()
+    kwargs = dict(watchdog.call_args.kwargs)
+    # The guard hold's step and the reason writer (test_loop_stall_guard_hold.py).
+    assert isinstance(kwargs.pop("tree_hold"), server.TreeHold)
+    assert callable(kwargs.pop("reasons"))
+    assert kwargs == expected
 
 
 @pytest.mark.asyncio
@@ -841,7 +880,10 @@ async def test_the_workflow_service_hooks_redact_announce_and_authorize(
         "gateway_prompt_kind": "workflow_followup",
         "extra_meta": {"workflow_run_id": "run-1"},
     }
-    assert slot.enqueue_or_run_prompt.call_args.args[1].keywords == {"_synthetic_payload": True}
+    assert slot.enqueue_or_run_prompt.call_args.args[1].keywords == {
+        "_synthetic_payload": True,
+        "_text_injected": True,
+    }
     state.push_slots_update.assert_called_once_with()
     assert state._background_tasks == set()
 

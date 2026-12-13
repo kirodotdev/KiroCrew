@@ -390,9 +390,8 @@ class TestInstall:
         self, tmp_path, app_home
     ):
         """`.<name>-data-tmp` is where the install parks a leftover `data/` while it
-        copies. A LINK planted there is not the gateway's stale copy: moving the
-        directory onto it would deposit `data/` inside the link's target, and the
-        restore would rename the link -- not the data -- back. Refused before any
+        copies. A LINK planted there is not the gateway's set-aside copy, and the
+        set-aside rename would fail on it with an opaque OS error. Refused before any
         move: the leftover directory stays where it is, the link's target receives
         nothing, the link itself is untouched, no record is written."""
         assert install_app(_make_app_source(tmp_path / "first")).ok
@@ -640,7 +639,7 @@ class TestUninstall:
         attempts = []
 
         def held_rmtree(path, *args, **kwargs):
-            if str(path) == str(app_root):
+            if platform_compat.strip_extended_length_prefix(str(path)) == str(app_root):
                 attempts.append(path)
                 if releases_after is None or len(attempts) <= releases_after:
                     raise exc_factory(Path(path) / "backend.log")
@@ -1273,8 +1272,8 @@ class TestUninstall:
         assert (data_dir / "myfile.md").read_text(encoding="utf-8") == "precious data\n"
         assert not stale_tmp.exists()
 
-    def test_install_stale_tmp_removed_when_current_data_exists(self, tmp_path, app_home):
-        """If both stale .data-tmp and current data/ exist, current wins."""
+    def test_install_refuses_data_in_two_places(self, tmp_path, app_home):
+        """If both .data-tmp and data/ exist, the install refuses and deletes neither."""
         src = _make_app_source(tmp_path)
         install_app(src)
         dest = app_home / "apps" / "test-app"
@@ -1292,15 +1291,16 @@ class TestUninstall:
         stale_tmp.mkdir(parents=True, exist_ok=True)
         (stale_tmp / "old.md").write_text("old stale data\n")
 
-        # Reinstall — current data/ must win; stale tmp must be cleaned
+        # Reinstall — refused with both copies left where they are
         src2 = _make_app_source(tmp_path / "src2")
         result = install_app(src2)
-        assert result.ok
+        assert not result.ok
+        assert ".test-app-data-tmp" in result.error, result.error
+        assert "retry the install" in result.error, result.error
 
-        # Current data must survive; stale tmp must be gone
         assert (data_dir / "current.md").read_text(encoding="utf-8") == "current data\n"
-        assert not (data_dir / "old.md").exists()
-        assert not stale_tmp.exists()
+        assert (stale_tmp / "old.md").read_text(encoding="utf-8") == "old stale data\n"
+        assert get_app("test-app") is None
 
     def test_install_emits_success_sel_event(self, tmp_path, app_home, monkeypatch):
         """Successful install must emit SEL audit event."""

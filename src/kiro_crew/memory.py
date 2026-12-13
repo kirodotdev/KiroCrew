@@ -41,7 +41,7 @@ from kiro_crew._sqlite_compat import (
 from kiro_crew.config.loader import config_dir
 from kiro_crew.context_assembly.budget import _MEMORY_PROJECTS_CAP
 from kiro_crew.memory_history_stamps import is_history_day_header, is_history_stamp
-from kiro_crew.memory_recall import recall_terms
+from kiro_crew.memory_recall import recall_spellings, recall_terms
 from kiro_crew.memory_startup import require_memory_ready
 from kiro_crew.memory_stores import named_store_operation
 from kiro_crew.metrics.db_metrics import timed, timed_query
@@ -1696,6 +1696,44 @@ class MemoryStore:
             if conn is not None:
                 conn.close()
 
+    def notebook_is_empty(self) -> bool:
+        """Whether no notebook source file exists on disk (V1): nothing to index, not a fault."""
+        fixed = (self._preferences_file, self._projects_file)
+        return not any(self._files.exists(path) for path in fixed) and not any(
+            True for _ in self._files.glob(self._history_dir, "*.md")
+        )
+
+    @named_store_operation
+    def catch_up_index(self) -> None:
+        """Bring the notebook index up to date with its files, by the catch-up
+        :meth:`search` runs first, so a file edited on disk is read as it is now.
+
+        Raises when a path is still stale afterwards: its row differs from the file, so
+        reading the index would answer from text the file does not hold. V1 only.
+        """
+        require_memory_ready(self._memory_store_name)
+        if self._memory_version == 2:
+            raise ValueError("The notebook index belongs to a V1 store.")
+        self._mark_ondisk_drift_stale()
+        if self._index_stale:
+            self._catch_up_stale_index()
+        if self._index_stale:
+            raise ValueError("The notebook index is behind its files.")
+
+    def iter_index_documents(self) -> Iterator[tuple[str, str]]:
+        """Every indexed notebook document as ``(path, content)``, read a few at a time on
+        one connection, so only those few are held. Raises when the index cannot be
+        read; no documents is a notebook with no files, never a failed read. Run
+        :meth:`catch_up_index` first. V1 only."""
+        conn = self._get_db()
+        try:
+            cursor = conn.execute("SELECT path, content FROM memory_fts")
+            while batch := cursor.fetchmany(16):
+                for path, content in batch:
+                    yield str(path), str(content)
+        finally:
+            conn.close()
+
     @named_store_operation
     def search(
         self, query: str, limit: int = 5, *, match_any: bool = False, strict: bool = False
@@ -1738,20 +1776,28 @@ class MemoryStore:
                     terms = sorted(recall_terms(query))
                     if not terms:
                         return []
+                    # The terms are NFKC + casefold; unicode61 and lower() are not
+                    # ("Straße" stays "straße", "ｶﾀ" stays half-width), so each term
+                    # also matches the words the question spells it with, as one
+                    # alternative, and a snippet opens at whichever comes first.
+                    spellings = recall_spellings(query)
                     conn = self._get_db()
                     # unicode61 stores original Chinese runs. Query its content
                     # with CJK pairs without rebuilding or adding another index.
                     expressions = []
                     parameters = []
                     for term in terms:
+                        spelled = [term, *sorted(spellings.get(term, ()))]
                         if re.search(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", term):
-                            expressions.append("(instr(lower(content), ?) > 0)")
-                            parameters.append(term)
+                            checks = " OR ".join(["instr(lower(content), ?) > 0"] * len(spelled))
+                            expressions.append(f"({checks})")
+                            parameters.extend(spelled)
                         else:
                             expressions.append(
                                 "(rowid IN (SELECT rowid FROM memory_fts WHERE memory_fts MATCH ?))"
                             )
-                            parameters.append("content : " + fts5_quote_tokens(term)[0])
+                            words = " OR ".join(fts5_quote_tokens(" ".join(spelled)))
+                            parameters.append(f"content : ({words})")
                     score = " + ".join(expressions)
                     # Majority coverage first. A natural question carries many
                     # task terms ("Why did we pick Terraform for Quartz?
@@ -1773,9 +1819,10 @@ class MemoryStore:
                     matched = cursor.fetchall()
                     if any(hits >= majority for _, _, hits in matched):
                         matched = [row for row in matched if row[2] >= majority]
+                    needles = [*terms, *(w.lower() for words in spellings.values() for w in words)]
                     results = []
                     for path, content, hits in matched:
-                        positions = [content.lower().find(term) for term in terms]
+                        positions = [content.lower().find(needle) for needle in needles]
                         start = max(0, min((p for p in positions if p >= 0), default=0) - 120)
                         snippet = content[start : start + 1000]
                         results.append(

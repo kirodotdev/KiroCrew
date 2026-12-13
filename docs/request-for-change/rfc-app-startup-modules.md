@@ -1,6 +1,6 @@
 ---
 title: App Startup Modules, app UI that runs while the dashboard is open
-status: accepted
+status: partial
 author: presidentarrow
 created: 2026-10-25
 last-audited: 2026-11-10
@@ -13,7 +13,9 @@ superseded-by: []
 ---
 # RFC: App Startup Modules, app UI that runs while the dashboard is open
 
-- Status: accepted (maintainer sign-off, PR #24058 review 6033876637). Phase 1 is implemented in PR #33832.
+- Status: partial. Accepted (maintainer sign-off, PR #24058 review 6033876637). Phase 1 is on
+  main from PR #33832 (`95a459b03f4`). Phase 2 is not built: the trust-revocation path in
+  `dashboard/handlers/security_trusted_apps.py` calls `disable_app` and broadcasts no `app_state`.
 - Author: presidentarrow
 - Created: 2026-10-25
 - Related: `rfc-app-session-controls.md` (a manifest field that landed with its reader),

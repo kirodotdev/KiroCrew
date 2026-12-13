@@ -25,10 +25,8 @@ vi.mock('../api/client', async importOriginal => {
       kasLoginSources: vi.fn().mockResolvedValue({
         active: 'none',
         kiro_crew: { stored: false },
-        kiro_cli: { stored: false, usable: false },
+        kiro_cli: { stored: false },
         name_pending: false,
-        same_account: null,
-        can_use_kiro_cli: false,
       }),
       kasLoginLogout: vi.fn().mockResolvedValue({ ok: true }),
       kasLoginBeginDevice: vi.fn().mockResolvedValue({
@@ -241,6 +239,19 @@ describe('KiroSignInCard', () => {
     expect(screen.queryByTestId('kiro-sign-in-api-key-ignored')).toBeNull()
     // Signing in stays possible: a sign-in stored here is used in place of the key.
     expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
+  })
+
+  it('signed out while Kiro Agent signs in with KIRO_API_KEY: no Sign out, and the card says how to stop using the key', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: true, api_key_ignored: false })
+    })
+    const stop = await screen.findByTestId('kiro-sign-in-api-key-stop')
+    expect(stop).toHaveTextContent('To stop using the key, set agent.kas_api_key_sign_in to false and restart Kiro Crew.')
+    // The key is not a sign-in stored here, so nothing offers to sign it out.
+    expect(screen.queryByTestId('kiro-sign-in-logout')).toBeNull()
   })
 
   it.each([
@@ -458,7 +469,7 @@ describe('KiroSignInCard', () => {
       expect(note).toBeNull()
       expect(expiry).toBeNull()
     } else {
-      expect(note).toHaveTextContent('This sign-in has no refresh token')
+      expect(note).toHaveTextContent("This sign-in can't renew itself")
       expect(expiry).toHaveTextContent('Access token expires')
     }
   })

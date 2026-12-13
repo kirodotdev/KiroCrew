@@ -25,9 +25,7 @@ from redaction_structured_cases import github_classic
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME
 from kiro_crew.apps.routes import register_app_routes
 
-# ---------------------------------------------------------------------------
 # Uninstall app-sources cleanup tests
-# ---------------------------------------------------------------------------
 
 
 class TestUninstallAppSourcesCleanup:
@@ -141,9 +139,7 @@ class TestUninstallAppSourcesCleanup:
             assert len(list(sources_dir.iterdir())) == 0
 
 
-# ---------------------------------------------------------------------------
 # StreamingLogLines Tests
-# ---------------------------------------------------------------------------
 
 
 class TestStreamingLogLines:
@@ -199,9 +195,7 @@ class TestStreamingLogLines:
         assert "\n".join(sl) == ""
 
 
-# ---------------------------------------------------------------------------
 # Streaming Install Endpoint Tests
-# ---------------------------------------------------------------------------
 
 
 class TestRegistryInstallStream:
@@ -344,7 +338,9 @@ class TestRegistryInstallStream:
         # Stub register_app to avoid touching real bridges
         monkeypatch.setattr(
             "kiro_crew.apps.routes.register_app",
-            lambda name: type("R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": []})(),
+            lambda name: type(
+                "R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": [], "left_out": []}
+            )(),
         )
 
         async with self._make_client() as client:
@@ -372,7 +368,9 @@ class TestRegistryInstallStream:
     ) -> None:
         """When install fails, done event should contain the error."""
 
-        async def _fake_install(name: str, log_lines: list[str] | None = None) -> dict[str, Any]:
+        async def _fake_install(
+            name: str, log_lines: list[str] | None = None, agent_tools_consent: Any = ()
+        ) -> dict[str, Any]:
             if log_lines is not None:
                 log_lines.append("cloning...")
             return {
@@ -407,7 +405,9 @@ class TestRegistryInstallStream:
     ) -> None:
         """needsClientInstall results should be forwarded in the done event."""
 
-        async def _fake_install(name: str, log_lines: list[str] | None = None) -> dict[str, Any]:
+        async def _fake_install(
+            name: str, log_lines: list[str] | None = None, agent_tools_consent: Any = ()
+        ) -> dict[str, Any]:
             return {
                 "ok": False,
                 "needsClientInstall": True,
@@ -439,7 +439,9 @@ class TestRegistryInstallStream:
     ) -> None:
         """Unhandled exceptions should be caught and streamed as done error."""
 
-        async def _fake_install(name: str, log_lines: list[str] | None = None) -> dict[str, Any]:
+        async def _fake_install(
+            name: str, log_lines: list[str] | None = None, agent_tools_consent: Any = ()
+        ) -> dict[str, Any]:
             if log_lines is not None:
                 log_lines.append("starting...")
             raise RuntimeError("unexpected crash")
@@ -460,9 +462,7 @@ class TestRegistryInstallStream:
             assert "unexpected crash" in body
 
 
-# ---------------------------------------------------------------------------
 # install_from_registry log_lines parameter Tests
-# ---------------------------------------------------------------------------
 
 
 class TestInstallFromRegistryLogLines:
@@ -504,9 +504,7 @@ class TestInstallFromRegistryLogLines:
         assert "not found" in result.get("error", "")
 
 
-# ---------------------------------------------------------------------------
 # SSE Newline Injection Tests
-# ---------------------------------------------------------------------------
 
 
 class TestRegistryInstallStreamSecurity:
@@ -559,7 +557,9 @@ class TestRegistryInstallStreamSecurity:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.routes.register_app",
-            lambda name: type("R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": []})(),
+            lambda name: type(
+                "R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": [], "left_out": []}
+            )(),
         )
 
         async with self._make_client() as client:
@@ -604,7 +604,9 @@ class TestRegistryInstallStreamSecurity:
         )
         monkeypatch.setattr(
             "kiro_crew.apps.routes.register_app",
-            lambda name: type("R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": []})(),
+            lambda name: type(
+                "R", (), {"to_dict": lambda self: {"ok": True}, "mcp_servers": [], "left_out": []}
+            )(),
         )
 
         async with self._make_client() as client:

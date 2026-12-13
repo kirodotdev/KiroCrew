@@ -370,7 +370,13 @@ async def _bang_stop(
             return ""
         if (sessions.get_session_for_thread(reply_ts) or session_key) != _stop_target:
             return ""
-    note_user_stop(sessions, _stop_target)
+    from kiro_crew.messaging.queue_drain import entries_queued_by
+    from kiro_crew.slack.events import _entry_owner
+
+    # The caller's, not the thread's: every member of a thread queues and waits
+    # under its one session key, the way events.py's ``!stop`` scopes it.
+    _owner = _entry_owner(user_id, channel)
+    await note_user_stop(sessions, _stop_target, _owner)
     has_session = sessions.has_session(session_key)
     if not has_session:
         sel().log_tool_invocation(
@@ -405,25 +411,32 @@ async def _bang_stop(
     # its queue, which in a shared thread holds co-tenants' messages;
     # ``stop_turn`` parks them for the successor instead.
     _kw = {"force": True, "preserve_queue": True} if force_stop else {}
-    from kiro_crew.messaging.queue_drain import entries_queued_by
-    from kiro_crew.slack.events import _entry_owner
+    # Imported here: ``slack.events`` and ``slack.interactions`` import this module.
+    from kiro_crew.slack import interactions
+    from kiro_crew.slack.events import _queued_by, _unmark_dropped
 
-    # The caller's queued messages, not the thread's: every member of a thread
-    # queues under its one session key, the way events.py's ``!stop`` scopes it.
+    _orch = interactions._orch
+    owned_by = entries_queued_by(_owner)
+    # What the stop's own clear drops, read just before it, as the Stop buttons
+    # do: a dropped message never reaches _dispatch_queued, so its ⏳ comes off
+    # below. A forced stop drops nothing.
+    dropping = [] if force_stop or _orch is None else _queued_by(_orch, session_key, owned_by)
     # No stop hold here, unlike the buttons: this ``!stop`` itself runs as the
     # turn ``_route_message`` registered on the thread's bare key, and every
     # Slack drain reads that key as busy until this turn ends.
     outcome = await sessions.stop_turn(
         session_key,
-        owned_by=entries_queued_by(_entry_owner(user_id, channel)),
+        owned_by=owned_by,
         on_soft=_on_soft,
         on_hard=_on_hard,
         **_kw,
     )
-    # If stop_turn returned "idle" (no active turn), neither callback
-    # fired — dismiss the stale "Stopping…" ephemeral explicitly.
+    if outcome != "compacting" and _orch is not None:
+        _unmark_dropped(_orch, dropping)
+    # "idle": no callback fired; a session still held is most often a prompt being built.
     if outcome == "idle":
-        await slack.post_message(channel, "Nothing running.", reply_ts)
+        notice = "⏹ Execution stopped." if sessions.is_busy(session_key) else "Nothing running."
+        await slack.post_message(channel, notice, reply_ts)
     elif outcome == "compacting":
         # The race decline arms the marker too: the reply promises that a
         # repeat forces, so the repeat must find one -- after the reply
@@ -515,9 +528,11 @@ async def _bang_voice(
             await run_config_write(update_config_locked, config_path(), mutate=_apply)
         except (ConfigReadError, ConfigWriteRefused, OSError) as exc:
             logger.warning("Refusing to change global voice: %s", exc)
+            # A refusal tells the owner what to fix; a read or write error can name a host path.
+            why = str(exc) if isinstance(exc, ConfigWriteRefused) else "see the gateway log"
             await slack.post_message(
                 channel,
-                f"\u274c Voice global unchanged: the config was not saved ({exc}).",
+                f"\u274c Voice global unchanged: the config was not saved ({why}).",
                 reply_ts,
             )
             return ""
@@ -627,7 +642,7 @@ async def _bang_agent(
             outcome="agent_reset",
             metadata={"user": user_id, "channel": channel},
         )
-        await sessions.remove(session_key)
+        await sessions.remove(session_key, forget_unused_start=True)
         await slack.post_message(channel, "🔄 Reset to default agent.", reply_ts)
         return ""
     resolved = await asyncio.to_thread(
@@ -652,7 +667,7 @@ async def _bang_agent(
         outcome="agent_switch",
         metadata={"agent": resolved, "user": user_id, "channel": channel},
     )
-    await sessions.remove(session_key)
+    await sessions.remove(session_key, forget_unused_start=True)
     await slack.post_message(channel, f"🔄 Switched to agent: *{resolved}*", reply_ts)
     return ""
 
@@ -744,8 +759,11 @@ async def _bang_link_to_dashboard(
         )
         return ""
     from kiro_crew.slack.code_channels.binding import AnchorHandoffRefused
-    from kiro_crew.slack.interactions import _import_thread_to_slot
-    from kiro_crew.slack.interactions_options import ChannelAgentMismatchError, import_refusal
+    from kiro_crew.slack.interactions import (
+        ChannelAgentMismatchError,
+        _import_thread_to_slot,
+        import_refusal,
+    )
 
     try:
         slot = await _import_thread_to_slot(slack, _dashboard_state, channel, reply_ts)
@@ -887,7 +905,7 @@ async def _bang_thread_agent(
             outcome="agent_reset",
             metadata={"user": user_id, "channel": channel, "scope": "thread"},
         )
-        await sessions.remove(session_key)
+        await sessions.remove(session_key, forget_unused_start=True)
         await slack.post_message(
             channel,
             "🔄 Thread agent reset." if held else thread_override_slots.unheld_reset_text("agent"),
@@ -1004,7 +1022,7 @@ async def _bang_thread_agent(
         outcome="agent_switch",
         metadata={"agent": resolved, "user": user_id, "channel": channel, "scope": "thread"},
     )
-    await sessions.remove(session_key)
+    await sessions.remove(session_key, forget_unused_start=True)
     if bot:
         shown = await asyncio.to_thread(bot_label, resolved)
         await slack.post_message(
@@ -1320,7 +1338,7 @@ async def _bang_project(
             outcome="project_cleared",
             metadata={"user": user_id, "channel": channel},
         )
-        await sessions.remove(session_key)
+        await sessions.remove(session_key, forget_unused_start=True)
         await slack.post_message(
             channel,
             (
@@ -1408,7 +1426,7 @@ async def _bang_project(
         outcome="project_set",
         metadata={"user": user_id, "channel": channel, "project": resolved},
     )
-    await sessions.remove(session_key)
+    await sessions.remove(session_key, forget_unused_start=True)
     # Discover project-local agents: a directory listing of the checkout,
     # so off the loop like the metadata write above.
     project_agents = await asyncio.to_thread(
@@ -1525,7 +1543,29 @@ async def _bang_title(
         title_text, _ = redact_credentials(title_text)
         await slack.set_thread_title(channel, session_key, title_text[:80])
         _mark_titled(session_key, "manual")
-        if conversation_log and not _is_slack_restricted(session_key):
+        renamed_live, restricted = False, _is_slack_restricted(session_key)
+        if not restricted:
+            # A live tab outranks the transcript (``handle_title_changed``). A thread a
+            # dashboard chat was sent to runs on that chat (``_bang_trust``), whose mode rules.
+            try:
+                from kiro_crew.dashboard.channel_slots import rename_channel_title_live
+                from kiro_crew.dashboard.handlers._shared import _probe_persisted_session
+                from kiro_crew.messaging.upload_gate import session_is_restricted
+
+                live_key = canonical_key(session_key)
+                owner = sessions.get_session_for_thread(reply_ts)
+                if isinstance(owner, str) and owner and owner != canonical_key(reply_ts):
+                    live_key = owner
+                restricted = await session_is_restricted(
+                    _dashboard_state, live_key, persisted_probe=_probe_persisted_session
+                )
+                if not restricted:
+                    renamed_live = await rename_channel_title_live(
+                        _dashboard_state, live_key, title_text[:80]
+                    )
+            except Exception:
+                logger.warning("could not rename the live slot for %s", session_key, exc_info=True)
+        if conversation_log and not renamed_live and not restricted:
             try:
                 await asyncio.to_thread(conversation_log.set_title, session_key, title_text[:80])
             except Exception:

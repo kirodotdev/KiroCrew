@@ -867,6 +867,8 @@ class TestClassifyOverride:
         from kiro_crew.acp.prompt_blocks import IMAGE_MEDIA_TYPES
 
         assert attachments._INLINEABLE_IMAGE_SUFFIXES == frozenset(IMAGE_MEDIA_TYPES)
+        assert attachments._IMAGE_MIME_BY_SUFFIX == IMAGE_MEDIA_TYPES
+        assert set(IMAGE_MEDIA_TYPES.values()) <= attachments.IMAGE_MIMETYPES
 
     def test_override_wins_over_the_video_prefix(self):
         assert classify("video/webm", audio_mimetypes=("video/webm",)) == AUDIO
@@ -1068,7 +1070,7 @@ class TestAppendAttachmentContext:
         assert [b["type"] for b in blocks].count("image") == 1
         texts = "".join(b.get("text", "") for b in blocks)
         assert f"saved in the folder {tmp_path}{os.sep} " in texts
-        assert str(image) not in texts
+        assert f"[image: shot.png] {image}\n" in texts
 
     def test_files_get_no_image_note(self):
         out = append_attachment_context("msg", IngestResult(file_paths=["/tmp/a.zip"]))

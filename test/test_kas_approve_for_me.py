@@ -184,10 +184,12 @@ def _frame(call_id: str, approved: bool) -> dict[str, Any]:
     }
 
 
-def test_the_policy_denies_approve_for_me_unless_a_rule_lists_it(monkeypatch):
+def test_lts_denies_approve_for_me_unless_a_rule_lists_it(monkeypatch):
     from types import SimpleNamespace as NS
 
     from kiro_crew import approval_mode_policy as amp
+
+    monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
 
     def verdict(control) -> bool:
         monkeypatch.setattr(amp, "_ceiling_control", lambda: control)
@@ -208,6 +210,29 @@ def test_the_policy_denies_approve_for_me_unless_a_rule_lists_it(monkeypatch):
     assert verdict(NS(mode="allow", allow=("normal", "trust", "approve_for_me"))) is True
     assert "approve_for_me" not in amp.disabled_session_modes()
     assert amp.clamp_session_mode("trust") == "trust"
+    amp.reset_state()
+
+
+def test_oss_permits_approve_for_me_unless_a_rule_refuses_it(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from kiro_crew import approval_mode_policy as amp
+
+    def verdict(control) -> bool:
+        monkeypatch.setattr(amp, "_ceiling_control", lambda: control)
+        monkeypatch.setattr(
+            "kiro_crew.platform.governance_parts.evaluator._query_level",
+            lambda c, _scope, item: NS(permitted=item in c.allow),
+        )
+        amp.reset_state()
+        monkeypatch.setattr(amp, "_bootstrap", amp._resolve_now)
+        return amp.session_mode_permitted("approve_for_me")
+
+    # No rule: permitted and shown. A rule that refuses it: refused and hidden.
+    assert verdict(None) is True
+    assert "approve_for_me" not in amp.disabled_session_modes()
+    assert verdict(NS(mode="allow", allow=("normal", "trust", "trust_reads"))) is False
+    assert "approve_for_me" in amp.disabled_session_modes()
     amp.reset_state()
 
 
@@ -721,8 +746,33 @@ def test_the_verdict_is_read_only_off_a_kas_request(kas):
     assert event.kas_auto_approval == ("classifier" if kas else "")
 
 
-def test_no_released_engine_is_known_to_check_auto_approvals():
-    assert kas_pin.KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION is None
+@pytest.mark.parametrize(
+    "version, offered",
+    [
+        ("0.66.126", False),
+        ("0.66.126-node22.23.4", False),
+        ("0.65.200", False),
+        ("0.66.127", True),
+        ("0.66.127-node22.23.4", True),
+        ("0.66.127-node22.23.4-al2.2", True),
+        ("0.66.157", True),
+        ("0.67.0", True),
+    ],
+)
+def test_the_first_engine_that_checks_auto_approvals_is_0_66_127(version, offered):
+    """0.66.127 is the first stable release carrying the client check; an older one
+    ignores ``checksAutoApprovals`` and would run the calls it approves itself."""
+    assert _REAL_GATE(version) is offered
+
+
+def test_the_stock_pins_offer_approve_for_me():
+    """A floor above the pins would hide the mode on every stock install."""
+    assert _REAL_GATE(kas_pin.KAS_PIN_VERSION) is True
+    assert _REAL_GATE(kas_pin.KAS_PIN_AL2_VERSION) is True
+
+
+def test_no_floor_offers_it_on_no_engine(monkeypatch):
+    monkeypatch.setattr(kas_pin, "KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION", None)
     assert _REAL_GATE("9.9.9") is False
 
 

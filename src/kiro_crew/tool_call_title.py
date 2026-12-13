@@ -28,14 +28,17 @@ Codex strips) keeps the whole command raw, because the prefix can change what
 the command does; and a segment that writes, uploads, deletes or rewrites
 history through a flag the template would not show (``curl -T``,
 ``find -delete``, ``xargs rm``, ``git push --force``, ``gh api -X``) stays raw
-too. The title may say less than the command only in detail, never in effect.
-The invariant behind every such rule: no templated segment may carry code or
-an exec-capable option. An interpreter (``sed``, ``awk``, ``perl``, ``ruby``,
-``python``, ``node``) is never an ``xargs`` target, and is a formatting tail or a
-read only when its script matches a positive read-only grammar
-(``parse_sed_pure``, ``awk_program_is_pure``); a tool with an option that runs a
-program (``find -exec``, ``fd -x``, ``rg --pre``, ``git -c``, ``xargs <anything
-not on the read-only list>``) is raw whenever that option is present.
+too. Codex titles a ``find`` by its first name test; here a test that is
+negated or pruned (``! -path x``, ``-path x -prune -o``) names what the command
+skips, so it is never the query. The title may say less than the command only in
+detail, never in effect. The invariant behind every such rule: no templated
+segment may carry code or an exec-capable option. An interpreter (``sed``,
+``awk``, ``perl``, ``ruby``, ``python``, ``node``) is never an ``xargs`` target,
+and is a formatting tail or a read only when its script matches a positive
+read-only grammar (``parse_sed_pure``, ``awk_program_is_pure``); a tool with an
+option that runs a program (``find -exec``, ``fd -x``, ``rg --pre``, ``git -c``,
+``xargs <anything not on the read-only list>``) is raw whenever that option is
+present.
 
 Rule-change policy: every change to a rule here lands in the same commit with
 fixture cases in ``test/fixtures/tool_call_titles.json`` that exercise it, and
@@ -377,7 +380,10 @@ def decode_path_for_display(path: str) -> str:
     return DISPLAY_SEP.join(seg_decoded(s) for s in path.split(DISPLAY_SEP))
 
 
-_DIFF_TARGET_RE = re.compile(r"^\+\+\+ (?:b/)?(.+?)\s*$", re.MULTILINE)
+# The path ends on a non-space (or is one character), so the trailing ``\s*``
+# is the only reader of the whitespace after it: a lazy path beside ``\s*$``
+# rescanned that run once per path character. Every match is unchanged.
+_DIFF_TARGET_RE = re.compile(r"^\+\+\+ (?:b/)?(.*\S|[^\n])\s*$", re.MULTILINE)
 _DIFF_DEV_NULL_RE = re.compile(r"^--- /dev/null\s*$", re.MULTILINE)
 _FINDING_RE = re.compile(r"^Finding\b", re.ASCII)
 
@@ -555,6 +561,12 @@ MCP_TITLE_RES = [
 ]
 
 
+#: claude-agent-acp's title for an MCP call, ``<server>: <tool>``. A sentence can
+#: take the same shape, so it names a tool only when the pair is one of Kiro
+#: Crew's own (``declared_tool_title``).
+MCP_SPACED_TITLE_RE = re.compile(r"^([a-z0-9][\w.-]*): (\w+)\Z", re.IGNORECASE | re.ASCII)
+
+
 def mcp_identity_from_title(title: str) -> tuple[str, str] | None:
     """``(server, tool)`` named by an MCP-shaped title, or None."""
     t = (title or "").strip()
@@ -562,6 +574,9 @@ def mcp_identity_from_title(title: str) -> tuple[str, str] | None:
         m = rx.match(t)
         if m:
             return m.group(1), m.group(2)
+    spaced = MCP_SPACED_TITLE_RE.match(t)
+    if spaced and declared_tool_title(spaced.group(1), spaced.group(2)):
+        return spaced.group(1), spaced.group(2)
     return None
 
 
@@ -852,8 +867,9 @@ def render_tool_action(action: ToolAction) -> str:
 
 
 def format_raw_command(cmd: str) -> str:
-    """Raw-command fallback: first line, whitespace collapsed, <= 80 chars on a
-    word boundary."""
+    """One display line of *cmd*: its first line, whitespace collapsed, <= 80
+    chars on a word boundary, ``…`` when more followed. The raw-command fallback
+    title, and the cut every Slack task-card title takes."""
     lines = [ln for ln in (ln.strip() for ln in cmd.split("\n")) if ln]
     if not lines:
         return ""

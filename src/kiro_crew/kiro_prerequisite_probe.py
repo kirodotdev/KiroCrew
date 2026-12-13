@@ -4,8 +4,9 @@ Bound into :class:`KiroPrerequisiteService`. Reads ``self._run``, ``self._audit`
 ``self._clock``, ``self._platform``, ``self._home``, ``self._environ``,
 ``self._data_home``, ``self._assume_ready``, ``self._initial_setup_complete``,
 ``self._crew_hidden_dirs`` and ``self._hidden_probe_dirs``; writes ``self._status``,
-``self._viable_binary``, ``self._probe_environment``, ``self._last_probe_at``,
-``self._has_probed``, ``self._probe_identity``, ``self._turn_auth_checked_at`` and
+``self._viable_binary``, ``self._probe_environment``, ``self._resolved_override``,
+``self._last_probe_at``, ``self._has_probed``, ``self._probe_identity``,
+``self._turn_auth_checked_at`` and
 ``self._turn_auth_signed_out``, under ``self._probe_lock`` / ``self._turn_auth_lock``.
 """
 
@@ -294,7 +295,9 @@ def _latch_login_only(
     as a missing sign-in. *authenticated* overrides the verdict for a skipped
     ``whoami``, which carries the latch's previous answer rather than none.
     """
-    login_cmd, sso_cmd, bundled = login_commands_for(self._viable_binary, self._environ)
+    login_cmd, sso_cmd, bundled = login_commands_for(
+        self._viable_binary, self._environ, self._resolved_override
+    )
     unclear = authenticated is None and not whoami.ok and not _whoami_says_signed_out(whoami)
     if unclear and whoami.timed_out:
         error = f"kiro-cli whoami timed out after {_IDENTITY_PROBE_TIMEOUT_SECS}s"
@@ -467,6 +470,7 @@ async def _probe(
         (
             self._probe_environment,
             candidates,
+            self._resolved_override,
         ) = await asyncio.to_thread(
             _probe_filesystem_state,
             self._platform,
@@ -583,7 +587,9 @@ async def _probe(
                         kind,
                         detail,
                     )
-                login_cmd, sso_cmd, bundled = login_commands_for(first_candidate, self._environ)
+                login_cmd, sso_cmd, bundled = login_commands_for(
+                    first_candidate, self._environ, self._resolved_override
+                )
                 self._status = PrerequisiteStatus(
                     platform=_platform_label(self._platform),
                     # Present and executable on disk. Verification is what
@@ -655,7 +661,9 @@ async def _probe(
                         first_candidate,
                         _PROBE_TIMEOUT_SECS,
                     )
-                login_cmd, sso_cmd, bundled = login_commands_for(first_candidate, self._environ)
+                login_cmd, sso_cmd, bundled = login_commands_for(
+                    first_candidate, self._environ, self._resolved_override
+                )
                 self._status = PrerequisiteStatus(
                     platform=_platform_label(self._platform),
                     installed=True,
@@ -747,7 +755,9 @@ async def _probe(
                 self._cli_too_old = False
                 self._cli_too_old_stamp = None
         acp_supported = await self._probe_acp_support(self._viable_binary) and not self._cli_too_old
-        login_cmd, sso_cmd, bundled = login_commands_for(self._viable_binary, self._environ)
+        login_cmd, sso_cmd, bundled = login_commands_for(
+            self._viable_binary, self._environ, self._resolved_override
+        )
         self._status = PrerequisiteStatus(
             platform=_platform_label(self._platform),
             installed=True,
@@ -844,7 +854,7 @@ async def update_cli(self: KiroPrerequisiteService, caller: str = "") -> dict[st
         result["cli_update_error"] = ""
         return result
     # Resolve the binary the way the probe does, off-loop.
-    probe_environment, candidates = await asyncio.to_thread(
+    probe_environment, candidates, _ = await asyncio.to_thread(
         _probe_filesystem_state,
         self._platform,
         self._home,

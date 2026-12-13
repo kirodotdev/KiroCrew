@@ -45,6 +45,39 @@ def test_without_a_deny_list_every_grant_stands(tmp_path, monkeypatch) -> None:
         assert governance.may_skip_gate_now(ref)
 
 
+def _torn_overlay(tmp_path, monkeypatch, local: str) -> None:
+    """A clean ``config.json`` under a ``config.local.json`` that does not parse."""
+    _deny(tmp_path, monkeypatch, {})
+    home = tmp_path / "kirocrew-home"
+    (home / "config.local.json").write_text(local, encoding="utf-8")
+
+
+def test_a_torn_file_naming_the_deny_key_withholds_every_grant(tmp_path, monkeypatch) -> None:
+    _torn_overlay(tmp_path, monkeypatch, '{"hooks": {"auto_deny_tools": ["web_fetch"]},}')
+    assert governance._auto_deny_tool_patterns() is None
+    for ref in ("web_fetch", "web_search", "@github/create_issue"):
+        assert not governance.may_skip_gate_now(ref)
+
+
+def test_a_failed_read_of_a_file_naming_the_deny_key_withholds(tmp_path, monkeypatch) -> None:
+    from kiro_crew.config import loader
+
+    _torn_overlay(tmp_path, monkeypatch, '{"hooks": {"auto_deny_tools": ["web_fetch"]}}')
+
+    def _boom(*_a, **_k):
+        raise OSError("config unreadable")
+
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: _boom()))
+    assert governance._auto_deny_tool_patterns() is None
+    assert not governance.may_skip_gate_now("web_fetch")
+
+
+def test_a_torn_file_without_the_deny_key_keeps_every_grant(tmp_path, monkeypatch) -> None:
+    _torn_overlay(tmp_path, monkeypatch, '{"hooks": {"auto_approve_tools": ["web_fetch"]},}')
+    assert governance._auto_deny_tool_patterns() == ()
+    assert governance.may_skip_gate_now("web_fetch")
+
+
 @pytest.mark.parametrize("junk", ["web_fetch", None, {"web_fetch": True}])
 def test_a_deny_list_that_is_not_a_list_denies_nothing_here_as_at_the_gate(
     tmp_path, monkeypatch, junk

@@ -16,10 +16,21 @@ import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import type { BrowserLiveCanvasHandle } from './BrowserLiveCardCanvas'
 import { clearTopOverlay, holdPinnedPromptAside } from './browserLiveClearance'
 import { BrowserLiveAllowView, BrowserLiveDoneRow, BrowserLiveLiveView, BrowserLiveStagedRow, hostOf } from './BrowserLiveCardViews'
-import BrowserLiveSheet from './BrowserLiveSheet'
 import { VaultUnsavedNotice } from './quickAsk/QuickAskVault'
 import { mcpIdentityFromTitle } from '../../utils/toolCallTitle'
 import { isToolCallRow, stripToolCallLead } from '../../lib/toolRowContract'
+import { lazyRetry } from '../../components/lazyRetry'
+
+// The sheet mounts only once a person expands or replays a card where no side
+// panel takes the stage, so its code (the big stage, its timeline and replay)
+// loads then, as the side panel's stage does (PreviewTabBody).
+// No hand-off: the chat's composer below the card can hold an unsent draft.
+const BrowserLiveSheet = lazyRetry(() => import('./BrowserLiveSheet'), {
+  layout: 'block',
+  title: () => i18nT('pages.chat.browserLiveStage.stage_load_failed'),
+  scope: 'browser-live-sheet',
+  askAgent: false,
+})
 
 /** How long the takeover's grow animation takes to settle before the card re-checks its place. */
 const GROW_SETTLE_MS = 400
@@ -61,10 +72,12 @@ const GROW_SETTLE_MS = 400
  * built-in shape and the fixtures. Any other MCP spelling a backend uses (an ACP
  * backend writes `mcp__server__tool`) is read by the shared `mcpIdentityFromTitle`.
  * opencode has no `_meta` identity and fuses the title as `kirocrew-core_browser`,
- * so Crew's own server is accepted fused as well (issue #36264). The server half is
- * spelled out, not a wildcard: another server's `open_browser` must never anchor this card. */
+ * so Crew's own server is accepted fused as well (issue #36264). claude-agent-acp
+ * titles an MCP call `<server>: <tool>` and the row carries no stamped name, so
+ * `kirocrew-core: browser` is accepted too. The server half is spelled out, not a
+ * wildcard: another server's `open_browser` must never anchor this card. */
 const BROWSER_ROW_RE = /^(?:@(?:[\w.-]+\/)?)?browser(?:\s|$)/
-const FUSED_BROWSER_ROW_RE = /^kirocrew-core_+browser(?:\s|$)/
+const FUSED_BROWSER_ROW_RE = /^kirocrew-core(?:_+|:\s+)browser(?:\s|$)/
 const NAMESPACED_BROWSER_RE = /(?:^|\/|::|___)browser$/
 function namesBrowser(name: string): boolean {
   const mcp = mcpIdentityFromTitle(name)

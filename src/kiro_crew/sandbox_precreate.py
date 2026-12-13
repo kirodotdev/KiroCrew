@@ -37,6 +37,8 @@ from kiro_crew.sandbox_leaves import (
 #:    * ``browser-harness`` — an empty dir means the engine is not installed,
 #:      exactly as a missing dir does; its directory bind shows a later gateway
 #:      install while withholding every agent-side write;
+#:    * ``computer-use`` — an empty dir means the desktop driver is not installed
+#:      and setup has no progress, exactly as a missing dir does;
 #:    * ``computer_use.json`` — ``computer_use.enable_state.load_state`` reads ``{}``
 #:      as DISABLED, which is what an absent keystone means;
 #:    * ``oauth_endpoints.json`` — ``security._validate_operator_oauth_entries``
@@ -44,7 +46,8 @@ from kiro_crew.sandbox_leaves import (
 #:    * ``aws_service_consent.json`` — ``aws_consent._read_all`` returns ``{}`` for
 #:      both absent and empty, so every service stays unconfirmed;
 #:    * ``denied_commands.json`` — ``hooks.load_denied_commands_state`` returns ``{}``
-#:      for both, so nothing is opted out (criterion 2 is argued at its entry);
+#:      for both, so no built-in rule is turned on and only the floors and pins
+#:      apply, the shipped default (criterion 2 is argued at its entry);
 #:    * ``decisions_consent.json`` — ``decisions.consent.load_state`` reads ``{}``
 #:      as NOT CONSENTED, which is what an absent keystone means;
 #:    * ``memory_provider_consent.json`` — ``memory_provider.consent.read_grants``
@@ -132,6 +135,11 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # the owner presses Install, and an absent target is a name the agent may create
     # and fill with code the gateway later imports. Empty reads as "not installed".
     "extras",
+    # The computer-use driver runtime, for the ``browser-harness`` reason: absent until
+    # the owner installs the driver, and an empty directory reads as "not installed"
+    # (``driver_runtime.install.install_state``) with no setup progress, exactly as an
+    # absent one does.
+    "computer-use",
     # The KAS engine bundle root, for the ``browser-harness`` reason: on an install
     # that has never run ``kirocrew kas install`` the directory is absent, and an
     # absent target is a seal skipped and a name the agent may create.
@@ -159,6 +167,11 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # seal skips the directory until that first write, and a sandboxed shell could
     # create it and plant the ``kirocrew`` every later PATH lookup finds first.
     "kirocrew-bin",
+    # The cron store directory. An empty directory reads as a store with no jobs,
+    # exactly as an absent one, and the bind is live, so every save the gateway
+    # makes is seen. Without pre-creation a sandbox could create the name and put
+    # a job in it before the gateway's first save.
+    "cron-store",
     # The redaction allow-list, on the same argument: no file means no host
     # allowed, which is what an empty directory means too, and the bind is live.
     "redaction-allow",
@@ -171,6 +184,12 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # grant the gateway writes later is seen. Pre-created here as a mount point so it
     # cannot be renamed around either.
     "host-exec-grants",
+    # Worktree leftover receipts (``dashboard/handlers/worktree_leftovers``): absent
+    # until a create fails with a held file, so without pre-creation a sandboxed
+    # shell could create the directory and plant a receipt the next create reads
+    # as authorization to delete the directory at the derived path. An empty
+    # directory reads as "no leftover", exactly as an absent one does.
+    "worktree-leftovers",
     # Pi's gate launcher and sealed extension. Materialised here rather than only by
     # the adapter so the directory is a read-only mountpoint before ANY sandbox starts,
     # including the first pi spawn on a fresh install.
@@ -217,6 +236,11 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     # Without this entry the name is one an agent could create to forge the record that
     # lets a changed config.json pass the pin.
     "config-provenance",
+    # The app checkout root. An empty directory is "no app installed", exactly as an
+    # absent one, and the bind is live, so a checkout the installer adds later is seen.
+    # Without this entry the seal skips the directory on every install that has not
+    # installed an app yet, and a sandboxed shell could create it and plant a checkout.
+    "app-sources",
 )
 #: Read-only directory leaves whose NAME must remain the mounted name. A resolving
 #: symlink is unsafe here: the mount follows its target and leaves the lexical name
@@ -228,6 +252,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "app-agent-launch",
     "browser-harness",
     "extras",
+    "computer-use",
     "engines",
     "subagents",
     "member-memory-bindings",
@@ -236,7 +261,9 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "models",
     "kirocrew-bin",
     "redaction-allow",
+    "cron-store",
     "host-exec-grants",
+    "worktree-leftovers",
     "pi-gate",
     "kas-mcp-launch",
     "crew-oauth-bridge",
@@ -247,6 +274,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "skill-projection",
     "seed-provenance",
     "config-provenance",
+    "app-sources",
 )
 assert set(_CREW_NOFOLLOW_READONLY_DIR_LEAVES) <= set(_CREW_PRECREATE_READONLY_DIR_LEAVES)
 #: Read-only FILE leaves whose NAME must remain the sealed name, for the same reason
@@ -281,6 +309,11 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "extras": (
         "sealed channel SDKs",
         "the agent could replace the channel SDK code the gateway imports",
+    ),
+    "computer-use": (
+        "sealed desktop driver",
+        "the agent could replace the desktop driver the gateway runs against the user's "
+        "own apps, or forge its install record and setup check",
     ),
     "engines": (
         "sealed agent engine",
@@ -322,6 +355,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "sealed kirocrew link",
         "the agent could choose the kirocrew every later PATH lookup runs",
     ),
+    "cron-store": (
+        "sealed cron store",
+        "the agent could schedule work of its own choosing, with its own approval mode",
+    ),
     "redaction-allow": (
         "sealed redaction allow-list",
         "the agent could allow the host it wants to send conversation data to",
@@ -330,6 +367,11 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
         "sealed host-exec grant directory",
         "the agent could plant a grant that authorizes running a pod's code outside "
         "the sandbox without an owner enable",
+    ),
+    "worktree-leftovers": (
+        "sealed worktree leftover receipts",
+        "the agent could plant a receipt that authorizes deleting a folder at a "
+        "worktree path the route never made",
     ),
     "pi-gate": (
         "sealed pi gate runtime",
@@ -378,6 +420,10 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "app-agent-launch": (
         "sealed app-agent launch directory",
         "the agent could plant the agent spec kiro-cli runs for an app's own agent",
+    ),
+    "app-sources": (
+        "sealed app source checkouts",
+        "the agent could rewrite the code an installed app runs on its next start",
     ),
 }
 assert set(_DELEGATED_OVERLAP_LEAF_REASONS) == set(_CREW_NOFOLLOW_READONLY_FILE_LEAVES) | set(
@@ -549,6 +595,13 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # stop. An empty lock file is absent-equivalent by definition: its content
     # is never read, only its identity is locked.
     "agent_model_state.json.lock",
+    # The Connections tool-alias ownership record. Criterion 1: ``alias_record.load_claimed``
+    # reads ``{}`` (no matching ``version``) as no claim, exactly as it reads an absent
+    # file. Criterion 2: a reader frozen at ``{}`` claims nothing, so the rebuild keeps
+    # every alias rather than deleting one, the direction ``alias_record`` invariant 4
+    # already takes. The record is written only when the alias map changes, and only by
+    # the gateway, so the file seal rarely sees a rename.
+    "connections-tool-aliases.json",
 )
 
 #: The one masked leaf that carries its own argument (see the sibling-gap note
@@ -576,6 +629,10 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
 #: existing empty root as usable, and proves the root writable before certifying
 #: any clone, so materialising it early changes nothing it relies on.
 _CREW_PRECREATE_HIDDEN_DIR_LEAVES: tuple[str, ...] = (
+    "transfer-staging",
+    # The staging leaf the AWS Control app's own copies stage under, made exactly like
+    # the one above so its mask keeps a target, until a later change confirms no host
+    # still holds data under it.
     "aws-control-staging",
     # Kiro Space store sign-ins: the store CLI creates the folder on the first sign-in,
     # usually while sessions already run, so it is made empty before the first spawn.

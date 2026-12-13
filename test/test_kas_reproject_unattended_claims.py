@@ -238,6 +238,7 @@ _CALLER_FILES = [
     "slack/transport_dispatch.py",
     "telegram/dispatch/turn_engine.py",
     "slack/gateway_runtime/cron_turn.py",
+    "slack/gateway_runtime/cron_turn_sequence.py",
 ]
 
 
@@ -245,8 +246,8 @@ class TestEveryCallerThreadsTheClaimToken:
     """The root-cause guard: every caller captures its claim token at the
     acquisition and passes it into the helper, so the helper never reads the live
     session and a swapped-in successor cannot be reset. Parametrized over the
-    caller kinds (the shared pipeline carries both inbound and monitor wake; cron
-    carries both the single and the sequence site)."""
+    caller kinds (the shared pipeline carries both inbound and monitor wake; the
+    cron single-agent and sequence sites are a file each)."""
 
     @pytest.mark.parametrize("rel", _CALLER_FILES)
     def test_every_reproject_call_passes_a_token(self, rel: str) -> None:

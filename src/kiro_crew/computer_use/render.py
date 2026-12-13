@@ -20,27 +20,37 @@ Pure: no ctypes, no I/O, no platform calls.
 
 from __future__ import annotations
 
-from kiro_crew.computer_use import policy
+import bisect
+import itertools
+from dataclasses import dataclass
+
+from kiro_crew.computer_use import policy, walk_stop
 from kiro_crew.computer_use.types import (
+    AX_SHOW_MENU_ACTION,
+    CAPTURE_FAILED_NOTE,
     DEPTH_NOTE,
     FOCUS_MARKER,
     FOCUS_NOTE,
+    IMAGE_OMITTED_NOTES,
     NO_APPS_NOTE,
+    NO_CAPTURE_ROUTE_CUT_NOTE,
+    NO_CAPTURE_ROUTE_NOTE,
+    OMITTED_NO_CAPTURE_ROUTE,
     SCREENSHOT_NOTE,
+    SCREENSHOT_SCALE,
     SCREENSHOT_SCALE_NOTE,
     SECURE_PLACEHOLDER,
     SECURE_WINDOW_NOTE,
     SELECTION_NOTE,
     TREE_INDENT,
-    TRUNCATED_NOTE,
-    TRUNCATED_WINDOW_NOTE,
     UNLISTED_APPS_NOTE,
     WINDOW_ORIGIN_NOTE,
     AppRef,
     ElementRec,
     Snapshot,
 )
-from kiro_crew.imessage.plaintext import _grapheme_boundary
+from kiro_crew.imessage.plaintext import _grapheme_boundary, _grapheme_end
+from kiro_crew.validation_parts.input_bounds import MAX_RESPONSE_LEN
 
 # Bytes-per-unit ladder for the human-readable screenshot size. Kept local: it
 # is presentation, not business logic.
@@ -52,6 +62,100 @@ _MIB = _KIB * _KIB
 #: crowding out the rest of the list; the flattening it comes with (see ``_clip``)
 #: is what stops an embedded newline forging additional entries.
 _APP_FIELD_LIMIT = 200
+
+#: The macOS scroll-into-view action, named here because only a row's listing reads it.
+AX_SCROLL_TO_VISIBLE_ACTION = "AXScrollToVisible"
+#: Actions a row leaves out, though its record keeps them, so the click ladders and
+#: ``computer_perform_action`` are unchanged. A web page in Chromium or WebKit
+#: advertises both on nearly every node, which repeated the same 31 characters on most
+#: rows of a page; the skill names them once instead.
+UNLISTED_ACTIONS: frozenset[str] = frozenset({AX_SHOW_MENU_ACTION, AX_SCROLL_TO_VISIBLE_ACTION})
+
+#: A window's own frame, as each walk lists it. macOS lists the window row, the
+#: title-bar buttons by subrole and the title text; Windows lists the title bar. A
+#: title-bar button's or the title bar's whole subtree is frame too.
+FRAME_WINDOW_ROLE = "AXWindow"
+FRAME_TITLE_ROLE = "AXStaticText"
+FRAME_SUBTREE_ROLES: frozenset[str] = frozenset({"TitleBar"})
+FRAME_SUBTREE_SUBROLES: frozenset[str] = frozenset(
+    {"AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton"}
+)
+#: Ends a tree whose walk listed nothing, or nothing but the window's frame, and
+#: names the way in, since another read of a drawn window shows the same rows.
+DRAWN_CONTENT_NOTE = (
+    "(no accessible elements{besides}: the content is drawn, as on a canvas, a game, a "
+    "WebGL page or a remote screen, or its tree is not ready. Read once more; if it "
+    "stays so, click by screen x and y from the screenshot)"
+)
+FRAME_BESIDES = " besides the window frame"
+
+#: Room left under the transport's response cap for what the dispatcher writes around
+#: a tree: an action's own line, its pointer, focus and effect notes, and the
+#: observation notes. The transport keeps only the first ``MAX_RESPONSE_LEN``
+#: characters, so a tree that filled the cap would lose its own notes and trailer.
+RESPONSE_RESERVE = 4_000
+#: The most characters one rendered tree takes, its notes and screenshot line included.
+TREE_RESPONSE_BUDGET = MAX_RESPONSE_LEN - RESPONSE_RESERVE
+#: The most characters of what a reply writes ahead of a tree (:func:`fit_ahead`), well
+#: inside :data:`RESPONSE_RESERVE` with the line that heads the tree.
+AHEAD_LIMIT = 2_000
+#: The most characters of a title :func:`describe_record` quotes.
+DESCRIBE_TITLE_LIMIT = 120
+#: Says where a tree over :data:`TREE_RESPONSE_BUDGET` stops, why, and what changes it.
+#: The rows after the cut are not cached either, so their indices are refused.
+RESPONSE_CUT_NOTE = (
+    "[tree cut after {shown} of {total} elements to fit the response size: the rest "
+    "are not shown and their indices are refused. A lower text_limit fits more rows, "
+    "and a lower max_tree_nodes ends the walk sooner]"
+)
+#: How many renders :func:`render_tree` measures before it shows no rows at all.
+#: Redaction rewrites the joined text, so a cut planned from the rows' own lengths
+#: can still render over; each render drops the overflow it measured.
+_FIT_ATTEMPTS = 8
+
+
+@dataclass(frozen=True)
+class TreeLines:
+    """The lines of a complete rendered tree, cut from its redacted text.
+
+    Only a tree that shows every record of a walk that was not cut has them, and only
+    when redaction left its line count alone, so each line is one row or one trailer
+    line. ``refresh_diff`` compares two of them.
+    """
+
+    #: The redacted text the lines are cut from: the tree without its screenshot line.
+    body: str
+    #: The ``App=`` line, the window line when there is one, and the blank line.
+    head: tuple[str, ...]
+    #: One line per record, in the walk's order.
+    rows: tuple[str, ...]
+    #: The window origin, focus and selection lines, ``""`` where there is none.
+    trailer: tuple[str, str, str]
+
+
+class RenderedTree(str):
+    """A rendered tree that also says which records it shows.
+
+    It is the tree's ``str`` wherever text is read; only the caller that caches the
+    walk reads :attr:`shown` and :attr:`lines`. Any string operation on it returns a
+    plain ``str``.
+    """
+
+    #: The ``index`` of every record the text shows, or ``None`` when it shows all.
+    shown: "frozenset[int] | None"
+    #: The tree's lines when it is complete (:class:`TreeLines`), else ``None``.
+    lines: "TreeLines | None"
+
+    def __new__(
+        cls,
+        text: str,
+        shown: "frozenset[int] | None" = None,
+        lines: "TreeLines | None" = None,
+    ) -> "RenderedTree":
+        tree = super().__new__(cls, text)
+        tree.shown = shown
+        tree.lines = lines
+        return tree
 
 
 def render_apps(apps: "tuple[AppRef, ...]") -> str:
@@ -80,7 +184,7 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
     return policy.redact_result("\n".join(lines))
 
 
-def render_tree(snap: Snapshot, *, text_limit: int) -> str:
+def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
     """Render one snapshot: header, indented element tree, screenshot reference.
 
     *text_limit* caps each individual title/value string. It is applied per
@@ -89,39 +193,39 @@ def render_tree(snap: Snapshot, *, text_limit: int) -> str:
 
     Ends with the redaction pass — accessibility values are arbitrary user
     content and can contain credentials verbatim.
+
+    Fits in :data:`TREE_RESPONSE_BUDGET` characters. A longer tree keeps its header,
+    its notes, its trailer and its screenshot line, and shows rows from the top until
+    the next one would not fit, followed by :data:`RESPONSE_CUT_NOTE`. Left to the
+    transport, the cut would fall mid-row at ``MAX_RESPONSE_LEN`` and take the notes,
+    the window origin and the screenshot path with it, while every index past it
+    stays addressable. The caller narrows its cache to :attr:`RenderedTree.shown`, so
+    an index the model never saw is refused.
     """
-    lines: list[str] = [f"App={snap.app.label}"]
-    header = _window_header(snap, text_limit=text_limit)
-    if header:
-        lines.append(header)
-    lines.append("")
-
-    for rec in snap.elements:
-        lines.append(_render_record(rec, text_limit=text_limit))
-
-    if not snap.elements:
-        lines.append("(no accessible elements — the window exposed an empty tree)")
-    if snap.truncated:
-        lines.append(TRUNCATED_NOTE.format(count=len(snap.elements)))
-    if snap.depth_truncated:
-        lines.append(DEPTH_NOTE.format(depth=_max_depth(snap)))
-    trailer = _trailer(snap, text_limit=text_limit)
-    if trailer:
-        # Blank separator: these lines are ABOUT the tree, not nodes in it, and
-        # without the gap the origin note reads as a sibling of the last element.
-        lines.append("")
-        lines.extend(trailer)
-
-    body = policy.redact_result("\n".join(lines))
-
+    rows = [_render_record(rec, text_limit=text_limit) for rec in snap.elements]
+    ends = list(itertools.accumulate(len(row) + 1 for row in rows))
+    image_note = _render_image_note(snap)
+    room = TREE_RESPONSE_BUDGET - (len(image_note) + 2 if image_note else 0)
+    # Redaction rewrites the joined text, so each try measures what it returns and
+    # drops the overflow it measured, a whole row at a time.
+    keep = len(rows)
+    for _ in range(_FIT_ATTEMPTS):
+        body = policy.redact_result(_tree_text(snap, rows[:keep], text_limit=text_limit))
+        over = len(body) - room
+        if over <= 0 or keep == 0:
+            break
+        keep = bisect.bisect_right(ends, ends[keep - 1] - over)
+    else:
+        keep = 0
+        body = policy.redact_result(_tree_text(snap, [], text_limit=text_limit))
     # The image note is appended AFTER the redaction pass, deliberately. This order
     # is load-bearing: ``TestScreenshotNoteStaysOutsideRedaction`` in
     # ``test/test_computer_use_snapshot.py`` pins both cases below, and fails if
     # redaction ever stops breaking them.
     #
-    # It is 100% machine-generated by this package — our own spool path
-    # (``shot-<epoch-ms>-<random>.jpeg`` under ``tempfile.gettempdir()``), two
-    # integer dimensions and a byte count — so it carries no user data and needs no
+    # It is 100% machine-generated by this package (our own spool path
+    # ``shot-<epoch-ms>-<random>.jpeg`` under ``tempfile.gettempdir()``, two
+    # integer dimensions and a byte count), so it carries no user data and needs no
     # redaction, and the path must reach the model byte-exact because it is the
     # only handle to the frame. Running it THROUGH redaction would put that path
     # at the mercy of the bare-secret-key heuristic, to which a path is one long
@@ -132,10 +236,98 @@ def render_tree(snap: Snapshot, *, text_limit: int) -> str:
     # nothing), and when ``$TMPDIR`` is a randomly named directory nested under
     # the per-user root. The tree body above, which DOES carry arbitrary user
     # content, is still fully redacted.
-    image_note = _render_image_note(snap)
-    if image_note:
-        return f"{body}\n\n{image_note}"
-    return body
+    text = f"{body}\n\n{image_note}" if image_note else body
+    if keep == len(rows):
+        return RenderedTree(text, lines=_tree_lines(snap, body, text_limit=text_limit))
+    return RenderedTree(text, frozenset(rec.index for rec in snap.elements[:keep]))
+
+
+def _tree_lines(snap: Snapshot, body: str, *, text_limit: int) -> "TreeLines | None":
+    """*body*'s lines, when it shows a whole walk with one line per row.
+
+    ``None`` for a walk cut by its budget or depth, whose notes sit between the rows
+    and the trailer, and whenever the text is not one line per row: a drawn-content
+    note, or redaction that changed the line count. A credential match that spans a
+    line break joins the lines it covers, so no line can be read as one row any more.
+    A cut walk is refused by its flags as well, since one such join can make its note
+    and its rows count as a whole walk's.
+    """
+    if snap.truncated or snap.depth_truncated:
+        return None
+    lines = body.split("\n")
+    head = 3 if _window_header(snap, text_limit=text_limit) else 2
+    slots = _trailer_slots(snap, text_limit=text_limit)
+    tail = sum(1 for slot in slots if slot)
+    rows = len(snap.elements)
+    if len(lines) != head + rows + (tail + 1 if tail else 0):
+        return None
+    shown = iter(lines[len(lines) - tail :])
+    origin, focus, selection = (next(shown) if slot else "" for slot in slots)
+    return TreeLines(
+        body=body,
+        head=tuple(lines[:head]),
+        rows=tuple(lines[head : head + rows]),
+        trailer=(origin, focus, selection),
+    )
+
+
+def _tree_text(snap: Snapshot, rows: list[str], *, text_limit: int) -> str:
+    """The unredacted text of *snap* showing *rows*, the first of its records."""
+    lines: list[str] = [f"App={snap.app.label}"]
+    header = _window_header(snap, text_limit=text_limit)
+    if header:
+        lines.append(header)
+    lines.append("")
+
+    lines.extend(rows)
+    if len(rows) < len(snap.elements):
+        lines.append(RESPONSE_CUT_NOTE.format(shown=len(rows), total=len(snap.elements)))
+
+    if not snap.elements:
+        lines.append(DRAWN_CONTENT_NOTE.format(besides=""))
+    elif _frame_only(snap):
+        lines.append(DRAWN_CONTENT_NOTE.format(besides=FRAME_BESIDES))
+    if snap.truncated:
+        note = walk_stop.truncated_note(snap, response_cut=len(rows) < len(snap.elements))
+        if note:
+            lines.append(note)
+    if snap.depth_truncated:
+        lines.append(DEPTH_NOTE.format(depth=_max_depth(snap)))
+    trailer = _trailer(snap, text_limit=text_limit)
+    if trailer:
+        # Blank separator: these lines are ABOUT the tree, not nodes in it, and
+        # without the gap the origin note reads as a sibling of the last element.
+        lines.append("")
+        lines.extend(trailer)
+    return "\n".join(lines)
+
+
+def _frame_only(snap: Snapshot) -> bool:
+    """Whether every record of *snap*'s whole walk is the window's own frame.
+
+    Both walks list a record before the records inside it, each one level deeper, so
+    a frame control's subtree is the run of deeper records after it. A walk cut by its
+    budget, its depth or its deadline may have stopped before the content, and says so
+    in its own note instead.
+    """
+    if not snap.elements or snap.truncated or snap.depth_truncated:
+        return False
+    inside = -1
+    for rec in snap.elements:
+        if 0 <= inside < rec.depth:
+            continue
+        inside = -1
+        if rec.role in FRAME_SUBTREE_ROLES or rec.subrole in FRAME_SUBTREE_SUBROLES:
+            inside = rec.depth
+        elif rec.role == FRAME_WINDOW_ROLE:
+            continue
+        elif not (
+            rec.role == FRAME_TITLE_ROLE
+            and snap.window_title
+            and snap.window_title in (rec.value, rec.title)
+        ):
+            return False
+    return True
 
 
 def fingerprint(rec: ElementRec) -> str:
@@ -157,19 +349,27 @@ def fingerprint(rec: ElementRec) -> str:
 
 
 def describe_record(rec: ElementRec) -> str:
-    """Short human/model-facing identity used in drift and failure messages."""
+    """Short human/model-facing identity used in drift and failure messages.
+
+    The title is clipped to :data:`DESCRIBE_TITLE_LIMIT` and kept on one line: a drift
+    refusal names two records ahead of the window's tree, in the room
+    :data:`RESPONSE_RESERVE` leaves, and a title is the desktop's text.
+    """
     label = rec.role or "?"
     if rec.subrole:
         label += f"/{rec.subrole}"
     if rec.secure:
         return f"{label} {SECURE_PLACEHOLDER}"
     if rec.title:
-        return f'{label} "{rec.title}"'
+        return f'{label} "{_clip(rec.title, DESCRIBE_TITLE_LIMIT)}"'
     return label
 
 
 def _render_record(rec: ElementRec, *, text_limit: int) -> str:
     """One tree line: ``<indent><index> <role> "<title>" [<actions>] <traits> <frame>``.
+
+    ``<actions>`` leaves out :data:`UNLISTED_ACTIONS`, and a frame that prints as
+    ``0x0`` is left out.
 
     Field order is chosen so the two things a model needs to DECIDE come first (the
     index it will address and the label it is matching against) and the two things it
@@ -188,8 +388,14 @@ def _render_record(rec: ElementRec, *, text_limit: int) -> str:
     label = rec.title or rec.value
     if label:
         line += f' "{_clip(label, text_limit)}"'
-    if rec.actions:
-        line += f" [{', '.join(rec.actions)}]"
+    if rec.title and rec.value and rec.value != rec.title:
+        # A named field's CONTENT, which the label alone would hide: an editor named
+        # "Text Editor" holding typed text must show that text, or the model cannot
+        # read back what it typed.
+        line += f' = "{_clip(rec.value, text_limit)}"'
+    listed = [name for name in rec.actions if name not in UNLISTED_ACTIONS]
+    if listed:
+        line += f" [{', '.join(listed)}]"
     if not rec.enabled:
         line += " (disabled)"
     if rec.traits:
@@ -200,9 +406,14 @@ def _render_record(rec: ElementRec, *, text_limit: int) -> str:
         # is already reading. Both, because a truncated tree may cut the summary's
         # target while still showing this line.
         line += f" {FOCUS_MARKER}"
-    if rec.frame is not None:
+    if rec.frame is not None and _has_size(rec.frame):
         line += " " + _render_frame(rec.frame)
     return line
+
+
+def _has_size(frame: tuple[float, float, float, float]) -> bool:
+    """False for a frame that prints as ``0x0``: no point of it can be clicked."""
+    return round(frame[2]) != 0 or round(frame[3]) != 0
 
 
 def _trailer(snap: Snapshot, *, text_limit: int) -> list[str]:
@@ -216,22 +427,25 @@ def _trailer(snap: Snapshot, *, text_limit: int) -> list[str]:
     the selection is arbitrary user content and can contain a credential verbatim,
     which is exactly what redaction exists for.
     """
-    out: list[str] = []
+    return [line for line in _trailer_slots(snap, text_limit=text_limit) if line]
+
+
+def _trailer_slots(snap: Snapshot, *, text_limit: int) -> tuple[str, str, str]:
+    """The window origin, focus and selection lines in order, ``""`` where absent."""
+    origin = focus = selection = ""
     if snap.window_bounds is not None:
         x, y, width, height = snap.window_bounds
-        out.append(
-            WINDOW_ORIGIN_NOTE.format(
-                x=round(x), y=round(y), width=round(width), height=round(height)
-            )
+        origin = WINDOW_ORIGIN_NOTE.format(
+            x=round(x), y=round(y), width=round(width), height=round(height)
         )
     focused = next((rec for rec in snap.elements if rec.focused), None)
     if focused is not None:
-        out.append(FOCUS_NOTE.format(index=focused.index, label=describe_record(focused)))
+        focus = FOCUS_NOTE.format(index=focused.index, label=describe_record(focused))
     if snap.selected_text:
         # Clipped and flattened like every other app-supplied string: a selection
         # can be a whole document, and its newlines would forge tree lines above.
-        out.append(SELECTION_NOTE.format(text=_clip(snap.selected_text, text_limit)))
-    return out
+        selection = SELECTION_NOTE.format(text=_clip(snap.selected_text, text_limit))
+    return origin, focus, selection
 
 
 def _render_frame(frame: tuple[float, float, float, float]) -> str:
@@ -296,29 +510,52 @@ def _render_image_note(snap: Snapshot) -> str:
     snapshot a backend built directly, with no budget stamped) keeps the
     announcement, because there the request is unknown and a spurious note is
     cheaper than a silent omission.
+
+    A capture that RAN and attached nothing is the third case: the backend stamps
+    why on ``image_omitted`` as an ``OMITTED_*`` code (a blank frame, a minimized
+    window, a failed capture, encode or spool) and this function picks the note,
+    under the same two conditions: after the two refusals above, so a window that is
+    also secure or truncated keeps the more specific reason, and only when an image
+    was requested. The code is mapped here rather than carried as text because this
+    note is appended after redaction (see ``render_tree``), so every line it can
+    produce must be one this module owns; an unrecognised code gets the generic
+    failure note, because a stamp with no note is the silent omission again.
+
+    ``OMITTED_NO_CAPTURE_ROUTE`` comes first instead: on a session with no capture
+    route none runs whatever the window holds, so neither a password field nor a
+    larger tree budget is the reason, and naming one would send the model to close a
+    dialog or re-walk for a picture that never comes. Such a backend stamps the code
+    on every snapshot, asked for an image or not, so the note also takes the secure
+    note's place where that one shows with no image asked for (a refresh walk, or
+    ``screenshot: false``). After a cut-off walk the note leaves out that the tree is
+    complete (``NO_CAPTURE_ROUTE_CUT_NOTE``).
     """
+    requested = snap.walk_budget is None or snap.walk_budget.want_image
+    cut = snap.truncated or snap.depth_truncated
+    no_route = snap.image_omitted == OMITTED_NO_CAPTURE_ROUTE and not snap.image_path
+    if no_route and (requested or snap.has_secure):
+        return NO_CAPTURE_ROUTE_CUT_NOTE if cut else NO_CAPTURE_ROUTE_NOTE
     if snap.has_secure:
         return SECURE_WINDOW_NOTE
-    if (
-        not snap.image_path
-        and (snap.truncated or snap.depth_truncated)
-        and (snap.walk_budget is None or snap.walk_budget.want_image)
-    ):
-        return TRUNCATED_WINDOW_NOTE
+    if not snap.image_path and cut and requested:
+        return walk_stop.window_note(snap)
     if not snap.image_path:
+        if snap.image_omitted and requested:
+            return IMAGE_OMITTED_NOTES.get(snap.image_omitted, CAPTURE_FAILED_NOTE)
         return ""
-    note = SCREENSHOT_NOTE.format(
+    scale, conversion = _render_scale_note(snap)
+    return SCREENSHOT_NOTE.format(
         path=snap.image_path,
         width=snap.image_width,
         height=snap.image_height,
         size=_human_bytes(len(snap.image_jpeg)),
+        scale=scale,
+        conversion=conversion,
     )
-    scale_note = _render_scale_note(snap)
-    return f"{note}\n{scale_note}" if scale_note else note
 
 
-def _render_scale_note(snap: Snapshot) -> str:
-    """The image-pixel to screen-point conversion, or ``""`` when it is unknowable.
+def _render_scale_note(snap: Snapshot) -> tuple[str, str]:
+    """The scale and the image-pixel to screen-point conversion, or two ``""``.
 
     Emitted only when all four inputs are present and sane, because a WRONG
     conversion is worse than none: a model that applies a bad ratio clicks
@@ -340,25 +577,37 @@ def _render_scale_note(snap: Snapshot) -> str:
     disagree with the width by a pixel or two; there is no such ambiguity horizontally.
     """
     if snap.window_bounds is None:
-        return ""
+        return "", ""
     x, y, win_width, win_height = snap.window_bounds
     if win_width <= 0 or snap.image_width <= 0:
-        return ""
+        return "", ""
     scale = snap.image_width / float(win_width)
-    if scale <= 0:
-        return ""
-    return SCREENSHOT_SCALE_NOTE.format(
-        x=round(x),
-        y=round(y),
-        scale=scale,
-        win_width=round(win_width),
-        win_height=round(win_height),
+    size = SCREENSHOT_SCALE.format(
+        scale=scale, win_width=round(win_width), win_height=round(win_height)
     )
+    return size, SCREENSHOT_SCALE_NOTE.format(x=round(x), y=round(y), scale=scale)
 
 
 def _max_depth(snap: Snapshot) -> int:
     """Deepest rendered depth — names the level the walk stopped at."""
     return max((rec.depth for rec in snap.elements), default=0)
+
+
+def fit_ahead(text: str) -> str:
+    """*text*, the redacted lines a reply writes ahead of a tree, in :data:`AHEAD_LIMIT`.
+
+    A launch line, an action's line with its notes, or a refusal can quote a window
+    title or an app name that nothing else bounds, and the tree under it may already
+    take :data:`TREE_RESPONSE_BUDGET`: a longer text would push the tree's last rows
+    past the transport's cut while the cache keeps them. The middle goes, so the start
+    still names the call and the end its notes and next step. Neither cut splits a
+    grapheme cluster.
+    """
+    if len(text) <= AHEAD_LIMIT:
+        return text
+    half = (AHEAD_LIMIT - 1) // 2
+    start = _grapheme_boundary(text, half) or half
+    return f"{text[:start]}…{text[_grapheme_end(text, len(text) - half):]}"
 
 
 def _clip(text: str, limit: int) -> str:

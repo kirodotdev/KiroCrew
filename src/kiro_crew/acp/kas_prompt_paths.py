@@ -10,9 +10,11 @@ agents directory and resolved, symlinks included, before it is asked.
 
 from __future__ import annotations
 
+import asyncio
+import os
 from pathlib import Path
 
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path, is_sensitive_path
 
 #: Pseudo-filesystems whose contents are process/kernel state, not documents.
 #: ``/proc/<pid>/environ`` is the sharp edge: the gateway's own environment.
@@ -24,6 +26,12 @@ _PSEUDO_FS_ROOTS = ("/proc", "/sys", "/dev")
 #: prompt is shipped off the host, a file the agent's tools read is not, so this
 #: list widens nothing the sandbox or the tool gate decides.
 _PROMPT_ONLY_HOME_SECRETS = (".config/gh",)
+
+#: The other folders gh keeps ``hosts.yml`` in, named by its environment
+#: (``gh help environment``): ``GH_CONFIG_DIR``, ``$XDG_CONFIG_HOME/gh`` and, on
+#: Windows, ``%APPDATA%\\GitHub CLI``. Each one whose variable holds an absolute
+#: path is fenced like ``~/.config/gh``.
+_GH_CONFIG_ENV = (("GH_CONFIG_DIR", ""), ("XDG_CONFIG_HOME", "gh"), ("APPDATA", "GitHub CLI"))
 
 #: Data-home leaves the prompt read refuses, also outside ``is_sensitive_path``.
 #: The receipt-only HMAC key is ``apps.install_receipt._SECRET_FILE``; the
@@ -57,6 +65,12 @@ def _anchors(paths: list[Path]) -> set[str]:
     return out
 
 
+def _gh_config_dirs() -> list[Path]:
+    """The gh config folders :data:`_GH_CONFIG_ENV` names in this environment."""
+    named = ((os.environ.get(var, ""), leaf) for var, leaf in _GH_CONFIG_ENV)
+    return [Path(value, leaf) for value, leaf in named if os.path.isabs(value)]
+
+
 def _data_homes() -> set[str]:
     """The data home as configured and at its default."""
     from kiro_crew.config.paths import CONFIG_DIR_LEAF, KIRO_BASE_DIR_NAME, config_dir
@@ -79,20 +93,51 @@ def _is_data_home_secret(folded: str) -> bool:
     return name.startswith(_SESSION_TOKEN_SIG_PREFIX) and name.endswith(_SESSION_TOKEN_SIG_SUFFIX)
 
 
+def _is_sensitive(resolved: str) -> bool:
+    """The ``is_sensitive_path`` verdict for *resolved*, inline when that is sound.
+
+    Off the event loop, where KAS builds a session's agents, a spelling that a
+    strict ``realpath`` resolves to itself is canonical, so
+    :func:`security.is_sensitive_canonical_path` answers it inline and a resolver
+    pool that misses its budget under load cannot refuse a healthy prompt file.
+    A ``Path.resolve()`` that met a link loop or a part it cannot read can return
+    a spelling that still holds a link (``a/loop/../d/f`` comes back as ``a/d/f``
+    with ``d`` never followed), and a lexical match would miss where ``d``
+    points; such a spelling goes to the re-resolving ``is_sensitive_path``. On
+    the loop the strict ``realpath`` is itself a blocking call, so the bounded
+    gate answers.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        return is_sensitive_path(resolved)
+    try:
+        canonical = os.path.realpath(resolved, strict=True) == resolved
+    except (OSError, ValueError):
+        canonical = False
+    return (is_sensitive_canonical_path if canonical else is_sensitive_path)(resolved)
+
+
 def is_unsafe_prompt_path(path: Path) -> bool:
     """True if the RESOLVED *path* must not be read and inlined into a KAS prompt.
 
     *path* must already be resolved (``Path.resolve``), so a symlink is judged by
     its target. Blocks the credential and governance locations
-    ``is_sensitive_path`` knows (which also re-resolves), the pseudo-filesystems,
-    the prompt-only credential stores in :data:`_PROMPT_ONLY_HOME_SECRETS`, and
-    the data-home receipt key and session-token mappings.
+    ``is_sensitive_path`` knows, the pseudo-filesystems, the prompt-only
+    credential stores in :data:`_PROMPT_ONLY_HOME_SECRETS` and
+    :data:`_GH_CONFIG_ENV`, and the data-home receipt key and session-token
+    mappings.
+
+    The first check is :func:`_is_sensitive`.
     """
-    if is_sensitive_path(str(path)):
+    if _is_sensitive(str(path)):
         return True
     folded = path.as_posix().casefold()
     roots = [Path(r) for r in _PSEUDO_FS_ROOTS]
     roots += [Path.home() / rel for rel in _PROMPT_ONLY_HOME_SECRETS]
+    roots += _gh_config_dirs()
     if any(_under(folded, anchor) for anchor in _anchors(roots)):
         return True
     return _is_data_home_secret(folded)

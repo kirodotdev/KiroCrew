@@ -27,7 +27,7 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.apps import browser_sites
+from kiro_crew.apps import browser_sites, permissions_waiting_note
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -120,6 +120,8 @@ async def handle_change_site(request: web.Request) -> web.Response:
         logger.warning("could not change an app's browser sites", exc_info=True)
         return _refused("unreadable", "this app's site list could not be changed", 500)
     _audit(request, "granted", action)
+    # A site the owner ruled on is not offered for approval.
+    await permissions_waiting_note.publish(request.app.get("state"), name)
     return web.json_response({"sites": rows, "active": list(active)})
 
 

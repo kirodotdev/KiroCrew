@@ -51,6 +51,7 @@ from kiro_crew.apps.manager_tree import (
     _remove_any_shape,
 )
 from kiro_crew.apps.worker_auto_approve import revoke_app as revoke_worker_auto_approve
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.config.loader import (  # noqa: F401 - read_config_text: served by the apps.manager facade
     ConfigReadError,
     config_local_path,
@@ -494,7 +495,18 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 except OSError:
                     pass
                 _data_pin.verify()
-                shutil.move(str(data), str(tmp_data))
+                # A rename, never a copy: Windows refuses it while a file in data/ is
+                # open, and a copy's delete would stop at that file with the rest gone.
+                try:
+                    rename_with_retry(data, tmp_data)
+                except PermissionError as exc:
+                    if getattr(exc, "winerror", None) is None:
+                        raise
+                    raise PermissionError(
+                        exc.errno,
+                        f"{data} could not be moved aside ({exc.strerror}); a file in it is "
+                        f"likely open in another process. {_UNINSTALL_RETRY_HINT}",
+                    ) from exc
                 # POST-MOVE sweep: the lock cannot be held across the move
                 # (the open lock file lives INSIDE data/ and Windows refuses
                 # to move a tree holding an open file), so a fast concurrent
@@ -541,7 +553,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             _rmtree_app_dir(dest)
             if tmp_data.is_dir():
                 dest.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(tmp_data), str(data))
+                rename_with_retry(tmp_data, data)
         else:
             _rmtree_app_dir(dest)
         # Point of commit: every destructive step succeeded, the app is
@@ -584,7 +596,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 _data_restore = dest / "data"
                 if _tmp_restore.is_dir() and not _data_restore.exists():
                     dest.mkdir(parents=True, exist_ok=True)
-                    shutil.move(str(_tmp_restore), str(_data_restore))
+                    rename_with_retry(_tmp_restore, _data_restore)
             except OSError as restore_exc:
                 logger.warning(
                     "Could not restore preserved data for app %s after a " "failed uninstall: %s",
@@ -661,6 +673,14 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             )
         return AppResult(ok=False, name=name, error=f"failed to remove app: {exc}{restore_note}")
 
+    # Committed: its Crew API grant goes now, so a failed uninstall, which keeps the
+    # App, keeps its grant too. A reinstall under this name gets a new one; a revoke
+    # that cannot be written is audited and never fails the uninstall.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+    crew_api_grant.after_uninstall(name)
+
     # Committed: only now does the owner's disable go, so the app was never seen
     # enabled while its tree was on disk. A failure leaves it for a later app
     # under this name, which then starts disabled (fail closed).
@@ -676,6 +696,22 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         protected_app_state.forget_owner_browser_sites(name)
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's browser sites", exc_info=True)
+    # The transcripts the gateway recorded as its own turns go too, so a later app
+    # under this name resumes none of them.
+    from kiro_crew.apps import app_turn_transcripts
+
+    try:
+        app_turn_transcripts.forget_app(name)
+    except (OSError, ValueError):
+        logger.warning("could not clear an uninstalled app's turn transcripts", exc_info=True)
+    # Deferred like the transcripts: the Slack messages posted for it go too, so none is
+    # a later app's to edit or thread (each also names this install's ``installedAt``).
+    from kiro_crew.apps import app_slack_posts
+
+    try:
+        app_slack_posts.forget_app(name)
+    except (OSError, ValueError):
+        logger.warning("could not clear an uninstalled app's Slack post records", exc_info=True)
     # The Bots the owner ticked go only once the uninstall committed, so a failed one
     # keeps them. A record left by a failure here grants nothing to a later install:
     # it names this install's ``installedAt`` (``bot_grant_store.read_granted_bots``).

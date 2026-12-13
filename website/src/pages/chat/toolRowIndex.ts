@@ -1,6 +1,6 @@
 import { createSelector } from '@reduxjs/toolkit'
 import type { ChatMessage, ToolActivity } from '../../types'
-import { isDurableRow } from '../../store/chatSlice'
+import { endsTrailingToolRun } from '../../store/chatSlice'
 import { isToolCallRow, isToolRefusedRow } from '../../lib/toolRowContract'
 
 /**
@@ -78,7 +78,7 @@ function buildToolRowIndex(messages: ChatMessage[], toolLog: ToolActivity[]): To
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (m.role === 'tool') trailingToolRows.add(m)
-    else if (m.role !== 'card' && isDurableRow(m)) break
+    else if (endsTrailingToolRun(m)) break
   }
   return { logById, idBearingLogDesc, lastPermById, pendingPermIds, toolMsgsById, lastToolMsg, trailingToolRows }
 }

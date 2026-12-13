@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.budget import window_for_provider_client
 from kiro_crew.executors import run_in_embed_pool, run_in_tool_gate_pool
@@ -213,7 +214,7 @@ def parse_tasks(text: str) -> list[Task]:
 
     try:
         parsed: Any = json.loads(text)
-    except json.JSONDecodeError:
+    except (json.JSONDecodeError, RecursionError):
         parsed = _extract_json_of_type(text, (dict, list), prefer=_plan_shaped)
         if parsed is None:
             # Bound the payload: an uncapped ERROR record would evict the
@@ -372,12 +373,29 @@ async def decompose(
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
         _refuse_person_only = person_only_directive_refuser(session_key, [])
+        _spec_gate = SessionSpecGate(client, session_key)
         text = ""
         async for event in client.stream(full_prompt):
             await _refuse_person_only(event)
             if event.kind == EVENT_TEXT_CHUNK:
                 text += event.text
             elif event.kind == EVENT_PERMISSION_REQUEST:
+                # The agent spec's own PreToolUse hooks first, as on a step's turn.
+                _spec_refusal = await _spec_gate.refusal(event) if _spec_gate.gated else None
+                if _spec_refusal is not None:
+                    sel().log_tool_invocation(
+                        session_key=session_key,
+                        agent=agent or "kirocrew",
+                        source="taskrunner",
+                        tool_name=event.title,
+                        tool_kind=event.tool_kind,
+                        outcome="rejected",
+                        request_id=event.request_id,
+                        metadata={"phase": "decomposition", "reason": "spec_hook_deny"},
+                    )
+                    await _steer_host_deny(client, event, _spec_refusal[0], cause=DENY_CAUSE_POLICY)
+                    await client.reject_tool(event.request_id)
+                    continue
                 # Gate decomposition-phase tool calls through the
                 # same deny-list/hook check used during execution, instead of
                 # unconditionally approving. A prompt-injection embedded in the
@@ -553,7 +571,9 @@ def plan_to_chat_context(run: Project) -> str:
     ]
     parts.append("## Tasks JSON\n")
     parts.append("```json")
-    parts.append(json.dumps(tasks_json, indent=2))
+    # Non-ASCII text stays as written: the person reads this block, and escaped
+    # they would read `\u00e9` for `é` beside the same step written plainly above.
+    parts.append(json.dumps(tasks_json, indent=2, ensure_ascii=False))
     parts.append("```\n")
     parts.append(
         "Discuss the plan naturally. When you suggest changes, always include "
@@ -670,7 +690,7 @@ def _check_acyclic(tasks: list[Task]) -> None:
                 stack.pop()
 
 
-_MAX_YAML_SIZE = 256 * 1024  # 256 KB
+_MAX_YAML_CHARS = 256 * 1024
 _MAX_AGENTS = 50
 
 
@@ -687,16 +707,27 @@ def decompose_yaml(yaml_content: str) -> list[Task]:
     most ordinary way for a hand-written spec to be wrong — take the runtime
     path instead.
     """
-    if len(yaml_content) > _MAX_YAML_SIZE:
-        raise ValueError(f"YAML too large ({len(yaml_content)} bytes, max {_MAX_YAML_SIZE})")
+    if len(yaml_content) > _MAX_YAML_CHARS:
+        raise ValueError(f"YAML too large ({len(yaml_content)} bytes, max {_MAX_YAML_CHARS})")
     try:
         import yaml as _yaml  # type: ignore[import-untyped]
     except ImportError as exc:
         raise ImportError(
             "PyYAML is required for YAML workflow decomposition: pip install PyYAML"
         ) from exc
+    from kiro_crew.yaml_safe import NestingCappedSafeLoader
+
+    # The capped loader refuses a plan nested past the cap as a YAMLError, so
+    # the parse never reaches the recursion limit, where a finalizer the
+    # garbage collector runs fails for lack of stack.
+    # Building the loader runs the reader's printable check, so it sits inside
+    # the handler too.
     try:
-        wf = _yaml.safe_load(yaml_content)
+        loader = NestingCappedSafeLoader(yaml_content)
+        try:
+            wf = loader.get_single_data()
+        finally:
+            loader.dispose()
     except _yaml.YAMLError as exc:
         raise ValueError(f"YAML is not parseable: {exc}") from exc
     if not wf or not isinstance(wf, dict) or "agents" not in wf:

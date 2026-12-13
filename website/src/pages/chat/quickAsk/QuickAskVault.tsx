@@ -95,7 +95,7 @@ export function VaultLogins({ items, more = 0, busy, onPick, other }: {
   )
 }
 
-/** "Save to Secrets store": off until the person ticks it. */
+/** "Save to Secrets store": ticked by default; the person can untick it. */
 export function SaveToVaultBox({ on, setOn }: { on: boolean; setOn: (v: boolean) => void }) {
   return (
     <div className="flex items-center gap-1">

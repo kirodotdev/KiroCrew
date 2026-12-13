@@ -406,6 +406,23 @@ def test_a_grant_minted_while_a_disable_lands_is_released(tmp_path, monkeypatch)
     assert not _active(sdk.scope("job-1"))
 
 
+def test_a_grant_minted_while_a_stop_of_the_app_opens_is_released(tmp_path, monkeypatch):
+    """The teardown's revoke can run before the minted scope is registered."""
+    from kiro_crew.apps import sandboxed_child_host
+
+    _installed(tmp_path)
+    sdk = waa.WorkerAutoApprove(APP)
+    slot = _slot()
+    reads = iter(
+        [sandboxed_child_host.StopState(0, False), sandboxed_child_host.StopState(1, True)]
+    )
+    monkeypatch.setattr(sandboxed_child_host, "stop_state", lambda _app: next(reads))
+
+    assert _hold(sdk, slot, "job-1") is False
+    assert slot._trust_scope == ""
+    assert not _active(sdk.scope("job-1"))
+
+
 def test_an_uninstall_ends_the_grant(tmp_path):
     _installed(tmp_path)
     sdk = waa.WorkerAutoApprove(APP)
@@ -426,3 +443,74 @@ def test_revoking_an_app_leaves_other_apps_grants_alone(tmp_path):
     assert waa.revoke_app(APP) == 1
     assert not _active(sdk.scope("job-1"))
     assert _active("app:other-app:grant:job-1:autoapprove")
+
+
+# ── holds: is the app's own grant still live on its slot (seam level 37) ───
+
+
+def test_holds_answers_true_only_while_the_apps_own_grant_is_live_on_the_slot(tmp_path):
+    _installed(tmp_path)
+    sdk = waa.WorkerAutoApprove(APP)
+    slot = _slot()
+    assert sdk.holds(slot, "job-1") is False, "nothing was held yet"
+    assert _hold(sdk, slot, "job-1") is True
+    assert sdk.holds(slot, "job-1") is True
+    assert sdk.holds(slot, "job-2") is False, "another grant name is not this one"
+    assert sdk.release("job-1", slot) is True
+    assert sdk.holds(slot, "job-1") is False
+
+
+def test_holds_is_false_once_a_person_takes_the_grant_off_the_slot(tmp_path):
+    """The approval route clears ``_trust_scope`` on a narrower choice; the grant reads gone."""
+    _installed(tmp_path)
+    sdk = waa.WorkerAutoApprove(APP)
+    slot = _slot()
+    assert _hold(sdk, slot, "job-1") is True
+    slot._trust_scope = ""
+    assert sdk.holds(slot, "job-1") is False
+
+
+def test_holds_is_false_once_the_scope_has_no_time_left(tmp_path):
+    _installed(tmp_path)
+    sdk = waa.WorkerAutoApprove(APP)
+    slot = _slot()
+    assert _hold(sdk, slot, "job-1") is True
+    so_mod.safety_override().deactivate_scope(sdk.scope("job-1"))
+    assert slot._trust_scope == sdk.scope("job-1"), "the slot still names the scope"
+    assert sdk.holds(slot, "job-1") is False
+
+
+def test_holds_never_answers_for_a_slot_the_app_does_not_own(tmp_path):
+    _installed(tmp_path)
+    sdk = waa.WorkerAutoApprove(APP)
+    slot = _slot()
+    assert _hold(sdk, slot, "job-1") is True
+    slot._app = OTHER
+    assert sdk.holds(slot, "job-1") is False
+    assert sdk.holds(_slot(scope=sdk.scope("job-1"), app=OTHER), "job-1") is False
+
+
+def test_holds_reads_only(tmp_path, monkeypatch):
+    """No grant is minted, slid, expired or audited by the read."""
+    _installed(tmp_path)
+    sdk = waa.WorkerAutoApprove(APP)
+    slot = _slot()
+    assert _hold(sdk, slot, "job-1") is True
+    so = so_mod.safety_override()
+    touched: list[str] = []
+    for name in ("activate_scoped", "renew_scoped", "deactivate_scope", "is_scope_active"):
+        real = getattr(type(so), name)
+
+        def _record(self, *args, _name=name, _real=real, **kwargs):
+            touched.append(_name)
+            return _real(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(so), name, _record)
+    assert sdk.holds(slot, "job-1") is True
+    assert sdk.holds(_slot(), "job-1") is False
+    assert touched == []
+
+
+def test_holds_refuses_a_malformed_name_as_hold_does():
+    with pytest.raises(ValueError):
+        waa.WorkerAutoApprove(APP).holds(_slot(), "../x")

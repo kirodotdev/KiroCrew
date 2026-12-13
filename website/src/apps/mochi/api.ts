@@ -1,6 +1,6 @@
-// Thin fetch wrapper for the Mochi backend (registered directly on the main
-// gateway's aiohttp Application — see builtins/mochi/backend/routes.py — so
-// the base path is /api/apps/mochi, same convention as issue-radar).
+// Thin fetch wrapper for the Mochi backend (the app's `backend/routes.py`,
+// served by the gateway's route registry), so the base path is /api/apps/mochi,
+// same convention as issue-radar.
 //
 // Types mirror the Python side's wire format, which itself mirrors the
 // original Mochi (TypeScript) shapes byte-for-byte: absent optional keys stay

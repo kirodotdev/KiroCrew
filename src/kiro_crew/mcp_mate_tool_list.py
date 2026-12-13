@@ -14,7 +14,7 @@ from typing import Any
 from kiro_crew import change_card_memory as _memory_kind
 from kiro_crew import member_goals as _goals
 from kiro_crew.constants import MAX_SHORT_STRING
-from kiro_crew.mcp_shared_listing import StdioServer
+from kiro_crew.mcp_shared_listing import ADVERTISED_MAX_LENGTH_CAP, StdioServer
 
 SERVER_NAME = "kirocrew-mate"
 
@@ -181,9 +181,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "the MCP registry. Call it when a piece of work needs something your "
                 "worker reports it does not have. It changes nothing; when it names "
                 "the addition the work needs, call request_capabilities with it "
-                "straight away: the card is how the user is asked. While your Dynamic "
-                "capabilities (a Preview) is off it answers only your worker's server "
-                "names, or for a query a yes or no with the matches."
+                "straight away: the card is how the user is asked."
             ),
             "inputSchema": {
                 "type": "object",
@@ -202,10 +200,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "worker gets it: one already running is reloaded with it, conversation kept. "
                 "Any other change is draft "
                 "{operations: [{section, id, action, value?}], enroll?} in the shape "
-                "get_member_capabilities (kirocrew-guide) returns for you. While your "
-                "Dynamic capabilities (a Preview) is off, the first call shows the user "
-                "a card asking to turn it on instead, and your request follows once they "
-                "do; after a Not now it answers in words. " + _CARD_NOTE
+                "get_member_capabilities (kirocrew-guide) returns for you. " + _CARD_NOTE
             ),
             "inputSchema": {
                 "type": "object",
@@ -321,11 +316,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "move your work forward on your own and "
                 "uses credits on each wake, so propose it only when the work suits "
                 "it. The card has no timing control: the user turns each check-in "
-                "off on its own, or changes its time, in your profile "
-                "under Goals, then Check-ins (to the user say: open my profile, "
-                "then Goals, then Check-ins); the Heartbeat's switch and interval "
-                "are the first row of your profile's Schedules tab (to the user "
-                "say: open my profile, then Schedules). Point there rather than at "
+                "off on its own, or changes its time, in your profile under "
+                "Schedules, then Proactive, where the Heartbeat's switch and "
+                "interval are too (to the user say: open my profile, then "
+                "Schedules). Point there rather than at "
                 "the card. Give only "
                 "what changes. Explain in one plain "
                 "sentence what each one you propose does for the user before you call "
@@ -415,8 +409,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "html": {
                         "type": "string",
                         "minLength": 1,
-                        # The server holds the real cap, in bytes of UTF-8.
-                        "maxLength": _goals.REPORT_HTML_MAX_BYTES,
+                        # The server holds the real cap, in bytes of UTF-8; the hint
+                        # stays under what a provider accepts in a tool schema.
+                        "maxLength": min(_goals.REPORT_HTML_MAX_BYTES, ADVERTISED_MAX_LENGTH_CAP),
                     },
                 },
                 "required": ["kind", "title"],
@@ -449,9 +444,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "has its id, its text as the Memory page shows it (a lesson's rule), "
                 "created_at, updated_at, confidence (facts, lessons) or importance "
                 "(experiences). A lesson also has negative (its NOT clause), "
-                "repo_scope and applies when it has them. An experience also has "
-                "last_used, when "
-                "recall last returned it, only if your store records that; no "
+                "repo_scope and applies when it has them. A row also has "
+                "last_used, when recall last returned it, and uses, how many times, "
+                "only if your store recorded that; no "
                 "last_used means unknown, not unused. Pages of up to 50; pass next_offset as offset for the next page. "
                 "query keeps only rows containing those words. Use it when the user "
                 "asks you to review or "
@@ -531,13 +526,7 @@ def _tool_definitions() -> list[dict[str, Any]]:
 
 
 def _list_tools() -> list[dict[str, Any]]:
-    """Unconditional: reaching this process means a spec granted the set.
-
-    Dynamic capabilities is per crewmate
-    (``kiro_crew.crewmate_dynamic_capabilities``) and read at each capability
-    tool's route, not here: a pooled server serves many crewmates and caches a
-    session's tool policy, so a cut in the list would outlive a Turn on.
-    """
+    """Unconditional: reaching this process means a spec granted the set."""
     return _tool_definitions()
 
 

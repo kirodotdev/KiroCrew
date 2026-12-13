@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from redaction_structured_cases import github_classic
 
 from kiro_crew.config.loader import KiroCrewConfig
@@ -61,6 +62,8 @@ def _transport(*, proactive: bool = True, max_chars: int = 4000) -> MagicMock:
         supports_proactive_send=proactive, max_message_chars=max_chars, max_message_bytes=0
     )
     tr.send_message = AsyncMock()
+    # The base transport's ``send_markdown`` is the plain send.
+    tr.send_markdown = lambda *args, **kwargs: tr.send_message(*args, **kwargs)
     tr.resolve_configured_target = AsyncMock(return_value=(DISCORD_CONVERSATION, ""))
     return tr
 
@@ -192,6 +195,7 @@ async def _cron_callback(orch: Any, *, svc: MagicMock) -> AsyncIterator[Any]:
         for patcher in (
             patch.object(gw.CronService, "create", AsyncMock(side_effect=_create)),
             patch.object(gw, "vet_job_at_fire_time", lambda job: ""),
+            inline_cron_gate_pool(),
             patch.object(gw, "sel", lambda: MagicMock()),
             patch.object(
                 gw, "build_cron_session_context", lambda job: (f"cron:{job.id}", job.message)

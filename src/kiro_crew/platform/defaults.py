@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from kiro_crew.platform.interfaces import (
         BrowserCredentialTarget,
         CredentialFreshness,
+        DecisionModelEntry,
         ImportSource,
         InboundToken,
         McpScope,
@@ -141,6 +142,15 @@ class DefaultGatewayLifecycleProvider:
     def restart_launcher(self) -> str | None:
         return None
 
+    def overnight_target(self) -> str:
+        return ""
+
+    def overnight_supported(self) -> bool:
+        return False
+
+    def overnight_busy(self) -> str:
+        return ""
+
 
 class DefaultAgentRuntime:
     """Today's managed MCP servers + first-run setup; no repository is worked in place."""
@@ -170,6 +180,18 @@ class DefaultAgentRuntime:
     def works_in_place(self, repo: str) -> bool:
         # WIRED: ``crewmate_worktree.ensure``. Every repository gets a Bot worktree.
         return False
+
+    def worker_worktree_subpath(self, repo: str) -> "tuple[str, ...] | None":
+        # WIRED: ``crewmate_worktree.ensure``. A Bot's workers share its one worktree.
+        return None
+
+    def prepare_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree.ensure``, after ``git worktree add``.
+        return None
+
+    def release_worktree(self, repo: str, path: str) -> None:
+        # WIRED: ``crewmate_worktree``, after each ``git worktree remove``.
+        return None
 
 
 class DefaultAgentExecutableResolver:
@@ -858,6 +880,13 @@ class DefaultSpeechProviderRegistry:
 
     def default_tts(self) -> Optional[str]:
         return None
+
+
+class DefaultDecisionModelRegistry:
+    """No edition decision models: the Decision model list holds the built-in ones."""
+
+    def entries(self) -> "Tuple[DecisionModelEntry, ...]":
+        return ()
 
 
 class DefaultCloudInstancePolicyProvider:

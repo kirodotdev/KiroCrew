@@ -7,6 +7,8 @@ given raises, and ``None`` is never how end of stream is spelled.
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 from stray_line_helpers import STRAY_LINES, too_deep_to_decode
 
@@ -55,9 +57,13 @@ def test_a_newline_terminated_line_is_parsed_without_a_copy(monkeypatch):
     would copy every one of them, a second full-size buffer on the shared pump."""
     seen: list[str] = []
     real_loads = json_line.json.loads
+    # ``json_line.json`` is the stdlib module, so the patch reaches every
+    # thread: record only this test's calls, not a daemon thread's.
+    own_thread = threading.get_ident()
 
     def _spy(text, *args, **kwargs):
-        seen.append(text)
+        if threading.get_ident() == own_thread:
+            seen.append(text)
         return real_loads(text, *args, **kwargs)
 
     monkeypatch.setattr(json_line.json, "loads", _spy)

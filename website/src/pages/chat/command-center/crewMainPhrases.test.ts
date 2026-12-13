@@ -61,7 +61,7 @@ describe('localizeCrewMainData', () => {
     await i18next.changeLanguage('de')
     const out = localizeCrewMainData({ ...english, [CREW_MAIN_PHRASES_FIELD]: phrases })
     expect(out).toEqual({
-      turns: '12 Runden abgeschlossen',
+      turns: '12 Durchläufe abgeschlossen',
       agent: 'kirocrew-conductor',
       items_open: '3 von 5 Aufgaben noch nicht erledigt',
       lede: 'Working through the queue.',
@@ -72,7 +72,7 @@ describe('localizeCrewMainData', () => {
     // English says "refused" and "rejected"; a translation must not fold the two
     // events into one word on the same card.
     await i18next.changeLanguage('de')
-    expect(renderCrewMainPhrase(['turns_refused', { n: 12, refused: 1 }])).toBe('12 Runden abgeschlossen, 1 vom Backend verweigert')
+    expect(renderCrewMainPhrase(['turns_refused', { n: 12, refused: 1 }])).toBe('12 Durchläufe abgeschlossen, 1 vom Backend verweigert')
     expect(renderCrewMainPhrase(['approvals_decided_by', { n: 2, rows: [['rejected', 2]] }])).toBe('2 beantwortet (2 abgelehnt)')
   })
 

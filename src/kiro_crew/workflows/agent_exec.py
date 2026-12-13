@@ -26,10 +26,11 @@ It is an optional adapter the gateway supplies as ``agent_fn``, not an engine la
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import logging
 import time
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
 from kiro_crew.acp_backends import (
     backend_from_stored,
@@ -39,16 +40,30 @@ from kiro_crew.acp_backends import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_of
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
     EVENT_TOOL_CALL_UPDATE,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_CANCELLED,
+    STOP_REASON_MAX_TURN_REQUESTS,
+    classify_stop_reason,
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
-from kiro_crew.llm_helpers import ToolApprovalPolicy, provider_last_turn_usage, stream_and_collect
-from kiro_crew.security import redact
+from kiro_crew.llm_helpers import (
+    ToolApprovalPolicy,
+    engine_attributed_model,
+    provider_fallback_active,
+    provider_last_turn_usage,
+    provider_model_pin_partial,
+    provider_model_pin_refused,
+    stream_and_collect,
+)
+from kiro_crew.security import StreamRedactor, redact
+from kiro_crew.security.redaction_switch import always_scan
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.workflows import WorkflowStepInterrupted, shared_nodes
 from kiro_crew.workflows.shared_nodes import acquire_step_session
@@ -69,25 +84,57 @@ _MAX_TURNS_PER_STEP = 200
 #: these is a cut-off answer, not the step's result.
 _INTERRUPTED_STOP_REASONS = frozenset({STOP_REASON_CANCELLED, STOP_REASON_CANCEL_UNACKED})
 
+#: The streamed text a step's transcript keeps, by the entry kind it keeps it as.
+_TRANSCRIPT_TEXT_KINDS = {EVENT_TEXT_CHUNK: "text", EVENT_THINKING_CHUNK: "thinking"}
+
 
 class StepStopWatch:
     """Records a step turn's stop reason; pass :meth:`on_complete` to ``stream_and_collect``.
 
     Shared by both executors. :meth:`raise_if_interrupted` raises
-    :class:`WorkflowStepInterrupted` for an ``_INTERRUPTED_STOP_REASONS`` stop, so
-    the step fails instead of recording the cut-off text as its result.
+    :class:`WorkflowStepInterrupted` for an ``_INTERRUPTED_STOP_REASONS`` stop, and a
+    plain ``RuntimeError`` naming the stop for any other stop that is not a normal
+    end of turn (a request or output cap, a refusal, the ``error:`` family, the
+    tool-stall watchdog's ``stalled`` stop included, an unknown reason, as
+    ``classify_stop_reason`` reads them), so the step fails instead of recording
+    the cut-off text as its result.
+
+    A turn ``stream_and_collect`` stopped reading at ``_MAX_TURNS_PER_STEP`` tool
+    calls ends with no completion; :meth:`observe` counts the calls since the last
+    completion, so that turn fails as a request cap too.
     """
 
     def __init__(self) -> None:
         self.stop_reason = ""
+        self._calls_since_complete = 0
 
     def on_complete(self, event: Any) -> None:
         self.stop_reason = str(getattr(event, "stop_reason", "") or "")
 
+    def observe(
+        self, on_event: Callable[[Any], Awaitable[None]]
+    ) -> Callable[[Any], Awaitable[None]]:
+        """*on_event*, counting tool calls per prompt as ``stream_and_collect`` does."""
+
+        async def _observe(event: Any) -> None:
+            if event.kind == EVENT_TOOL_CALL:
+                self._calls_since_complete += 1
+            elif event.kind == EVENT_COMPLETE:
+                self._calls_since_complete = 0
+            await on_event(event)
+
+        return _observe
+
     def raise_if_interrupted(self) -> None:
+        if self._calls_since_complete > _MAX_TURNS_PER_STEP:
+            self.stop_reason = STOP_REASON_MAX_TURN_REQUESTS
         if self.stop_reason in _INTERRUPTED_STOP_REASONS:
             raise WorkflowStepInterrupted(
                 f"agent turn was stopped before it finished ({self.stop_reason})"
+            )
+        if not classify_stop_reason(self.stop_reason).is_success:
+            raise RuntimeError(
+                f"agent turn ended early, its text is incomplete ({self.stop_reason})"
             )
 
 
@@ -124,6 +171,13 @@ def step_on_event(
     On a harness that names a call generically first and refines its title in a
     ``tool_call_update`` (``refines_tool_call_titles``, claude), the refined title
     of the newest call replaces it without counting another call.
+
+    It also fills the call's ``_transcript`` (``step_transcripts``): reply text and
+    reasoning, each redacted as a stream (released at any other frame, flushed at
+    the turn's end or by the transcript's ``on_close`` when the call settles without
+    one), and each tool call with its status and that same title. Every pass runs in
+    full whatever the owner's redaction setting: a teammate reads the transcript,
+    and its bound cuts it.
     """
     # Local import: the dashboard-side module is not loaded at this adapter's import time.
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
@@ -132,20 +186,58 @@ def step_on_event(
     report = opts.get("_on_progress")
     if report is None:
         return refuse
+    transcript: Any = opts.get("_transcript")
     refines = capabilities_of(provider).refines_tool_call_titles
     started: set[str] = set()
     newest = ""
+    streams: dict[str, StreamRedactor] = {}
+
+    def _keep(event: Any, title: str, new_call: bool) -> None:
+        if event.runtime_global:
+            return  # another session's frame on a shared process, as the sub-agent card skips it
+        kind = _TRANSCRIPT_TEXT_KINDS.get(event.kind)
+        for other, stream in streams.items():
+            if other != kind:
+                # Any frame between two chunks is a boundary: release, never flush, so
+                # a credential split around it is still read whole. The turn's end flushes.
+                held = (
+                    stream.flush() if event.kind == EVENT_COMPLETE else stream.release_at_boundary()
+                )
+                transcript.add_text(other, held, tail=True)
+        if kind is not None:
+            if kind not in streams:
+                streams[kind] = StreamRedactor()
+            stream = streams[kind]
+            # A sentence's last plain word goes with its chunk, as on the sub-agent card.
+            transcript.add_text(kind, stream.feed(event.text or "") + stream.release_sentence_end())
+        elif event.tool_call_id:
+            transcript.tool(event.tool_call_id, title, event.tool_status, start=new_call)
+
+    def _close() -> None:
+        with always_scan():
+            for kind, stream in streams.items():
+                transcript.add_text(kind, stream.flush(), tail=True)
+
+    if transcript is not None:
+        transcript.close()  # an earlier attempt of this call (a dependency re-run) ends here
+        transcript.on_close = _close
 
     async def _on_event(event: Any) -> None:
         nonlocal newest
         await refuse(event)
         call_id = event.tool_call_id
+        new_call, title = False, ""
         if event.kind == EVENT_TOOL_CALL and call_id and call_id not in started:
             started.add(call_id)
             newest = call_id
-            report(event.title or event.tool_name or "")
+            new_call, title = True, event.title or event.tool_name or ""
+            report(title)
         elif refines and event.kind == EVENT_TOOL_CALL_UPDATE and event.title and call_id == newest:
-            report(event.title, new_call=False)
+            title = event.title
+            report(title, new_call=False)
+        if transcript is not None:
+            with always_scan():
+                _keep(event, title, new_call)
 
     return _on_event
 
@@ -240,8 +332,41 @@ async def apply_step_effort(provider: Any, level: Optional[str]) -> None:
         logger.warning("step effort %r refused; the session keeps its effort: %s", level, exc)
 
 
+def unnamed_step_agents(sessions: Any, *, can_claim_pool: bool = True) -> tuple[str, ...]:
+    """The agents a step that names none can start as, for the spawn gate to vet.
+
+    ``get_or_create(agent=None)`` claims a warm-pool process when one is queued,
+    and that process runs the pool's agent (``session_pool._claim_from_pool``
+    compares against ``_pool_agent``); otherwise it cold-starts the literal
+    ``kirocrew`` (``providers/acp_runtime_start.py``), the name
+    ``shared_nodes._DEDICATED_DEFAULT_AGENT`` records. Which one serves a step is
+    decided after the gate, so the gate vets both. The pool's agent is a candidate
+    only while the pool is sized or still holds a process: with no warm pool every
+    unnamed step cold-starts, and vetting a name it cannot run as would refuse it
+    for nothing. ``can_claim_pool=False`` is the same case for a leg whose session
+    key can never claim a warm process (the pooled ``wf-pool:`` worker, a stateless
+    key that always cold-starts), so only the cold-start agent is vetted.
+    In-memory reads, no await.
+    """
+    pool_agent = getattr(sessions, "_pool_agent", "") or ""
+    size = getattr(sessions, "_pool_size", 0)
+    queue = getattr(sessions, "_warm_pool", None)
+    warm = can_claim_pool and (
+        (isinstance(size, int) and size > 0)
+        or (isinstance(queue, asyncio.Queue) and not queue.empty())
+    )
+    pool_name = pool_agent if warm and isinstance(pool_agent, str) else ""
+    return tuple(dict.fromkeys(a for a in (pool_name, shared_nodes._DEDICATED_DEFAULT_AGENT) if a))
+
+
 async def vet_step_spawn(
-    *, session_key: str, agent: Optional[str], cwd: Optional[str], app: str = ""
+    *,
+    session_key: str,
+    agent: Optional[str],
+    cwd: Optional[str],
+    app: str = "",
+    sessions: Any = None,
+    can_claim_pool: bool = True,
 ) -> Optional[str]:
     """Run the two spawn gates on one ``ctx.agent()`` step; return the cwd to launch in.
 
@@ -250,8 +375,12 @@ async def vet_step_spawn(
     ``capabilities.spawn`` ceiling of the PARENT surface, and the
     ``agent.subagent_cwd_allowed_roots`` allowlist for a caller-named launch
     directory. Both helpers get the arguments the subagent admission gate passes
-    them (``gate.py`` declares ``agent: str = ""``/``app: str = ""``, so an unnamed
-    agent is the empty string there and here); nothing new is decided here.
+    them. A step that names no agent (and whose run has no default) is vetted as
+    every agent it can start as (:func:`unnamed_step_agents`, read off
+    ``sessions``; ``can_claim_pool`` is false on the pooled ``wf-pool:`` leg, which
+    never claims a warm process), so a ``capabilities.spawn.scopes.agents`` scope
+    binds it as it binds a named one; the admission gate's later effective-agent check
+    (``subagent_manager/run_turn.py``) plays that part for ``spawn_run``.
 
     ``session_key`` is the run's originating session (the parent surface the
     profile is resolved against). ``app`` is the calling app's identity, which binds
@@ -287,10 +416,12 @@ async def vet_step_spawn(
     # module); that chain is acyclic only while ``slack/__init__`` stays lazy.
     from kiro_crew.subagent import _vet_spawn_governance, validate_cwd
 
-    denial = _vet_spawn_governance(session_key, agent or "", app=app)
-    if denial:
-        logger.warning("workflow agent step refused by governance: %s", denial)
-        raise WorkflowSpawnRefused(f"spawn refused by governance: {denial}")
+    for name in (agent,) if agent else unnamed_step_agents(sessions, can_claim_pool=can_claim_pool):
+        denial = _vet_spawn_governance(session_key, name, app=app)
+        if denial:
+            logger.warning("workflow agent step refused by governance: %s", denial)
+            unnamed = "" if agent else f" (the step names no agent, so it may run as {name!r})"
+            raise WorkflowSpawnRefused(f"spawn refused by governance: {denial}{unnamed}")
     if not cwd:
         return cwd
 
@@ -327,6 +458,12 @@ async def persist_step_usage_row(
     ``wf-pool:`` or ``wf-unpooled:``). ``provider`` doubles as ``model_source`` so
     the writer can name the model that ran when the caller resolved none.
 
+    The row names the step's pin (*model*) only when the session serves it. It
+    names the bare model when a pair pin half applied and the engine's target
+    when the engine moved the prompt; it is blank while a fallback serves the
+    step or when the session refused or withheld the pin, so the writer reads the
+    model that ran from ``model_source``.
+
     Best-effort: it never breaks the run, but each guard is narrow so one failing
     read cannot silently drop the whole row. The import is function-local because
     kiro_crew.dashboard.handlers.usage pulls in the slack handler chain and can
@@ -351,6 +488,22 @@ async def persist_step_usage_row(
     except Exception:
         logger.debug("workflow context-token read failed", exc_info=True)
         _used, _window = 0, 0
+    # Blank while a fallback serves the step or the session refused or withheld
+    # the pin: the pin never ran, and model_source names what did. A
+    # half-applied pair pin bills the bare model that ran, and an engine
+    # fallback the model it moved to. Guarded on its own: a failing read keeps
+    # the caller's model.
+    try:
+        model = (
+            ""
+            if provider_fallback_active(provider)
+            or (model and provider_model_pin_refused(provider))
+            else engine_attributed_model(
+                (model and provider_model_pin_partial(provider)) or model, provider
+            )
+        )
+    except Exception:
+        logger.debug("workflow served-model read failed", exc_info=True)
     # Only the persist stays in a best-effort try: a write failure
     # must not break the workflow run, but nothing else hides here.
     try:
@@ -369,6 +522,51 @@ async def persist_step_usage_row(
         )
     except Exception:
         logger.debug("workflow usage row persist failed", exc_info=True)
+
+
+@contextlib.asynccontextmanager
+async def step_usage_row(
+    *,
+    slot_key: str,
+    model: str,
+    provider: Any,
+    agent: str,
+    turn_t0: float,
+) -> AsyncIterator[None]:
+    """Write the step turn's usage row (``persist_step_usage_row``) as its block exits.
+
+    Written whether the turn returns or raises an ``Exception`` (a prompt the backend
+    never finished, the pool's per-task bound), so a turn that was billed and then
+    failed still reaches the Usage page; the exception propagates unchanged. A run
+    cancel (``CancelledError``) writes none. *turn_t0* is the turn's
+    ``time.monotonic()`` start.
+    """
+
+    async def _write() -> None:
+        await persist_step_usage_row(
+            slot_key=slot_key,
+            model=model,
+            provider=provider,
+            agent=agent,
+            elapsed_ms=int((time.monotonic() - turn_t0) * 1000),
+        )
+
+    try:
+        yield
+    except Exception:
+        await _write()
+        raise
+    await _write()
+
+
+def step_gate_app_kwargs(app: str) -> dict[str, Any]:
+    """The ``stream_and_collect`` keyword a step of an app's run is judged with.
+
+    A run an app started (``ExecutionContext.app``) has each step's tool calls judged
+    by the gate under that app's own profile, so ``POLICY ∩ PROFILE`` binds them as it
+    binds the app's own turns; a run nobody attributed to an app passes none.
+    """
+    return {"app": app} if app else {}
 
 
 def build_agent_fn(
@@ -410,6 +608,9 @@ def build_agent_fn(
             agent=opts.get("agent") or default_agent,
             cwd=opts.get("cwd"),
             app=app,
+            sessions=sessions,
+            # An explicit backend cold-starts (``bypass_backend_override``).
+            can_claim_pool=not backend_kwargs,
         )
         # Per-call isolated session by default; caller-named session when session=.
         session = step_session_name(opts)
@@ -434,6 +635,7 @@ def build_agent_fn(
             backend_kwargs=backend_kwargs,
             named=not ephemeral,
             memory_scope=memory_scope,
+            **shared_nodes.owning_app_kwargs(app),
         )
         shared = shared_nodes.is_placed(key)
         try:
@@ -469,27 +671,28 @@ def build_agent_fn(
             # stream, so a person-only directive it calls is refused out loud.
             stop = StepStopWatch()
             refusals: list[str] = []
-            text = await stream_and_collect(
-                provider,
-                prompt,
-                approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
-                max_turns=_MAX_TURNS_PER_STEP,
-                on_complete=stop.on_complete,
-                on_event=step_on_event(key, refusals, opts, provider),
-                spec_hooks=SessionSpecGate(provider, key),
-            )
-            text = step_text(refusals, text, opts)
             # ── Per-turn usage row: attribute workflow spend. ──
-            # One shared writer for both executors (see persist_step_usage_row).
+            # One shared writer for both executors (see step_usage_row).
             # Written before the stop check: a turn cut off from outside still
             # spent what it spent.
-            await persist_step_usage_row(
+            async with step_usage_row(
                 slot_key=key,
                 model=opts.get("model") or default_model or "",
                 provider=provider,
                 agent=opts.get("agent") or default_agent or "",
-                elapsed_ms=int((time.monotonic() - _turn_t0) * 1000),
-            )
+                turn_t0=_turn_t0,
+            ):
+                text = await stream_and_collect(
+                    provider,
+                    prompt,
+                    approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
+                    max_turns=_MAX_TURNS_PER_STEP,
+                    on_complete=stop.on_complete,
+                    on_event=stop.observe(step_on_event(key, refusals, opts, provider)),
+                    spec_hooks=SessionSpecGate(provider, key),
+                    **step_gate_app_kwargs(app),
+                )
+            text = step_text(refusals, text, opts)
             stop.raise_if_interrupted()
             # Apply canonical output redaction to prevent credential or
             # exfiltration-URL leakage into workflow results stored in history

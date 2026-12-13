@@ -10,18 +10,21 @@ only while ``pid_recorded_at`` says it is still the run's. Also covers the orpha
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from redaction_structured_cases import github_classic
 from subagent_persistence_helpers import (  # noqa: F401 -- the fixture is requested by name
     agent_root_fixture,
+    proc_inode_built_late,
 )
 
 from kiro_crew.subagent_persistence import create_agent_folder
 
 # ``SubagentManager.spawn`` refuses -- registering no task -- while the host
 # looks short of memory, which is the runner's state, not this test's input.
-pytestmark = pytest.mark.usefixtures("healthy_host_memory")
+# Every test here builds a manager, whose task queue stays open until it is closed.
+pytestmark = pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
 
 
 # ── Slice 7: Orphan reconciliation on startup ────────────────────────
@@ -348,6 +351,36 @@ class TestOrphanReconciliation:
         assert ts["cause"] == "gateway_restart"
 
     @pytest.mark.asyncio
+    @pytest.mark.skipif(not Path("/proc/self/stat").is_file(), reason="reads /proc")
+    async def test_a_proc_entry_first_looked_up_late_is_still_the_runs_process(self, agent_root):
+        """The start-time check reads the process's start, not its /proc inode's ctime."""
+        import subprocess
+        import sys
+        import time
+        from unittest.mock import MagicMock, patch
+
+        from kiro_crew import platform_compat
+        from kiro_crew.subagent import SubagentManager
+        from kiro_crew.subagent_persistence import update_state
+
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+        try:
+            manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
+            create_agent_folder("late-inode", task="stuck task")
+            update_state("late-inode", pid=child.pid, pid_recorded_at=time.time())
+
+            with (
+                proc_inode_built_late(child.pid),
+                patch.object(platform_compat, "kill_pid") as kill,
+            ):
+                await manager._reconcile_orphans()
+
+            assert [c.args[0] for c in kill.call_args_list] == [child.pid]
+        finally:
+            child.kill()
+            child.wait(timeout=30)
+
+    @pytest.mark.asyncio
     async def test_reconcile_uses_pid_recorded_at(self, agent_root):
         """pid_recorded_at (not started) is passed to _is_orphan_process."""
         from unittest.mock import MagicMock, patch
@@ -408,6 +441,9 @@ class TestOrphanReconciliation:
 
 
 # ── Slice 8: Notification — injection + Slack DM fallback ────────────
+
+
+_STALE_TAIL = "Any file or step still in progress may be incomplete; verify the artifact."
 
 
 class TestOrphanNotification:
@@ -506,6 +542,48 @@ class TestOrphanNotification:
         assert msg is not None
         assert "notif3" in msg
         assert "finished before gateway restart" in msg
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("close_subagent_managers")
+    @pytest.mark.parametrize(
+        ("stale", "expected"),
+        [
+            (95.0, "stopped producing output for 95 seconds, so the watchdog ended the turn"),
+            (None, None),
+            # state.json is agent-writable: only a finite, non-negative number counts.
+            ("95", None),
+            (True, None),
+            (float("nan"), None),
+            (-1.0, None),
+            (10**400, None),
+        ],
+    )
+    async def test_whole_result_notice_keeps_the_watchdog_warning(
+        self, agent_root, stale, expected
+    ):
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        from kiro_crew.subagent import SubagentManager
+        from kiro_crew.subagent_persistence import create_agent_folder, write_result_chunk
+
+        manager = SubagentManager(sessions=MagicMock(), ctx_builder=MagicMock())
+        create_agent_folder("notif_stale", task="stale task", parent_session="dashboard:default")
+        write_result_chunk("notif_stale", "Work in progress")
+        state = {"id": "notif_stale", "task": "stale task", "result_complete": True}
+        if stale is not None:
+            state["stale_idle_secs"] = stale
+
+        with patch.object(
+            manager, "_try_inject_orphan_notification", new_callable=AsyncMock, return_value=False
+        ):
+            msg = await manager._notify_orphan("notif_stale", state, True)
+
+        assert msg is not None and "completed: finished before gateway restart" in msg
+        warnings = [line for line in msg.splitlines() if "watchdog" in line]
+        if expected is None:
+            assert warnings == []
+        else:
+            assert warnings == [f"Warning: Agent `notif_stale` {expected}. {_STALE_TAIL}"]
 
     @pytest.mark.asyncio
     async def test_msg_redacted_before_injection_path(self, agent_root):

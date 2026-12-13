@@ -347,11 +347,22 @@ async def _record_grant_presence(server: McpServerInfo) -> None:
     """Set ``auth_grant_present``: Crew's vault when Crew holds the sign-in, else the runtimes'."""
     from kiro_crew.connections import crew_oauth
 
-    if await asyncio.to_thread(crew_oauth.owns, server.name):
+    # The owner key first: an owner server named for a yielding card's slug also
+    # passes ``owns``, but its grant is not under the slug.
+    key = await asyncio.to_thread(
+        crew_oauth.routed_custom_key,
+        server.name,
+        server.url,
+        server.headers,
+        server.declared_type,
+    )
+    if not key and await asyncio.to_thread(crew_oauth.owns, server.name):
+        key = server.name
+    if key:
         # Crew serves this server to KAS chats through its proxy, so kiro-cli's
         # cache and the KAS vault are not where its grant lives.
         server.auth_crew_held = True
-        server.auth_grant_present = await asyncio.to_thread(crew_oauth.holds_grant, server.name)
+        server.auth_grant_present = await asyncio.to_thread(crew_oauth.holds_grant, key)
         return
     server.auth_grant_present = await _runtime_grant_present(
         server.url, server.name, has_headers=bool(server.headers)

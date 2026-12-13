@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from platform_compat_coverage_helpers import _Fn
 
+from conftest import requires_symlinks
 from kiro_crew import platform_compat as pc
 from kiro_crew import platform_compat_links as pcl
 
@@ -159,3 +160,59 @@ class TestUnlinkWithin:
         _kernel32(monkeypatch, SetFileInformationByHandle=_Fn(lambda *_args: 0))
         with pytest.raises(OSError):
             pcl._win_unlink_within(1, "a")
+
+
+@requires_symlinks
+@pytest.mark.skipif(
+    pc.IS_WINDOWS,
+    reason="3.12's own resolve() returns this loop unrefused on CI's windows-2025 runner image",
+)
+def test_a_symlink_loop_refuses_on_every_interpreter_and_a_missing_leaf_still_resolves(
+    tmp_path: Path,
+) -> None:
+    """3.13+ returns a loop from non-strict ``resolve()``; the helper refuses it as 3.12 did."""
+    (tmp_path / "a").symlink_to("b")
+    (tmp_path / "b").symlink_to("a")
+    with pytest.raises(RuntimeError, match="Symlink loop from"):
+        pc.resolve_refusing_loops(tmp_path / "a" / "child")
+    missing = tmp_path / "not-yet" / "app.json"
+    assert pc.resolve_refusing_loops(missing) == missing.resolve()
+    (tmp_path / "real").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "real")
+    assert pc.resolve_refusing_loops(tmp_path / "link") == (tmp_path / "real").resolve()
+    windows_loop = OSError(errno.EINVAL, "loop")
+    windows_loop.winerror = 1921  # type: ignore[attr-defined]
+    assert pc.is_symlink_loop_error(OSError(errno.ELOOP, "loop"))
+    assert pc.is_symlink_loop_error(windows_loop)
+    assert not pc.is_symlink_loop_error(OSError(errno.ENOENT, "missing"))
+
+
+def test_a_refused_probe_raises_where_an_absent_path_answers_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """From 3.14 ``Path.exists()`` reads any ``OSError`` as absent; this keeps 3.12's split."""
+    (tmp_path / "spec.json").write_text("{}", encoding="utf-8")
+    assert pc.stat_unless_absent(tmp_path / "spec.json") is not None
+    assert pc.stat_unless_absent(tmp_path / "missing") is None
+    assert pc.stat_unless_absent(tmp_path / "spec.json" / "child") is None
+    assert pc.stat_unless_absent(str(tmp_path / "bad\0name")) is None
+    real_stat = os.stat
+    not_ready = OSError(errno.EINVAL, "The device is not ready")
+    not_ready.winerror = 21  # type: ignore[attr-defined]
+    faults = {
+        "refused": PermissionError(errno.EPERM, "Operation not permitted"),
+        "stale": OSError(errno.ESTALE, "Stale file handle"),
+        "not-ready": not_ready,
+    }
+
+    def probe(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if isinstance(path, (str, os.PathLike)) and Path(path).name in faults:
+            raise faults[Path(path).name]
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", probe)
+    with pytest.raises(PermissionError):
+        pc.stat_unless_absent(tmp_path / "refused")
+    with pytest.raises(OSError, match="Stale file handle"):
+        pc.stat_unless_absent(tmp_path / "stale", follow_symlinks=False)
+    assert pc.stat_unless_absent(tmp_path / "not-ready") is None

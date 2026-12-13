@@ -34,6 +34,7 @@ from slack_code_channel_view_tabs_helpers import (  # noqa: F401 - fixtures by n
     env_fixture,
     no_host_dns_fixture,
     stop_world_fixture,
+    two_pr_slots_fixture,
 )
 from slack_code_channels_helpers import OWNER, start_new_turn, stop_running_turn
 
@@ -82,7 +83,9 @@ async def test_a_refused_pr_view_type_stops_the_rest_of_the_same_pass(env: Any) 
 
 
 @pytest.mark.asyncio
-async def test_a_failed_removal_never_lets_a_third_pr_tab_open(env: Any) -> None:
+async def test_a_failed_removal_never_lets_a_third_pr_tab_open(
+    env: Any, two_pr_slots: None
+) -> None:
     binding = _bind(env)
     _set_views(env)
     await tabs.sync_pr_tabs(
@@ -737,7 +740,7 @@ async def test_the_channels_own_pr_tab_needs_no_worker_hand_off(env: Any, monkey
 
 @pytest.mark.asyncio
 async def test_out_of_scope_the_workers_pr_tabs_are_neither_removed_nor_replaced(
-    env: Any, monkeypatch: Any
+    env: Any, monkeypatch: Any, two_pr_slots: None
 ) -> None:
     binding = _bind(env)
     _set_views(env)
@@ -1031,7 +1034,7 @@ async def test_a_channel_found_shared_during_the_wrap_up_archive_read_links_no_w
 
 @pytest.mark.asyncio
 async def test_former_own_pr_tabs_give_way_to_the_channels_newer_own_pr(
-    env: Any, monkeypatch: Any
+    env: Any, monkeypatch: Any, two_pr_slots: None
 ) -> None:
     binding = _bind(env)
     _set_views(env)
@@ -1570,7 +1573,9 @@ async def test_a_rate_limited_own_pr_tab_on_a_channel_with_no_board_comes_back(
     assert views.recorded(surface_store().get(CH), "pr-12") is not None
 
 
-@pytest.mark.parametrize("code", ["invalid_pr_url", "not_view_owner", "invalid_view_type"])
+@pytest.mark.parametrize(
+    "code", ["invalid_pr_url", "unsupported_pr_host", "not_view_owner", "invalid_view_type"]
+)
 @pytest.mark.asyncio
 async def test_a_pr_tab_slack_refuses_for_good_arms_no_refresh(
     env: Any, monkeypatch: Any, code: str

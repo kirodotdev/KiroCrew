@@ -21,8 +21,7 @@ import test_gateway_cron_turn as cron_kit
 from chat_test_helpers import _make_state
 from cron_gateway_integration_helpers import _make_llm_job
 
-from kiro_crew import context, execution_context, mate_worker
-from kiro_crew.dashboard import running_bot_turns
+from kiro_crew import context, execution_context, mate_worker, running_bot_turns
 from kiro_crew.dashboard.handlers import hooks
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 from kiro_crew.testing.wait import finished

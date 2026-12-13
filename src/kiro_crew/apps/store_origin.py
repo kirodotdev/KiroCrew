@@ -187,9 +187,13 @@ def _namespaced_id(
     """
     from kiro_crew.apps import registry as reg_mod
     from kiro_crew.apps.registry_pipeline.git_targets import _same_git_target
+    from kiro_crew.metrics.personal_app_ids import PERSONAL_NAMESPACE
 
     named = namespaces.get(reg_mod._registry_identity_key(registry_id))
     if named is None:
+        return None
+    # ``personal`` is the personal apps' own namespace: a registry may not use it.
+    if named.namespace.split(".", 1)[0] == PERSONAL_NAMESPACE:
         return None
     if not any(name == app and _same_git_target(target, url) for name, target in named.listed):
         return None

@@ -8,10 +8,12 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
+        "acp": true,
         "http": true,
         "sse": true
       },
@@ -26,15 +28,18 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.94.0",
+    "agent_version": "0.113.0",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -51,42 +56,27 @@
     }
   },
   {
+    "action": "skip",
+    "frame": "auth/status_update",
+    "params": {
+      "accounts": [
+        {
+          "_meta": {
+            "claudeCode": {
+              "detail": "ANTHROPIC_API_KEY",
+              "kind": "api_key"
+            }
+          },
+          "active": true,
+          "description": "ANTHROPIC_API_KEY",
+          "label": "Anthropic API key"
+        }
+      ],
+      "state": "authenticated"
+    }
+  },
+  {
     "config_options": [
-      {
-        "category": "mode",
-        "currentValue": "default",
-        "description": "Session permission mode",
-        "id": "mode",
-        "name": "Mode",
-        "options": [
-          {
-            "description": "Always ask before making changes",
-            "name": "Manual",
-            "value": "default"
-          },
-          {
-            "description": "Automatically accept all file edits",
-            "name": "Accept edits",
-            "value": "acceptEdits"
-          },
-          {
-            "description": "Create a plan before making changes",
-            "name": "Plan",
-            "value": "plan"
-          },
-          {
-            "description": "Claude handles permission decisions",
-            "name": "Auto",
-            "value": "auto"
-          },
-          {
-            "description": "Accepts all permissions",
-            "name": "Bypass permissions",
-            "value": "bypassPermissions"
-          }
-        ],
-        "type": "select"
-      },
       {
         "category": "model",
         "currentValue": "",
@@ -131,11 +121,29 @@
         "type": "select"
       },
       {
-        "category": "model_config",
+        "category": "speed",
         "currentValue": "off",
         "description": "Faster responses on supported models",
         "id": "fast",
         "name": "Fast mode",
+        "options": [
+          {
+            "name": "Off",
+            "value": "off"
+          },
+          {
+            "name": "On",
+            "value": "on"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "model_config",
+        "currentValue": "off",
+        "description": "Dynamic workflows on every task, at any effort level",
+        "id": "ultracode",
+        "name": "Ultracode",
         "options": [
           {
             "name": "On",
@@ -144,6 +152,41 @@
           {
             "name": "Off",
             "value": "off"
+          }
+        ],
+        "type": "select"
+      },
+      {
+        "category": "mode",
+        "currentValue": "default",
+        "description": "Session permission mode",
+        "id": "mode",
+        "name": "Mode",
+        "options": [
+          {
+            "description": "Always ask before making changes",
+            "name": "Manual",
+            "value": "default"
+          },
+          {
+            "description": "Automatically accept all file edits",
+            "name": "Accept edits",
+            "value": "acceptEdits"
+          },
+          {
+            "description": "Create a plan before making changes",
+            "name": "Plan",
+            "value": "plan"
+          },
+          {
+            "description": "Claude handles permission decisions",
+            "name": "Auto",
+            "value": "auto"
+          },
+          {
+            "description": "Accepts all permissions",
+            "name": "Bypass permissions",
+            "value": "bypassPermissions"
           }
         ],
         "type": "select"
@@ -170,7 +213,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      11,
+      15153,
       1000000
     ],
     "usage_cost": null
@@ -182,7 +225,7 @@
         "is_shell": true,
         "kind": "tool_call",
         "title": "Terminal",
-        "tool_call_id": "toolu_probe_1",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_kind": "execute",
         "wire_title": "Terminal"
       }
@@ -194,8 +237,26 @@
     "action": "update",
     "events": [
       {
+        "is_shell": true,
+        "kind": "tool_call_update",
+        "raw_tool_params": {
+          "command": "sleep 8; echo SLEPT"
+        },
+        "title": "sleep 8; echo SLEPT",
+        "tool_call_id": "toolu_stub_002_0",
+        "tool_input": "{\n  \"command\": \"sleep 8; echo SLEPT\"\n}",
+        "wire_title": "sleep 8; echo SLEPT"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
         "kind": "tool_result",
-        "tool_call_id": "toolu_probe_1",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_output": "probe",
         "tool_output_bytes": 5,
         "tool_output_digest": "ba9c736f19e7f60b7f6764adb0b7908c0a2b394e09b6c09863528c7f2bc86095"
@@ -208,9 +269,8 @@
           "description": "probe"
         },
         "title": "probe",
-        "tool_call_id": "toolu_probe_1",
-        "tool_input": "{\n  \"command\": \"sleep 8; echo SLEPT\",\n  \"description\": \"probe\"\n}",
-        "wire_title": "sleep 8; echo SLEPT"
+        "tool_call_id": "toolu_stub_002_0",
+        "tool_input": "{\n  \"command\": \"sleep 8; echo SLEPT\",\n  \"description\": \"probe\"\n}"
       }
     ],
     "frame": "session/update",
@@ -222,7 +282,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15,
+      15172,
       1000000
     ],
     "usage_cost": null
@@ -239,7 +299,7 @@
         "subtype": "task_started",
         "task_id": "probe-task-1",
         "task_type": "local_bash",
-        "tool_use_id": "toolu_probe_1",
+        "tool_use_id": "toolu_stub_002_0",
         "type": "system",
         "uuid": "probe-msg-1"
       },
@@ -259,7 +319,7 @@
         "subtype": "task_notification",
         "summary": "probe",
         "task_id": "probe-task-1",
-        "tool_use_id": "toolu_probe_1",
+        "tool_use_id": "toolu_stub_002_0",
         "type": "system",
         "uuid": "probe-msg-2"
       },
@@ -278,7 +338,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "toolu_probe_1",
+        "tool_call_id": "toolu_stub_002_0",
         "tool_final": true,
         "tool_output": "```console\nSLEPT\n```",
         "tool_output_bytes": 20,
@@ -299,10 +359,10 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      15,
+      15172,
       1000000
     ],
-    "usage_cost": 0.00022
+    "usage_cost": 0.065472
   },
   {
     "action": "update",
@@ -310,7 +370,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      11,
+      15230,
       1000000
     ],
     "usage_cost": null
@@ -320,7 +380,7 @@
     "events": [
       {
         "kind": "text_chunk",
-        "message_id": "msg_3",
+        "message_id": "msg_stub_003",
         "text": "STUB-OK"
       }
     ],
@@ -337,7 +397,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12,
+      15249,
       1000000
     ],
     "usage_cost": null
@@ -348,17 +408,17 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      12,
+      15249,
       1000000
     ],
-    "usage_cost": 0.00030000000000000003
+    "usage_cost": 0.126788
   },
   {
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      20,
-      7,
+      30381,
+      40,
       0,
       0
     ],

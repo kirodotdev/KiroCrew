@@ -18,8 +18,9 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from acp_runtime_helpers import _answering_send_for_answer
 from test_acp_liveness import FakeProc, _Clock
-from test_acp_stale_recovery import _SilentQueue
+from test_acp_stale_recovery import _answer_the_cancel, _SilentQueue
 
 from conftest import requires_symlinks
 from kiro_crew import platform_compat
@@ -44,7 +45,7 @@ from kiro_crew.acp.session_handle import (
     _watchdog_evidence_class,
     mcp_launch_roster,
 )
-from kiro_crew.acp.types import STOP_REASON_TOOL_STALL
+from kiro_crew.acp.types import STOP_REASON_TOOL_STALL, JsonRpcMessage
 from kiro_crew.config.loader import WatchdogConfig
 from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -661,6 +662,9 @@ async def test_a_runtime_session_records_the_spec_and_wire_launches():
         stack.enter_context(patch.object(rt, "_send_and_await", _send_and_await))
         stack.enter_context(patch.object(rt, "send_request", _send_request))
         stack.enter_context(
+            patch.object(rt, "send_request_for_answer", _answering_send_for_answer())
+        )
+        stack.enter_context(
             patch.object(AcpSessionHandle, "_wait_for_response", _wait_for_response)
         )
         stack.enter_context(patch.object(rt, "_mirrored_session_mcp", _mirrored))
@@ -826,6 +830,7 @@ def _handle(wd: WatchdogSettings, verdicts, clock: ManualClock | None = None) ->
     handle._tool_dispatched = True
     handle._inflight_tool = ToolCallState(title="ReadInternalWebsites", command="{}")
     handle._queue = _SilentQueue(clock=clock)  # type: ignore[assignment]
+    _answer_the_cancel(handle)
     handle._oracle.check_tool = verdicts
     return handle
 
@@ -939,6 +944,7 @@ async def test_a_slow_working_probe_does_not_shorten_the_remote_window():
 
     async def _cancel(*args, **kwargs):
         cancelled_at.setdefault("t", time.monotonic())
+        handle._queue.put_nowait(JsonRpcMessage(id=1, result={"stopReason": "cancelled"}))
 
     handle._runtime.send_notification = AsyncMock(side_effect=_cancel)
 

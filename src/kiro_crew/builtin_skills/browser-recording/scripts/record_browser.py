@@ -83,10 +83,31 @@ def _probe_playwright(project: Path) -> None:
     ).is_dir():
         _fail(
             f"playwright is not installed under {project}/node_modules. "
-            "Install it in the project first:\n"
-            "  npm i -D playwright && npx playwright install chromium\n"
+            "Install it in the project first, running each command on its own:\n"
+            "  npm i -D playwright\n"
+            "  npx playwright install chromium\n"
             "(this skill never installs packages on its own)"
         )
+
+
+def _run_driver(argv: list[str], *, cwd: str, timeout: float) -> subprocess.CompletedProcess[str]:
+    """Run the driver with captured UTF-8 output, bounded by *timeout* on Windows too.
+
+    On a timeout, Windows' ``subprocess.run`` kills only the direct child, then waits
+    with no bound while a descendant still holds the pipes (the ``node.exe`` behind a
+    ``node.cmd`` launcher, a process the scenario started).
+    ``platform_compat.run_killing_tree_on_timeout`` ends the whole tree and re-raises
+    the same ``TimeoutExpired``. Run with no ``kiro_crew`` importable, this is plain
+    ``subprocess.run``.
+    """
+    try:
+        # Imported here, not at the top: a standalone run has no kiro_crew.
+        from kiro_crew import platform_compat
+
+        run = getattr(platform_compat, "run_killing_tree_on_timeout", subprocess.run)
+    except ImportError:
+        run = subprocess.run
+    return run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
 
 
 def _ffmpeg() -> str | None:
@@ -182,13 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         cfg_path = f.name
 
     try:
-        proc = subprocess.run(
-            [node, str(DRIVER), cfg_path],
-            cwd=str(project),
-            capture_output=True,
-            text=True, encoding="utf-8",
-            timeout=600,
-        )
+        proc = _run_driver([node, str(DRIVER), cfg_path], cwd=str(project), timeout=600)
     finally:
         Path(cfg_path).unlink(missing_ok=True)
     sys.stderr.write(proc.stderr)

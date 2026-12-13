@@ -25,9 +25,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from test_cron_acp_retry import gw_and_cb  # noqa: F401  (fixture)
 
-from kiro_crew.acp.client import AcpError
-from kiro_crew.llm_helpers import SESSION_NOT_FOUND_GIVE_UP_TEXT, SESSION_NOT_FOUND_RETRY_NOTICE
+from kiro_crew.acp.client import AcpError, AcpProcessDied
+from kiro_crew.llm_helpers import (
+    SESSION_NOT_FOUND_GIVE_UP_TEXT,
+    SESSION_NOT_FOUND_NOT_REPLAYED_TEXT,
+    SESSION_NOT_FOUND_RETRY_NOTICE,
+)
 from kiro_crew.providers.base import EVENT_TOOL_CALL, LLMEvent
+from kiro_crew.slack import gateway as gw_mod
 from kiro_crew.testing.wait import async_wait_until
 
 
@@ -426,12 +431,44 @@ def test_cron_sequence_step_second_loss_raises_clear_error(gw_and_cb):  # noqa: 
     assert calls == 2
 
 
-def test_cron_sequence_step_defers_reset_when_subagents_pending(gw_and_cb):  # noqa: F811
-    """A lost step whose sibling completion is still injecting must not reset the
-    session out from under it, nor re-run the step; it defers the reset to
-    ``_subagent_done`` and ends on the give-up error."""
+def _process_exited(words: str = "ACP process exited (code=1)") -> AcpError:
+    """The transport's exit error, with a stderr tail only when *words* carries one.
+
+    The default words have none, as a run outside persistent memory sees it.
+    """
+    return AcpError(words)
+
+
+# What asks for a sequence step's re-run on a fresh runtime. A step whose re-run cannot
+# start says so ahead of that error, which may quote a lost session for a process death.
+_RE_RUN_CAUSES = pytest.mark.parametrize(
+    "cause",
+    [
+        _lost,
+        _process_exited,
+        lambda: _process_exited("ACP process exited (code=1) \u2014 Error: Session not found: s-1"),
+    ],
+    ids=["a lost session", "a process death", "a process death whose stderr names a lost session"],
+)
+
+
+def _assert_given_up_on(gw: Any, caught: pytest.ExceptionInfo[AcpError], cause: AcpError) -> None:
+    """The step's error and its alert both name *cause*, behind the one in-use sentence."""
+    error = f"{gw_mod._CRON_STEP_SESSION_IN_USE_TEXT} {cause}"
+    assert str(caught.value) == error
+    alerts = [c.args[2] for c in gw.dashboard_state.notify.call_args_list if c.args[0] == "cron"]
+    assert alerts == [f"Error: Job failed:\nAcpError: {error}"]
+
+
+@_RE_RUN_CAUSES
+def test_cron_sequence_step_defers_reset_when_subagents_pending(gw_and_cb, cause):  # noqa: F811
+    """A step that needs a re-run while a sibling completion is still injecting must
+    not reset the session out from under it, nor re-run the step; it defers the
+    reset to ``_subagent_done`` and says so ahead of the error that asked for the
+    re-run."""
     gw, get_cb, capture_cron = gw_and_cb
     gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
     # A sibling step's subagent completion is mid-injection into this key.
     gw._cron_injecting = {"cron:seqdef:a": 1}
     calls = 0
@@ -439,12 +476,13 @@ def test_cron_sequence_step_defers_reset_when_subagents_pending(gw_and_cb):  # n
     async def resume(_c, _m, **_k):
         nonlocal calls
         calls += 1
-        raise _lost()
+        raise cause()
 
-    with pytest.raises(AcpError, match=SESSION_NOT_FOUND_GIVE_UP_TEXT):
+    with pytest.raises(AcpError) as caught:
         _run_cron(
             gw, get_cb, capture_cron, _job(agent_sequence=["a", "b"], id="seqdef"), resume=resume
         )
+    _assert_given_up_on(gw, caught, cause())
     # One attempt only: the step is not re-run while a completion is injecting.
     assert calls == 1
     # The retry path's unconditional reset was skipped; _subagent_done owns it.
@@ -452,13 +490,17 @@ def test_cron_sequence_step_defers_reset_when_subagents_pending(gw_and_cb):  # n
     assert reset_keys.count("cron:seqdef:a") == 0
 
 
-def test_cron_sequence_step_loss_does_not_reset_a_key_another_turn_holds(gw_and_cb):  # noqa: F811
-    """A lost step whose key another turn took after the release (the job's
-    dashboard tab shares it) leaves that turn running: neither reset tears
-    it down, and the step is given up rather than re-run on the stale
-    binding."""
+@_RE_RUN_CAUSES
+def test_cron_sequence_step_loss_does_not_reset_a_key_another_turn_holds(
+    gw_and_cb, cause  # noqa: F811
+):
+    """A step that needs a re-run while another turn holds its key (it took the key
+    after the release; the job's dashboard tab shares it) leaves that turn running:
+    neither reset tears it down, and the step is given up, saying so ahead of the
+    error that asked for the re-run, rather than re-run on the stale binding."""
     gw, get_cb, capture_cron = gw_and_cb
     gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
     held = {"cron:seqbusy:a"}
 
     async def reset(key, *, skip_if_busy=False, skip_if_injecting=False):
@@ -471,20 +513,157 @@ def test_cron_sequence_step_loss_does_not_reset_a_key_another_turn_holds(gw_and_
     async def resume(_c, _m, **_k):
         nonlocal calls
         calls += 1
-        raise _lost()
+        raise cause()
 
-    with pytest.raises(AcpError, match=SESSION_NOT_FOUND_GIVE_UP_TEXT):
+    with pytest.raises(AcpError) as caught:
         _run_cron(
             gw, get_cb, capture_cron, _job(agent_sequence=["a", "b"], id="seqbusy"), resume=resume
         )
+    _assert_given_up_on(gw, caught, cause())
     assert calls == 1
     resets = gw.sessions.reset.await_args_list
     assert [c.args[0] for c in resets] == ["cron:seqbusy:a", "cron:seqbusy:a"]
-    # The step's end-of-run reset, then the lost-session retry's own.
+    # The step's end-of-run reset, then the re-run's own.
     assert [c.kwargs for c in resets] == [
         {"skip_if_busy": True, "skip_if_injecting": True},
         {"skip_if_busy": True},
     ]
+
+
+def _expired_credentials() -> AcpError:
+    """A stale-credential answer whose token expired, raised through the real path.
+
+    Like ``_credential_dead`` it asks for a fresh runtime, and its AWS code says only a
+    new sign-in clears it (``acp_error_needs_sign_in``).
+    """
+    from kiro_crew.acp.transport_errors import _raise_acp_error
+
+    try:
+        _raise_acp_error(
+            {
+                "code": -32603,
+                "message": (
+                    "Internal error: API Error: ExpiredTokenException: "
+                    "The security token included in the request is expired"
+                ),
+                "data": {"errorKind": "cloud_credential_error"},
+            }
+        )
+    except AcpError as exc:
+        return exc
+    raise AssertionError("_raise_acp_error did not raise")
+
+
+def _a_sub_agent_result_is_being_delivered_to(gw: Any, key: str) -> None:
+    gw._cron_injecting = {key: 1}
+
+
+def _another_turn_holds(gw: Any, key: str) -> None:
+    async def reset(reset_key, *, skip_if_busy=False, skip_if_injecting=False):
+        return not (skip_if_busy and reset_key == key)
+
+    gw.sessions.reset = AsyncMock(side_effect=reset)
+    gw.sessions.is_busy = MagicMock(side_effect=lambda busy_key: busy_key == key)
+
+
+@pytest.mark.parametrize(
+    "session_in_use",
+    [_a_sub_agent_result_is_being_delivered_to, _another_turn_holds],
+    ids=["a sub-agent result is being delivered to its key", "another turn holds its key"],
+)
+def test_an_expired_sign_in_whose_re_run_cannot_start_never_pauses_the_job(
+    gw_and_cb, session_in_use  # noqa: F811
+):
+    """Expired credentials ask for a re-run on a fresh runtime, which cannot start while
+    the step's session is in use. The failure is still read as a sign-in expiry, from the
+    error that asked for the re-run rather than the in-use error the step raises, so it
+    counts but never pauses the job."""
+    gw, get_cb, capture_cron = gw_and_cb
+    gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
+    session_in_use(gw, "cron:seqexpired:a")
+
+    async def resume(_c, _m, **_k):
+        raise _expired_credentials()
+
+    # At a limit of one, a failure that counts toward the pause pauses the job at once.
+    job = _job(agent_sequence=["a", "b"], id="seqexpired", auto_pause_after_failures=1)
+    with pytest.raises(AcpError) as caught:
+        _run_cron(gw, get_cb, capture_cron, job, resume=resume)
+    _assert_given_up_on(gw, caught, _expired_credentials())
+    assert job.consecutive_failures == 1
+    assert job.failure_auth_expiry is True
+    assert job.auto_paused is False
+
+
+def test_an_expired_sign_in_whose_reset_for_its_re_run_fails_never_pauses_the_job(
+    gw_and_cb,  # noqa: F811
+):
+    """Expired credentials ask for a re-run on a fresh runtime, and the reset that
+    prepares it fails, so the step is not re-run. The failure is still read as a
+    sign-in expiry, from the error that asked for the re-run rather than the reconnect
+    error the step raises, so it counts but never pauses the job."""
+    gw, get_cb, capture_cron = gw_and_cb
+    gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
+    gw.sessions.reset = AsyncMock(side_effect=RuntimeError("provider shutdown failed"))
+    calls = 0
+
+    async def resume(_c, _m, **_k):
+        nonlocal calls
+        calls += 1
+        raise _expired_credentials()
+
+    # At a limit of one, a failure that counts toward the pause pauses the job at once.
+    job = _job(agent_sequence=["a", "b"], id="seqexpiredreset", auto_pause_after_failures=1)
+    with pytest.raises(AcpError) as caught:
+        _run_cron(gw, get_cb, capture_cron, job, resume=resume)
+    assert str(caught.value) == f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} {_expired_credentials()}"
+    assert calls == 1
+    assert gw.sessions.reset.await_count == 1
+    assert job.consecutive_failures == 1
+    assert job.failure_auth_expiry is True
+    assert job.auto_paused is False
+
+
+@pytest.mark.parametrize(
+    ("cause", "error", "alert"),
+    [
+        (
+            _lost,
+            f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} Session not found: 3f2a-backend-sid",
+            f"{SESSION_NOT_FOUND_GIVE_UP_TEXT} AcpError: Session not found: 3f2a-backend-sid",
+        ),
+        (_process_exited, "ACP process exited (code=1)", "AcpError: ACP process exited (code=1)"),
+    ],
+    ids=["a lost session", "a process death"],
+)
+def test_cron_sequence_step_whose_reset_fails_is_not_re_run(
+    gw_and_cb, cause, error, alert  # noqa: F811
+):
+    """A reset that fails while the step's session ends for its re-run cancels the
+    re-run, as on the single-agent site: the step ends on the error that asked for
+    it, and a lost session's says the reconnect did not happen."""
+    gw, get_cb, capture_cron = gw_and_cb
+    gw.cron_svc = None
+    gw.dashboard_state = MagicMock()
+    gw.sessions.reset = AsyncMock(side_effect=RuntimeError("provider shutdown failed"))
+    calls = 0
+
+    async def resume(_c, _m, **_k):
+        nonlocal calls
+        calls += 1
+        raise cause()
+
+    with pytest.raises(AcpError) as caught:
+        _run_cron(
+            gw, get_cb, capture_cron, _job(agent_sequence=["a", "b"], id="seqreset"), resume=resume
+        )
+    assert str(caught.value) == error
+    assert calls == 1
+    assert gw.sessions.reset.await_count == 1
+    alerts = [c.args[2] for c in gw.dashboard_state.notify.call_args_list if c.args[0] == "cron"]
+    assert alerts == [f"Error: Job failed:\n{alert}"]
 
 
 # ── subagent run ────────────────────────────────────────────────────────────
@@ -760,3 +939,214 @@ def test_cron_alert_names_the_skipped_rerun_after_a_tool(gw_and_cb):  # noqa: F8
     alert = str(gw.dashboard_state.notify.call_args)
     assert SESSION_NOT_FOUND_NOT_REPLAYED_TEXT in alert
     assert SESSION_NOT_FOUND_GIVE_UP_TEXT not in alert
+
+
+def _process_exited_after_tool() -> AcpError:
+    """The transport's exit error after a tool ran, its stderr tail naming the lost session."""
+    from kiro_crew.llm_helpers import TOOL_ACTIVITY_ATTR
+
+    exc = AcpError("ACP process exited (code=1) \u2014 Error: Session not found: s-1")
+    setattr(exc, TOOL_ACTIVITY_ATTR, True)
+    return exc
+
+
+def _pipe_broken() -> AcpError:
+    """A process death while the run claimed its session, before any prompt went out."""
+    return AcpProcessDied("ACP process pipe broken: Connection lost")
+
+
+def _throttled() -> AcpError:
+    return AcpError("throttled", transient=True)
+
+
+_WALK = "primary-m unavailable; fallbacks fb-1 also unavailable"
+_FIRST_WALK = "primary-m throttled; fallbacks fb-2 also unavailable"
+
+
+def _with_walk(exc: AcpError, walk: str) -> AcpError:
+    from kiro_crew.llm_helpers import FALLBACK_STORY_ATTR
+
+    setattr(exc, FALLBACK_STORY_ATTR, walk)
+    return exc
+
+
+def _refused_after_a_walk() -> AcpError:
+    """A retry that reconnected, then walked its fallback models and was refused by each."""
+    return _with_walk(AcpError("the model refused the request", transient=False), _WALK)
+
+
+def _process_exited_with_a_walk() -> AcpError:
+    """A process exit carrying a walk of its own, so each walk's place in the alert shows."""
+    return _with_walk(_process_exited(), _FIRST_WALK)
+
+
+def _shown(exc: Exception) -> str:
+    """An error as the alert shows it: its type and words, then its own fallback walk."""
+    from kiro_crew.llm_helpers import FALLBACK_STORY_ATTR
+
+    walk = getattr(exc, FALLBACK_STORY_ATTR, "")
+    text = f"{type(exc).__name__}: {exc}"
+    return f"{text} [{walk}]" if walk else text
+
+
+def _opens_with(sentence: str, *, reported: int = 0):
+    """The alert: *sentence*, then the error of the attempt it reports."""
+    return lambda raised: f"{sentence} {_shown(raised[reported])}"
+
+
+def _retried_and_failed(raised: list[Exception]) -> str:
+    """The retry's own error and walk lead, then the first attempt's."""
+    return (
+        f"The run was retried and failed again: {_shown(raised[-1])}. "
+        f"The first attempt failed with {_shown(raised[0])}"
+    )
+
+
+def _credential_remedy(raised: list[Exception]) -> str:
+    """The provider's remedy for the retry's credential failure, then the first attempt's error."""
+    from kiro_crew.llm_helpers import credential_give_up_text
+
+    remedy = credential_give_up_text(raised[-1]).rstrip(".")
+    return f"{remedy}. The first attempt failed with {_shown(raised[0])}"
+
+
+_GIVE_UP = _opens_with(SESSION_NOT_FOUND_GIVE_UP_TEXT)
+_NOT_REPLAYED = _opens_with(SESSION_NOT_FOUND_NOT_REPLAYED_TEXT)
+# Every claim of the retry fails, whatever backoff the retry's own frame takes.
+_RETRY_CANNOT_START = (None,) + (_pipe_broken,) * 4
+
+# One row per way a single-agent turn reaches its alert after its retry, or without
+# one: what each claim of a session does in turn (raise, or None for a live session,
+# as every claim past the list), what each stream raises in turn, whether the reset
+# before the retry fails, and the alert's text from the errors raised, in order.
+_RERUN_ALERTS = {
+    "exit-naming-a-lost-session-after-a-tool-then-lost-before-a-tool": (
+        (),
+        (_process_exited_after_tool, _lost),
+        False,
+        _GIVE_UP,
+    ),
+    "exit-naming-a-lost-session-after-a-tool-then-lost-after-a-tool": (
+        (),
+        (_process_exited_after_tool, _process_exited_after_tool),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-naming-a-lost-session-after-a-tool-then-failed-otherwise": (
+        (),
+        (_process_exited_after_tool, _refused_after_a_walk),
+        False,
+        _retried_and_failed,
+    ),
+    "lost-before-a-tool-then-lost-again": ((), (_lost, _lost), False, _GIVE_UP),
+    "lost-before-a-tool-then-lost-after-a-tool": (
+        (),
+        (_lost, _lost_after_tool),
+        False,
+        _retried_and_failed,
+    ),
+    "lost-before-a-tool-then-credentials-dead": (
+        (),
+        (_lost, _credential_dead),
+        False,
+        _credential_remedy,
+    ),
+    "credentials-dead-then-credentials-dead-again": (
+        (),
+        (_credential_dead, _credential_dead),
+        False,
+        _credential_remedy,
+    ),
+    "lost-before-a-tool-then-failed-otherwise": (
+        (),
+        (_lost, _refused_after_a_walk),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-then-lost": ((), (_process_exited, _lost), False, _GIVE_UP),
+    "exit-then-failed-otherwise": (
+        (),
+        (_process_exited, _refused_after_a_walk),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-then-the-retry-could-not-start": (
+        _RETRY_CANNOT_START,
+        (_process_exited,),
+        False,
+        _retried_and_failed,
+    ),
+    "pipe-broken-before-the-prompt-then-failed-otherwise": (
+        (_pipe_broken,),
+        (_refused_after_a_walk,),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-with-its-own-walk-then-failed-otherwise": (
+        (),
+        (_process_exited_with_a_walk, _refused_after_a_walk),
+        False,
+        _retried_and_failed,
+    ),
+    "exit-naming-a-lost-session-after-a-tool-reset-fails": (
+        (),
+        (_process_exited_after_tool,),
+        True,
+        _NOT_REPLAYED,
+    ),
+    "lost-before-a-tool-reset-fails": ((), (_lost,), True, _GIVE_UP),
+    "throttled-before-the-prompt-then-lost-after-a-tool": (
+        (_throttled,),
+        (_lost_after_tool,),
+        False,
+        _opens_with(SESSION_NOT_FOUND_NOT_REPLAYED_TEXT, reported=-1),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("claims", "streams", "reset_fails", "alert"),
+    list(_RERUN_ALERTS.values()),
+    ids=list(_RERUN_ALERTS),
+)
+def test_cron_alert_opens_with_how_the_re_run_ended(
+    gw_and_cb, claims, streams, reset_fails, alert  # noqa: F811
+):
+    """After a retry the alert says how the retry ended, not what the first error said."""
+    gw, get_cb, capture_cron = gw_and_cb
+    gw.dashboard_state = MagicMock()
+    if reset_fails:
+        gw.sessions.reset = AsyncMock(side_effect=[RuntimeError("reset failed"), None, None, None])
+    live = gw.sessions.get_or_create.return_value
+    claim_makers, stream_makers = iter(claims), iter(streams)
+    raised: list[Exception] = []
+    calls = 0
+
+    def fail(make):
+        raised.append(make())
+        raise raised[-1]
+
+    def claim(*_a, **_k):
+        make = next(claim_makers, None)
+        if make is None:
+            return live
+        fail(make)
+
+    async def stream(*_a, **_k):
+        nonlocal calls
+        calls += 1
+        fail(next(stream_makers))
+
+    gw.sessions.get_or_create = AsyncMock(side_effect=claim)
+    with (
+        patch("kiro_crew.slack.gateway.transient_retry_delay", return_value=0.0),
+        pytest.raises(AcpError),
+    ):
+        _run_cron(gw, get_cb, capture_cron, _job(), stream=stream)
+    assert calls == len(streams)
+    gw.dashboard_state.notify.assert_called_once()
+    from kiro_crew.slack.gateway import _CRON_FAILURE_DETAIL_CAP
+
+    # The cap trims the alert from its end, the first attempt's error.
+    detail = alert(raised)[:_CRON_FAILURE_DETAIL_CAP]
+    assert gw.dashboard_state.notify.call_args.args[2] == f"Error: Job failed:\n{detail}"

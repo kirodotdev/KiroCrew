@@ -4,6 +4,7 @@ import { Bot, X, AlertTriangle, Loader2, CheckCircle, AlertCircle, Square, Rotat
 import { useAppSelector, useAppDispatch } from '../../store'
 import { openActivityToTab, selectSubagent, sseSubagentDone, isActiveSubagent, isChipSubagent, isAwaitingSpawnApproval, isSpawnApprovalGone, reconcileSubagentApprovalGone } from '../../store/chatSlice'
 import { api } from '../../api/client'
+import { pollWhileVisible } from '../../lib/pollWhileVisible'
 import { isBenignSupersededRetry } from '../../api/apiError'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -15,7 +16,11 @@ import { fmtElapsed } from '../../i18n/format'
 import { queuedWaitText } from './subagentQueuedReason'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useSecondClock } from '../../hooks/useSecondClock'
+import { sameSubagentsApartFrom } from '../../lib/subagentListEquality'
 const EMPTY_SUBAGENTS: Record<string, SubagentActivity> = {}
+/** The streamed-text fields a sub-agent chunk appends to on every frame. The chip
+ *  draws neither; it does draw `retrying`, which the same chunk can settle. */
+const sameApartFromStreamedText = sameSubagentsApartFrom(new Set(['streaming', 'thinking']))
 
 /** Max agent rows rendered in the chip — exceptions (stalled/retrying) sort
  *  first, the healthy remainder collapses into a summary row. Bounds chip DOM
@@ -140,7 +145,6 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // chatSlice.subagents, populated by the subagent_spawn/tool/done WS events.
   const dispatch = useAppDispatch()
-  const subagents = useAppSelector(s => slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot ?? '']?.subagents ?? EMPTY_SUBAGENTS)
   // Aggregate "waiting to start" count for this slot — agents accepted but
   // queued behind the concurrency cap / stagger gate (no individual card yet).
   const queued = useAppSelector(s => s.chat.subagentQueued?.[slot ?? ''] ?? 0)
@@ -159,7 +163,12 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
   // They remain fully visible in the Subagents activity sidebar.
   // The one native card the chip does list is a KAS engine sub-agent (`engine`):
   // the chat's own turn started it, and the chat shows nothing else for it.
-  const all = useMemo(() => Object.values(subagents).filter(isChipSubagent), [subagents])
+  // Every streamed chunk replaces the slot's map; the equality keeps the chip
+  // still while only an agent's streamed text moves.
+  const all = useAppSelector(
+    s => Object.values(slot === s.chat.activeSlot ? s.chat.subagents : s.chat.slotActivity[slot ?? '']?.subagents ?? EMPTY_SUBAGENTS).filter(isChipSubagent),
+    sameApartFromStreamedText,
+  )
   // Exception-first ordering: retrying/stalled agents need eyes; the healthy
   // majority collapses behind the summary row at scale.
   const activeList = useMemo(() => {
@@ -287,12 +296,13 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
     dispatch(selectSubagent(id))
     dispatch(openActivityToTab('subagents'))
   }, [dispatch])
-  // 30s reconciliation to clear phantom agents. The elapsed and idle figures
+  // 30s reconciliation to clear phantom agents. The read runs only while the page
+  // is on screen, and once when it is shown again. The elapsed and idle figures
   // tick in their own leaves (RowElapsed, StallText), not here.
   useEffect(() => {
     if (!hasActive || !slot) return
     let cancelled = false
-    const reconcile = setInterval(() => {
+    const stopPolling = pollWhileVisible(() => {
       const read = api.spawnList()
       read.then(d => {
         if (cancelled) return
@@ -330,7 +340,7 @@ const SubagentProgressBar = memo(function SubagentProgressBar({ slot }: { slot: 
         )
       }
     }, 30_000)
-    return () => { cancelled = true; clearInterval(reconcile) }
+    return () => { cancelled = true; stopPolling() }
   }, [hasActive, slot, dispatch])
   if (!hasActive) return null
   return (

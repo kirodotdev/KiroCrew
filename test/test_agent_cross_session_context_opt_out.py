@@ -100,6 +100,7 @@ def builder(tmp_path) -> ContextBuilder:
     built.conversation_log = SimpleNamespace(
         recent=lambda *args, **kwargs: [],
         read_messages=lambda *args, **kwargs: [],
+        read_newest_first=lambda _key, consume, **_kw: consume(iter([])),
         recent_with_provenance=lambda *args, **kwargs: [
             {"source_thread": "other-thread", "ts": "2026-09-18T12:00:00", "snippet": HISTORY}
         ],

@@ -62,6 +62,17 @@ describe('all session dashboards', () => {
     await waitFor(() => expect(approve).toHaveBeenCalledWith({ origin: 'coordinator', id: 'approval-2', slot: 'slot-2', instance: 'inst-2' }, 'approve'))
   })
 
+  it('badges a turn queued in fair admission as Queued, not Idle or Running', async () => {
+    const initial = createTestStore().getState()
+    const queued = createTestStore({ ...initial, dashboard: { ...initial.dashboard, connected: true, slotsLoaded: true, slots: [
+      { key: 'slot-q', title: 'Queued one', messages: 2, running: true, admission_queued: true },
+    ] } })
+    renderWithProviders(<SessionDashboardsPage />, { store: queued })
+    const [card] = await screen.findAllByTestId('session-dashboard-card')
+    expect(within(card).getByText('Queued')).toBeVisible()
+    expect(within(card).queryByText('Idle')).toBeNull()
+  })
+
   it('keeps cards in place on live activity and re-sorts on a filter change', async () => {
     const initial = store().getState()
     const team = createTestStore({ ...initial, dashboard: { ...initial.dashboard, slots: [

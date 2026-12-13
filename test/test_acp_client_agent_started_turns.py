@@ -1056,6 +1056,40 @@ async def test_stream_unsolicited_sends_nothing_and_ends_on_the_autonomous_resul
 
 
 @pytest.mark.asyncio
+async def test_a_scheduler_fire_ends_on_its_costed_usage_update_and_not_on_a_mid_turn_one() -> None:
+    """A ScheduleWakeup cycle's result has no origin (acp_frames shape, adapter 0.114.0).
+
+    Its usage_updates carry ``_claude/model`` and no ``_claude/origin``; only the
+    closing one carries ``cost``, so the turn ends there and not mid-turn.
+    """
+    model_meta = {"_claude/model": "<model>"}
+    turns: list[AcpClient] = []
+    client, reader, _proc = _client(on_turn=turns.append)
+    await _handed_off(client, reader, _chunk("It's"))
+    _feed(
+        reader,
+        _with_meta(_usage(used=20), model_meta),
+        _chunk(" 13:10 UTC."),
+        _with_meta(_usage(used=21), model_meta),
+        _with_meta(_costed_usage(0.01, used=21), model_meta),
+        _chunk("next turn"),
+    )
+
+    async with contextlib.aclosing(
+        client.stream_unsolicited(timeout=FALLBACK_TIMEOUT_SECS)
+    ) as stream:
+        events = [e async for e in stream]
+
+    assert [e.text for e in events if e.kind == EVENT_TEXT_CHUNK] == ["It's", " 13:10 UTC."]
+    assert events[-1].kind == EVENT_COMPLETE
+    assert events[-1].stop_reason == "end_turn"
+    assert [e.kind for e in events].count(EVENT_COMPLETE) == 1
+    # The frame after the closing usage_update is left for the restarted reader.
+    await async_wait_until(lambda: len(turns) == 2, timeout=FALLBACK_TIMEOUT_SECS)
+    assert client._buffer[0].params["update"]["content"]["text"] == "next turn"
+
+
+@pytest.mark.asyncio
 async def test_a_stop_during_the_turn_ends_it_as_cancelled_on_the_autonomous_result() -> None:
     client, reader, _proc = _client(on_turn=lambda _c: None)
     await _handed_off(client, reader, _chunk("long reply"))

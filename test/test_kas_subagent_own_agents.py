@@ -99,10 +99,9 @@ async def test_without_a_list_no_own_agent_can_be_run_as_a_sub_agent(agents_dir)
     assert [
         name for name in sorted(OWNED_KIRO_AGENT_NAMES) if not _refused(batch["boss"], name)
     ] == []
-    # Kiro Crew's own agents are refused without a word: the notice names only the
-    # engine's wide agents this narrowed parent is refused.
-    assert "cannot hand work to general-task-execution" in notice
-    assert not any(name in notice for name in OWNED_KIRO_AGENT_NAMES)
+    # Kiro Crew's own agents, and the engine's wide agents this narrowed parent is
+    # refused, are refused without a word: the person listed none of them.
+    assert "cannot hand work to" not in notice
 
 
 @pytest.mark.asyncio

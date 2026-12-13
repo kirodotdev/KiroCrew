@@ -51,6 +51,7 @@ from kiro_crew.hooks import (
     verified_replace_file_nolink,
 )
 from kiro_crew.platform_compat import is_link_or_junction
+from kiro_crew.user_json import wide_bom_reason
 
 from ._shared import _read_session_key, string_field_error
 
@@ -705,6 +706,8 @@ async def _api_user_prompt_detail(request: web.Request, name: str, scope: str) -
             # for a redacted copy.
             lossy = True
             description = ""
+        # A UTF-16 or UTF-32 file names its re-save reason, as its listing row does.
+        description = wide_bom_reason(raw) or description
         return (
             raw.decode("utf-8", errors="replace"),
             # From the validated bytes, NOT by reopening the path: the gate
@@ -1004,8 +1007,8 @@ async def _api_prompt_write(request: web.Request) -> web.Response:
             status=409,
         )
     if err == "busy":
-        # Every check passed, but another process held the prompt file open at
-        # the final rename (Windows refuses to replace an open file). Nothing
+        # Another process held the prompt file open (Windows refuses to replace
+        # an open file, and to open one held with no sharing at all). Nothing
         # was written, and the same save can succeed once that handle closes,
         # so this is a retryable 503, not the security refusal below.
         _refuse(op, "error", "prompt_busy", name=name, scope=scope)

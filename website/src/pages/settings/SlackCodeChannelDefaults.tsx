@@ -7,9 +7,10 @@
  */
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, Bot, Folder, FolderGit2, Info, ShieldCheck } from 'lucide-react'
+import { AlertTriangle, Bot, Folder, FolderGit2, ShieldCheck } from 'lucide-react'
 import { Trans } from 'react-i18next'
 import SimpleSelect from '../../components/SimpleSelect'
+import InfoTip from '../../components/InfoTip'
 import ErrorNotice from '../../components/ErrorNotice'
 import FolderConfigModal from '../../components/FolderConfigModal'
 import { invalidateFoldersWhenIdle } from '../../api/chatFoldersWrite'
@@ -22,8 +23,9 @@ import { EFFORT_LEVELS, effortLabel } from '../../lib/effort'
 import { Field, INHERIT_MODEL, ModelField } from '../../components/crew/crewFields'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { i18nT } from '../../i18n/t'
-import { compareText } from '../../i18n/format'
-import { APPROVAL_MODES, slackCodeDraftFrom, type SlackCodeDraft } from './slackCodeDraft'
+import { compareText, joinSentences } from '../../i18n/format'
+import { APPROVAL_MODES, conductorModeFromEarlierKey, slackCodeDraftFrom, type SlackCodeDraft } from './slackCodeDraft'
+import { SlackUnsavedMark } from './SlackUnsavedMark'
 
 const APPROVAL_LABEL_KEY: Record<string, string> = {
   ask: 'components.approvalModePicker.normal_label',
@@ -36,7 +38,7 @@ function approvalLabel(mode: string): string {
 }
 
 /** What the picked mode does. Normal reuses the dashboard picker's words; Reads
- *  and Trust have their own, because the picker's say "In this chat" and this
+ *  and Trust have their own, because the picker's say "This chat" and this
  *  page sets the defaults new code channels start with. */
 const APPROVAL_DESC_KEY: Record<string, string> = {
   ask: 'components.approvalModePicker.normal_desc',
@@ -106,9 +108,11 @@ function PreviewRow({ icon, label, value, source }: { icon: React.ReactNode; lab
   )
 }
 
-export default function SlackCodeChannelDefaults({ data, draft, onChange, readOnly }: {
+export default function SlackCodeChannelDefaults({ data, draft, saved, onChange, readOnly }: {
   data: SlackConfigData
   draft: SlackCodeDraft
+  /** The slice as saved: a pick that differs from it is marked "Not saved yet". */
+  saved: SlackCodeDraft
   onChange: (patch: Partial<SlackCodeDraft>) => void
   readOnly: boolean
 }) {
@@ -157,12 +161,12 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
   // page's Behavior section. Pinned by config.local.json: the server's
   // (overlay-applied) value, never a draft kept from before the pin; unreadable:
   // off, as the bind and the save read it (fail-closed, as for the helper-agents
-  // switch); otherwise the draft, which is on while the switch was never chosen
-  // and the earlier code-channel key is on. The preview and the picker read this
-  // one value.
+  // switch); otherwise the draft, or the earlier code-channel key while the
+  // switch was never chosen: new code channels follow that key, though the
+  // switch reads off. The preview and the picker read this one value.
   const conductorValue = conductorOverlay === 'pinned'
     ? data.code_channel_defaults?.conductor_mode === true
-    : conductorOverlay === 'unreadable' ? false : draft.conductorMode
+    : conductorOverlay === 'unreadable' ? false : draft.conductorMode || conductorModeFromEarlierKey(data)
   const conductorOn = conductorModeOffered && conductorValue
   const conductorAgent = data.code_channel_conductor_agent ?? ''
 
@@ -280,9 +284,9 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
   return (
     <>
             <div className="mt-4 rounded-lg border border-border bg-bg-elevated p-4 flex flex-col gap-4" data-testid="slack-code-defaults">
-              <div>
+              <div className="flex items-center gap-1.5">
                 <div className="text-[13px] font-semibold text-text">{i18nT('pages.settings.slackPanel.slackCode.defaults_title')}</div>
-                <div className="text-[12px] text-muted mt-0.5">{i18nT('pages.settings.slackPanel.slackCode.defaults_desc')}</div>
+                <InfoTip text={i18nT('pages.settings.slackPanel.slackCode.defaults_desc')} placement="top" />
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 {/* Full width: its default row names the folder AND the agent it
@@ -304,6 +308,7 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                     disabled={readOnly}
                     aria-label={i18nT('pages.settings.slackPanel.slackCode.folder')}
                   />
+                  {draft.folder !== saved.folder && <SlackUnsavedMark />}
                 </Field>
                 </div>
                 {/* Display only, full width above the agent it concerns: a conductor
@@ -332,8 +337,13 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                     disabled={readOnly || conductorOn}
                     aria-label={i18nT('pages.settings.slackPanel.slackCode.agent')}
                   />
+                  {draft.agent !== saved.agent && <SlackUnsavedMark />}
                 </Field>
-                <ModelField options={modelOptions} value={draft.model} onChange={v => onChange({ model: v })} disabled={readOnly} hint={i18nT('pages.settings.slackPanel.slackCode.model_hint')} />
+                {/* ModelField has no slot under its picker, so the mark sits in one grid cell with it. */}
+                <div className="flex flex-col gap-1.5">
+                  <ModelField options={modelOptions} value={draft.model} onChange={v => onChange({ model: v })} disabled={readOnly} hint={i18nT('pages.settings.slackPanel.slackCode.model_hint')} />
+                  {draft.model !== saved.model && <SlackUnsavedMark />}
+                </div>
                 <Field label={i18nT('pages.kiroCrewAgentsPage.reasoning_effort')} hint={i18nT('pages.settings.slackPanel.slackCode.effort_hint')}>
                   <SimpleSelect
                     options={[...EFFORT_LEVELS]}
@@ -343,6 +353,7 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                     disabled={readOnly}
                     aria-label={i18nT('pages.kiroCrewAgentsPage.edit_reasoning_effort')}
                   />
+                  {draft.effort !== saved.effort && <SlackUnsavedMark />}
                 </Field>
                 <Field
                   label={i18nT('components.approvalModePicker.approval_mode')}
@@ -358,6 +369,7 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                     disabled={readOnly}
                     aria-label={i18nT('components.approvalModePicker.approval_mode')}
                   />
+                  {draft.approval !== saved.approval && <SlackUnsavedMark />}
                 </Field>
               </div>
               {draft.approval === 'trust' && (
@@ -395,7 +407,16 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
 
               {/* What a new code channel will actually run with. */}
               <div className="rounded-md border border-border bg-bg px-3 py-2.5 flex flex-col gap-1.5" data-testid="slack-code-preview">
-                <div className="text-[11px] uppercase tracking-wider text-muted font-medium">{i18nT('pages.settings.slackPanel.slackCode.preview_title')}</div>
+                <div className="flex items-center gap-1.5">
+                  <div className="text-[11px] uppercase tracking-wider text-muted font-medium">{i18nT('pages.settings.slackPanel.slackCode.preview_title')}</div>
+                  <InfoTip
+                    text={joinSentences([
+                      i18nT('pages.settings.slackPanel.slackCode.resolution_agent'),
+                      i18nT('pages.settings.slackPanel.slackCode.resolution_project'),
+                    ])}
+                    placement="top"
+                  />
+                </div>
                 <PreviewRow icon={<Folder size={12} />} label={i18nT('pages.settings.slackPanel.slackCode.preview_folder')}
                   value={(!savedFolderMissing && folderPath) || i18nT('pages.settings.slackPanel.slackCode.preview_unfiled')}
                   source={!draft.folder && autoInfo && !autoAmbiguous && !savedFolderMissing ? sourceLabel('auto') : undefined} />
@@ -414,13 +435,6 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                 <PreviewRow icon={<ShieldCheck size={12} />} label={i18nT('components.approvalModePicker.approval_mode')}
                   value={approvalLabel(draft.approval)}
                   source={sourceLabel(draft.approval !== 'ask' ? 'default' : 'builtin')} />
-              </div>
-              <div className="flex items-start gap-2 text-[12px] text-muted">
-                <Info size={12} className="flex-none mt-0.5" />
-                <ul className="m-0 p-0 list-none flex flex-col gap-0.5">
-                  <li>{i18nT('pages.settings.slackPanel.slackCode.resolution_agent')}</li>
-                  <li>{i18nT('pages.settings.slackPanel.slackCode.resolution_project')}</li>
-                </ul>
               </div>
             </div>
           {creatingFolder && (
@@ -442,6 +456,7 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                 const created = await api.createChatFolder(d.name, undefined, {
                   project_dir: d.projectDir || undefined,
                   default_agent: d.defaultAgent || undefined,
+                  chat_expiry_hours: d.chatExpiryHours.trim() ? Number(d.chatExpiryHours) : undefined,
                   color: d.color || undefined,
                   icon: d.icon || undefined,
                   tags: d.tags.length > 0 ? d.tags : undefined,

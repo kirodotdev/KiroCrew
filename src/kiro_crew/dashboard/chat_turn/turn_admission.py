@@ -19,10 +19,12 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
     tighten_live_slot_memory_mode,
 )
+from kiro_crew.dashboard.crew_api_app_turn import grant_of, runs_listed_bot
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
 )
+from kiro_crew.dashboard.harness_project_config_notice import surface_harness_project_config
 from kiro_crew.dashboard.project_mcp_cards import (
     offer_cards_for_refused_start,
     offer_project_mcp_cards,
@@ -32,15 +34,15 @@ from kiro_crew.dashboard.state import durable_row_count
 from kiro_crew.llm_helpers import _billing_stats
 from kiro_crew.members import DM_SLOT_MODE, is_dispatchable_member_name, member_lifecycle
 from kiro_crew.platform import redact_log_via_context
+from kiro_crew.prompt_segments import SOURCE_USER, SegmentedPrompt, segments_of
 from kiro_crew.quick_prompts import QUICK_PROMPTS, user_quick_prompt
+from kiro_crew.session_context_scope import allocation_kwargs as _context_scope_allocation_kwargs
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
-        ACP_BACKEND_KIRO,
         MAX_PROMPT_BYTES,
         KiroCrewConfig,
         ResolvedBindings,
-        Routing,
         SessionBusyError,
         _AppAgentNotLoaded,
         _MemoryUnavailable,
@@ -58,7 +60,6 @@ if TYPE_CHECKING:
         reproject_claimed_session,
         resolve_agent_bindings,
         resolve_session_agent_bindings,
-        routing_for,
         save_slot_off_loop,
         sel,
         slot_switch_session_lock,
@@ -127,7 +128,10 @@ if TYPE_CHECKING:
         _begin_local_turn_marker,
         _local_turn_generation_for,
     )
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _steer_segment_cut
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _notice_segment_cut,
+        _steer_segment_cut,
+    )
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (
         _fallback_turn_project,
         _notice_seed_declined,
@@ -182,38 +186,21 @@ def _require_current_binding(turn, *, project_may_be_staged: bool = False) -> No
 def _check_owner(turn) -> tuple[str | None, str]:
     """The refusal of an app-owned turn (None when it may run) and the launch copy it runs as.
 
-    The copy's name is empty unless the turn runs on kiro-cli.
+    The copy's name is empty unless the turn runs on kiro-cli
+    (``apps.agent_launch.app_agent_launch_plan``, the plan an app's agent turn takes).
     """
     # Only kiro-cli and KAS launch the app's named spec; checked first,
     # since the name check below means nothing on another backend.
-    from kiro_crew.apps.agent_launch import AppAgentLaunchError, publish_app_agent_launch
-    from kiro_crew.apps.manager import (
-        app_agent_backend_refusal,
-        app_agent_launch_refusal,
-        app_command_agent_refusal,
-    )
+    from kiro_crew.apps.agent_launch import app_agent_launch_plan
+    from kiro_crew.apps.manager import app_agent_backend_refusal
 
-    _owner_backend = turn._owner_backend
-    _owner_host_allowed = turn._owner_host_allowed
-    owner_agent = turn.owner_agent
-    owner_app = turn.owner_app
-    if not _owner_host_allowed:
-        return app_agent_backend_refusal(owner_app), ""
+    if not turn._owner_host_allowed:
+        return app_agent_backend_refusal(turn.owner_app), ""
     # Reads the user-level specs. No checkout is consulted: on both allowed
     # backends the turn runs the app's registered file, never a checkout's
-    # same-named spec (apps.manager.app_command_agent_refusal).
-    refused = app_command_agent_refusal(owner_app, owner_agent)
-    if refused:
-        return refused, ""
-    if _owner_backend == ACP_BACKEND_KIRO:
-        try:
-            launch = publish_app_agent_launch(owner_app, owner_agent)
-        except AppAgentLaunchError as exc:
-            return app_agent_launch_refusal(owner_app, exc.detail), ""
-        # kiro-cli reads no checkout spec for the copy's name: it runs from the
-        # empty launch directory (apps.agent_launch.launch_process_cwd).
-        return None, launch
-    return None, ""
+    # same-named spec (apps.manager.app_command_agent_refusal); kiro-cli runs it as
+    # the copy, from the empty launch directory (apps.agent_launch.launch_process_cwd).
+    return app_agent_launch_plan(turn.owner_app, turn.owner_agent, turn._owner_backend)
 
 
 def _channels_judging_turn(turn, slot) -> tuple[str, ...]:
@@ -281,6 +268,19 @@ def _refuse_channel_turn(slot, operation: str) -> None:
     )
 
 
+def _retire_discord_option_selects(session_key: str) -> None:
+    """Retire the Discord option menus this session posted, as a new turn does.
+
+    A Discord answer's select menus are tied to the session's latest question,
+    and a dashboard turn on a session bound to Discord moves it on just as a
+    Discord turn does (``DiscordRenderer.__init__``).
+    """
+    from kiro_crew.discord.renderer import retire_option_selects
+    from kiro_crew.messaging.renderer import session_provenance_tag
+
+    retire_option_selects(session_provenance_tag(session_key))
+
+
 def _release_dispatch_lock(turn) -> None:
     _dispatch_lock = turn._dispatch_lock
     if turn._dispatch_lock_held:
@@ -342,6 +342,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # compare-and-clears only an identity this turn actually published, so a
     # successor's key is never wiped.
     slot._active_turn_session_key = session_key
+    # The hold guard pins a write to the TRANSCRIPT authorized at enqueue, which
+    # is not the session key: an unbound channel slot resolves a phantom one.
+    slot._active_turn_history_key = slot_history_key(slot)
 
     if slot.mode == DM_SLOT_MODE and not is_dispatchable_member_name(slot.agent):
         logger.warning(
@@ -502,7 +505,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             return _Flow.END
 
     try:
-        cfg = KiroCrewConfig.load()
+        cfg = await asyncio.to_thread(KiroCrewConfig.load)
         loaded_cfg = cfg
         provider_name = cfg.agent.provider
         turn.provider_name = provider_name
@@ -629,8 +632,18 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         return _Flow.END
     # An app's session never runs as a Bot, whichever route stamped the name and
     # whether or not a record already names it. Refused here, before the store is
-    # attached or a record is written.
-    if _refuse_app_bot_turn(slot, bindings):
+    # attached or a record is written. The one exception: a session of a local grant
+    # that may run this Bot.
+    if _refuse_app_bot_turn(
+        slot, bindings, granted=await runs_listed_bot(slot, bindings, loaded_cfg)
+    ):
+        return _Flow.END
+    # A local grant's session starts only on an engine that asks for every tool call.
+    from kiro_crew.dashboard import crew_api_grant_engine as _grant_engine
+
+    if await _grant_engine.refuse_turn(
+        state, slot, session_key, loaded_cfg, _retire_app_agent_session
+    ):
         return _Flow.END
     # A session a palette command opened to run as its app's OWN agent runs the
     # app's registered spec and nothing else. Refuse the turn -- before any
@@ -661,9 +674,9 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     if app_agent_binding_applies(slot):
         _owner_backend = await _app_agent_turn_backend(state, session_key, loaded_cfg)
         turn._owner_backend = _owner_backend
-        _owner_host_allowed = (
-            _owner_backend is not None and routing_for(_owner_backend) is Routing.AGENT_SPEC
-        )
+        from kiro_crew.apps.agent_launch import app_agent_backend_allowed
+
+        _owner_host_allowed = app_agent_backend_allowed(_owner_backend)
         turn._owner_host_allowed = _owner_host_allowed
 
         refusal, _app_launch_agent = await asyncio.to_thread(_check_owner, turn)
@@ -839,7 +852,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             turn.execution_context = execution_context
             bindings.execution_context = tightened_execution
         # The member id is settled: the Bot list reads this turn as that Bot's.
-        from kiro_crew.dashboard import running_bot_turns
+        from kiro_crew import running_bot_turns
 
         running_bot_turns.begin(turn, execution_context)
         # A crewmate's conductor chat and each of its workers take the
@@ -944,17 +957,19 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # started on; when that differs from what the slot inherits now, queue the
     # same reset a model pick queues. The consume below runs it with
     # ``skip_if_busy``, so a turn another surface is streaming on the session is
-    # never cut: the flag stays armed and lands at a later consume. An empty
-    # stamp is unknown, not stale, and is left alone. An engine fallback moves
-    # the live session without moving its stamp, so it triggers nothing here:
-    # the session stays on the engine's model until its next fresh start.
+    # never cut: the flag stays armed and lands at a later consume. A chat's
+    # empty stamp means its session was allocated with no model, on Auto, and it
+    # takes the same reset. The stamp names only the start model, so a session
+    # Auto or an in-place pick had already put on the inherited model restarts
+    # once too, as one with a recorded start model does. An engine fallback
+    # moves the live session without moving its stamp, so it triggers nothing
+    # here: the session stays on the engine's model until its next fresh start.
     _inherited = default_model or ("" if slot.model else agent_model)
     if _inherited:
         _live_key = effective_session_key(slot)
         _stamped = state.sessions.allocation_requested_model(_live_key)
         if (
             isinstance(_stamped, str)
-            and _stamped
             and _stamped != _inherited
             and state.sessions.get_provider(_live_key) is not None
         ):
@@ -963,7 +978,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 "resetting it onto the new model",
                 slot.key,
                 _inherited,
-                _stamped,
+                _stamped or "Auto",
             )
             arm_model_switch_reset(state, slot)
     # A slot created on a harness whose live session runs another one takes the
@@ -1043,6 +1058,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         **_overlay_mark,
         **_app_allocation_kwargs(slot),
         **_slot_backend_allocation_kwargs(slot),
+        **_context_scope_allocation_kwargs(slot),
     )
     if _app_launch_agent:
         # An app-owned kiro-cli turn asks kiro-cli for the app's launch copy;
@@ -1091,10 +1107,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         else not state.sessions.resumable_hint(session_key)
     )
     if _starts_fresh and not is_slash and not _message_rewritten_before_build(message):
+        # The build ranks only the user segment of a message its producer marked as
+        # partly context (``_turn_build_prompt``), so that is the text embedded early.
+        _own = [text for source, text in segments_of(message) if source == SOURCE_USER]
         await _prewarm_startup_query(
             state,
             slot,
-            message,
+            _own[0] if len(_own) == 1 else message,
             memory_store=memory_store,
             execution_context=execution_context,
             prefetch_memory=True,
@@ -1316,10 +1335,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # app's launch copy and nothing else: the pre-claim read may have chosen
     # another backend, so this turn passed the bare name, which kiro-cli would
     # resolve project-first.
+    from kiro_crew.apps.agent_launch import app_agent_runs_as_copy
+
     _claimed_off_spec = app_agent_binding_applies(slot) and (
         not _app_agent_host_allowed(client)
         or (
-            _provider_backend(client) == ACP_BACKEND_KIRO
+            app_agent_runs_as_copy(_provider_backend(client))
             and not _runs_app_agent_launch(client, _app_launch_agent)
         )
     )
@@ -1359,6 +1380,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # arm above (app + agent names, several variants, some embedding another
         # formatter's message), which a token cannot localize without losing it.
         slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
+        return _Flow.END
+    if _grant_engine.refuse_claimed(slot, session_key, client):
+        needs_session_reset = True
+        turn.needs_session_reset = needs_session_reset
         return _Flow.END
     # This turn holds the session now: the launch copy's skills and prompt are read
     # from the app's registered file, and every other turn of the key reads by name.
@@ -1477,6 +1502,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         await deliver_kas_telemetry_note(state, client)
         await _notice_seed_declined(state, slot, client)
         await _notice_unresolved_control_plane(state, slot, client)
+        await surface_harness_project_config(state, slot, client)
         _notice_crew_left_out_mcp(state, slot, client)
         await _notice_unread_prompt_file(state, slot, client, turn)
         await offer_project_mcp_cards(
@@ -1549,6 +1575,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry
         await expire_slack_options(state, session_key)
+    # Retired only now that this turn holds the session: a Discord turn that was
+    # still answering while this one waited for the lease can post menus as it
+    # ends, and this turn supersedes them too. Every admitted turn, an expanded
+    # saved prompt's included.
+    _retire_discord_option_selects(session_key)
     # Publish the live inner AcpClient onto the slot so a concurrent request
     # (the dashboard steer handler) can reach the running session's client
     # to inject a mid-turn steer. Cleared in _turn_release_handles (chat_turn/turn_entry.py).
@@ -1591,6 +1622,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # segment at the steer boundary (see _steer_segment_cut). Same
     # lifecycle as _acp_client.
     slot._steer_segment_cut = functools.partial(_steer_segment_cut, turn)
+    # The cut a session notice makes while the reply goes on (_notice_segment_cut).
+    slot._notice_segment_cut = functools.partial(_notice_segment_cut, turn)
     withheld_pin = await _settle_session_model(
         slot,
         client,
@@ -1655,6 +1688,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # After the take, because the walk starts from the log this one supersedes:
         # the predecessor named here is exactly the one this entry will cite.
         _creator_key = _crew_log_inherited_parent(slot, _crew_log_edge.sid)
+    from kiro_crew.kas_record_retirement import minted_session
+
     crew_log_emit.on_session_opened(
         _crew_log_sid,
         agent=slot.agent or "",
@@ -1691,6 +1726,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         # unit for a reader to find.
         previous_sid=_crew_log_edge.sid,
         previous_undecided=_crew_log_edge.undecided,
+        # The key this turn acquired its session under (the slot's effective session
+        # key), which a linked tab's ledger callers are keyed by; the slot carry joins it.
+        session_key=session_key,
+        minted=minted_session(client, _crew_log_sid),
     )
     agent_label = kiro_agent or slot.agent or "default"
     # The label states what the session RUNS on, so a withheld pin reports the
@@ -1743,10 +1782,15 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # after a grant went away clears any policy an earlier turn stored.
     state.sessions.set_approval_policy(
         session_key,
-        _persistable_session_policy(
-            slot,
-            state.is_yolo_active()
-            and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+        # A local grant's session stores none: its turn takes no auto-approval.
+        (
+            ""
+            if grant_of(slot)
+            else _persistable_session_policy(
+                slot,
+                state.is_yolo_active()
+                and state.yolo_reaches(slot, channel_origin=turn._directive_channel_origin),
+            )
         ),
     )
 
@@ -1847,6 +1891,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         if _status == "ok":
             prompt_expanded = True
             turn.prompt_expanded = prompt_expanded
+            if isinstance(message, SegmentedPrompt):
+                # A package's prompt body: context, but the typed words.
+                turn._mention_typed_words = "".join(
+                    text for source, text in message.segments if source == SOURCE_USER
+                )
             sel().log_tool_invocation(
                 session_key=session_key,
                 agent=slot.agent or "kirocrew",
@@ -1856,7 +1905,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 outcome="ok",
                 metadata={"mention": original.split()[0], "slot": slot.key},
             )
-        elif _status in ("blocked", "too_large"):
+        elif _status in ("blocked", "too_large", "wrong_encoding"):
             sel().log_tool_invocation(
                 session_key=session_key,
                 agent=slot.agent or "kirocrew",
@@ -1866,13 +1915,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 outcome=_status,
                 metadata={"mention": original.split()[0], "slot": slot.key},
             )
-            label = (
-                "sensitive path"
-                if _status == "blocked"
-                else f"size limit ({MAX_PROMPT_BYTES // 1000}KB)"
-            )
-            slot.append("system", f"Prompt blocked — {label}.", "msg msg-info")
-            state.push_slots_update()
+            if _status != "wrong_encoding":  # that refusal's line came back as the chip
+                label = (
+                    "sensitive path"
+                    if _status == "blocked"
+                    else f"size limit ({MAX_PROMPT_BYTES // 1000}KB)"
+                )
+                slot.append("system", f"Prompt blocked — {label}.", "msg msg-info")
+                state.push_slots_update()
             # Append-only the session's log (flag-gated, fail-soft). This gate
             # returns before the normal emit block in _turn_dispatch_gates, so without
             # these two calls a refused expansion would leave the accepted turn with no entry at

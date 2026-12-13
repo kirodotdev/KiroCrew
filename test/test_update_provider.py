@@ -478,9 +478,7 @@ class TestUpdatePinsCommandFields:
             )
 
 
-# ---------------------------------------------------------------------------
 # Helpers for mocking asyncio subprocesses
-# ---------------------------------------------------------------------------
 
 
 def _stream(data: bytes) -> asyncio.StreamReader:
@@ -650,7 +648,7 @@ class TestCommandProviderNoShellAndTimeout:
         ):
             result = await p.check()
         assert result.error == "check_command timed out"
-        proc.kill.assert_called_once()
+        proc.kill.assert_not_called()  # the tree kill worked; no racing pid kill
         _fake_process_tree.assert_awaited_once()
         assert _fake_process_tree.await_args.args[0] == proc.pid
         proc.communicate.assert_called_once()
@@ -695,7 +693,7 @@ class TestCommandProviderNoShellAndTimeout:
             patch("asyncio.wait_for", _wait_for_raising(asyncio.TimeoutError())),
         ):
             assert await p.apply() is False
-        proc.kill.assert_called_once()
+        proc.kill.assert_not_called()  # the tree kill worked; no racing pid kill
         _fake_process_tree.assert_awaited_once()
         assert _fake_process_tree.await_args.args[0] == proc.pid
         proc.communicate.assert_called_once()

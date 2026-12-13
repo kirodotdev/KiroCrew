@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { RefreshCw, Ellipsis, ChevronRight, Columns2, Hash, WrapText, FoldVertical, Maximize2, Minimize2, ExternalLink, BookOpen, BookmarkPlus, Camera, Check, Component, FileDiff, Folders } from 'lucide-react'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
@@ -14,6 +14,7 @@ import { isEmbeddedPane } from '../lib/embedded'
 import { isElectron } from '../lib/electron'
 import { REMOTE_EDITORS, remoteEditorUrl } from '../utils/remoteEditorUrl'
 import Clickable from './Clickable'
+import { OverlayPortal, useCloseWhenCrewHidden } from './overlayRoot'
 import FilePathMenu, { revealOrOpen, useRevealLabel, useCanOpenFile, useCanReveal } from './FilePathMenu'
 import { useFileArtifactState, useFileKnowledgeState, type ReportError } from './useMarkdownPanelFileState'
 
@@ -284,8 +285,8 @@ const menuRowCls = 'flex items-center gap-2 w-full min-w-0 overflow-hidden px-3 
 
 /**
  * The in-dashboard app page the file under the ⋯ menu can be opened in, or
- * `null` when there is none to offer. Which page, and why only a natively routed
- * enabled one qualifies, is `pathOpenerTarget`'s rule.
+ * `null` when there is none to offer. Which page qualifies, a builtin's natively
+ * routed one or an installed app's declared one, is `pathOpenerTarget`'s rule.
  *
  * Costs no request: `useInstalledApps` observes the shell's own `['apps']`
  * query, which the sidebar fetches on every dashboard load.
@@ -295,7 +296,7 @@ function usePathOpenerTarget(): PathOpenerTarget | null {
   return useMemo(() => pathOpenerTarget(apps), [apps])
 }
 
-export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDisabled, refreshTitle, onFullscreen, fullscreen, onPopout, popoutDisabled, onSnapshot, snapshotting, wordWrap, onToggleWordWrap, lineNums, onToggleLineNums, collapseUnchanged, onToggleCollapseUnchanged, diffSplit, onToggleDiffSplit, diffView, onToggleDiffView, railOpen, onToggleRail, onDownload, onPrint }: {
+export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDisabled, refreshTitle, onFullscreen, fullscreen, onPopout, popoutDisabled, onSnapshot, snapshotting, wordWrap, onToggleWordWrap, lineNums, onToggleLineNums, collapseUnchanged, onToggleCollapseUnchanged, diffSplit, onToggleDiffSplit, diffView, onToggleDiffView, railOpen, onToggleRail, onDownload, onPrint, portal = true }: {
   filePath: string; content: string
   /** Where a failed row action (add to knowledge, promote, snapshot, save,
    *  download, open/reveal, an app-contributed row's dispatch) is reported: the
@@ -331,12 +332,40 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
   diffView?: boolean; onToggleDiffView?: () => void
   /** The file-browser toggle, as a menu row where the header has no room for it. */
   railOpen?: boolean; onToggleRail?: () => void
+  /** Render the menu in the overlay root (default). The full-screen header
+   *  passes false so the menu stays inside its modal dialog. */
+  portal?: boolean
   /** Snapshot the file's artifact (saves first when dirty — parent owns that
    *  logic). Entry renders only when the file is already an artifact. */
   onSnapshot?: () => void; snapshotting?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  // Holds no input, so a Crew switch closes it like a click outside (components/overlayRoot).
+  useCloseWhenCrewHidden(open, useCallback(() => setOpen(false), []))
+  // The side panel's copy is portalled so the panel's bounds cannot clip it
+  // (#46780); the full-screen header passes portal={false} and keeps the menu
+  // inside its modal dialog. Viewport position: right-aligned under the trigger.
+  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null)
+  const measureAnchor = useCallback(() => {
+    const el = ref.current
+    // A trigger hidden with its panel (display:none) or unmounted closes the menu.
+    if (!el || el.checkVisibility?.() === false) { setOpen(false); return }
+    const r = el.getBoundingClientRect()
+    const next = { top: r.bottom + 4, right: document.documentElement.clientWidth - r.right }
+    setAnchor(prev => (prev?.top === next.top && prev.right === next.right ? prev : next))
+  }, [])
+  // Re-measured every frame while open: a panel slide or a tab switch moves or
+  // hides the trigger without a scroll or resize event.
+  useEffect(() => {
+    if (!open || !portal) return
+    let frame = window.requestAnimationFrame(function tick() {
+      measureAnchor()
+      frame = window.requestAnimationFrame(tick)
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [open, portal, measureAnchor])
+  const wrapMenu = (menu: ReactNode) => (portal ? <OverlayPortal>{menu}</OverlayPortal> : menu)
   // Keyboard operability (WAI-ARIA menu pattern): roving focus across the
   // items on open, ArrowUp/Down + Home/End, Escape/Tab closes and returns
   // focus to the trigger. Shared hook with StyledSelect/AgentSelector.
@@ -406,9 +435,13 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
       artifactResetAdd()
     }
   }, [open, knowledgeReset, artifactResetAdd])
+  // The menu is portalled out of `ref`, so it needs its own containment check.
   useEffect(() => {
     if (!open) return
-    const handler = (e: MouseEvent) => { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false) }
+    const handler = (e: MouseEvent) => {
+      const t = e.target as Node
+      if (ref.current && !ref.current.contains(t) && !listRef.current?.contains(t)) setOpen(false)
+    }
     document.addEventListener('mousedown', handler)
     return () => document.removeEventListener('mousedown', handler)
   }, [open])
@@ -416,11 +449,13 @@ export function OverflowMenu({ filePath, content, onError, onRefresh, refreshDis
   const canAddToKnowledge = knowledge.formats && knowledge.formats.includes(ext)
   return (
     <div ref={ref} className="relative">
-      <button ref={triggerRef} data-testid="markdown-panel-more-options" aria-label={i18nT('components.markdownPanel.more_options')} aria-haspopup="menu" aria-expanded={open} className={barIconBtn(open)} onClick={() => setOpen(!open)}>
+      <button ref={triggerRef} data-testid="markdown-panel-more-options" aria-label={i18nT('components.markdownPanel.more_options')} aria-haspopup="menu" aria-expanded={open} className={barIconBtn(open)} onClick={() => { if (!open && portal) measureAnchor(); setOpen(!open) }}>
         <Ellipsis size={15} />
       </button>
-      {open && (
-        <div ref={listRef} role="menu" tabIndex={-1} onKeyDown={onListKeyDown} className="absolute right-0 top-full mt-1 z-50 rounded-lg bg-bg-elevated border border-border shadow-lg py-1 min-w-[180px] w-max max-w-[min(420px,calc(100vw-2rem))]">
+      {open && (anchor || !portal) && wrapMenu(
+        <div ref={listRef} role="menu" tabIndex={-1} onKeyDown={onListKeyDown}
+          style={portal ? anchor ?? undefined : undefined}
+          className={`${portal ? 'fixed' : 'absolute right-0 top-full mt-1'} z-50 rounded-lg bg-bg-elevated border border-border shadow-lg py-1 min-w-[180px] w-max max-w-[min(420px,calc(100vw-2rem))]`}>
           {onRefresh && (
             <button role="menuitem" data-option tabIndex={-1} className={`${menuRowCls} disabled:opacity-40`} disabled={refreshDisabled} title={refreshTitle} onClick={() => { onRefresh(); setOpen(false) }}>
               <RefreshCw size={14} className="lucide-inline" /> {i18nT('components.markdownPanel.refresh')}

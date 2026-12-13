@@ -115,7 +115,7 @@ class TestBatchGuardInPollLoop:
         transport, client = self._transport()
         received: list[str] = []
 
-        async def _receive(msg):
+        async def _receive(msg, **_kwargs):
             uid = msg.get("from_user_id")
             if uid == "u2":
                 raise RuntimeError("simulated per-message processing failure")

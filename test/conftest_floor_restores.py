@@ -1,7 +1,7 @@
 """What a test leaves running or rebound, retired or put back: background
 workers and loop leftovers joined before the pins lift, telemetry exporters, the
-logging globals, the hooks dispatcher, the adoption pin table's caches, and Windows
-proactor finalizers.
+logging globals, the hooks dispatcher, the adoption pin table's caches, a truststore
+injection into ``ssl``, and Windows proactor finalizers.
 
 Part of the rootdir ``conftest.py``'s host-mutation floor. That file loads this module by
 path and binds the names it needs, so pytest registers every fixture and hook here as
@@ -78,7 +78,10 @@ def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":
     alone, its ``mkdir`` lands after the test, under the next test's home. Joined here
     for the reason on :func:`_join_telemetry_consent_worker`, and the per-build
     "already started" set is emptied so one test's build does not silence the next
-    test's prewarm. The module is looked up, never imported, so a run that does not
+    test's prewarm. The tag prune's thread carries the same name and is joined too;
+    its "one prune at a time" flag and the "linked cache logged once" flag go back
+    to False, so a prune or a log line one test reached does not silence the next
+    test's. The module is looked up, never imported, so a run that does not
     spawn the engine pays nothing. Each thread gets *join_secs* (the conftest passes
     its own ``_EXECUTOR_JOIN_SECS``, which tests patch there); one still alive after
     that is RETURNED as the failure to raise after the yield.
@@ -93,6 +96,8 @@ def _join_node_compile_prewarm(join_secs: float) -> "BaseException | None":
         worker.join(join_secs)
     with mod._prewarm_lock:
         mod._prewarm_started.clear()
+        mod._prune_running = False
+        mod._linked_cache_logged = False
     still_alive = [t.name for t in workers if t.is_alive()]
     if not still_alive:
         return None
@@ -139,7 +144,16 @@ def _retire_crew_log_eager_fold() -> "BaseException | None":
     it, which is worse than the leak it reports. The caller raises it after the ``yield``
     instead, beside :func:`_refuse_a_resolved_real_default_home`, which is the established
     place for "this test left damage".
+
+    The background primes are waited out FIRST, on their own module: a prime imports the
+    eager module as its first step, on its own thread (``slot_prime._run``), so while a
+    worker's first prime runs, that module is absent or half imported here and the drain
+    inside ``retire_for_tests`` is unreachable.
     """
+    primes = sys.modules.get("kiro_crew.crew_log.slot_prime")
+    reset_primes = getattr(primes, "reset_for_tests", None)
+    if reset_primes is not None:
+        reset_primes()
     mod = sys.modules.get("kiro_crew.crew_log.eager")
     retire = getattr(mod, "retire_for_tests", None)
     if retire is None:
@@ -407,6 +421,52 @@ def _no_leaked_embed_evictor():
     )
 
 
+# ── a truststore injection into ssl is lifted before every test ───────
+
+
+def _lift_truststore_injection() -> None:
+    """Put the standard library's ``ssl.SSLContext`` back when ``truststore`` replaced it.
+
+    Importing ``kiro_crew.cli``, ``kiro_crew.__main__`` or ``kiro_crew.mcp_gateway.gatewayd``
+    runs the TLS prelude (``_ssl_compat._ensure_ssl_certs``), and on macOS that calls
+    ``truststore.inject_into_ssl()``: ``ssl.SSLContext`` and ``urllib3.util.ssl_.SSLContext``
+    name truststore's subclass from then on. Production runs the prelude at each entry point
+    before it imports anything that binds the class. A pytest worker runs it whenever
+    collection or a test first imports one of those modules, and a module imported before
+    that keeps the class it bound: ``botocore.httpsession`` binds ``SSLContext`` at import.
+    Every context that module then builds is a standard-library instance whose ``options``
+    setter calls ``super(SSLContext, SSLContext).options.__set__`` with ``SSLContext``
+    looked up in ``ssl``'s globals. That name is truststore's subclass, whose parent is the
+    very class that setter belongs to, so the setter calls itself until ``RecursionError``.
+    macOS shard 3 hit exactly that: ``test_bedrock_kb_credential_stall.py`` imports
+    ``boto3`` (through ``bedrock_kb``) before ``test_cli_agent_validate.py`` imports the
+    CLI, so every botocore client ``test_decisions_impl_sagemaker.py`` built failed, on
+    both workers. A TLS server built in process after the injection fails another way:
+    truststore verifies the peer inside ``wrap_socket``, which a listening socket has not
+    got.
+
+    The target is the standard library's class, not what the test inherited, because the
+    injection usually happens during collection and every test then inherits it. It runs
+    from ``pytest_runtest_setup``, before any of the item's fixtures, so a module- or
+    session-scoped fixture is built on the same class as the test. Where nothing imported
+    ``truststore`` (every platform but macOS) it is one dictionary lookup.
+
+    Restored rather than blamed, for the reason the CWD restore gives: the injection is
+    the intended side effect of importing an entry point, and production makes it once and
+    never undoes it. truststore's own ``extract_from_ssl()`` undoes exactly what
+    ``inject_into_ssl()`` set. ``_ssl_compat``'s record that it injected is left as it
+    is, so a later import or ``_ensure_ssl_certs()`` call does not inject again; a test of
+    the injection itself pins that record and a fake ``truststore``.
+    """
+    truststore = sys.modules.get("truststore")
+    injected = getattr(truststore, "SSLContext", None)
+    if injected is None:
+        return
+    bindings = (sys.modules.get("ssl"), sys.modules.get("urllib3.util.ssl_"))
+    if any(getattr(module, "SSLContext", None) is injected for module in bindings):
+        truststore.extract_from_ssl()
+
+
 # ── the logging record factory goes back after every test ─────────────
 
 
@@ -633,7 +693,7 @@ _BOOT_WIRED_GLOBALS: tuple[tuple[str, str], ...] = (
     # state (or its ``sessions``), so the last state a worker built -- usually a
     # ``MagicMock``-backed one, with every call it recorded -- lived until the next
     # test built another: up to ~300 MiB for the 2,000-slot scale tests.
-    ("kiro_crew.acp.chat_runtime_sharing", "_tree_root_reader"),
+    ("kiro_crew.acp.chat_runtime_sharing", "_tree_placement_reader"),
     # The FACADE, not ``subagent_parts.agent_policy``: ``_facade_compose`` rebinds the
     # composed setter and reader onto ``kiro_crew.subagent``'s globals, so that is the
     # dict ``set_parent_project_resolver`` writes. The part module's copy stays ``None``.
@@ -674,6 +734,8 @@ _ADOPTION_PIN_CACHES: tuple[tuple[str, str], ...] = (
     ("kiro_crew.apps.builtin_adoption_pins", "load_adoption_pins"),
     # The agent-tool deny universe, which holds the tools a pin row froze.
     ("kiro_crew.apps.app_agent_tools", "shipped_tools"),
+    # The host grants a pin row froze, the relay refusal among them; after the table.
+    ("kiro_crew.apps.builtin_host_grants", "_read_frozen_host_grants"),
 )
 
 

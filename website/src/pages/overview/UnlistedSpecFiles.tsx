@@ -4,6 +4,7 @@ import { FileWarning, Trash2 } from 'lucide-react'
 import { api, ApiError } from '../../api/client'
 import { Btn, PanelSectionHeader } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import TruncatedText from '../../components/TruncatedText'
 import { useConfirm } from '../../components/ConfirmDialog'
 import { parseErrorCode } from '../../utils/errorReport'
 import { errMessage } from '../../utils/thunkError'
@@ -86,7 +87,7 @@ export default function UnlistedSpecFiles({ entries, folder, onReferenced, class
         <div key={e.filename} className="flex items-start gap-2 px-2 py-1.5">
           <FileWarning className="lucide-inline mt-0.5 shrink-0 text-muted" aria-hidden />
           <div className="min-w-0 flex-1">
-            <code className="block truncate font-mono text-[12px] text-text" title={e.filename}>{e.filename}</code>
+            <TruncatedText full={e.filename} className="block font-mono text-[12px] text-text" />
             <span className="block text-[11px] text-muted">{reasonText(e)}</span>
             {e.deletable
               ? (

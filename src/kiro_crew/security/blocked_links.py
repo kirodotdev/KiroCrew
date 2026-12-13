@@ -36,12 +36,12 @@ from collections.abc import Iterator
 from urllib.parse import unquote_plus
 
 from .exfil import (
+    _MAX_URL_DECODE_PASSES,
     _URL_SCAN_RE,
     _exfil_exempt_hosts,
     _flagged_url_span,
     _log_operator_list_use,
 )
-from .exfil_url_rules import _MAX_URL_DECODE_PASSES
 from .redaction import redact_credentials
 from .redaction_switch import always_scan
 

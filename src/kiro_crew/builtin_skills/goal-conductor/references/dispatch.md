@@ -23,6 +23,8 @@ and the sidebar (or, for a lost seed, the session) before dispatching again.
 
 **A file the person gave you travels as its path, as your prompt's send-files rule says.** A pasted screenshot shows up as `[image: <name>] <absolute path>`; copy that path into the seed or `session_send` message.
 
+**A skill the person names travels as its name.** Your skills are not your worker's, so a skill you cannot load yourself may still be one it loads. Here the brief is the seed, and `work_dispatch` passes its `agent` and `backend` on to `session_create`. When the user names a skill you cannot load yourself, ask worker_capabilities for it before you answer, with the same agent and backend you will give session_create (its name as the query; if nothing matches, one word of the name). When the answer shows your worker can load that skill, name it in the brief as the answer names it, or as the user did when the answer shows no name, pass on unchanged what the user said about how to use it, and write none of its content yourself: the worker loads it. When it says it could not read the skills, ask again once. Otherwise tell the user what the answer says. Never write a substitute.
+
 **A `pr_checks` seed says how the pull request is opened.** Tell the worker to open it non-draft — `gh pr create` without `--draft` — or to run `gh pr ready` before it reports done. A completion claim that arrives on a draft whose checks have not finished costs a whole verify cycle that answers `refused`, which you surface to the user rather than retry.
 
 **A `pr_checks` seed may name the PR procedure.** The worker gets no per-message
@@ -31,6 +33,8 @@ worker will open a pull request, you can add one line to the seed: it may
 read `<crew-home>/skills/kirocrew-dev/kirocrew-prepare-pr/SKILL.md` (`<crew-home>` is
 `KIROCREW_HOME` when set, else `~/.kiro/crew`) and follow its loop to drive
 the PR to review-ready. Optional — the worker's own method is fine too.
+
+**A seed's length is the worker's wait.** The worker starts only when your `work_dispatch` call is written, and that step takes about 8 seconds for a seed of 500 characters, 21 for 2,000 and 40 for 4,000. So a seed is a short summary. Details that already exist as a file (a report, a plan, an ask the person saved) are named by their absolute path and the worker is told to open it; they are never typed again, and typing them into another field saves nothing. What only you know is still written, kept short: the person's words, the outcome that makes the work correct, the acceptance and the budget. A seed still opens with `budget: <N>m` and still tells the worker to report with `work_report`. What the worker's own prompt, memory and lessons carry stays out.
 
 **A seed relies on the worker's own rules.** `kirocrew-worker` and a Bot's worker already carry the coding rules (smallest complete change, no unasked-for code, one test for new logic where the repo has tests, end the report with what was skipped) and the five-line first report (Ask, State, Items with acceptance, Not doing, Risks, then keep going; skipped on an item of `budget: 15m` or less that opens no pull request). A seed for any other agent states both.
 

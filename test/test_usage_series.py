@@ -322,6 +322,47 @@ class TestLoadRows:
 
         assert [r.channel for r in scan.rows] == ["telegram", "cron", "dashboard", ""]
 
+    def test_a_bots_own_chat_and_its_workers_read_as_bot(self, tmp_path, monkeypatch):
+        shard_dir = _patch_shards(monkeypatch, tmp_path)
+        _write_shard(
+            shard_dir,
+            _day(),
+            [
+                # A Bot's own chat on its private store, and a V1 one under the
+                # session-map spelling: telemetry reads both as unrecognised.
+                _record(_stamp(), slot="member-ops.memory-member-ops-1a2b", agent="x"),
+                _record(_stamp(), slot="dashboard:member-ops", agent="x"),
+                # A reply thread on a Bot chat message.
+                _record(_stamp(), slot="thread:member-ops:m-17", agent="x"),
+                # A worker the Bot opened: an ordinary chat slot on the worker agent.
+                _record(_stamp(), slot="chat-41-1700000000", agent="kirocrew-mate-worker"),
+                _record(_stamp(), slot="chat-42-1700000000", agent="kirocrew-mate-conductor"),
+                # A person's own chat and a reply thread on it stay where they were.
+                _record(_stamp(), slot="chat-7-1700000000", agent="kirocrew"),
+                _record(_stamp(), slot="thread:chat-7-1700000000:m-3", agent="kirocrew"),
+                # A sub-agent a worker started stays a sub-agent fragment.
+                _record(_stamp(), slot="subagent:run-1", agent="kirocrew-mate-worker"),
+                # No key: a Bot agent still names the Bot; any other stays unattributed.
+                _record(_stamp(), slot="", agent="kirocrew-mate-worker"),
+                _record(_stamp(), slot="", agent="kirocrew"),
+            ],
+        )
+
+        scan = load_rows()
+
+        assert [r.channel for r in scan.rows] == [
+            "bot",
+            "bot",
+            "bot",
+            "bot",
+            "bot",
+            "dashboard",
+            "thread",
+            "subagent",
+            "bot",
+            "",
+        ]
+
     def test_retained_strings_are_clipped_at_the_field_bound(self, tmp_path, monkeypatch):
         shard_dir = _patch_shards(monkeypatch, tmp_path)
         long = "a" * (series_mod.MAX_FIELD_CHARS + 50)

@@ -2,9 +2,10 @@
 
 Both kiro-cli and claude-agent-acp expose a per-session "effort" (a.k.a.
 thinking depth) knob, but only on reasoning-capable models — Claude
-Fable/Opus/Sonnet, Claude Haiku 5.5 and later, and the recent GPT-5.x models.  This module is the single
-source of truth for the valid levels and the model-capability check so the
-CLI, dashboard handlers, providers, and config loader all agree.
+Fable/Opus/Sonnet, Claude Haiku 5.5 and later, Amazon Ergo, and the recent
+GPT-5.x models.  This module is the single source of truth for the valid
+levels and the model-capability check so the CLI, dashboard handlers,
+providers, and config loader all agree.
 
 Stdlib-only and import-light on purpose — it is imported from hot paths
 (``providers/acp.py``, ``dashboard/chat_handlers.py``) and must not create
@@ -18,7 +19,7 @@ References:
   currently not available on <model>" for those that don't (deepseek, minimax,
   glm, qwen, auto). Per-model defaults live in ``~/.kiro/settings/cli.json`` →
   ``chat.modelDefaults.<model>.<key>.effort`` where ``<key>`` is
-  ``output_config`` for Claude models and ``reasoning`` for GPT models.
+  ``output_config`` for Claude models and ``reasoning`` for GPT and Ergo models.
 - claude-agent-acp ``buildConfigOptions``: effort options come from each
   model's ``supportedEffortLevels``; recommended default ``xhigh`` then ``high``.
 """
@@ -93,9 +94,9 @@ def model_supports_effort(model: str | None) -> bool:
     """True when *model* accepts a reasoning-effort level.
 
     Effort is available on Claude Fable/Opus/Sonnet, Claude Haiku 5.5 and later,
-    and the GPT-5.x models (verified against kiro-cli over ACP).  Haiku before
-    5.5, Nova, and the other third-party models (deepseek, minimax, glm, qwen)
-    do not support it;
+    the GPT-5.x models and Amazon Ergo (verified against kiro-cli over ACP).
+    Haiku before 5.5, Nova, and the other third-party models (deepseek,
+    minimax, glm, qwen) do not support it;
     ``"auto"``/``None`` cannot either (kiro-cli errors "Effort configuration is
     currently not available on auto" until a concrete model is selected).
 
@@ -131,28 +132,30 @@ def model_supports_effort(model: str | None) -> bool:
             return declared
     except Exception:
         pass  # fall back to the heuristic
-    return "opus" in m or "sonnet" in m or "fable" in m or "gpt" in m
+    return "opus" in m or "sonnet" in m or "fable" in m or "gpt" in m or "ergo" in m
 
 
 # kiro-cli persists per-model effort under a family-specific sub-key in
 # ``chat.modelDefaults.<model>``: Claude models use ``output_config``, GPT
 # models use ``reasoning`` (verified against ~/.kiro/settings/cli.json written
-# by kiro 2.13).  Writing the wrong key is silently ignored by kiro, so a
+# by kiro 2.13), and so does Ergo (its Kiro model schema puts effort under
+# ``reasoning``).  Writing the wrong key is silently ignored by kiro, so a
 # GPT model's effort would survive a live ``/effort`` push but be dropped on the
 # next spawn.  The overlay helpers in ``providers/acp_cli_overlay.py`` resolve the key here.
-_EFFORT_KEY_GPT = "reasoning"
+_EFFORT_KEY_REASONING = "reasoning"
 _EFFORT_KEY_DEFAULT = "output_config"
 
 
 def effort_settings_key(model: str | None) -> str:
     """Return the cli.json sub-key kiro uses for *model*'s effort default.
 
-    ``"reasoning"`` for GPT models, ``"output_config"`` for everything else
-    (Claude Opus/Sonnet/Fable).  Used by the kiro workspace overlay so the
+    ``"reasoning"`` for GPT and Ergo models, ``"output_config"`` for everything
+    else (Claude Opus/Sonnet/Fable).  Used by the kiro workspace overlay so the
     written key matches what kiro-cli reads back at spawn.
     """
-    if model and "gpt" in model.lower():
-        return _EFFORT_KEY_GPT
+    m = (model or "").lower()
+    if "gpt" in m or "ergo" in m:
+        return _EFFORT_KEY_REASONING
     return _EFFORT_KEY_DEFAULT
 
 

@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import json
+import threading
 from unittest import mock
 
 import pytest
 
-from kiro_crew import memory_edit, memory_record_metadata, memory_stores
+from kiro_crew import (
+    memory_edit,
+    memory_record_meaning,
+    memory_record_metadata,
+    memory_schema,
+    memory_stores,
+)
 from kiro_crew.config import loader
 from kiro_crew.vector_memory import VectorMemoryStore, create_member_database, open_member_database
 
@@ -945,9 +952,9 @@ def record_reads(monkeypatch):
         counts["metadata"] += 1
         return real_metadata(db, record_id)
 
-    def record(row):
+    def record(row, facets=None):
         counts["fingerprint"] += 1
-        return real_record(row)
+        return real_record(row, facets)
 
     monkeypatch.setattr(memory_record_metadata, "get_record_metadata", metadata)
     monkeypatch.setattr(memory_edit, "_record", record)
@@ -1118,3 +1125,147 @@ def test_an_unpaged_read_still_assembles_every_record(store, record_reads):
 
     assert len(rows) == RECORDS and all(row is not None for row in rows)
     assert reads == {"metadata": RECORDS, "fingerprint": RECORDS}
+
+
+@pytest.mark.parametrize("axis", ["scope", "surface", "crew", "session_key"])
+def test_a_facet_only_write_moves_the_record_revision(store, axis):
+    """A stamp that changes only a facet axis makes a revision held before it stale."""
+    if store._lineage != memory_schema.LINEAGE_CREW:
+        pytest.skip("facet axes are stamped on the crew lineage only")
+    store.set_semantic(
+        "user.language",
+        "Chinese",
+        1.0,
+        "user_explicit",
+        facets=memory_schema.MemoryFacets(**{axis: "a"}),
+    )
+    before = memory_edit.list_records(store, {})["entries"][0]
+    assert memory_edit.list_records(store, {})["entries"][0]["revision"] == before["revision"]
+
+    # A model reaffirming the owner's value: the value write is skipped, the stamp is not.
+    store.set_semantic(
+        "user.language",
+        "Chinese",
+        1.0,
+        "consolidation",
+        facets=memory_schema.MemoryFacets(**{axis: "b"}),
+    )
+    after = memory_edit.list_records(store, {})["entries"][0]
+
+    assert (
+        store.db.execute(
+            f"SELECT {axis} FROM memory_items WHERE id = 'key:user.language'"
+        ).fetchone()[0]
+        == "b"
+    )
+    assert after["revision"] != before["revision"]
+    assert set(after) == set(before)
+
+
+def test_the_memory_page_searches_build_and_score_rows_without_the_store_lock(store, monkeypatch):
+    """The list, the graph's word search and both meaning searches read on a snapshot of
+    their own, so a write or a recall on the same store does not wait for them."""
+    seed(store, count=3)
+    assert store._readers.enabled
+    held: list[tuple[str, bool]] = []
+    real_summary, real_scores = memory_edit._summary, memory_record_meaning.score_rows
+
+    def summary(*args, **kwargs):
+        held.append(("summary", store._db_lock.held_by_current_thread()))
+        return real_summary(*args, **kwargs)
+
+    def scores(*args, **kwargs):
+        held.append(("scores", store._db_lock.held_by_current_thread()))
+        return real_scores(*args, **kwargs)
+
+    monkeypatch.setattr(memory_edit, "_summary", summary)
+    monkeypatch.setattr(memory_record_meaning, "score_rows", scores)
+    monkeypatch.setattr(memory_record_meaning, "embed_query", lambda store, words: [1.0, 0.0])
+    assert memory_edit.list_records(store, {"q": "email"}, sort="key", facets=True)["total"] == 3
+    assert memory_edit.list_records(store, {"q": "email"}, meaning=True, weak=True)["total"] == 4
+    assert memory_edit.matching_scores(store, {"q": "email"}, meaning=True)[1]
+    assert memory_edit._word_matches(store, "language") == {"user.language": 1.0}
+    assert {name for name, _ in held} == {"summary", "scores"}
+    assert not any(locked for _, locked in held)
+
+
+def test_a_write_as_the_page_snapshot_opens_is_listed_and_not_kept(store, monkeypatch):
+    """A commit between the two change counts can be in the snapshot or not, so the
+    summaries read on it are not kept under either count."""
+    seed(store, count=3)
+    real = memory_edit._changes
+    wrote: list[bool] = []
+
+    def changes(st):
+        found = real(st)
+        if not wrote:
+            wrote.append(True)
+            assert store.set_semantic("user.zeta", "late", 1.0, "user_explicit") is None
+        return found
+
+    monkeypatch.setattr(memory_edit, "_changes", changes)
+    body = memory_edit.list_records(store, {}, sort="key", limit=100)
+    assert "user.zeta" in [entry["id"] for entry in body["entries"]]
+    assert not memory_edit._SUMMARY_CACHE
+
+
+def _hold_page_pass(store) -> tuple[threading.Thread, threading.Event]:
+    """Another page pass on *store*, held open until the returned event is set."""
+    inside, release = threading.Event(), threading.Event()
+
+    def other_pass():
+        with memory_edit._page_pass(store):
+            inside.set()
+            if not release.wait(30):
+                raise TimeoutError("the test never released the held pass")
+
+    holder = threading.Thread(target=other_pass, daemon=True)
+    holder.start()
+    assert inside.wait(30)
+    return holder, release
+
+
+def test_a_page_pass_waits_for_another_on_its_store_and_a_write_does_not(store):
+    """Two page passes side by side only slow each other down, so the second waits
+    for the first; a write to the store waits for neither."""
+    seed(store, count=3)
+    holder, release = _hold_page_pass(store)
+    finished = threading.Event()
+    totals: list[int] = []
+
+    def listing():
+        totals.append(memory_edit.list_records(store, {}, sort="key")["total"])
+        finished.set()
+
+    lister = threading.Thread(target=listing, daemon=True)
+    try:
+        lister.start()
+        assert store.set_semantic("user.zeta", "late", 1.0, "user_explicit") is None
+        assert not finished.wait(0.5)
+    finally:
+        release.set()
+        holder.join(30)
+    assert finished.wait(30)
+    assert totals == [5]
+
+
+def test_a_page_pass_under_the_store_lock_does_not_wait_for_another(store):
+    """A refresh or bulk edit reads a box's word matches under the store lock; waiting
+    there for a pass that then waits for the lock would never finish."""
+    seed(store, count=3)
+    holder, release = _hold_page_pass(store)
+    done = threading.Event()
+    found: list[dict] = []
+
+    def under_the_lock():
+        with store._db_lock:
+            found.append(memory_edit._word_matches(store, "language"))
+        done.set()
+
+    threading.Thread(target=under_the_lock, daemon=True).start()
+    try:
+        assert done.wait(30)
+        assert found == [{"user.language": 1.0}]
+    finally:
+        release.set()
+        holder.join(30)

@@ -11,6 +11,7 @@ removed -- so every reader gets the same answer.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -255,7 +256,7 @@ async def test_first_send_on_a_resumed_pruned_crewmate_chat_is_admitted(
     from kiro_crew.dashboard import chat_handlers
 
     key = "dashboard:old-chat"
-    stored = _seed_pruned_chat(key)
+    stored = await asyncio.to_thread(_seed_pruned_chat, key)
     assert ec.read_session_execution(key).selection_kind == "template"
     state = _turn_state(tmp_path, monkeypatch)
     assert "old-chat" not in state._slots

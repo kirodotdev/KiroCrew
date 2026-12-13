@@ -105,8 +105,20 @@ or control that run through their tools.
 
 If the member's memory is missing, damaged or archived, the run stops rather
 than switching to Global memory. Restore the member's memory before retrying.
-Private execution needs the supported Linux/WSL namespace sandbox or macOS outer
-Seatbelt sandbox; turning the sandbox off is not a recovery path.
+
+## Who can start one
+
+You, from a chat or the dashboard. The workflow routes refuse an app, and every cron
+job or subagent the app owns. A script cron an app registered that calls
+`/api/workflows/run` gets `403 dashboard_user_required`, with an error that says an
+app-owned caller cannot use the workflow routes.
+
+An app can run only the workflows it ships, as itself. It lists their ids in
+`permissions.workflows` and starts them through `ctx.workflows`. The install trust
+prompt lists those ids, and accepting it approves them. An id that a later update
+adds waits for your approval on the app's page. Their steps run under the app's own limits and get none of
+Kiro Crew's own tools. The app can read and cancel only the runs it started. See the
+[App Kit API reference](https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/api-reference.md#workflows-ctxworkflows).
 
 ## Related docs
 

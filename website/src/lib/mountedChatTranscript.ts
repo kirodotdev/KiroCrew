@@ -1,9 +1,9 @@
 /** Whether a ChatPage is rendering the active slot's transcript in this window.
  *
  * `chat.activeSlot` keeps its value after the user leaves the chat routes, so
- * on an app page it names a session nobody sees. An app's ChatPanel, Papyrus's
- * co-author panel and the artifact companion mount ChatPage on a non-chat
- * route, and there the active slot IS on screen. Each mounted transcript holds
+ * on an app page it names a session nobody sees. An app's ChatPanel and the
+ * artifact companion mount ChatPage on a non-chat route, and there the active
+ * slot IS on screen. Each mounted transcript holds
  * one entry, so the unread gate can tell the two cases apart.
  *
  * A transcript counts only while its root element can be seen: an app that
@@ -11,6 +11,8 @@
  * time) does not put its session on screen. Visibility is read when the gate
  * asks, so a panel the app reveals or hides later is counted as it is then.
  */
+
+import { registerModuleStateReset } from './moduleStateReset'
 
 const holds = new Set<{ el: Element | null }>()
 
@@ -35,3 +37,9 @@ export function isChatTranscriptMounted(): boolean {
   for (const hold of holds) if (isRendered(hold.el)) return true
   return false
 }
+
+/** Test seam: no transcript holds the mount, as at load. */
+export function __resetMountedChatTranscriptForTests(): void {
+  holds.clear()
+}
+registerModuleStateReset(__resetMountedChatTranscriptForTests)

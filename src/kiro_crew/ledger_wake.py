@@ -29,7 +29,7 @@ import math
 import os
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
@@ -265,6 +265,65 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
     read as looping has its stall wake SUPPRESSED, which an uncertain answer must not
     do -- the same rule :func:`worker_running` keeps.
     """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: _loop_can_fire(loop) or _monitor_can_fire(loop),
+    )
+
+
+def _monitor_can_fire(loop: Any) -> bool:
+    """Whether *loop* is an active structured monitor (``monitor_watch``) with budget left.
+
+    A structured monitor is always bounded, but by ``monitor.budgets`` (its runtime
+    budget is mandatory), not by the prompt loop's ``max_cycles`` and
+    ``max_runtime_secs``, which it leaves at zero, so :func:`_loop_can_fire` reads it
+    as unbounded. Budget left is the controller's own stop rule
+    (``monitor_budget_reason``); a settled watch (``outcome`` set) and one held on an
+    approval wake nobody. Anything unreadable answers False.
+    """
+    try:
+        from kiro_crew.autonudge_service.model import is_structured_monitor_loop
+        from kiro_crew.monitoring.decision import monitor_budget_reason
+
+        if getattr(loop, "active", False) is not True or not is_structured_monitor_loop(loop):
+            return False
+        if getattr(loop, "approval_stalled", False):
+            return False
+        monitor = loop.monitor
+        return monitor.outcome is None and not monitor_budget_reason(monitor, now=time.time())
+    except Exception:
+        logger.debug("wake gate: monitor state unreadable", exc_info=True)
+        return False
+
+
+def worker_loop_will_fire(nudge_service: Any, session_key: str) -> bool:
+    """Whether *session_key*'s session holds an ACTIVE loop whose next tick fires a turn.
+
+    :func:`worker_looping` less a structured monitor and a loop in its person-wait
+    hold. A structured monitor fires a turn only when its probe has something to
+    report, so a wake that skipped on it would skip the worker's check-ins. A
+    work-ledger watch holds (``_holds_for_person_wait``, ``waiting_on_person``) while
+    every open item waits on a person and nothing moved since its last turn. A held
+    tick fires no turn and the hold has no bound of its own, yet
+    :func:`worker_looping` still counts the loop, on purpose: the worker it shelters
+    stays unflaggable and the crew row keeps reading it as work. A gateway wake that
+    skips only while a loop will fire again (``goal_reminder._monitor_loop_drives``)
+    reads this one. Judged per loop, so a held patrol under one key spelling does not
+    hide a loop that will fire under another.
+
+    Anything unreadable answers False, the same direction :func:`worker_looping`
+    takes, so such a wake runs as it would with no loop.
+    """
+    return _any_loop(
+        nudge_service,
+        session_key,
+        lambda loop: _loop_can_fire(loop) and not getattr(loop, "waiting_on_person", False),
+    )
+
+
+def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]) -> bool:
+    """Whether a loop under one of *session_key*'s spellings satisfies *fires*."""
     if nudge_service is None or not session_key:
         return False
     getter = getattr(nudge_service, "get_by_slot", None)
@@ -276,8 +335,36 @@ def worker_looping(nudge_service: Any, session_key: str) -> bool:
         except Exception:
             logger.debug("wake gate: loop lookup failed for %s", candidate, exc_info=True)
             return False
-        if loop is not None and _loop_can_fire(loop):
+        if loop is not None and fires(loop):
             return True
+    return False
+
+
+def worker_loop_failing(nudge_service: Any, session_key: str) -> bool:
+    """Whether one of *session_key*'s active loops has failed its recent turns.
+
+    A loop whose turns fail still counts as looping until it stands down, yet it
+    wakes a worker that does nothing. The quiet-floor check
+    (:mod:`kiro_crew.probes.ledger_floor_check`) spends the conductor's turn on it.
+    Anything unreadable answers True: here the dangerous direction is False, which
+    lets the check stay quiet.
+    """
+    if nudge_service is None or not session_key:
+        return False
+    getter = getattr(nudge_service, "get_by_slot", None)
+    if not callable(getter):
+        return True
+    try:
+        for candidate in _loop_keys(session_key):
+            loop = getter(candidate)
+            if loop is not None and getattr(loop, "active", False) is True:
+                if (getattr(loop, "consecutive_failed_cycles", 0) or 0) > 0 or (
+                    getattr(loop, "consecutive_start_failures", 0) or 0
+                ) > 0:
+                    return True
+    except Exception:
+        logger.debug("wake gate: loop failure lookup failed for %s", session_key, exc_info=True)
+        return True
     return False
 
 
@@ -428,15 +515,20 @@ def cause_token(status: str | None, reason: str | None) -> str:
 
 
 def previous_report(events: list[Any], index: int) -> Any:
-    """The newest WORKER report before ``events[index]``, or ``None``.
+    """The newest report before ``events[index]`` since the item's last ``bind``, or ``None``.
 
     The conductor's own writes (``decision``, ``verdict``, ``ask``) are skipped: they
     are things the conductor already knows, so a worker saying the same wait on
-    either side of one has still said nothing new.
+    either side of one has still said nothing new. A ``bind`` ends the search: it
+    starts a new worker's run (a bind needs a released item), and that worker's first
+    wait is news even when the worker before it said the same.
     """
     for prior in reversed(events[:index]):
-        if (getattr(prior, "kind", "") or "").strip() in WORKER_EVENT_KINDS:
+        kind = (getattr(prior, "kind", "") or "").strip()
+        if kind in WORKER_EVENT_KINDS:
             return prior
+        if kind == "bind":
+            return None
     return None
 
 
@@ -794,7 +886,13 @@ def wake_brief(*, item_id: str, status: str) -> str:
     return f"[work-ledger wake] item={item_id} status={status or '(unset)'}"
 
 
-def stall_brief(*, item_id: str, status: str | None) -> str:
+def stall_brief(
+    *,
+    item_id: str,
+    status: str | None,
+    closed: bool = False,
+    background_launch_secs: float | None = None,
+) -> str:
     """Text for a SILENCE wake, marked as such.
 
     A different shape from :func:`wake_brief` because it says the opposite thing:
@@ -802,9 +900,36 @@ def stall_brief(*, item_id: str, status: str | None) -> str:
     longer running". A conductor that could not tell them apart would go looking
     for a report that does not exist.
 
-    Structural only, for the reason :func:`wake_brief` gives.
+    ``worker=`` says which silence it is: the session is gone (``closed``) or still
+    open with no turn (``idle``). For an idle worker, *background_launch_secs* is how
+    long ago its harness last launched work that runs on after the turn (a
+    backgrounded command), so a conductor can tell a worker parked on its own
+    command from one that died. It is the newest launch, not proof the work is still
+    running: the harness reports no end. Text only; it never decides whether this
+    wake fires.
+
+    Structural only, for the reason :func:`wake_brief` gives. The launch's own
+    description is left out for the same reason: it is the command the worker ran.
     """
-    return f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+    text = f"[work-ledger wake] item={item_id} reason=stall last_status={status or '(none yet)'}"
+    if closed:
+        return f"{text} worker=closed"
+    text = f"{text} worker=idle"
+    if background_launch_secs is not None and math.isfinite(background_launch_secs):
+        minutes = max(0, int(background_launch_secs // 60))
+        text = f"{text} background_launched={minutes}m_ago"
+    return text
+
+
+def recheck_brief(*, item_id: str) -> str:
+    """Text for a ``pending`` acceptance whose recheck time has come.
+
+    Neither a report nor a silence: the conductor's own ``pending`` verdict named a
+    ``pending_wake_at``, and the patrol reached it. ``status=done`` sends the conductor
+    to ``accept_eval`` for the item (:data:`WAKE_READ_POINTER`). Structural only, for
+    the reason :func:`wake_brief` gives.
+    """
+    return f"[work-ledger wake] item={item_id} reason=recheck_due status=done"
 
 
 def undelivered_wake_brief(*, item_id: str, tool: str) -> str:

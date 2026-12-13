@@ -14,7 +14,7 @@ import logging
 from typing import TYPE_CHECKING, Callable
 
 from kiro_crew import memory_recall_filters as recall_filters
-from kiro_crew import memory_v2
+from kiro_crew import memory_usage, memory_v2
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE, enter_work_phase
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
@@ -149,31 +149,27 @@ def recall(
         else None
     )
     enter_work_phase("search")
-    query = _RecallQuery(vector, generation, signature, filters)
+
+    def attempt(query: _RecallQuery) -> dict:
+        # Each attempt reads eligibility afresh and shares those reads only within itself.
+        with recall_filters.eligibility_share(store):
+            return store._recall_once(
+                query_text,
+                cap=cap,
+                project_dir=project_dir,
+                query=query,
+                keep=keep,
+                conversation_id=conversation_id,
+                session_affinity=session_affinity,
+                recency_boost=recency_boost,
+            )
+
     try:
-        return store._recall_once(
-            query_text,
-            cap=cap,
-            project_dir=project_dir,
-            query=query,
-            keep=keep,
-            conversation_id=conversation_id,
-            session_affinity=session_affinity,
-            recency_boost=recency_boost,
-        )
+        return attempt(_RecallQuery(vector, generation, signature, filters))
     except _RecallSpaceChanged:
         # No inference on the retry, even when the first inference failed.
         # Keyword ranking cannot mix vector spaces during another switch.
-        return store._recall_once(
-            query_text,
-            cap=cap,
-            project_dir=project_dir,
-            query=_RecallQuery(None, None, None, filters),
-            keep=keep,
-            conversation_id=conversation_id,
-            session_affinity=session_affinity,
-            recency_boost=recency_boost,
-        )
+        return attempt(_RecallQuery(None, None, None, filters))
 
 
 def recall_once(
@@ -195,6 +191,7 @@ def recall_once(
     from kiro_crew import memory_recall
     from kiro_crew.memory_recall import (
         bound_recall_payload,
+        context_line_head,
         recall_evidence,
         v2_operating_point,
     )
@@ -233,14 +230,32 @@ def recall_once(
     query_embedding = query.vector
     # Embed the original question once; lexical scoring uses its topic
     # terms so CJK question endings cannot suppress known facts.
-    query_text = " ".join(sorted(memory_recall.recall_terms(query_text)))
+    terms = memory_recall.recall_terms(query_text)
+    # The V1 fact scan and lesson ranking fold stored text with ``str.lower()``
+    # and V1's keyword episode search with SQLite ``LIKE``, so a word those folds
+    # spell apart from its term ("Straße") would never match itself there. Those
+    # three also get each such word as the question spells it, after every term,
+    # so a five-word keyword window still holds the same terms.
+    # shortcut: once a question has five or more terms that window holds no
+    # spelling, so there V1's keyword episode search still misses such a word;
+    # upgrade if that search reads more words or folds case itself.
+    spellings = memory_recall.recall_spellings(query_text)
+    query_text = " ".join(sorted(terms))
+    spelled_text = " ".join(
+        [query_text, *sorted(word for words in spellings.values() for word in words)]
+    )
     with recall_filters.as_of_scope(filters):
         if filters is not None and not filters.wants("fact"):
             facts = []
         elif store.algorithm_version == "v2":
             facts = store._semantic_candidates_v2(query_text, recall_query=query)
+            if not query_text:
+                # A question with no recall term is still a request, but an empty
+                # term string is the fact read's no-request path, which keeps every
+                # fact: keep only the ones its evidence admits.
+                facts = [fact for fact in facts if fact["retrieval"]["admitted"]]
         else:
-            facts = store._semantic_candidates_v1(query_text, recall_query=query)
+            facts = store._semantic_candidates_v1(spelled_text, recall_query=query)
         # A date filter narrows a ranked list, so look further down it first.
         episodic_limit = store._episodic_limit * (4 if filters is not None and filters.timed else 1)
         episodes = (
@@ -248,7 +263,7 @@ def recall_once(
             if filters is not None and not filters.wants("episode")
             else store.search_episodic(
                 query_embedding=query_embedding,
-                query_text=query_text,
+                query_text=query_text if store.algorithm_version == "v2" else spelled_text,
                 limit=episodic_limit,
                 relevance_filter=True,
                 recall_query=query,
@@ -289,17 +304,17 @@ def recall_once(
         remaining = budget
         for row in rows:
             truncated = False
-            display_id = row["id"]
+            head = context_line_head(row, episodic=episodic)
             if episodic:
                 body = row["text"][: _episodic_search.EPISODIC_BLOCK_TEXT_CHARS]
             else:
                 body = f"{store._fact_label(row)}: {memory_v2.visible_json(row['value_json'])}"
-            line = f"[memory:{display_id}] {body}\n"
+            line = f"{head}{body}\n"
             if len(line) > remaining:
                 # V2 admitted this evidence already. Preserve one bounded,
                 # locatable snippet when its full text alone exceeds this
                 # section's share rather than silently dropping the row.
-                framing = len(f"[memory:{display_id}] \n")
+                framing = len(f"{head}\n")
                 available = remaining - framing
                 marker = "… [truncated]"
                 if available < 32 or available <= len(marker):
@@ -309,7 +324,7 @@ def recall_once(
                     value = memory_v2.visible_json(row["value_json"])
                     body = f"{label}: {value}"
                 body = body[: available - len(marker)] + marker
-                line = f"[memory:{display_id}] {body}\n"
+                line = f"{head}{body}\n"
                 truncated = True
             evidence = recall_evidence(row, body, episodic=episodic)
             if truncated:
@@ -323,13 +338,16 @@ def recall_once(
     # Recall is the only way a private store's or a non-default workspace's
     # lessons reach the model, so they stay in the payload.
     lessons_share = cap // 3
-    lessons = (
-        ""
-        if filters is not None and not filters.wants("lesson")
-        else store.get_lessons_context(
-            query_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+    # The lesson block notes its rows when it renders; they count only if the
+    # bounded payload below still carries the block.
+    with memory_usage.collect() as lesson_uses:
+        lessons = (
+            ""
+            if filters is not None and not filters.wants("lesson")
+            else store.get_lessons_context(
+                spelled_text, cap=lessons_share, project_dir=project_dir, recall_query=query
+            )
         )
-    )
     # Over the share means the one top-ranked lesson alone did not fit, so it
     # is shortened behind an in-text marker rather than dropped: an empty block
     # reads the same as "no lesson matched", exactly when the best match is the
@@ -365,10 +383,19 @@ def recall_once(
             "policy_revision": store.policy_revision,
             "lessons_context": lessons,
             "retrieval": retrieval(facts, episodes),
-            "lessons_count": store.count_lessons(),
+            # The total the lesson block's counts line uses, not every stored row.
+            "lessons_count": _lessons.count_session_lessons(store, project_dir),
         },
         context_cap=cap,
     )
     with store._db_lock:
         store._check_recall_query(query)
+    if store.algorithm_version == "v2":
+        # Noted only now: a space change above discards this answer for a retry,
+        # and only the rows the bounded payload returns were used.
+        evidence = result.get("retrieval") or {}
+        rows = [*(evidence.get("facts") or ()), *(evidence.get("episodes") or ())]
+        store._touch_last_accessed([row["id"] for row in rows if row.get("id")])
+        if result.get("lessons_context"):
+            memory_usage.replay(lesson_uses)
     return result

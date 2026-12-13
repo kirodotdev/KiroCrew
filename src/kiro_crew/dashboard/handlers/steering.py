@@ -33,13 +33,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import itertools
 import logging
 import os
 import re
 import stat
 import string
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
 from aiohttp import web
 
@@ -49,13 +50,13 @@ from kiro_crew.atomic_write import (
     open_access_control_source,
     pinned_parent_replace_supported,
 )
-from kiro_crew.context import steering_target_admissible
+from kiro_crew.context import steering_target_admissible, steering_target_refusal
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.frontmatter import STEERING_LOADER, set_frontmatter_fields, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
-from kiro_crew.platform_compat_links import strip_extended_length_prefix
+from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_length_prefix
 from kiro_crew.security import is_sensitive_path, is_sensitive_write_path
 from kiro_crew.slugs import slug_hash_fallback
 
@@ -72,6 +73,8 @@ logger = logging.getLogger(__name__)
 
 # Hard caps — keep the endpoints bounded regardless of what is on disk.
 STEERING_MAX_FILES = 500
+# Directory entries the listing walk reads per root, documents or not.
+STEERING_MAX_WALK_ENTRIES = 20_000
 STEERING_FILE_MAX_BYTES = 262_144  # 256 KiB per steering document
 
 # ``user`` → ~/.kiro/steering, ``workspace`` → <project>/.kiro/steering
@@ -350,6 +353,82 @@ def _head_meta(path: Path, within_root: Path, cap: int = 2048) -> dict[str, str]
     }
 
 
+def _sorted_entries(directory: str, limit: int) -> list[os.DirEntry[str]]:
+    """At most *limit* entries of *directory* in ``Path`` sort order; none if unreadable."""
+    try:
+        with os.scandir(directory) as it:
+            return sorted(itertools.islice(it, limit), key=lambda e: os.path.normcase(e.name))
+    except OSError:
+        return []
+
+
+def _is_real_dir(entry: os.DirEntry[str]) -> bool:
+    """Whether the walk may descend *entry*: a directory, and not a link or junction.
+
+    A link swapped in after this answer is still bounded by the walk's entry
+    budget, and every listed file passes the listing's own trust-base checks.
+    """
+    try:
+        if not entry.is_dir(follow_symlinks=False):
+            return False
+    except OSError:
+        return False
+    return not is_link_or_junction(entry.path)
+
+
+def _bounded_entries(directory: str, budget: int) -> tuple[list[os.DirEntry[str]], bool]:
+    """At most *budget* sorted entries of *directory*, and whether any were left out.
+
+    One entry past the budget is asked for, so a cut is told from an exact fit;
+    with no budget left the directory is not read and counts as cut.
+    """
+    if budget <= 0:
+        return [], True
+    entries = _sorted_entries(directory, budget + 1)
+    return entries[:budget], len(entries) > budget
+
+
+def _steering_candidates(
+    root: Path, done: Callable[[], bool], on_truncated: Callable[[], None]
+) -> Iterator[Path]:
+    """Lazily yield the ``*.md`` paths under *root*, in ``sorted(rglob)`` order.
+
+    The walk never descends a linked directory (a symlink, or a junction on
+    Windows, which ``rglob`` treats as a real directory there): a junction
+    pointing back at its own parent made the walk endless, holding a
+    discovery-pool worker. A leaf link to a file is still yielded, and so is a
+    directory whose own name matches, as ``rglob`` yielded it, for the caller's
+    admission checks to refuse. Depth-first over sorted entries, yielding an
+    entry before descending it, reproduces ``Path`` ordering. *done* is asked
+    before every step, so the walk stops the moment the caller's cap is met,
+    and at most :data:`STEERING_MAX_WALK_ENTRIES` entries are kept in all.
+    Past that budget no directory is read, the entries already gathered are
+    still yielded, and *on_truncated* is called once with a warning logged.
+    """
+    budget = STEERING_MAX_WALK_ENTRIES
+    truncated = False
+    pending = [str(root)]
+    stack: list[Iterator[os.DirEntry[str]]] = []
+    while (pending or stack) and not done():
+        if pending:
+            entries, cut = _bounded_entries(pending.pop(), budget)
+            budget -= len(entries)
+            stack.append(iter(entries))
+            if cut and not truncated:
+                truncated = True
+                logger.warning("steering walk stopped at %d entries", STEERING_MAX_WALK_ENTRIES)
+                on_truncated()
+            continue
+        entry = next(stack[-1], None)
+        if entry is None:
+            stack.pop()
+            continue
+        if os.path.normcase(entry.name).endswith(".md"):
+            yield Path(entry.path)
+        if _is_real_dir(entry):
+            pending.append(entry.path)
+
+
 def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
     """Blocking scan of both steering roots — run on the discovery pool.
 
@@ -361,16 +440,19 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
     (``""`` otherwise) and ``editable`` is False exactly for linked entries.
     ``readable`` is False for a link whose target is outside the link trust
     base: it is listed by name only, and its key does not resolve for read.
+    A root's ``truncated`` is True when its walk hit ``STEERING_MAX_WALK_ENTRIES``.
     """
     files: list[dict[str, Any]] = []
     roots: list[dict[str, Any]] = []
     for source, root in steering_roots(project_dir):
         exists = root.is_dir()
-        roots.append({
+        root_info: dict[str, Any] = {
             "source": source,
             "path": _redact_meta(_display_path(root)),
             "exists": exists,
-        })
+            "truncated": False,
+        }
+        roots.append(root_info)
         if not exists:
             continue
         base = _base_for(source, project_dir)
@@ -382,11 +464,11 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
             continue
         if not _contained(root, base_resolved):
             continue
-        try:
-            candidates = sorted(root.rglob("*.md"))
-        except OSError:
-            continue
-        for entry in candidates:
+        for entry in _steering_candidates(
+            root,
+            lambda: len(files) >= STEERING_MAX_FILES,
+            lambda: root_info.update(truncated=True),
+        ):
             if len(files) >= STEERING_MAX_FILES:
                 break
             if entry.name.startswith("."):
@@ -414,7 +496,9 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
                 # refuses to resolve for write (see resolve_steering_file),
                 # so the entry is not editable.
                 link_base = _link_trust_base(source, root, base_resolved)
-                if not steering_target_admissible(resolved, link_base):
+                refusal = steering_target_refusal(resolved, link_base)
+                if refusal is not None:
+                    logger.debug("steering document not admitted: reason=%s", refusal)
                     # kiro-cli follows a leaf link wherever it points, so a
                     # target outside the link trust base still loads. List the
                     # name so the tab does not under-report, but never open,
@@ -1135,9 +1219,14 @@ def _offload(fn: Any, *args: Any) -> Any:
 
 async def api_steering(request: web.Request) -> web.Response:
     """GET /api/steering — list the effective steering files (both roots)."""
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "steering.list")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     project_dir, project_state = active_project_state(state, _read_session_key(request))
-    # rglob + per-file stat/head-read over two roots is browser-triggerable
+    # A tree walk + per-file stat/head-read over two roots is browser-triggerable
     # blocking FS work: keep it off the event loop (same pool as /api/skills).
     result = await _offload(list_steering_blocking, project_dir)
     # Why there is no project, not just that there isn't one: the tab disables
@@ -1357,6 +1446,12 @@ def _project_precondition(
 
 async def api_steering_detail(request: web.Request) -> web.Response:
     """GET/PUT/DELETE /api/steering/{key} — read, update, or delete one file."""
+    if request.method == "GET":
+        from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+        owner_denied = await require_owner_for_dashboard_caller(request, "steering.read")
+        if owner_denied is not None:
+            return owner_denied
     state: DashboardState = request.app["state"]
     key = request.match_info["key"]
     project_dir = active_project_dir(state, _read_session_key(request))
@@ -1407,9 +1502,8 @@ async def api_steering_detail(request: web.Request) -> web.Response:
         # Content is returned verbatim, NOT credential-redacted, and that is
         # deliberate: this response populates the editor and is written straight
         # back on save, so redacting here would overwrite the user's own file
-        # with [REDACTED] markers — a data-loss bug traded for no real
-        # confidentiality gain, since the recipient is the same local OS user who
-        # owns the file. Same reasoning (and same behavior) as api_skill_detail.
+        # with [REDACTED] markers. Only the owner or an admitted teammate gets
+        # here (the gate at the top). Same reasoning as api_skill_detail.
         # Listing metadata IS redacted — see _redact_meta().
         return web.json_response(
             {

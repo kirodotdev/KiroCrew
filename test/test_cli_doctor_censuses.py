@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import cli_doctor, cron
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 class TestCronHealth:
@@ -39,7 +40,8 @@ class TestCronHealth:
         return job
 
     def _write(self, tmp_path: Path, *jobs: dict) -> Path:
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"version": 2, "jobs": list(jobs)}), encoding="utf-8")
         return path
 
@@ -212,7 +214,7 @@ class TestCronHealth:
 
     def test_missing_crons_file_is_silent(self, monkeypatch, tmp_path: Path, capsys) -> None:
         # Every fresh install: no crons yet.
-        assert not (tmp_path / "crons.json").exists()
+        assert not (tmp_path / _CRONS_FILE).exists()
 
         issues = self._run(monkeypatch, tmp_path)
 
@@ -232,7 +234,8 @@ class TestCronHealth:
         # must not be SILENT either: the scheduler can load no jobs from an
         # unreadable store, so every job has stopped, and reporting a clean bill
         # of health there is the silence this check exists to break.
-        (tmp_path / "crons.json").write_text(body, encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text(body, encoding="utf-8")
 
         issues = self._run(monkeypatch, tmp_path)
 
@@ -242,7 +245,8 @@ class TestCronHealth:
     def test_one_malformed_record_does_not_discard_the_rest(
         self, monkeypatch, tmp_path: Path, capsys
     ) -> None:
-        path = tmp_path / "crons.json"
+        path = tmp_path / _CRONS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
         good = self._job("j8", "real-job", auto_paused=True, enabled=False)
         path.write_text(json.dumps({"jobs": ["junk", good]}), encoding="utf-8")
 
@@ -301,7 +305,8 @@ class TestCronHealth:
         # The store is bytes on disk and can hold invalid UTF-8. A
         # UnicodeDecodeError here would abort the whole doctor run; swallowing
         # it silently would instead hide that no job can load at all.
-        (tmp_path / "crons.json").write_bytes(b'{"jobs": [{"id": "a", "name": "\xff\xfe"}]}')
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_bytes(b'{"jobs": [{"id": "a", "name": "\xff\xfe"}]}')
 
         issues = self._run(monkeypatch, tmp_path)
 
@@ -316,7 +321,8 @@ class TestCronHealth:
         # the decode-error tuple and would abort the whole doctor run. Caught, it
         # is still an unreadable store and must be reported rather than hidden.
         depth = 100_000
-        (tmp_path / "crons.json").write_text("[" * depth + "]" * depth, encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text("[" * depth + "]" * depth, encoding="utf-8")
 
         issues = self._run(monkeypatch, tmp_path)
 
@@ -331,7 +337,8 @@ class TestCronHealth:
         # scheduler loads ZERO jobs from it. Entries were present and none is
         # loadable: that is the "parsed but nothing came out" fault this check
         # exists to surface, not an honestly empty store.
-        (tmp_path / "crons.json").write_text('{"jobs": [{}]}', encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text('{"jobs": [{}]}', encoding="utf-8")
 
         issues = self._run(monkeypatch, tmp_path)
 
@@ -346,7 +353,8 @@ class TestCronHealth:
         # loadability puts it in the auto-paused bucket, so doctor advises
         # `cron resume` for a job that does not exist and the unloadable-store
         # report never fires. The store is the fault; the phantom job is not.
-        (tmp_path / "crons.json").write_text('{"jobs": [{"auto_paused": true}]}', encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text('{"jobs": [{"auto_paused": true}]}', encoding="utf-8")
 
         issues = self._run(monkeypatch, tmp_path)
 
@@ -361,7 +369,8 @@ class TestCronHealth:
         # `is_file()` is False for a DIRECTORY just as it is for a missing file,
         # so exempting on it silently classifies an unloadable store as the
         # fresh-install case. The scheduler can load nothing from a directory.
-        (tmp_path / "crons.json").mkdir()
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).mkdir()
 
         issues = self._run(monkeypatch, tmp_path)
 
@@ -375,7 +384,8 @@ class TestCronHealth:
         # store that parses fine and simply holds no jobs is NOT a fault, and
         # must stay silent even though the scan returns nothing — exactly like
         # the missing-file case.
-        (tmp_path / "crons.json").write_text('{"jobs": []}', encoding="utf-8")
+        (tmp_path / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / _CRONS_FILE).write_text('{"jobs": []}', encoding="utf-8")
 
         issues = self._run(monkeypatch, tmp_path)
 

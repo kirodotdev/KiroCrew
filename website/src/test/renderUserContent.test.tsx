@@ -72,7 +72,7 @@ describe('renderUserContent — markdown rendering', () => {
     const content = '[attached_file 1] /home/user/uploads/x_CHANGE_PCT.docx'
     const meta = { files: ['/home/user/uploads/x_CHANGE_PCT.docx'] }
     const { container } = render(<>{renderUserContent({ content: content, meta: meta, onFileOpen: noop })}</>)
-    const card = container.querySelector('.flex-col [title="/home/user/uploads/x_CHANGE_PCT.docx"]')
+    const card = container.querySelector('[data-sent-attach-card][title="/home/user/uploads/x_CHANGE_PCT.docx"]')
     expect(card).toBeInTheDocument()
     expect(card).toHaveTextContent('x_CHANGE_PCT.docx')
     expect(container.textContent).not.toContain('[attached_file')
@@ -102,7 +102,7 @@ describe('renderUserContent — markdown rendering', () => {
     const content = '[attached_file 1] /home/user/report.docx'
     const meta = { files: ['/home/user/report.docx'] }
     const { container } = render(<>{renderUserContent({ content: content, meta: meta, onFileOpen: onOpen })}</>)
-    const card = container.querySelector('.flex-col [title="/home/user/report.docx"]') as HTMLElement
+    const card = container.querySelector('[data-sent-attach-card][title="/home/user/report.docx"]') as HTMLElement
     expect(card).toBeInTheDocument()
     card.click()
     expect(opened).toBe('/home/user/report.docx')
@@ -117,7 +117,7 @@ describe('renderUserContent — markdown rendering', () => {
     expect(chip).toBeInTheDocument()
     expect(chip).toHaveTextContent('@report.docx')
     // Not a block card (block card uses flex-col container, not inline-flex).
-    expect(container.querySelector('.flex-col [title="/home/user/report.docx"]')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-sent-attach-card][title="/home/user/report.docx"]')).not.toBeInTheDocument()
   })
 
   it('a PUNCTUATED mention still draws its chip -- renderer parity with the widened send boundary (fork Opus review)', () => {
@@ -163,7 +163,7 @@ describe('renderUserContent — markdown rendering', () => {
     const { container } = render(<>{renderUserContent({ content: content, meta: meta, onFileOpen: noop })}</>)
     const chip = container.querySelector('.inline-flex[title="/home/user/triage/hcm-ozone.csv"]')
     expect(chip).toBeInTheDocument()
-    expect(container.querySelector('.flex-col [title="/home/user/triage/hcm-ozone.csv"]')).not.toBeInTheDocument()
+    expect(container.querySelector('[data-sent-attach-card][title="/home/user/triage/hcm-ozone.csv"]')).not.toBeInTheDocument()
     // Surrounding caption text is preserved.
     expect(container.textContent).toContain('this is')
     expect(container.textContent).toContain('file')

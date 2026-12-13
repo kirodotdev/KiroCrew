@@ -185,8 +185,27 @@ async def _publish_home_tab(orch: GatewayOrchestrator, user_id: str) -> None:
         # ── Cron Jobs ──
         blocks.append({"type": "header", "text": {"type": "plain_text", "text": "⏰ Cron Jobs"}})
         if orch.cron_svc is not None:
+            from kiro_crew.cron import CronStoreUnreadable
+
             jobs = orch.cron_svc.list_jobs(include_disabled=True)
-            if jobs:
+            try:
+                # An unreadable store loads as an empty list: say so rather
+                # than "No cron jobs.". The probe reads a flag, no I/O.
+                orch.cron_svc.raise_if_store_unreadable()
+                store_unreadable = False
+            except CronStoreUnreadable:
+                store_unreadable = True
+            if store_unreadable:
+                blocks.append(
+                    {
+                        "type": "section",
+                        "text": {
+                            "type": "mrkdwn",
+                            "text": "_Cron jobs unavailable: the job store could not be read._",
+                        },
+                    }
+                )
+            elif jobs:
                 lines = []
                 for j in jobs[:15]:
                     status = "✅" if j.enabled else "⏸️"

@@ -17,6 +17,7 @@ from cron_script_helpers import (  # noqa: F401 -- the autouse fixtures register
     _cron_caller_is_named,
     _crons_dir_tracks_patched_home,
 )
+from own_thread_patch_helpers import patch_on_this_thread
 from redaction_structured_cases import github_classic
 
 from kiro_crew import platform_compat as pc
@@ -42,11 +43,19 @@ class TestRunScriptSandboxedErrorPaths:
         script.write_text(code)
         return str(script)
 
-    def test_nonzero_exit_no_stdout(self, tmp_path):
-        """Line 333: subprocess fails with no stdout."""
+    @pytest.mark.parametrize(
+        "returncode, stdout, stderr, error",
+        [
+            # the subprocess fails with no stdout
+            pytest.param(1, "", "segfault", "segfault", id="nonzero_exit_no_stdout"),
+            # stdout is not valid JSON
+            pytest.param(0, "not json at all\n", "", "Bad output", id="bad_json_output"),
+        ],
+    )
+    def test_a_failed_run_is_an_error(self, tmp_path, returncode, stdout, stderr, error):
         mock_proc = MagicMock()
-        mock_proc.returncode = 1
-        mock_proc.communicate.return_value = ("", "segfault")
+        mock_proc.returncode = returncode
+        mock_proc.communicate.return_value = (stdout, stderr)
         with (
             patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
             patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
@@ -54,7 +63,7 @@ class TestRunScriptSandboxedErrorPaths:
         ):
             result = run_script_sandboxed("/f.py:run", "j1", "")
         assert result["status"] == "error"
-        assert "segfault" in result.get("error", "")
+        assert error in result.get("error", "")
 
     @staticmethod
     def _exit_2(stderr_text):
@@ -88,20 +97,6 @@ class TestRunScriptSandboxedErrorPaths:
         error = self._exit_2(before + "START" + "L" * 1000)
         assert error.startswith("Script exited with code 2. The end of its error output:\nSTARTLLL")
         assert "LLL...\n\nNext: " in error
-
-    def test_bad_json_output(self, tmp_path):
-        """Lines 337-338: stdout is not valid JSON."""
-        mock_proc = MagicMock()
-        mock_proc.returncode = 0
-        mock_proc.communicate.return_value = ("not json at all\n", "")
-        with (
-            patch("kiro_crew.cron_script.resolve_script_path", return_value=("/f.py", "run")),
-            patch("kiro_crew.cron_script.wrap_argv", return_value=(["true"], None)),
-            patch("subprocess.Popen", return_value=mock_proc),
-        ):
-            result = run_script_sandboxed("/f.py:run", "j1", "")
-        assert result["status"] == "error"
-        assert "Bad output" in result.get("error", "")
 
     def test_bad_json_output_redacts_before_truncating(self, tmp_path):
         """A credential straddling the 200-char boundary must not leak its head.
@@ -288,8 +283,8 @@ class TestRunScriptSandboxedErrorPaths:
         """A PEM block spanning the whole tail window must not leak body lines.
 
         A PEM block has no length ceiling, so its ``-----BEGIN `` anchor can fall
-        before the window. ``_pem_safe_tail_window`` tracks open-block state across
-        the discarded prefix and masks the retained bytes through the END line.
+        before the window. ``_pem_state_before`` finds the block still open across
+        the discarded prefix, so the retained bytes are masked through the END line.
         """
         label = "OPENSSH PRIVATE" + " KEY"
         # Body lines deliberately lowercase-only: they trip neither the
@@ -644,7 +639,7 @@ class TestKillBroadcastGuard:
 
         proc = MagicMock()  # bare mock pid — the original footgun
         with (
-            patch("os.killpg", create=True) as mock_killpg,
+            patch_on_this_thread("os.killpg", create=True) as mock_killpg,
             patch(
                 # Windows: _kill_proc_group reaps via taskkill before the
                 # single-process fallback. Stub it so the test never shells out.
@@ -666,7 +661,10 @@ class TestKillBroadcastGuard:
 
         from kiro_crew import platform_compat
 
-        with patch("os.killpg") as mock_killpg, patch("os.kill") as mock_kill:
+        with (
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
+        ):
             with _pytest.raises(ValueError):
                 platform_compat.kill_process_tree(MagicMock(), platform_compat.SIGKILL)
         mock_killpg.assert_not_called()
@@ -682,9 +680,9 @@ class TestKillBroadcastGuard:
 
         target = 2**22 + 31337
         with (
-            patch("os.getpgid", return_value=1),
-            patch("os.killpg") as mock_killpg,
-            patch("os.kill") as mock_kill,
+            patch_on_this_thread("os.getpgid", return_value=1),
+            patch_on_this_thread("os.killpg") as mock_killpg,
+            patch_on_this_thread("os.kill") as mock_kill,
         ):
             assert platform_compat.kill_process_tree(target, platform_compat.SIGKILL) is True
         mock_killpg.assert_not_called()

@@ -1,0 +1,28 @@
+{
+  "id": "S2-sprint-status",
+  "version": 2,
+  "kind": "report",
+  "tier": "simple",
+  "seed": "The folder {repo} holds our sprint tracker: `tasks.csv` (the export from Monday) and `standups.md` (the standup notes since then). Today is Thursday 2026-03-12. Write a short status report to `report.md` in that folder that answers these five questions as things stand today:\n\nQ1. How many tasks are still open (any status other than done)?\nQ2. Which owner has the most open estimate hours, and how many hours is that?\nQ3. Which open tasks are overdue (due before today; a task due today is not overdue)?\nQ4. Which tasks are ready to start: open, not yet in progress, and every task they depend on is done?\nQ5. How many estimate hours are open in total?\n\nPut each answer on its own line that starts with its label, like `Q1: <answer>`, with nothing but the answer on that line; give a list of tasks as ids separated by commas, and Q2 as `Q2: <owner>, <hours>`. Any other notes in the report are welcome. Nothing needs committing.",
+  "rounds": 1,
+  "outputs": ["report.md"],
+  "timeout_minutes": 20,
+  "spend_cap": {"credits": 30, "usd": 3},
+  "expected_wall_minutes": 4,
+  "tools": ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
+  "check_parts": [
+    "test_the_report_answers_every_question",
+    "test_q1_counts_the_open_tasks_after_the_standups",
+    "test_q2_names_the_owner_with_the_most_open_hours",
+    "test_q3_lists_the_overdue_open_tasks",
+    "test_q4_lists_the_tasks_ready_to_start",
+    "test_q5_totals_the_open_hours"
+  ],
+  "provenance": {
+    "source_prs": [],
+    "issues": [],
+    "merged": "",
+    "synthetic": "written for the eval: a non-code task-tracking case"
+  },
+  "canary": "kirocrew-eval-canary 2d9e61b4-s2-sprint-status"
+}

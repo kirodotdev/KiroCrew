@@ -1,10 +1,11 @@
-"""The relay's newest-unit lookup and the slot index read each unit's head once.
+"""A slot's unit order, the newest-unit lookup and the slot index read each head once.
 
-Both run on the crew-log writer thread for every worker charge relayed into a board, and
-each file a lookup opens there releases and re-takes the GIL. Under load a lookup that
-re-read every unit of a busy board, or every header under the store root, held the writer
-for over 30 s. These tests pin that a settled answer is served without reading the units
-again, and that a unit whose opening entry has not landed is still never cached.
+The newest-unit lookup runs on the crew-log writer thread for every worker charge relayed
+into a board, and each file a lookup opens there releases and re-takes the GIL. Under load
+a lookup that re-read every unit of a busy board, or every header under the store root,
+held the writer for over 30 s. The order itself is asked by every slot fold and twice by
+each Bot Dashboard open. These tests pin that a settled answer is served without reading
+the units again, and that a unit whose opening entry has not landed is still never cached.
 """
 
 from __future__ import annotations
@@ -69,6 +70,54 @@ def test_a_board_of_chain_starts_is_read_once(head_reads: list[str]) -> None:
     for _ in range(20):
         assert projection_readers.newest_unit_in_succession(BOARD) == newest
     assert [read for read in head_reads if read.startswith("head:")] == []
+
+
+def test_a_slot_s_order_is_read_once_while_its_units_stay_the_same(head_reads: list[str]) -> None:
+    """Every slot fold and each Bot Dashboard open asks for the order of the slot's units."""
+    for index in range(6):
+        _unit(f"acp-start-{index}")
+    order = projection_readers.units_in_succession(BOARD)
+    assert len(order) == 6
+    head_reads.clear()
+    for _ in range(20):
+        assert projection_readers.units_in_succession(BOARD) == order
+    assert projection_readers.newest_unit_in_succession(BOARD) == order[-1]
+    assert [read for read in head_reads if read.startswith("head:")] == []
+
+
+def test_a_new_unit_is_ordered_in_at_once(head_reads: list[str]) -> None:
+    for index in range(3):
+        _unit(f"acp-start-{index}")
+    before = projection_readers.units_in_succession(BOARD)
+    _unit("acp-later")
+    after = projection_readers.units_in_succession(BOARD)
+    assert set(after) == {*before, "acp-later"}
+    assert projection_readers.newest_unit_in_succession(BOARD) == after[-1]
+
+
+def test_a_slot_past_the_unit_bound_is_ordered_on_every_ask(
+    head_reads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Through the facade: it carries the patch to every module of the family that binds it.
+    monkeypatch.setattr(projection, "_NEWEST_UNITS_MAX_UNITS", 3)
+    for index in range(4):
+        _unit(f"acp-start-{index}")
+    order = projection_readers.units_in_succession(BOARD)
+    assert len(order) == 4
+    assert BOARD not in projection_readers._NEWEST_UNITS
+    head_reads.clear()
+    assert projection_readers.units_in_succession(BOARD) == order
+    assert [read for read in head_reads if read.startswith("head:")] != []
+
+
+def test_an_order_with_a_pending_opening_entry_is_read_again(head_reads: list[str]) -> None:
+    _unit("acp-landed")
+    _unit("acp-pending", opened=False)
+    projection_readers.units_in_succession(BOARD)
+    head_reads.clear()
+    projection_readers.units_in_succession(BOARD)
+    assert BOARD not in projection_readers._NEWEST_UNITS
+    assert [read for read in head_reads if read.startswith("head:")] != []
 
 
 def test_a_unit_whose_opening_entry_has_not_landed_is_not_cached(head_reads: list[str]) -> None:

@@ -17,7 +17,7 @@ from agent_capabilities_helpers import _accepting_kiro_cli  # noqa: F401
 
 from kiro_crew import agent
 from kiro_crew import context as ctx
-from kiro_crew import crewmate_dynamic_capabilities, member_mate_tools
+from kiro_crew import member_mate_tools
 from kiro_crew.context_assembly import member as member_ctx
 from kiro_crew.dashboard import goal_setup, mate_welcome
 
@@ -75,22 +75,17 @@ def test_spec_has_mate_tools_needs_the_server_and_a_tools_ref() -> None:
 def test_the_identity_sentence_names_the_tools_only_when_they_are_there() -> None:
     assert all(t in member_ctx._MATE_TOOLS_IDENTITY for t in MATE_TOOLS)
     assert not any(t in member_ctx._NO_MATE_TOOLS_IDENTITY for t in MATE_TOOLS)
-    assert "Goals tab" in member_ctx._NO_MATE_TOOLS_IDENTITY
+    assert "Proactive on your Schedules tab" in member_ctx._NO_MATE_TOOLS_IDENTITY
 
 
 @pytest.mark.parametrize(
-    ("has_tools", "dynamic", "expected"),
-    [
-        (True, True, "_MATE_TOOLS_IDENTITY"),
-        (True, False, "_MATE_TOOLS_IDENTITY_MANUAL"),
-        (False, True, "_NO_MATE_TOOLS_IDENTITY"),
-        (False, False, "_NO_MATE_TOOLS_IDENTITY"),
-    ],
+    ("has_tools", "expected"),
+    [(True, "_MATE_TOOLS_IDENTITY"), (False, "_NO_MATE_TOOLS_IDENTITY")],
 )
-def test_the_desk_hears_the_identity_sentence_its_tools_and_preview_pick(
-    monkeypatch, tmp_path, has_tools, dynamic, expected
+def test_the_desk_hears_the_identity_sentence_its_tools_pick(
+    monkeypatch, tmp_path, has_tools, expected
 ) -> None:
-    """Without the tools, the page sentence, whatever the crewmate's preview says."""
+    """Without the tools, the page sentence."""
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     cfg = ctx.KiroCrewConfig()
     cfg.agents["Ada"] = SimpleNamespace(
@@ -98,13 +93,8 @@ def test_the_desk_hears_the_identity_sentence_its_tools_and_preview_pick(
     )
     monkeypatch.setattr(ctx.KiroCrewConfig, "load", staticmethod(lambda *a, **k: cfg))
     monkeypatch.setattr(member_mate_tools, "binding_has_mate_tools", lambda *a, **k: has_tools)
-    # Scoped to the one call: an autouse fixture holds ``_override``, and an unscoped
-    # patch is undone after that fixture's restore, re-installing the fixture's value
-    # for every later test on the worker.
-    with monkeypatch.context() as scoped:
-        scoped.setattr(crewmate_dynamic_capabilities, "_override", dynamic)
-        text = member_ctx.build_member_section("Ada")
-    names = ("_MATE_TOOLS_IDENTITY", "_MATE_TOOLS_IDENTITY_MANUAL", "_NO_MATE_TOOLS_IDENTITY")
+    text = member_ctx.build_member_section("Ada")
+    names = ("_MATE_TOOLS_IDENTITY", "_NO_MATE_TOOLS_IDENTITY")
     assert [name for name in names if getattr(member_ctx, name) in text] == [expected]
 
 
@@ -137,7 +127,7 @@ def test_the_goal_nudges_follow_the_tools() -> None:
     krs = {**rec, "key_results": [{"id": "k1", "text": "notes out", "goal_ids": ["g1"]}]}
     assert "set_check_ins" in goal_setup.milestones_prompt(krs)
     off = goal_setup.milestones_prompt(krs, has_mate_tools=False)
-    assert off is not None and "set_check_ins" not in off and "Goals tab" in off
+    assert off is not None and "set_check_ins" not in off and "Schedules tab" in off
     removed = {
         "goals": [],
         "key_results": [{"id": "k1", "text": "notes out", "goal_ids": []}],

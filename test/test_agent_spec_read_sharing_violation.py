@@ -102,7 +102,7 @@ def test_spec_locked_past_the_budget_warns_and_reads_as_none(
 
     assert result is None
     assert state["n"] == aw._REPLACE_MAX_ATTEMPTS
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [r for r in caplog.records if r.name == _LOGGER and r.levelno == logging.WARNING]
     assert len(warnings) == 1
     assert repr(spec) in warnings[0].getMessage()
     assert "locked" in warnings[0].getMessage()
@@ -128,7 +128,7 @@ def test_posix_permission_error_is_not_retried_or_warned(
         assert "locked-srv" not in _servers(user_home)
 
     assert state["n"] == 1
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == _LOGGER and r.levelno >= logging.WARNING]
 
 
 def test_absent_spec_still_reads_as_none_without_a_warning(
@@ -139,7 +139,7 @@ def test_absent_spec_still_reads_as_none_without_a_warning(
     with caplog.at_level(logging.DEBUG, logger=_LOGGER):
         assert agent_discovery._read_agent_spec(missing, operation="t", source="t") is None
 
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == _LOGGER and r.levelno >= logging.WARNING]
 
 
 def test_strict_reader_gets_the_same_retry(

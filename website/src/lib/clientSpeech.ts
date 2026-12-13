@@ -14,6 +14,8 @@
  * only on `voice_unavailable`. It does not touch a gateway that can synthesize,
  * and it does not join the auto-speak sentence stream. */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** Does this webview expose a usable Web Speech synthesis API? Browsers and
  * most desktop-app webviews do; a stripped embedder may not, and then there is
  * nothing to fall back to. */
@@ -26,6 +28,12 @@ export function clientSpeechAvailable(): boolean {
 }
 
 let activeUtterance: SpeechSynthesisUtterance | null = null
+
+/** Test seam: no utterance in flight, as at load. */
+export function __resetClientSpeechForTests(): void {
+  activeUtterance = null
+}
+registerModuleStateReset(__resetClientSpeechForTests)
 
 /** Stop any client-side speech this module started. Safe to call when idle. */
 export function stopClientSpeech(): void {
@@ -64,11 +72,13 @@ export function resumeClientSpeech(): void {
 /** Speak *text* on the client. `onPlaying` brackets the audible span (true at
  * start, false when speech ends, errors, or is cancelled) so the caller can
  * drive the same "playing" state the gateway path uses, and `onError` fires
- * only on a genuine synthesis error (not on a user cancel). Returns whether
- * speech was started at all. */
+ * only on a genuine synthesis error (not on a user cancel). `rate` is the speech
+ * rate multiplier (1 is normal); the engine fixes it once speech has started, so
+ * a later change applies to the next reply. Returns whether speech was started
+ * at all. */
 export function speakOnClient(
   text: string,
-  { onPlaying, onError }: { onPlaying: (playing: boolean) => void; onError: (code: string) => void },
+  { onPlaying, onError, rate }: { onPlaying: (playing: boolean) => void; onError: (code: string) => void; rate?: number },
 ): boolean {
   if (!clientSpeechAvailable()) return false
   const spoken = text.trim()
@@ -82,6 +92,7 @@ export function speakOnClient(
   } catch {
     return false
   }
+  if (rate) utterance.rate = rate
   activeUtterance = utterance
   const settle = (playing: boolean) => {
     if (activeUtterance !== utterance) return

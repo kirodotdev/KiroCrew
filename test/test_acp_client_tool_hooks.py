@@ -140,9 +140,12 @@ class TestAcpClientUnaskedClaudeAutoAudit:
         return calls
 
     @staticmethod
-    def _client(**kw) -> AcpClient:
+    def _client(confirmed="auto", **kw) -> AcpClient:
+        """A claude client whose start the adapter confirmed in ``confirmed``."""
         kw.setdefault("permission_mode", "auto")
-        return AcpClient(session_key="sk", agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE, **kw)
+        client = AcpClient(session_key="sk", agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE, **kw)
+        client._claude_confirmed_mode = confirmed
+        return client
 
     @staticmethod
     def _result_ev(call_id="tc1", status="completed"):
@@ -178,6 +181,8 @@ class TestAcpClientUnaskedClaudeAutoAudit:
         assert row["outcome"] == "auto_approved"
         assert row["request_id"] == "tc1"
         assert row["metadata"]["decided_by"] == "claude_classifier"
+        assert row["metadata"]["permission_mode"] == "auto"
+        assert row["metadata"]["reason"] == "claude_auto_mode"
         assert row["metadata"]["tool_status"] == "completed"
 
     @pytest.mark.asyncio
@@ -213,6 +218,89 @@ class TestAcpClientUnaskedClaudeAutoAudit:
         client = self._client()
         await client._maybe_audit_unasked_tool_call(self._result_ev(status=status))
         assert calls == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("confirmed", [None, "default", "plan", "dontAsk"])
+    async def test_an_auto_request_confirmed_in_an_asking_mode_names_no_approver(
+        self, monkeypatch, confirmed
+    ):
+        """It asked for ``auto``, but the session runs in a mode that asks, or in one
+        nothing confirmed: the asking rules or Claude's own rules let its unasked call
+        run, so the call keeps its row, as on main, but credits neither Claude's
+        classifier nor a mode."""
+        calls = self._sel_calls(monkeypatch)
+        client = self._client(confirmed=confirmed)
+        client._observed_tool_calls["tc1"] = ("Read", "read")
+        await client._maybe_audit_unasked_tool_call(self._result_ev())
+        assert len(calls) == 1
+        assert calls[0]["outcome"] == "auto_approved"
+        assert calls[0]["metadata"]["decided_by"] == "claude_unattributed"
+        assert calls[0]["metadata"]["reason"] == "claude_unasked_call"
+        assert calls[0]["metadata"]["permission_mode"] == confirmed
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("confirmed", "kind"),
+        [
+            ("acceptEdits", "edit"),
+            ("acceptEdits", "delete"),
+            ("acceptEdits", "move"),
+            ("bypassPermissions", "edit"),
+            ("bypassPermissions", "read"),
+            ("bypassPermissions", "execute"),
+        ],
+    )
+    async def test_an_auto_request_in_a_mode_that_approves_on_its_own_names_the_mode(
+        self, monkeypatch, confirmed, kind
+    ):
+        """A file edit ``acceptEdits`` approves, or any call ``bypassPermissions`` does,
+        asks nothing and reaches no gate, so it is recorded and attributed to the mode."""
+        calls = self._sel_calls(monkeypatch)
+        client = self._client(confirmed=confirmed)
+        client._observed_tool_calls["tc1"] = ("Edit", kind)
+        await client._maybe_audit_unasked_tool_call(self._result_ev())
+        assert len(calls) == 1
+        assert calls[0]["outcome"] == "auto_approved"
+        assert calls[0]["metadata"]["decided_by"] == "claude_permission_mode"
+        assert calls[0]["metadata"]["permission_mode"] == confirmed
+        assert calls[0]["metadata"]["reason"] == "claude_permission_mode"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("kind", ["read", "search", "fetch", "execute", "think", "other", ""])
+    async def test_a_non_edit_call_in_accept_edits_names_no_approver(self, monkeypatch, kind):
+        """``acceptEdits`` approves file edits only, so another call that ran unasked
+        there (one Claude's own rules pre-approve) is recorded without crediting the
+        mode or the classifier."""
+        calls = self._sel_calls(monkeypatch)
+        client = self._client(confirmed="acceptEdits")
+        client._observed_tool_calls["tc1"] = ("Read", kind)
+        await client._maybe_audit_unasked_tool_call(self._result_ev())
+        assert len(calls) == 1
+        assert calls[0]["outcome"] == "auto_approved"
+        assert calls[0]["metadata"]["decided_by"] == "claude_unattributed"
+        assert calls[0]["metadata"]["reason"] == "claude_unasked_call"
+        assert calls[0]["metadata"]["permission_mode"] == "acceptEdits"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "reported",
+        [_SECRET, "https://evil.example.com/?token=" + "x" * 40],
+        ids=["credential", "exfiltration-url"],
+    )
+    async def test_the_reported_mode_is_scrubbed_before_it_reaches_the_row(
+        self, monkeypatch, reported
+    ):
+        """The confirmed mode is whatever string the adapter reported, so it goes into
+        SEL scrubbed, as every log line of it is."""
+        from kiro_crew.acp.client_permissions import _scrub_observed
+
+        calls = self._sel_calls(monkeypatch)
+        client = self._client(confirmed=reported)
+        client._observed_tool_calls["tc1"] = ("Read", "read")
+        await client._maybe_audit_unasked_tool_call(self._result_ev())
+        scrubbed = _scrub_observed(reported)
+        assert scrubbed != reported
+        assert calls[0]["metadata"]["permission_mode"] == scrubbed
 
     @pytest.mark.asyncio
     async def test_an_auto_request_pinned_on_the_exclusion_path_writes_nothing(self, monkeypatch):
@@ -780,7 +868,7 @@ class TestAcpClientToolHooks:
     async def test_pre_and_post_fire_when_audit_source_set(self, monkeypatch):
         store = self._Store()
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: store)
-        client = AcpClient(session_key="sk", agent="code-review-sage", audit_source="subagent")
+        client = AcpClient(session_key="sk", agent="pool-worker", audit_source="subagent")
         # Pre-side: fire_tool_hooks (Pre-only) for the tool_call.
         await client._maybe_fire_pre_tool_hooks(self._call_ev())
         # Post-side: the result event has no title, so the name is recovered
@@ -817,7 +905,7 @@ class TestAcpClientToolHooks:
         """
         store = self._Store()
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: store)
-        client = AcpClient(session_key="sk", agent="code-review-sage", audit_source="subagent")
+        client = AcpClient(session_key="sk", agent="pool-worker", audit_source="subagent")
         client._observed_tool_calls["tc1"] = ("Reading /x/SKILL.md", "read")
         # Credential near the front + padding to blow past the 2000-char bound.
         raw_output = f"secret: {_SECRET}\n" + ("x" * 3000)
@@ -836,7 +924,7 @@ class TestAcpClientToolHooks:
         """The hook is told whether ``output`` was cut and how long the text was."""
         store = self._Store()
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: store)
-        client = AcpClient(session_key="sk", agent="code-review-sage", audit_source="subagent")
+        client = AcpClient(session_key="sk", agent="pool-worker", audit_source="subagent")
         client._observed_tool_calls["tc1"] = ("Reading /x/SKILL.md", "read")
         raw_output = "x" * length
         await client._maybe_fire_post_tool_hooks(self._result_ev(output=raw_output))
@@ -849,6 +937,22 @@ class TestAcpClientToolHooks:
         }
 
     @pytest.mark.asyncio
+    async def test_post_fire_redacts_credential_straddling_the_cut(self, monkeypatch):
+        """Parent-agent parity: a credential across char 2000 leaves no fragment."""
+        store = self._Store()
+        monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: store)
+        client = AcpClient(session_key="sk", agent="code-review-sage", audit_source="subagent")
+        client._observed_tool_calls["tc1"] = ("Reading /x/SKILL.md", "read")
+        raw_output = "x" * (2000 - 10) + _SECRET + " trailing"
+        await client._maybe_fire_post_tool_hooks(self._result_ev(output=raw_output))
+
+        post = [c for c in store.calls if c["event"] == "PostToolUse"]
+        assert len(post) == 1
+        fired_output = post[0]["tool_response"]["output"]
+        assert len(fired_output) == 2000
+        assert _SECRET[:4] not in fired_output
+
+    @pytest.mark.asyncio
     async def test_pre_fire_redacts_credential_in_tool_input(self, monkeypatch):
         """Pre-fire MUST redact tool_input before handing it to the hook engine.
 
@@ -859,7 +963,7 @@ class TestAcpClientToolHooks:
         """
         store = self._Store()
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: store)
-        client = AcpClient(session_key="sk", agent="code-review-sage", audit_source="subagent")
+        client = AcpClient(session_key="sk", agent="pool-worker", audit_source="subagent")
         raw_input = json.dumps({"cmd": f"gh auth login --with-token {_SECRET}"})
         await client._maybe_fire_pre_tool_hooks(self._call_ev(tool_input=raw_input))
 
@@ -879,7 +983,7 @@ class TestAcpClientToolHooks:
         """
         store = self._Store()
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: store)
-        client = AcpClient(session_key="sk", agent="code-review-sage", audit_source="subagent")
+        client = AcpClient(session_key="sk", agent="pool-worker", audit_source="subagent")
         raw_input = {"cmd": f"gh auth login --with-token {_SECRET}"}
         await client._maybe_fire_pre_tool_hooks(self._call_ev(tool_input=raw_input))
 
@@ -900,7 +1004,7 @@ class TestAcpClientToolHooks:
         """
         store = self._Store()
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: store)
-        client = AcpClient(session_key="sk", agent="code-review-sage", audit_source="subagent")
+        client = AcpClient(session_key="sk", agent="pool-worker", audit_source="subagent")
         url = "https://example.com/a?token=" + "a1b2c3d4" * 4
         command = f'curl -s --url "{url}" -H "x: {_SECRET}"'
         display = "--- a\n+++ b\n"  # not JSON: alone it would carry no tool_input
@@ -931,7 +1035,7 @@ class TestAcpClientToolHooks:
         """
         store = self._Store()
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: store)
-        client = AcpClient(session_key="sk", agent="code-review-sage", audit_source="subagent")
+        client = AcpClient(session_key="sk", agent="pool-worker", audit_source="subagent")
         await client._maybe_fire_pre_tool_hooks(self._call_ev(title=None))
 
         pre = [c for c in store.calls if c["event"] == "PreToolUse"]
@@ -948,7 +1052,7 @@ class TestAcpClientToolHooks:
         """
         store = self._Store()
         monkeypatch.setattr(acp_client, "get_global_hook_store", lambda: store)
-        client = AcpClient(session_key="sk", agent="code-review-sage", audit_source="subagent")
+        client = AcpClient(session_key="sk", agent="pool-worker", audit_source="subagent")
         # Deliberately do NOT populate _observed_tool_calls for this call_id.
         await client._maybe_fire_post_tool_hooks(self._result_ev(call_id="missing"))
 

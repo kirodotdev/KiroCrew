@@ -71,9 +71,11 @@ this" contract failed at least once:
   scan are both pinned to inert stand-ins -- the roots to an empty directory,
   the scan to fail-closed -- so no test deletes real orphaned bind-mount
   sources from the developer's machine or depends on host process state.
-* **The repository checkout.** The run fails when it ends with residue anywhere in
-  the checkout, which is how a subprocess spawned without ``cwd=`` announces
-  itself.
+* **The repository checkout.** The run fails when it leaves a new entry at the root
+  or changes what ``git status`` says about the checkout: a tracked file modified or
+  deleted, or a new file in any folder, or moves its HEAD or branch, or writes its own
+  git config or hooks. That is how a subprocess spawned without ``cwd=``, or a path
+  joined onto an empty string, announces itself.
 
 One consequence of living at the rootdir: the module name ``conftest`` is now
 resolvable from the repository root as well as from ``test/``, and 11 test modules
@@ -184,6 +186,7 @@ def _floor_monkeypatch():
             "KIROCREW_SANDBOX_LEVEL",
             "PYTHONUTF8",
             "PYTHONIOENCODING",
+            "NoDefaultCurrentDirectoryInExePath",
         )
     }
     try:
@@ -193,6 +196,9 @@ def _floor_monkeypatch():
         for name, value in cli_process_environment.items():
             if value is None:
                 os.environ.pop(name, None)
+                if name == "NoDefaultCurrentDirectoryInExePath":
+                    # ensure_utf8_console() sets it with putenv, which os.environ cannot see.
+                    os.unsetenv(name)
             elif os.environ.get(name) != value:
                 os.environ[name] = value
 
@@ -236,6 +242,7 @@ _FLOOR_PARTS = (
     "conftest_floor_reporting",
     "conftest_floor_git",
     "conftest_floor_read_budget",
+    "conftest_floor_facades",
 )
 
 
@@ -392,6 +399,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _join_install_receipt_workers,
     _join_node_compile_prewarm,
     _join_test_loop_executor,
+    _lift_truststore_injection,
     _live_embed_evictors,
     _live_telemetry_consent_workers,
     _no_leaked_embed_evictor,
@@ -420,7 +428,9 @@ from conftest_floor_seams import (  # noqa: E402,F401 -- bound for pytest and fo
     _no_default_builtin_skills_sync,
     _no_model_download,
     _pin_agent_state_sidecar,
+    _pin_host_verdicts_not_self,
     _pin_kill_and_reap_group_probe,
+    _pin_own_host_names,
     _reset_member_eventlog_singleton,
     _reset_platform_context,
     _sandbox_mount_source_root,
@@ -445,16 +455,28 @@ from conftest_floor_services import (  # noqa: E402,F401 -- bound for pytest and
 # Temp directories: run naming, the tempfile redirect, the residue report.
 from conftest_floor_tmp import (  # noqa: E402,F401 -- bound for pytest and for tests
     _SHORT_TMP_ROOT_ENV,
+    _TMP_CREATOR_BASE,
+    _TMP_CREATORS,
+    _TMP_ELSEWHERE,
     _TMP_ENV_VARS,
     _TMP_PER_TEST,
     _TMP_PER_TEST_ENV,
+    _TMP_RECORD_FULL,
     _TMP_RESIDUE_STRICT_ENV,
+    _TMP_TEST_STARTS,
+    _check_the_checkout,
+    _checkout_start,
+    _CheckoutStart,
     _create_tmp_root,
+    _note_test_start,
+    _note_tmp_creator,
     _prefer_short_tmp_base,
     _redirect_tempfile_base,
     _remove_tree,
     _root_residue_leaves,
+    _runner_owned,
     _stop_git_discovery_above_the_temp_roots,
+    _tmp_births,
     _tmp_residue,
     _tmp_residue_report,
 )
@@ -473,6 +495,11 @@ from conftest_floor_read_budget import (  # noqa: E402,F401 -- bound for pytest 
 
 if _READ_BUDGET_RAISE:
     from conftest_floor_read_budget import _crew_log_read_budget_check  # noqa: E402,F401
+
+# Every mirrored facade imported once per worker, before any test can patch a source name.
+from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
+    _preimport_mirrored_facades,
+)
 
 
 @floor_guard
@@ -1262,6 +1289,7 @@ def pytest_runtest_setup(item):
     every test in the run. A probe failure is swallowed either way -- a host genuinely
     without a sandbox must still run the tests that do not need one.
     """
+    _lift_truststore_injection()
     _determinism_floors_begin(item)
     _resume_crew_log_eager_fold()
     _publish_runner_timeout(_runner_timeout_secs(item))
@@ -1392,42 +1420,6 @@ _AUDIT = _AuditState()
 _AUDIT_INSTALLED = False
 
 
-#: The session temp base ``_isolate_tempfile_base`` owns while it is live, else "".
-_TMP_CREATOR_BASE = ""
-
-#: Entry name directly under that base -> (nodeid of the test running or last run when
-#: ``tempfile`` made it, whether that test was still running, the creating thread's name
-#: when it was not the main thread). The thread matters because a thread one test left
-#: running can create during a LATER test, which the nodeid alone would blame. Bounded so
-#: a suite that makes many bare temp dirs cannot grow it without limit; past the cap a
-#: residue entry is simply reported without a creator, as it was before this existed.
-_TMP_CREATORS: dict[str, tuple[str, bool, str]] = {}
-_TMP_CREATORS_CAP = 200_000
-
-
-def _note_tmp_creator(args: tuple) -> None:
-    """Record which test ``tempfile`` was serving when it made an entry under the base.
-
-    The residue report runs at SESSION teardown, so on its own it can only name the last
-    test a worker ran -- almost never the culprit -- and the per-test mode that does name
-    it changes timing enough that a leak which shows on one CI run in three never shows
-    under it. This answers the same question in the run that leaks, at the cost of a dict
-    entry per bare temp entry. Any thread counts, which is the point: an entry made after
-    its test finished names a thread or callback that test left running.
-    """
-    base = _TMP_CREATOR_BASE
-    if not base or len(_TMP_CREATORS) >= _TMP_CREATORS_CAP:
-        return
-    try:
-        head, name = os.path.split(args[0])
-    except Exception:  # noqa: BLE001 - an audit hook must never break the call it watches
-        return
-    if head == base:
-        thread = threading.current_thread()
-        thread_name = "" if thread is threading.main_thread() else thread.name
-        _TMP_CREATORS[name] = (_AUDIT.nodeid, _AUDIT.active, thread_name)
-
-
 def _install_determinism_audit_hook() -> None:
     global _AUDIT_INSTALLED
     if _AUDIT_INSTALLED:
@@ -1440,7 +1432,7 @@ def _determinism_audit_hook(event: str, args: tuple) -> None:
     if event not in _HOOKED_EVENTS:
         return
     if event in _TMP_AUDITED_EVENTS:
-        _note_tmp_creator(args)
+        _note_tmp_creator(args, _AUDIT.nodeid, _AUDIT.active)
         return
     state = _AUDIT
     if not state.active:
@@ -1475,6 +1467,7 @@ def _determinism_floors_begin(item) -> None:
     state.network_ok = item.get_closest_marker("real_network") is not None
     state.strict_net = os.environ.get(_NET_STRICT_ENV) == "1"
     state.seen = {}
+    _note_test_start(item.nodeid, time.time())  # flake-ok: compared with file times
     state.active = True
 
 
@@ -1645,17 +1638,19 @@ def _isolate_tempfile_base(tmp_path_factory):
     # temp root, and pruning that mirror would delete every concurrent run's bytecode.
     _RUN_TEMP_ROOTS.append(str(base))
     _redirect_tempfile_base(base)
-    global _TMP_CREATOR_BASE
     # ``tempfile.tempdir`` verbatim: it is the ``dir`` every bare call joins its name to.
-    _TMP_CREATOR_BASE = tempfile.tempdir
+    # Per-test mode names the culprit by its own base, so nothing is recorded there.
+    _TMP_CREATOR_BASE[0] = "" if _TMP_PER_TEST else (tempfile.tempdir or "")
     previous_ceiling = os.environ.get("GIT_CEILING_DIRECTORIES")
     _stop_git_discovery_above_the_temp_roots(base, tmp_path_factory)
     try:
         yield base
     finally:
-        _TMP_CREATOR_BASE = ""
-        creators = dict(_TMP_CREATORS)
-        _TMP_CREATORS.clear()
+        _TMP_CREATOR_BASE[0] = ""
+        creators, elsewhere = dict(_TMP_CREATORS), dict(_TMP_ELSEWHERE)
+        starts = list(_TMP_TEST_STARTS)
+        for record in (_TMP_CREATORS, _TMP_ELSEWHERE, _TMP_TEST_STARTS):
+            record.clear()
         if previous_ceiling is None:
             os.environ.pop("GIT_CEILING_DIRECTORIES", None)
         else:
@@ -1670,15 +1665,23 @@ def _isolate_tempfile_base(tmp_path_factory):
         # scan depth here cannot disagree with whether that fixture ever ran.
         per_test = _TMP_PER_TEST
         leaked = _tmp_residue(base, per_test=per_test)
+        births = {} if per_test else _tmp_births(base, leaked, starts)
         # Removed even when it is empty, and even when the report below raises:
         # leaving the root behind would itself be the accumulation this guards.
         _remove_tree(base)
-        if not leaked:
-            return
-        report = _tmp_residue_report(base, leaked, per_test=per_test, creators=creators)
-        if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
-            raise AssertionError(report)
-        warnings.warn(report, stacklevel=1)
+        # No `return` here: inside `finally` it is a SyntaxWarning from Python 3.14.
+        if leaked:
+            report = _tmp_residue_report(
+                base,
+                leaked,
+                per_test=per_test,
+                creators=creators,
+                elsewhere=elsewhere,
+                births=births,
+            )
+            if os.environ.get(_TMP_RESIDUE_STRICT_ENV):
+                raise AssertionError(report)
+            warnings.warn(report, stacklevel=1)
 
 
 # ── the repository checkout is host state too ─────────────────────────
@@ -1687,28 +1690,12 @@ def _isolate_tempfile_base(tmp_path_factory):
 #: Repository root. This file lives at the rootdir, so its parent IS the root.
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent
 
-#: Name prefixes the TEST RUNNER owns, exempt regardless of what git says.
-#:
-#: These are created by pytest and coverage, not by a test, so they are outside
-#: what this guard is looking for. They are also all declared in `.gitignore`
-#: (`/.pytest_cache`, `/.coverage`, `/.coverage.*`, `/.cache`), so on a host where
-#: `git check-ignore` classifies them this list changes nothing. It exists because
-#: that classification proved platform-dependent: MEASURED, the same
-#: `.pytest_cache` at the same commit reports ignored on Linux and NOT ignored on
-#: the Windows runner, which fired this guard on three shards where every test
-#: passed. Matched by prefix rather than exact name because coverage writes
-#: per-process files (`.coverage.<host>.<pid>.<rand>`).
-_ROOT_RESIDUE_ALLOWED_PREFIXES: tuple[str, ...] = (".pytest_cache", ".coverage", ".cache")
-
-
-def _runner_owned(name: str) -> bool:
-    """Whether *name* is test-runner scratch rather than something a test wrote."""
-    return name.startswith(_ROOT_RESIDUE_ALLOWED_PREFIXES)
-
-
 #: Root listing taken before collection, so only what the RUN adds is reported.
 #: A developer's own untracked scratch file must not fail their suite.
 _ROOT_BASELINE: set[str] | None = None
+
+#: What the checkout guard read when the controller's session started (``_checkout_start``).
+_CHECKOUT_START: _CheckoutStart | None = None
 
 
 def _root_entries() -> set[str] | None:
@@ -1742,13 +1729,18 @@ def _not_ignored(names: set[str]) -> list[str] | None:
     a path with a byte outside printable ASCII (``core.quotePath``), so an ignored
     ``測試.scratch`` never matched the name ``iterdir`` gave and was reported as
     residue. ``os.fsencode``/``os.fsdecode`` round-trip the name byte for byte.
+
+    Asked with the status snapshots' git and environment (``_CHECKOUT_START``), so both
+    checks judge "ignored" by one configuration, whatever a fixture changed meanwhile.
     """
     if not names:
         return []
+    program, env = _CHECKOUT_START.git if _CHECKOUT_START is not None else ("git", None)
     try:
         proc = subprocess.run(
-            ["git", "check-ignore", "--stdin", "-z"],
+            [program, "check-ignore", "--stdin", "-z"],
             cwd=str(_REPO_ROOT),
+            env=env,
             input=b"\0".join(os.fsencode(name) for name in sorted(names)),
             capture_output=True,
             timeout=30,
@@ -1763,18 +1755,19 @@ def _not_ignored(names: set[str]) -> list[str] | None:
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Snapshot the repository root, on the controller only.
+    """Snapshot the repository root and its ``git status``, on the controller only.
 
     Under ``-n auto`` every worker shares this filesystem, so letting each one
     snapshot and report would turn a single stray file into one failure per
     worker. The controller's session brackets all of them, which is exactly the
     window this guard wants.
     """
-    global _ROOT_BASELINE, _WAIT_CLOCKS
+    global _CHECKOUT_START, _ROOT_BASELINE, _WAIT_CLOCKS
     _WAIT_CLOCKS = (time.monotonic, time.sleep, asyncio.sleep)
     if hasattr(session.config, "workerinput"):
         return
     _ROOT_BASELINE = _root_entries()
+    _CHECKOUT_START = _checkout_start(_REPO_ROOT, os.environ)
 
 
 def _prune_bytecode_mirror_of_this_runs_temp_roots(session: pytest.Session) -> None:
@@ -1815,7 +1808,7 @@ def _prune_bytecode_mirror_of_this_runs_temp_roots(session: pytest.Session) -> N
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    """Fail the run when the suite left new, non-ignored entries at the root.
+    """Fail the run when the suite left residue at the root or changed the checkout's git status.
 
     A test writes there without any ``touch`` or ``open`` in its own source: a
     child process inherits pytest's CWD, which is the repository root, so a
@@ -1861,14 +1854,18 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     if sys.platform == "win32":
         _drain_windows_proactor_finalizers()
 
-    if hasattr(session.config, "workerinput") or _ROOT_BASELINE is None:
+    if hasattr(session.config, "workerinput"):
+        return
+    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+    if _CHECKOUT_START is not None:
+        _check_the_checkout(session, _REPO_ROOT, _CHECKOUT_START, _ROOT_BASELINE, _runner_owned)
+    if _ROOT_BASELINE is None:
         return
     current = _root_entries()
     if current is None:
         return
     added = {name for name in current - _ROOT_BASELINE if not _runner_owned(name)}
     residue = _not_ignored(added)
-    reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     if residue is None:
         # Said out loud rather than skipped silently: if this ever starts
         # happening in CI, the guard has stopped working and the log is the only

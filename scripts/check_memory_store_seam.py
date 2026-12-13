@@ -329,10 +329,25 @@ class Violation:
 
     def render(self) -> str:
         excerpt = self.text.strip()[:160]
-        out = f"{self.path}:{self.line_no}: [{self.rule.rule_id}] {self.rule.message}"
+        out = f"{_shown(self.path)}:{self.line_no}: [{self.rule.rule_id}] {self.rule.message}"
         if excerpt:
             out += f"\n    {excerpt}"
         return out + f"\n    fix: {self.rule.fix}"
+
+
+def _git_names():
+    """``scripts/git_names.py``: the one builder of a parsed git call's argv and env."""
+    scripts = os.path.dirname(os.path.abspath(__file__))
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
+
+
+def _shown(name: str) -> str:
+    """``scripts/git_names.shown``: a printed name is never more than one line."""
+    return _git_names().shown(name)
 
 
 def in_scope(path: str) -> bool:
@@ -557,17 +572,19 @@ def scan_file(path: str) -> list[Violation]:
 
 def git(args: list[str]) -> str:
     return subprocess.run(
-        ["git", *args],
+        _git_names().git_argv(*args),
         cwd=REPO_ROOT,
         capture_output=True,
         check=True,
         encoding="utf-8",
-        errors="replace",
+        errors="replace", env=_git_names().git_env(),
     ).stdout
 
 
 def tracked_files() -> list[str]:
-    return [p for p in git(["ls-files"]).splitlines() if in_scope(p)]
+    # `-z`: line output C-quotes a name with a quote, a backslash, a control
+    # character or a non-ASCII byte, and the quoted spelling fails in_scope.
+    return [p for p in git(["ls-files", "-z"]).split("\0") if p and in_scope(p)]
 
 
 _SCOPE_MODULE = None
@@ -931,22 +948,33 @@ def _deletion_anchor_probe() -> tuple[bool, str]:
     with tempfile.TemporaryDirectory() as tmp:
         repo = os.path.join(tmp, "r")
         os.makedirs(repo)
-        # The caller's global and system config (a host core.hooksPath) stay out.
-        probe_env = {
-            **os.environ,
-            "GIT_CONFIG_GLOBAL": os.devnull,
-            "GIT_CONFIG_NOSYSTEM": "1",
-        }
+        template = os.path.join(tmp, "template")
+        os.makedirs(template)
+        # No caller git setting reaches the probe: a ``core.hooksPath`` or hook
+        # template in any config source would run a host hook in its commits, and
+        # an inherited ``GIT_DIR`` or ``GIT_INDEX_FILE`` would retarget it.
+        # Auto maintenance stays off, as a detached repack would race the cleanup.
+        probe_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        probe_env.update(
+            GIT_CONFIG_GLOBAL=os.devnull,
+            GIT_CONFIG_NOSYSTEM="1",
+            GIT_TEMPLATE_DIR=template,
+            GIT_CONFIG_COUNT="2",
+            GIT_CONFIG_KEY_0="maintenance.auto",
+            GIT_CONFIG_VALUE_0="false",
+            GIT_CONFIG_KEY_1="gc.auto",
+            GIT_CONFIG_VALUE_1="0",
+        )
 
         def run(*args: str) -> str:
             return subprocess.run(
-                ["git", *args],
+                _git_names().git_argv(*args),
                 cwd=repo,
                 capture_output=True,
                 check=True,
                 encoding="utf-8",
                 errors="replace",
-                env=probe_env,
+                env=_git_names().git_env(probe_env),
             ).stdout
 
         run("init", "-q")

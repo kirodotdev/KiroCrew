@@ -85,6 +85,15 @@ class _FakeTunnel:
         self.status.state = self._S.STOPPED
 
 
+class _FakeApp(dict):
+    """The aiohttp application mapping a handler reads through ``app["key"]``, plus a
+    ``router`` attribute the pane-relay route-class resolver reads. ``router`` is
+    None until a test assigns a real ``web.Application().router`` (a relay-route test
+    does so to exercise the allowlist against real routes)."""
+
+    router: object = None
+
+
 class _FakeReq:
     def __init__(
         self,
@@ -96,14 +105,42 @@ class _FakeReq:
         query=None,
         user="owner",
         app_token="",
+        remote="127.0.0.1",
+        raw_path=None,
     ):
-        self.app = {"state": state}
+        # A dict (the aiohttp app mapping the handlers read via ``app["state"]``)
+        # that also carries a ``.router`` attribute, which the pane-relay route
+        # class resolver reads. ``.router`` stays None unless a test sets it.
+        self.app = _FakeApp({"state": state})
         self.headers = headers or {}
         self.match_info = match or {}
         self.query = query or {}
+        # aiohttp's ``Request.raw_path``: the un-decoded path+query. Defaults from
+        # the match's ``tail`` under the pane-relay prefix when a test does not set
+        # it; a decoding-sensitive test passes an explicit encoded value. A real
+        # routed-request test (TestClient) exercises true decoding instead.
+        if raw_path is not None:
+            self.raw_path = raw_path
+        elif match and "tail" in match:
+            self.raw_path = f"/instance-pane/{match['tail']}"
+        else:
+            self.raw_path = "/"
+        # aiohttp's ``Request.remote``: the peer address, loopback on the hub
+        # entry port. The pane-relay mint binds a capability to it.
+        self.remote = remote
         self._body = body
         # aiohttp's ``Request.can_read_body``: whether a body was sent.
         self.can_read_body = body is not None
+        # aiohttp Request surface the pane relay reads. ``method`` is overridable
+        # (several tests set ``req.method`` after construction); ``host``/``scheme``
+        # build the relay's own prefix origin; ``body_exists`` / ``read`` mirror the
+        # request body for a forwarded write.
+        self.method = "GET"
+        self.host = "hub.example"
+        self.scheme = "https"
+        self.body_exists = body is not None
+        # aiohttp's ``Request.content_length``: a test body's length is known.
+        self.content_length = len(body) if isinstance(body, (bytes, bytearray)) else None
         # Mirrors the aiohttp Request MAPPING, all three reads the owner predicate
         # in ``_guard`` performs: ``.get("user")`` for the subject, ``"app" in``
         # then ``["app"]`` for the app-token claim. A double that serves only
@@ -122,10 +159,20 @@ class _FakeReq:
     def __getitem__(self, key):
         return self._attrs[key]
 
+    def __setitem__(self, key, value):
+        # The mapping is writable, as aiohttp's is: the guide admission records
+        # what it found on the request (``handlers.guide.REQ_USER_SENT``).
+        self._attrs[key] = value
+
     async def json(self):
         if self._body is None:
             raise ValueError("no body")
         return self._body
+
+    async def read(self) -> bytes:
+        if self._body is None:
+            return b""
+        return self._body if isinstance(self._body, bytes) else str(self._body).encode()
 
 
 def _fake_reconfigure(mgr, keep_intent=True):
@@ -170,11 +217,11 @@ class _State:
 
 
 class _ConnectedMgr:
-    """Manager stub where the named instances report a live tunnel.
+    """Manager stub where the named instances report a live tunnel with a token.
 
-    Only the three members ``_status_for`` touches are implemented, which is
-    what the warm-set-cap tests need: the cap is derived from how many instances
-    come back ``connected``.
+    Only the members ``_status_for`` touches are implemented, which is what the
+    warm-set-cap tests need: the cap is derived from how many instances come back
+    ``connected``, and a connected crew reads so only with a token stored.
     """
 
     def __init__(self, connected):
@@ -187,6 +234,9 @@ class _ConnectedMgr:
             to_dict=lambda: {"instance_id": instance_id, "state": "connected"}
         )
 
+    def get_token(self, instance_id):
+        return "TOK" if instance_id in self._connected else ""
+
     def token_ttl_remaining(self, instance_id):
         return None
 
@@ -197,12 +247,25 @@ class _ConnectedMgr:
         return None
 
 
-def _enable(tmp_path: Path, monkeypatch, *, enabled=True, warm_set_cap=None, crew_reads=True):
+def _enable(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    enabled=True,
+    warm_set_cap=None,
+    crew_reads=True,
+    pane_relay=False,
+):
     """Turn the Instances feature on for a test; ``crew_reads`` opts the agent's
     ``crew=`` reads in as well, since every crew-read test wants them unless it is
-    the one proving the default-off flag."""
+    the one proving the default-off flag. ``pane_relay`` stays off by default, the
+    production default, so only a pane-relay test turns it on."""
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    section: dict = {"enabled": enabled, "crew_reads_enabled": crew_reads}
+    section: dict = {
+        "enabled": enabled,
+        "crew_reads_enabled": crew_reads,
+        "pane_relay": pane_relay,
+    }
     if warm_set_cap is not None:
         section["warm_set_cap"] = warm_set_cap
     (tmp_path / "config.json").write_text(json.dumps({"instances": section}))

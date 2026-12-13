@@ -643,6 +643,18 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(within(view).getByTestId('team-edit')).toBeInTheDocument()
   })
 
+  it('a team with no mates, read from a roster that loaded, still says nothing is waiting and no runs this week', async () => {
+    vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Release', members: [] }] })
+    await renderPage([row({ name: 'oncall', slug: 'oncall' })])
+    await rosterRow('oncall')
+    fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
+    const view = await screen.findByTestId('team-view')
+    expect(within(view).getByTestId('team-empty')).toBeInTheDocument()
+    expect(within(view).getByTestId('team-subtitle')).toHaveTextContent('0 bots')
+    expect(await within(view).findByTestId('team-inbox-empty')).toHaveTextContent('Nothing waiting on you.')
+    expect(await within(view).findByTestId('team-week-empty')).toHaveTextContent('No runs this week.')
+  })
+
   it('a mate waiting on the user with no question in its tail gets a plain waiting card', async () => {
     vi.mocked(api.teams.list).mockResolvedValue({ teams: [{ id: 'abc123abc123', name: 'Triage', members: ['oncall'] }] })
     vi.mocked(api.chatSlotDetail).mockResolvedValue({
@@ -780,6 +792,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(notice.closest('.md\\:hidden')).not.toBeNull()
     expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex')
     expect(screen.queryByTestId('team-empty')).toBeNull()
+    expect(screen.queryByTestId('team-inbox-empty')).toBeNull()
+    expect(screen.queryByTestId('team-week-empty')).toBeNull()
+    expect(screen.queryByTestId('team-subtitle')).toBeNull()
   })
 
   it('a failed team read is said in the open team pane too, where the roster that carries the notice is hidden below md', async () => {

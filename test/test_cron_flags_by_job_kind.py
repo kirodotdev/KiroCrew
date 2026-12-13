@@ -33,6 +33,7 @@ from typing import Any, AsyncIterator, Iterator
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from cron_gate_pool_stub import inline_cron_gate_pool
 from cron_gateway_integration_helpers import (
     _make_command_job,
     _make_gw_for_llm,
@@ -145,6 +146,7 @@ class _Gateway:
             patch(f"{gateway}.CronService") as cron_cls,
             patch(f"{gateway}.sel"),
             patch(f"{gateway}.vet_job_at_fire_time", return_value=None),
+            inline_cron_gate_pool(),
             patch(f"{gateway}.run_in_embed_pool", AsyncMock(side_effect=self._build)),
             patch(f"{gateway}.stream_and_collect", AsyncMock(return_value=_RESULT)),
             patch(f"{gateway}.publish_turn_identity", AsyncMock()),
@@ -430,5 +432,6 @@ def test_a_goal_check_in_runs_in_the_bots_thread_whatever_its_flags_say(
     ((args, kwargs),) = sent
     assert args[1] is slot and slot.key == members_mod.DM_SLOT_KEY_PREFIX + slug
     assert args[2].startswith("[Heartbeat]")
-    assert kwargs == {"human_seen": False, "mirror_reply_only": True}
+    # A goal check-in is runtime-authored, so its routine finish plays no chime.
+    assert kwargs == {"human_seen": False, "mirror_reply_only": True, "sound_automation": True}
     assert gateway.acquired == [] and gateway.builds == []

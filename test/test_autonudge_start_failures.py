@@ -434,6 +434,8 @@ async def _reloaded_with_bound(
         stored_row["cycle_count"] = 0
         stored_row.update(row or {})
     path.write_text(json.dumps(raw), encoding="utf-8")
+    # No digest record: the store an older build left, which the first start adopts.
+    svc._store.row_digests_path.unlink()
     reloaded = AutoNudgeService(base_dir=store_dir)
     await reloaded.start()
     reloaded._cancel_timer(loop.id)

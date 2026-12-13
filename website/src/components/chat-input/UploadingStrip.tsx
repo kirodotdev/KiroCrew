@@ -1,4 +1,7 @@
-import { Loader2, X } from 'lucide-react'
+import { useEffect, useRef } from 'react'
+import { AlertTriangle, Loader2 } from 'lucide-react'
+import { FileTile, labelTailSplit, TileCornerButton, TileProgressBar, TILE_BOX } from './AttachmentTile'
+import { IMG_EXT } from '../../utils/fileTokens'
 import { i18nT } from '../../i18n/t'
 import { fmtPercent } from '../../i18n/format'
 import {
@@ -16,38 +19,75 @@ function UploadingChip({ upload, onCancel }: { upload: ComposerUpload; onCancel:
   const stalled = useUploadStalled(controller, sending, loaded)
   const stalledText = stalled ? i18nT('components.chatInput.upload_stalled') : ''
   const cancelLabel = i18nT('components.chatInput.cancel_uploading_name', { name })
+  const tile = useRef<HTMLDivElement>(null)
+  /* The chip mounts at the end of the tray row, which on a phone with files
+     already staged is off to the right while it holds Send: bring it into
+     view once, when it starts. Not on a progress step, and focus stays put. */
+  useEffect(() => { revealTile(tile.current) }, [])
+  /* A stalled upload is waiting, not working: a still warning glyph, not a spinner. */
+  const isImage = IMG_EXT.test(name) || /\.(heic|heif)$/i.test(name)
+  const glyphSize = isImage ? 14 : 18
+  const glyph = stalled
+    ? <AlertTriangle size={glyphSize} aria-hidden="true" className="text-warn-text" />
+    : <Loader2 size={glyphSize} aria-hidden="true" className="animate-spin" />
+  const status = (
+    <span className="tabular-nums" data-testid="composer-upload-progress">
+      {!stalled && ratio !== null && fmtPercent(ratio)}
+      <span role="status" className="text-warn-text">{stalledText}</span>
+    </span>
+  )
+  const corner = <TileCornerButton label={cancelLabel} onClick={e => { onCancel(e.currentTarget); cancelComposerUpload(controller) }} />
+  const progress = stalled ? null : ratio
+  /* An image lands as a 64×64 square, so its upload is drawn as that square:
+     finishing swaps the content, not the size, and no later tile moves. Same
+     IMG_EXT test FilePreviewStrip uses, plus HEIC/HEIF uploads that become JPEG. */
+  if (isImage) {
+    const split = labelTailSplit(name)
+    return (
+      <div
+        ref={tile}
+        role="group"
+        data-attach-tile=""
+        aria-label={name}
+        title={name}
+        data-testid="composer-upload-chip"
+        className={`${TILE_BOX} w-16 flex flex-col items-center justify-center gap-0.5 px-1 text-[10px] leading-tight text-muted`}
+      >
+        {glyph}
+        <span data-testid="attach-tile-label" className="flex max-w-full min-w-0 font-medium">
+          {split ? <>
+            <span className="min-w-0 truncate">{split[0]}</span>
+            <span data-attach-tile-label-tail="" className="shrink-0 max-w-full overflow-hidden whitespace-pre">{split[1]}</span>
+          </> : <span className="truncate">{name}</span>}
+        </span>
+        <span className="block max-w-full truncate">{status}</span>
+        {progress != null && <TileProgressBar progress={progress} />}
+        {corner}
+      </div>
+    )
+  }
   return (
-    <div
-      role="group"
+    <FileTile
+      tileRef={tile}
+      name={name}
+      label={name}
       aria-label={name}
       title={name}
       data-testid="composer-upload-chip"
-      className="relative min-w-0 max-w-[220px] flex items-center gap-1.5 px-2 py-1 rounded border border-border bg-bg-hover text-[12px] text-text"
-    >
-      <Loader2 size={12} aria-hidden="true" className="shrink-0 animate-spin text-muted" />
-      <span className="min-w-0 truncate">{name}</span>
-      <span className="shrink-0 tabular-nums" data-testid="composer-upload-progress">
-        {!stalled && ratio !== null && <span className="text-muted">{fmtPercent(ratio)}</span>}
-        <span role="status" className="text-warn-text">{stalledText}</span>
-      </span>
-      <button
-        type="button"
-        className="shrink-0 text-muted hover:text-danger cursor-pointer bg-transparent border-none p-0"
-        onClick={e => { onCancel(e.currentTarget); cancelComposerUpload(controller) }}
-        aria-label={cancelLabel}
-        title={cancelLabel}
-      ><X size={12} /></button>
-    </div>
+      glyph={glyph}
+      progress={progress}
+      meta={status}
+      corner={corner}
+    />
   )
 }
 
-/** The uploads still on their way for `slot`, one chip per file, in the same
- *  strip area and chip look as the staged files below them. It subscribes
+/** The uploads still on their way for `slot`, one tile per file, at the end
+ *  of the attachment tray in the same tile shape as the staged files. It subscribes
  *  here, in the leaf, so a progress step re-renders these chips and not the
  *  composer. */
-export function UploadingStrip({ slot, focusAfterLast, rootRef }: {
+export function UploadingStrip({ slot, focusAfterLast }: {
   slot?: string | null
-  rootRef?: (node: HTMLDivElement | null) => void
   /** Where focus goes when the cancelled chip was the last one. */
   focusAfterLast: () => void
 }) {
@@ -64,14 +104,23 @@ export function UploadingStrip({ slot, focusAfterLast, rootRef }: {
     else focusAfterLast()
   }
   if (!uploads.length) return null
-  /* Wrap to keep every cancel within the width, and scroll vertically so a
-     full batch cannot push its first chips above the dock's clipped pane.
-     Use svh like the sibling composer-status-stack; rootRef measures the cap. */
+  /* `contents`: the chips sit in the attachment tray's one row, after the
+     staged files, so a finished upload takes the place it already had. */
   return (
-    <div ref={rootRef} data-testid="composer-upload-strip" className="flex flex-wrap max-h-[20svh] overflow-y-auto gap-2 px-4 py-2 border-t border-border bg-chrome/50 items-start">
+    <div data-testid="composer-upload-strip" className="contents">
       {uploads.map(upload => <UploadingChip key={uploadKey(upload.controller)} upload={upload} onCancel={onCancel} />)}
     </div>
   )
+}
+
+/** Scroll `el` into view by the least distance on both axes; smooth unless the
+ *  user asked for reduced motion. Total where `scrollIntoView` or `matchMedia`
+ *  is missing (jsdom). */
+function revealTile(el: HTMLElement | null) {
+  if (!el || typeof el.scrollIntoView !== 'function') return
+  const reduce = typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)')?.matches
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest', ...(reduce ? {} : { behavior: 'smooth' }) })
 }
 
 /** A stable React key per controller (an object has no string form of its own). */

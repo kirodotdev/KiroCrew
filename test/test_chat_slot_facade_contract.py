@@ -55,6 +55,8 @@ _TO_DICT_KEYS = (
     "welcome_message",
     "running",
     "admission_queued",
+    # Epoch seconds the running run started, for the chat's live clock.
+    "run_started_ts",
     "wake_starting",
     # Turn identity beside `running`: the slot's monotonic turn counter and the
     # gateway process generation it is comparable within. The dashboard uses the
@@ -79,6 +81,7 @@ _TO_DICT_KEYS = (
     "unread_ts",
     "unread_failed",
     "waiting_for_input",
+    "last_conv_role",
     "needs_input",
     "needs_full_chat",
     "interrupted",
@@ -122,6 +125,9 @@ _TO_DICT_KEYS = (
     "theme_consent_sha",
     "memory_mode",
     "forked_from",
+    "fork_point_mid",
+    "fork_point_ts",
+    "fork_direction",
     "linked_session_key",
     # The transcript's session key, derived by ``slot_history_key``; the
     # reopen-closed-session shortcut resumes by it.

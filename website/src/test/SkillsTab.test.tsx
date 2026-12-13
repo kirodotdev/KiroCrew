@@ -15,6 +15,7 @@ const mockApi = vi.hoisted(() => ({
   updateSkill: vi.fn(),
   deleteSkill: vi.fn(),
   skillsBudget: vi.fn(),
+  skillsAudit: vi.fn(),
 }))
 // A stub ApiError declared inside vi.hoisted so the mock factory (hoisted above
 // the imports) can close over it: createSkill.onError branches on
@@ -182,7 +183,7 @@ describe('SkillsTab', () => {
     ])
     renderWithQuery()
 
-    const list = await screen.findByRole('listbox', { name: 'Skills' })
+    const list = await screen.findByRole('group', { name: 'Skills' })
     expect(list.className).toContain('overflow-y-auto')
   })
 
@@ -321,7 +322,7 @@ describe('SkillsTab', () => {
     fireEvent.click(await screen.findByText('Delete'))
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('doomed')
-    fireEvent.click(within(screen.getByRole('listbox', { name: 'Skills' })).getByText('other'))
+    fireEvent.click(within(screen.getByRole('group', { name: 'Skills' })).getByText('other'))
     await waitFor(() => expect(screen.getByTestId('dir-browser')).toHaveAttribute('data-skill', 'other'))
     await confirmAction('Delete')
     await waitFor(() => expect(mockApi.deleteSkill).toHaveBeenCalledWith('doomed'))
@@ -625,6 +626,21 @@ describe('SkillsTab create gate and coded refusal', () => {
     fireEvent.change(within(dialog).getByPlaceholderText('e.g. my-tool'), { target: { value: 'code' } })
     fireEvent.change(within(dialog).getByPlaceholderText('e.g. utils, code'), { target: { value: '  ' } })
     expect(create).not.toBeDisabled()
+  })
+
+  it('refreshes the overlap audit after a skill is created', async () => {
+    mockApi.skills.mockResolvedValue(ONE_SKILL)
+    mockApi.createSkill.mockResolvedValue({ ok: true })
+    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    try {
+      const { dialog, create } = await openCreateModal()
+      fireEvent.change(within(dialog).getByPlaceholderText('e.g. my-tool'), { target: { value: 'ok-name' } })
+      fireEvent.click(create)
+      await waitFor(() => expect(mockApi.createSkill).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['skills-audit'] }))
+    } finally {
+      invalidate.mockRestore()
+    }
   })
 
   it('blocks a second submit and the modal close while a create is in flight', async () => {

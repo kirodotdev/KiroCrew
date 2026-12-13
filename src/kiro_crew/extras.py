@@ -62,6 +62,7 @@ from kiro_crew.kiro_cli_bundle import powershell_single_quoted
 REQUIREMENTS: dict[str, tuple[str, ...]] = {
     "otlp": ("opentelemetry-exporter-otlp-proto-http==1.44.0",),
     "perf": ("py-spy>=0.3,<1",),
+    "memory-index": ("usearch>=2.26.6,<3",),
     "teams": ("PyJWT[crypto]==2.15.0",),
     "whatsapp": ("neonize==0.4.3.post0",),
     "feishu": ("lark-oapi>=1.4,<2",),
@@ -101,6 +102,21 @@ def requirements_for_extra(extra: str) -> tuple[str, ...]:
     "no install command" rather than as a broken one.
     """
     return REQUIREMENTS.get(extra.strip().lower(), ())
+
+
+#: The hash locks of the accelerators the gateway installs on demand, beside this module.
+ACCELERATOR_LOCKS_DIR = Path(__file__).with_name("accelerator_locks")
+
+
+def accelerator_pip_args(name: str) -> tuple[str, ...]:
+    """The ``pip install`` arguments that install accelerator *name* from its hash lock.
+
+    ``accelerator_locks/<name>.txt`` pins every wheel by sha256, so pip installs only a
+    listed wheel and refuses any other (``--require-hashes``). ``--no-deps`` keeps the
+    install to the locked distributions: their dependencies are core requirements.
+    """
+    lock = ACCELERATOR_LOCKS_DIR / f"{name}.txt"
+    return ("--no-deps", "--require-hashes", "--only-binary=:all:", "-r", str(lock))
 
 
 def install_hint(extra: str) -> str:

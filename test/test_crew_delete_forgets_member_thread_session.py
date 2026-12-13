@@ -10,6 +10,7 @@ process for the thread goes with it. The two prunes run the same step
 Pinned beside the removal: a sibling whose slug only shares a prefix, an
 unrelated chat, a slug another live crew still derives, and a delete with no
 dashboard state (``kirocrew agent delete``), which touches no session.
+The same delete drops the Bot's pause record and keeps a sibling's.
 """
 
 from __future__ import annotations
@@ -157,3 +158,27 @@ async def test_leftovers_without_a_session_manager_touch_no_session():
 
     assert not [row for row in report if row[1] == "thread session"]
     assert path.read_bytes() == before
+
+
+@pytest.mark.asyncio
+async def test_delete_drops_the_departed_bots_pause_and_keeps_a_siblings(monkeypatch, tmp_path):
+    """Kept under the slug-derived thread key, the record would pause a Bot re-made there."""
+    from crew_pause_store import isolate_pause_store
+
+    from kiro_crew import crew_pause
+    from kiro_crew.members import member_slot_key
+
+    path = isolate_pause_store(monkeypatch, tmp_path / "work-ledger" / "crew-pause.json")
+    _seed()
+    gone, sibling = member_slot_key("mate"), member_slot_key("mate-0a2620b15f41")
+    for root in (gone, sibling):
+        crew_pause.pause(root, [f"{root}-worker"], [root, f"{root}-worker"])
+    state = SimpleNamespace(sessions=_Sessions(), crons=None)
+
+    resp = await api_kirocrew_agent_delete(_delete_request("mate", state))
+
+    assert resp.status == 200
+    assert not crew_pause.root_paused(gone) and crew_pause.record(gone) is None
+    assert crew_pause.root_paused(sibling)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert set(stored["paused"]) == {sibling} and "resuming" not in stored

@@ -14,7 +14,7 @@
  * this panel can give that a reader would act on.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import DeployMyCrewDialog, {
   deployAge,
@@ -453,15 +453,15 @@ describe('the panel', () => {
     await waitFor(() => expect(screen.getByTestId('deploy-state-deploying')).toBeTruthy())
     expect(cloudLaunches).toHaveBeenCalledTimes(1)
 
-    await vi.advanceTimersByTimeAsync(4_100)
+    await act(() => vi.advanceTimersByTimeAsync(4_100))
     expect(cloudLaunches).toHaveBeenCalledTimes(2)
 
     // The second read says it finished: no third read follows.
     cloudLaunches.mockResolvedValue({ jobs: [job()] })
-    await vi.advanceTimersByTimeAsync(4_100)
+    await act(() => vi.advanceTimersByTimeAsync(4_100))
     await waitFor(() => expect(screen.getByTestId('deploy-state-deployed')).toBeTruthy())
     const settled = cloudLaunches.mock.calls.length
-    await vi.advanceTimersByTimeAsync(8_500)
+    await act(() => vi.advanceTimersByTimeAsync(8_500))
     expect(cloudLaunches).toHaveBeenCalledTimes(settled)
   })
 
@@ -792,7 +792,9 @@ describe('the panel', () => {
     renderWithProviders(<DeployMyCrewDialog open={false} onClose={() => {}} members={MEMBERS} />)
 
     // Opening the page must not cost a request against the operator's account.
-    await new Promise((r) => setTimeout(r, 20))
+    // An enabled query fires from the mount effect; flushing the mount's effects
+    // and the boot reads they start inside act() is enough to see one.
+    await act(async () => {})
     expect(cloudLaunches).not.toHaveBeenCalled()
   })
 })

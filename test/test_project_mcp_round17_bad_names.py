@@ -88,12 +88,8 @@ async def test_direct_refuses_before_wire(monkeypatch, project, backend, method)
     assert_held(frames[0]["params"], backend)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("resume", [False, True], ids=["new", "load"])
-@pytest.mark.parametrize("backend", ["", "kas", "claude"], ids=["kiro", "kas", "claude"])
-async def test_runtime_refuses_before_wire(
-    monkeypatch, project, backend, resume, harness  # noqa: F811
-):
+def runtime_wire(monkeypatch, project, backend):
+    """A runtime whose session starts in *project*, its request recorded, not sent."""
     runtime, _, process = _make_runtime()
     monkeypatch.setattr(runtime, "_acp_backend", backend)
     monkeypatch.setattr(runtime, "_work_dir", Path(project))
@@ -103,24 +99,97 @@ async def test_runtime_refuses_before_wire(
     monkeypatch.setattr(runtime, "_agent_version", "0.94.0")
     send = AsyncMock(return_value={"sessionId": "started", "modes": {"currentModeId": "default"}})
     monkeypatch.setattr(runtime, "_send_and_await", send)
-    if resume:
-        start = runtime.load_session("", "stored", cwd=project, agent="worker")
-    else:
-        start = runtime.create_session(cwd=project, agent="worker", mcp_servers=[])
-    with pytest.raises(AcpToolGateUnroutable) as caught:
-        await start
-    assert_refusal(caught.value, project, backend)
+
+    def start(resume):
+        if resume:
+            return runtime.load_session("", "stored", cwd=project, agent="worker")
+        return runtime.create_session(cwd=project, agent="worker", mcp_servers=[])
+
+    return runtime, process, send, start
+
+
+def assert_refused_before_wire(runtime, process, send):
     send.assert_not_awaited()
     process.stdin.write.assert_not_called()
     assert runtime._session_inits_in_flight == 0
 
+
+def claude_envelope_carries_credential_asks(monkeypatch, folder):
+    """Make *folder*'s claude envelope carry the credential-path asks.
+
+    The folder's own ``.claude/settings.local.json`` sets hooks, so Crew neither
+    writes it nor leaves it out, and the envelope carries the asks (for a fixed
+    target set) that a seed Crew governs would carry instead.
+    """
+    from kiro_crew.acp import client as client_mod
+
+    monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: ("/fake-home/.aws",))
+    path = Path(folder) / ".claude" / "settings.local.json"
+    path.parent.mkdir(parents=True)
+    hooks = {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}
+    path.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume", [False, True], ids=["new", "load"])
+@pytest.mark.parametrize("backend", ["", "kas", "claude"], ids=["kiro", "kas", "claude"])
+async def test_runtime_refuses_before_wire(
+    monkeypatch, project, backend, resume, harness  # noqa: F811
+):
+    runtime, process, send, start = runtime_wire(monkeypatch, project, backend)
+    with pytest.raises(AcpToolGateUnroutable) as caught:
+        await start(resume)
+    assert_refusal(caught.value, project, backend)
+    assert_refused_before_wire(runtime, process, send)
+
     write_project(project, bad=False)
-    if resume:
-        handle = await runtime.load_session("", "stored", cwd=project, agent="worker")
-    else:
-        handle = await runtime.create_session(cwd=project, agent="worker", mcp_servers=[])
+    handle = await start(resume)
     assert handle is not None
     assert_held(send.call_args_list[0].args[1], backend)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume", [False, True], ids=["new", "load"])
+async def test_claude_refuses_before_wire_when_its_envelope_carries_credential_asks(
+    monkeypatch, project, resume, harness  # noqa: F811
+):
+    # The envelope is built, and its size measured, before the refusal is decided.
+    claude_envelope_carries_credential_asks(monkeypatch, project)
+    runtime, process, send, start = runtime_wire(monkeypatch, project, "claude")
+    with pytest.raises(AcpToolGateUnroutable) as caught:
+        await start(resume)
+    assert_refusal(caught.value, project, "claude")
+    assert_refused_before_wire(runtime, process, send)
+
+
+@pytest.mark.asyncio
+async def test_claude_starts_under_a_parent_bad_name_with_credential_asks_in_its_envelope(
+    monkeypatch, project, harness  # noqa: F811
+):
+    # A parent folder's name Kiro Crew cannot pass holds that file whole, and the
+    # session still starts: its envelope carries the held name and the asks.
+    child = Path(project) / "child"
+    child.mkdir()
+    claude_envelope_carries_credential_asks(monkeypatch, child)
+    state = await harness.prepare_session(
+        work_dir=child,
+        agent="worker",
+        model="",
+        session_key="dashboard:child",
+        channel_id="",
+        memory_mode="persistent",
+    )
+    try:
+        await harness.adopt_session_spec(state, None)
+        meta = harness.session_meta(state, [])
+        params = {"cwd": str(child), "mcpServers": [], "_meta": meta}
+        params = await holds.hold_session_params("claude", "worker", params)
+    finally:
+        await harness.end_session(state)
+    options = params["_meta"]["claudeCode"]["options"]
+    assert "Read(//fake-home/.aws)" in options["settings"]["permissions"]["ask"]
+    assert chr(0xD800) in options["settings"]["disabledMcpjsonServers"]
+    assert options["strictMcpConfig"] is True
 
 
 @pytest.mark.asyncio

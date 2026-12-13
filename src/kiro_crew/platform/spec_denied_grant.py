@@ -37,6 +37,14 @@ class SpecDeniedGrant:
     every entry, and *web_fetch_trusted* holds the plain-URL ``web_fetch.trusted``
     entries it grants by. ``web_fetch`` in *builtins* grants a fetch no blocked
     entry reaches.
+
+    *asked_commands* are the ``match`` globs of the spec's scoped shell ``ask`` /
+    ``deny`` rules, as ``allowedCommands``-style patterns: a shell grant here holds
+    only for a command none of them may match, so the rest keep prompting.
+    *kas_unmatched* is set on one request's copy only: the command KAS itself judged
+    on that request and matched to no rule of its own
+    (``kas_spec_denies.with_kas_verdict``). With *asked_commands*, the shell grant
+    holds for that command alone.
     """
 
     builtins: frozenset[str] = frozenset()
@@ -47,6 +55,8 @@ class SpecDeniedGrant:
     web_fetch_blocked: tuple[str, ...] = ()
     web_fetch_blocked_complete: bool = True
     web_fetch_trusted: tuple[str, ...] = ()
+    asked_commands: tuple[str, ...] = ()
+    kas_unmatched: str = ""
 
 
 def denies_only(value: Any) -> SpecDeniedGrant | None:

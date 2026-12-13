@@ -166,7 +166,18 @@ def _current_or_successor_for_pull_request(api: Api, repo: str, verdict: RunVerd
     listed and unidentified or not listed yet: superseded for every judgement made
     before a mutation, never a run to restore -- restoring a sibling's run would
     leave the same pull request's run, cancelled through the group, unreported.
+
+    A run whose head repository or head branch is gone (a deleted fork sends a null
+    ``head_repository``) has no identity to match the pulls read or the listing
+    against: every listed run would be skipped and the run answered "current". So
+    it is ``LookupInconclusive``.
     """
+    if not verdict.head_repo or not verdict.head_branch:
+        raise LookupInconclusive(
+            f"run {verdict.run_id} has no head repository or head branch "
+            f"({verdict.head_repo or '<none>'}:{verdict.head_branch or '<none>'}), so whether "
+            f"a newer run of its pull request exists cannot be told"
+        )
     open_heads = _open_pull_request_heads(api, repo, verdict)
     if not open_heads:
         return SUPERSEDED_WITHOUT_SUCCESSOR

@@ -1,3 +1,5 @@
+import { gatewayStrip } from './gatewayText'
+
 // Canonical keep-visible marker — the invisible intent tag an agent appends to a
 // SUBSTANTIVE MID-TURN message (a report, synthesis, or results table that is not
 // the turn's final message) so collapse-all mode does not fold it into the
@@ -46,7 +48,7 @@ const STRING_TAG_MAX_LINES = 8
 /** Mirrors constants._is_string_tag_line: indent ≤3, ≤16 blanks before the
  *  family name, ≤256 characters after its colon, no `>`, trailing blanks ≤16,
  *  family name compared case-insensitively. */
-function isStringTagLine(line: string): boolean {
+export function isStringTagLine(line: string): boolean {
   let lead = 0
   while (lead < line.length && (line[lead] === ' ' || line[lead] === '\t')) lead++
   let stop = line.length
@@ -89,8 +91,9 @@ const FENCE_DELIM_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/
 // whole decision (strip nothing, no exemption): the failure modes are
 // asymmetric, so over-matching costs at most a feature-miss, never content.
 // Deliberately NOT g-flagged: .test() is called per line and must not carry
-// lastIndex between calls. Bounded class then a literal run — linear.
-const AMBIGUOUS_FENCE_LINE_RE = /^[ \t>+*\-\d.)]{0,40}(`{3,}|~{3,})/
+// lastIndex between calls. Bounded class then a literal run — linear. `\p{Nd}` is the
+// backend's `\d`, which matches every decimal digit, not only ASCII ones.
+const AMBIGUOUS_FENCE_LINE_RE = /^[ \t>+*\-\p{Nd}.)]{0,40}(`{3,}|~{3,})/u
 
 /** True when position `idx` falls inside an UNTERMINATED code fence — or
  *  when the fence structure before `idx` is AMBIGUOUS. Inside an open fence
@@ -103,7 +106,7 @@ const AMBIGUOUS_FENCE_LINE_RE = /^[ \t>+*\-\d.)]{0,40}(`{3,}|~{3,})/
  *  walk answers true (do nothing) rather than risk deleting fence-interior
  *  content; inside a tracked fence the same shape is literal code under
  *  every interpretation and does not veto. */
-function inOpenFence(text: string, idx: number): boolean {
+export function inOpenFence(text: string, idx: number): boolean {
   let openRun: string | null = null
   for (const line of text.slice(0, idx).split('\n')) {
     const m = FENCE_DELIM_LINE_RE.exec(line)
@@ -118,7 +121,7 @@ function inOpenFence(text: string, idx: number): boolean {
     else if (
       m[1][0] === openRun[0] &&
       m[1].length >= openRun.length &&
-      line.slice(m.index + m[0].length).trim() === ''
+      gatewayStrip(line.slice(m.index + m[0].length)) === ''
     )
       openRun = null
   }

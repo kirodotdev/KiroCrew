@@ -93,7 +93,7 @@ ASK_QUESTION_SCHEMA = ToolSchema(
         # so a caller still passing it gets its card instead of a validation
         # error, while the tool's inputSchema does not advertise it — a knob
         # with no effect should not be offered to a model.
-        FieldSpec("timeout_secs", int, min_val=15, max_val=540),
+        FieldSpec("timeout_secs", int, min_val=15, max_val=540, advertised=False),
     ],
 )
 

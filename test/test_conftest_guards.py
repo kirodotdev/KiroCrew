@@ -138,6 +138,29 @@ def test_memory_price_holders_are_cleared_before_and_after_a_test(monkeypatch):
     assert not owner_holders and not facade_holders
 
 
+def test_the_runners_mcp_session_token_is_hidden_from_a_test_and_put_back_after(monkeypatch):
+    from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+
+    # Set before the guard runs, so it reads as the runner's own: a suite started
+    # under a process Kiro Crew spawned inherits the token, and CI never has one.
+    monkeypatch.setenv(STUB_SESSION_TOKEN_ENV, "the-runners-token")
+    floor = pytest.MonkeyPatch()
+    try:
+        cycle = _drive(
+            [conftest._cloud_guard_ignores_the_runners_agent_markers], floor_monkeypatch=floor
+        )
+        # Read into a name first: an assertion on ``os.environ`` itself prints the
+        # runner's whole environment into the failure report.
+        seen_by_the_test = os.environ.get(STUB_SESSION_TOKEN_ENV)
+        assert seen_by_the_test is None
+        _finish(cycle)
+        floor.undo()
+        put_back = os.environ.get(STUB_SESSION_TOKEN_ENV)
+        assert put_back == "the-runners-token"
+    finally:
+        floor.undo()
+
+
 def test_guards_set_up_in_order_and_tear_down_in_reverse(guard):
     events: list[str] = []
 

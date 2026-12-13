@@ -184,9 +184,7 @@ async def test_a_fresh_install_registers_the_built_in_then_adopts_like_an_upgrad
     assert audit.outcomes() == ["staged", "applied"]
 
 
-# --------------------------------------------------------------------------- #
 # Row 15: preservation; row 9: permission parity
-# --------------------------------------------------------------------------- #
 
 
 async def test_adoption_preserves_data_secret_grants_and_the_enabled_flag(world):
@@ -256,9 +254,7 @@ async def test_a_widening_manifest_is_refused_with_nothing_mutated(
     )
 
 
-# --------------------------------------------------------------------------- #
 # Row 10: the grant mutation shape
-# --------------------------------------------------------------------------- #
 
 
 async def test_the_grant_writes_three_keys_and_the_marker_in_one_write(world, monkeypatch):
@@ -333,9 +329,7 @@ async def test_a_failed_swap_rolls_back_exactly_what_the_grant_added(world, monk
     assert audit.outcomes()[-2:] == ["rolled_back", "apply_failed"]
 
 
-# --------------------------------------------------------------------------- #
 # Rows 7 and 8: transient and deterministic failures
-# --------------------------------------------------------------------------- #
 
 
 async def test_offline_backs_off_deterministically_and_leaves_the_built_in(world, audit):
@@ -543,9 +537,7 @@ async def test_a_new_pin_commit_resets_the_ledger(world, monkeypatch, tmp_path):
     assert read_ledger(NAME).commit == "e" * 40 and read_ledger(NAME).attempts == 1
 
 
-# --------------------------------------------------------------------------- #
 # Row 17: tampering between STAGE and APPLY
-# --------------------------------------------------------------------------- #
 
 
 async def test_a_staged_tree_tampered_before_apply_is_never_swapped_in(world):
@@ -617,9 +609,7 @@ async def test_a_fresh_host_below_the_pin_seam_level_never_fetches(world, monkey
     assert await _boot() == {}, "a pin this build can never run reports nothing at boot"
 
 
-# --------------------------------------------------------------------------- #
 # Row 11: crash windows
-# --------------------------------------------------------------------------- #
 
 
 async def _crash_after_the_grant(monkeypatch) -> None:
@@ -982,9 +972,7 @@ async def test_what_the_pinned_tree_ships_beside_the_manifest_does_not_hold_the_
     assert (dest / "data" / "notes.txt").read_text(encoding="utf-8") == "mine"
 
 
-# --------------------------------------------------------------------------- #
 # Rows 5, 12 and 16: uninstall sticks, shadowing apps, idempotence
-# --------------------------------------------------------------------------- #
 
 
 async def test_uninstall_after_adoption_sticks_across_a_reboot(world, monkeypatch):
@@ -1069,9 +1057,7 @@ async def test_nothing_happens_with_an_empty_pin_table(tmp_path, monkeypatch, au
     assert manager.builtin_owns_installed(NAME)
 
 
-# --------------------------------------------------------------------------- #
 # Row 24: audit shape
-# --------------------------------------------------------------------------- #
 
 
 async def test_every_audit_row_has_the_exact_shape_and_no_url(world, audit):

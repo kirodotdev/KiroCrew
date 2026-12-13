@@ -1,62 +1,40 @@
-"""Dev Fleet's in-gateway routes: the live-target cutover and its pointer-state broker.
+"""Dev Fleet's in-gateway routes: a pod's dashboard token and the release worktree.
 
 Why these run in the GATEWAY process and not in the Dev Fleet backend
 =====================================================================
 
-``live_target.json`` names the checkout the gateway ``execve``s into at its next
-start, so it is bind-masked from every sandboxed process. The Dev Fleet backend is
-one of those processes — and so is everything it spawns: a nested sandbox is denied
-by design, so its ``npm ci`` / build children run inside the SAME namespace. A leaf
-the backend could write, a worktree's lifecycle script could write too. Carving the
-pointer out for that backend (the first version of this fix) therefore handed a
-routine build the power to choose the gateway's next image.
+Each needs something only the gateway has. The backend is sandboxed, and so is
+everything it spawns: a nested sandbox is denied by design, so its ``npm ci`` / build
+children run inside the SAME namespace, and any credential the backend holds is
+theirs as well (they can read ``/proc/<pid>/environ`` and every file in it). So both
+routes run here, authorised by the OWNER'S OWN REQUEST and refused for every app
+principal, Dev Fleet's own token included.
 
-The gateway already owns the pointer (it is the process that reads it at boot), and
-it already authenticates the dashboard owner's browser. So the cutover runs here,
-authorised by the OWNER'S OWN REQUEST — never by a credential the backend holds,
-because the backend's build children can read ``/proc/<pid>/environ`` and every
-file in its namespace, so any such credential would be theirs as well.
+Routes, all under ``/api/apps/dev-fleet/`` (the in-gateway namespace; the sandboxed
+backend is reverse-proxied at ``/apps/dev-fleet/api/``):
 
-Routes, all under ``/api/apps/dev-fleet/`` (the in-gateway namespace; the
-sandboxed backend is reverse-proxied at ``/apps/dev-fleet/api/``):
-
-``POST make-live``
-    The cutover / staged-cancel, unchanged in behaviour from when it lived in the
-    backend (``live._make_live``). OWNER-ONLY, and REFUSED for any app principal —
-    including Dev Fleet's own app token, which is exactly the credential a build
-    child could steal.
-``POST restart-gateway``
-    Same gate. It shares the ``_MAKE_LIVE_LOCK`` / ``_MAKE_LIVE_COMMITTED`` latch
-    with the cutover, so the two must live in one process.
 ``POST pod-token``
-    Mint a pod's 2h dashboard token for the fleet's Open button. Same owner-only
-    gate. It runs here for a different reason than the pointer: the pod certifies
+    Mint a pod's 2h dashboard token for the fleet's Open button. The pod certifies
     only a caller in the gateway's own namespaces, so a mint from the sandboxed
     backend is always refused (``member_owner_token_refused``).
-``GET live-target``
-    The pointer-state read broker: ``{live, staged, staged_cancel_available,
-    previous, live_verified}`` as
-    :class:`live.PointerState`. Admits ONLY Dev Fleet's own app token — this is how
-    the sandboxed backend learns which row is live or staged (``server.main``
-    installs :class:`pointer_broker.GatewayPointerBroker`); the dashboard never
-    fetches it (the fleet view reads the redacted fleet payload), and the answer
-    carries unredacted checkout paths, so a plain dashboard principal is refused. A
-    stolen dev-fleet token buys a build child two paths and no write: the running
-    checkout, which ``sys.executable`` already tells it, and the STAGED checkout,
-    which it could not otherwise learn from inside the sandbox — a path to a
-    checkout the same fleet already lists, not a capability to select it. Any
-    OTHER app's token is refused.
-``POST`` / ``PUT`` / ``DELETE live-target/removal-lease``
-    The removal lease the backend holds across ``git worktree remove`` (see
-    ``live.removal_lease``): gateway-held state that excludes a cutover or a
-    gateway restart from landing mid-deletion. Admits ONLY Dev Fleet's own app
-    token — the backend is the one process that runs the removal, and a lease
-    latches ``busy`` on the owner-only cutover and restart, so a dashboard human
-    (owner or not) is refused here, as the read route refuses them too. The lease
-    itself is a CAPABILITY: ``POST {path}`` returns an unguessable token,
-    and ``PUT {token}`` (heartbeat) / ``DELETE {token}`` require it — the shared app
-    credential alone cannot cancel another operation's lease. A forged or
-    forgotten lease can only DELAY a cutover, and it expires unless renewed.
+``POST create-release-worktree``
+    Check out the newest stable tag at the strict tier with credentials
+    bind-masked, which only a gateway-driven spawn gets.
+``POST pod-up``, ``pod-restart``, ``pod-down``
+    The fleet row's pod buttons, for the machine owner alone. A pod is a user
+    service, and Kiro Crew's sandbox does not let a sandboxed process reach the user
+    service manager, so the backend cannot start or stop one.
+``POST pod-relay``
+    The backend's service-manager reads and its pinned teardowns
+    (:mod:`~kiro_crew.apps.builtins.dev_fleet.service_manager`), for Dev Fleet's own
+    app token: they start nothing and return no credential.
+
+The live-target cutover, the pointer state and the removal leases are core's
+generic routes under ``/api/gateway/live-target``
+(:mod:`kiro_crew.dashboard.handlers.gateway_cutover`), and the restart is the dashboard's own ``POST /api/restart``: the page calls them
+through the exact ``permissions.api`` entries its manifest declares, and the backend
+reaches the pointer and the lease routes with its app token
+(:mod:`~kiro_crew.apps.builtins.dev_fleet.pointer_broker`).
 
 Registered at gateway startup by the ``BUILTIN_NAMES`` loop in
 ``dashboard/routes/system.py`` (``_mod.register_routes(app)``), so every handler
@@ -66,17 +44,27 @@ checks the app's enabled state itself, like every other builtin.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
+import os
 from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
-from kiro_crew.apps.builtins.dev_fleet import live, repository, runtime
+from kiro_crew.apps.builtins.dev_fleet import (
+    agent_pod_api,
+    pod_trust,
+    repository,
+    runtime,
+    service_manager,
+)
 from kiro_crew.apps.manager import is_app_enabled
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_dashboard_request,
 )
+from kiro_crew.dashboard.route_access import UNSTABLE, RouteAccess
+from kiro_crew.executors import subprocess_executor
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kirocrew.app.dev-fleet.gateway")
@@ -131,27 +119,15 @@ def _require_enabled(handler: _Handler) -> _Handler:
     return _wrapped
 
 
-def _principal_is_backend(request: web.Request) -> bool:
-    """Dev Fleet's OWN app token and nothing else — the gate on every non-owner route.
-
-    The read broker's only caller is the backend's ``GatewayPointerBroker`` (the
-    dashboard never fetches it — the fleet view reads the redacted fleet payload
-    instead), and its answer carries unredacted absolute checkout paths; a lease
-    latches ``busy`` on the owner-only cutover and restart, so it is not a read
-    either. A dashboard human without an app principal — including a
-    Slack-allowlisted non-owner holding a plain dashboard token — is refused on both.
-    """
-    return (request.get("app") or "") == APP_NAME
-
-
 def _require_owner_human(operation: str) -> Callable[[_Handler], _Handler]:
     """The write gate: the dashboard OWNER, on a request that is not an app's.
 
     ``request["app"]`` is set by the token middleware on every authenticated path
     (``""`` for a dashboard user, the app name for an app token). It is checked
     FIRST and separately from the owner check, so the refusal names the actual
-    reason: an app token — Dev Fleet's own included — must never move the pointer,
-    because that token is readable by every build child in the backend's namespace.
+    reason: an app token — Dev Fleet's own included — must never mint a pod token or
+    drive a strict checkout, because that token is readable by every build child in
+    the backend's namespace.
     """
 
     def _decorate(handler: _Handler) -> _Handler:
@@ -177,9 +153,9 @@ def _require_owner_human(operation: str) -> Callable[[_Handler], _Handler]:
 async def _ensure_repo() -> web.Response | None:
     """Run Dev Fleet's main-checkout discovery once in this process.
 
-    ``_make_live`` validates its target against the discovered worktree set, which
-    the backend resolves at ITS startup; the gateway resolves it lazily here, on
-    first use, so a host that never opens Dev Fleet pays nothing.
+    Both routes resolve a worktree against the discovered set, which the backend
+    resolves at ITS startup; the gateway resolves it lazily here, on first use, so a
+    host that never opens Dev Fleet pays nothing.
     """
     try:
         await repository.ensure_main_repo_discovered()
@@ -194,210 +170,6 @@ async def _ensure_repo() -> web.Response | None:
             status=409,
         )
     return None
-
-
-@_require_enabled
-async def handle_live_target(request: web.Request) -> web.Response:
-    """GET /api/apps/dev-fleet/live-target — the pointer-state read broker."""
-    if not _principal_is_backend(request):
-        return _deny(
-            request,
-            "dev_fleet_live_target_read",
-            "only the Dev Fleet backend may read the live-target state",
-            status=403,
-        )
-    fresh = request.query.get("fresh", "") in ("1", "true", "yes")
-    # ``pointer_state`` is gateway-local here (the provider is only installed in the
-    # backend): it reads and validates the pointer file and resolves paths, all
-    # synchronous filesystem work, so it runs on the executor rather than the loop.
-    state = await live.pointer_state(fresh=fresh)
-    _audit_granted(request, "dev_fleet_live_target_read", resources="", outcome="read")
-    return web.json_response(
-        {
-            "ok": True,
-            "live": state.live,
-            "staged": state.staged,
-            "staged_cancel_available": state.staged_cancel_available,
-            "previous": state.previous,
-            "live_verified": state.live_verified,
-        }
-    )
-
-
-async def _lease_body(request: web.Request, key: str) -> tuple[str | None, web.Response | None]:
-    body, err = await read_bounded_json(request)
-    if err is not None:
-        return None, err
-    assert body is not None
-    value = body.get(key)
-    if not isinstance(value, str) or not value or "\x00" in value or len(value) > 4096:
-        return None, web.json_response(
-            {
-                "ok": False,
-                "code": f"invalid_{key}",
-                "error": f"'{key}' must be a non-empty string without NUL bytes",
-            },
-            status=400,
-        )
-    return value, None
-
-
-@_require_enabled
-async def handle_removal_lease_acquire(request: web.Request) -> web.Response:
-    """POST /api/apps/dev-fleet/live-target/removal-lease — ``{path}``.
-
-    The backend takes this before ``git worktree remove`` so a cutover or a gateway
-    restart cannot land mid-deletion; the gateway refuses it while a cutover is in
-    flight or a pod start on that worktree runs here (``live.pod_start_reservation``).
-    ``{"ok": true, "granted": bool, "token": str|null}`` — the token is the
-    CAPABILITY the holder must present to renew or release, so a process that merely
-    shares the app credential (a build child in the backend's namespace) cannot cancel
-    a removal's lease from under it. A refusal is a normal answer, not an error.
-    """
-    if not _principal_is_backend(request):
-        return _deny(
-            request,
-            "dev_fleet_removal_lease",
-            "only the Dev Fleet backend may lease a worktree",
-            status=403,
-        )
-    path, err = await _lease_body(request, "path")
-    if err is not None:
-        return err
-    assert path is not None
-    token = live.acquire_removal_lease(path)
-    _audit_granted(
-        request,
-        "dev_fleet_removal_lease",
-        resources=path,
-        outcome="granted" if token is not None else "refused",
-    )
-    return web.json_response({"ok": True, "granted": token is not None, "token": token})
-
-
-@_require_enabled
-async def handle_removal_lease_renew(request: web.Request) -> web.Response:
-    """PUT /api/apps/dev-fleet/live-target/removal-lease — ``{token}``.
-
-    ``{"ok": true, "renewed": bool}``; ``false`` means the lease is gone (expired, or the
-    gateway restarted) and the holder must not start a mutation it has not started.
-    """
-    if not _principal_is_backend(request):
-        return _deny(
-            request,
-            "dev_fleet_removal_lease",
-            "only the Dev Fleet backend may renew a worktree lease",
-            status=403,
-        )
-    token, err = await _lease_body(request, "token")
-    if err is not None:
-        return err
-    assert token is not None
-    renewed = live.renew_removal_lease(token)
-    # The token is the capability — never written to the log; the route is the resource.
-    _audit_granted(
-        request, "dev_fleet_removal_lease", resources="", outcome="renewed" if renewed else "lapsed"
-    )
-    return web.json_response({"ok": True, "renewed": renewed})
-
-
-@_require_enabled
-async def handle_removal_lease_release(request: web.Request) -> web.Response:
-    """DELETE /api/apps/dev-fleet/live-target/removal-lease — ``{token}``. Idempotent;
-    a token that names no lease is a no-op, never a way to find one."""
-    if not _principal_is_backend(request):
-        return _deny(
-            request,
-            "dev_fleet_removal_lease",
-            "only the Dev Fleet backend may release a worktree lease",
-            status=403,
-        )
-    token, err = await _lease_body(request, "token")
-    if err is not None:
-        return err
-    assert token is not None
-    live.release_removal_lease(token)
-    _audit_granted(request, "dev_fleet_removal_lease", resources="", outcome="released")
-    return web.json_response({"ok": True})
-
-
-@_require_enabled
-@_require_owner_human("dev_fleet_restart_gateway")
-async def handle_restart_gateway(request: web.Request) -> web.Response:
-    """POST /api/apps/dev-fleet/restart-gateway."""
-    result = await live._restart_gateway()
-    _audit(request, "dev_fleet_restart_gateway", result, target="")
-    return web.json_response(result)
-
-
-@_require_enabled
-@_require_owner_human("dev_fleet_make_live")
-async def handle_make_live(request: web.Request) -> web.Response:
-    """POST /api/apps/dev-fleet/make-live — body ``{path, dry_run?, expected_staged?, undo?}``.
-
-    Body validation is byte-for-byte the contract the dashboard client already
-    speaks, so the client's request shape is the same on this route as on the
-    reverse-proxied backend routes.
-    """
-    body, err = await read_bounded_json(request)
-    if err is not None:
-        return err
-    assert body is not None
-    path = body.get("path")
-    if not isinstance(path, str) or not path:
-        return web.json_response(
-            {"code": "invalid_path", "error": "'path' must be a non-empty string"}, status=400
-        )
-    dry_run = body.get("dry_run")
-    if dry_run is not None and not isinstance(dry_run, bool):
-        return web.json_response(
-            {"code": "invalid_dry_run", "error": "dry_run must be a boolean"}, status=400
-        )
-    undo = body.get("undo")
-    if undo is not None and not isinstance(undo, bool):
-        return web.json_response(
-            {"code": "invalid_undo", "error": "undo must be a boolean"}, status=400
-        )
-    expected_staged = body.get("expected_staged")
-    if expected_staged is not None and (
-        not isinstance(expected_staged, str) or not expected_staged or "\x00" in expected_staged
-    ):
-        return web.json_response(
-            {
-                "code": "invalid_expected_staged",
-                "error": "expected_staged must be a non-empty string without NUL bytes",
-            },
-            status=400,
-        )
-    if undo is True and expected_staged is not None:
-        return web.json_response(
-            {
-                "code": "undo_conflicts_with_expected_staged",
-                "error": "undo and expected_staged are mutually exclusive",
-            },
-            status=400,
-        )
-    refused = await _ensure_repo()
-    if refused is not None:
-        return refused
-    try:
-        result = await live._make_live(
-            path, dry_run is True, expected_staged=expected_staged, undo=undo is True
-        )
-    except repository.RepoUnavailable as exc:
-        # Discovery can complete with NO checkout resolved (a packaged install with Dev
-        # Fleet enabled but nothing configured); the cutover's own worktree lookup then
-        # raises here, before any pointer mutation. Same 409 as a failed discovery.
-        return web.json_response(
-            {
-                "ok": False,
-                "code": "repo_not_configured",
-                "error": f"Dev Fleet main checkout unavailable: {runtime._redact(str(exc))}",
-            },
-            status=409,
-        )
-    _audit(request, "dev_fleet_make_live", result, target=path)
-    return web.json_response(result)
 
 
 #: Same bound ``agent_pod_api`` applies to a pod name from a caller.
@@ -525,6 +297,183 @@ async def handle_create_release_worktree(request: web.Request) -> web.Response:
     )
 
 
+async def _page_pod_action(request: web.Request, operation: str, action_name: str) -> web.Response:
+    """One fleet-row pod button: body ``{name}``, answered as the backend's route did.
+
+    Runs ``worktree_ops.<action_name>``, the call the agent pod tools make, under the
+    same worktree lock, checkout guard and start reservation, and answers its
+    ``{ok, error, ...}`` result as the page reads it. Gated on Dev Fleet's host-exec
+    grant as well, as the agent pod tools are: a pod runs outside the sandbox.
+    """
+    refusal = await agent_pod_api.enabled_refusal()
+    if refusal is not None:
+        return refusal
+    body, err = await read_bounded_json(request)
+    if err is not None:
+        return err
+    name = body.get("name") if isinstance(body, dict) else None
+    if not isinstance(name, str) or not name or "\x00" in name or len(name) > _MAX_POD_NAME_LEN:
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "invalid_name",
+                "error": f"'name' must be a non-empty string of at most "
+                f"{_MAX_POD_NAME_LEN} characters without NUL bytes",
+            },
+            status=400,
+        )
+    # Imported on first use, as ``handle_pod_token`` does.
+    from kiro_crew.apps.builtins.dev_fleet import worktree_ops
+
+    action = getattr(worktree_ops, action_name)
+    result = await agent_pod_api._run_op(functools.partial(action, name))
+    if result.get("repo_unavailable"):
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "repo_not_configured",
+                "error": "Dev Fleet main checkout unavailable: "
+                f"{runtime._redact(str(result.get('error') or ''))}",
+            },
+            status=409,
+        )
+    _audit(request, operation, result, target=name)
+    # The page's Up and Restart never hand back the pod's dashboard token: the Open
+    # button gets it from ``pod-token``, whose credential-path refusal (relayed
+    # callers, teammates) these routes are not on. The agent tools' answer keeps it.
+    for key in _POD_TOKEN_FIELDS:
+        result.pop(key, None)
+    return web.json_response(result)
+
+
+#: The fields a pod start's handle carries for its dashboard token.
+_POD_TOKEN_FIELDS = ("token", "url", "link_ttl_secs", "session_ttl_secs")
+
+
+@_require_enabled
+@_require_owner_human("dev_fleet_page_pod_up")
+async def handle_page_pod_up(request: web.Request) -> web.Response:
+    """POST /api/apps/dev-fleet/pod-up — the fleet row's Up, for the dashboard owner.
+
+    Runs here, not in the sandboxed backend: a pod is a user service, and Kiro Crew's
+    sandbox does not let a sandboxed process reach the user service manager. Owner
+    only, like the pod token: a pod runs its checkout's code outside the sandbox.
+    """
+    return await _page_pod_action(request, "dev_fleet_pod_up", "_pod_up")
+
+
+@_require_enabled
+@_require_owner_human("dev_fleet_page_pod_restart")
+async def handle_page_pod_restart(request: web.Request) -> web.Response:
+    """POST /api/apps/dev-fleet/pod-restart — the fleet row's Restart, for the owner."""
+    return await _page_pod_action(request, "dev_fleet_pod_restart", "_pod_restart")
+
+
+@_require_enabled
+@_require_owner_human("dev_fleet_page_pod_down")
+async def handle_page_pod_down(request: web.Request) -> web.Response:
+    """POST /api/apps/dev-fleet/pod-down — the fleet row's Down, for the owner."""
+    return await _page_pod_action(request, "dev_fleet_pod_down", "_pod_down")
+
+
+def _same_path(a: str, b: str) -> bool:
+    return os.path.realpath(a) == os.path.realpath(b)
+
+
+async def _reclaim_checkout(
+    request: web.Request, args: object
+) -> tuple[str | None, web.Response | None]:
+    """The gateway's own checkout for a relayed teardown, or the refusal.
+
+    The caller's checkout path is a selector, never the authority: the gateway
+    resolves the pod name against its own repository's worktree records (a removed
+    checkout's record included), and the teardown then runs against THAT record's
+    path, not the caller's. So the app token cannot stop another repository's pod by
+    naming its pinned checkout, nor by a link it retargets after this check.
+    ``(None, None)`` leaves a malformed body to ``service_manager.run_relayed``.
+    """
+    name = args.get("name") if isinstance(args, dict) else None
+    checkout = args.get("expected_checkout") if isinstance(args, dict) else None
+    if not isinstance(name, str) or not isinstance(checkout, str) or "\x00" in checkout:
+        return None, None
+    refused = await _ensure_repo()
+    if refused is not None:
+        return None, refused
+    try:
+        recorded, _err = await repository._find_retained_worktree_path(name)
+    except repository.RepoUnavailable:
+        recorded = None
+    if recorded is None or not await asyncio.to_thread(_same_path, recorded, checkout):
+        return None, _deny(
+            request,
+            "dev_fleet_pod_relay",
+            "the checkout is not this fleet's worktree of that name",
+            status=403,
+            code="not_this_fleets_worktree",
+        )
+    return recorded, None
+
+
+@_require_enabled
+async def handle_pod_relay(request: web.Request) -> web.Response:
+    """POST /api/apps/dev-fleet/pod-relay — run one relayed service-manager call here.
+
+    Body ``{op, args}``; answers ``{ok, value}`` or ``{ok: false, error_type, error}``
+    (:func:`service_manager.run_relayed`). The sandboxed backend's pod reads and its
+    pinned teardowns need the user service manager, which Kiro Crew's sandbox keeps
+    from sandboxed processes, so the backend asks the gateway to run them. Admits Dev
+    Fleet's own app token and the dashboard owner. Nothing it runs starts a pod or
+    hands back a credential, which is why the app token, readable by the backend's
+    build children, may call it; a pod start stays the owner's own request
+    (:func:`handle_page_pod_up`).
+    """
+    if request.get("app") != APP_NAME:
+        refused = await require_owner_dashboard_request(request, "dev_fleet_pod_relay")
+        if refused is not None:
+            return refused
+    body, err = await read_bounded_json(request)
+    if err is not None:
+        return err
+    op = body.get("op") if isinstance(body, dict) else None
+    args = body.get("args") if isinstance(body, dict) else None
+    if op == "reclaim":
+        recorded, refused = await _reclaim_checkout(request, args)
+        if refused is not None:
+            return refused
+        if recorded is not None and isinstance(args, dict):
+            args = {**args, "expected_checkout": recorded}
+    cfg = await asyncio.to_thread(runtime._load_cfg)
+    if cfg is None:
+        return web.json_response(
+            {
+                "ok": False,
+                "code": "pod_config_unavailable",
+                "error": "the gateway cannot load the pod configuration",
+            },
+            status=409,
+        )
+    try:
+        answer = await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), service_manager.run_relayed, op, args, cfg
+        )
+    except service_manager.RelayRefused as exc:
+        return _deny(request, "dev_fleet_pod_relay", str(exc), status=400, code="not_relayable")
+    if op == "reclaim":
+        # The one relayed call that changes anything: a pod stopped and its HOME
+        # reclaimed for the checkout the caller removes. Reads are not logged, as the
+        # backend's own reads were not: the fleet view polls them.
+        target = args.get("name") if isinstance(args, dict) else ""
+        value = answer.get("value")
+        outcome = value[0] if answer.get("ok") and isinstance(value, list) else "failed"
+        _audit(
+            request,
+            "dev_fleet_pod_reclaim",
+            {"ok": outcome == "reclaimed", "error": answer.get("error") or outcome},
+            target=str(target or ""),
+        )
+    return web.json_response(answer)
+
+
 def _audit(
     request: web.Request,
     operation: str,
@@ -552,49 +501,53 @@ def _audit(
         logger.debug("SEL audit for %s failed", operation, exc_info=True)
 
 
-def _audit_granted(request: web.Request, operation: str, *, resources: str, outcome: str) -> None:
-    """One SEL record per ACCEPTED backend-principal call on the read and lease routes.
+#: The startup adoption task, held so it is not collected while it runs.
+_ADOPT_TASKS: set[asyncio.Task] = set()
 
-    ``_deny`` records the refusals; without this the accepted side of the same
-    authorization decision — a pointer read, a lease granted, renewed or released —
-    would leave no trace. ``outcome`` names the fact (``read``, ``granted``,
-    ``refused``, ``renewed``, ``lapsed``, ``released``); the resource is the path
-    when the call names one, else the route.
-    """
-    try:
-        sel().log_api_access(
-            caller=_caller(request),
-            operation=operation,
-            outcome=outcome,
-            source="dev_fleet_gateway",
-            resources=runtime._redact(resources) if resources else request.path,
-        )
-    except Exception:  # pragma: no cover - audit must never change the outcome
-        logger.debug("SEL audit for %s failed", operation, exc_info=True)
+
+async def _adopt_pod_trust_baseline(app: web.Application) -> None:
+    """``on_startup``: run :func:`pod_trust.adopt_existing` without holding up boot."""
+    task = asyncio.get_running_loop().create_task(pod_trust.adopt_existing())
+    _ADOPT_TASKS.add(task)
+    task.add_done_callback(_ADOPT_TASKS.discard)
+
+
+#: The labels of the routes below that the gateway's route table does not hold
+#: (``route_access.builtin_labels``): the fleet row's pod buttons, the machine owner's
+#: alone, and the pod relay, the sandboxed backend's pod reads and pinned teardown.
+ROUTE_ACCESS = {
+    ("POST", f"{API_PREFIX}/pod-up"): RouteAccess("dev_fleet.pod.start", UNSTABLE),
+    ("POST", f"{API_PREFIX}/pod-restart"): RouteAccess("dev_fleet.pod.restart", UNSTABLE),
+    ("POST", f"{API_PREFIX}/pod-down"): RouteAccess("dev_fleet.pod.stop", UNSTABLE),
+    ("POST", f"{API_PREFIX}/pod-relay"): RouteAccess("dev_fleet.pod.relay", UNSTABLE),
+}
 
 
 def register_routes(app: web.Application) -> None:
     """Register this app's in-gateway routes (``_mod.register_routes(app)`` contract)."""
-    app.router.add_get(f"{API_PREFIX}/live-target", handle_live_target)
-    app.router.add_post(f"{API_PREFIX}/live-target/removal-lease", handle_removal_lease_acquire)
-    app.router.add_put(f"{API_PREFIX}/live-target/removal-lease", handle_removal_lease_renew)
-    app.router.add_delete(f"{API_PREFIX}/live-target/removal-lease", handle_removal_lease_release)
-    app.router.add_post(f"{API_PREFIX}/restart-gateway", handle_restart_gateway)
-    app.router.add_post(f"{API_PREFIX}/make-live", handle_make_live)
+    # Runs at every gateway start, before Dev Fleet can be turned on in this process:
+    # the empty pod trust record it leaves is how a later first enable is told apart
+    # from an upgrade. An upgraded host records its checkout once the gateway serves,
+    # so a dashboard Up (run in the sandboxed backend, which cannot write the record)
+    # finds it without an agent pod call first.
+    pod_trust.mark_fresh_baseline()
+    app.on_startup.append(_adopt_pod_trust_baseline)
     app.router.add_post(f"{API_PREFIX}/pod-token", handle_pod_token)
     app.router.add_post(f"{API_PREFIX}/create-release-worktree", handle_create_release_worktree)
+    app.router.add_post(f"{API_PREFIX}/pod-up", handle_page_pod_up)
+    app.router.add_post(f"{API_PREFIX}/pod-restart", handle_page_pod_restart)
+    app.router.add_post(f"{API_PREFIX}/pod-down", handle_page_pod_down)
+    app.router.add_post(f"{API_PREFIX}/pod-relay", handle_pod_relay)
 
 
 __all__ = (
     "API_PREFIX",
     "APP_NAME",
     "handle_create_release_worktree",
-    "handle_live_target",
-    "handle_make_live",
+    "handle_page_pod_down",
+    "handle_page_pod_restart",
+    "handle_page_pod_up",
+    "handle_pod_relay",
     "handle_pod_token",
-    "handle_removal_lease_acquire",
-    "handle_removal_lease_release",
-    "handle_removal_lease_renew",
-    "handle_restart_gateway",
     "register_routes",
 )

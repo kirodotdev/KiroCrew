@@ -627,6 +627,10 @@ class CallerContext:
     #: True only when ``api_cron_tools`` found this caller to be a live person's
     #: tab. ``from_meta`` never reads it, so a caller cannot claim it.
     person_tab: bool = False
+    #: The Bot thread whose helper this caller is, set only by ``api_cron_tools``
+    #: (``session_control.helper_bot_thread_key``); ``cron_add`` records it as the
+    #: owner. ``from_meta`` never reads it, so a caller cannot claim it.
+    bot_thread_key: str = ""
 
     @classmethod
     def from_meta(cls, meta: Any) -> "CallerContext | None":

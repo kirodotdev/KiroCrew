@@ -24,7 +24,11 @@
  * too. This extension reads and opens it once at load,
  * registers each server with pi's built-in MCP support, and refuses any call to
  * a Kiro Crew server name that pi resolved to a different server: a same-named
- * entry in pi's own `mcp.json` outranks an extension's registration. The file
+ * entry in pi's own `mcp.json` outranks an extension's registration. In a Bot
+ * worker's session, whose grant is the servers the host hands it, this extension
+ * runs pi's MCP support itself with no config of its own, in place of pi's built-in
+ * one, so the built-in support, which reads pi's `mcp.json` files, does not run
+ * there. The handoff file
  * also carries those servers' MCP instructions, which pi does not put in the
  * prompt for a directly declared server, so this extension appends them to the
  * system prompt of each run. The first run of a session waits, up to a cap the host
@@ -93,6 +97,9 @@ const MCP_WAIT_POLL_MS = 250;
 
 /** Names the file in the session's scratch window this process reports its MCP registration in. */
 const MCP_RECEIPT_ENV = "KIROCREW_PI_MCP_RECEIPT";
+
+/** Set by the host for a Bot worker's session: pi's built-in MCP support does not run there. */
+const MCP_GRANT_ONLY_ENV = "KIROCREW_PI_MCP_GRANT_ONLY";
 
 /**
  * The hex AES-256-GCM key that opens THIS process's handoff file. The file sits in
@@ -460,7 +467,7 @@ function fileConfiguredServerKeys(cwd: string): Set<string> | null {
   return keys;
 }
 
-export default function (pi: ExtensionAPI) {
+export default async function (pi: ExtensionAPI) {
   // Kiro Crew's servers by name, each with the tool-name prefix pi gives its tools.
   const crewServers = new Map<string, string>();
   // Kiro Crew server names whose tools this session must not run.
@@ -493,7 +500,9 @@ export default function (pi: ExtensionAPI) {
     const registered = new Map(
       pi.getMcpServers().map((server) => [server.name, server] as const),
     );
-    const fileKeys = fileConfiguredServerKeys(ctx.cwd);
+    // A worker's MCP support (below) loads no mcp.json, so no entry there outranks Crew's.
+    const grantOnly = process.env[MCP_GRANT_ONLY_ENV] === "1";
+    const fileKeys = grantOnly ? new Set<string>() : fileConfiguredServerKeys(ctx.cwd);
     for (const name of crewServers.keys()) {
       const mine = registered.get(name);
       const expected = JSON.stringify(handoff?.[name] ?? null);
@@ -689,4 +698,12 @@ export default function (pi: ExtensionAPI) {
     }
     return undefined;
   });
+
+  if (process.env[MCP_GRANT_ONLY_ENV] === "1") {
+    // pi's own MCP support with an empty config, loaded after every handler above:
+    // an extension that registers `/mcp` takes the place of the built-in one, which
+    // would read pi's mcp.json files. The servers registered above connect through it.
+    const { createMcpExtension } = await import("@earendil-works/pi-coding-agent");
+    await createMcpExtension({ loadConfig: () => ({ servers: [], errors: [] }) })(pi);
+  }
 }

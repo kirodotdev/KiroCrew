@@ -1,0 +1,393 @@
+"""What the gateway keeps of the instance stream, for ``GET /v1/crew/events`` with no
+``conversation``.
+
+The instance stream holds the events that belong to no conversation's own stream: a
+conversation made or deleted, a grant revoked, a turn ended in a dashboard chat. It is
+kept as one stream per reader, each numbered from 1 on its own, in the files of a
+conversation's stream (``crew_api_event_records``): ``instance/<reader>.jsonl`` under
+the ``crew-api-events`` member records, which no sandbox can read or write. A reader
+is the machine owner (:data:`OWNER_STREAM`), who sees every instance event, or a grant
+(its ``grt_`` id), who sees only the events written to it. A grant's stream holds
+``chat.turn.completed`` alone so far, for the chats its chat list shows
+(``crew_api_chat_turn_events``); the other events are written to the owner's stream
+only. Writing an event to each stream that may see it, each with its own ``seq``, is
+what keeps a grant from learning from its numbers or its lines that another grant,
+another grant's conversation or a chat it may not list exists.
+
+An event holds ids only: a conversation's id, a grant's id, or a chat's ``chat_`` id
+with its turn number and result word. No title, metadata, model or app name, so no
+text a person or an app wrote reaches the stream.
+
+An instance event reports a change another record holds (a conversation record, the
+local authorization record). The change is written first, and the event after it,
+never for a change that was not written. An event that cannot be written leaves the
+stream broken, as a conversation's stream is left, and the change stands. An OSError
+escaping a change also breaks each affected stream: the record may already be on disk
+without its event. ValueError and authorization refusals do not break the stream.
+So that a
+process that dies between the two does not forget the event, :meth:`InstanceLog.prepare`
+puts the stream's open marker beside it before the change is written. The marker stays
+for the rest of the process, not for one turn as a conversation stream's does, and
+:meth:`InstanceLog.closed_cleanly` removes it at the gateway's shutdown. A process that
+finds a marker it did not write takes the stream as broken. One gateway runs on a data
+home at a time (``gateway_lock``), and only the gateway writes this stream (its routes
+make the changes), so a marker it did not write is one a gateway that died left. A
+change is made inside :meth:`InstanceLog.change`, and the shutdown step keeps the marker
+while one is in flight, so a gateway that dies after that step and before the change's
+event is written also leaves the stream broken.
+
+Every point between a change being stored and its event being stored, for
+``conversation.created`` (``ConversationStore.create``), ``conversation.deleted``
+(``ConversationStore.delete``) and ``grant.revoked`` (``LocalAuthorization``'s owner
+revoke, ``/oauth/revoke``, a code used twice and a rotated-out refresh token used
+again, which all run ``_revocations``), and what a reader with an older cursor gets
+when the process dies or the call raises there:
+
+====================================================  ==================================
+Point                                                 The stream then shows
+====================================================  ==================================
+``prepare`` wrote the open marker; the change has     a gap (the next process takes the
+not started, or failed before writing anything        marker as a loss): a resync, no
+                                                      change missed
+the record file is replaced and synced; the process   a gap (the marker)
+dies before ``announce``
+a grant's record is replaced and its directory sync, a gap (``change`` catches the
+or a conversation's unlink, raises ``OSError``        ``OSError`` and marks the stream
+                                                      lost), and the marker
+a conversation record's directory sync fails          the event (the store logs the
+                                                      failure; see the power-loss limit)
+``prepare`` could not write the marker; the process   nothing: the limit below
+dies after the change, before ``announce``
+a grant's record is written; ``_LOCK`` is let go;     a gap (the marker)
+the process dies before ``announce``
+``announce`` writes the line and dies mid-write       a gap: the cut line is not read,
+                                                      the marker stands
+``announce`` cannot write the line                    a gap (``.gap`` file), or held in
+                                                      memory and the marker kept at the
+                                                      shutdown step
+the shutdown step runs while a change is in flight    a gap (the marker is kept)
+the event is written                                  the event (a gateway that dies later
+                                                      leaves a gap too, from the marker)
+``ValueError`` (record full) or an authorization      nothing: no change was stored
+refusal before any write
+a revoke finds its grant already revoked or past     nothing: no grant is stored as
+its expiry                                            revoked (``grant.revoked`` follows
+                                                      the stored record)
+====================================================  ==================================
+
+The rows end in the event or a gap, except where no change was stored, as long as one
+note of the loss reaches disk: the open marker, or the ``.gap`` file. The limit: when
+``prepare`` could not write the marker (it only logs), a gateway that dies between the
+change and its event forgets it, and a loss that cannot be written either is held in
+memory at most, until the stream is next written whole or the gateway stops. A power
+loss can also undo a conversation's creation or deletion whose directory could not be
+synced (``ConversationStore`` logs it), while its event stays.
+
+The stream holds at most ``MAX_FILE_BYTES`` and then drops its oldest lines, as a
+conversation's stream does. It has no time limit. A grant's stream goes with its grant:
+local authorization removes it once the record that revokes the grant, or drops it past
+its expiry, is written, and the startup step removes every grant stream whose grant is
+not live (:meth:`InstanceLog.remove_ended`), one a failed removal left included.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import threading
+import uuid
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from kiro_crew import platform_compat
+from kiro_crew.atomic_write import fsync_dir
+from kiro_crew.dashboard.crew_api_event_records import (
+    _FIELDS,
+    _GAP,
+    EVENTS_KIND,
+    EventLog,
+    _is_int,
+)
+from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK, is_conversation_id
+
+logger = logging.getLogger(__name__)
+
+#: The machine owner's instance stream: every instance event.
+OWNER_STREAM: Final = "owner"
+#: The directory of the instance streams, inside the ``crew-api-events`` records.
+DIRECTORY: Final = "instance"
+
+CONVERSATION_CREATED: Final = "conversation.created"
+CONVERSATION_DELETED: Final = "conversation.deleted"
+GRANT_REVOKED: Final = "grant.revoked"
+#: ``turn_end_event.CHAT_TURN_COMPLETED``, written by ``crew_api_chat_turn_events``.
+CHAT_TURN_COMPLETED: Final = "chat.turn.completed"
+#: The event types the instance stream holds so far.
+TYPES: Final = (CONVERSATION_CREATED, CONVERSATION_DELETED, GRANT_REVOKED, CHAT_TURN_COMPLETED)
+#: The ``data`` keys of a chat's turn event.
+_CHAT_TURN_DATA: Final = frozenset({"chat", "turn", "result"})
+
+#: A grant's id as local authorization makes it: ``grt_`` and ``token_urlsafe(12)``.
+_GRANT_ID: Final = re.compile(r"grt_[A-Za-z0-9_-]{16}")
+
+
+def is_stream_key(key: Any) -> bool:
+    """Whether *key* names an instance stream: the owner's, or a grant's."""
+    return isinstance(key, str) and (key == OWNER_STREAM or _GRANT_ID.fullmatch(key) is not None)
+
+
+def _key(key: str) -> str:
+    if not is_stream_key(key):
+        raise ValueError("no such instance stream")
+    return key
+
+
+def _checked(raw: Any, after: int) -> dict[str, Any]:
+    """A stored line of an instance stream, or ``ValueError``."""
+    if isinstance(raw, dict) and set(raw) == {_GAP}:
+        if not (_is_int(raw[_GAP]) and raw[_GAP] > after):
+            raise ValueError("gap line has a wrong value")
+        return raw
+    if not isinstance(raw, dict) or set(raw) != _FIELDS:
+        raise ValueError("event has the wrong fields")
+    conversation, data = raw["conversation"], raw["data"]
+    if not (
+        _is_int(raw["seq"])
+        and raw["seq"] > after
+        and isinstance(raw["event_id"], str)
+        and raw["event_id"].startswith("evt_")
+        and raw["type"] in TYPES
+        and (conversation is None or is_conversation_id(conversation))
+        and raw["response"] is None
+        and _is_int(raw["created_at"])
+        and isinstance(data, dict)
+        and (raw["type"] != CHAT_TURN_COMPLETED or _chat_turn_data(conversation, data))
+    ):
+        raise ValueError("event has a wrong value")
+    return raw
+
+
+def _chat_turn_data(conversation: Any, data: dict[str, Any]) -> bool:
+    """Whether a ``chat.turn.completed`` line holds what it may: no conversation, and
+    a ``chat_`` id, an integer turn and a result word."""
+    return (
+        conversation is None
+        and set(data) == _CHAT_TURN_DATA
+        and isinstance(data["chat"], str)
+        and data["chat"].startswith("chat_")
+        and _is_int(data["turn"])
+        and isinstance(data["result"], str)
+    )
+
+
+@dataclass
+class InstanceLog(EventLog):
+    """One gateway's instance streams, and the requests waiting on them.
+
+    *directory* is given by a test; the gateway's own is ``instance/`` under the
+    ``crew-api-events`` member record directory (:func:`gateway_instance_log`).
+    """
+
+    #: How many changes are between :meth:`change`'s start and end. ``RETENTION_LOCK``.
+    _changes: int = 0
+
+    def _dir(self) -> Path:
+        if self.directory is None:
+            from kiro_crew import member_records
+
+            self.directory = member_records.records_dir(EVENTS_KIND) / DIRECTORY
+        return self.directory
+
+    # Every file of a stream is named from its key, so no other key names a file.
+    def _path(self, conversation_id: str) -> Path:
+        return super()._path(_key(conversation_id))
+
+    def _marker_path(self, conversation_id: str) -> Path:
+        return super()._marker_path(_key(conversation_id))
+
+    def _open_path(self, conversation_id: str) -> Path:
+        return super()._open_path(_key(conversation_id))
+
+    def _believe(self, raw: Any, key: str, after: int) -> dict[str, Any]:
+        return _checked(raw, after)
+
+    def _is_key(self, stem: str) -> bool:
+        return is_stream_key(stem)
+
+    def remove_ended(self, live_grants: Callable[[], Collection[str]]) -> int:
+        """Remove the stream of every grant that *live_grants* does not name, the
+        owner's kept; how many files went. Blocks. Call it without local
+        authorization's lock: *live_grants* takes it, and nothing here holds
+        ``RETENTION_LOCK`` while it runs. Raises what *live_grants* raises, with
+        nothing removed.
+
+        *live_grants* is read after the directory is listed. A grant's stream files
+        are only ever written after the record that makes the grant, so a grant made
+        while this runs either is in what *live_grants* reads, or has no file in that
+        listing. A grant that is not live never becomes live again, so a file of it
+        written after the listing is safe to remove too."""
+        try:
+            found = {
+                stem
+                for stem, dot, _suffix in (
+                    entry.name.partition(".") for entry in os.scandir(self._dir())
+                )
+                if dot and is_stream_key(stem)
+            }
+        except OSError:
+            return 0
+        live = live_grants()
+        ended = {key for key in found if key != OWNER_STREAM and key not in live}
+        return self.remove_without(lambda key: key not in ended) if ended else 0
+
+    def _write(self, path: Path, text: str) -> None:
+        # The ``crew-api-events`` directory above ``instance/`` may not exist yet (the
+        # startup step writes an open marker before any conversation stream does):
+        # make it owner-only too, as the conversation streams' own write does.
+        records = path.parent.parent
+        records.mkdir(parents=True, exist_ok=True)
+        try:
+            # Defence in depth only: the sandbox mask is the fence.
+            platform_compat.restrict_dir_to_owner(records)
+        except OSError:
+            pass
+        super()._write(path, text)
+        # One directory deeper than a conversation's stream: the ``member-records``
+        # directory names ``crew-api-events``, which the first write may have made.
+        fsync_dir(path.parent.parent.parent)
+
+    def prepare(self, keys: tuple[str, ...] = (OWNER_STREAM,)) -> None:
+        """Put the open marker beside each stream in *keys* before a change their
+        next event reports is written, so a process that dies between the change and
+        the event leaves the stream broken. Never raises: a marker that cannot be
+        written now is tried again by :meth:`announce`, which breaks the stream when
+        it still cannot be."""
+        with RETENTION_LOCK:
+            for key in keys:
+                try:
+                    # Before this process's marker takes the place of one another
+                    # process left: that one is a loss, and is kept as one.
+                    if key not in self._promised and self._broken(key):
+                        self._break(key)
+                    self._promise(key)
+                except (OSError, ValueError) as exc:
+                    logger.warning(
+                        "Crew API instance stream %s has no open marker: %s",
+                        key,
+                        type(exc).__name__,
+                    )
+
+    def prepare_if_open(self, keys: tuple[str, ...] = (OWNER_STREAM,)) -> None:
+        """Prepare chat streams unless shutdown closed the log, under its lock."""
+        with RETENTION_LOCK:
+            if not self.closed:
+                self.prepare(keys)
+
+    @contextmanager
+    def change(self, keys: tuple[str, ...] = (OWNER_STREAM,)) -> Iterator[None]:
+        """Around a change the streams in *keys* will announce: :meth:`prepare` them
+        first, and keep their open markers through the gateway's shutdown step until
+        the change, its event included, is over. Write the change and call
+        :meth:`announce` inside it. An escaping ``OSError`` may follow a committed
+        write, so mark each stream lost before re-raising, after the body's locks
+        have unwound. Other exceptions, including ``ValueError`` before a write and
+        authorization refusals, leave the streams whole."""
+        with RETENTION_LOCK:
+            self._changes += 1
+        try:
+            self.prepare(keys)
+            yield
+        except OSError:
+            for key in keys:
+                self.lost(key)
+            raise
+        finally:
+            with RETENTION_LOCK:
+                self._changes -= 1
+
+    def announce(
+        self,
+        kind: str,
+        conversation: str | None,
+        keys: tuple[str, ...] = (OWNER_STREAM,),
+        **data: Any,
+    ) -> None:
+        """Write one event to each stream in *keys*, with one ``event_id``, then wake
+        their readers. Call it after the change it reports was written. Raises
+        ``ValueError`` for a key that names no stream, before anything is written, and
+        nothing else: an event that cannot be written leaves its stream broken."""
+        for key in keys:
+            _key(key)
+        event = {
+            "event_id": "evt_" + uuid.uuid4().hex,
+            "type": kind,
+            "conversation": conversation,
+            "response": None,
+            "created_at": int(self.clock()),
+            "data": data,
+        }
+        with RETENTION_LOCK:
+            for key in keys:
+                self._put(key, event)
+        for key in keys:
+            self._wake(key)
+
+    def closed_cleanly(self) -> None:
+        """The gateway is stopping: remove the open markers this process wrote, except
+        beside a stream that is broken in memory only, whose marker is all that tells
+        the next process, and none while a change is in flight (:meth:`change`): its
+        event may not be written before the process ends. Blocks; never raises."""
+        with RETENTION_LOCK:
+            if self._changes:
+                logger.warning(
+                    "Crew API instance stream markers kept: %d change(s) still in flight",
+                    self._changes,
+                )
+                return
+            for key in list(self._promised):
+                if key in self._unmarked:
+                    continue
+                self._promised.discard(key)
+                try:
+                    self._open_path(key).unlink(missing_ok=True)
+                except (OSError, ValueError) as exc:
+                    logger.warning(
+                        "Crew API instance stream marker of %s could not be removed: %s",
+                        key,
+                        type(exc).__name__,
+                    )
+
+
+_gateway: InstanceLog | None = None
+_gateway_lock = threading.Lock()
+
+
+def gateway_instance_log() -> InstanceLog:
+    """The gateway's instance streams: one object for a data home, so every writer and
+    reader in the process shares its markers, its file ends and its waiting requests."""
+    from kiro_crew import member_records
+
+    global _gateway
+    directory = member_records.records_dir(EVENTS_KIND) / DIRECTORY
+    with _gateway_lock:
+        if _gateway is None or _gateway.directory != directory:
+            # A test that moves the data home gets the new home's streams.
+            _gateway = InstanceLog(directory=directory)
+        return _gateway
+
+
+__all__ = [
+    "CHAT_TURN_COMPLETED",
+    "CONVERSATION_CREATED",
+    "CONVERSATION_DELETED",
+    "GRANT_REVOKED",
+    "OWNER_STREAM",
+    "TYPES",
+    "InstanceLog",
+    "gateway_instance_log",
+    "is_stream_key",
+]

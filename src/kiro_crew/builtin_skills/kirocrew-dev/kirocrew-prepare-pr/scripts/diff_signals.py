@@ -60,6 +60,15 @@ With ``--check-body`` it also reads the PR body the skill writes --
   no script to run from the base). A miss prints CI's message and is exit 26. The
   three ``HARVEST_*`` patterns are that step's; a test fails if the workflow's change.
 
+* **Real-machine verification.** When the base's PR template carries a
+  ``## Real-machine verification`` section, the body's section must hold one of the two
+  forms testing-conventions defines: an ``N/A -- <why>`` line, or a ``Machine:``,
+  ``Before (...):``, ``After (...):`` and ``Cleanup:`` line each, every one with a value.
+  A missing or empty section, the template's comment left as it is (or uncommented with
+  its ``<...>`` slots unfilled), or a "Not run" note is exit 27. Whether the
+  output really shows red then green is the reviewers' call; this checks only that the
+  run was recorded. A base whose template has no such section skips it.
+
 A branch title git cannot read is exit 2 from the three checks that need it (sibling
 sweep, proof line, Pattern harvest), never a skip or an exemption.
 
@@ -78,6 +87,7 @@ Exit:   0 printed / body passes | 20 unaccounted area(s) | 21 What changed too l
         24 Proof line missing, malformed or stale (when enforced) |
         25 a Gate proof: line the recorded proof contradicts |
         26 Pattern harvest heading or line missing on a fix/revert |
+        27 Real-machine verification section missing, empty or not filled in |
         2 environment error
 """
 
@@ -93,18 +103,31 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+# Each signal reads one field of every record in the change's name-status listing. A
+# "path" pattern is searched in each path a record names, both paths of a rename, so
+# ``^`` is where a path starts. A "status" pattern must match a record's whole status:
+# its letter and any similarity score.
 SIGNALS = [
     (
+        "path",
         r"(^|/)(package\.json|requirements.*\.txt|Cargo\.toml|go\.mod|pom\.xml|"
         r"build\.gradle|setup\.(py|cfg)|pyproject\.toml)",
         "dependency/manifest changed - call out added/removed deps",
     ),
-    (r"(^|/)(package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|go\.sum)", "lockfile changed"),
-    (r"(migrations?/|/migrate)", "database/migration change"),
-    (r"(^|/)\.github/workflows/", "CI workflow changed"),
-    (r"(?m)^D\t", "files DELETED - call out removals"),
-    (r"(?m)^R[0-9]*\t", "files RENAMED/moved"),
-    (r"(Dockerfile|\.tf$|\.ya?ml$|\.toml$|\.ini$|(^|/)config)", "config/infra file changed"),
+    (
+        "path",
+        r"(^|/)(package-lock\.json|yarn\.lock|Cargo\.lock|poetry\.lock|go\.sum)",
+        "lockfile changed",
+    ),
+    ("path", r"(migrations?/|(^|/)migrate)", "database/migration change"),
+    ("path", r"(^|/)\.github/workflows/", "CI workflow changed"),
+    ("status", r"D", "files DELETED - call out removals"),
+    ("status", r"R[0-9]*", "files RENAMED/moved"),
+    (
+        "path",
+        r"(Dockerfile|\.tf$|\.ya?ml$|\.toml$|\.ini$|(^|/)config)",
+        "config/infra file changed",
+    ),
 ]
 
 # Three short paragraphs at most, with room for a cross-cutting change; what it
@@ -150,6 +173,25 @@ HARVEST_TITLE_RE = r"^(fix|revert)([(!:]|$)"
 HARVEST_HEADING_RE = r"^##+ *Pattern harvest"
 HARVEST_LINE_RE = r"^ *(Rule candidate|Not generalizable) *:"
 
+# The Real-machine verification section, read from the base's PR template; the
+# template's own comment shows the lines. A test pins each label to the template.
+PR_TEMPLATE = ".github/PULL_REQUEST_TEMPLATE.md"
+RMV_HEADING = "## Real-machine verification"
+RMV_LABELS = ("Machine", "Before", "After", "Cleanup")
+# A line that starts with the label, in a list item or in bold if need be:
+# "- **Before (main ab12):** `cmd` -> x". Text between the label and its colon (the sha)
+# is allowed, and the value may sit on the same line or on the lines below it.
+_RMV_FIELD_RE = re.compile(
+    r"^[ \t]*(?:[-*+][ \t]+)?\**({})\b[^:\n]*:(.*)$".format("|".join(RMV_LABELS))
+)
+_RMV_NA_RE = re.compile(r"\AN/A[ \t]*(?:--|\u2014|\u2013|:)", re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
+# The template's "<EC2 type or your computer>" slots: a value made only of these, with
+# no word left beside them, was copied out of the comment and never filled in.
+_RMV_PLACEHOLDER_RE = re.compile(r"<[^<>\n]*>")
+# What a closed, non-empty fenced block reads as: a value, never a label or a heading.
+_RMV_FENCE_MARK = "[fenced block]"
+
 # Bare file names that appear in many places at once; naming one of these does
 # not tell the reader WHICH one changed, so it never satisfies the accounting.
 GENERIC_BASENAMES = {
@@ -168,16 +210,25 @@ GENERIC_BASENAMES = {
 }
 
 
-def run(args):
+def run(args, env=None):
     """Run a command; return (returncode, stdout, stderr). argv[0] is vetted by ``_tool_argv``."""
     argv, refused = _tool_argv().resolve(args)
     if refused:
         return refused
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        p = subprocess.run(
+            argv, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env
+        )
         return p.returncode, p.stdout, p.stderr
     except OSError as exc:
         return 127, "", "{}: {}".format(args[0], exc)
+
+
+def parse_git(args):
+    """``run`` for a git call whose output is parsed: the pinned output config of
+    ``_tool_argv.git_output``, in an environment that cannot undo it."""
+    tool = _tool_argv()
+    return run(tool.git_output(args), env=tool.git_output_env(os.environ))
 
 
 def err(msg):
@@ -252,15 +303,87 @@ def pr_created_at():
     return out.strip() if rc == 0 and out.strip() else None
 
 
+def git_unquoted(name):
+    """The name git prints as ``name``: a C-quoted spelling decoded, any other as it is.
+
+    git quotes a name holding a control character (a TAB among them, so name-status
+    columns still split on TAB), a double quote, a backslash or, with core.quotePath
+    on as it is by default, a non-ASCII byte: ``"src/caf\\303\\251.py"``.
+    """
+    raw = _tool_argv().git_unquoted_bytes(name)
+    return name if raw is None else raw.decode("utf-8", "replace")
+
+
+#: Besides the ASCII controls: DEL, and the code points str.splitlines() also ends a
+#: line at. Each is printed as the octal UTF-8 bytes git writes for it.
+_LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
+
+
+def shown(name):
+    """*name* for a line of output: ``scripts/git_names.shown``, copied because the
+    skill's scripts load alone (a test keeps the two equal). C-quoted as git quotes
+    it when it holds a control character or a code point that ends a line, else as
+    it is."""
+    if not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+        return name
+    letters = {code: letter for letter, code in _tool_argv().C_LETTER_ESCAPES.items()}
+    out = []
+    for c in name:
+        code = ord(c)
+        if code in letters:
+            out.append("\\" + letters[code])
+        elif code < 0x20 or c in _LINE_BREAKING:
+            out.extend("\\{:03o}".format(byte) for byte in c.encode("utf-8"))
+        else:
+            out.append(c)
+    return '"' + "".join(out) + '"'
+
+
 def changed_paths(name_status):
     """Paths touched by a ``git diff --name-status`` listing (renames give both sides)."""
     paths: list[str] = []
-    for line in name_status.splitlines():
+    for line in name_status.split("\n"):  # not splitlines: a name can hold U+2028
         cols = line.split("\t")
         if len(cols) < 2:
             continue
-        paths.extend(c for c in cols[1:] if c)
+        paths.extend(git_unquoted(c) for c in cols[1:] if c)
     return paths
+
+
+def name_status_records(listing):
+    """``(status, [path, ...])`` for each record of a ``git diff --name-status -z`` listing.
+
+    ``-z`` prints every name as it is, never C-quoted, so a name holding a TAB, a
+    newline or a non-ASCII byte arrives whole. A rename or copy record names its old
+    path and then its new one; every other record names one path.
+    """
+    fields = listing.split("\0")
+    records: list[tuple[str, list[str]]] = []
+    at = 0
+    while at < len(fields) and fields[at]:
+        width = 2 if fields[at].startswith(("R", "C")) else 1
+        records.append((fields[at], fields[at + 1 : at + 1 + width]))
+        at += 1 + width
+    return records
+
+
+def raised_signals(records):
+    """The message of each ``SIGNALS`` entry that a name-status record raises, in table order.
+
+    A path is searched on its own, without ``re.MULTILINE``: in a name that holds a
+    newline, ``^`` still means the start of the path.
+    """
+    raised: list[str] = []
+    for field, pattern, message in SIGNALS:
+        if field == "status":
+            hit = any(re.fullmatch(pattern, status) for status, _ in records)
+        else:
+            hit = any(
+                re.search(pattern, path, re.IGNORECASE) for _, paths in records for path in paths
+            )
+        if hit:
+            raised.append(message)
+    return raised
 
 
 def _named(needle, body):
@@ -300,7 +423,8 @@ def unaccounted_areas(paths, body):
             continue
         named = False
         for p in files:
-            if any(_named(tail, body) for tail in _path_tails(p)):
+            # A body may name a control-character file in the spelling git prints.
+            if _named(shown(p), body) or any(_named(tail, body) for tail in _path_tails(p)):
                 named = True
                 break
             b = os.path.basename(p)
@@ -421,9 +545,9 @@ def check_body(body, name_status, word_limit=WORD_LIMIT):
     print("=== Body check ===")
     missing = unaccounted_areas(changed_paths(name_status), body)
     for area, files in missing:
-        print("UNACCOUNTED {} - body names none of:".format(area))
+        print("UNACCOUNTED {} - body names none of:".format(shown(area)))
         for f in files:
-            print("    " + f)
+            print("    " + shown(f))
     prose = what_changed_prose(body)
     too_long = False
     if prose is None:
@@ -495,9 +619,12 @@ def branch_title(base):
     No ``%`` here, and ``HEAD:`` rather than ``HEAD^{tree}`` for the tree: ``_tool_argv``
     refuses a cmd.exe metacharacter in any argument when git is a batch launcher. A
     failed read is an environment error to each check, never a pass.
+    ``--no-show-signature``: under ``log.showSignature`` a signed commit's
+    verification lines come first, where the subject is read.
     """
     rng = remote_ref(base) + "..HEAD"
-    rc, out, stderr = run(["git", "log", "--reverse", "--no-decorate", "--pretty=oneline", rng])
+    argv = ["git", "log", "--no-show-signature", "--reverse", "--no-decorate", "--pretty=oneline"]
+    rc, out, stderr = run([*argv, rng])
     if rc != 0:
         err("ERROR: cannot read the branch's first commit subject: " + stderr.strip())
         return None
@@ -527,6 +654,91 @@ def harvest_check(body, base):
         print("PATTERN HARVEST: " + problem)
         return 26
     return 0
+
+
+def real_machine_problem(body):
+    """What is wrong with ``body``'s Real-machine verification section, or None.
+
+    HTML comments and the lines of fenced blocks (an unclosed one to the end of the
+    body) are dropped first, so the template's commented example lines, or a label or
+    heading quoted in a fence, never count as a record. Each field needs a value of its
+    own, on its line or the lines below, where a closed fenced block of output counts;
+    a label with nothing but blanks or template placeholders after it is not filled in.
+    """
+    contract = _review_contract()
+    kept = []
+    fence = None
+    fenced_text = False
+    for line in contract.split_lines(body):
+        if fence is None:
+            fence = contract.fence_opening(line)
+            if fence is None:
+                kept.append(line)
+            fenced_text = False
+        elif contract.is_closing_fence(line, fence[0], fence[1]):
+            # A closed block's lines never count as labels or headings, but its text is
+            # the value of the label above it (pasted terminal output).
+            if fenced_text:
+                kept.append(_RMV_FENCE_MARK)
+            fence = None
+        else:
+            fenced_text = fenced_text or bool(line.strip())
+    text = _HTML_COMMENT_RE.sub("", "\n".join(kept))
+    m = re.search(
+        r"^ {0,3}" + re.escape(RMV_HEADING) + r"[^\n]*\n?(.*?)(?=^ {0,3}#{1,2}[ \t]|\Z)",
+        text,
+        re.IGNORECASE | re.MULTILINE | re.DOTALL,
+    )
+    if not m:
+        return "no '{}' section".format(RMV_HEADING)
+    section = m.group(1).strip()
+    if not section:
+        return "the section is empty"
+
+    def filled(value):
+        return re.search(r"\w", _RMV_PLACEHOLDER_RE.sub("", value)) is not None
+
+    na = _RMV_NA_RE.match(section)
+    if na:
+        return None if filled(section[na.end() :]) else "the N/A line gives no reason"
+    values: dict[str, str] = {}
+    label = None
+    for line in section.splitlines():
+        field = _RMV_FIELD_RE.match(line)
+        if field:
+            label = field.group(1)
+            values[label] = values.get(label, "") + field.group(2)
+        elif label:
+            values[label] += "\n" + line
+    missing = [label for label in RMV_LABELS if label not in values]
+    if missing:
+        return "no {} line".format(", ".join(label + ":" for label in missing))
+    empty = [label for label in RMV_LABELS if not filled(values[label])]
+    if empty:
+        return "nothing after {}".format(", ".join(label + ":" for label in empty))
+    return None
+
+
+def real_machine_check(body, base):
+    """Return 27 when the body's Real-machine verification section is not filled in, else 0.
+
+    Applies only when the base's PR template carries the section; another repo skips it.
+    """
+    rc, template, _ = run(["git", "show", "{}:{}".format(remote_ref(base), PR_TEMPLATE)])
+    if rc != 0 or not re.search(
+        r"^" + re.escape(RMV_HEADING), template, re.IGNORECASE | re.MULTILINE
+    ):
+        return 0
+    problem = real_machine_problem(body)
+    if problem is None:
+        return 0
+    print(
+        "REAL-MACHINE VERIFICATION: {} - run the loop in testing-conventions "
+        "(Real-machine verification) and record Machine, Before, After and Cleanup, or "
+        "write 'N/A -- <what in the diff runs nothing>'. No machine to run it on is a "
+        "question for the user, not a 'Not run' line".format(problem)
+    )
+    return 27
 
 
 def template_check(body, base):
@@ -750,19 +962,22 @@ def main(argv):
 
     rng = remote_ref(base) + "...HEAD"
     print("=== Change vs origin/{} ===".format(base))
-    stat = run(["git", "diff", "--stat", rng])[1].rstrip().splitlines()
+    stat = parse_git(["git", "diff", "--stat", rng])[1].rstrip().splitlines()
     print(stat[-1] if stat else "(no changes)")
     print()
     print("=== Files (name-status) ===")
-    ns = run(["git", "diff", "--name-status", rng])[1].rstrip()
+    listing = parse_git(["git", "diff", "--name-status", rng])[1]
+    ns = listing.rstrip("\n")
     print(ns if ns else "(no changes vs base)")
     print()
     print("=== Signals (verify the PR body accounts for each) ===")
     any_flag = False
-    for pat, msg in SIGNALS:
-        if re.search(pat, ns, re.IGNORECASE | re.MULTILINE):
-            print("! " + msg)
-            any_flag = True
+    # The listing above is printed as git prints it, an unusual name quoted for the
+    # screen; the signals read the same change with every name as it is.
+    records = name_status_records(parse_git(["git", "diff", "--name-status", "-z", rng])[1])
+    for message in raised_signals(records):
+        print("! " + message)
+        any_flag = True
     # One name-status row per changed file (a rename is one row), the count GitHub
     # reports as changed_files and PR Size judges.
     size_line = size_signal(len([row for row in ns.splitlines() if row.strip()]))
@@ -784,14 +999,16 @@ def main(argv):
         print("(no notable structural signals - still describe the behavior changes)")
 
     if body is not None:
-        rc = check_body(body, ns)
+        # Only the line breaks are cut: a last name can itself end in a space.
+        rc = check_body(body, listing.rstrip("\n"))
         tpl = template_check(body, base)
         # Evaluated before the return: every check prints, then the lowest code wins.
         sibling = sibling_check(body, base)
         proof = proof_check(body, base, gitdir)
         gate_proof = gate_proof_check(body, gitdir)
         harvest = harvest_check(body, base)
-        return rc or tpl or sibling or proof or gate_proof or harvest
+        machine = real_machine_check(body, base)
+        return rc or tpl or sibling or proof or gate_proof or harvest or machine
     return 0
 
 

@@ -83,7 +83,9 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
         info._placement_reason = "a member run"
         return False
     try:
-        cfg = KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
         if not cfg.agent.session_sharing:
             info._placement_reason = "agent.session_sharing is off"
             return False
@@ -103,7 +105,12 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
         return False
     eligible = self._manager._sessions.is_session_sharing_eligible(info.parent_session_key)
     if eligible is not True:
-        info._placement_reason = "the parent session cannot share its runtime"
+        # Which check said no, when the session manager can name it.
+        explain = getattr(self._manager._sessions, "session_sharing_refusal", None)
+        said = explain(info.parent_session_key) if explain is not None else ""
+        if not isinstance(said, str) or not said:
+            said = "the parent session cannot share its runtime"
+        info._placement_reason = said
         return eligible
     # Imported here: a rebound ``_impl`` resolves globals in ``kiro_crew.subagent``.
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_CODEX
@@ -120,14 +127,6 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
         and getattr(host, "subagent_departed", False) is True
     ):
         info._placement_reason = "a codex parent process a sub-agent has left"
-        return False
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.kas_registry_loopback import host_is_registry_governed
-
-    if getattr(host, "acp_backend", None) == ACP_BACKEND_KAS and host_is_registry_governed():
-        # Crew's servers on an MCP-registry account are attested per engine
-        # process (kas_registry_loopback), so a sub-agent needs a process of its own.
-        info._placement_reason = "the account's MCP registry needs one session per KAS process"
         return False
     return eligible
 

@@ -38,6 +38,13 @@ _FILE = {"name": "zxc", "mcpServers": {}, "tools": [], "allowedTools": []}
 #: A ``toolsSettings`` key outside what the worker carries.
 _ODD = {"toolsSettings": {"execute_bash": {"fallbackAction": "deny"}}}
 _DENY = {"permissions": {"rules": [{"capability": "web_fetch", "effect": "deny"}]}}
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
 
 
 @pytest.fixture
@@ -117,7 +124,7 @@ class _Provider:
     def __init__(self) -> None:
         self.calls: list[str] = []
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         return True
 
     async def approve_tool(self, request_id) -> None:
@@ -419,9 +426,12 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
 
     held = options("m1")
-    assert held["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
+    assert held["settings"]["permissions"]["ask"] == [*_CREW_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
-    assert "settings" not in options("other")
+    assert options("other")["settings"] == {
+        "permissions": {"ask": _CREW_ASKS},
+        "idleCompaction": False,
+    }
 
     rules[0]["capability"] = mate_held_rules.ANY
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
@@ -435,8 +445,16 @@ def test_a_claude_worker_asks_for_the_built_ins_a_held_limit_covers(ledger, monk
     monkeypatch.setattr(members, "is_crewmate_worker_session", lambda key: False)
     rules[0]["capability"] = "fs_read"
     ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
-    assert options("m1")["settings"]["permissions"]["ask"] == ["Read", "Grep", "Glob"]
-    assert "settings" not in options("other")
+    assert options("m1")["settings"]["permissions"]["ask"] == [
+        *_CREW_ASKS,
+        "Read",
+        "Grep",
+        "Glob",
+    ]
+    assert options("other")["settings"] == {
+        "permissions": {"ask": _CREW_ASKS},
+        "idleCompaction": False,
+    }
     # A read limit leaves the helper the user's own MCP servers.
     assert "strictMcpConfig" not in options("m1")
 
@@ -542,6 +560,31 @@ def test_a_bot_off_kas_whose_old_agent_only_granted_tools_gets_no_hold():
     assert [h["capability"] for h in held] == ["fs_write"]
 
 
+def test_a_bot_whose_old_agent_only_granted_aws_services_gets_no_hold():
+    """``use_aws.allowedServices`` only lists services kiro-cli runs unasked: a grant,
+    left out of the move as every grant is, and not counted as a restriction."""
+    from kiro_crew.mate_config_migration import _restrictions, carried_policy
+
+    aws = {"use_aws": {"allowedServices": ["s3"], "autoAllowReadonly": True}}
+    source = {**_FILE, "toolsSettings": aws}
+
+    assert "toolsSettings" not in carried_policy(BASE, source)
+    assert _restrictions(source) == set()
+    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    assert held == []
+
+
+def test_an_aws_entry_that_also_denies_services_is_still_held():
+    from kiro_crew.mate_config_migration import carried_policy
+
+    entry = {"allowedServices": ["s3"], "deniedServices": ["iam"]}
+    source = {**_FILE, "toolsSettings": {"use_aws": entry}}
+
+    assert carried_policy(BASE, source)["toolsSettings"] == {"use_aws": entry}
+    _, held = mate_held_rules.split_policy(True, BASE, carried_policy(BASE, source), _FILE)
+    assert len(held) == 1
+
+
 def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     """``denyByDefault`` with ``allowedCommands`` is one rule: the commands are what
     it still allows, so dropping them would refuse calls the old agent ran."""
@@ -558,6 +601,7 @@ def test_a_limit_keeps_the_grants_in_its_own_entry_as_its_exceptions():
     [
         {"agentSpawn": [{"command": "x"}], "userPromptSubmit": [{"command": "y"}]},
         [{"event": "stop", "command": "x"}, {"event": "postToolUse", "command": "y"}],
+        [{"trigger": "SubagentStop", "action": {"type": "command", "command": "x"}}],
     ],
 )
 def test_a_held_hook_that_sees_no_call_before_it_runs_holds_no_call(ledger, hooks):
@@ -1004,6 +1048,21 @@ def test_a_kiro_cli_helper_of_a_bot_with_held_limits_is_refused_and_nothing_else
         ledger.write_text(json.dumps({"held_rules": {"zxc": {"member_id": "m1", "rules": rules}}}))
         with pytest.raises(AcpAgentUnavailable):
             start("plain", "subagent:abc")
+
+
+@pytest.mark.parametrize(
+    "grant",
+    [{"allowedServices": ["s3"]}, {"autoAllowReadonly": True}],
+    ids=["services", "readonly"],
+)
+def test_a_helpers_aws_grant_pre_approves_a_held_aws_limit(grant):
+    """Kiro CLI runs the services ``use_aws.allowedServices`` lists with no permission
+    request, as it runs read-only AWS calls under ``autoAllowReadonly``, so a helper
+    whose own spec sets either pre-approves what a held AWS limit covers, and nothing else."""
+    spec = {"name": "helper", "toolsSettings": {"use_aws": grant}}
+
+    assert mate_held_rules._pre_approves_held(spec, {mate_held_rules._tool_capability("use_aws")})
+    assert not mate_held_rules._pre_approves_held(spec, {"web_fetch"})
 
 
 def test_an_unreadable_workspace_helper_spec_is_not_replaced_by_the_users(

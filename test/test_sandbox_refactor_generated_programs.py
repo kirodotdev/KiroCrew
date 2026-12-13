@@ -126,9 +126,13 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(sandbox, "config_dir", lambda: pinned.crew)
     monkeypatch.setattr(sandbox, "kiro_agents_dir", lambda: pinned.home / ".kiro" / "agents")
-    # kiro-cli's MCP registry rides the agents tree's field; its own tests pin that, and
-    # pinning it off here keeps these goldens to the output they were taken from.
+    # kiro-cli's MCP registry and the user's hooks dir ride the agents tree's field; their
+    # own tests pin them, and pinning them off here keeps these goldens to the output they
+    # were taken from.
     monkeypatch.setattr(sandbox, "_resolved_kiro_mcp_registry_targets", lambda: [])
+    # The internal-sandbox switch rides the same field and is pinned off the same way.
+    monkeypatch.setattr(sandbox, "_resolved_kiro_internal_settings_targets", lambda: [])
+    monkeypatch.setattr(sandbox, "_resolved_kiro_hooks_targets", lambda: [])
     monkeypatch.setattr(sandbox, "carveout_chain_has_planted_link", lambda _path: False)
     # The seal-parent walk stops inside the pinned root, so no golden names this machine.
     walk = sandbox._literal_ancestor_guards
@@ -157,8 +161,10 @@ def _pinned_host(root: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     for name, table in _PINNED_TABLES.items():
         monkeypatch.setattr(sandbox, name, table)
     # The shipped built-ins' ``credentialMasks`` are a table too: a declaration added to
-    # one leaves these goldens alone, as a leaf added to a core table does.
+    # one leaves these goldens alone, as a leaf added to a core table does. So is what a
+    # pin row froze from a deleted copy, which the built-in leg reads beside them.
     monkeypatch.setattr(credential_masks, "_builtin_manifests", lambda: [])
+    monkeypatch.setattr(credential_masks, "_frozen_builtin_declarations", lambda _kind: [])
     credential_masks.clear_cache()
     assert type(sandbox._sandbox_policy()).__name__ == "DefaultSandboxPolicy"
     return pinned
@@ -339,9 +345,15 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "seal_windowless_masks": [],
+    "seal_windowed_masks": [],
     "sensitive_dir_ids": {"<ROOT>/crew/apps": [13, 14]},
     "private_dirs": ["<ROOT>/crew/apps/alpha/data"],
     "private_dir_ids": {"<ROOT>/crew/apps/alpha/data": [11, 12]},
@@ -437,6 +449,11 @@ _LAUNCHER_PLAN_GOLDEN: dict[str, Any] = {
         "<ROOT>/podhome/.kube",
         "<ROOT>/podhome/.aws/config",
         "<ROOT>/podhome/.aws/credentials",
+        # The host's secret leaves at the spelling that is not the pod's own home.
+        "<ROOT>/op/.kirocrew/run",
+        "<ROOT>/op/.kirocrew/trust",
+        "<ROOT>/op/.kirocrew/sel_hmac.key",
+        "<ROOT>/op/.kirocrew/.local_secret",
         "<ROOT>/crew/apps",
     ],
     "fail_closed_file_masks": [["<ROOT>/op/.npmrc", 3, 4]],

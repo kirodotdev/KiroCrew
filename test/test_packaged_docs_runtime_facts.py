@@ -84,14 +84,38 @@ def _matrix_row(doc: str, label: str) -> dict[str, str]:
     raise AssertionError(f"row {label!r} not found")
 
 
+def test_weixin_file_send_cell_follows_the_document_channels():
+    row = _matrix_row(_read("channel-capabilities.md"), "Sends a file back to you")
+    assert "weixin" in DOCUMENT_CHANNELS
+    assert row["Weixin"] == "✅"
+
+
 def test_wecom_file_send_cell_follows_the_document_channels():
     row = _matrix_row(_read("channel-capabilities.md"), "Sends a file back to you")
     assert "wecom" in DOCUMENT_CHANNELS
     assert row["WeCom"] == "✅"
 
 
-def test_linux_computer_use_is_documented_as_unsupported():
-    assert issubclass(LinuxBackend, UnsupportedBackend)
+def test_linux_computer_use_is_documented_as_supported():
+    # Linux runs on the built-in driver by default; ``driver: upstream`` keeps the
+    # open-source driver as the way back.
+    from kiro_crew.computer_use import backend as backend_mod
+
+    assert backend_mod.PLATFORM_LINUX in backend_mod._SUPPORTED_PLATFORM_IDS
+    assert not issubclass(LinuxBackend, UnsupportedBackend)
     doc = _read("computer-use.md")
     assert "## Linux" in doc
+    assert "Linux uses Kiro Crew's built-in driver" in doc
+    assert "Linux uses the open-source driver" not in doc
+    assert '"driver": "upstream"' in doc
+    assert "XWayland" in doc
     assert '"not\nsupported on this platform" refusal' in doc
+    assert "### The built-in Linux driver" in doc
+    assert '"driver": "native"' in doc
+
+
+def test_the_windows_capture_deadline_in_the_guide_is_the_code_s():
+    from kiro_crew.computer_use.capture_bound import CAPTURE_DEADLINE_SECS
+
+    doc = _read("computer-use.md")
+    assert f"is given up after {CAPTURE_DEADLINE_SECS:g} seconds" in doc

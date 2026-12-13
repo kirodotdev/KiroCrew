@@ -805,7 +805,7 @@ class TestNothingIsLostOrLooped:
 
         client._edits_ok = False  # the server starts refusing
         r._last_edit_at = 0.0
-        await r.on_text_chunk("A" * 20 + "\n\n" + "B" * 50)
+        await r.on_text_chunk("A" * 20 + "\n\n" + "B" * 50 + "\n")  # finished, so A seals
         await settle(r)
         await r.on_done()
 
@@ -892,7 +892,7 @@ class TestNothingIsLostOrLooped:
         r, transport, _client = make()
         await r.on_turn_start()
         transport.fail = True
-        await r.on_text_chunk("d" * 12000)
+        await r.on_text_chunk("d" * 12000 + "\n")  # a finished line, so its chunks seal
         await settle(r)
         # Every seal attempt raised, yet the loop terminated and the count moved.
         assert r._sealed_count > 0

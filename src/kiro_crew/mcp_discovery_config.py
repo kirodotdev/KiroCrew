@@ -37,7 +37,12 @@ from kiro_crew.mcp_discovery_server_info import (
     _mcp_sources,
     _scope_priority,
 )
-from kiro_crew.mcp_oauth_projection import oauth_withheld
+from kiro_crew.mcp_oauth_projection import (
+    names_client_secret,
+    oauth_issuer,
+    oauth_withheld,
+    uses_client_credentials,
+)
 from kiro_crew.mcp_provenance import WITHHELD_KEY, is_withheld_mute
 from kiro_crew.mcp_utils import kiro_entry_client_id, kiro_entry_scopes, mcp_server_alias
 from kiro_crew.user_json import loads_user_jsonc, wide_bom_reason
@@ -337,6 +342,9 @@ def _server_from_spec(name: str, spec: dict, source: str) -> McpServerInfo:
         scopes=_spec_scopes(spec),
         client_id=_spec_client_id(spec),
         oauth_withheld=oauth_withheld(spec.get("oauth")),
+        config_client_secret=names_client_secret(spec.get("oauth")),
+        oauth_issuer=oauth_issuer(spec.get("oauth")),
+        oauth_client_credentials=uses_client_credentials(spec.get("oauth")),
         source=source,
         registry_pointer=(
             mcp_entry_is_registry_governed(spec) and not spec.get("command") and not spec.get("url")
@@ -647,14 +655,22 @@ def list_servers() -> list[McpServerInfo]:
         if cached is not None and cached.identity == identity:
             s.auth_challenge = cached.auth_challenge
             s.temp_refusals = [dict(r) for r in cached.temp_refusals]
-            # Crew custody is read live and is not part of the identity: once the
-            # flag is off or chats leave KAS, Crew's grant says nothing about the
-            # runtime's, so the row falls back to "Not verified" until a re-probe.
+            # Crew custody (the bridge's routing) and Crew's grant are read live, not
+            # part of the identity, so a deleted grant or a card taking the server
+            # over shows at once; once custody ends the row reads "Not verified"
+            # until a re-probe.
             from kiro_crew.connections import crew_oauth  # circular: crew_oauth reads list_servers
+            from kiro_crew.connections.oauth_clients import provider_for_server
 
-            if not cached.auth_crew_held or crew_oauth.manages(s.name):
+            if not cached.auth_crew_held:
                 s.auth_grant_present = cached.auth_grant_present
-                s.auth_crew_held = cached.auth_crew_held
+            elif key := crew_oauth.routed_slug(
+                s.name,
+                {"url": s.url, "headers": s.headers, "type": s.declared_type},
+                provider_for_server,
+            ):
+                s.auth_crew_held = True
+                s.auth_grant_present = crew_oauth.holds_grant(key)
         # A registry pointer never has a probe result of its own, so without this
         # it reads "unknown" until the first probe pass -- the same row the probe
         # reports, stated without waiting for one. See ``probe_server``.

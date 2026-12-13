@@ -11,6 +11,7 @@ from __future__ import annotations
 import json as _j2
 import os
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,6 +20,7 @@ from deploy_web_handlers_helpers import _force_posix_shell  # noqa: F401
 from deploy_web_handlers_helpers import _isolate_config  # noqa: F401
 from deploy_web_handlers_helpers import _mock_base_stack  # noqa: F401
 from deploy_web_handlers_helpers import _fake_store, _run, _set_profile
+from host_path_text import mentions, split_root_elements, use_split_root
 
 from kiro_crew.deploy import engine, handlers
 
@@ -170,14 +172,36 @@ def test_deploy_blocks_sensitive_local_dir(monkeypatch, tmp_path):
     assert "sensitive credential path" in payload["error"]
 
 
-def test_deploy_rejects_invalid_local_dir_chars(monkeypatch):
-    """validation.py schema rejects shell-metacharacter / control chars in
-    local_dir before any filesystem or subprocess use — see review-bot f-* (126)."""
+def test_deploy_reads_shell_syntax_in_local_dir_as_a_folder_name(monkeypatch):
+    """local_dir reaches no shell, so `;rm -rf /` is part of a folder name: even on
+    confirm the deploy only looks for that folder and refuses it as missing. Control
+    characters are refused before any filesystem use (test_invalid_local_dir_charset)."""
     _set_profile(monkeypatch)
     status, payload = _run(handlers._do_deploy(
         {"site_id": "s", "local_dir": "/tmp/foo;rm -rf /", "confirm": True}))
     assert status == 400
-    assert "invalid local_dir" in payload["error"]
+    assert payload["error"] == "local_dir not found: /tmp/foo;rm -rf /"
+
+
+@pytest.mark.parametrize("local_dir", ["\\\\host\\share\\site", "//host/share/site"])
+def test_deploy_refuses_a_unc_local_dir_before_resolving_it(monkeypatch, local_dir):
+    """A UNC-shaped local_dir is refused on the string: resolving it would reach a
+    remote host (SMB) before the containment check, so Path.resolve never sees it."""
+    _set_profile(monkeypatch)
+    resolved: list[str] = []
+    real_resolve = Path.resolve
+
+    def _spy_resolve(self, *args, **kwargs):
+        resolved.append(str(self))
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", _spy_resolve)
+
+    status, payload = _run(handlers._do_deploy({"site_id": "s", "local_dir": local_dir}))
+
+    assert status == 400
+    assert payload["error"] == "invalid local_dir: network paths are not deployable"
+    assert not any("host" in p for p in resolved)
 
 
 def test_deploy_rejects_local_dir_outside_allowed_roots(monkeypatch, tmp_path):
@@ -500,9 +524,72 @@ def test_expire_manifest_uses_art_slug_not_meta_slug(monkeypatch):
     s3_cmd = [c for c in captured_args if "s3" in c and "cp" in c]
     assert s3_cmd  # R12 F2: read + write — check every s3 call uses art.slug
     for cmd in s3_cmd:
-        s3_args_str = " ".join(cmd)
-        assert "real-slug/.kirocrew-deploy.json" in s3_args_str
-        assert "FORGED-SLUG" not in s3_args_str
+        _assert_manifest_uses_the_real_slug(cmd)
+
+
+def _assert_manifest_uses_the_real_slug(cmd) -> None:
+    """Fail unless the S3 call names the real slug's manifest and never the forged one.
+
+    The substring check reads the argv, ignoring only a word written wholly inside the test's temp or checkout path:
+    the local temp path beside the URI can contain any word.
+    """
+    uris = [arg for arg in cmd if arg.startswith("s3://")]
+    assert uris == ["s3://my-bucket/real-slug/.kirocrew-deploy.json"], cmd
+    assert not mentions(cmd, "FORGED-SLUG"), cmd
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param(["s3://my-bucket/FORGED-SLUG/.kirocrew-deploy.json"], id="forged-uri"),
+        pytest.param(
+            ["s3://my-bucket/real-slug/.kirocrew-deploy.json", "--metadata", "slug=FORGED-SLUG"],
+            id="forged-arg",
+        ),
+        pytest.param(["s3://my-bucket/other-slug/.kirocrew-deploy.json"], id="wrong-uri"),
+    ],
+)
+def test_the_slug_check_still_rejects(extra):
+    """Every shape the joined-substring check rejected is still rejected."""
+    with pytest.raises(AssertionError):
+        _assert_manifest_uses_the_real_slug(["s3", "cp", "manifest.json", *extra])
+
+
+@pytest.mark.parametrize("temp", ["/opt/kc-temp", "/bin", "/usr/bin"])
+def test_the_slug_check_rejects_everything_main_rejects(monkeypatch, temp):
+    """Every case main's check rejects, under each temp directory, the rewritten one rejects too."""
+    monkeypatch.setattr(tempfile, "tempdir", temp)
+    uri = "s3://my-bucket/real-slug/.kirocrew-deploy.json"
+    cases = [
+        [uri],
+        ["s3://my-bucket/FORGED-SLUG/.kirocrew-deploy.json"],
+        [uri, "--metadata", "slug=FORGED-SLUG"],
+        ["/usr/FORGED-SLUG/m.json", uri],
+        ["s3://my-bucket/other-slug/.kirocrew-deploy.json"],
+    ]
+    looser = []
+    for extra in cases:
+        cmd = ["s3", "cp", "m.json", *extra]
+        joined = " ".join(cmd)
+        if "real-slug/.kirocrew-deploy.json" in joined and "FORGED-SLUG" not in joined:
+            continue
+        try:
+            _assert_manifest_uses_the_real_slug(cmd)
+        except AssertionError:
+            continue
+        looser.append(cmd)
+    assert not looser, looser
+
+
+def test_the_slug_check_ignores_words_in_host_paths(monkeypatch, tmp_path):
+    """A temp directory named FORGED-SLUG is not the forged slug."""
+    trap = tmp_path / "FORGED-SLUG"
+    trap.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(trap))
+    local = str(trap / "manifest.json")
+    _assert_manifest_uses_the_real_slug(
+        ["s3", "cp", local, "s3://my-bucket/real-slug/.kirocrew-deploy.json"]
+    )
 
 
 def test_expire_manifest_unregistered_profile_returns_unreachable(monkeypatch):
@@ -1283,3 +1370,15 @@ def test_scan_tree_real_binary_no_credentials_deploys_clean(tmp_path):
     findings, byte_size = handlers._scan_tree(src)
     cred_findings = [f for f in findings if f.severity == "credential"]
     assert len(cred_findings) == 0, f"Real binary should produce no credential findings: {findings}"
+
+
+@pytest.mark.parametrize("where", ["temp", "checkout"])
+def test_the_slug_check_rejects_a_root_split_across_two_elements(monkeypatch, where):
+    """A root spelled across two argv elements hides nothing main's check rejects."""
+    monkeypatch.setattr(tempfile, "tempdir", "/opt/kc-temp")
+    use_split_root(monkeypatch, where)
+    cmd = ["s3", "cp", "m.json", "s3://my-bucket/real-slug/.kirocrew-deploy.json"]
+    cmd += split_root_elements()
+    assert "FORGED-SLUG" in " ".join(cmd)
+    with pytest.raises(AssertionError):
+        _assert_manifest_uses_the_real_slug(cmd)

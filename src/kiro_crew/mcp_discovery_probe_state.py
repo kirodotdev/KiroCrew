@@ -556,6 +556,11 @@ def _cache_probe(server: McpServerInfo) -> None:
         protocol_version = server.protocol_version
         server_info = dict(server.server_info)
         probed_at_wall = server.probed_at
+    if not probe_failed and tools:
+        # The durable copy the exact-grant writer reads after a restart.
+        from kiro_crew.mcp_tool_names_store import record_tool_names_soon
+
+        record_tool_names_soon(server.name, list(tools))
     _probe_cache[server.name] = _ProbeResult(
         status=server.status,
         tools=tools,

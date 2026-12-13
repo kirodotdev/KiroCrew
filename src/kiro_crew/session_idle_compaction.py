@@ -90,13 +90,20 @@ def _loop_call_later(delay: float, callback: Callable[[], None]) -> TimerHandle:
     return asyncio.get_running_loop().call_later(delay, callback)
 
 
+#: What a launch adapter that records no prompt-cache lifetime answers.
+_UNRECORDED = object()
+
+
 def provider_prompt_cache_lifetime(provider: Any) -> float | None:
     """The prompt-cache lifetime the backend behind *provider* runs with, or ``None``.
 
     The backend id is the ACP client's own. The environment is the one its
     process was launched with, as Crew builds it: the gateway's environment,
     then ``agent.env`` (the client's snapshot of it), then the session's own
-    variables, later layers winning. A provider that is not an ACP provider,
+    variables, later layers winning. A launch adapter that records the lifetime
+    its own environment named (``prompt_cache_lifetime_secs``: the claude launch,
+    which may add the variable itself) is read instead: the per-chat client's
+    adapter, else the shared runtime's. A provider that is not an ACP provider,
     or whose backend id is not a string, has no known lifetime.
     """
     try:
@@ -104,6 +111,12 @@ def provider_prompt_cache_lifetime(provider: Any) -> float | None:
         backend = getattr(client, "backend", None)
         if not isinstance(backend, str):
             return None
+        adapter = getattr(client, "_process_adapter", None)
+        if adapter is None and (runtime := getattr(client, "_runtime", None)) is not None:
+            adapter = runtime._harness
+        recorded = getattr(adapter, "prompt_cache_lifetime_secs", _UNRECORDED)
+        if recorded is None or isinstance(recorded, float):
+            return recorded
         env: dict[str, str] = dict(os.environ)
         for layer in (
             getattr(client, "_agent_env_snapshot", None),

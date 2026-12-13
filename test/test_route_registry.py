@@ -30,9 +30,7 @@ from kiro_crew.apps.route_registry import (
 )
 from kiro_crew.apps.routes_kiro import register_kiro_call_routes
 
-# ---------------------------------------------------------------------------
 # Strategies
-# ---------------------------------------------------------------------------
 
 
 def _app_name() -> st.SearchStrategy[str]:
@@ -49,9 +47,7 @@ def _method() -> st.SearchStrategy[str]:
     return st.sampled_from(["GET", "POST", "PUT", "DELETE", "PATCH"])
 
 
-# ---------------------------------------------------------------------------
 # Property 1: Route prefix enforcement
-# ---------------------------------------------------------------------------
 
 
 class TestRoutePrefixEnforcement:
@@ -100,9 +96,7 @@ class TestRoutePrefixEnforcement:
         assert full_a != full_b
 
 
-# ---------------------------------------------------------------------------
 # Property 2: Route deregistration completeness
-# ---------------------------------------------------------------------------
 
 
 class TestRouteDeregistration:
@@ -155,9 +149,7 @@ class TestRouteDeregistration:
         assert registry.get_registered_apps() == ["other-app"]
 
 
-# ---------------------------------------------------------------------------
 # Path pattern matching tests
-# ---------------------------------------------------------------------------
 
 
 class TestPathPatternMatching:
@@ -193,9 +185,7 @@ class TestPathPatternMatching:
         assert not pattern.match("/items/foo/sub/")
 
 
-# ---------------------------------------------------------------------------
 # Handler exception boundary
-# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
@@ -247,7 +237,11 @@ class TestHandlerExceptionBoundary:
             "app": "secretary",
             "route": "GET /boom",
         }
-        warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+        warnings = [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.apps.route_registry" and r.levelno >= logging.WARNING
+        ]
         assert len(warnings) == 1
         msg = warnings[0].getMessage()
         assert "secretary" in msg and "GET /boom" in msg
@@ -271,7 +265,7 @@ class TestHandlerExceptionBoundary:
         ):
             await registry.dispatch(_request())
 
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew.apps.route_registry"] == []
         assert [r["outcome"] for r in sel_rows] == ["ok"]
 
     @pytest.mark.asyncio
@@ -285,9 +279,7 @@ class TestHandlerExceptionBoundary:
         assert [r["outcome"] for r in sel_rows] == ["ok"]
 
 
-# ---------------------------------------------------------------------------
 # A core route answering an app route first
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -322,7 +314,8 @@ async def test_an_app_route_a_core_route_answers_first_logs_one_warning(
 
     assert len(registered) == 3
     assert ctx.health.status == "healthy"
-    assert [r.getMessage() for r in caplog.records] == [
+    messages = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.apps.route_registry"]
+    assert messages == [
         "App reviewer route POST /api/apps/reviewer/kiro/{operation} is answered by the "
         "gateway's own route /api/apps/{name}/kiro/{operation} first, so the app's handler "
         "is not reached at that path"

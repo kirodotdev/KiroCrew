@@ -28,7 +28,7 @@ export default function WidgetPlaceholder({ title = 'Widget' }: { title?: string
   }, [])
 
   return (
-    <div className="rounded-xl border border-border bg-card overflow-hidden my-2">
+    <div data-fills-bubble="" className="rounded-xl border border-border bg-card overflow-hidden my-2">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border bg-bg-elevated">
         <LayoutDashboard size={13} className="text-accent" />
         <span className="text-[13px] font-medium text-text">{title}</span>

@@ -52,6 +52,7 @@ from pathlib import Path
 import kiro_crew
 from kiro_crew.atomic_write import atomic_write, replace_with_retry
 from kiro_crew.config import loader
+from kiro_crew.inherited_signal_ignores import kept_across_exec
 
 #: Set in the environment of the exec'd image. Its presence means "this process
 #: is already the result of a live-target exec", which terminates the chain even
@@ -504,11 +505,12 @@ def maybe_reexec(argv: list[str], *, log: object = None) -> bool:
         # the inherited environment plus three keys computed here. The rule fires
         # on passing an environment through at all, which is inherent to handing a
         # gateway its own env across the exec.
-        os.execve(  # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
-            str(kcbin),
-            [str(kcbin), *argv],
-            env,
-        )
+        with kept_across_exec():
+            os.execve(  # nosemgrep: python.lang.security.audit.dangerous-os-exec-tainted-env-args.dangerous-os-exec-tainted-env-args
+                str(kcbin),
+                [str(kcbin), *argv],
+                env,
+            )
     except OSError as exc:
         # Fail SAFE: an exec that could not even start leaves this process
         # intact, so continue booting the installed build rather than dying with

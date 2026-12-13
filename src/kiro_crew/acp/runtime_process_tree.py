@@ -48,7 +48,8 @@ def walk_observes_descendants() -> bool:
     True on POSIX, where the walk reads ``/proc`` or asks ``pgrep``. False on
     Windows: there is no pgrep, and the tree kill goes through the owned-handle
     drain and ``kill_process_tree`` (``taskkill /T``), which walk descendants
-    themselves, so the records this walk feeds are a POSIX-only concern.
+    themselves. ``AcpRuntime`` records a Windows tree with a walk of its own
+    (``platform_compat.attributed_descendants``).
 
     The one statement of that fact. A caller that would wait for the walk, or
     schedule another, asks here first: an empty walk on a platform that cannot

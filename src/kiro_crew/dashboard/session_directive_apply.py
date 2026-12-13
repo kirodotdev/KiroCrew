@@ -81,6 +81,7 @@ from kiro_crew.dashboard.session_directive_apply_slot import (
     _nothing_to_do,
     _refuse_unvouched_wake_reset,
     _reset_conversation,
+    _section_marker,
     _set_project,
     _suggest_followup,
 )
@@ -143,40 +144,55 @@ def refuse_user_origin_directive(session_key: str, kind: str) -> str:
 
 
 def person_only_directive_refuser(
-    session_key: str, refusals: list[str]
+    session_key: str, refusals: list[str], *, completed: set[str] | None = None
 ) -> Callable[[Any], Awaitable[None]]:
     """Return a ``stream_and_collect`` ``on_event`` that refuses person-only directives.
 
     For a turn no session applier reads (a cron job, a workflow agent step): each
     ``USER_ORIGIN_DIRECTIVES`` call the turn completes is refused with
     :func:`refuse_user_origin_directive` and its text appended to *refusals* for
-    the caller to lead its result with. The call is named from any of its frames
+    the caller to lead its result with. The call is named before its result
     the way the dashboard's out-of-band claim names it
     (``directive_tool_from_call``), never from the result body, which a harness
     may reshape (KAS). Nothing is applied, so a forged title buys only a refusal
-    line. Every other directive is left unread.
+    line. Every other directive is left unread, except that each directive
+    tool the turn completes is added to *completed* when the caller passes one
+    (a cron turn reads ``nothing_to_do`` there to tell a quiet run).
     """
     from kiro_crew import session_directive
     from kiro_crew.agent_sdk.context import CONTEXT_EVENT_TOOL_RESULT
     from kiro_crew.directive_origin import USER_ORIGIN_DIRECTIVES
 
-    person_only_calls: dict[str, str] = {}
+    call_tools: dict[str, str] = {}
+    trusted_calls: set[str] = set()
 
     async def _on_event(event: Any) -> None:
         call_id = event.tool_call_id
         if not call_id:
             return
         if event.kind != CONTEXT_EVENT_TOOL_RESULT:
-            tool = session_directive.directive_tool_from_call(
-                event.mcp_server_name or "", event.tool_name or "", event.wire_title or ""
-            )
-            if tool in USER_ORIGIN_DIRECTIVES:
-                person_only_calls[call_id] = tool
+            if call_id in trusted_calls:
+                return
+            server, name = event.mcp_server_name or "", event.tool_name or ""
+            trusted_tool = session_directive.directive_tool_for(server, name)
+            stamp = getattr(event, "claude_mcp_tool_name", "")
+            if trusted_tool:
+                trusted_calls.add(call_id)
+                call_tools[call_id] = trusted_tool
+            elif stamp or call_id not in call_tools:
+                tool = session_directive.directive_tool_from_call(
+                    server, name, event.wire_title or "", claude_mcp_tool_name=stamp
+                )
+                if tool or stamp:
+                    call_tools[call_id] = tool
             return
-        if event.tool_final and call_id in person_only_calls:
-            refusals.append(
-                refuse_user_origin_directive(session_key, person_only_calls.pop(call_id))
-            )
+        if event.tool_final:
+            trusted_calls.discard(call_id)
+            tool = call_tools.pop(call_id, "")
+            if tool and completed is not None:
+                completed.add(tool)
+            if tool in USER_ORIGIN_DIRECTIVES:
+                refusals.append(refuse_user_origin_directive(session_key, tool))
 
     return _on_event
 
@@ -237,6 +253,8 @@ async def apply_session_directive_outcome(
     producer_is_user_facing: bool = False,
     producer_is_self_wake: bool = False,
     producer_is_channel: bool = False,
+    producer_reply_optional: bool = False,
+    producer_reply_owed: bool = False,
     producer_wake_loop_id: str = "",
     producer_turn_actor: str = "",
 ) -> DirectiveOutcome:
@@ -247,7 +265,10 @@ async def apply_session_directive_outcome(
     ``slot`` is ``None`` for a channel (TurnDriver) caller — see the module
     docstring. ``producer_wake_loop_id`` names the loop whose delivered wake
     this turn is (set with ``producer_is_self_wake`` by ``_fire_dashboard_nudge``);
-    the arming gate reads that row to tell a live wake from a stale one."""
+    the arming gate reads that row to tell a live wake from a stale one.
+    ``producer_reply_optional`` says nobody is owed this turn's reply, and
+    ``producer_reply_owed`` that someone is whoever opened it (a Regenerate); only
+    the quiet end reads either."""
     if kind in _DASHBOARD_ONLY_DIRECTIVES and (
         slot is None or not has_dashboard_surface(session_key)
     ):
@@ -417,6 +438,8 @@ async def apply_session_directive_outcome(
             result = await _apply_chat_rename(
                 state, slot, session_key, args, producer_turn_actor=producer_turn_actor
             )
+        elif kind == "section_marker":
+            result = await _section_marker(slot, session_key, args)
         elif kind == "suggest_followup":
             result = await _suggest_followup(state, slot, args)
         elif kind == "nothing_to_do":
@@ -425,6 +448,8 @@ async def apply_session_directive_outcome(
                 producer_is_user_facing=producer_is_user_facing,
                 producer_is_self_wake=producer_is_self_wake,
                 producer_is_channel=producer_is_channel,
+                producer_reply_optional=producer_reply_optional,
+                producer_reply_owed=producer_reply_owed,
             )
         else:
             _audit(session_key, kind, "error")
@@ -534,6 +559,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
+    from kiro_crew import (  # noqa: F401
+        validation,
+    )
     from kiro_crew.autonudge import (  # noqa: F401
         APPROVAL_STALL_REASON,
         AUTONUDGE_STOP_REASON,
@@ -556,6 +584,13 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.messaging.link import (  # noqa: F401
         is_channel_session_key,
+    )
+    from kiro_crew.security import (  # noqa: F401
+        redact_credentials,
+        redact_exfiltration_urls,
+    )
+    from kiro_crew.session_directive import (  # noqa: F401
+        SECTION_MARKER_ROLE,
     )
 
 # This module is the facade of directive application: every name is reached through it

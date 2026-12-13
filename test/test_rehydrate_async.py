@@ -317,7 +317,7 @@ def test_prefetch_reuses_a_callers_model_map() -> None:
 # predates #895 — but a class of defect fixed at two of three prefetch-then-apply
 # call sites just returns through the third, so the guard is folded in here too.
 # Its three production callers (the Slack gateway's AutoNudge dashboard fire, the
-# spec-builder route, and the issue-radar crew runtime) already handle a ``None``
+# app SDK's ``restore``, and the issue-radar crew runtime) already handle a ``None``
 # return, which is what a refusal looks like.
 
 

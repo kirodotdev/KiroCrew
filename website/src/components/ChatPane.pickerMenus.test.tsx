@@ -160,6 +160,22 @@ describe('ChatPaneModelMenu', () => {
       .toBe(i18nT('components.fastModeToggle.unavailable', { reason }))
   })
 
+  it.each([
+    [{ known: true, auto_mode: true }, 'true', null, 'components.autoModeToggle.hint'],
+    [{ known: true, auto_mode: false }, 'false', 'true', 'components.autoModeToggle.hint_off'],
+  ] as const)('draws the Auto mode switch on, or off and disabled once turned off (%o)', (data, checked, disabled, hint) => {
+    const { modelMenu } = setup({ selectionCapabilitiesQ: { data } })
+    const toggle = within(modelMenu).getByRole('switch', { name: i18nT('components.autoModeToggle.label') })
+    expect(toggle.getAttribute('aria-checked')).toBe(checked)
+    expect(toggle.getAttribute('aria-disabled')).toBe(disabled)
+    expect(document.getElementById(toggle.getAttribute('aria-describedby') ?? '')?.textContent).toBe(i18nT(hint))
+  })
+
+  it('draws no Auto mode switch while the read carries no auto_mode', () => {
+    const { modelMenu } = setup({ selectionCapabilitiesQ: { data: { known: true } } })
+    expect(within(modelMenu).queryByRole('switch', { name: i18nT('components.autoModeToggle.label') })).toBeNull()
+  })
+
   it("says kiro-cli's sign-in holds the list back, closes, and asks to run the sign-in", () => {
     setTerminalEnabledFlag(true)
     const { modelDD, modelMenu } = setup({ kiroCliSignedOut: true, paneRunsHere: true })

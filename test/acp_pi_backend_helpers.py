@@ -126,8 +126,8 @@ class _PiLaunchRig:
             _record("wrap", list(argv), kwargs)
             return [*self.SANDBOX, *argv], self.CLEANUP
 
-        def _verify(session, backend, argv, extension_path):
-            _record("verify", list(argv), extension_path, session, backend)
+        def _verify(session, backend, argv, extension_path, worker=False):
+            _record("verify", list(argv), extension_path, session, backend, worker)
             return routing
 
         def _unlink(path):
@@ -144,14 +144,14 @@ class _PiLaunchRig:
         monkeypatch.setattr(pi_mod, "_verify_pi_gate", _verify)
         monkeypatch.setattr(launch_mod, "_unlink_readback_launcher", _unlink)
 
-    def run(self):
+    def run(self, agent: str = "kirocrew"):
         """Resolve the plan on a fresh loop, noting the thread the loop runs on."""
 
         async def _go():
             self.loop_thread = threading.get_ident()
             return await self.adapter.resolve_spawn(
                 SpawnContext(
-                    agent="kirocrew",
+                    agent=agent,
                     work_dir=self._tmp_path,
                     model=None,
                     environ={},

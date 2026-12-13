@@ -147,6 +147,7 @@ async def test_status_unauthenticated(tmp_path, monkeypatch):
         "refresh_rejected": False,
         "usable": False,
         "profile": None,
+        "can_change_profile": False,
     }
 
 
@@ -844,6 +845,25 @@ async def test_begin_idc_sends_the_canonical_start_url(tmp_path, monkeypatch, ty
 
 
 @pytest.mark.parametrize(
+    "typed",
+    [
+        "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com",
+        "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com/#/",
+        "ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com/",
+    ],
+)
+@pytest.mark.asyncio
+async def test_begin_idc_sends_an_instance_named_portal_with_no_path(tmp_path, monkeypatch, typed):
+    """SSO-OIDC answers "Invalid start url provided" to this host with ``/start``
+    added, so a portal URL pasted with no path reaches AWS with no path."""
+    service, _ = _service(tmp_path)
+    result = await _begin_oidc(service, monkeypatch, "idc", start_url=typed)
+    canonical = "https://ssoins-0123456789abcdef.us-west-2.portal.amazonaws.com"
+    assert result["_seen"]["start_url"] == canonical
+    assert service._pending[result["login_id"]].start_url == canonical
+
+
+@pytest.mark.parametrize(
     "typed, reason",
     [
         ("http://acme.awsapps.com/start", "not_https"),
@@ -964,6 +984,7 @@ async def test_poll_idc_control_plane_failure_is_error(tmp_path, monkeypatch):
     assert await service.poll_device(begin["login_id"]) == {
         "status": "error",
         "code": "profile_lookup_failed",
+        "refusal": {"status": 403},
     }
     assert TokenStore(tmp_path).resolve() is None
     with pytest.raises(UnknownLoginError):
@@ -988,6 +1009,7 @@ async def test_poll_idc_one_refusal_and_one_empty_list_is_lookup_failed(tmp_path
     assert await service.poll_device(begin["login_id"]) == {
         "status": "error",
         "code": "profile_lookup_failed",
+        "refusal": {"status": 403},
     }
     assert TokenStore(tmp_path).resolve() is None
 
@@ -1244,6 +1266,7 @@ async def test_poll_idc_bad_later_page_is_error_and_saves_nothing(
     assert await service.poll_device(begin["login_id"]) == {
         "status": "error",
         "code": "profile_lookup_failed",
+        "refusal": {"status": second_page.status},
     }
     assert TokenStore(tmp_path).resolve() is None
 

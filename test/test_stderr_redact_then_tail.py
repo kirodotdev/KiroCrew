@@ -33,7 +33,6 @@ import pytest
 from redaction_structured_cases import github_classic
 from test_theme_clone_stderr_redact_before_bound import _find_slice_before_redact_offenders
 
-import kiro_crew.apps.builtins.dev_fleet.gateway_service as gateway_service
 import kiro_crew.cli_setup as cli_setup
 import kiro_crew.dashboard.tailnet as tailnet
 import kiro_crew.env as env_mod
@@ -45,6 +44,7 @@ from kiro_crew.hooks import (
     ScriptHookResult,
     run_script_hook,
 )
+from kiro_crew.service import gateway_backends as gateway_service
 
 # Built at runtime so no credential-shaped literal lands in the repo.
 _FAKE_KEY = github_classic(seed=50)  # a GitHub classic token with a valid checksum
@@ -84,7 +84,7 @@ def _assert_tail_anchored(excerpt: str) -> None:
     assert "FIRST-LINE-MARKER" not in excerpt
 
 
-# ── dev_fleet gateway_service (returned as the user-visible failure reason) ──
+# ── the cutover's gateway_backends (returned as the user-visible failure reason) ──
 
 
 def _systemd(run_cmd, tmp_path: Path) -> gateway_service.SystemdBackend:
@@ -329,16 +329,7 @@ class TestHookLastErrorAnchor:
 # ── structural pins ─────────────────────────────────────────────────────────
 
 
-#: Ops Mission Control's GitHub Issues adapter is named by path, not imported: core tests
-#: do not import a built-in app, and its behavioural straddle and tail cases run in that
-#: app's own ``tests/``. The row leaves with the file.
-_OMC_GITHUB_ISSUES = (
-    Path(__file__).resolve().parents[1]
-    / "src/kiro_crew/apps/builtins/ops_mission_control/backend/providers/github_issues.py"
-)
-
 _CONVERTED_MODULES = (
-    _OMC_GITHUB_ISSUES,
     Path(gateway_service.__file__),
     Path(cli_setup.__file__),
     Path(env_mod.__file__),

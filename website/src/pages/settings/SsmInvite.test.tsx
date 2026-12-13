@@ -115,6 +115,18 @@ describe('SsmInviteRow', () => {
     expect(screen.getByTestId('invite-revoke').closest('.opacity-60')).toBeNull()
   })
 
+  it('shows a cut-off invite name in the tip on keyboard focus, never in a native title', () => {
+    const alias = 'Dana Example from the platform reliability team, second laptop'
+    render(<QueryClientProvider client={new QueryClient()}><ul><SsmInviteRow invite={ssmInvite({ alias })} /></ul></QueryClientProvider>)
+    const line = screen.getByText(alias)
+    expect(line.getAttribute('title')).toBe('')
+    expect(line.getAttribute('tabindex')).toBe('0')
+    fireEvent.focus(line)
+    expect(screen.getByRole('tooltip').textContent).toBe(alias)
+    fireEvent.blur(line)
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
   it('removes after a confirmation', async () => {
     ssmRevoke.mockResolvedValue({ revoked: true })
     const qc = new QueryClient()

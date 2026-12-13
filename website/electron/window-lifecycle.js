@@ -30,7 +30,13 @@ const {
   watchFullScreenTransitions,
   repairStalledFullScreenExit,
 } = require("./fullscreen-transition-watch");
-const { createNavigationGuard, createRedirectGuard, createWindowOpenHandler } = require("./external-scheme");
+const {
+  classifyNavigation,
+  createNavigationGuard,
+  createRedirectGuard,
+  createWindowOpenHandler,
+  sendOpenFailed,
+} = require("./external-scheme");
 const { sanitizeWindowState, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
 const { registerCaptureSurface } = require("./capture-trust");
@@ -82,6 +88,7 @@ const { createSessionSecurity } = require("./runtime/window/session-security");
 const { injectLinuxCaptionControls } = require("./runtime/window/linux-captions");
 const { wireWillDownloadOnce } = require("./download-handler");
 const { attachBrowserPanels } = require("./runtime/window/browser-panels");
+const { createRelaunchWindows } = require("./runtime/window/relaunch-windows");
 
 const BROWSER_PARTITION = "persist:kirocrew-browser";
 const FULLSCREEN_SETTLE_MS = [250, 1500];
@@ -278,6 +285,7 @@ function createWindowLifecycle(options) {
     store,
     getMainWindow: () => mainWindow,
   });
+  const relaunchWindows = createRelaunchWindows({ store });
   const { configureSessionSecurity, handleMicDenied } = createSessionSecurity({
     session,
     webContents,
@@ -666,6 +674,7 @@ function createWindowLifecycle(options) {
       },
       rememberedEditorTargets,
       log: glog,
+      onOpenFailed: (url, source) => sendOpenFailed(source || view.webContents, url),
     });
     // An allowed same-origin window.open (the session pop-out) is a child window
     // Electron creates on its own. Give it, and each of its own children, the
@@ -689,7 +698,7 @@ function createWindowLifecycle(options) {
       log: glog,
     });
     const armWindowOpen = (contents, guard) => {
-      contents.setWindowOpenHandler(windowOpenHandler);
+      contents.setWindowOpenHandler((details) => windowOpenHandler(details, contents));
       contents.on("will-navigate", guard);
       contents.on("will-redirect", redirectGuard);
       contents.on("did-create-window", (child, details) => {
@@ -698,6 +707,18 @@ function createWindowLifecycle(options) {
       });
     };
     armWindowOpen(view.webContents, navigationGuard);
+    // The token prompt hands a pasted token over by navigating to the dashboard
+    // with it in the address; sign in the way the shell's own loads do instead.
+    // Every other navigation is left to the guard, whose allow test this repeats.
+    view.webContents.on("will-navigate", (event, url) => {
+      if (fileShellPageBasename(view.webContents.getURL()) !== "token-prompt.html") return;
+      if (classifyNavigation(url, windowBackendUrl) !== "allow") return;
+      const token = new URL(url).searchParams.get("token");
+      if (!token) return;
+      event.preventDefault();
+      const target = dashboardUrlFor(windowBackendUrl, dashboardRetryPath(url, windowBackendUrl));
+      void loadDashboardWithToken(view.webContents, target, token);
+    });
 
     // Do not leak the dashboard URL/token as a Referer (dashboardRequestHeaders).
     // This listener remains attached at the same per-window setup point; moving
@@ -1435,6 +1456,7 @@ function createWindowLifecycle(options) {
       connWin.setMenuBarVisibility(false);
     }
     setupWindowContents(connWin, connectionBackendUrl);
+    relaunchWindows.track(connWin, connectionPort);
 
     // initialPath can carry a one-shot intent (/chat?new=1). The retry target
     // must follow the URL that actually failed before token retry runs, or a 403
@@ -1487,6 +1509,19 @@ function createWindowLifecycle(options) {
       );
       await connectWindow(connWin, connectionBackendUrl);
     });
+  }
+
+  // A relaunch brings back each connection window the last run kept open, on
+  // its own gateway port, at the dashboard root: a New Session Window's
+  // one-shot /chat?new=1 is not replayed.
+  function restoreConnectionWindows() {
+    for (const connectionPort of relaunchWindows.takeRemembered()) {
+      const connectionBackendUrl = `http://localhost:${connectionPort}`;
+      const connWin = createConnectionWindow(connectionBackendUrl, connectionPort);
+      Promise.resolve(connectWindow(connWin, connectionBackendUrl)).catch((error) => {
+        glog(`relaunch: connection window on :${connectionPort} failed to connect: ${error && error.message}`);
+      });
+    }
   }
 
   function renameCurrentWindow() {
@@ -1875,6 +1910,10 @@ function createWindowLifecycle(options) {
   return {
     createMainWindow: createWindow,
     createConnectionWindow,
+    connectionWindows: {
+      rememberOnQuit: relaunchWindows.rememberOnQuit,
+      restore: restoreConnectionWindows,
+    },
     openNewSessionWindow,
     openNewConnectionWindow,
     promptRemoteHost,

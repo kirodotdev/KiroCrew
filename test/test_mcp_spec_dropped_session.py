@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock
 
 import codex_session_mcp_helpers
 import pytest
+from acp_runtime_helpers import _answering_send_for_answer
 from codex_session_mcp_helpers import _write_spec
 
 from kiro_crew import mcp_dropped_servers
@@ -292,6 +293,8 @@ def _shared_runtime(tmp_path, monkeypatch, backend: str) -> AcpRuntime:
 
     monkeypatch.setattr(rt, "_send_and_await", _send_and_await)
     monkeypatch.setattr(rt, "send_request", _send_request)
+    # ``session/set_config_option`` (codex's permission tier) reads its answer here.
+    monkeypatch.setattr(rt, "send_request_for_answer", _answering_send_for_answer())
     monkeypatch.setattr(rt, "send_notification", _send_notification)
     monkeypatch.setattr(AcpSessionHandle, "_wait_for_response", _wait_for_response)
     return rt
@@ -337,6 +340,76 @@ def test_doctor_names_the_dropped_server_and_counts_an_issue(dropped_store, caps
     out = capsys.readouterr().out
     assert "'p-dead' left out of the default agent: command not found" in out
     assert issues == ["1 MCP server(s) left out: command not found"]
+
+
+@pytest.fixture
+def scopes(tmp_path, monkeypatch):
+    """The Kiro Crew store and the Kiro global, the scopes ``POST /api/mcp/toggle`` writes."""
+    from kiro_crew import mcp_discovery
+
+    store = tmp_path / "crew" / "mcp.json"
+    kiro_global = tmp_path / "kiro" / "settings" / "mcp.json"
+    for path in (store, kiro_global):
+        path.parent.mkdir(parents=True)
+    monkeypatch.setattr(
+        mcp_discovery, "_MCP_SOURCES", ((store, "kirocrew"), (kiro_global, "kiroGlobal"))
+    )
+    monkeypatch.setattr(mcp_discovery, "_MCP_JSON_PATHS", None)
+    return store, kiro_global
+
+
+def _write_servers(path, servers: dict) -> None:
+    import json
+
+    path.write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+
+
+def test_doctor_leaves_out_a_server_switched_off_since_the_rebuild(dropped_store, scopes, capsys):
+    """The toggle writes ``disabled`` into a scope and runs no rebuild, so the record keeps it.
+
+    The MCP page already leaves such a row's note out (``mcp_probe._annotate_agent_drops``).
+    The record keeps the raw ``npm:`` name. The toggle writes a bare stub under the alias when
+    no file holds the server (``acme-notes``) and keeps the raw key a file already holds
+    (``npm:@acme/tasks``); both are matched by alias, as the page matches them.
+    """
+    store, kiro_global = scopes
+    mcp_dropped_servers.record_rebuild_drops(
+        {
+            "p-dead": _MISSING,
+            "p-kept": _MISSING,
+            "npm:@acme/notes": _MISSING,
+            "npm:@acme/tasks": _MISSING,
+        }
+    )
+    _write_servers(
+        kiro_global,
+        {
+            "p-dead": {"command": _MISSING, "disabled": True},
+            "p-kept": {"command": _MISSING, "disabled": False},
+            "acme-notes": {"disabled": True},
+        },
+    )
+    _write_servers(store, {"npm:@acme/tasks": {"command": _MISSING, "disabled": True}})
+
+    issues: list[str] = []
+    doctor_mcp._doctor_dropped_mcp_servers(issues)
+    out = capsys.readouterr().out
+    assert "p-dead" not in out and "acme" not in out, out
+    assert "'p-kept' left out of the default agent: command not found" in out
+    assert issues == ["1 MCP server(s) left out: command not found"]
+
+
+def test_doctor_is_clean_once_every_dropped_server_is_switched_off(dropped_store, scopes, capsys):
+    store, _kiro_global = scopes
+    _write_servers(store, {"p-dead": {"command": _MISSING, "disabled": True}})
+
+    issues: list[str] = []
+    doctor_mcp._doctor_dropped_mcp_servers(issues)
+    out = capsys.readouterr().out
+    assert out == (
+        "  mcp servers: ✅ every server the latest default-agent rebuild dropped is switched off\n"
+    )
+    assert issues == []
 
 
 def test_a_server_the_user_turned_off_is_not_reported_as_left_out(

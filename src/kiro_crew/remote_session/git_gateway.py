@@ -1582,7 +1582,10 @@ class GitProxyChannel:
                 for start in range(0, len(replay), _CHUNK):
                     yield bytes(replay[start : start + _CHUNK])
 
+        from kiro_crew.http_proxy import resolve_proxy
+
         session = await self._session()
+        proxy = await asyncio.to_thread(resolve_proxy, request.upstream_url())
         for _attempt in range(2):
             if credential:
                 headers["Authorization"] = credential
@@ -1595,6 +1598,7 @@ class GitProxyChannel:
                 headers=headers,
                 data=data,
                 allow_redirects=False,  # a redirect could leave the host with the header
+                proxy=proxy,
             ) as response:
                 status = response.status
                 if status == 401 and credential:

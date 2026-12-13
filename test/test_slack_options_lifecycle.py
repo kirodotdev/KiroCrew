@@ -358,7 +358,7 @@ class TestControlPostedAfterTheWindowIsSpent:
     async def test_backfill_redacts_credentials_inside_options_choices(self, tmp_path, monkeypatch):
         """Choices bypass the body pipeline, so they need their own redaction.
 
-        The body goes through _format_backfill_parts, which redacts. The choices
+        The body goes through post_reply_text, which redacts. The choices
         go out as Block Kit label/value instead, so extracting them from raw
         history would put a credential into Slack with no redaction anywhere on
         that path.

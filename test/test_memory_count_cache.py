@@ -1,0 +1,293 @@
+"""The store's row counts are reused until a write that could change them.
+
+``memory_stats``, ``count_lessons`` and ``embedding_repair_state`` keep their answer
+under a change token (``vector_memory_runtime.count_cache``). These tests pin both
+halves: every class of writer moves the token, so the next read recounts and agrees
+with a direct ``COUNT(*)``; and the recall's own access stamp does not, so the count
+every recall reports stays a cache hit.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+
+import pytest
+from member_memory_helpers import declare_v2_store
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.vector_memory import VectorMemoryStore, open_member_database
+
+_VEC = [1.0, 0.0, 0.0, 0.0]
+
+
+def _v1(tmp_path, opened) -> VectorMemoryStore:
+    store = opened(VectorMemoryStore(db_path=tmp_path / "m.db", embedding_dim=4))
+    store.init()
+    return store
+
+
+def _v2(tmp_path, monkeypatch, opened) -> VectorMemoryStore:
+    from kiro_crew import memory_stores
+
+    monkeypatch.setattr(memory_stores, "memory_stores_root", lambda: tmp_path / "stores")
+    directory = declare_v2_store(tmp_path, "member-alice")
+    store = opened(
+        open_member_database(
+            directory / "memory.db", member_id="alice", store_id="member-alice", embedding_dim=4
+        )
+    )
+    assert store.algorithm_version == "v2"
+    return store
+
+
+def _truth(store: VectorMemoryStore) -> tuple[int, int, int]:
+    """Lessons, live episodes and live NULL vectors, counted directly."""
+    with store._db_lock:
+        lessons = store.db.execute(
+            "SELECT COUNT(*) FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+        ).fetchone()[0]
+        episodes = store.db.execute(
+            "SELECT COUNT(*) FROM episodic_memories WHERE is_deleted = 0"
+        ).fetchone()[0]
+        missing = sum(
+            store.db.execute(
+                f"SELECT COUNT(*) FROM {rel} WHERE is_deleted = 0 AND embedding IS NULL"
+            ).fetchone()[0]
+            for rel in ("semantic_memory", "episodic_memories")
+        )
+    return lessons, episodes, missing
+
+
+def _reported(store: VectorMemoryStore) -> tuple[int, int, int]:
+    return (
+        store.count_lessons(),
+        store.memory_stats()["episodic_active"],
+        store.embedding_repair_state("")[1],
+    )
+
+
+def _warm(store: VectorMemoryStore) -> None:
+    """Fill the cache, then prove it is a hit before the write under test."""
+    first = _reported(store)
+    token_before = dict(store._count_cache)
+    assert _reported(store) == first
+    assert dict(store._count_cache) == token_before
+
+
+def _seed(store: VectorMemoryStore) -> str:
+    store.write_lesson("Always rotate the deploy key before a release", rule_emb=_VEC)
+    assert store.write_episodic("the deploy key rotates on the release host", defer_embedding=True)
+    with store._db_lock:
+        return store.db.execute("SELECT id FROM episodic_memories WHERE is_deleted = 0").fetchone()[
+            0
+        ]
+
+
+@pytest.fixture(params=["v1", "v2"])
+def store(request, tmp_path, monkeypatch, opened) -> VectorMemoryStore:
+    if request.param == "v1":
+        return _v1(tmp_path, opened)
+    return _v2(tmp_path, monkeypatch, opened)
+
+
+def test_insert_moves_the_token(store) -> None:
+    _seed(store)
+    _warm(store)
+    store.write_lesson("Never push to a protected branch", rule_emb=_VEC)
+    store.write_episodic("a second episode about the build cache", defer_embedding=True)
+    assert _reported(store) == _truth(store)
+
+
+def test_keyed_semantic_write_moves_the_token(store) -> None:
+    _seed(store)
+    _warm(store)
+    assert store.set_semantic("project.db", "postgres 13", 0.8, "user_explicit") is None
+    assert store.memory_stats()["semantic_active"] == len(store.get_all_semantic())
+    assert _reported(store) == _truth(store)
+
+
+def test_tombstone_moves_the_token(store) -> None:
+    episode = _seed(store)
+    _warm(store)
+    assert store.delete_episodic(episode)
+    assert store.delete_lesson("rotate the deploy key")
+    assert _reported(store) == _truth(store) == (0, 0, 0)
+
+
+def test_embedding_commit_moves_the_token(store) -> None:
+    _seed(store)
+    _warm(store)
+    assert store.embedding_repair_state("")[1] >= 1
+    store.embed_fn = lambda text: list(_VEC)
+    store.backfill_missing_embeddings(pace=False)
+    assert _reported(store) == _truth(store)
+    assert store.embedding_repair_state("")[1] == 0
+
+
+def test_another_process_write_moves_the_token(store) -> None:
+    episode = _seed(store)
+    _warm(store)
+    relation = "memory_items" if store.algorithm_version == "v2" else "episodic_memories"
+    script = (
+        "import sqlite3, sys\n"
+        "db = sqlite3.connect(sys.argv[1], timeout=30)\n"
+        f"db.execute('UPDATE {relation} SET is_deleted = 1 WHERE id = ?', (sys.argv[2],))\n"
+        "db.commit()\n"
+    )
+    subprocess.run(
+        [sys.executable, "-c", script, str(store._db_path), episode],
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert _reported(store)[1] == _truth(store)[1] == 0
+
+
+def test_a_restored_file_is_counted_afresh(tmp_path, opened) -> None:
+    store = _v1(tmp_path, opened)
+    _seed(store)
+    assert store.count_lessons() == 1
+    store.close()
+    # A new connection starts its counters again, so no token may outlive the old one.
+    assert store._count_cache == {}
+    # A restore installs another file at the same path before the store opens it again.
+    replacement = tmp_path / "restored.db"
+    with (
+        closing(sqlite3.connect(tmp_path / "m.db")) as src,
+        closing(sqlite3.connect(replacement)) as dst,
+    ):
+        src.backup(dst)
+        dst.execute("DELETE FROM semantic_memory WHERE key LIKE 'lesson.%'")
+        dst.commit()
+        # One self-contained file, as the real restore stages it.
+        dst.execute("PRAGMA journal_mode=DELETE").fetchone()
+    replacement.replace(tmp_path / "m.db")
+    store.init()
+    assert store.count_lessons() == 0
+
+
+def test_the_access_stamp_keeps_the_cache(tmp_path, opened, monkeypatch) -> None:
+    store = _v1(tmp_path, opened)
+    episode = _seed(store)
+    assert store.count_lessons() == 1
+    changes = store.db.total_changes
+    store._touch_last_accessed([episode])
+    assert store.db.total_changes > changes  # the stamp did write
+    calls = []
+    real = store._fetch_all_locked
+
+    def counting(sql, params=(), **kwargs):
+        calls.append(sql)
+        return real(sql, params, **kwargs)
+
+    monkeypatch.setattr(store, "_fetch_all_locked", counting)
+    assert store.count_lessons() == 1
+    assert not [sql for sql in calls if "COUNT(*)" in sql]
+
+
+def test_a_recall_reuses_the_lesson_count(tmp_path, opened, monkeypatch) -> None:
+    store = _v1(tmp_path, opened)
+    _seed(store)
+    store.recall("deploy key")
+    calls = []
+    real = store._fetch_all_locked
+
+    def counting(sql, params=(), **kwargs):
+        calls.append(sql)
+        return real(sql, params, **kwargs)
+
+    monkeypatch.setattr(store, "_fetch_all_locked", counting)
+    result = store.recall("release host")
+    assert result["lessons_count"] == 1
+    assert not [sql for sql in calls if "COUNT(*) AS n FROM semantic_memory" in sql]
+
+
+def test_no_data_version_counts_every_call(tmp_path, opened, monkeypatch) -> None:
+    store = _v1(tmp_path, opened)
+    _seed(store)
+    monkeypatch.setattr(store, "_sqlite_data_version", lambda: None)
+    assert store.count_lessons() == 1
+    assert store._count_cache == {}
+
+
+def test_a_rolled_back_write_is_not_kept(tmp_path, opened) -> None:
+    store = _v1(tmp_path, opened)
+    _seed(store)
+    assert store.count_lessons() == 1
+    with store._db_lock:
+        store.db.execute("BEGIN IMMEDIATE")
+        store.db.execute(
+            "INSERT INTO semantic_memory (key, value_json, source, created_at, updated_at)"
+            " VALUES ('lesson.pending', '{}', 'test', 'now', 'now')"
+        )
+        # Inside the open transaction the count sees the pending row...
+        assert store.count_lessons() == 2
+        store.db.rollback()
+    # ...and once it rolls back, that answer must not be served.
+    assert store.count_lessons() == 1
+
+
+def test_a_repeated_init_counts_afresh(tmp_path, opened) -> None:
+    """A second init() swaps the connection, whose counters start again.
+
+    The new connection is driven back to the old token's counter values with
+    writes that change no lesson count, so only the connection swap itself can
+    tell the two apart.
+    """
+    store = _v1(tmp_path, opened)
+    _seed(store)
+    assert store.count_lessons() == 1
+    *_, old_changes, old_version = store._count_cache["lessons"][0]
+    with closing(sqlite3.connect(tmp_path / "m.db")) as other:
+        other.execute("DELETE FROM semantic_memory WHERE key LIKE 'lesson.%'")
+        other.commit()
+        store.init()
+        while store._sqlite_data_version() < old_version:
+            other.execute("UPDATE semantic_memory SET confidence = confidence")
+            other.commit()
+    with store._db_lock:
+        while store.db.total_changes < old_changes:
+            store.db.execute("UPDATE episodic_memories SET importance = importance")
+        store.db.commit()
+    assert store._sqlite_data_version() == old_version
+    assert store.db.total_changes - store._count_cache_ignored == old_changes
+    assert store.count_lessons() == 0
+
+
+def test_a_count_across_a_connection_swap_is_not_stored(tmp_path, opened) -> None:
+    from kiro_crew.vector_memory_runtime import count_cache
+
+    store = _v1(tmp_path, opened)
+    _seed(store)
+
+    def count_while_reopening() -> int:
+        store.close()
+        store.init()
+        return 99
+
+    assert count_cache.cached_count(store, "probe", count_while_reopening) == 99
+    assert "probe" not in store._count_cache
+
+
+def test_the_decode_check_is_kept_until_a_write(tmp_path, opened, monkeypatch) -> None:
+    store = _v1(tmp_path, opened)
+    _seed(store)
+    assert store.has_any_decodable_lesson() is True
+    calls = []
+    real = store._fetch_all_locked
+
+    def counting(sql, params=(), **kwargs):
+        calls.append(sql)
+        return real(sql, params, **kwargs)
+
+    monkeypatch.setattr(store, "_fetch_all_locked", counting)
+    assert store.has_any_decodable_lesson() is True
+    assert not [sql for sql in calls if "SELECT value_json" in sql]
+    with store._db_lock:
+        store.db.execute(
+            "UPDATE semantic_memory SET value_json = 'not json' WHERE key LIKE 'lesson.%'"
+        )
+        store.db.commit()
+    assert store.has_any_decodable_lesson() is False

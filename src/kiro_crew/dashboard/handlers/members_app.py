@@ -159,9 +159,17 @@ def _goals(slug: str) -> dict | None:
     if name is None:
         return None
     rec = member_goals.read_goals(slug, name)
-    view = member_goals.public_view(rec)
+    return bot_goals_body(slug, member_goals.public_view(rec))
+
+
+def bot_goals_body(bot: str, view: dict) -> dict:
+    """The contract's ``BotGoals`` for *bot*, from a goal record's ``public_view``.
+
+    One copy for an installed app, which is given the slug as *bot*, and for
+    ``GET /v1/crew/bots/{bot_id}/goals``, which gives the Bot's name.
+    """
     return {
-        "bot": slug,
+        "bot": bot,
         "goals": [{"id": g["id"], "number": g["number"], "text": g["text"]} for g in view["goals"]],
         "key_results": [
             {

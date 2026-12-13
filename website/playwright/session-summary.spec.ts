@@ -68,6 +68,10 @@ async function stubSummary(page: Page, body: unknown, status = 200) {
 /** Open the Summary tab through the panel's "+" menu, as a user would. */
 async function openAddMenu(page: Page) {
   await page.goto('/chat', { waitUntil: 'domcontentloaded' })
+  // Wait until the page has entered its chat (the address gains `?sid=`).
+  // Entering a chat puts the panel back to that chat's saved state, closed on a
+  // fresh profile, so a panel opened before the entry closes with the menu in it.
+  await page.waitForURL(/[?&]sid=/, { waitUntil: 'commit', timeout: 10000 })
   // The side panel — and with it the `+` strip carrying "Open side panel tab" —
   // is render-gated on `activityOpen` (see sidePanelMount.ts), so on a fresh
   // profile that button does not exist at all and clicking it times out.

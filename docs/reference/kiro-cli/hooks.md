@@ -116,14 +116,21 @@ contract (see Hook output). Receives `tool_name`, `tool_input`.
 ### PostToolUse
 Runs after tool execution. Receives `tool_name`, `tool_input`, `tool_response`.
 
-Where Kiro Crew fires `PostToolUse` itself (a Hooks-page hook, or a spec hook Kiro
-Crew runs in the harness's place), `tool_response.output` is the redacted tool
-output cut to its first 2,000 characters. Two keys beside it say whether it was
-cut: `truncated` (`true` when the redacted output was longer) and `output_length`
-(the length of the redacted text `output` was cut from). Kiro Crew holds a tool
-result it reads over ACP to no more than about 8,000 characters, so a longer
-result reports that shortened length. A spec hook kiro-cli runs itself gets
-kiro-cli's own payload.
+Where Kiro Crew fires `PostToolUse` itself for a Hooks-page hook,
+`tool_response.output` is the redacted tool output cut to its first 2,000
+characters. Two keys beside it say whether it was cut: `truncated` (`true` when
+the redacted output was longer) and `output_length` (the length of the redacted
+text `output` was cut from). Kiro Crew holds a tool result it reads over ACP to
+no more than about 8,000 characters, so a longer result reports that shortened
+length.
+
+A hook Kiro Crew runs in the harness's place, an agent spec's own or a
+`~/.kiro/hooks` file, gets that redacted output uncut, as kiro-cli gives the
+hooks it runs the whole result. A result the 8,000-character hold cut reaches it
+as the redacted result up to 30,000 characters, the figure kiro-cli is reported
+to hand such a hook of an MCP result; `output_length` is its length and
+`truncated` is `true` only when that 30,000 bound cut it. A hook kiro-cli runs
+itself gets kiro-cli's own payload.
 
 ### Stop
 Runs when assistant finishes responding (end of each turn). No matcher. Useful
@@ -149,6 +156,12 @@ a hook's `command` has a length limit that depends on how the spec writes it:
 Kiro Crew does not run a spec hook whose command is longer, and logs a warning.
 A new dashboard chat session also gets one notice naming the hook's event and
 matcher, the command's length and its limit.
+On Windows a hook runs through cmd.exe, which does not start a command line
+longer than 8,191 characters. The line also holds cmd.exe's own path and
+` /c ""` (`C:\Windows\system32\cmd.exe /c ""` with the default `ComSpec`), so an
+object-form command longer than 8,158 characters (counted in UTF-16 units)
+never runs there. Kiro Crew logs a warning for such a hook and shows the same
+notice, naming that limit.
 To run longer logic, put it in a script file and call that script from the
 hook, for example `"command": "~/.kiro/hooks/check.sh"`.
 

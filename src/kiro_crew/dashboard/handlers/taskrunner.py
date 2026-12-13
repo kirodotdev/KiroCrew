@@ -13,8 +13,10 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from kiro_crew import git_coord
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
     require_owner_for_dashboard_caller,
@@ -172,7 +174,8 @@ async def _gate_auto_approve(
 
     Per-run trust is a human-at-the-dashboard decision, so it is honored ONLY for a
     dashboard-context request — ``request["app"] == ""`` (set by
-    ``token_auth_middleware`` for the dashboard itself), which blocks an
+    ``token_auth_middleware`` for the dashboard itself) and not admitted through
+    the internal secret (``request["internal_auth"]``), which blocks an
     app/proxy-embedded caller from minting trust even while claiming
     ``source: "dashboard"``. When a caller declares a ``source`` (the start
     endpoint), it must be the literal ``"dashboard"`` (checked on the raw claimed
@@ -187,8 +190,12 @@ async def _gate_auto_approve(
     """
     request_app = request.get("app", "")
     granted = requested
+    # A caller admitted by ``X-Internal-Secret`` carries no ``app`` claim, so it
+    # would read as the dashboard; it is a machine caller and never grants trust.
     if requested and (
-        request_app != "" or (claimed_source is not None and claimed_source != "dashboard")
+        request_app != ""
+        or request.get("internal_auth") is True
+        or (claimed_source is not None and claimed_source != "dashboard")
     ):
         granted = False
     if requested:
@@ -300,7 +307,7 @@ def _validate_spec_path(raw: str) -> tuple[str | None, str]:
     canonical = validate_file_path(raw)
     if canonical is None:
         anchored = os.path.abspath(os.path.expanduser(raw))
-        if is_sensitive_resolved_path(anchored):
+        if is_sensitive_resolved_path(anchored, follow_expansions=False):
             return None, "access_denied"
         return None, "invalid_spec_path"
     if ".." in Path(raw).parts or not Path(canonical).is_file():
@@ -962,13 +969,26 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         if not fresh:
             return web.json_response({"ok": True, "slot": slot.key, "task_id": task_id})
         slot.title = f"Plan: {run.task_id}"
-        slot.append("user", summary, "msg msg-u")
+        # Pinned as a reload restores a saved title, so the end of the first turn
+        # does not hand the name to the auto-titler, whose fallback echoes the summary.
+        slot._titled = True
+        slot._title_origin = "user"
+        slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
         from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
         # The summary is composed by the task runner, not typed by anyone, so the
-        # session ledger records the gateway as the actor rather than the user.
+        # session ledger records the gateway as the actor rather than the user, and
+        # it goes out as context, so a picture it names stays a path. The row keeps
+        # the mark, so a regenerate re-runs it as context too.
         task = asyncio.create_task(
-            _run_chat(state, slot, summary, _directive_user_origin=False, _turn_actor="gateway")
+            _run_chat(
+                state,
+                slot,
+                summary,
+                _directive_user_origin=False,
+                _turn_actor="gateway",
+                _text_injected=True,
+            )
         )
         slot.task = task
         state._background_tasks.add(task)
@@ -984,7 +1004,15 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
     )
     lines = [f"# Task Review: {spec_name}\n"]
     lines.append(f"**Status**: {run.status} | **Steps**: {len(run.tasks)}\n")
-    if run.work_dir:
+    # A git run works in its own worktree, which the run removes as it ends
+    # (``git_coord.finalize``; a retried run keeps it). Once it is gone, the work
+    # is on the run's branch in the repository the worktree came from.
+    worktree_gone = bool(
+        run.worktree_path and run.branch_name and run.repo_root
+    ) and not await git_coord.workspace_is_valid(run)
+    if worktree_gone:
+        lines.append(f"**Repository**: `{run.repo_root}`")
+    elif run.work_dir:
         lines.append(f"**Work dir**: `{run.work_dir}`")
     if run.branch_name:
         lines.append(f"**Branch**: `{run.branch_name}`\n")
@@ -1011,20 +1039,45 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
             lines.append(f"- {lesson}")
 
     # Status-specific prompt
-    failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED]
+    # A failed step a revised plan replaced (``superseded``) is not what the run
+    # ended on: its line above keeps its error, and the revised steps decide.
+    failed_steps = [s for s in run.tasks if s.status == TaskStatus.FAILED and not s.superseded]
+    # The repository's checkout is not on the run's branch, so the agent is told
+    # where the work is instead of being sent to edit that checkout.
+    on_branch = (
+        f"The run's work is on branch `{run.branch_name}` in `{run.repo_root}`, which "
+        "is not checked out there: work in a separate worktree of that branch, never "
+        "in that checkout, and remove that worktree when done so the run can be retried."
+    )
     if run.status == "completed" and not failed_steps:
-        lines.append(
-            "\n---\nThis task completed successfully. Review the changes in "
-            f"`{run.work_dir}` and verify everything works as expected. "
-            "Check for edge cases, missing tests, or improvements. "
-            "If anything needs fixing, make the changes directly."
-        )
+        if worktree_gone:
+            lines.append(
+                f"\n---\nThis task completed successfully. {on_branch} Review its "
+                "changes and verify everything works as expected. "
+                "Check for edge cases, missing tests, or improvements."
+            )
+        else:
+            lines.append(
+                "\n---\nThis task completed successfully. Review the changes in "
+                f"`{run.work_dir}` and verify everything works as expected. "
+                "Check for edge cases, missing tests, or improvements. "
+                "If anything needs fixing, make the changes directly."
+            )
     elif failed_steps:
         titles = ", ".join(f"Step {s.index}" for s in failed_steps)
+        progress = (
+            f"{on_branch} The branch has the partial progress from passed steps."
+            if worktree_gone
+            else "The work dir and git branch have the partial progress from passed steps."
+        )
         lines.append(
             f"\n---\nThis task failed at {titles}. Read the errors above, "
-            "diagnose the root cause, and fix the issues. The work dir and "
-            "git branch have the partial progress from passed steps."
+            f"diagnose the root cause, and fix the issues. {progress}"
+        )
+    elif worktree_gone:
+        lines.append(
+            f"\n---\nReview this task run. {on_branch} Check the results, "
+            "fix any issues, or continue the work."
         )
     else:
         lines.append(
@@ -1038,14 +1091,25 @@ async def api_taskrunner_to_chat(request: web.Request) -> web.Response:
         # The open review tab already holds this summary and its turn.
         return web.json_response({"ok": True, "slot": slot.key})
     slot.title = f"Review: {spec_name}"
-    slot.append("user", summary, "msg msg-u")
+    # Pinned like the plan chat's name above.
+    slot._titled = True
+    slot._title_origin = "user"
+    slot.append("user", summary, "msg msg-u", meta={TEXT_INJECTED_META_KEY: True})
 
     # Auto-trigger LLM response so user doesn't have to send a message
     from kiro_crew.dashboard.chat import _run_chat  # noqa: F811
 
-    # Runner-composed text, so the ledger records the gateway rather than a user.
+    # Runner-composed text, so the ledger records the gateway rather than a user,
+    # and it goes out as context, as the plan summary does.
     task = asyncio.create_task(
-        _run_chat(state, slot, summary, _directive_user_origin=False, _turn_actor="gateway")
+        _run_chat(
+            state,
+            slot,
+            summary,
+            _directive_user_origin=False,
+            _turn_actor="gateway",
+            _text_injected=True,
+        )
     )
     slot.task = task
     state._background_tasks.add(task)
@@ -1236,7 +1300,7 @@ async def api_taskrunner_execute_plan(request: web.Request) -> web.Response:
     assert body is not None  # read_bounded_json returns (dict, None) on success
     agent = body.get("agent", "")
     # bool("false") is True: the shared reader maps the usual spellings, and any
-    # other value keeps the same truth test as before.
+    # other value keeps the plain ``bool()`` truth test.
     fresh = body.get("fresh", False)
     fresh = _coerce_bool(fresh, bool(fresh))
     workspace_dir = body.get("workspace_dir", "")
@@ -1325,6 +1389,9 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
         else:
             new_id, task_dir = await _claim_plan_dir(state.task_runner._work_dir)
             original_input = str(body.get("original_input", ""))
+            from kiro_crew.taskrunner_parts.run_inputs import start_folder
+
+            origin_project = await start_folder(origin, "")
             run = Project(
                 spec_path="",
                 spec_content="",
@@ -1335,12 +1402,12 @@ async def api_taskrunner_from_chat(request: web.Request) -> web.Response:
                 work_dir=str(task_dir),
                 name=state.task_runner._auto_name(original_input),
                 execution_context=execution,
+                origin_project=origin_project,
             )
             state.task_runner._runs[new_id] = run
             try:
+                state.task_runner._register_run_origin(new_id, origin)
                 await state.task_runner._bind_run_execution(run, f"taskrunner:{new_id}:runtime")
-                if origin:
-                    state.task_runner._run_session_keys[new_id] = origin
                 await state.task_runner._workflow_begin(run)
                 run = await state.task_runner.update_plan(new_id, steps)
             except BaseException:
@@ -1569,6 +1636,9 @@ async def api_taskrunner_refine(request: web.Request) -> web.Response:
 
 async def api_taskrunner_refine_status(request: web.Request) -> web.Response:
     """GET /api/taskrunner/refine — poll refine progress."""
+    denied = await require_owner_for_dashboard_caller(request, "taskrunner.refine_status")
+    if denied is not None:
+        return denied
     state: DashboardState = request.app["state"]
     return web.json_response(
         {

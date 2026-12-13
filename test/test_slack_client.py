@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -9,19 +10,21 @@ from typing import Any
 import pytest
 
 from conftest import MockSlackClient
+from kiro_crew.messaging.attachments import IngestLimits
 from kiro_crew.slack import client as slack_client
 from kiro_crew.slack.client import RealSlackClient
 
 
 class _RecordingBody:
-    """Streams one fixed body in a single chunk, like aiohttp's content reader."""
+    """Streams one fixed body in pieces of the size asked for, like aiohttp's
+    content reader once the bytes are buffered."""
 
     def __init__(self, body: bytes) -> None:
         self._body = body
 
     async def iter_chunked(self, size: int) -> Any:
-        if self._body:
-            yield self._body
+        for start in range(0, len(self._body), size):
+            yield self._body[start : start + size]
 
 
 class _RecordingResponse:
@@ -307,6 +310,36 @@ class TestFileDownloadGuards:
         dest = tmp_path / "out"
         await self._client().download_file("https://files-edge.slack.com/x.png", str(dest))
         assert dest.read_bytes() == b"X"
+
+    @pytest.mark.asyncio
+    async def test_a_download_writes_in_64_kib_pieces(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Each write is one worker-thread hop off the gateway's event loop, so
+        the piece size sets how many hops one file costs."""
+        doc_bytes = IngestLimits().max_document_bytes
+        piece_bytes = 64 * 1024  # what the Telegram and Teams clients write per hop
+        body = b"x" * doc_bytes
+        hops = 0
+        real_to_thread = asyncio.to_thread
+
+        async def counting(func: Any, /, *args: Any, **kwargs: Any) -> Any:
+            nonlocal hops
+            hops += 1
+            return await real_to_thread(func, *args, **kwargs)
+
+        monkeypatch.setattr(slack_client.asyncio, "to_thread", counting)
+        monkeypatch.setattr(
+            slack_client.aiohttp, "ClientSession", _RecordingSession(status=200, body=body)
+        )
+        dest = tmp_path / "out"
+        await self._client().download_file("https://files.slack.com/x.bin", str(dest))
+        assert dest.read_bytes() == body
+        expected = 2 + -(-doc_bytes // piece_bytes)  # open, one write per piece, close
+        assert hops <= expected, (
+            f"{hops} worker-thread hops to save one {doc_bytes:,}-byte Slack file;"
+            f" {piece_bytes:,}-byte pieces need {expected}"
+        )
 
 
 class TestUnfurlAlwaysOff:

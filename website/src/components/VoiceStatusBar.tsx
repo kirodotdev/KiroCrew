@@ -69,6 +69,10 @@ interface Props {
   /** `action.label` is a substring of `text` rendered as a button (the chat
    *  that holds the mic); the rest of the text stays plain. */
   notice?: { text: string; tone: 'muted' | 'ok'; action?: { label: string; onClick: () => void } } | null
+  /** The dictation has produced words (during capture or after Stop), so the
+   *  drain is transcription under way and the strip stops saying it is getting
+   *  ready. Set by the transcript itself, never by typing in the composer. */
+  transcribing?: boolean
 }
 
 /**
@@ -149,7 +153,7 @@ function DelayedDrainNotice({ active, children }: { active: boolean; children: R
   )
 }
 
-export default function VoiceStatusBar({ recording, level, muted = false, onToggleMute, deviceLabel, deviceId, error, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice }: Props) {
+export default function VoiceStatusBar({ recording, level, muted = false, onToggleMute, deviceLabel, deviceId, error, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice, transcribing = false }: Props) {
   /* Addresses the one visible sentence that says what a discard costs, so the
      discard button can point at it. Above the early returns because it is a
      hook, and generated rather than fixed because two panes can each mount a
@@ -348,12 +352,14 @@ export default function VoiceStatusBar({ recording, level, muted = false, onTogg
       )
     }
     // The drain before the backend has announced a stage. There is no figure
-    // to report and no stage to name, so the line says only the true thing —
-    // something is being waited on and the words are safe — and the exit sits
-    // beside it. Without this the strip renders nothing at all, and a composer
-    // that accepts no dictation while showing no reason is the shape a user
-    // reads as broken. It appears only after a short delay, since most drains
-    // end within a fraction of a second, and folds away when the final lands.
+    // to report, so the line says only the true things — what is being waited
+    // on and that the words are safe — and the exit sits beside it. Without
+    // this the strip renders nothing at all, and a composer that accepts no
+    // dictation while showing no reason is the shape a user reads as broken.
+    // It appears only after a short delay, since most drains end within a
+    // fraction of a second, and folds away when the final lands. Once the
+    // dictation has produced words the getting-ready stage is over, so the line
+    // says transcription is under way, and the clock shows the wait moving.
     return (
       <DelayedDrainNotice active={!!drainCancel}>
         <div
@@ -363,7 +369,9 @@ export default function VoiceStatusBar({ recording, level, muted = false, onTogg
         >
           <Loader2 size={13} className="shrink-0 mt-0.5 animate-spin" aria-hidden="true" />
           <span className="flex-1 min-w-0 break-words">
-            {i18nT('components.voiceStatusBar.waiting_for_speech_model')}
+            {i18nT(transcribing ? 'components.voiceStatusBar.transcribing_dictation' : 'components.voiceStatusBar.waiting_for_speech_model')}
+            {' '}
+            <RecordingElapsed />
             <span className="block">{i18nT(keptLine)}</span>
             {consequenceLine}
           </span>

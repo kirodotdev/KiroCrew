@@ -36,15 +36,6 @@ test.describe('Builtin App Route resolution', () => {
     await expect(page.locator('text=Artifacts').first()).toBeVisible({ timeout: 10000 })
   })
 
-  // ── /worlds — WorldsPage ─────────────────────────────────────────────────
-
-  test('/worlds renders Agent Worlds page', async ({ page }) => {
-    await page.goto('/worlds', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/worlds/)
-    await expect(page.getByText('Agent Worlds')).toBeVisible({ timeout: 10000 })
-    await expect(page.getByTestId('collapse-panel')).toBeVisible({ timeout: 10000 })
-  })
-
   // ── /channels — ChannelPage ───────────────────────────────────────────────
 
   test('/channels renders Channels page with empty state', async ({ page }) => {
@@ -58,30 +49,6 @@ test.describe('Builtin App Route resolution', () => {
     await expect(page.getByText('Multi-agent collaboration spaces')).toBeVisible({ timeout: 10000 })
     // Minimal fixture has no channels — assert the empty state
     await expect(page.getByText('No channels yet')).toBeVisible({ timeout: 10000 })
-  })
-
-  // ── /auto-research — ResearchLabPage ──────────────────────────────────────
-
-  test('/auto-research renders Research Lab page', async ({ page }) => {
-    await page.goto('/auto-research', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/auto-research/)
-    await expect(page.getByRole('heading', { name: 'Research Lab' })).toBeVisible({ timeout: 10000 })
-    // Confirms the description text is present (unconditional render)
-    await expect(page.getByText('Research-only.')).toBeVisible({ timeout: 10000 })
-  })
-
-  // ── /code-review-sage — CodeReviewSagePage ────────────────────────────────
-
-  test('/code-review-sage renders Code Review Sage page', async ({ page }) => {
-    await page.goto('/code-review-sage', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/code-review-sage/)
-    await expect(page.getByText('Code Review Sage')).toBeVisible({ timeout: 10000 })
-    // The old page led with a hero tagline ("Self-evolving deep reviewer…").
-    // The shell replaced it: the rail's identity row carries the name, and the
-    // space the tagline occupied belongs to the report. Assert the section nav
-    // instead — it renders unconditionally, before any repo or run is loaded,
-    // which is what this spec is checking (the route resolves and mounts).
-    await expect(page.getByRole('navigation', { name: 'Sections' })).toBeVisible({ timeout: 10000 })
   })
 
   // ── /workflows — WorkflowsPage ───────────────────────────────────────────
@@ -99,22 +66,5 @@ test.describe('Builtin App Route resolution', () => {
     await page.goto('/dev-fleet', { waitUntil: 'domcontentloaded' })
     await expect(page).toHaveURL(/\/dev-fleet/)
     await expect(page.getByText('Dev Fleet')).toBeVisible({ timeout: 10000 })
-  })
-
-  // ── /issue-radar — IssueRadarPage ─────────────────────────────────────────
-
-  test('/issue-radar renders Issue Radar welcome (no repos on fixture)', async ({ page }) => {
-    await page.goto('/issue-radar', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/issue-radar/)
-    await expect(page.getByText('Welcome to Issue Radar')).toBeVisible({ timeout: 10000 })
-  })
-
-  // ── /file-explorer — FileExplorerPage ─────────────────────────────────────
-
-  test('/file-explorer renders File Explorer page', async ({ page }) => {
-    await page.goto('/file-explorer', { waitUntil: 'domcontentloaded' })
-    await expect(page).toHaveURL(/\/file-explorer/)
-    // FileExplorerPage always renders the mc-fe-root container
-    await expect(page.locator('.mc-fe-root')).toBeVisible({ timeout: 10000 })
   })
 })

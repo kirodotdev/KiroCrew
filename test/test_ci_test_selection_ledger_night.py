@@ -163,13 +163,20 @@ class Pass:
         return self.status
 
 
+def _no_retries(*_args: Any) -> str:
+    """The shard retry's reads, left out: `test_ci_shard_retry_ledger.py` pins them in a pass."""
+    return ""
+
+
 def _night(
     tmp_path: Path, api: Api, fresh: list[dict[str, Any]] | None = None, **env: str
 ) -> tuple[list[str], Path, Pass]:
     out = tmp_path / f"night-{len(list(tmp_path.glob('night-*')))}"
     out.mkdir()
     run = Pass(fresh)
-    lines = night.night(out, {**ENV, **env}, api, run, TODAY, tmp_path, pool=lambda: None)
+    lines = night.night(
+        out, {**ENV, **env}, api, run, TODAY, tmp_path, pool=lambda: None, retries=_no_retries
+    )
     return lines, out, run
 
 
@@ -181,7 +188,13 @@ def _tick(
     output, summary = out.with_suffix(".output"), out.with_suffix(".md")
     files = {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)}
     status = night.main(
-        ["--out", str(out)], {**ENV, **files, **env}, api, run, TODAY, pool=lambda: low
+        ["--out", str(out)],
+        {**ENV, **files, **env},
+        api,
+        run,
+        TODAY,
+        pool=lambda: low,
+        retries=_no_retries,
     )
     outputs = (
         dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
@@ -292,6 +305,59 @@ def test_the_notes_are_restored_with_the_ledger_and_handed_to_the_pass_and_the_r
     assert not (out / night.NOTES_NAME).exists()
     assert ledger.read_ledger(out / night.LEDGER_NAME) == [_row(1)]
     assert '"settled": false' in (out / night.SUMMARY_NAME).read_text(encoding="utf-8")
+
+
+def test_the_restored_retry_passes_are_laid_over_the_notes_before_the_pass(
+    tmp_path: Path,
+) -> None:
+    passed = {
+        "artifact": 1,
+        "run": 11,
+        "pull": "#1",
+        "branch": f"{REPO}:pr-1",
+        "head_sha": "b" * 40,
+        "created": "2026-11-23T10:00:00Z",
+        "url": "",
+        "nodeid": "test/test_a.py::test_one",
+        "outcome": "passed",
+    }
+    # A test that failed its retry again shows no flake, nor does a fork's pass.
+    failed = {**passed, "artifact": 2, "nodeid": "test/test_b.py::test_one", "outcome": "failed"}
+    fork = {**passed, "artifact": 3, "branch": "fork/crew:pr-1", "nodeid": "test/test_c.py::t"}
+    # Read a night late, past the rows' week: still folded.
+    late = {
+        **passed,
+        "artifact": 4,
+        "created": "2026-11-16T10:00:00Z",
+        "nodeid": "test/test_d.py::t",
+    }
+    retries = _lines([passed, failed, fork, late])
+    archive = _zip(
+        {night.LEDGER_NAME: _lines([_row(1)]), night.shard_retries.RETRIES_NAME: retries}
+    )
+
+    _lines_, out, run = _night(tmp_path, Api((_run(70), archive)))
+
+    note = {"kind": "retried", "file": "test/test_a.py", "branch": "pr-1", "head": "b" * 40}
+    folded = [{**note, "file": "test/test_d.py", "date": late["created"]}]
+    folded.append({**note, "date": passed["created"]})
+    assert causes.read_notes(out / night.NOTES_NAME) == folded
+    assert all(argv[argv.index("--notes") + 1] == str(out / night.NOTES_NAME) for argv in run.calls)
+
+
+def test_a_restored_retry_file_that_is_not_text_folds_nothing_and_fails_no_pass(
+    tmp_path: Path,
+) -> None:
+    retries = b"\xff\xfe\n"
+    archive = _zip(
+        {night.LEDGER_NAME: _lines([_row(1)]), night.shard_retries.RETRIES_NAME: retries}
+    )
+
+    lines, out, run = _night(tmp_path, Api((_run(70), archive)))
+
+    assert "continues from run 70" in lines[0]
+    assert not (out / night.NOTES_NAME).exists()
+    assert len(run.calls) == 2
 
 
 def test_restored_notes_that_are_not_notes_label_nothing_and_fail_no_pass(tmp_path: Path) -> None:

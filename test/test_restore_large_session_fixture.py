@@ -69,9 +69,7 @@ def _isolated_home(tmp_path, _floor_monkeypatch):
     emit.reset_caches()
 
 
-# --------------------------------------------------------------------------- #
 # transcript half
-# --------------------------------------------------------------------------- #
 
 
 def _write_transcript(path: Path, target_bytes: int) -> int:
@@ -226,9 +224,7 @@ def test_a_transcript_below_the_threshold_is_read_in_full(tmp_path, parsed_rows)
     assert len(inputs[2]) == TAIL_WINDOW_ROWS + 20
 
 
-# --------------------------------------------------------------------------- #
 # settle-sensitive tabs read in full
-# --------------------------------------------------------------------------- #
 
 _OLD_ROWS = chat_persistence._WINDOW_ROWS + 20
 
@@ -294,9 +290,7 @@ def test_a_tab_without_either_still_takes_the_tail_window(tmp_path):
     assert len(messages.rows) == chat_persistence._WINDOW_ROWS
 
 
-# --------------------------------------------------------------------------- #
 # the transient-role guard
-# --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
@@ -360,9 +354,7 @@ def test_a_version_two_sidecar_is_ignored(guarded_tab):
     assert history_page_index.load(log._path(key)) is None
 
 
-# --------------------------------------------------------------------------- #
 # crew-log half
-# --------------------------------------------------------------------------- #
 
 
 def _write_unit() -> tuple[CrewLog, int]:

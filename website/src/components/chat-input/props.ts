@@ -227,6 +227,12 @@ export interface ChatInputProps {
    * Yields to `modelIsJevRouted` and `modelIsInheritedDefault`. */
   modelIsAutoChosen?: boolean
   /**
+   * True when `modelName` is the model the chat's agent sets (its crew pin,
+   * template setting or template file) and the chat has no model of its own.
+   * The chip then carries an ` · agent` marker, so it never reads as a pick or
+   * as the Default Model. Yields to `modelIsJevRouted`. */
+  modelIsAgentSet?: boolean
+  /**
    * True when THIS turn's model is Jev's to pick: the slot names no model
    * (`auto`, or the empty string a freshly dispatched slot carries) and the Jev
    * preview is on, so `model.route` puts the turn in a tier and runs it on that
@@ -326,6 +332,9 @@ export interface ChatInputProps {
    *  preparation lock): the chip shows a spinner and announces it (#20351). */
   projectSwitching?: boolean
   onStop?: () => void
+  /** This box answers the user's stop-reply chord (`stop-turn` in Settings →
+   *  Shortcuts) and names it in the Stop tooltip. Only the main chat sets it. */
+  stopShortcut?: boolean
   /**
    * True when an EMPTY composer can hand the thread back to the agent, so the
    * dead send button becomes a Continue control instead. Offered on any idle
@@ -515,6 +524,11 @@ export interface ChatInputProps {
   followUpRefusedOptions?: ReadonlySet<string> | null
   /** Detail of the last failed chip dispatch, or null when none failed. */
   followUpError?: string | null
+  /** The labels the newest reply's `<!-- option-action:note=… -->` tags offer. */
+  followUpNotes?: readonly string[]
+  /** Writes a note chip's label into the session as the person's note. Without it no note
+   *  chip renders. */
+  onFollowUpNote?: (label: string) => Promise<unknown>
   /** Collapsed paste blocks backing `⌜🗒 Pasted …⌟` tokens in `value`. */
   pasteBlocks?: PasteBlock[]
   /** Replace the current list of paste blocks (add/remove). */
@@ -568,6 +582,12 @@ export interface ChatInputProps {
    * switch silently discards the draft it produced.
    */
   promptOptimizer?: boolean
+  /**
+   * Closes the chat side panel. Passed by the main chat only while the panel
+   * is open: a bare Escape no other owner takes then closes it
+   * (optimizeEscape.ts).
+   */
+  onCloseSidePanel?: () => void
   /**
    * One row while the draft fits on one line. The attach button, the text and
    * the mic / send cluster share a single line until the text wraps (or holds

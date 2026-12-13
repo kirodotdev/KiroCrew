@@ -22,7 +22,7 @@ import re
 import sys as _sys
 import time
 import unicodedata
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine
 
 import aiohttp
 
@@ -68,7 +68,12 @@ from kiro_crew.slack.allowlist import (
     persist_tracking_channel,
 )
 from kiro_crew.slack.channel_policy import channel_refusal
-from kiro_crew.slack.events_queue import _configured_approval_mode
+from kiro_crew.slack.events_queue import (
+    _configured_approval_mode,
+    _drain_slack_queue,
+    _spawn_tracked,
+    _track_router_task,
+)
 from kiro_crew.slack.format import (
     LINK_DASHBOARD_ACTION,
     OPTIONS_ACTION_PREFIX,
@@ -356,12 +361,12 @@ async def dispatch(payload: dict) -> None:
         await _handle_home_tab_action(payload, action, user_id)
         return
 
-    # ── OPTIONS choice buttons / "Choose several..." menu ──
+    # ── OPTIONS choice buttons / "Choose several..." button ──
     # A choice button RESOLVES an [OPTIONS:] choice: it edits the card to show
     # the answer AND re-dispatches it as a fresh turn. So a ``channels`` policy
     # that denies ``slack`` must stop it BEFORE that side effect — the
     # re-dispatched handle_message() is gated, but the message edit precedes it.
-    # Gate here. The menu only opens a modal, whose submission is gated again
+    # Gate here. Choose several only opens a modal, whose submission is gated again
     # before it answers. (``_done_`` is a spent-marker no-op that posts nothing,
     # so it stays exempt.)
     _is_options = action_id == OPTIONS_SEVERAL_ACTION or (
@@ -385,7 +390,7 @@ async def dispatch(payload: dict) -> None:
     if action_id in _RETIRED_OPTIONS_TOGGLE:
         return
 
-    # ── "Choose several..." in an OPTIONS card's ⋯ menu ──
+    # ── "Choose several..." on an OPTIONS card (a ⋯ menu item on an older card) ──
     if action_id == OPTIONS_SEVERAL_ACTION:
         await _open_options_several(payload, action, channel, msg_ts)
         return
@@ -1229,6 +1234,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_context import VIEW_REGISTRY  # noqa: F401
     from kiro_crew.slack.interactions_context import ViewHandler  # noqa: F401
     from kiro_crew.slack.interactions_context import _probe_tracked_channel_scope  # noqa: F401
+    from kiro_crew.slack.interactions_context import _register_when_free  # noqa: F401
+    from kiro_crew.slack.interactions_context import _start_interaction_turn  # noqa: F401
     from kiro_crew.slack.interactions_context import ack_button  # noqa: F401
     from kiro_crew.slack.interactions_modals import _PRIVATE_METADATA_CAP  # noqa: F401
     from kiro_crew.slack.interactions_modals import _SHORTCUT_MAX_FILES  # noqa: F401
@@ -1240,6 +1247,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.slack.interactions_options import _ACTION_PAYLOAD_CAP  # noqa: F401
     from kiro_crew.slack.interactions_options import _ACTION_PREFIX  # noqa: F401
     from kiro_crew.slack.interactions_options import _ALREADY_ANSWERED  # noqa: F401
+    from kiro_crew.slack.interactions_options import _IMPORT_THREAD_MAX_MESSAGES  # noqa: F401
     from kiro_crew.slack.interactions_options import _shared_answer_refused  # noqa: F401
     from kiro_crew.slack.interactions_options import _shared_destination_refused  # noqa: F401
     from kiro_crew.slack.interactions_options import _NOT_AUTHORIZED  # noqa: F401

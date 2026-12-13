@@ -1,0 +1,2 @@
++32
+write_protected_home_targets returns the static write-only rows anchored the way sandbox_credential_targets anchors its rows (one shared private helper; kiro-cli's rows also under KIRO_HOME, as the write gate's target set anchors them), which the Claude backend's file-edit ask rules are built from; sandbox_credential_targets and its output are unchanged. Exported through the security facade tables.

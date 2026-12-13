@@ -68,6 +68,8 @@ async def test_a_change_during_the_teardown_keeps_the_reset_owed(tmp_path, moved
         torn_down = await chat_runner._consume_pending_reset(state, slot)
 
     assert torn_down is True
-    state.sessions.reset.assert_awaited_once_with("slack:A.old", skip_if_busy=True)
+    state.sessions.reset.assert_awaited_once_with(
+        "slack:A.old", skip_if_busy=True, forget_unused_start=True
+    )
     assert slot._pending_reset_history_key == owed_on
     retry.assert_called_once_with(state, slot)

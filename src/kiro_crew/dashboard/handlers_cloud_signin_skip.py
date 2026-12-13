@@ -49,5 +49,7 @@ async def api_cloud_launch_signin_skip(request: web.Request) -> web.Response:
             {"error": "this launch is not signing in", "code": "signin_skip_unavailable"},
             status=409,
         )
+    # On the file before the 202, so a restart before the worker acts on it keeps it.
+    await _in_executor(store.keep_request, job.id, "skip_requested")
     _audit("launch_signin_skip", "success", request_id=job.id)
     return web.json_response(job.to_dict(), status=202)

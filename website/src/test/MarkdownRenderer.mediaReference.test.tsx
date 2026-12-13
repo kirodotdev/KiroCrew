@@ -85,6 +85,15 @@ describe('markdown media references', () => {
     expect(container.querySelector('img')).toBeNull()
   })
 
+  // A width of its own, capped by the box: a percentage width resolves to 0 in
+  // a box that fits its content, such as a crewmate's reply bubble.
+  it('a local audio player has a width of its own, capped by its box', () => {
+    const { container } = render(<MarkdownRenderer content={`![voice note](${LOCAL_AUDIO})`} />)
+    const audio = container.querySelector('audio')!
+    expect(audio).toHaveClass('w-[28rem]', 'max-w-full')
+    expect(audio).not.toHaveClass('w-full')
+  })
+
   it('an image reference still renders an image', () => {
     const { container } = render(<MarkdownRenderer content={`![Settings page](${LOCAL_IMAGE})`} />)
     expect(container.querySelector('img')).not.toBeNull()

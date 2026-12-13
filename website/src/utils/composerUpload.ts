@@ -85,7 +85,9 @@ export async function uploadComposerFiles(
   const res = await post(fd)
   let body: { paths?: unknown; error?: string }
   try { body = await res.json() } catch { body = {} }
-  if (!res.ok) return { paths: [], error: body.error || res.statusText, resized, resizedByPath: {} }
+  // HTTP/2 and HTTP/3 carry no status text: without the status, a proxy's error
+  // page would leave `error` empty and the upload would vanish with no message.
+  if (!res.ok) return { paths: [], error: body.error || res.statusText || `HTTP ${res.status}`, resized, resizedByPath: {} }
   if (!Array.isArray(body.paths)) return { paths: [], error: i18nT('api.client.unexpected_server_response'), resized, resizedByPath: {} }
   // The server appends one path per multipart 'file' part in order, so
   // paths[i] is prepared[i]'s stored location — zip them to key resize

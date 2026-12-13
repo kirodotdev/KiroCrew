@@ -31,6 +31,8 @@ import pytest
 import kiro_crew.memory as memory_mod
 from kiro_crew.heartbeat import (
     _HEADER,
+    _PRUNE_OFFSET,
+    _PRUNE_TICKS,
     HeartbeatService,
     _extract_tasks,
     append_heartbeat_task,
@@ -244,7 +246,7 @@ class TestBeat:
             f.write_text("# x\n", encoding="utf-8")
 
         svc = HeartbeatService(mem)
-        svc._tick = 1440
+        svc._tick = _PRUNE_TICKS + _PRUNE_OFFSET  # a daily prune tick
         await svc._beat()
 
         assert not stale.exists()
@@ -268,7 +270,7 @@ class TestBeat:
 
         consolidator = MagicMock()
         svc = HeartbeatService(_memory(), consolidator=consolidator)
-        svc._tick = 1440
+        svc._tick = _PRUNE_TICKS + _PRUNE_OFFSET  # a daily prune tick
         await svc._beat()
 
         assert consolidator.check_idle_sessions.call_count == 1
@@ -364,7 +366,11 @@ class TestExtractTasks:
             ("second", ""),
             ("third", "slack"),
         ]
-        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        warnings = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == "kiro_crew.heartbeat" and r.levelname == "WARNING"
+        ]
         assert len(warnings) == 1
         assert "line 2" in warnings[0]
 
@@ -376,7 +382,11 @@ class TestExtractTasks:
         )
         with caplog.at_level("WARNING", logger="kiro_crew.heartbeat"):
             assert _extract_tasks(content) == [("kept", "dashboard")]
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.heartbeat" and r.levelname == "WARNING"
+        ]
 
     def test_comment_closed_by_the_bang_closer_is_closed(self) -> None:
         content = "<!-- note\n- hidden\n--!>\n- kept"
@@ -390,7 +400,11 @@ class TestExtractTasks:
         content = "- run <!-- why --> tests  <!-- deliver:dashboard -->\n<!-- deliver:slack -->"
         with caplog.at_level("WARNING", logger="kiro_crew.heartbeat"):
             assert _extract_tasks(content) == [("run  tests", "dashboard")]
-        assert not [r for r in caplog.records if r.levelname == "WARNING"]
+        assert not [
+            r
+            for r in caplog.records
+            if r.name == "kiro_crew.heartbeat" and r.levelname == "WARNING"
+        ]
 
     def test_keep_sentinel_helpers(self) -> None:
         assert is_keep_response("all done heartbeat_keep") is True

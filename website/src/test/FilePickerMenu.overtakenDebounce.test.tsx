@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import { act, fireEvent, screen } from '@testing-library/react'
+import { act, screen } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
 
@@ -9,6 +9,7 @@ vi.mock('../api/client', async importOriginal => {
 })
 
 import FilePickerMenu from '../components/FilePickerMenu'
+import { pressMouse } from './mousePress'
 
 const fileSearch = vi.mocked(api.fileSearch)
 
@@ -88,7 +89,7 @@ describe('FilePickerMenu debounce overtaken by a newer query', () => {
 
     expect(fileSearch).toHaveBeenCalledWith('mai', '/repo/src', expect.anything())
     expect(screen.getByRole('listbox')).not.toHaveAttribute('aria-busy', 'true')
-    fireEvent.mouseDown(screen.getByText('main.ts'))
+    pressMouse(screen.getByText('main.ts'))
     expect(onSelect).toHaveBeenCalledWith({ path: '/repo/src/main.ts', relativePath: 'main.ts', kind: 'file' })
   })
 })

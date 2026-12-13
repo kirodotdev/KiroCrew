@@ -75,7 +75,7 @@ describe('toApiError', () => {
     // The failure path must never throw: a stub (or a non-spec Response) without
     // `headers` used to surface "Cannot read properties of undefined" INSTEAD of
     // the backend's own reason, which is strictly worse than the raw-JSON message
-    // this change set out to fix. Caught by FileExplorerApiCov80's own stub.
+    // this change set out to fix. A page test's own fetch stub first caught it.
     const headerless = {
       ok: false,
       status: 403,

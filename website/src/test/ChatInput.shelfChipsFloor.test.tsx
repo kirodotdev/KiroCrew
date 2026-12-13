@@ -42,10 +42,10 @@ describe('ChatInput — shelf chips keep their room', () => {
     expect(rightGroup).toHaveClass('min-w-0')
     expect(rightGroup).not.toHaveClass('shrink-0')
     // Wide, labels truncated to nothing: 2 x (px-2.5 + 13px icon + gap-1.5) + gap-2 = 86,
-    // + branch separator (gap-1.5 + '·' + gap-1.5) = 102, + the AWS segment's gap-1.5 = 108
-    // <= min-w-28 (7rem = 112px at a 16px root).
-    expect(chipGroup).toHaveClass('flex-1', 'gap-2', 'min-w-28')
-    expect(chipGroup).not.toHaveClass('min-w-21')
+    // + the pill's divider (border-l + pl-2) = 95, + branch separator (gap-1.5 + '·' +
+    // gap-1.5) = 111, + the AWS segment's gap-1.5 = 117 <= min-w-30 (7.5rem = 120px).
+    expect(chipGroup).toHaveClass('flex-1', 'gap-2', 'min-w-30')
+    expect(chipGroup).not.toHaveClass('min-w-23')
     expect(chipGroup).toContainElement(projectChip)
     for (const chip of [agentChip, projectChip]) {
       expect(chip).toHaveClass('px-2.5', 'gap-1.5')
@@ -70,10 +70,11 @@ describe('ChatInput — shelf chips keep their room', () => {
       const agentChip = screen.getByRole('button', { name: 'Agent: kirocrew' })
       const projectChip = screen.getByTestId('composer-project-chip')
       const chipGroup = agentChip.parentElement as HTMLElement
-      // Compact, icons only: 2 x (px-2.5 + 13px icon) + gap-2 = 74, + the pill's gap-1.5
-      // before the AWS segment = 80 <= min-w-21 (5.25rem = 84px at a 16px root).
-      expect(chipGroup).toHaveClass('flex-1', 'gap-2', 'min-w-21')
-      expect(chipGroup).not.toHaveClass('min-w-28')
+      // Compact, icons only: 2 x (px-2.5 + 13px icon) + gap-2 = 74, + the pill's divider
+      // (border-l + pl-2) = 83, + its gap-1.5 before the AWS segment = 89 <= min-w-23
+      // (5.75rem = 92px at a 16px root).
+      expect(chipGroup).toHaveClass('flex-1', 'gap-2', 'min-w-23')
+      expect(chipGroup).not.toHaveClass('min-w-30')
       expect(chipGroup).toContainElement(projectChip)
       for (const chip of [agentChip, projectChip]) {
         expect(chip).toHaveClass('px-2.5')
@@ -82,5 +83,39 @@ describe('ChatInput — shelf chips keep their room', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+describe('ChatInput — the project pill is its own group', () => {
+  // `max-two-buttons-per-row` caps a visual group at two actions: the divider
+  // sets the folder + branch-copy pill apart from the agent chip before it.
+  const pillOf = () => screen.getByTestId('composer-project-chip').parentElement as HTMLElement
+  const divider = ['pl-2', 'border-l', 'border-border', 'first:pl-0', 'first:border-l-0']
+
+  it('draws the divider between the agent chip and the pill, which holds the folder and the branch copy', async () => {
+    await act(async () => {
+      renderWithProviders(<ChatInput value="" onChange={vi.fn()} onSend={vi.fn()} connected onAgentClick={vi.fn()} agentName="kirocrew" onProjectClick={vi.fn()} projectBranch="main" />)
+    })
+    const pill = pillOf()
+    expect(pill).toHaveClass(...divider)
+    expect(pill.previousElementSibling).toBe(screen.getByRole('button', { name: 'Agent: kirocrew' }))
+    expect([...pill.querySelectorAll('button')]).toEqual([
+      screen.getByTestId('composer-project-chip'), screen.getByRole('button', { name: 'Copy Git branch main' }),
+    ])
+  })
+
+  it('draws the divider after a read-only badge in the agent spot too', async () => {
+    await act(async () => {
+      renderWithProviders(<ChatInput value="" onChange={vi.fn()} onSend={vi.fn()} connected agentBadge={<span data-testid="badge" />} onProjectClick={vi.fn()} projectBranch="main" />)
+    })
+    expect(pillOf().previousElementSibling).toBe(screen.getByTestId('badge'))
+  })
+
+  it('leads the group with no divider when nothing stands in the agent spot', async () => {
+    await act(async () => {
+      renderWithProviders(<ChatInput value="" onChange={vi.fn()} onSend={vi.fn()} connected onProjectClick={vi.fn()} projectBranch="main" />)
+    })
+    // `first:` drops the divider, so it never doubles the session-controls border.
+    expect(pillOf().previousElementSibling).toBeNull()
   })
 })

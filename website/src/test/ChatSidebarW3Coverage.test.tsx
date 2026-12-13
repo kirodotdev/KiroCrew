@@ -122,6 +122,7 @@ const mocks = vi.hoisted(() => ({
   createChatFolder: vi.fn(),
   updateChatFolder: vi.fn(),
   deleteChatFolder: vi.fn(),
+  cleanupChatFolders: vi.fn(),
   createChatSlot: vi.fn(),
   chatSlotProject: vi.fn(),
   setSlotColor: vi.fn(),
@@ -342,7 +343,7 @@ describe('ChatSidebar — list-view folder header', () => {
     const host = await screen.findByTestId('folder-modal')
     expect(host.getAttribute('data-mode')).toBe('create')
     expect(host.getAttribute('data-parent')).toBe('f1')
-    modal.draft = { name: 'Gamma', color: '#abcdef', projectDir: '', defaultAgent: 'builder', touched: ['name'] }
+    modal.draft = { name: 'Gamma', color: '#abcdef', projectDir: '', defaultAgent: 'builder', chatExpiryHours: '', touched: ['name'] }
     fireEvent.click(screen.getByTestId('folder-modal-submit'))
     await waitFor(() => expect(mocks.createChatFolder).toHaveBeenCalledWith(
       'Gamma', 'f1', { project_dir: undefined, default_agent: 'builder', color: '#abcdef' },
@@ -435,6 +436,15 @@ describe('ChatSidebar — list-view folder header', () => {
     openFolderMenu('f1')
     fireEvent.click(screen.getByTestId('folder-delete-f1'))
     await waitFor(() => expect(mocks.deleteChatFolder).toHaveBeenCalledWith('f1'))
+  })
+
+  it('opens the close-only panel from Close all sessions and calls no folder cleanup', async () => {
+    renderSidebar()
+    openFolderMenu('f1')
+    fireEvent.click(screen.getByTestId('folder-close-all-sessions-f1'))
+    await screen.findByTestId('folder-cleanup-panel')
+    expect(screen.getByTestId('folder-cleanup-confirm').textContent).toContain('Close all sessions')
+    expect(mocks.cleanupChatFolders).not.toHaveBeenCalled()
   })
 
   it('opens the same menu on a right-click of the row, and its items act', async () => {

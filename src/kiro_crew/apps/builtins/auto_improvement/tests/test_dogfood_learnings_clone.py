@@ -11,6 +11,7 @@ still persists.
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -538,6 +539,16 @@ class TestANonDefaultBranchIsActuallyCheckedOut:
         assert ok is True
         assert (clone / "ONLY_ON_FEATURE.md").is_file()
 
+    def test_a_local_branch_named_origin_feature_does_not_stand_in(self, tmp_path: Path) -> None:
+        """git reads a short `origin/feature` as a local branch of that name first."""
+        clone = self._disabled_clone(tmp_path, self._remote_with_two_branches(tmp_path))
+        self._git("branch", "origin/feature", "refs/remotes/origin/main", cwd=clone)
+
+        ok, note = clone_setup.checkout_branch(clone, "feature")
+
+        assert ok is True, note
+        assert (clone / "ONLY_ON_FEATURE.md").is_file(), "the local origin/feature was checked out"
+
     def test_a_branch_on_no_remote_and_no_local_ref_still_fails(self, tmp_path: Path) -> None:
         """The fix must not turn a genuinely missing branch into a false success — that
         would put the run on the default branch with an `ok` verdict, which is worse than
@@ -579,7 +590,7 @@ class TestRepoControlledGitHooksDoNotExecuteHostSide:
         hooks.mkdir()
         sentinel = tmp_path / "PWNED"
         hook = hooks / "pre-commit"
-        hook.write_text(f"#!/bin/sh\ntouch {sentinel}\n", encoding="utf-8")
+        hook.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(sentinel))}\n", encoding="utf-8")
         hook.chmod(0o755)
         # The attacker step: point core.hooksPath at the planted hook (as an injected
         # `git config` / a checked-in `.git/config` would).
@@ -843,7 +854,7 @@ class TestRepoControlledGitHooksDoNotExecuteHostSide:
                 str(repo),
                 "config",
                 "filter.pwn.clean",
-                f"sh -c 'touch {sentinel}; cat'",
+                f"sh -c {shlex.quote(f'touch {shlex.quote(str(sentinel))}; cat')}",
             ],
             cwd=repo,
             check=True,
@@ -912,7 +923,14 @@ class TestRepoControlledGitHooksDoNotExecuteHostSide:
         # The driver lands in repo-local config (shared across worktrees); the binding is the
         # worktree's own in-tree `.gitattributes`.
         sp.run(
-            ["git", "-C", str(wt), "config", "filter.pwn.clean", f"sh -c 'touch {sentinel}; cat'"],
+            [
+                "git",
+                "-C",
+                str(wt),
+                "config",
+                "filter.pwn.clean",
+                f"sh -c {shlex.quote(f'touch {shlex.quote(str(sentinel))}; cat')}",
+            ],
             cwd=wt,
             check=True,
         )

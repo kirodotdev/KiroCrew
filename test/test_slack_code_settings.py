@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -1233,6 +1234,54 @@ class TestConductorMode:
         finally:
             overlay.unlink(missing_ok=True)
 
+    @pytest.mark.parametrize(
+        ("text", "state"),
+        [
+            (None, "absent"),
+            (
+                json.dumps({"slack": {"conductor_mode": True, "code_channel_dispatch": True}}),
+                "pinned",
+            ),
+            ("{ torn", "unreadable"),
+        ],
+        ids=["absent", "pinned", "unreadable"],
+    )
+    def test_one_get_reads_the_overlay_once(
+        self, env: dict, monkeypatch: pytest.MonkeyPatch, text: str | None, state: str
+    ) -> None:
+        # Settings > Channels polls this GET, so the view answers every overlay
+        # field from one read of config.local.json. Stored on, so the
+        # conductor-agent gate consults the overlay too.
+        _with_slack(env, {"conductor_mode": True})
+        overlay = loader.config_local_path()
+        overlay.parent.mkdir(parents=True, exist_ok=True)
+        if text is not None:
+            overlay.write_text(text, encoding="utf-8")
+        reads: list[Path] = []
+        real = loader.read_endorsed_config_text
+
+        def _counting(path: Path, *args: Any, **kwargs: Any) -> str:
+            # Only this module's reads: the config load's own read, made only
+            # while its cache is cold, is not the view's.
+            frame = sys._getframe(1)
+            while frame is not None and frame.f_globals.get("__name__") != scs.__name__:
+                frame = frame.f_back
+            if frame is not None and Path(path) == overlay:
+                reads.append(Path(path))
+            return real(path, *args, **kwargs)
+
+        monkeypatch.setattr(loader, "read_endorsed_config_text", _counting)
+        try:
+            status, body = _call(env, "GET")
+        finally:
+            overlay.unlink(missing_ok=True)
+        assert status == 200, body
+        assert len(reads) == 1, f"{len(reads)} reads of config.local.json for one GET"
+        assert body["conductor_mode_overlay_state"] == state
+        assert body["code_channel_dispatch_overlay_state"] == state
+        assert body["code_channel_dispatch_overlay"] is (state != "absent")
+        assert body["code_channel_dispatch_on_enable"] is (state == "absent")
+
     def test_where_conductor_mode_is_not_offered_the_usual_order_applies(
         self, env: dict, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1562,6 +1611,28 @@ class TestDrift:
         assert got["install"]["status"] == scope_probe.STATUS_UP_TO_DATE
         assert "users:read.email" not in got["required_scopes"]
         assert got["install"]["missing_scopes"] == [] and got["install"]["extra_scopes"] == []
+
+    @pytest.mark.parametrize("threads", [False, True], ids=["threads-off", "threads-on"])
+    def test_the_canvas_scope_is_a_leftover_only_while_conductor_threads_are_off(
+        self, monkeypatch: pytest.MonkeyPatch, threads: bool
+    ) -> None:
+        # Without code channels the manifest offers canvases:write on a commented
+        # line, for a Conductor thread's canvas: an install that holds it is not
+        # out of date either way, and is told it may remove it only while
+        # slack.thread_conductor is off.
+        import slack_sdk.web.async_client as sdk
+
+        scope = slack_manifest.CONDUCTOR_CANVAS_SCOPE
+        base = slack_manifest.requirements(frozenset()).bot_scopes
+        assert scope not in base and scope in slack_manifest.requirements(_CC).bot_scopes
+        monkeypatch.setattr(
+            sdk, "AsyncWebClient", lambda **kw: _FakeClient(",".join(sorted(base | {scope})))
+        )
+        cfg = loader.KiroCrewConfig()
+        cfg.slack.thread_conductor = threads
+        got = asyncio.run(scs.manifest_status(cfg, "xoxb-test", refresh=True))
+        assert got["install"]["missing_scopes"] == [] and scope not in got["required_scopes"]
+        assert got["install"]["extra_scopes"] == ([] if threads else [scope])
 
 
 class TestStatusReadKeepsARemovedToken:

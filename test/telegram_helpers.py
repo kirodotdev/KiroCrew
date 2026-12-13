@@ -271,6 +271,8 @@ class _Ev:
 
 class FakeProvider:
     supports_steer = True
+    # LLMProvider's default: the backend refused no model pin.
+    model_pin_refused = ""
 
     def __init__(self, reply: str = "Answer", models: list | None = None) -> None:
         self._reply = reply
@@ -295,7 +297,7 @@ class FakeProvider:
     def has_active_turn(self) -> bool:
         return self.active_turn
 
-    async def steer(self, text: str) -> bool:
+    async def steer(self, text: str, *, origin: str = "user") -> bool:
         self.steered.append(text)
         return True
 

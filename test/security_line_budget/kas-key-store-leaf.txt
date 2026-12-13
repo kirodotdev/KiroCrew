@@ -1,0 +1,2 @@
++19
+KAS's key store (.kiro/keys) on the read+write floor in paths_lists, re-anchored under KIRO_HOME in the read gate (paths_targets) and the OS credential mask (paths.py): the folder holds the gateway key a user enters for KAS, which an agent must not read.

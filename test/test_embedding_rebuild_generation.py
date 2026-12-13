@@ -120,7 +120,9 @@ def vector_blobs(store):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("labels_present", [True, False])
-async def test_reapply_repairs_closed_already_restamped_databases(rebuild_home, labels_present):
+async def test_reapply_repairs_closed_already_restamped_databases(
+    rebuild_home, monkeypatch, labels_present
+):
     home = rebuild_home
     if not labels_present:
 
@@ -129,7 +131,84 @@ async def test_reapply_repairs_closed_already_restamped_databases(rebuild_home, 
             return data
 
         loader.update_config_locked(home.config, mutate=remove_labels)
-    before = await asyncio.to_thread(vector_blobs, home.late[0])
+    for store in home.late:
+        await asyncio.to_thread(store.close)
+    try:
+        await finished(
+            asyncio.to_thread(
+                memory._apply_embedding_model,
+                home.global_store,
+                str(home.model),
+                asyncio.get_running_loop(),
+            ),
+            "the embedding model apply",
+        )
+        progress = emb.reembed_progress().snapshot()
+        # The apply opened the two closed stores and re-embedded them in the
+        # same run: two cleared vectors in each of the three stores.
+        assert progress["step"] == "done"
+        assert progress["done"] == progress["total"] == 6
+        new_vector = struct.pack("2f", 0, 1)
+        assert await asyncio.to_thread(vector_blobs, home.global_store) == [new_vector] * 2
+        for name in ("legacy", "member-late"):
+            opened = context._vector_stores[name]
+            assert await asyncio.to_thread(vector_blobs, opened) == [new_vector] * 2
+            assert await asyncio.to_thread(emb.align_store_embedding_space, opened) == 0
+        monkeypatch.setattr(
+            memory,
+            "model_download_manager",
+            lambda: SimpleNamespace(status={"step": "idle", "error": "", "attempt": 0}),
+        )
+        state = SimpleNamespace(
+            context_builder=SimpleNamespace(memory=SimpleNamespace(vector_store=home.global_store))
+        )
+        response = await memory.api_memory_embedding_status(SimpleNamespace(app={"state": state}))
+        result = json.loads(response.body)
+        assert result["reembed"]["step"] == "done"
+        assert result["repair"]["deferred_stores"] == 0
+        assert result["repair"]["pending_invalidation"] == 0
+        assert result["repair"]["pending_vectors"] == 0
+    finally:
+        for store in list(context._vector_stores.values()):
+            await asyncio.to_thread(store.close)
+
+
+@pytest.mark.asyncio
+async def test_apply_leaves_a_store_that_cannot_open_deferred(rebuild_home, monkeypatch):
+    home = rebuild_home
+    for store in home.late:
+        await asyncio.to_thread(store.close)
+
+    from kiro_crew.memory_stores import UnknownMemoryStore
+
+    async def refuse(name):
+        raise UnknownMemoryStore(f"Memory store {name!r} is missing")
+
+    monkeypatch.setattr(context.ContextBuilder, "ensure_store", staticmethod(refuse))
+    await finished(
+        asyncio.to_thread(
+            memory._apply_embedding_model,
+            home.global_store,
+            str(home.model),
+            asyncio.get_running_loop(),
+        ),
+        "the embedding model apply",
+    )
+    assert emb.reembed_progress().snapshot()["step"] == "done"
+    assert context._vector_stores == {}
+    state = SimpleNamespace(
+        context_builder=SimpleNamespace(memory=SimpleNamespace(vector_store=home.global_store))
+    )
+    repair = memory._embedding_repair_status(state, emb.embedding_rebuild_generation())
+    assert repair["deferred_stores"] == 2
+    assert repair["pending_vectors"] == 0
+
+
+@pytest.mark.asyncio
+async def test_status_after_a_restart_reads_rebuilt_closed_stores_from_their_files(
+    rebuild_home, monkeypatch
+):
+    home = rebuild_home
     for store in home.late:
         await asyncio.to_thread(store.close)
     await finished(
@@ -141,20 +220,43 @@ async def test_reapply_repairs_closed_already_restamped_databases(rebuild_home, 
         ),
         "the embedding model apply",
     )
-    assert emb.reembed_progress().snapshot()["step"] == "done"
-    assert await asyncio.to_thread(vector_blobs, home.global_store) == [struct.pack("2f", 0, 1)] * 2
-    for original in home.late:
-        reopened = await asyncio.to_thread(home.open_store, original._db_path)
-        await asyncio.to_thread(emb.align_store_embedding_space, reopened)
-        assert await asyncio.to_thread(vector_blobs, reopened) == [None, None]
-        await asyncio.to_thread(reopened.backfill_missing_embeddings, pace=False)
-        rebuilt = await asyncio.to_thread(vector_blobs, reopened)
-        assert rebuilt != before
-        assert all(blob == struct.pack("2f", 0, 1) for blob in rebuilt)
-        await asyncio.to_thread(reopened.close)
-        again = await asyncio.to_thread(home.open_store, original._db_path)
-        assert await asyncio.to_thread(emb.align_store_embedding_space, again) == 0
-        assert await asyncio.to_thread(vector_blobs, again) == rebuilt
+    # A restart: the apply rebuilt both named stores and nothing has opened them since.
+    for name in ("legacy", "member-late"):
+        await asyncio.to_thread(context._vector_stores.pop(name).close)
+    state = SimpleNamespace(
+        context_builder=SimpleNamespace(memory=SimpleNamespace(vector_store=home.global_store))
+    )
+    generation = emb.embedding_rebuild_generation()
+    repair = memory._embedding_repair_status(state, generation)
+    assert (repair["deferred_stores"], repair["pending_invalidation"]) == (0, 0)
+    assert repair["pending_vectors"] == 0
+    assert memory._embedding_repair_status(state, "another request")["deferred_stores"] == 2
+
+    from kiro_crew import memory_startup
+    from kiro_crew._sqlite_compat import sqlite3
+
+    legacy = home.root / "memory_stores" / "legacy" / "memory.db"
+
+    def edit_legacy(sql, *args):
+        with sqlite3.connect(str(legacy)) as db:
+            db.execute(sql, args)
+        db.close()
+
+    for relation in ("semantic_memory", "episodic_memories"):
+        edit_legacy(f"UPDATE {relation} SET embedding = NULL WHERE is_deleted = 0")
+        assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 1
+        edit_legacy(f"UPDATE {relation} SET embedding = ?", struct.pack("2f", 0, 1))
+        assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 0
+    edit_legacy("UPDATE semantic_memory SET embedding = NULL, is_deleted = 1")
+    assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 0
+    edit_legacy("UPDATE memory_meta SET value = 'other' WHERE key = 'embedding_space_sig'")
+    assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 1
+    monkeypatch.setattr(
+        memory_startup,
+        "memory_store_startup_error",
+        lambda store="default": "restore failed" if store == "member-late" else "",
+    )
+    assert memory._embedding_repair_status(state, generation)["deferred_stores"] == 2
 
 
 @pytest.mark.parametrize("private", [False, True])
@@ -414,6 +516,8 @@ async def test_store_opened_after_final_snapshot_requires_current_vectors(
         return align(target)
 
     monkeypatch.setattr(memory, "reconcile_store_embedding_space", pause)
+    # The store is opened by a turn after the final snapshot, not by the apply.
+    monkeypatch.setattr(memory, "_open_unopened_stores", lambda _loop: None)
     task = asyncio.create_task(
         asyncio.to_thread(
             memory._apply_embedding_model,
@@ -532,6 +636,8 @@ async def test_apply_reports_per_batch_progress_within_a_single_store(rebuild_ho
         return original(self, progress=spy, **kwargs)
 
     monkeypatch.setattr(VectorMemoryStore, "backfill_missing_embeddings", observed)
+    # Keep the closed stores closed: this pins progress within one store.
+    monkeypatch.setattr(memory, "_open_unopened_stores", lambda _loop: None)
     await finished(
         asyncio.to_thread(
             memory._apply_embedding_model,

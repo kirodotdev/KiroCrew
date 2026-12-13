@@ -33,7 +33,7 @@ logger = logging.getLogger("kiro_crew.acp.client")
 
 
 # goose's VERIFIED RANGE (the note beside ``ACP_BACKEND_GOOSE`` in
-# ``agent_sdk/backends.py``) is 1.50.x. Of the three wire facts it names, the
+# ``agent_sdk/backends.py``) is 1.61.x. Of the three wire facts it names, the
 # ``current_mode_update`` emission the mid-session tripwire rests on is the one that
 # fails OPEN: a release that stopped emitting it would narrow enforcement back to the
 # open/restore read-back with no frame saying so. ``agentInfo.version`` on the
@@ -41,7 +41,7 @@ logger = logging.getLogger("kiro_crew.acp.client")
 # the range is named there. The trailing dot keeps ``1.500.x`` outside it. A warning,
 # not a refusal: the two closed facts still hold on any release, and a newer goose is
 # the common case.
-GOOSE_VERIFIED_VERSION_PREFIX = "1.50."
+GOOSE_VERIFIED_VERSION_PREFIX = "1.61."
 # Versions already named this process, so a gateway on a newer goose says so once,
 # not on every session.
 _goose_versions_noted: set[str] = set()
@@ -113,7 +113,7 @@ async def _tripwire_goose_mode(self: GooseAcpClient, msg: JsonRpcMessage) -> Non
 
     The read-back on ``session/new`` and ``session/load`` proves the mode the session
     STARTED in. It does not hold the session there: ``session/set_mode`` accepts the
-    auto-approving mode, goose's own slash commands can move it, and 1.50.1 reports
+    auto-approving mode, goose's own slash commands can move it, and 1.61.1 reports
     every such move as a ``current_mode_update`` on the session's own connection --
     captured live in ``session-load-live.jsonl``, where one names ``auto`` after a
     ``set_mode``. In ``auto`` goose asks about nothing, so no permission request
@@ -161,7 +161,7 @@ def _goose_session_mcp_servers(self: GooseAcpClient) -> list:
     ``cron_add``, ``send_message``). ``_pooled_mcp_servers`` answers ``[]``
     for backends in ``MIRRORS``, so pooled stubs come from here too.
 
-    No transport filter: goose 1.50.1 mounts the stdio element (measured round
+    No transport filter: goose 1.61.1 mounts the stdio element (measured round
     trip through ``initialize``, ``notifications/initialized``, ``tools/list``
     and ``tools/call``).
 

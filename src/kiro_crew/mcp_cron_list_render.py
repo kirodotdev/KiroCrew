@@ -14,9 +14,10 @@ import json
 import logging
 import re
 import time
+import urllib.error
 import urllib.request
 from datetime import datetime
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from kiro_crew.config.loader import config_dir, read_local_secret
 from kiro_crew.cron_history import keep_ends
@@ -27,6 +28,7 @@ from kiro_crew.cron_service.schedule import (
     format_schedule,
     get_local_tz,
     job_zone_name,
+    never_fires,
 )
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.platform import redact_via_context as redact
@@ -74,11 +76,24 @@ def _format_next_run(job: Any, now: float, local_tz: Any) -> str:
     return f"\n  Next run: {local_str} ({rel})"
 
 
+def _format_never_runs(job: Any) -> str:
+    """The line that takes the place of ``Next run`` for a job that never runs.
+
+    Names the agent's own ``cron_update`` rather than the CLI the ``kirocrew cron
+    list`` hint names, because the reader here is the agent holding that tool.
+    """
+    expr = _sanitize(getattr(job.schedule, "cron_expr", "") or "")
+    return (
+        f"\n  never runs: cron {expr!r} matches no calendar date; "
+        f'change it with cron_update(job_id="{job.id}", cron_expr="<expression>")'
+    )
+
+
 def _sanitize(s: str) -> str:
     """Redact credentials and exfiltration URLs from a string.
 
     Routes through the context-aware ``redact`` shim so a loaded companion's
-    extra regexes apply; standalone is byte-for-byte today's two-pass.
+    extra regexes apply; standalone it is the plain ``security.redact``.
     """
     return redact(s)
 
@@ -194,7 +209,9 @@ def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _fetch_history_stats(job_ids: list[str]) -> tuple[dict[str, dict[str, Any]], str]:
+def _fetch_history_stats(
+    job_ids: list[str], identity_headers: Mapping[str, str] | None = None
+) -> tuple[dict[str, dict[str, Any]], str]:
     """Ask the gateway to fold each job's run history into counts.
 
     Returns ``(stats_by_job_id, unavailable_reason)``. An empty reason means every
@@ -205,6 +222,7 @@ def _fetch_history_stats(job_ids: list[str]) -> tuple[dict[str, dict[str, Any]],
     Loopback plus ``X-Internal-Secret``, the same path ``cron_trigger`` uses, with
     the same port and credential resolvers -- the serving port rather than the
     configured one, and the per-listener secret ahead of the home-wide fallback.
+    *identity_headers* names the session the read acts for.
     """
     if not job_ids:
         return {}, ""
@@ -216,25 +234,36 @@ def _fetch_history_stats(job_ids: list[str]) -> tuple[dict[str, dict[str, Any]],
     if not secret:
         return {}, "no gateway credential on this host, so run history cannot be read"
 
+    headers = {**(identity_headers or {}), "X-Internal-Secret": secret}
     stats: dict[str, dict[str, Any]] = {}
+    refused: list[str] = []
     started = time.time()
     for jid in job_ids:
         if time.time() - started > _JSON_HISTORY_BUDGET_SECS:
             return stats, "the run-history fetch ran out of time before every job was read"
         url = f"http://127.0.0.1:{port}/api/crons/{jid}/history?limit={_JSON_HISTORY_LIMIT}"
-        req = urllib.request.Request(url, method="GET", headers={"X-Internal-Secret": secret})
+        req = urllib.request.Request(url, method="GET", headers=headers)
         try:
             with loopback_urlopen(req, timeout=_JSON_HISTORY_TIMEOUT_SECS) as resp:
                 body = json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            # The gateway answered for THIS job (a one-shot job that removed itself
+            # after running is refused once it is gone), so the rest still read.
+            refused.append(f"{jid} (HTTP {exc.code})")
+            continue
         except Exception as exc:
             # One unreachable gateway means none of the rest will answer either.
             return stats, f"the gateway did not answer the run-history read ({type(exc).__name__})"
         runs = body.get("runs")
         stats[jid] = _fold_runs(runs if isinstance(runs, list) else [])
+    if refused:
+        return stats, "the gateway refused the run-history read for " + ", ".join(refused)
     return stats, ""
 
 
-def _render_cron_list_json(jobs: list[Any]) -> str:
+def _render_cron_list_json(
+    jobs: list[Any], identity_headers: Mapping[str, str] | None = None
+) -> str:
     """Ownership-scoped job records plus folded run-history counts, as JSON.
 
     Every free-text field is sanitized BEFORE it is truncated. The other order
@@ -245,7 +274,7 @@ def _render_cron_list_json(jobs: list[Any]) -> str:
     hand a consumer a blind tail slice of a JSON document, which does not parse.
     """
     kept = jobs[:_JSON_MAX_JOBS]
-    stats, unavailable = _fetch_history_stats([j.id for j in kept])
+    stats, unavailable = _fetch_history_stats([j.id for j in kept], identity_headers)
     # Read once, read-only: the dashboard owns cron_folders.json.
     folder_names = {f["id"]: f["name"] for f in load_cron_folders()}
 
@@ -261,6 +290,9 @@ def _render_cron_list_json(jobs: list[Any]) -> str:
             "mode": _job_kind(job),
             "enabled": bool(getattr(job, "enabled", True)),
             "schedule": format_schedule(job.schedule, tz_name=job_zone_name(job)),
+            # The same field `GET /api/crons` rows carry: a consumer reading an
+            # `enabled` job must be able to tell one that never fires apart.
+            "never_runs": never_fires(job.schedule),
             "every_secs": getattr(job.schedule, "every_secs", None),
             "minimal_context": bool(job.minimal_context),
             "persistent_session": bool(job.persistent_session),
@@ -335,6 +367,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
     This rendering MUST stay byte-for-byte stable so that ``verbose=true``
     keeps working for existing callers that parse this format.
     """
+    from kiro_crew.cron_service.auto_vouch import withheld_note
+
     active = sum(1 for j in jobs if j.enabled)
     paused = len(jobs) - active
     header = f"{len(jobs)} cron job(s): {active} active, {paused} paused\n"
@@ -350,6 +384,8 @@ def _render_cron_list_full(jobs: list[Any]) -> str:
         san_sched = _sanitize(sched)
         kind = _job_kind(j)
         entry = f"• {san_name} ({status}) [{kind}]\n  ID: {j.id} | {san_sched}{next_line}\n  → {san_msg}"
+        if withheld_note(j):
+            entry += f"\n  Warning: {withheld_note(j)}"
         if j.last_status == "error" and j.last_error:
             san_err = _sanitize(j.last_error)
             entry += f"\n  Warning: last error: {san_err}"
@@ -383,21 +419,37 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
     Callers that need full bodies pass ``verbose=true`` (legacy shape)
     or ``ids=["<job_id>", ...]`` (drill-in for specific jobs).
     """
+    from kiro_crew.cron_service.auto_vouch import withheld_note
+
     active = sum(1 for j in jobs if j.enabled)
     paused = len(jobs) - active
     # Header intentionally bare — programmatic parsers lock on the regex
     # ``^\d+ cron job\(s\): \d+ active, \d+ paused$``. The "compact mode"
     # hint and the ``verbose=true`` / ``ids=[...]`` opt-outs are documented
     # on the cron_list tool description instead, where MCP clients see them.
+    # "active" counts enabled jobs, a never-running one included: the row
+    # below carries that distinction, the locked header does not.
     header = f"{len(jobs)} cron job(s): {active} active, {paused} paused\n"
     lines: list[str] = [header]
     now = time.time()
     tz_name, local_tz = get_local_tz()
     running = running_since_by_job(config_dir())
     for j in jobs:
-        status = "active" if j.enabled else "paused"
+        # "never runs" in place of "active", with the reason where `Next run`
+        # would sit, as `kirocrew cron list` and the Schedule page show it. A
+        # paused job stays "paused": resuming it would not make it run either,
+        # but pausing is what the reader did and what the token reports.
+        never_runs = j.enabled and never_fires(j.schedule)
+        if not j.enabled:
+            status = "paused"
+        elif never_runs:
+            status = "never runs"
+        else:
+            status = "active"
         sched = format_schedule(j.schedule, tz_name=job_zone_name(j) or tz_name)
-        next_line = _sanitize(_format_next_run(j, now, local_tz))
+        next_line = (
+            _format_never_runs(j) if never_runs else _sanitize(_format_next_run(j, now, local_tz))
+        )
         san_name = _sanitize(j.name)
         san_sched = _sanitize(sched)
         kind = _job_kind(j)
@@ -432,6 +484,8 @@ def _render_cron_list_compact(jobs: list[Any]) -> str:
             extras.append(f"last={_sanitize(last_status)}")
         # Show last_error preview when in error; otherwise last_result for
         # script/command jobs whose result isn't the trivial "ok".
+        if withheld_note(j):
+            extras.append("auto=paused (approval record unreadable)")
         if last_status == "error" and isinstance(j.last_error, str) and j.last_error:
             # Start and end both kept: a refusal names its rule at the end.
             extras.append(f"err={keep_ends(_sanitize(j.last_error), _ERR_PREVIEW_LEN)}")

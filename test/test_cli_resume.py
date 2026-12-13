@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import urllib.error
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -149,6 +150,110 @@ def test_resume_with_no_gateway_listening_fails_at_once(stop_record, monkeypatch
 
     assert exc.value.code == 1
     assert gateway.events == ["ready:0"]
+
+
+class _Answer:
+    """What ``loopback_urlopen`` returns for a probe that got an HTTP status."""
+
+    def __init__(self, status):
+        self.status = status
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _ReadyProbe:
+    """Stands in for ``loopback_urlopen`` under the real ready probe: one outcome per call, the last repeats."""
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = 0
+
+    def __call__(self, url, timeout):
+        self.calls += 1
+        outcome = self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return _Answer(outcome)
+
+
+def _probe_ready(monkeypatch, *outcomes) -> tuple[_ReadyProbe, _Gateway]:
+    """Run the real ``/api/ready`` probe against *outcomes*, with the sign-in and press stood in for.
+
+    ``loopback_urlopen`` is patched through the ``cli_server`` facade, which reaches
+    every module of that family holding the name.
+    """
+    from kiro_crew import cli_server
+
+    probe = _ReadyProbe(*outcomes)
+    monkeypatch.setattr(cli_server, "loopback_urlopen", probe)
+    gateway = _Gateway(answer={"ok": True, "total": 1})
+    monkeypatch.setattr(cli_resume, "GatewayClient", gateway.client)
+    return probe, gateway
+
+
+def _late(kind: str) -> OSError:
+    """The probe's own deadline expiring: a bare read timeout, or a connect timeout inside ``URLError``."""
+    timeout = TimeoutError("timed out")
+    return timeout if kind == "read" else urllib.error.URLError(timeout)
+
+
+def _exit_code(args: argparse.Namespace) -> object:
+    """``resume_cmd``'s exit code, or ``None`` when it returned."""
+    try:
+        cli_resume.resume_cmd(args)
+    except SystemExit as exc:
+        return exc.code
+    return None
+
+
+@pytest.mark.parametrize("kind", ["read", "connect"])
+def test_a_ready_probe_that_times_out_keeps_waiting_for_the_busy_gateway(
+    kind, stop_record, monkeypatch, capsys
+):
+    """A late answer means a gateway is listening, so resume waits for it as for a 503."""
+    restart_resume.write_last_stop(["cut-a"])
+    probe, gateway = _probe_ready(monkeypatch, _late(kind), 200)
+
+    code = _exit_code(_args())
+
+    captured = capsys.readouterr()
+    assert (code, probe.calls, gateway.events, captured.err) == (None, 2, ["sign-in", "press"], "")
+    assert "Resuming 1 chat(s)" in captured.out
+
+
+@pytest.mark.parametrize("kind", ["read", "connect"])
+def test_a_ready_probe_that_keeps_timing_out_ends_not_ready_at_the_deadline(
+    kind, stop_record, monkeypatch, capsys
+):
+    """A gateway that never answers in time is one that is not ready, not one to start."""
+    restart_resume.write_last_stop(["cut-a"])
+    probe, gateway = _probe_ready(monkeypatch, _late(kind))
+
+    code = _exit_code(_args())
+
+    assert (code, probe.calls > 1, gateway.events, capsys.readouterr().err) == (
+        1,
+        True,
+        [],
+        "❌ The gateway on port 4321 is not ready yet (gateway on port 4321 not ready "
+        "(did not answer in time)). Run kirocrew resume again once it serves.\n",
+    )
+
+
+def test_a_refused_ready_probe_still_fails_at_once(stop_record, monkeypatch, capsys):
+    """Nothing listens: the real probe still reads a refused connection as no gateway, after one try."""
+    restart_resume.write_last_stop(["cut-a"])
+    refused = urllib.error.URLError(ConnectionRefusedError(61, "Connection refused"))
+    probe, gateway = _probe_ready(monkeypatch, refused)
+
+    code = _exit_code(_args())
+
+    assert (code, probe.calls, gateway.events) == (1, 1, [])
+    assert "No gateway answered on port 4321" in capsys.readouterr().err
 
 
 def test_resume_with_nothing_recorded_says_so_and_asks_no_gateway(stop_record, monkeypatch, capsys):

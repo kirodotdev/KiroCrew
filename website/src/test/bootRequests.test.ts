@@ -43,7 +43,6 @@ describe('focus-refetch opt-ins via finite staleTime', () => {
 
   const optIns: Array<[string, string]> = [
     ['../components/RegistryManager.tsx', 'replace-all PUT of registries'],
-    ['../apps/papyrus/PapyrusPage.tsx', 'project deleted-in-another-tab detection'],
   ]
 
   it.each(optIns)('%s sets a finite staleTime (%s)', (rel) => {

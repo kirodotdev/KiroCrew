@@ -2,49 +2,64 @@
   {
     "config_options": [
       {
-        "currentValue": "local",
+        "currentValue": "openai",
         "id": "provider",
         "name": "Provider",
         "options": [
           {
-            "name": "Local",
-            "value": "local"
+            "name": "OpenAI",
+            "value": "openai"
           }
         ],
         "type": "select"
       },
       {
-        "currentValue": "local",
+        "category": "mode",
+        "currentValue": "approve",
         "id": "mode",
         "name": "Mode",
         "options": [
           {
-            "name": "Local",
-            "value": "local"
+            "description": "Automatically approve tool calls",
+            "name": "auto",
+            "value": "auto"
+          },
+          {
+            "description": "Ask before every tool call",
+            "name": "approve",
+            "value": "approve"
+          },
+          {
+            "description": "Ask only for sensitive tool calls",
+            "name": "smart_approve",
+            "value": "smart_approve"
           }
         ],
         "type": "select"
       },
       {
-        "currentValue": "local",
+        "category": "model",
+        "currentValue": "stub-model",
         "id": "model",
         "name": "Model",
         "options": [
           {
-            "name": "Local",
-            "value": "local"
+            "name": "stub-model",
+            "value": "stub-model"
           }
         ],
         "type": "select"
       },
       {
-        "currentValue": "local",
+        "category": "thought_level",
+        "currentValue": "off",
+        "description": "Controls reasoning effort for models that support extended thinking.",
         "id": "thinking_effort",
         "name": "Thinking effort",
         "options": [
           {
-            "name": "Local",
-            "value": "local"
+            "name": "off",
+            "value": "off"
           }
         ],
         "type": "select"
@@ -58,8 +73,7 @@
       "ids": [
         "auto",
         "approve",
-        "smart_approve",
-        "chat"
+        "smart_approve"
       ]
     },
     "session_id": "goose-session-1"
@@ -71,13 +85,9 @@
         "kind": "tool_call",
         "mcp_identity_trusted": true,
         "mcp_server_name": "crew-probe",
-        "raw_tool_params": {
-          "": "{}"
-        },
         "title": "crew-probe: crew probe echo",
-        "tool_call_id": "call_h6atgqyn",
+        "tool_call_id": "call_live_1",
         "tool_identity_trusted": true,
-        "tool_input": "{\n  \"\": \"{}\"\n}",
         "tool_kind": "unknown",
         "tool_name": "crew_probe_echo",
         "wire_title": "crew-probe: crew probe echo"
@@ -111,14 +121,9 @@
             "label": "reject_always"
           }
         ],
-        "raw_params_trusted": true,
-        "raw_tool_params": {
-          "": "{}"
-        },
         "request_id": "goose-permission-1",
         "title": "crew-probe: crew probe echo",
-        "tool_call_id": "call_h6atgqyn",
-        "tool_input": "{\n  \"\": \"{}\"\n}",
+        "tool_call_id": "call_live_1",
         "tool_kind": "other",
         "tool_name": "crew_probe_echo"
       }
@@ -135,7 +140,7 @@
     "events": [
       {
         "kind": "tool_result",
-        "tool_call_id": "call_h6atgqyn",
+        "tool_call_id": "call_live_1",
         "tool_final": true,
         "tool_output": "crew-stdio-mount-proved",
         "tool_output_bytes": 23,
@@ -145,5 +150,32 @@
     ],
     "frame": "session/update",
     "session_update": "tool_call_update"
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "chatcmpl-6",
+        "text": "Done."
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": "Done.",
+      "thinking": false
+    }
+  },
+  {
+    "frame": "response",
+    "id": 3,
+    "prompt_tokens": [
+      1232,
+      1,
+      0,
+      0
+    ],
+    "stop_reason": "end_turn"
   }
 ]

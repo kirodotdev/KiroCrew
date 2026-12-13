@@ -178,8 +178,8 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
 
     The snapshots are merged in press order, which is arrival order, so a co-tenant's
     messages keep their order however the stops finished. Every stopping member's own
-    entries are dropped with their files, the rest go back ahead of anything admitted
-    since: to the session, or to the successor a hard stop respawns.
+    entries are dropped with their files and their ⏳ reaction, the rest go back ahead
+    of anything admitted since: to the session, or to the successor a hard stop respawns.
     """
     sessions = orch.sessions
     if sessions is None:
@@ -198,11 +198,11 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
 
     queued = [(i, entry) for i, (entries, _) in enumerate(hold.held) for entry in entries]
     pending = [(i, entry) for i, (_, entries) in enumerate(hold.held) for entry in entries]
+    dropped: list[Any] = []
     if hold.dropping or hold.dropping_in:
         # Only once a stop went through: a declined one drops nothing.
-        sessions.clear_queue(
-            session_key, only=tuple(entry for i, entry in queued if _dropped(i, entry[2]))
-        )
+        dropped.extend(entry for i, entry in queued if _dropped(i, entry[2]))
+        sessions.clear_queue(session_key, only=tuple(dropped))
     kept = tuple(entry for i, entry in queued if not _dropped(i, entry[2]))
     if kept:
         if sessions.has_session(session_key):
@@ -214,11 +214,56 @@ async def _settle_stop_hold(orch: GatewayOrchestrator, session_key: str, hold: _
         if _dropped(i, item[2]):
             # Never reaches _dispatch_queued's cleanup, so its temp files go here.
             unlink_queued_temp_paths(item[2])
+            dropped.append(item)
         else:
             kept_pending.append(item)
     if kept_pending:
         later = orch._pending_queue.get(session_key) or []
         orch._pending_queue[session_key] = kept_pending + list(later)
+    _unmark_dropped(orch, dropped)
+
+
+def _unmark_dropped(orch: GatewayOrchestrator, dropped: list[Any]) -> None:
+    """Take the ⏳ off every entry of *dropped*, which never reaches _dispatch_queued.
+
+    Spawned, not awaited: the caller's drain must follow a settle with no await
+    between, or a new message could start ahead of the kept entries. Cosmetic like
+    ``_mark_queued``, whose gate this reverses: a refused removal is logged and the
+    next one still runs.
+    """
+    if not dropped:
+        return
+
+    async def _remove() -> None:
+        for msg_ts, _text, kwargs in dropped:
+            channel = str(kwargs.get("channel") or "")
+            if orch.slack and channel and not code_channel_no_reactions(channel):
+                try:
+                    await orch.slack.remove_reaction(
+                        channel, msg_ts, "hourglass_flowing_sand", raise_on_error=True
+                    )
+                except Exception:
+                    logger.debug("Failed to remove queue reaction", exc_info=True)
+
+    _spawn_tracked(_remove(), owner=orch)
+
+
+def _queued_by(
+    orch: GatewayOrchestrator, session_key: str, owned_by: Callable[[dict], bool] | None
+) -> list[Any]:
+    """The entries of *session_key*'s live queue that *owned_by* selects, all for None.
+
+    What ``stop_turn``'s own pre-cancel clear drops for a Stop button that passes it
+    the same predicate. Read right before the stop, with no await between, so the
+    button can hand them to :func:`_unmark_dropped` once its stop went through. The
+    queue is detached and put straight back, as the manager offers no read of it.
+    """
+    sessions = orch.sessions
+    if sessions is None:
+        return []
+    queued = sessions.detach_queue(session_key)
+    sessions.restore_queue(session_key, queued)
+    return [entry for entry in queued if owned_by is None or owned_by(entry[2])]
 
 
 @contextlib.asynccontextmanager
@@ -299,6 +344,7 @@ async def slack_stop_in_flight(
                     unlink_queued_temp_paths(item[2])
                 except Exception:
                     logger.warning("stop hold: a reset entry's files were kept", exc_info=True)
+            _unmark_dropped(orch, [*gone_q, *gone_p])
         # A reset drops at least what a soft stop would: the presser's entries an
         # earlier overlapping Stop detached too.
         if owner is not None and upto >= 0:
@@ -414,7 +460,8 @@ async def _mark_queued(orch: GatewayOrchestrator, channel: str, msg_ts: str) -> 
     """Put the ⏳ reaction on a message that waits behind a running turn.
 
     Cosmetic: the message is queued either way. ``_dispatch_queued`` takes the
-    reaction off when the message's own turn starts.
+    reaction off when the message's own turn starts, ``_unmark_dropped`` when a
+    stop drops it.
     """
     if orch.slack and not code_channel_no_reactions(channel):
         try:
@@ -442,18 +489,21 @@ _NOTICE_PREVIEW_CHARS = 80
 _SLACK_MARKUP = re.compile(r"<([^<>]*)>")
 
 
-def _notice_channel(orch: GatewayOrchestrator, channel: str) -> str:
-    """Where the message was sent, in words: a tracked channel's saved name, else generic."""
+def _notice_channel(orch: GatewayOrchestrator, channel: str) -> tuple[str, str, str]:
+    """Where the message was sent, as (words, copy kind, saved name).
+
+    The words name a tracked channel by its saved name, else stay generic.
+    """
     if channel.startswith("D"):
-        return "a direct message"
+        return "a direct message", "dm", ""
     cfg = getattr(orch, "_cfg", None)
     tracked = getattr(getattr(cfg, "slack", None), "tracking_channels", None) or []
     for entry in tracked:
         if isinstance(entry, dict) and entry.get("channel_id") == channel:
             name = str(entry.get("name") or "").strip().lstrip("#")
             if name:
-                return f"#{name}"
-    return "a Slack channel"
+                return f"#{name}", "named", name
+    return "a Slack channel", "channel", ""
 
 
 def _unmark(match: re.Match[str]) -> str:
@@ -467,18 +517,21 @@ def _unmark(match: re.Match[str]) -> str:
     return label or target
 
 
-def _notice_subject(kwargs: dict) -> str:
-    """What was sent, in words: the start of its text, else the kind of attachment."""
+def _notice_subject(kwargs: dict) -> tuple[str, str, str]:
+    """What was sent, as (words, copy kind, quoted text).
+
+    The words quote the start of its text, else name the kind of attachment.
+    """
     text = " ".join(_SLACK_MARKUP.sub(_unmark, str(kwargs.get("spool_text") or "")).split())
     if text:
         if len(text) > _NOTICE_PREVIEW_CHARS:
             text = text[:_NOTICE_PREVIEW_CHARS].rstrip() + "..."
-        return f'your message "{text}"'
+        return f'your message "{text}"', "text", text
     if int(kwargs.get("spool_voice_memos") or 0) > 0:
-        return "a voice memo"
+        return "a voice memo", "voice_memo", ""
     if int(kwargs.get("spool_attachments") or 0) > 0:
-        return "an attachment"
-    return "a message"
+        return "an attachment", "attachment", ""
+    return "a message", "message", ""
 
 
 def give_up_held_slack_work(orch: GatewayOrchestrator) -> int:
@@ -512,10 +565,11 @@ def notify_slack_undelivered(
     """Tell the owner one Slack message was not delivered because Slack did not reconnect.
 
     One dashboard notification (``dashboard_state.notify``) naming the channel
-    in words and what was sent (:func:`_notice_subject`). Used by
-    :func:`give_up_held_slack_work` for held messages, and by the router for an
-    attachment message a failed reconnect left with no client to fetch its
-    files with.
+    in words and what was sent (:func:`_notice_subject`), with the dashboard
+    copy for that kind of message and of place, so the bell reads it in the
+    dashboard's language. Used by :func:`give_up_held_slack_work` for held
+    messages, and by the router for an attachment message a failed reconnect
+    left with no client to fetch its files with.
     """
     channel = str(kwargs.get("channel", "") or "")
     logger.warning("Slack did not reconnect: message %s in %s was not delivered", msg_ts, channel)
@@ -523,15 +577,18 @@ def notify_slack_undelivered(
     if state is None:
         return
     try:
+        subject, subject_kind, text = _notice_subject(kwargs)
+        place, place_kind, name = _notice_channel(orch, channel)
+        params = {key: value for key, value in (("text", text), ("channel", name)) if value}
         state.notify(
             "agent",
             "Slack: message not delivered",
             (
-                f"Slack did not reconnect, so {_notice_subject(kwargs)} in "
-                f"{_notice_channel(orch, channel)} was not delivered to the agent. "
-                "Reconnect Slack in Settings, then send it again."
+                f"Reconnect Slack in Settings, then send it again: {subject} in {place} "
+                "was not delivered to the agent."
             ),
             meta={"channel": channel, "msg_ts": msg_ts, "session_key": session_key},
+            i18n={"id": f"slack_undelivered_{subject_kind}_{place_kind}", "params": params},
         )
     except Exception:
         logger.warning("Could not post the Slack undelivered notice", exc_info=True)
@@ -672,12 +729,24 @@ async def _dispatch_queued(
         getattr(getattr(slack_cfg(orch), "messaging", None), "use_transport", False) is True
         and _activation != ACTIVATION_REVIEW
     )
-    # This entry's own files, never the ones of the message whose task queued it,
-    # and no steer: it was queued, and that message's ts is not this entry's.
+    # This entry's own files, sender name and addressing, never those of the message whose
+    # task queued it, and no steer: it was queued, and that message's ts is not this entry's.
     set_linked_thread_files(kwargs.get("image_temp_paths") or [])
     from kiro_crew.slack import midturn  # deferred: no name served through the facade
 
-    midturn.set_inbound(None)
+    _q_name = kwargs.get("user_display_name")
+    _q_name = _q_name if isinstance(_q_name, str) else ""
+    midturn.set_inbound(
+        midturn.Inbound(
+            msg_ts,
+            None,
+            False,
+            thread_ts or "",
+            _q_sender,
+            _q_name,
+            kwargs.get("unaddressed") is True,
+        )
+    )
     try:
         if _use_transport:
             await handle_message_transport(
@@ -700,7 +769,7 @@ async def _dispatch_queued(
                 # startup, so reading it here would make settings-UI toggle saves
                 # silently inert until restart.
                 reactions_enabled=KiroCrewConfig.load().slack.reactions_enabled,
-                show_thinking=KiroCrewConfig.load().slack.show_thinking,
+                show_thinking=KiroCrewConfig.load().slack_show_thinking(channel),
                 consolidator=orch.consolidator,
                 user_display_name=kwargs.get("user_display_name"),
                 # Live gateway state for the session-directive consumer (a

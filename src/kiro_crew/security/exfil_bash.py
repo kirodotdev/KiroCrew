@@ -46,8 +46,8 @@ from .shell_commands import read_commands as _read_commands
 # that does NOT interpret a leading `@` as a file reference, so `--data-raw @x`
 # posts the literal string `@x` (never reads a file) — including it would only
 # add false positives. Multipart uploads use a glob (`-F *=@`) so ANY field name
-# matches, not just a field literally named `file` (`curl -F x=@secret` exfils
-# just as well).
+# matches (`curl -F x=@secret` exfils just as well). A glob holding a capital
+# keeps its case: `-f` is curl's `--fail` and gh's plain-text field.
 _BASH_EXFIL_PATTERNS: list[str] = [
     "-d @",  # curl POST body read from a local file (space + `=` separators)
     "-d@",
@@ -150,7 +150,7 @@ _DATA_EXFIL_FILE_BODY_RULE = "data-exfil-curl-file-body"
 #: gate's regex tier matches it as plain text, so a `curl --data-binary @` written
 #: inside a search PATTERN is refused there even though no curl runs. The same
 #: inert-line carve-out that relaxes the substring tier below is wired onto this
-#: pattern in ``deny_gate`` (see ``_file_body_narrows``), keyed off this string.
+#: pattern in ``deny_gate_narrowing`` (see ``_file_body_narrows``), keyed off this string.
 _FILE_BODY_PATTERN = next(
     rule.pattern for rule in BUILTIN_DENIED_RULES if rule.id == _DATA_EXFIL_FILE_BODY_RULE
 )
@@ -370,9 +370,10 @@ def audit_bash_exfiltration(
 
     Every branch carries the id of the catalog rule it enforces, so *enabled_ids*
     lets the caller honour an operator opt-out: a branch whose rule the operator
-    disabled is skipped. ``None`` (the default) means ALL enabled — fail-closed,
-    which is what keeps the callers that hold no effective set (cron command
-    vetting, computer-use input vetting) at full strength without a change.
+    disabled is skipped. Every built-in row ships off, so each enforcing caller
+    (the hook gate, cron command vetting, computer-use input vetting) passes the
+    rule ids its resolved effective set turns on. ``None`` (the default) means ALL
+    enabled: the catalog's own reading of a command, not what any gate enforces.
     """
     lower = command.lower()
 
@@ -395,7 +396,7 @@ def audit_bash_exfiltration(
         pat = pattern.lower()
         reason = f"Blocked: command matches data-exfiltration pattern '{pattern}'"
         if "*" in pat:
-            if fnmatch.fnmatch(lower, f"*{pat}*"):
+            if fnmatch.fnmatchcase(lower if pattern.islower() else command, f"*{pattern}*"):
                 return _exfil_denial(reason, rule_id, command, None)
         elif pat in lower:
             # Fail-closed denial, except an inert `date`/`grep` command (computed

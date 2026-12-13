@@ -6,6 +6,9 @@
 export interface StatusData {
   uptime: string
   start_time?: number
+  /** The gateway's epoch second as the WebSocket frame was built
+   *  (`utils/serverClock.ts`). Absent from `/api/status`. */
+  server_now?: number
   sessions: number
   messages: number
   /**
@@ -152,6 +155,19 @@ export interface StatusData {
   update_required?: boolean
   /** The floor that made the update mandatory (bare release, '' when none). */
   update_min_version?: string
+  /**
+   * The administrator's floor (`updates.min_version`) binds this install,
+   * whatever the feed floor says. Only an explicit `false` lets a required
+   * prompt be closed: absent (an older gateway) reads as binding.
+   */
+  update_required_by_policy?: boolean
+  /**
+   * A container only: the newer image the gateway confirmed can be pulled, and
+   * the command that pulls it ('' elsewhere). A container reports no update of
+   * its own, so these are what the mandatory prompt offers there.
+   */
+  update_image_version?: string
+  update_image_command?: string
   /**
    * "Update ready, restart to use it": a new version is installed beside the
    * running one (`staged`, `installed`), or the served bundle is gone
@@ -312,8 +328,13 @@ export interface UpdateCheckResult {
   image_release_notes_url?: string
   remediation?: { kind?: string; message?: string; command?: string } | null
   current_version?: string
-  auto_update?: boolean
-  /** Whether config.local.json sets `auto_update`, so the switch cannot change it. */
+  overnight_update?: boolean
+  /** When the next overnight update runs (ISO 8601 with offset), and in which zone. */
+  overnight_update_next_at?: string
+  overnight_update_tz?: string
+  /** Whether the overnight update can bring an update in on this install. */
+  overnight_update_applies?: boolean
+  /** Whether config.local.json sets `overnight_update`, so the switch cannot change it. */
   overlay_override?: boolean
   /** Whose entry that is: the person's own (`user`) or a policy an edition enforces (`policy`). */
   overlay_source?: 'user' | 'policy' | null

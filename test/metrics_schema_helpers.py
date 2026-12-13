@@ -78,6 +78,7 @@ DECLARING_MODULES = (
     "kiro_crew.metrics.process_gauges",
     "kiro_crew.metrics.chat_runtime_share",
     "kiro_crew.milestones",
+    "kiro_crew.feature_days",
 )
 
 #: Emit wrappers that take ``(name, attrs)`` and pass no ``unit``. Pinned by
@@ -148,10 +149,22 @@ def _temporality(kind: str) -> str:
 # -- source access ------------------------------------------------------------
 
 
-@functools.lru_cache(maxsize=None)
+#: The files parsed by the :func:`emit_sites` scan running now, by path, else None.
+#: One scan follows helper calls into the same files many times, so each is parsed once
+#: per scan. The trees go when the scan returns: a module-level memo kept every parsed
+#: file alive for the rest of the xdist worker, and every later full collection walked it.
+_trees_this_scan: Optional[Dict[str, Tuple[str, ast.Module]]] = None
+
+
 def _parse(path: str) -> Tuple[str, ast.Module]:
+    trees = _trees_this_scan
+    if trees is not None and path in trees:
+        return trees[path]
     text = Path(path).read_text(encoding="utf-8")
-    return text, ast.parse(text)
+    parsed = (text, ast.parse(text))
+    if trees is not None:
+        trees[path] = parsed
+    return parsed
 
 
 def _module_name(path: Path) -> str:
@@ -614,6 +627,15 @@ def _merge_shapes(
 
 def emit_sites(names: Iterable[str]) -> Dict[str, List[EmitSite]]:
     """Every emit site the scan finds for each of *names*."""
+    global _trees_this_scan
+    _trees_this_scan = {}
+    try:
+        return _scan_emit_sites(names)
+    finally:
+        _trees_this_scan = None
+
+
+def _scan_emit_sites(names: Iterable[str]) -> Dict[str, List[EmitSite]]:
     wanted = set(names)
     declared = declared_names()
     by_constant = {

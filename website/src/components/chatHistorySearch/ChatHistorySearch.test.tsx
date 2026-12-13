@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { renderWithProviders } from '../../test/helpers'
@@ -30,6 +30,8 @@ vi.mock('../../api/client', async (importOriginal) => {
   }
 })
 
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../../hooks/useEscapeLayer'
+import { escapeFromOpenMenu } from '../chat-input/escapeOwners'
 import { fmtDate } from '../../i18n/format'
 import { installHighlightApiStub, registeredRanges } from '../../test/highlightApiStub'
 import { SEARCH_HL_MATCH } from '../../utils/domHighlight'
@@ -110,6 +112,19 @@ describe('ChatHistorySearch', () => {
     expect(mocks.chatHistorySearch).toHaveBeenCalledWith('chat-7', expect.objectContaining({ q: 'plum' }), expect.anything())
   })
 
+  it('draws the spans the gateway sent, not the words that were typed', async () => {
+    mocks.chatHistorySearch.mockResolvedValue({
+      hits: [{ index: 3, role: 'user', ts: '2026-11-18T09:00:00Z', mid: 'm-3', snippet: 'git push --force to main', marks: [[9, 16]] }],
+      next_before: null,
+      total: 5,
+    })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: '--force' } })
+
+    const [option] = await screen.findAllByRole('option')
+    expect([...option.querySelectorAll('.text-accent.font-medium')].map(n => n.textContent)).toEqual(['--force'])
+  })
+
   it('lists one type from its entry, under that tab', async () => {
     open()
     fireEvent.click(screen.getByRole('button', { name: 'Images' }))
@@ -166,6 +181,49 @@ describe('ChatHistorySearch', () => {
     ))
     fireEvent.click(screen.getByRole('button', { name: 'Show every day' }))
     expect(await screen.findByTestId('chat-history-entries')).toBeInTheDocument()
+  })
+
+  it('shows the results, not the calendar, when a query is typed while the calendar is open', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    expect(await screen.findByTestId('chat-history-calendar')).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    expect(await screen.findAllByRole('option')).toHaveLength(2)
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+  })
+
+  it('opens the calendar from the Date entry again after a query was typed and cleared', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+
+    expect(await screen.findByTestId('chat-history-entries')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    expect(await screen.findByTestId('chat-history-calendar')).toBeInTheDocument()
+  })
+
+  it('keeps the chosen day on screen as a chip and toggles it off, with the query typed after it', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    const label = NOW.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+    fireEvent.click(await screen.findByRole('gridcell', { name: label }))
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenLastCalledWith(
+      'chat-7',
+      expect.objectContaining({ q: 'plum', since: dayEpoch(dayKey(NOW)), until: dayEpoch(dayKey(NOW), 1) }),
+      expect.anything(),
+    ))
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show every day' }))
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenLastCalledWith(
+      'chat-7', expect.objectContaining({ q: 'plum', since: undefined, until: undefined }), expect.anything(),
+    ))
   })
 
   it('previews a hit in the panel with the rows around it and reads more on request', async () => {
@@ -512,6 +570,54 @@ describe('ChatHistorySearch', () => {
     view.unmount()
     renderWithProviders(<ChatHistorySearch slotKey="chat-7" onClose={vi.fn()} escapeOwner={false} />)
     expect(screen.getByTestId('chat-history-search')).not.toHaveAttribute('data-escape-owner')
+  })
+
+  it('keeps the panel open on the Escape that cancels an IME composition, then closes on a plain Escape', () => {
+    const { onClose, input } = open()
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229, isComposing: true })
+    expect(onClose).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes on an Escape pressed on another control while a layer above yields it to the panel (#25202)', () => {
+    // A redaction card or the session control popover: it yields a press from
+    // inside an Escape owner, which ends the stack walk before the find's layer.
+    const above = vi.fn((e: KeyboardEvent) => (escapeFromOpenMenu(e) ? 'yield' as const : 'pass' as const))
+    const layer = renderHook(() => useEscapeLayer(true, above, ESCAPE_PRIORITY.flyout))
+    const { onClose } = open()
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    cancel.focus()
+    expect(fireEvent.keyDown(cancel, { key: 'Escape' })).toBe(false)
+    expect(above).toHaveBeenCalledTimes(1)
+    expect(onClose).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Images' }), { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(2)
+    layer.unmount()
+  })
+
+  it('leaves an Escape that a control inside the panel claimed', () => {
+    const { onClose } = open()
+    const images = screen.getByRole('button', { name: 'Images' })
+    images.addEventListener('keydown', e => e.preventDefault())
+    fireEvent.keyDown(images, { key: 'Escape' })
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it('consumes a plain Escape so the browser and the host do not act on it too', () => {
+    const { onClose, input } = open()
+    expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(false)
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not move the highlighted hit on an arrow key that belongs to an IME composition', async () => {
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await screen.findAllByRole('option')
+    fireEvent.keyDown(input, { key: 'ArrowDown', keyCode: 229, isComposing: true })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByText('before it')).toBeInTheDocument()
+    expect(mocks.chatHistoryAround.mock.calls[0][4]).toBe('m-40')
   })
 
   it('does not open a hit on the Enter that commits an IME composition', async () => {

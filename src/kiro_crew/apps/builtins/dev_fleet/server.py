@@ -45,6 +45,7 @@ from kiro_crew.apps.builtins.dev_fleet import (
     pointer_broker,
     repository,
     runtime,
+    service_manager,
     worktree_ops,
 )
 from kiro_crew.config.loader import KiroCrewConfig
@@ -235,10 +236,10 @@ def create_app() -> web.Application:
     app.router.add_post("/api/pod/provision", http_api.api_dev_fleet_pod_provision)
     app.router.add_post("/api/pod/provision/dismiss", http_api.api_dev_fleet_pod_provision_dismiss)
     app.router.add_post("/api/rebase", http_api.api_dev_fleet_rebase)
-    # NOT here: /api/make-live and /api/restart-gateway. Both touch the live-target
-    # pointer (or its cutover latch), which this sandboxed backend must never reach —
-    # they are served by the GATEWAY process under /api/apps/dev-fleet/ (see
-    # gateway_routes.py), authorised by the dashboard owner's own request.
+    # NOT here: Make live and Restart. Both reach the live-target pointer or the
+    # gateway's own process, which this sandboxed backend must never reach: the page
+    # calls the gateway's core routes (``POST /api/gateway/live-target/cutover``,
+    # ``POST /api/restart``) with the dashboard owner's own session.
     app.on_startup.append(dev_fleet_startup)
     app.on_cleanup.append(dev_fleet_cleanup)
     return app
@@ -261,7 +262,8 @@ def main() -> int:
     """
     boot_platform(KiroCrewConfig.load())
     # This process is the SANDBOXED backend: the live-target pointer is masked from
-    # it, so every pointer-derived read goes to the gateway's broker route. The
+    # it, so every pointer-derived read goes to the gateway's pointer route
+    # (``GET /api/gateway/live-target``), and every removal lease to its lease route. The
     # gateway origin arrives from apps/backend.py; the app secret is the same
     # material the HMAC middleware verifies proxied requests with. Installed before
     # the app is built so the first fleet refresh already reads through the broker.
@@ -289,6 +291,27 @@ def main() -> int:
         live.install_removal_lease_client(pointer_broker.unconfigured_lease_client(reason))
     app = create_app()
     if broker is not None:
+        # The service-manager reads and pinned teardowns go to the gateway too
+        # (``service_manager``). Installed on the server's own loop, where the
+        # broker's HTTP session lives; executor threads hand each call to it. Until
+        # then a call is refused, never run in this sandbox.
+        service_manager.install_relay(
+            service_manager.unconfigured_relay("the Dev Fleet backend is still starting")
+        )
+
+        # The gateway's own service state (Restart, Make live, the restart handshake)
+        # comes from its pointer read too, for the same reason.
+        service_manager.install_gateway_facts(broker.service_facts)
+
+        async def _install_relay(_app: web.Application) -> None:
+            assert broker is not None
+            service_manager.install_relay(
+                service_manager.thread_relay(broker.pod_relay, asyncio.get_running_loop())
+            )
+
+        # First, so the fleet refresher the startup hook launches already reads through it.
+        app.on_startup.insert(0, _install_relay)
+
         # Closed inside the server's own loop at shutdown (the session was created
         # there), so no unclosed-session warning and no second event loop.
         async def _close_broker(_app: web.Application) -> None:
@@ -305,6 +328,8 @@ def main() -> int:
         # and must not outlive the server it was installed for.
         live.install_pointer_provider(None)
         live.install_removal_lease_client(None)
+        service_manager.install_relay(None)
+        service_manager.install_gateway_facts(None)
     return 0
 
 

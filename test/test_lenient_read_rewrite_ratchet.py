@@ -16,8 +16,7 @@ The strict idiom is a ``*_for_update`` reader where only a
 MISSING file reads as empty and any other read error propagates, so the mutation
 is abandoned (``mcp_quarantine._load_for_update``,
 ``config.loader_document.read_config_for_update``,
-``aws_control`` ``backup_parts.state._read_state_for_update``,
-``ops_mission_control`` ``ledger.read_entries_for_update``). This test stops new
+``aws_control`` ``backup_parts.state._read_state_for_update``). This test stops new
 instances of the shape from landing.
 
 What is flagged, found through ``ast``:
@@ -76,7 +75,6 @@ _WRITER = re.compile(r"^_?(?:atomic_)?(?:write|save|persist|dump)(?!s$)")
 _EMPTY_CALLS = frozenset({"dict", "list", "set", "tuple"})
 _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 
-_UNAUDITED = "matches the shape; not audited"
 _PRESERVES = "an unreadable store is copied aside by _preserve_if_unreadable before the write"
 _FOUND_ONLY = (
     "writes only after changing an entry the read found, so an unreadable store writes nothing"
@@ -88,10 +86,6 @@ _FOUND_ONLY = (
 _KNOWN: dict[str, str] = {
     "kiro_crew/apps/backend_runtime/pidfile.py::_forget_app_pid": _FOUND_ONLY,
     "kiro_crew/apps/backend_runtime/pidfile.py::_forget_app_pid_if": _FOUND_ONLY,
-    "kiro_crew/apps/builtins/ops_mission_control/backend/ledger_index.py::import_pending": (
-        "union write: an empty base re-checks ids on the next import (see _read_cursor)"
-    ),
-    "kiro_crew/apps/builtins/spec_builder/backend/repository.py::_forget_deleted": _UNAUDITED,
     "kiro_crew/apps/dependency_ledger.py::record_uninstall": _FOUND_ONLY,
     "kiro_crew/apps/dev_mode.py::remove_dev_app": _FOUND_ONLY,
     "kiro_crew/autonudge_selfarm.py::forget_self_arm": _FOUND_ONLY,
@@ -117,10 +111,6 @@ _KNOWN: dict[str, str] = {
     "kiro_crew/irq.py::run.persist": "load_state documents a lost state as one duplicate wake",
     "kiro_crew/ledger_wake.py::forget_items": "_read_rate documents a lost map as one extra wake",
     "kiro_crew/ledger_wake.py::note_wake": "_read_rate documents a lost map as one extra wake",
-    "kiro_crew/mate_tool_access.py::bind_card": _FOUND_ONLY,
-    "kiro_crew/mate_tool_access.py::release_offer": _FOUND_ONLY,
-    "kiro_crew/mate_tool_access.py::settle": _FOUND_ONLY,
-    "kiro_crew/mate_tool_access.py::take_held": _FOUND_ONLY,
 }
 
 
@@ -395,14 +385,9 @@ def test_every_known_site_still_matches() -> None:
 
 def test_the_scan_still_sees_the_real_lenient_readers() -> None:
     modules, _ = _src_scan()
-    for module, reader in (
-        ("kiro_crew.apps.builtins.ops_mission_control.backend.ledger", "read_entries"),
-        ("kiro_crew.aws_consent", "_read_all"),
-        ("kiro_crew.mate_tool_access", "_read"),
-    ):
+    for module, reader in (("kiro_crew.aws_consent", "_read_all"),):
         assert reader in modules[module].readers, f"the scan no longer sees {module}.{reader}"
     for module, reader in (
-        ("kiro_crew.apps.builtins.ops_mission_control.backend.ledger", "read_entries_for_update"),
         (
             "kiro_crew.apps.builtins.aws_control.backend.backup_parts.state",
             "_read_state_for_update",

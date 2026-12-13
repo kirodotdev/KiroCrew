@@ -28,6 +28,7 @@ def _governance_denial(
     raw_params: dict | None = None,
     diff_path: str = "",
     mcp_ref: str = "",
+    mcp_identity_trusted: bool = False,
     extra_titles: tuple[str, ...] = (),
     alias_groups: tuple[tuple[str, ...], ...] = (),
     deny_aliases: tuple[str, ...] = (),
@@ -57,6 +58,8 @@ def _governance_denial(
     display title. It is passed as a reference rather than folded into
     *tool_name* because the title grammar cannot encode every identity; both are
     empty for a non-MCP call with no title, which governs nothing.
+    *mcp_identity_trusted* is ``gate_decision``'s: the identity behind *mcp_ref*
+    came from a provenance-verified source (``ToolCall.identity_trusted``).
 
     *diff_path* is the diff content block's path for an edit-kind call; it joins
     the ``filesystem.write`` target set the gate classifies
@@ -100,6 +103,7 @@ def _governance_denial(
             raw_params=raw_params,
             diff_path=diff_path,
             mcp_ref=mcp_ref,
+            mcp_identity_trusted=mcp_identity_trusted,
             extra_titles=extra_titles,
             alias_groups=alias_groups,
             deny_aliases=deny_aliases,

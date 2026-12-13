@@ -464,7 +464,11 @@ def test_the_unbrokered_project_agent_state_is_reported_above_debug(tmp_path, ca
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="kiro_crew.mcp_gateway.session_servers"):
         assert [e["name"] for e in pooled_session_servers(overlay, "kirocrew")] == ["pooled"]
-    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING] == []
+    assert [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.mcp_gateway.session_servers" and r.levelno >= logging.WARNING
+    ] == []
 
 
 def test_a_differing_stem_markdown_file_does_not_hide_a_json_project_agent(tmp_path):

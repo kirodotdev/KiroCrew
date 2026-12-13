@@ -8,6 +8,13 @@ outside the pooling budget.
 
 ## The config surface
 
+- **Defaults since 0.15.0.** `mcp_gateway.enabled` is on, the gateway start stubs
+  every undecided stdio server through `stub_overrides`
+  (`mcp_gateway/auto_share.py`, `mcp-shareability.md` "Auto-share at gateway
+  start"), and the gateway start records each launch with no review (sharing has
+  no approval step). So the broker runs on a default install with stdio servers,
+  and a shared backend runs a launch outside the session sandbox that nobody
+  looked at. The two decisions below stay separate; only their defaults moved.
 - **`mcp_gateway.stub_servers`** — the stub ROSTER, empty by default. Routing is what
   interposes a stub, so this is the per-server decision and the only thing that can
   grant MCP Apps for that server. It is a layer an edition can own: a distribution
@@ -56,9 +63,10 @@ name gatewayd can route a callback back to. Poolability is a **resource** decisi
 may several connections share one backend process. Welding them together has three
 consequences:
 
-- **MCP Apps require the stub.** The render and callback paths live behind it, so a
-  server with no stub cannot host an MCP App at all, however the MCP Apps switch is
-  set.
+- **MCP Apps require the stub.** The gateway's render and callback paths live behind
+  it, so on kiro-cli a server with no stub cannot host an MCP App at all, however the
+  MCP Apps switch is set. On KAS the engine renders apps for the servers it connects
+  itself with no stub (`acp/kas_mcp_apps.py`).
 - **A grant has to be per server.** A single global switch either stubs everything or
   nothing, and neither answers "MCP Apps for this one server".
 - **Wanting isolation must not cost the feature.** An operator who deliberately keeps

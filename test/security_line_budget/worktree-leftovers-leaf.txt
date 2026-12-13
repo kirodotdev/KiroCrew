@@ -1,0 +1,2 @@
++14
+The worktree-leftovers leaf on the write-protected floor in paths_lists: a receipt there authorizes the worktree route to delete the directory at a derived path, so an agent must not be able to write one.

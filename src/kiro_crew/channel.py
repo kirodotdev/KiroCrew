@@ -26,6 +26,9 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText, continue_timed
 from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_account_check import session_after_account_check
+from kiro_crew.channel_dispatch_verbs import (  # noqa: F401 - re-exported
+    CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS,
+)
 from kiro_crew.channel_shell_base import _offerable_base_binary
 from kiro_crew.channel_spec_hooks import pre_tool_refusal, turn_spec
 from kiro_crew.config import KiroCrewConfig, live
@@ -84,47 +87,8 @@ _MAX_A2A_EXCHANGES = 3
 # guaranteeing subscribe() can never park indefinitely.
 _INBOX_POLL_SECS = 1.0
 
-# The dispatch verbs: a channel agent may not START work that outlives its own
-# confined turn.  Every verb here creates or drives an execution context the
-# channel agent does not itself occupy, and that context is NOT confined -- a
-# spawned descendant's session key is ``subagent:<id>``, so a containment check
-# keyed on a ``channel:`` identity does not recognise the descendant, and the
-# descendant holds the full default toolset including every name in the list
-# below.  The verbs are therefore refused at the channel agent's OWN hop, where
-# its ``channel:`` identity is the one thing already verified.
-#
-# Per verb: ``spawn_run`` and ``spawn_sub_agents`` create a descendant outright;
-# ``spawn_continue`` dispatches a fresh task into an existing run's
-# conversation; ``spawn_steer`` injects text a running descendant executes as
-# part of its turn; ``workflow_run`` and ``workflow_rerun_subtree`` run an
-# orchestration of agents, and ``workflow_author`` exists only to feed them;
-# ``task_run`` starts the autonomous task runner; ``register_hook`` opens a
-# dedicated session an external POST drives; ``pod_up`` boots a preview gateway;
-# the restart, API and provision verbs restart it, drive it and build it.
-#
-# The observe-and-tear-down verbs are deliberately ABSENT, and their absence is
-# the qualifier this invariant needs rather than an omission: ``spawn_list``,
-# ``spawn_status``, ``spawn_release``, ``workflow_status``, ``workflow_result``,
-# ``workflow_list``, ``workflow_cancel``, ``workflow_library_list``,
-# ``pod_ls``, ``pod_status``, ``pod_provision_status`` and ``pod_down`` read or
-# end a context that already exists and start no turn.  ``spawn_status`` returns
-# a retained transcript, so how widely that read is scoped is a question about
-# read scope and not about this boundary.
-CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS: tuple[str, ...] = (
-    "spawn_run",
-    "spawn_sub_agents",
-    "spawn_continue",
-    "spawn_steer",
-    "workflow_run",
-    "workflow_author",
-    "workflow_rerun_subtree",
-    "task_run",
-    "register_hook",
-    "pod_up",
-    "pod_restart",
-    "pod_api",
-    "pod_provision_start",
-)
+# The dispatch verbs live in ``channel_dispatch_verbs`` (a leaf the core server's
+# containment gate reads without this module); re-exported here.
 
 # Direct-to-user messaging tools a channel agent may never invoke — channel
 # agents communicate exclusively through channel posts.  send_notification
@@ -1539,7 +1503,7 @@ async def _stream_task(
                 # (``mate_held_rules``), or a call only a person may approve
                 # (``person_ask``): neither YOLO, channel trust nor a trusted
                 # command answers a call it covers; it reaches the card.
-                _web_held = bool(await person_ask.held_phrases(event))
+                _web_held = bool(await person_ask.held_phrases(event, soft_confirm=not _yolo))
                 _held = (
                     bool(
                         await asyncio.to_thread(
@@ -1596,6 +1560,7 @@ async def _stream_task(
                 _cmd = (
                     extract_bash_command(event.tool_input) if _is_shell and event.tool_input else ""
                 )
+                _no_profile = getattr(event, "shell_loads_no_profile", False) is True
                 # Non-None past this block only for a matched grant that was declined.
                 _ng_refusal: name_grant.Refusal | None = None
                 if (agent._trusted_commands or agent._trusted_bases) and _cmd and not _held:
@@ -1610,13 +1575,12 @@ async def _stream_task(
                         # trusted patterns): a refusal does not reject — the
                         # request falls through to the interactive card below,
                         # where the human decides on this specific command.
-                        # Check the COMMAND THE GRANT MATCHED (_cmd, from
-                        # extract_bash_command) rather than re-deriving it
-                        # from the event: event.shell_command returns None
-                        # for raw non-JSON tool_input, and a None command
-                        # would make the check vouch for nothing while the
-                        # tier still auto-approves.
-                        _ng_refusal = await name_grant.refusal_for_command_off_loop(_cmd)
+                        # Check the COMMAND THE GRANT MATCHED (_cmd): the
+                        # event's shell_command is None for raw non-JSON
+                        # tool_input, which would vouch for nothing.
+                        _ng_refusal = await name_grant.refusal_for_command_off_loop(
+                            _cmd, shell_loads_no_profile=_no_profile
+                        )
                         if _ng_refusal is None:
                             # Audit BEFORE the wire call (approve_tool can raise);
                             # the definitive row follows below.
@@ -1767,12 +1731,13 @@ async def _stream_task(
                     continue
                 # A host refusing every name grant records a per-command tier that never
                 # auto-approves, so the card must not promise it. Read before the Future
-                # exists (a cancel would leak it); a failed read must not wedge the turn,
-                # and reads as refused, as a failed grant check declines.
+                # exists (a cancel would leak it); a failed read must not wedge the turn: refused.
                 try:
-                    _grants_refused = (
-                        _command_grantable
-                        and (await asyncio.to_thread(name_grant.environment_refusal)) is not None
+                    _grants_refused = _command_grantable and (
+                        await asyncio.to_thread(
+                            name_grant.environment_refusal, shell_loads_no_profile=_no_profile
+                        )
+                        is not None
                     )
                 except Exception:
                     logger.exception("name-grant environment check failed")
@@ -1851,15 +1816,14 @@ async def _stream_task(
                     decision = "approved"  # a denied ``trust`` press approves this tool only
 
                 if decision in ("approved", "trust") and _is_shell and _cmd:
-                    # A human read this exact command and said yes: record the
-                    # identity of the file behind each program name (same
-                    # witness the chat slot pins), so a later per-command
-                    # grant is honoured only while the same file answers to
-                    # the name. Pin BEFORE releasing execution: approving
-                    # first would let a self-replacing script swap the file
-                    # and get the replacement pinned. Runs off-loop (stats +
-                    # digests files).
-                    await asyncio.to_thread(name_grant.pin_human_approval, _cmd)
+                    # A human said yes to this exact command: pin the file behind
+                    # each program name (the chat slot's witness), so a later grant
+                    # holds only while the same file answers. Pin BEFORE releasing
+                    # execution (else a self-replacing script gets its replacement
+                    # pinned); off-loop, as it stats and digests files.
+                    await asyncio.to_thread(
+                        name_grant.pin_human_approval, _cmd, shell_loads_no_profile=_no_profile
+                    )
                 if decision in ("approved", "trust"):
                     # Audit BEFORE the wire call (approve_tool can raise); the
                     # definitive row follows below. A rejection is audited once.

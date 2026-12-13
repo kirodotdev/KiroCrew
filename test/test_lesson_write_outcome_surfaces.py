@@ -20,7 +20,7 @@ from lesson_write_outcome_helpers import (
 )
 
 from kiro_crew.history import ConversationLog
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN, github_classic
 from kiro_crew.testing.wait import await_until
 from kiro_crew.vector_memory import LessonWriteOutcome, LessonWriteResult
 
@@ -1114,11 +1114,9 @@ class TestASupersededRuleIsSanitizedBeforeItIsShown:
         assert "never commit" in removed_block, "the rule is redacted, not dropped"
 
     def test_the_cli_cannot_reassemble_a_credential_split_by_a_control_sequence(self, tmp_path):
-        """Pins the ORDER: strip control sequences first, then redact.
-
-        Redacting first leaves ``<head><CSI><rest>`` unmatched, and the strip
-        then REASSEMBLES the credential. Stripping can only join characters, never split.
-        """
+        """The rule is redacted with its control sequences in place, stripped, and
+        redacted again, so neither the stored spelling nor the printed one shows the
+        credential."""
         import argparse
         import io
         from contextlib import redirect_stdout
@@ -1149,6 +1147,87 @@ class TestASupersededRuleIsSanitizedBeforeItIsShown:
         removed_block = out[out.index("REMOVED") :]
         assert secret not in removed_block, "control stripping reassembled the credential"
         assert split not in removed_block, "the split credential was printed as stored"
+
+    def test_the_cli_masks_a_credential_between_control_codes_and_keeps_the_rule(self, tmp_path):
+        """Codes around a whole credential are stripped, the credential is masked, and
+        the words of the rule still print."""
+        import argparse
+        import io
+        from contextlib import redirect_stdout
+
+        from kiro_crew import cli_commands
+
+        secret = SAMPLE_SLACK_BOT_TOKEN
+        stored = f"never commit \x1b[31m{secret}\x1b[0m\x07 to the repository"
+        store = _store(tmp_path)
+        args = argparse.Namespace(
+            learn_action="add",
+            rule="during a release never commit a key to the repository and tell the lead",
+            category="tool",
+            negative=None,
+        )
+        with (
+            closing(store),
+            self._report_superseded(store, stored),
+            patch.object(cli_commands, "VectorMemoryStore", return_value=store),
+            patch.object(cli_commands, "LessonStore", return_value=MagicMock()),
+            patch.object(cli_commands.KiroCrewConfig, "load", return_value=MagicMock()),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                cli_commands._learn(args)
+            out = buf.getvalue()
+        removed_block = out[out.index("REMOVED") :]
+        assert "never commit [REDACTED: credential] to the repository" in removed_block
+        assert "\x1b" not in removed_block and "\x07" not in removed_block
+
+    @pytest.mark.parametrize(
+        ("code", "at", "withheld"),
+        [
+            ("\x9b0m", 10, False),
+            ("\x1b7", 10, False),
+            ("\x1bPq#0\x1b\\", 10, True),
+            ("\r", -12, True),
+        ],
+        ids=["csi-eight-bit", "save-cursor", "dcs", "carriage-return"],
+    )
+    def test_the_cli_shows_no_part_of_a_value_in_a_removed_rule_in_either_redaction_order(
+        self, tmp_path, code, at, withheld
+    ):
+        """Redacting before the strip and stripping before the redaction each read a
+        value the other can show part of, so a rule the two print differently is printed
+        as the tag alone."""
+        import argparse
+        import io
+        from contextlib import redirect_stdout
+
+        from kiro_crew import cli_commands
+
+        secret = SAMPLE_SLACK_BOT_TOKEN
+        stored = f"never commit {secret[:at]}{code}{secret[at:]} to the repository"
+        store = _store(tmp_path)
+        args = argparse.Namespace(
+            learn_action="add",
+            rule="during a release never commit a key to the repository and tell the lead",
+            category="tool",
+            negative=None,
+        )
+        with (
+            closing(store),
+            self._report_superseded(store, stored),
+            patch.object(cli_commands, "VectorMemoryStore", return_value=store),
+            patch.object(cli_commands, "LessonStore", return_value=MagicMock()),
+            patch.object(cli_commands.KiroCrewConfig, "load", return_value=MagicMock()),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                cli_commands._learn(args)
+            out = buf.getvalue()
+        removed_block = out[out.index("REMOVED") :]
+        assert "[REDACTED: credential]" in removed_block
+        assert ("never commit" not in removed_block) is withheld
+        assert secret[:at] not in removed_block
+        assert secret[at:] not in removed_block
 
     @pytest.mark.asyncio
     async def test_the_route_redacts_a_credential_in_a_removed_rule(self):

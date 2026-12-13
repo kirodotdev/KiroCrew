@@ -255,9 +255,13 @@ function FolderConfirmDialog({ fileCount, uri, onConfirm, onCancel, isPending }:
   )
 }
 
+// Read files listed before the "Show N more" toggle.
+const RECENT_READ_ROWS = 3
+
 export function FolderProgress({ sourceId }: { sourceId: string }) {
   const queryClient = useQueryClient()
   const wasScanning = useRef(false)
+  const [showAllRead, setShowAllRead] = useState(false)
   const { data } = useQuery({
     queryKey: ['source-files', sourceId],
     queryFn: () => knowledgeApi<SourceFilesResponse>(`/sources/${sourceId}/files`),
@@ -276,6 +280,9 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] })
+      // The row's counts come from the sources list, which does not poll while
+      // no source syncs, e.g. a retried file picked up by the watcher.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
     }
     wasScanning.current = !complete
   }, [data, queryClient])
@@ -284,14 +291,22 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/retry`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
+      // The row's failed count and indexed figure come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
+    },
   })
 
   const skipMutation = useMutation({
     mutationFn: (filePath: string) => knowledgeApi(`/sources/${sourceId}/files/skip`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_path: filePath })
     }),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['source-files', sourceId] })
+      // The row's failed count and indexed figure come from the sources list.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-sources'] })
+    },
   })
 
   if (!data || data.total === 0) return null
@@ -299,7 +314,11 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
   const pct = Math.round((data.done / data.total) * 100)
   const scanning = data.files.find(f => f.status === 'scanning')
   const failed = data.files.filter(f => f.status === 'failed')
-  const recentDone = data.files.filter(f => f.status === 'done').slice(0, 3)
+  // Every file the header counts as done, newest first. A deduped file was read
+  // too (its text lives in the copy it matched), so it gets a row like the rest.
+  const readFiles = data.files.filter(f => f.status === 'done' || f.status === 'deduped')
+  const hiddenRead = readFiles.length - RECENT_READ_ROWS
+  const shownRead = showAllRead ? readFiles : readFiles.slice(0, RECENT_READ_ROWS)
 
   return (
     <div className="border-t border-border mt-2 pt-2 space-y-1.5">
@@ -318,14 +337,22 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
           <span className="text-text truncate">{pathBasename(scanning.file_path)}</span>
         </div>
       )}
-      {/* Recent done */}
-      {recentDone.map(f => (
+      {/* Read files: the newest few, the rest behind a toggle that says how many */}
+      {shownRead.map(f => (
         <div key={f.file_path} className="flex items-center gap-1.5 text-[12px]">
           <CheckCircle size={11} className="text-ok" />
           <span className="text-muted truncate">{pathBasename(f.file_path)}</span>
-          <span className="text-[10px] text-muted ml-auto">{i18nT('pages.knowledge.sourcesList.items_count', { count: f.item_count, n: fmtNumber(f.item_count) })}</span>
+          {f.status === 'done' && <span className="text-[10px] text-muted ml-auto">{i18nT('pages.knowledge.sourcesList.items_count', { count: f.item_count, n: fmtNumber(f.item_count) })}</span>}
         </div>
       ))}
+      {hiddenRead > 0 && (
+        <Btn type="button" onClick={() => setShowAllRead(v => !v)} aria-expanded={showAllRead}
+          className="px-2 py-0.5 text-[11px]">
+          {showAllRead
+            ? i18nT('components.fileChangeChips.show_less')
+            : i18nT('components.fileChangeChips.show_more_count', { count: hiddenRead })}
+        </Btn>
+      )}
       {/* Failed files */}
       {failed.map(f => (
         <div key={f.file_path} className="flex items-center gap-1.5 text-[12px]">
@@ -336,6 +363,20 @@ export function FolderProgress({ sourceId }: { sourceId: string }) {
           <button onClick={() => skipMutation.mutate(f.file_path)} className="text-[10px] text-muted hover:underline">{i18nT('pages.knowledge.sourcesList.skip')}</button>
         </div>
       ))}
+      {/* No hand-off: the ignore-pattern box just above holds an unsaved
+          pattern draft, which navigating to the chat would discard. */}
+      {retryMutation.isError && (
+        <ErrorNotice
+          message={retryMutation.error?.message}
+          testId="source-file-retry-error"
+        />
+      )}
+      {skipMutation.isError && (
+        <ErrorNotice
+          message={skipMutation.error?.message}
+          testId="source-file-skip-error"
+        />
+      )}
     </div>
   )
 }
@@ -654,6 +695,9 @@ export default function SourcesList({ onIngest, uploadNamespace, setUploadNamesp
       queryClient.invalidateQueries({ queryKey: ['knowledge-items'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-graph'] })
       queryClient.invalidateQueries({ queryKey: ['knowledge-stats'] })
+      // An open file panel reads whether its file is a source under this prefix
+      // (useFileKnowledgeState), and that read never goes stale on its own.
+      queryClient.invalidateQueries({ queryKey: ['knowledge-config'] })
     },
   })
 

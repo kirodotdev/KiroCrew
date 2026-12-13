@@ -54,6 +54,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent import require_unchanged_derived_spec
 from kiro_crew.agent_sdk.backends import effort_config_option_levels, model_refusal_phrase
+from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -99,6 +100,72 @@ def _is_config_value_rejection(exc: AcpError, config_id: str, backend: str = "")
         or getattr(exc, "code", None) == _JSONRPC_INVALID_PARAMS
         or (bool(phrase) and phrase.lower() in lowered)
     )
+
+
+async def apply_effort_config_option(
+    session: Any,
+    level: str,
+    *,
+    backend: str,
+    advertised: list[str] | None,
+    require_exact: bool = False,
+) -> bool | None:
+    """Write an effort option, using the session's advertised vocabulary.
+
+    Live changes can step down on value refusal. Exact mode returns None when
+    the session does not offer the option or level, and False when an offered
+    level is refused or its readback differs. Transport failures propagate in
+    both modes.
+    """
+    option = effort_config_option_id(backend)
+    if not session.supports_config_option(option):
+        logger.debug("adapter exposes no %r config option; skipping effort push", option)
+        return None if require_exact else False
+    target = effort_config_option_value(backend, level, advertised)
+    if target != level:
+        logger.info("effort %r spelled %r on backend %s", level, target, backend)
+    if (advertised or require_exact) and target not in (advertised or []):
+        logger.info(
+            "effort %r is not advertised by backend %s; skipping effort push", level, backend
+        )
+        return None if require_exact else False
+    if require_exact:
+        ladder = [target]
+    elif target in EFFORT_LEVELS:
+        ladder = list(reversed(EFFORT_LEVELS[: EFFORT_LEVELS.index(target) + 1]))
+        if advertised:
+            ladder = [candidate for candidate in ladder if candidate in advertised]
+    else:
+        await session.set_config_option(option, target)
+        return True
+
+    last_exc: AcpError | None = None
+    for candidate in ladder:
+        try:
+            await session.set_config_option(option, candidate)
+        except AcpError as exc:
+            if "unknown config option" in str(exc).lower():
+                logger.debug("adapter rejected %r as unknown; skipping", option)
+                return False
+            if not _is_config_value_rejection(exc, option):
+                raise
+            last_exc = exc
+            continue
+        if candidate != target:
+            logger.info(
+                "CC effort %r unsupported by model %s — applied %r instead",
+                level,
+                session._model,
+                candidate,
+            )
+        return not require_exact or any(
+            item.get("id") == option and item.get("currentValue") == target
+            for item in session.config_options
+            if isinstance(item, dict)
+        )
+    if last_exc is not None and not require_exact:
+        raise last_exc
+    return False
 
 
 async def _push_model_via_effort_split(driver: Any, backend: str, model_id: str) -> str:
@@ -360,6 +427,9 @@ async def _persist_advertised_models_if_changed(self: AcpClient) -> None:
         return
     self._advertised_models_changed = False
     await asyncio.to_thread(model_registry.persist_advertised_models)
+    # Before the start can still be refused (opencode's hosted fall-back): the
+    # picker the refusal points at then lists what this session advertised.
+    model_registry.notify_advertised_models_changed()
 
 
 def available_models(self: AcpClient) -> list[dict[str, str]]:
@@ -1010,21 +1080,38 @@ def _store_session_config(self: AcpClient, resp: dict) -> None:
     raw_sdk_tasks.forget_tasks(self)
 
 
-def _handle_config_option_update(self: AcpClient, msg: JsonRpcMessage) -> None:
+def _handle_config_option_update(self: AcpClient, msg: JsonRpcMessage) -> bool:
     """Process a config_option_update session notification.
 
     ACP emits this when config changes (e.g. model switch rebuilds effort options).
     The payload is a full configOptions array that replaces the previous one.
+
+    A frame that names another session is not this session's configuration:
+    claude-agent-acp sends each subagent's options under the child's own
+    ``sessionId``, as a model-only list, and a ``session/load`` that failed
+    before its ``session/new`` fallback leaves frames naming the session that did
+    not load. The start and new-conversation drains pass frames here without a
+    native-child filter (the turn path filters first), so the check lives in the
+    handler every caller shares. A frame that names no session is still this one's.
+
+    Returns False for a frame it left alone because it names another session, so
+    the start's drain can still hand that report to the drift check; True otherwise.
     """
     params = msg.params or {}
+    frame_session = params.get("sessionId")
+    own = self._session_id
+    if isinstance(frame_session, str) and frame_session and own and frame_session != own:
+        logger.debug("ACP config options update for session %s ignored", frame_session)
+        return False
     update = params.get("update", {})
     if not isinstance(update, dict):
-        return
+        return True
     config_options = update.get("configOptions")
     if isinstance(config_options, list):
         self._acp_config_options = config_options
         logger.debug("ACP config options updated: %d entries", len(config_options))
         self._sync_effort_levels()
+    return True
 
 
 def _sync_effort_levels(self: AcpClient) -> None:

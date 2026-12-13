@@ -17,11 +17,16 @@ Tiers, first match wins
        verdict `full`)
     B  the map links it to a changed file reached by at most `narrow_reach_max`
        test files (for a file with a `functions` table, the test files that
-       ran the functions the diff touches: `ci_test_map.py`, "Function level")
-    C  the map links it to a changed file reached by more
+       ran the functions the diff touches: `ci_test_map.py`, "Function level"),
+       or to the backend of a built-in app a changed file is part of (below),
+       or it needs a module the diff adds that at most that many test files
+       need (`ci_test_map.py`, "An added module")
+    C  the map links it to a changed file reached by more, or it needs an
+       added module more need
     D  it names a changed module (`git grep`: the dotted name, or
        `from <package> import <leaf>` with any spacing, a wrapped import
-       confirmed by `ast`)
+       confirmed by `ast`), or the backend package of a built-in app a changed
+       file is part of
     E  it sits in the same folder as a changed file
     F  the bundle's `cochange` table links it to a changed file, or it is in the
        same package (`src/kiro_crew/<pkg>/...` vs `test_<pkg>*.py` or a `<pkg>/`
@@ -30,15 +35,28 @@ Tiers, first match wins
 
 The bundle is a schema-1 test map (`ci_test_map.py`), plain or gzip, as `build`
 or `bundle` writes it; `tests`, `files`, `functions` and `cochange` are the
-tables read. Missing data never makes a file skippable: with a table missing,
-the files that would be G are held in F instead, and so is every test file the
-`tests` table has no entry for, whose links the map cannot know (a file newer
-than the map, or one its run recorded no node from: the bundle's `unrecorded`
-table tells the two apart). Without `functions` (or with `--name-status`)
+tables read, and `import_edges` and `preloaded` for a module the diff adds.
+Missing data never makes a file skippable: with a table missing, the files that
+would be G are held in F instead, and so is every test file the `tests` table
+has no entry for, whose links the map cannot know (a file newer than the map,
+or one its run recorded no node from: the bundle's `unrecorded` table tells the
+two apart). Without `functions` (or with `--name-status`)
 every link is file-level. An optional `guard` table (`[test file]`,
 `leaf_test_scope.corpus_gates` run when the bundle was built) spares the live
 guard scan, which costs seconds; without it the scan runs. A test the diff adds
 or edits is tier A or a fall-back either way.
+
+A built-in app's backend
+------------------------
+A file under `src/kiro_crew/apps/builtins/<app>/backend/` links every test file
+the map ties to any file of that same `backend/`, as one changed file (B or C by
+the same reach), and the grep for D also looks for the package
+`kiro_crew.apps.builtins.<app>.backend`. A backend is one import unit: its
+package and its route facade import their parts, and a check the facade runs at
+import spans them, so a change to one part can fail every test that imports any
+of it. The map cannot show that: a module body runs once per worker, so only the
+first test to import it is credited, and a test that boots the dashboard reaches
+the backend through the app registry, by name.
 
 `scripts/ci_test_selection_rates.json` gives each tier an upper-95% bound on its
 diff-caused failure rate; a tier is skippable when that bound is below `y`.
@@ -49,7 +67,8 @@ The verdict (`--out`)
      "verdict": "select" | "full", "reason": str | null,
      "tiers": {"A": [test file, ...], ..., "G": [...]},
      "would_skip": [test file, ...], "would_run_share": float,
-     "covered": {status letter: rows, "added_test": test files},
+     "covered": {status letter: rows, "added_test": test files,
+                 "added_source": modules},
      "unknown": {"new": files, "never_runs": files, "held": files},
      "windows": {"verdict", "reason", "run": [test file, ...], "would_run_share"},
      "timings": {"load": s, "readers": s, "score": s, "modified_py": count}}
@@ -62,8 +81,9 @@ has none. Nothing reads them to decide anything.
 
 `covered` counts, by git status letter (`A` added, `D` deleted, `M` modified,
 `R` renamed), the changed docs and frontend paths whose readers took the place
-of a fall-back; it is empty when the diff has none and under `full`. A miss can
-then be split by the status that let the diff be narrowed.
+of a fall-back, and the test files and modules the diff adds; it is empty when
+the diff has none and under `full`. A miss can then be split by what let the
+diff be narrowed.
 
 `unknown` counts the test files of the checkout the map has no entry for: `new`
 since the map, `never_runs` for those its run recorded no node from, and `held`
@@ -105,6 +125,7 @@ import ci_test_data_readers as data_readers  # noqa: E402  (path set immediately
 import ci_test_map as ctm  # noqa: E402
 import ci_test_os_tables as ost  # noqa: E402
 import ci_test_selection_windows as windows  # noqa: E402
+import git_names  # noqa: E402
 
 SCHEMA = 1
 TIERS = ("A", "B", "C", "D", "E", "F", "G")
@@ -176,16 +197,14 @@ def check_tables(bundle: Mapping[str, Any]) -> None:
     unrecorded = bundle.get(ctm.UNRECORDED, [])
     if not isinstance(unrecorded, list) or not all(isinstance(t, str) for t in unrecorded):
         raise ValueError(f"bundle table `{ctm.UNRECORDED}` is not [test file]")
-
-
-def module_name(path: str) -> str | None:
-    """`src/kiro_crew/a/b.py` -> `kiro_crew.a.b`; test helpers import bare."""
-    if not path.endswith(".py"):
-        return None
-    stem = path[: -len(".py")].removesuffix("/__init__")
-    for prefix in ("src/", "test/"):
-        stem = stem.removeprefix(prefix)
-    return stem.replace("/", ".")
+    edges = bundle.get("import_edges", {})
+    if not isinstance(edges, dict) or not all(
+        isinstance(to, list) and all(isinstance(p, str) for p in to) for to in edges.values()
+    ):
+        raise ValueError("bundle table `import_edges` is not {file: [file]}")
+    preloaded = bundle.get("preloaded", [])
+    if not isinstance(preloaded, list) or not all(isinstance(p, str) for p in preloaded):
+        raise ValueError("bundle table `preloaded` is not [file]")
 
 
 def name_patterns(
@@ -225,6 +244,24 @@ def name_patterns(
     )
 
 
+def grep_rows(out: str) -> list[tuple[str, str]]:
+    """``git grep --null`` output as ``(path, line)`` rows.
+
+    A path ends at its NUL and is printed verbatim, so it can hold a newline or a
+    code point ``str.splitlines`` breaks at (U+2028). The line after it ends at a
+    newline and holds no NUL, since ``-I`` skips binary files. So the output is cut
+    at NULs, never into lines.
+    """
+    parts = out.split("\0")
+    rows = []
+    path = parts[0]
+    for part in parts[1:]:
+        line, _, next_path = part.partition("\n")
+        rows.append((path, line))
+        path = next_path
+    return rows
+
+
 def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None) -> set[str]:
     """Tracked files under the test paths that name one of `modules`.
 
@@ -252,7 +289,7 @@ def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None
     for parent in sorted(set(fixed) - set(names)):
         terms.append(["-e", parent, "--and", "-e", "import", "--and", "-e", "("])
         terms.append(["-e", parent, "--and", "-e", "\\"])
-    argv = ["git", "grep", "--null", "-I", "-F", *terms[0]]
+    argv = git_names.git_argv("grep", "--null", "-I", "-F", *terms[0])
     for term in terms[1:]:
         argv += ["--or", *term]
     done = subprocess.run(
@@ -262,13 +299,13 @@ def git_grep(modules: list[str], root: Path, within: Iterable[str] | None = None
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     )
     if done.returncode not in (0, 1):  # 1: no match
         raise subprocess.CalledProcessError(done.returncode, argv, done.stdout, done.stderr)
     hits: set[str] = set()
     continued: set[str] = set()
-    for row in done.stdout.splitlines():
-        path, _, line = row.partition("\0")
+    for path, line in grep_rows(done.stdout):
         if path in hits or (wanted is not None and path not in wanted):
             continue
         if confirm.search(line):
@@ -297,28 +334,32 @@ def _imports_any(source: str, pairs: set[tuple[str, ...]]) -> bool:
 
 
 def git_test_files(root: Path) -> list[str]:
+    # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
+    # a backslash, a control character or a non-ASCII byte.
     out = subprocess.run(
-        ["git", "ls-files", "--", *ctm.TESTPATHS],
+        git_names.git_argv("ls-files", "-z", "--", *ctm.TESTPATHS),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     ).stdout
-    return [p for p in out.splitlines() if ctm.is_test_file(p)]
+    return [p for p in out.split("\0") if p and ctm.is_test_file(p)]
 
 
 def rev_parse(ref: str, root: Path) -> str:
     """The commit SHA `ref` names."""
     return subprocess.run(
-        ["git", "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+        git_names.git_argv("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     ).stdout.strip()
 
 
@@ -326,6 +367,20 @@ def check_checkout(head: str, root: Path) -> None:
     """The test tree is read from the checkout, so it must be `head`'s."""
     if rev_parse("HEAD", root) != head:
         raise ValueError(f"the checkout is not --head {head}, so its test tree is not head's")
+
+
+_APP_BACKEND = re.compile(r"src/kiro_crew/apps/builtins/[A-Za-z0-9_]+/backend/")
+
+
+def app_backend(path: str) -> str | None:
+    """The `src/kiro_crew/apps/builtins/<app>/backend/` folder `path` is part of, or None."""
+    found = _APP_BACKEND.match(path)
+    return found.group(0) if found else None
+
+
+def backend_package(backend: str) -> str:
+    """`src/kiro_crew/apps/builtins/<app>/backend/` -> `kiro_crew.apps.builtins.<app>.backend`."""
+    return backend.removeprefix("src/").rstrip("/").replace("/", ".")
 
 
 def _package(path: str) -> str | None:
@@ -351,12 +406,14 @@ def score(
     grep: Callable[[list[str]], set[str]],
     functions: Mapping[str, set[str] | None] | None = None,
     rule: ctm.DataRule | None = None,
+    added: Mapping[str, set[str] | str] | None = None,
 ) -> dict[str, Any]:
     """Tier every test file of `universe` for one diff; the verdict without base/head.
 
     `functions` is `ci_test_map.changed_functions` of the diff, when it has a base
     and a head; `rule` names the readers of its docs and frontend paths, which
-    then give no other signal."""
+    then give no other signal; `added` is `ci_test_map.added_module_tests` of the
+    diff, when it has a head."""
     tables = {t: bundle[t] for t in TABLES if isinstance(bundle.get(t), dict)}
     missing = [t for t in TABLES if t not in tables]
     counts: Mapping[str, int] = tables.get("tests", {})
@@ -367,7 +424,7 @@ def score(
         "files": tables.get("files", {}),
         "functions": bundle.get("functions", {}),
     }
-    fallback = ctm.select(changes, test_map, guard, rule=rule)
+    fallback = ctm.select(changes, test_map, guard, rule=rule, added=added)
     changes, covered = ctm.data_rows(changes, rule)
     tests = sorted(set(universe) | set(guard) | set(fallback.readers))
     # With no `tests` table nothing says which files the map knows; all are held below.
@@ -389,8 +446,22 @@ def score(
     broad: set[str] = set()
     for path in paths:
         linked = {indexed[i] for i in ctm.linked_tests(test_map, path, (functions or {}).get(path))}
+        if isinstance(reached := (added or {}).get(path), set):
+            linked |= reached
         (narrow if len(linked) <= narrow_reach_max else broad).update(linked)
-    named = grep(sorted({m for p in paths if (m := module_name(p))}))
+    # A built-in app's backend is one import unit ("A built-in app's backend" above).
+    backends = sorted({b for p in paths if (b := app_backend(p))})
+    for backend in backends:
+        linked = {
+            indexed[i]
+            for executed, hits in test_map["files"].items()
+            if executed.startswith(backend)
+            for i in hits
+        }
+        (narrow if len(linked) <= narrow_reach_max else broad).update(linked)
+    modules = {m for p in paths if (m := ctm.module_name(p))}
+    modules |= {backend_package(b) for b in backends}
+    named = grep(sorted(modules))
     changed_tests = {p for p in paths if ctm.is_test_file(p)}
     # An edited test file is tier A itself; it ties none of its siblings to the diff.
     folders = {p.rsplit("/", 1)[0] for p in paths if "/" in p and p not in changed_tests}
@@ -426,7 +497,11 @@ def score(
     absent_tests = {t for kind in unknown.values() for t in kind}
     spared = held | absent_tests
     skip = sorted(t for tier in skippable for t in tiers[tier] if t not in spared)
-    allowed = {**ctm.covered_statuses(covered), **ctm.added_tests(changes)}
+    allowed = {
+        **ctm.covered_statuses(covered),
+        **ctm.added_tests(changes),
+        **ctm.added_sources(changes),
+    }
     in_skippable = {t for tier in skippable for t in tiers[tier]}
     absent["held"] = len(absent_tests & (held | in_skippable))
     return _verdict(tiers, skip, counts, None, allowed, unknown=absent, unrecorded=unrecorded)
@@ -511,11 +586,13 @@ def _score_args(args: argparse.Namespace, grep: Grep) -> tuple[dict[str, Any], d
     if meta["head"]:
         check_checkout(meta["head"], root)
     functions = None
+    added = None
     if args.name_status:
         changes = ctm.parse_name_status(Path(args.name_status).read_text(encoding="utf-8"))
     else:
         changes = ctm.parse_name_status(ctm.git_name_status(meta["base"], meta["head"], root))
         functions = ctm.changed_functions(meta["base"], meta["head"], changes, bundle, root)
+        added = ctm.added_module_tests(changes, bundle, ctm.head_reader(root, meta["head"]))
     universe = git_test_files(root)
     guard = bundle["guard"] if "guard" in bundle else ctm.guard_tier(root)
     rule = data_readers.DataRule(root)
@@ -538,6 +615,7 @@ def _score_args(args: argparse.Namespace, grep: Grep) -> tuple[dict[str, Any], d
             grep=named,
             functions=touched,
             rule=rule,
+            added=added,
         )
 
     body = tiered(changes, functions)

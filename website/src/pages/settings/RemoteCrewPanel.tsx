@@ -3,8 +3,9 @@
  * Add Crew modal:
  *
  *   1. "My Crews" — the machines you can switch to from the top header: the
- *      connected/added instances and any in-progress cloud launch (a durable
- *      gateway job, drawn as a "Setting up" row). Cloud-launched crews are told
+ *      connected/added instances, any in-progress cloud launch (a durable
+ *      gateway job, drawn as a "Setting up" row) and your own relay Crews
+ *      (`PersonalRelayCrewRows`, "Private"). Cloud-launched crews are told
  *      apart from hand-added ones by correlating each SSM instance's target id
  *      with a launch job's `instance_id`, so cloud rows can offer the cloud
  *      lifecycle (Stop / Delete-by-tag) that a plain tunnel row cannot.
@@ -31,7 +32,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import SharedCrewsCards from '../../components/SharedCrewsCards'
+import SharedCrewsCards, { PersonalRelayCrewRows, usePersonalRelayCrews } from '../../components/SharedCrewsCards'
 import { subscribeRemoteCrewPanelAdd } from '../../components/remoteCrewsWindowStore'
 import {
   Server,
@@ -60,6 +61,7 @@ import {
 } from '../../utils/remoteCrew'
 import { Card, Btn } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import StatusNotice from '../../components/StatusNotice'
 import { useViewerIsNotOwner } from '../../hooks/sharedCrew/useSharedCrew'
 import ErrorBoundary from '../../components/ErrorBoundary'
@@ -100,8 +102,9 @@ import {
 import {
   isInProgress, CLOUD_PROFILE_KEY, CLOUD_REGION_KEY, CLOUD_SIZE_KEY, CLOUD_PROVISIONER_KEY,
   DEFAULT_REGION, launchGuardKey, isTerminal, isRemoving, isRegistered, needsSignin, type SizeTier, SIZE_TIERS, X86_TIERS,
-  type SigninNotice,
-  LAUNCH_CARD_SHOWN_MS, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
+  type SigninNotice, cancelledRowShown,
+  LAUNCH_CARD_SHOWN_MS, launchCardClosable, launchCardDismissable, readDismissedLaunches, writeDismissedLaunches,
+  readLaunchesClosedBefore, writeLaunchesClosedBefore,
 } from './remoteCrewPanelModel'
 import {
   ProvisionerCard, SettingUpRow, LaunchProgressCard,
@@ -410,6 +413,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   }, [openAdd, disabled, addOpen, onAddClosed])
   // The relay answers every remote caller `instances_disabled`, and the switch is the host's own config.
   const { notOwner } = useViewerIsNotOwner()
+  // The person's own relay Crews are rows of My Crews, whose empty text waits for their list; Shared with me lists the rest.
+  const { crews: personalRelayCrews, settled: relayCrewsSettled, refresh: refreshRelayCrews } = usePersonalRelayCrews()
   // Any OTHER failure is a load error, not "you have no crews": rendering the
   // empty state over it would tell the user their crews are gone.
   // Both queries gate the crew list: a row's cloud-vs-manual identity comes from the
@@ -425,12 +430,22 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     enabled: !disabled,
     refetchInterval: q => {
       const jobs = (q.state.data as { jobs?: LaunchJob[] } | undefined)?.jobs ?? []
-      return jobs.some(isInProgress) ? 4000 : false
+      return jobs.some(j => isInProgress(j) || isRemoving(j)) ? 4000 : false
     },
   })
 
   const launches = useMemo(() => launchesQuery.data?.jobs ?? [], [launchesQuery.data])
   const inProgress = useMemo(() => launches.filter(isInProgress), [launches])
+  // Moves when the next cancelled launch's row is due to close (`cancelledRowShown`).
+  const [rowClock, setRowClock] = useState(() => Date.now())
+  useEffect(() => {
+    const due = launches
+      .filter(j => !isRemoving(j) && cancelledRowShown(j, rowClock))
+      .map(j => j.updated_at * 1000 + LAUNCH_CARD_SHOWN_MS)
+    if (due.length === 0) return
+    const t = setTimeout(() => setRowClock(Date.now()), Math.max(0, Math.min(...due) - Date.now()))
+    return () => clearTimeout(t)
+  }, [launches, rowClock])
 
   // An OLDER gateway POSIX-gates the read-only launch-history route too, so a
   // Windows host answers 400 posix_host_required for it. That is not a load
@@ -847,7 +862,13 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
     mutationFn: (id: string) => api.cloudLaunchCancel(id),
     onMutate: () => setActionErr(null),
     onError: e => setActionErr(errMsg(e, i18nT('pages.settings.instancesPanel.unknown_error'))),
-    onSettled: reloadLaunches,
+    // Pending until the list and the launch's polled copy have re-read the job, so
+    // "Cancelling…" holds until `cancel_requested` arrives instead of "Yes, remove"
+    // coming back between.
+    onSettled: (_r, _e, id) => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['cloud', 'launches'] }),
+      queryClient.invalidateQueries({ queryKey: ['cloud', 'launch', id] }),
+    ]),
   })
   const stopMutation = useMutation({
     mutationFn: (v: { tag: string; coords: CloudCoords }) => api.cloudStop(v.tag, v.coords),
@@ -1088,8 +1109,37 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       return next
     })
   }, [])
+  // A failed card closes for good, and so does every finished launch from before
+  // it: the panel would otherwise fall back to the newest one left.
+  const [closedBefore, setClosedBefore] = useState<number>(readLaunchesClosedBefore)
   const cardJob =
-    activeJob && launchCardDismissable(activeJob) && dismissedLaunches.includes(activeJob.id) ? null : activeJob
+    activeJob && (
+      (launchCardClosable(activeJob) && dismissedLaunches.includes(activeJob.id))
+      || (closedBefore > 0 && isTerminal(activeJob) && activeJob.created_at <= closedBefore)
+    ) ? null : activeJob
+  // Closing a failed launch that left nothing also drops its record. The card is
+  // closed either way; a delete that fails is said in the panel's closable notice,
+  // and the next launch's own cleanup removes the record. A 404 means another close
+  // or that cleanup removed it first.
+  const closeLaunchCard = useCallback((id: string) => {
+    if (cardJob?.id !== id || cardJob.status !== 'failed') {
+      dismissLaunch(id)
+      return
+    }
+    const at = Math.max(closedBefore, cardJob.created_at)
+    setClosedBefore(at)
+    writeLaunchesClosedBefore(at)
+    if (cardJob.left_nothing) {
+      api.cloudLaunchDelete(id)
+        .catch((e: unknown) => {
+          if (e instanceof ApiError && e.status === 404) return
+          setActionErr(i18nT('pages.settings.remoteCrewPanel.launch_record_delete_failed', {
+            error: errMsg(e, i18nT('pages.settings.remoteCrewPanel.launch_record_delete_unknown')),
+          }))
+        })
+        .finally(reloadLaunches)
+    }
+  }, [cardJob, closedBefore, dismissLaunch, errMsg, reloadLaunches])
   const cardTimerId = cardJob && launchCardDismissable(cardJob) ? cardJob.id : null
   const cardDoneAt = cardJob?.updated_at ?? 0
   useEffect(() => {
@@ -1136,6 +1186,9 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
   const launchFailedCrewListed = launchFailed && isRegistered(activeJob)
     && !!activeJob.instance_id && instances.some(i => i.ssm_target === activeJob.instance_id)
   const alreadyLaunched = launchedKey === builtinLaunchKey && !launchFailedNothingCreated
+  // The launch these settings went out with was cancelled: its line says so, not "Launched".
+  const launchCancelled = launchedKey === builtinLaunchKey
+    && !!activeJob && activeJob.id === activeLaunchId && activeJob.status === 'cancelled'
   // The gateway refuses a launch while any crew setup is still running
   // (`launch_already_running`), so neither launch button is offered until it ends.
   const setupRunning = !!activeJob && !isTerminal(activeJob)
@@ -1208,16 +1261,18 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           <div className="flex items-center gap-2 text-text font-medium mb-1" data-setting-label={i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}>
             <Server className="lucide-inline" /> {i18nT('pages.settings.instancesPanel.multi_instance_management_is_off')}
           </div>
-          <p className="text-[13px] text-muted mb-3">{i18nT('pages.settings.instancesPanel.enable_it_to_let_this_gateway_open_ssh_tunnels_t')}</p>
           {restartPending && (
-            <div role="status" className="flex items-start gap-2 px-3 py-2 mb-3 text-[13px] rounded-md bg-warn/10 text-warn-text border border-warn/30">
+            <div role="status" className="flex items-start gap-2 px-3 py-2 mt-3 text-[13px] rounded-md bg-warn/10 text-warn-text border border-warn/30">
               <AlertTriangle size={14} className="lucide-inline mt-0.5 shrink-0" />
               <span><Trans i18nKey="pages.settings.instancesPanel.disabled_restart_to_tear_down_tunnels" components={{ cmd: <code className="text-text">{i18nT('pages.settings.instancesPanel.kirocrew_restart')}</code> }} /></span>
             </div>
           )}
-          <Btn primary onClick={() => enableMutation.mutate()} disabled={enableMutation.isPending}>
-            <Power className="lucide-inline" /> {enableMutation.isPending ? i18nT('pages.settings.instancesPanel.enabling') : i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}
-          </Btn>
+          <div className="mt-3 flex items-center gap-1.5">
+            <Btn primary onClick={() => enableMutation.mutate()} disabled={enableMutation.isPending}>
+              <Power className="lucide-inline" /> {enableMutation.isPending ? i18nT('pages.settings.instancesPanel.enabling') : i18nT('pages.settings.instancesPanel.enable_remote_crew_management')}
+            </Btn>
+            <InfoTip text={i18nT('pages.settings.instancesPanel.enable_it_to_let_this_gateway_open_ssh_tunnels_t')} />
+          </div>
           <ErrorNotice message={actionErr} askAgent className="mt-2" />
         </Card>
         <SharedCrewsCards />
@@ -1367,7 +1422,8 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
           identityRegionOk={identityRegionOk} onIdentity={chooseIdentity} launchBuiltin={launchBuiltin}
           launchReady={launchReady} alreadyLaunched={alreadyLaunched} launching={launchMutation.isPending}
           setupRunning={setupRunning} launchFailed={launchFailed} launchFailedNothingCreated={launchFailedNothingCreated}
-          launchFailedCrewListed={launchFailedCrewListed} identityResolving={identityResolving} identityUnknown={identityUnknown}
+          launchFailedCrewListed={launchFailedCrewListed} launchCancelled={launchCancelled}
+          identityResolving={identityResolving} identityUnknown={identityUnknown}
           identityOk={identityOk} regionOk={regionOk} blockingOk={blockingOk} blockingCheck={blockingCheck}
           signinOnLaunch={signinOnLaunch} setSigninOnLaunch={setSigninOnLaunch}
         />
@@ -1422,7 +1478,7 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
         {cardJob && (
           <LaunchProgressCard
             job={cardJob}
-            onDismiss={dismissLaunch}
+            onDismiss={closeLaunchCard}
             cancelling={cancelMutation.isPending && cancelMutation.variables === cardJob.id}
             onCancel={id => cancelMutation.mutate(id)}
             onRestartSignin={id => signinRestartMutation.mutate(id)}
@@ -1437,8 +1493,10 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
       </div>
   )
 
-  // A launch still creating its machine is a row of My Crews too.
-  const launchRows = inProgress.filter(job => !isRegistered(job))
+  // A launch still creating its machine is a row of My Crews too, and so is a
+  // cancelled one while its machine is deleted and for a while after.
+  const launchRows = launches.filter(job =>
+    !isRegistered(job) && (isInProgress(job) || cancelledRowShown(job, rowClock)))
 
   return (
     <div className="space-y-6">
@@ -1446,11 +1504,11 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
 
       <CrewSection
         label={i18nT('pages.settings.remoteCrewPanel.my_crews')}
-        count={instances.length + launchRows.length}
+        count={instances.length + launchRows.length + personalRelayCrews.length}
         testId="remote-crew-my-crews"
         trailing={(
           <span className="flex items-center gap-2">
-            <Btn onClick={reloadInstances} aria-label={i18nT('pages.settings.instancesPanel.refresh')}><RefreshCw className="lucide-inline" /></Btn>
+            <Btn onClick={() => { reloadInstances(); refreshRelayCrews() }} aria-label={i18nT('pages.settings.instancesPanel.refresh')}><RefreshCw className="lucide-inline" /></Btn>
             <Btn primary onClick={() => setAddMode('choose')}>
               <Plus className="lucide-inline" /> {i18nT('pages.settings.remoteCrewPanel.add_crew')}
             </Btn>
@@ -1614,17 +1672,18 @@ export function RemoteCrewPanel({ openAdd = false, onAddClosed, onAddOpenChange 
                   />
                 )
               })}
-              {inProgress.length === 0 && instances.length === 0 && (
+              {inProgress.length === 0 && launchRows.length === 0 && instances.length === 0 && personalRelayCrews.length === 0 && relayCrewsSettled && (
                 <div className="text-[13px] text-muted py-1">{i18nT('pages.settings.remoteCrewPanel.no_crews')}</div>
               )}
             </div>
           )}
+          <PersonalRelayCrewRows crews={personalRelayCrews} />
           {confirmDeleteTag !== null && <p className="mt-2 text-[12px] text-warn">{i18nT('pages.settings.remoteCrewPanel.delete_warning')}</p>}
           {confirmRemoveId !== null && <p className="mt-2 text-[12px] text-warn">{i18nT('pages.settings.remoteCrewPanel.remove_warning')}</p>}
         </Card>
       </CrewSection>
 
-      <SharedCrewsCards />
+      <SharedCrewsCards pageListsPersonalCrews />
 
       <RemoteCrewSettingsSection instances={instances} defaultDestination={instancesQuery.data?.default_destination ?? ''} />
 

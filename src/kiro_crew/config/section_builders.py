@@ -68,6 +68,7 @@ from kiro_crew.config.memory_sections import (
     STARTUP_RECALL_TIMEOUT_MAX_SECS,
     KnowledgeConfig,
     MemoryConfig,
+    MemoryIndexConfig,
     MemoryProviderConfig,
     SessionSummaryConfig,
     SkillsConfig,
@@ -81,7 +82,11 @@ from kiro_crew.config.memory_sections import (
     lesson_fold_mode_from,
     lesson_origin_gate_mode_from,
     lesson_tier_policy_mode_from,
+    lesson_topic_index_mode_from,
+    lesson_triggers_mode_from,
     member_lesson_dedup_mode_from,
+    pinned_memory_mode_from,
+    pref_kind_routing_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -128,6 +133,7 @@ from kiro_crew.config.sections import (
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
+    CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
     MessagingConfig,
@@ -209,6 +215,11 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
     )
 
 
+def _build_cron_config(cron_data: dict) -> CronConfig:
+    section = SectionReader(CronConfig, cron_data)
+    return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
+
+
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:
     section = SectionReader(CronHistoryConfig, cron_history_data)
     return CronHistoryConfig(
@@ -234,6 +245,8 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
     section = SectionReader(MonitoringConfig, data)
     return MonitoringConfig(
         prefer_structured_arming=prefer_structured_arming,
+        # Only a JSON ``true`` turns it on.
+        require_system_cli=section.get("require_system_cli") is True,
         max_runtime_secs=coerce_runtime_ceiling(section.get("max_runtime_secs")),
         budget_notice_pct=coerce_budget_notice_pct(section.get("budget_notice_pct")),
     )
@@ -413,13 +426,17 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         writes_enabled=section.read("writes_enabled", _safe_bool),
         lesson_extraction_enabled=section.read("lesson_extraction_enabled", _safe_bool),
         kind_routing=kind_routing_mode_from(section.get("kind_routing")),
+        pref_kind_routing=pref_kind_routing_mode_from(section.get("pref_kind_routing")),
         extraction_instructions=extraction_instructions_from(
             section.get("extraction_instructions")
         ),
         lesson_fold=lesson_fold_mode_from(section.get("lesson_fold")),
+        pinned_memory=pinned_memory_mode_from(section.get("pinned_memory")),
+        lesson_topic_index=lesson_topic_index_mode_from(section.get("lesson_topic_index")),
         lesson_origin_gate=lesson_origin_gate_mode_from(section.get("lesson_origin_gate")),
         lesson_tier_policy=lesson_tier_policy_mode_from(section.get("lesson_tier_policy")),
         fact_origin_gate=fact_origin_gate_mode_from(section.get("fact_origin_gate")),
+        defer_unattended_consolidation=section.read("defer_unattended_consolidation", _safe_bool),
         rule_authority_order=rule_authority_order_mode_from(section.get("rule_authority_order")),
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
@@ -429,12 +446,14 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
             section.get("inject_lessons_per_turn")
         ),
+        lesson_triggers=lesson_triggers_mode_from(section.get("lesson_triggers")),
         inject_activity=section.read("inject_activity", _safe_bool),
         startup_recall_timeout_secs=section.read(
             "startup_recall_timeout_secs", _safe_float, 0.0, STARTUP_RECALL_TIMEOUT_MAX_SECS
         ),
         migrated=section.get("migrated"),
         provider=MemoryProviderConfig.from_raw(memory_data.get("provider")),
+        index=MemoryIndexConfig.from_raw(memory_data.get("index")),
     )
 
 
@@ -477,6 +496,7 @@ def _build_knowledge_config(knowledge_data: dict) -> KnowledgeConfig:
         embed_rate_limit=section.read(
             "embed_rate_limit", _safe_nonnegative_int, EMBED_RATE_LIMIT_MAX
         ),
+        extraction_backend=str(section.get("extraction_backend")).strip(),
         extraction_model=str(section.get("extraction_model")).strip(),
         extraction_pool_size=section.read(
             "extraction_pool_size",
@@ -495,6 +515,8 @@ def _build_skills_config(skills_data: dict) -> SkillsConfig:
     return SkillsConfig(
         max_triggered=section.read("max_triggered", _safe_int),
         lazy_load=section.read("lazy_load", _safe_bool),
+        index_budget_chars=section.read("index_budget_chars", _safe_int),
+        project_always_budget_chars=section.read("project_always_budget_chars", _safe_int),
         auto_create_from_sessions=section.read("auto_create_from_sessions", _safe_bool),
         auto_refine_on_deviation=section.read("auto_refine_on_deviation", _safe_bool),
         auto_min_tool_calls=section.read("auto_min_tool_calls", _safe_int),
@@ -561,6 +583,14 @@ def _name_list(value: Any) -> list[str]:
     return [s.strip() for s in value if isinstance(s, str) and s.strip()]
 
 
+def _entry_list(value: Any) -> list[str]:
+    """Every entry of *value* when it is a list, stripped, a non-string as ``""``; else
+    ``[]``. Nothing is dropped, so the reader's own check sees a bad entry."""
+    if not isinstance(value, list):
+        return []
+    return [s.strip() if isinstance(s, str) else "" for s in value]
+
+
 def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     section = SectionReader(McpGatewayConfig, mcp_gateway_data)
     # An unreadable resource_subscriptions value takes every default; the cap never drops below 0.
@@ -571,7 +601,7 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     _spawn_min = section.read("spawn_concurrency_min", _safe_int, 1)
     _spawn_max = section.read("spawn_concurrency_max", _safe_int, _spawn_min)
     return McpGatewayConfig(
-        enabled=bool(section.get("enabled")),
+        enabled=section.read("enabled", _safe_bool),
         # Absent -> True so installs that never configured this keep
         # rendering. A malformed value cannot be distinguished here: the
         # schema validator REMOVES an invalid value before the loader
@@ -657,6 +687,7 @@ def _build_instances_config(
     return InstancesConfig(
         enabled=bool(section.get("enabled")),
         crew_reads_enabled=bool(section.get("crew_reads_enabled")),
+        pane_relay=bool(section.get("pane_relay")),
         warm_set_cap=section.read("warm_set_cap", _safe_int),
         default_destination=clean_crew_ref(section.get("default_destination")),
         tunnel_base_port=section.read("tunnel_base_port", _safe_int),
@@ -677,6 +708,7 @@ def _build_instances_config(
         managed_env_endpoint=section.read("managed_env_endpoint", _safe_str),
         managed_env_start_url=section.read("managed_env_start_url", _safe_str),
         managed_env_profile_arn=section.read("managed_env_profile_arn", _safe_str),
+        managed_env_scopes=_entry_list(section.get("managed_env_scopes")),
         managed_env_ssh_region=section.read("managed_env_ssh_region", _safe_str),
         managed_env_kas_endpoint=section.read("managed_env_kas_endpoint", _safe_str),
         managed_env_kas_control_plane_endpoint=section.read(
@@ -820,6 +852,8 @@ def _build_computer_use_config(computer_use_data: dict) -> ComputerUseConfig:
         # Default False: a missing or unparseable value must mean "do not
         # draw on the operator's screen", never the reverse.
         cursor_motion=section.read("cursor_motion", _safe_bool),
+        # Default False for the same reason: an unreadable value sends the whole tree.
+        refresh_diff=section.read("refresh_diff", _safe_bool),
     )
 
 
@@ -934,7 +968,6 @@ def _build_code_channel_defaults(raw: object) -> CodeChannelDefaultsConfig:
         model=_code_channel_default_str(data.get("model")),
         reasoning_effort=effort if is_valid_effort(effort) else None,
         approval_mode=_code_channel_approval_mode(data.get("approval_mode")),
-        # Only a real ``true`` is stored on; anything else reads as off (unset).
         conductor_mode=True if data.get("conductor_mode") is True else None,
     )
 
@@ -1014,6 +1047,7 @@ def _build_weixin_config(weixin_data: dict) -> WeixinConfig:
         base_url=str(section.get("base_url") or section.default("base_url")),
         dm_policy=str(section.get("dm_policy") or section.default("dm_policy")),
         allowed_user_ids=_coerce_opaque_str_ids(section.get("allowed_user_ids")),
+        owner_user_id=_owner_text(section.get("owner_user_id")),
         soft_threshold_pct=soft,
         hard_threshold_pct=hard,
     )
@@ -1046,6 +1080,9 @@ def _build_discord_config(discord_data: dict) -> DiscordConfig:
         # keep them as strings (JSON round-trip safe, matches the
         # transport's string comparison).
         allowed_user_ids=_coerce_str_ids(section.get("allowed_user_ids")),
+        # One snowflake through the list coercer, so a non-digit value is
+        # dropped to "" (no explicit owner) rather than kept.
+        owner_id=(_coerce_str_ids([section.get("owner_id")]) or [""])[0],
         allowed_thread_ids=_coerce_str_ids(section.get("allowed_thread_ids")),
         allowed_channel_ids=_coerce_str_ids(section.get("allowed_channel_ids")),
         auto_thread=bool(section.get("auto_thread")),

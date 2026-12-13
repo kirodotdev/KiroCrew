@@ -287,14 +287,16 @@ class TestBlocksSystemUnit:
         "C:\\... so _interpreter_of correctly declines it and there is nothing "
         "to assert",
     )
-    def test_fires_on_a_denied_shebang_interpreter(self, selinuxfs, policy, monkeypatch, tmp_path):
+    def test_fires_on_a_denied_shebang_interpreter(
+        self, selinuxfs, policy, monkeypatch, tmp_path, interpreter_root
+    ):
         """The entry point is a script naming a venv interpreter under $HOME.
 
         Checking only the script would pass a case that still fails at the
         execve of the interpreter — a false negative that lets the doomed
         install proceed.
         """
-        interpreter = tmp_path / "venv" / "bin" / "python3"
+        interpreter = interpreter_root / "venv" / "bin" / "python3"
         interpreter.parent.mkdir(parents=True)
         interpreter.write_bytes(b"\x7fELF")
         script = self._binary(tmp_path, shebang=f"#!{interpreter}")

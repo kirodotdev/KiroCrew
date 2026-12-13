@@ -513,6 +513,112 @@ class TestApiMembersProjections:
         assert "model" not in proj["values"].get(types.PROJ_ROSTER, {})
 
     @pytest.mark.asyncio
+    async def test_a_placeholder_header_keeps_the_members_own_activity(self, tmp_path, monkeypatch):
+        """A slug placeholder header must not scope the member's own records out.
+
+        The roster names the owner the header cannot, so once the member appears the
+        row, snapshots, pushed frames, a restart and a later ``ensure`` all see them.
+        A colliding name's records stay out.
+        """
+        from datetime import datetime, timezone
+
+        named = "Code_Reviewer"
+        slug = members.slug_for_name(named)
+        assert slug != named, "this test needs a name its slug does not equal"
+        empty = _fake_config({})
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.handlers.members.KiroCrewConfig.load", lambda: empty
+        )
+        svc = get_service()
+        svc.ensure(slug, slug)
+        assert svc.logged_name(slug) == slug, "resolution should have come up empty here"
+        frames = []
+        svc.attach_broadcast(lambda kind, payload: frames.append(payload))
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for member in (named, named, "code_reviewer"):
+            svc.append(slug, types.ACTIVITY_RECORD, {"ts": now, "member": member, "via": "chat"})
+
+        def own(view):
+            return [r["member"] for r in view["recent"]], view["today"], view["week"]
+
+        # Not in the roster yet: nobody can say whose log this is, so no frame
+        # pushes a view that a later read at the same sequence could not replace.
+        assert own(svc.snapshot(slug)["values"][types.PROJ_ACTIVITY]) == ([], 0, 0)
+        assert not [f for f in frames if f["key"] == types.PROJ_ACTIVITY], frames
+
+        cfg = _fake_config({named: _agent(model="claude-x")}, default=named)
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.members.KiroCrewConfig.load", lambda: cfg)
+        state = _make_state(tmp_path)
+        async with TestClient(TestServer(_members_app(state))) as client:
+            data = await (await client.get("/api/members")).json()
+        assert data["members"][0]["projections"]["asOfSeq"] >= 0
+        assert own(svc.snapshot(slug)["values"][types.PROJ_ACTIVITY]) == ([named, named], 2, 2)
+
+        svc.attach_broadcast(lambda kind, payload: frames.append(payload))
+        svc.append(slug, types.ACTIVITY_RECORD, {"ts": now, "member": named, "via": "chat"})
+        pushed = [f["value"] for f in frames if f["key"] == types.PROJ_ACTIVITY]
+        assert pushed and own(pushed[-1]) == ([named] * 3, 3, 3), pushed
+
+        # A nameless writer (the message path) does not undo the adopted name.
+        svc.ensure(slug, slug)
+        assert own(svc.snapshot(slug)["values"][types.PROJ_ACTIVITY])[1] == 3
+
+        # A restart, then the drawer's own read before any roster read.
+        set_service(None)
+        async with TestClient(TestServer(_projections_app(state))) as client:
+            resp = await client.get(f"/api/members/{slug}/projections?member={named}")
+            drawer = (await resp.json())["values"][types.PROJ_ACTIVITY]
+        assert own(drawer) == ([named] * 3, 3, 3), drawer
+
+        # Another restart, then a writer that has the exact name.
+        set_service(None)
+        svc = get_service()
+        svc.ensure(slug, named)
+        assert own(svc.snapshot(slug)["values"][types.PROJ_ACTIVITY]) == ([named] * 3, 3, 3)
+        assert svc.logged_name(slug) == slug, "the header is written once and never moves"
+
+        # A rename to another name on the same slug moves the scope with it, live.
+        renamed = "code_reviewer"
+        cfg = _fake_config({renamed: _agent(model="claude-x")}, default=renamed)
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.members.KiroCrewConfig.load", lambda: cfg)
+        svc.ensure(slug, renamed)
+        assert own(svc.snapshot(slug)["values"][types.PROJ_ACTIVITY]) == ([renamed], 1, 1)
+
+        # A rename to the slug itself moves it too, through a writer with no name.
+        cfg = _fake_config({slug: _agent(model="claude-x")}, default=slug)
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.members.KiroCrewConfig.load", lambda: cfg)
+        svc.append(slug, types.ACTIVITY_RECORD, {"ts": now, "member": slug, "via": "chat"})
+        svc.ensure(slug, slug)
+        assert own(svc.snapshot(slug)["values"][types.PROJ_ACTIVITY]) == ([slug], 1, 1)
+
+    def test_a_member_named_by_its_slug_still_scopes_out_a_colliding_name(self, monkeypatch):
+        """A header equal to the slug can be a real name; then nothing is adopted."""
+        named = "code-reviewer"
+        slug = members.slug_for_name(named)
+        assert slug == named
+        cfg = _fake_config({named: _agent(model="claude-x")}, default=named)
+        monkeypatch.setattr("kiro_crew.dashboard.handlers.members.KiroCrewConfig.load", lambda: cfg)
+        svc = get_service()
+        svc.ensure(slug, slug)
+        svc.append(slug, types.ACTIVITY_RECORD, {"ts": 1.0, "member": named, "via": "chat"})
+        svc.append(slug, types.ACTIVITY_RECORD, {"ts": 2.0, "member": "Code_Reviewer"})
+        svc.ensure(slug, "Code_Reviewer")
+        recent = svc.snapshot(slug)["values"][types.PROJ_ACTIVITY]["recent"]
+        assert [r["member"] for r in recent] == [named], recent
+
+    def test_a_real_header_name_is_never_replaced_by_the_roster(self, monkeypatch):
+        named = "Code_Reviewer"
+        slug = members.slug_for_name(named)
+        svc = get_service()
+        svc.ensure(slug, named)
+        svc.append(slug, types.ACTIVITY_RECORD, {"ts": 1.0, "member": named})
+        svc.append(slug, types.ACTIVITY_RECORD, {"ts": 2.0, "member": "code_reviewer"})
+        svc.adopt_roster_name(slug, "code_reviewer")
+        svc.ensure(slug, "code_reviewer")
+        recent = svc.snapshot(slug)["values"][types.PROJ_ACTIVITY]["recent"]
+        assert [r["member"] for r in recent] == [named], recent
+
+    @pytest.mark.asyncio
     async def test_a_fresh_log_resolves_a_placeholder_name_from_the_roster(
         self, tmp_path, monkeypatch
     ):

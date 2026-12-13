@@ -13,7 +13,9 @@
  *   - under each phase, the AGENTS with per-agent status (spinner / ✓ / ✗, or a
  *     stop mark for an agent the run ended before it finished), their `label`
  *     (mono), the `last_tool` its latest `agent_progress` named while it runs,
- *     and the time the agent took once it has finished.
+ *     and the time the agent took once it has finished. Given a `runId` (the
+ *     Runs list), a script step's row (`a<N>`) opens its kept transcript
+ *     read-only beneath it (WorkflowStepTranscript).
  *   - a narrator log strip (most recent `log` lines) and a budget readout.
  *
  * All LLM-derived strings are sanitized via sanitizeLlmOutput. Pure event-fold
@@ -26,9 +28,17 @@ import { sliceCodePoints } from '../../utils/codePoints'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
 import { redactSecrets, type ErrorReport } from '../../utils/errorReport'
 import { agentState, groupByPhase, isTerminalRunStatus, latestBudget, type WfEvent } from './runModel'
+import { lazyRetry } from '../lazyRetry'
 import { fmtElapsed } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
+
+// Its own chunk: only the Runs list opens a transcript, and the chat's first load carries this tree.
+const WorkflowStepTranscript = lazyRetry(() => import('./WorkflowStepTranscript'), {
+  layout: 'block',
+  title: () => i18nT('apps.workflows.workflowRunTree.transcript_load_failed'),
+  scope: 'workflow-step-transcript',
+})
 
 export interface WorkflowRunTreeProps {
   events: WfEvent[]
@@ -43,6 +53,8 @@ export interface WorkflowRunTreeProps {
   errorCode?: string | null
   /** Cap on rendered narrator log lines (most recent shown). Default 6. */
   maxLogs?: number
+  /** The run's id: a script step's row then opens that step's transcript. */
+  runId?: string
 }
 
 /**
@@ -66,12 +78,15 @@ export interface WorkflowRunTreeProps {
  *                       claim it did); an active run shows ok once every agent
  *                       finished ok, else running (agents in flight, or none
  *                       spawned yet).
+ *
+ * A row a retry of the same agent id cut (`stopped`) is skipped: the retry decides.
  */
 function phaseStatus(
-  agents: { ok?: boolean }[],
+  rows: { ok?: boolean; stopped?: boolean }[],
   runStatus: WorkflowRunTreeProps['status'],
   isLast: boolean,
 ): 'running' | 'ok' | 'failed' | 'stopped' {
+  const agents = rows.filter(a => !a.stopped)
   if (agents.some(a => a.ok === false)) return 'failed'
   if (!isLast) {
     // A later phase started → this one is done, unless the run ended with one of
@@ -93,6 +108,7 @@ const WorkflowRunTree = memo(function WorkflowRunTree({
   error,
   errorCode,
   maxLogs = 6,
+  runId,
 }: WorkflowRunTreeProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const noticeId = useId()
@@ -125,6 +141,10 @@ const WorkflowRunTree = memo(function WorkflowRunTree({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({})
   const toggle = (title: string) =>
     setCollapsed(s => ({ ...s, [title]: !s[title] }))
+  // Steps whose transcript is open, by agent id.
+  const [opened, setOpened] = useState<Record<string, boolean>>({})
+  const toggleStep = (agentId: string) =>
+    setOpened(s => ({ ...s, [agentId]: !s[agentId] }))
 
   const showEmptyHint = phases.length === 0 && logLines.length === 0
   return (
@@ -179,15 +199,12 @@ const WorkflowRunTree = memo(function WorkflowRunTree({
             </button>
             {!isCollapsed && phase.agents.length > 0 && (
               <ul className="divide-y divide-border">
-                {phase.agents.map(a => {
+                {phase.agents.map((a, i) => {
                   const label = sliceCodePoints(sanitizeLlmOutput(a.label || a.agent_id), 0, 100)
                   const lastTool = a.last_tool ? sliceCodePoints(sanitizeLlmOutput(a.last_tool), 0, 60) : ''
                   const state = agentState(a, status)
-                  return (
-                    <li
-                      key={a.agent_id}
-                      className="flex items-center gap-2 px-3 py-1.5 text-[12px]"
-                    >
+                  const row = (
+                    <>
                       {state === 'running' ? (
                         <Loader2 size={12} className="text-accent animate-spin shrink-0" />
                       ) : state === 'stopped' ? (
@@ -205,6 +222,34 @@ const WorkflowRunTree = memo(function WorkflowRunTree({
                         <span className="ml-auto text-[10px] text-muted tabular-nums shrink-0">
                           {fmtElapsed(a.elapsed_ms)}
                         </span>
+                      )}
+                    </>
+                  )
+                  // Only a script step (`a<N>`) keeps a transcript; a task-plan step
+                  // (`taskrunner:<i>`) does not.
+                  if (runId === undefined || a.agent_id.charAt(0) !== 'a') {
+                    return (
+                      <li key={`${a.agent_id}#${i}`} className="flex items-center gap-2 px-3 py-1.5 text-[12px]">
+                        {row}
+                      </li>
+                    )
+                  }
+                  return (
+                    <li key={`${a.agent_id}#${i}`}>
+                      <button
+                        type="button"
+                        onClick={() => toggleStep(a.agent_id)}
+                        aria-expanded={!!opened[a.agent_id]}
+                        className="w-full flex items-center gap-2 px-3 py-1.5 text-[12px] text-left hover:bg-bg-hover transition-colors"
+                      >
+                        <ChevronRight
+                          size={12}
+                          className={`text-muted shrink-0 transition-transform ${opened[a.agent_id] ? 'rotate-90' : ''}`}
+                        />
+                        {row}
+                      </button>
+                      {opened[a.agent_id] && (
+                        <WorkflowStepTranscript runId={runId} agentId={a.agent_id} running={state === 'running'} />
                       )}
                     </li>
                   )

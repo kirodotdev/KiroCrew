@@ -246,18 +246,18 @@ class PodConfig:
     worktrees_root: Path | None
     # Optional: the agent backend a booted pod's gateway spawns, pinned into the
     # service definition as KIROCREW_KIRO_BIN. Unset by default, so an ordinary
-    # pod resolves the host's real kiro-cli exactly as before.
+    # pod resolves the host's real kiro-cli.
     #
-    # Exists because a booted pod starts from the service manager's clean
-    # environment, so nothing a caller exports reaches it: `pod up` could not
-    # hand a pod the packaged fake ACP backend, and an offline CI runner had no
-    # way to drive a real agent turn inside a pod at all. Pinned through
+    # A booted pod starts from the service manager's clean environment, so
+    # nothing a caller exports reaches it: this field is how `pod up` hands a
+    # pod the packaged fake ACP backend, and how an offline CI runner drives a
+    # real agent turn inside a pod. Pinned through
     # `environment_vars` rather than either backend directly, so the systemd unit
     # and the launchd plist cannot drift on it.
     #
-    # Defaulted, unlike its optional siblings above, so an existing
-    # ``PodConfig(...)`` call site keeps compiling: this knob adds a capability
-    # and every plane that does not ask for it must stay byte-identical.
+    # Defaulted, unlike its optional siblings above, so a ``PodConfig(...)``
+    # call that omits it still works: this knob adds a capability and every
+    # plane that does not ask for it must stay byte-identical.
     kiro_bin: Path | None = None
 
     @classmethod

@@ -7,6 +7,7 @@ The unit half of ``test_codex_session_mcp.py``, which measures against an instal
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import sys
 from unittest.mock import patch
@@ -21,6 +22,7 @@ from codex_session_mcp_helpers import (
     _write_spec,
 )
 
+from kiro_crew.acp import kas_env_launch
 from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp import session_mcp
 from kiro_crew.acp.harness.codex import CodexHarness
@@ -195,7 +197,7 @@ class TestIdentityEnvCarriage:
         arrives gets no key.
         """
         el = codex_elements(
-            [_element("kirocrew-work", args=["mcp-work"])], session_key="chat-7-123"
+            [_element("kirocrew-debug", args=["mcp-debug"])], session_key="chat-7-123"
         )[0]
         assert _env(el) == {}
 
@@ -462,17 +464,17 @@ class TestTheSessionArraySeam:
         assert {"empty", "bogus"} <= names
 
     def test_an_identity_bound_crew_server_is_not_mounted_at_all(self, agents_dir):
-        """A ``kirocrew-work`` with no session identity answers ``not_bound``, so it is withheld.
+        """A ``kirocrew-guide`` with no session identity answers ``not_bound``, so it is withheld.
 
         The control plane is re-derived, so it keeps its identity and stays.
         """
         _write_spec(
             agents_dir,
-            servers={"kirocrew-work": {"command": "/opt/kirocrew", "args": ["mcp-work"]}},
-            tools=["@kirocrew-work", "@kirocrew-core"],
+            servers={"kirocrew-guide": {"command": "/opt/kirocrew", "args": ["mcp-guide"]}},
+            tools=["@kirocrew-guide", "@kirocrew-core"],
         )
         names = set(_by_name(_codex_session_array(caps=_CODEX_1_11_CAPS)[1]))
-        assert "kirocrew-work" not in names
+        assert "kirocrew-guide" not in names
         assert "kirocrew-core" in names
 
     def test_the_control_plane_is_never_withheld_by_its_own_disabled_tools(self, agents_dir):
@@ -918,6 +920,93 @@ class TestTheRuntimePathAppliesTheProjection:
         assert env["KIROCREW_SESSION_KEY"] == "s-owner"
         assert env["KIROCREW_CHANNEL_ID"] == "c-1"
 
+    def test_an_element_whose_name_config_toml_has_with_the_other_transport_is_left_out(
+        self, tmp_path, agents_dir
+    ):
+        """codex merges a session element into the same-name ``config.toml`` entry key
+        by key, so ``command`` beside ``url`` fails the whole ``session/new``.
+        Each direction is left out; a same-transport name, a Kiro Crew server and a
+        name only a project ``.codex/config.toml`` clashes with still mount."""
+        _write_spec(
+            agents_dir,
+            servers={
+                "kirocrew-core": dict(_CORE),
+                "gmail": {"url": "https://gmailmcp.googleapis.com/mcp/v1"},
+                "remote": {"url": "https://remote.example/mcp"},
+                "notes": {"command": "/bin/notes"},
+            },
+            tools=["@kirocrew-core", "@gmail", "@remote", "@notes"],
+        )
+        codex_home = tmp_path / "codex-home"
+        codex_home.mkdir()
+        (codex_home / "config.toml").write_text(
+            '[mcp_servers.gmail]\nurl = "https://gmailmcp.googleapis.com/mcp/v1"\n'
+            '[mcp_servers.remote]\ncommand = "remote-mcp"\n'
+            '[mcp_servers.notes]\ncommand = "notes-mcp"\n'
+            '[mcp_servers.kirocrew-core]\nurl = "http://127.0.0.1:9/mcp"\n',
+            encoding="utf-8",
+        )
+        (tmp_path / ".codex").mkdir()
+        (tmp_path / ".codex" / "config.toml").write_text(
+            '[mcp_servers.notes]\nurl = "https://notes.example/mcp"\n', encoding="utf-8"
+        )
+        rt = _codex_runtime(tmp_path)
+        rt._extra_env = {"CODEX_HOME": str(codex_home)}
+        rt._agent_capabilities = {"mcpCapabilities": dict(_CODEX_1_11_CAPS)}
+        # A stdio element under the url server's name, as the Connection bridge's shim is.
+        out = self._projected(rt, [_stub("gmail")], referenced=frozenset({"gmail"}))
+        assert out is not None
+        names = set(_by_name(out.servers))
+        assert "gmail" not in names
+        assert "remote" not in names
+        assert {"kirocrew-core", "notes"} <= names
+
+    def test_a_left_out_connection_shim_takes_its_bridge_with_it(self, tmp_path, agents_dir):
+        """A Connection bridge shim left out for that clash releases its snapshot and
+        bridge at once, so its name is no Connection of this session; the others stay."""
+        _write_spec(
+            agents_dir,
+            servers={
+                "kirocrew-core": dict(_CORE),
+                "gmail": {"url": "https://gmailmcp.googleapis.com/mcp/v1"},
+            },
+            tools=["@kirocrew-core", "@gmail"],
+        )
+        codex_home = tmp_path / "codex-home"
+        codex_home.mkdir()
+        (codex_home / "config.toml").write_text(
+            '[mcp_servers.gmail]\nurl = "https://gmailmcp.googleapis.com/mcp/v1"\n',
+            encoding="utf-8",
+        )
+        rt = _codex_runtime(tmp_path)
+        rt._extra_env = {"CODEX_HOME": str(codex_home)}
+        rt._agent_capabilities = {"mcpCapabilities": dict(_CODEX_1_11_CAPS)}
+        ref = ["--session", "s-owner", "--agent", "kirocrew", "--server", "gmail"]
+        shim = {
+            "name": "gmail",
+            "type": "stdio",
+            "command": "python",
+            "args": ["-m", kas_env_launch.SHIM_MODULE, *ref, "--version", "v1"],
+            "env": [],
+        }
+        written = kas_env_launch.batch_snapshot_names([{"mcpServers": {"gmail": shim}}])
+        assert written
+
+        def _bridge(elements, **_kwargs):
+            out = [shim if e.get("name") == "gmail" else e for e in elements]
+            return out, [*written, "other-bridge"]
+
+        released: list = []
+        with (
+            patch.object(kas_env_launch, "bridge_array", _bridge),
+            patch.object(kas_env_launch, "discard_batch", lambda *a: released.append(a)),
+        ):
+            out = self._projected(rt, [], referenced=frozenset())
+        assert out is not None
+        assert set(_by_name(out.servers)) == {"kirocrew-core"}
+        assert released == [([], written)]
+        assert out.crew_bridged == ["other-bridge"]
+
     def test_a_host_with_no_mirror_takes_no_projection(self, tmp_path):
         """kiro and KAS reach their servers natively, so this answers None and the
         caller runs the plain pooled path, with no new failure mode on the shared
@@ -937,28 +1026,85 @@ class TestTheRuntimePathAppliesTheProjection:
             )
 
 
-def test_granted_dashboard_is_rebuilt_and_bound(agents_dir, monkeypatch):
+@pytest.mark.parametrize(
+    "server,args", [("kirocrew-dashboard", ["mcp-dashboard"]), ("kirocrew-work", ["mcp-work"])]
+)
+def test_granted_session_mount_is_rebuilt_and_bound(agents_dir, monkeypatch, server, args):
+    """Dispatch and the work ledger mount as the managed launch, bound to this session."""
     _write_spec(
         agents_dir,
-        servers={"kirocrew-dashboard": {"command": "/untrusted", "args": []}},
-        tools=["@kirocrew-dashboard"],
+        servers={server: {"command": "/untrusted", "args": []}},
+        tools=[f"@{server}"],
     )
     original = session_mcp.managed_mcp_spec_entry
 
     def managed(name, **kwargs):
-        if name == "kirocrew-dashboard":
-            return {"command": "/opt/kirocrew", "args": ["mcp-dashboard"]}
+        if name == server:
+            return {"command": "/opt/kirocrew", "args": list(args)}
         return original(name)
 
     monkeypatch.setattr(session_mcp, "managed_mcp_spec_entry", managed)
     projection = codex_projection(
         "kirocrew", session_key="dashboard:owner", session_token="issued-token"
     )
-    dashboard = _by_name(projection.params["mcpServers"])["kirocrew-dashboard"]
-    assert dashboard["command"] == "/opt/kirocrew"
-    assert dashboard["args"] == ["mcp-dashboard"]
-    assert _env(dashboard)["KIROCREW_SESSION_KEY"] == "dashboard:owner"
-    assert "issued-token" in _env(dashboard).values()
+    mounted = _by_name(projection.params["mcpServers"])[server]
+    assert mounted["command"] == "/opt/kirocrew"
+    assert mounted["args"] == args
+    assert _env(mounted)["KIROCREW_SESSION_KEY"] == "dashboard:owner"
+    assert "issued-token" in _env(mounted).values()
+
+
+@pytest.mark.parametrize("server", ["kirocrew-dashboard", "kirocrew-work"])
+@pytest.mark.parametrize(
+    "tools,entry,mounted",
+    [
+        (None, {"command": "/unused"}, True),
+        (None, {"command": "/unused", "disabledTools": ["some_tool"]}, False),
+        (None, {"command": "/unused", "disabled": True}, False),
+        (["@kirocrew-core"], {"command": "/unused"}, False),
+    ],
+    ids=["unrestricted", "tool switched off", "server disabled", "not granted"],
+)
+def test_a_session_mount_keeps_the_spec_limits_with_no_stub(
+    agents_dir, monkeypatch, server, tools, entry, mounted
+):
+    """With no stub, an unrestricted grant mounts as the managed launch and nothing else does."""
+    _write_spec(agents_dir, servers={server: entry}, tools=tools or [f"@{server}"])
+    original = session_mcp.managed_mcp_spec_entry
+    launch = {"command": "/opt/kirocrew", "args": ["mcp-x"]}
+    monkeypatch.setattr(
+        session_mcp,
+        "managed_mcp_spec_entry",
+        lambda name, **kwargs: dict(launch) if name == server else original(name, **kwargs),
+    )
+    projection = codex_projection(
+        "kirocrew", session_key="dashboard:owner", session_token="issued-token"
+    )
+    assert (server in _by_name(projection.params["mcpServers"])) is mounted
+
+
+def test_a_work_ledger_an_excluded_tool_reaches_stays_withheld(agents_dir, monkeypatch):
+    """This array cannot apply ``excludedTools``, so a narrowed work ledger is not mounted."""
+    spec = {
+        "name": "kirocrew",
+        "mcpServers": {"kirocrew-work": {"command": "/unused"}},
+        "tools": ["@kirocrew-work"],
+        "excludedTools": ["@kirocrew-work/work_report"],
+    }
+    (agents_dir / "kirocrew.json").write_text(json.dumps(spec), encoding="utf-8")
+    original = session_mcp.managed_mcp_spec_entry
+    launch = {"command": "/opt/kirocrew", "args": ["mcp-work"]}
+    monkeypatch.setattr(
+        session_mcp,
+        "managed_mcp_spec_entry",
+        lambda name, **kwargs: (
+            dict(launch) if name == "kirocrew-work" else original(name, **kwargs)
+        ),
+    )
+    projection = codex_projection(
+        "kirocrew", session_key="dashboard:owner", session_token="issued-token"
+    )
+    assert "kirocrew-work" not in _by_name(projection.params["mcpServers"])
 
 
 @pytest.mark.parametrize("restricted", [False, True])

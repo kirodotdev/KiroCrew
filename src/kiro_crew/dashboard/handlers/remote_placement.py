@@ -443,8 +443,11 @@ async def place(
                 stopped = True
                 break
             result = await routes._create(state, mgr, caller, pick.instance_id, body, board=board)
-        except routes.CrewBusyError:
-            busy.append(pick.name)
+        except routes.CrewBusyError as exc:
+            # Named with what the peer measured: a crew refused for memory while
+            # its host shows plenty is holding an estimate per open hub worker,
+            # and the bare word sends the operator to the wrong place.
+            busy.append(f"{pick.name} answered crew_busy: {exc.reason}")
             pool = [c for c in pool if c.instance_id != pick.instance_id]
             continue
         except DuplicateItemError:
@@ -466,7 +469,7 @@ async def place(
                 for c in duplicate
             ]
         return result, pick.name
-    tried = f" ({', '.join(busy)} answered crew_busy)" if busy else ""
+    tried = f" ({'; '.join(busy)})" if busy else ""
     if duplicate:
         names = ", ".join(c.name for c in duplicate)
         tried += f" ({names} answered {CODE_DUPLICATE_ITEM}: already holds a worker for it)"

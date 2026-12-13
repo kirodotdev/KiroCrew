@@ -309,7 +309,7 @@ describe('ChatPage closed-session provider', () => {
     expect(screen.queryByText(/was deleted and cannot be opened/)).toBeNull()
   })
 
-  it('a background create or the page\'s own automatic switch during the check is not a pick, so the click still opens', async () => {
+  it('a background create or the page\'s own automatic switch or create during the check is not a pick, so the click still opens', async () => {
     const { store } = renderChatPage(true)
     seedMessage(store)
     let answer!: (row: { key: string; title: string }) => void
@@ -321,8 +321,10 @@ describe('ChatPage closed-session provider', () => {
     await act(async () => {
       store.dispatch({ type: 'chat/createSlot/pending', meta: { requestId: 'bg-create', arg: { activate: false } } })
       await store.dispatch(switchSlot({ key: 'chat-2', automatic: true }))
+      store.dispatch({ type: 'chat/createSlot/pending', meta: { requestId: 'page-create', arg: { mode: '', automatic: true } } })
     })
-    expect(store.getState().chat.requestSeq).toBe(before + 1)
+    expect(store.getState().chat.requestSeq).toBe(before + 2)
+    expect(store.getState().chat.foregroundCreateId).toBe('page-create')
     await act(async () => { answer({ key: `dashboard_${CLOSED}`, title: 'Earlier work' }) })
     await vi.waitFor(() => expect(openOutcomes).toEqual(['opened']))
     expect(apiMocks.resumeChatSlot).toHaveBeenCalledWith(`dashboard_${CLOSED}`, 'Earlier work')
@@ -337,6 +339,21 @@ describe('ChatPage closed-session provider', () => {
     await act(async () => { fireEvent.click(await screen.findByTestId('open')) })
     await vi.waitFor(() => expect(apiMocks.sessionMeta).toHaveBeenCalledTimes(1))
     await act(async () => { await store.dispatch(switchSlot({ key: 'chat-1', gesture: true })) })
+    await act(async () => { answer({ key: `dashboard_${CLOSED}`, title: 'Earlier work' }) })
+    await vi.waitFor(() => expect(openOutcomes).toEqual(['superseded']))
+    expect(apiMocks.resumeChatSlot).not.toHaveBeenCalled()
+    expect(store.getState().chat.activeSlot).toBe('chat-1')
+  })
+
+  it('a pick open of the active session during the check supersedes the click', async () => {
+    const { store } = renderChatPage(true)
+    seedMessage(store)
+    let answer!: (row: { key: string; title: string }) => void
+    apiMocks.sessionMeta = vi.fn().mockReturnValue(new Promise(r => { answer = r }))
+    apiMocks.resumeChatSlot = vi.fn().mockResolvedValue({ ok: false })
+    await act(async () => { fireEvent.click(await screen.findByTestId('open')) })
+    await vi.waitFor(() => expect(apiMocks.sessionMeta).toHaveBeenCalledTimes(1))
+    await act(async () => { await store.dispatch(switchSlot({ key: 'chat-1', pick: true })) })
     await act(async () => { answer({ key: `dashboard_${CLOSED}`, title: 'Earlier work' }) })
     await vi.waitFor(() => expect(openOutcomes).toEqual(['superseded']))
     expect(apiMocks.resumeChatSlot).not.toHaveBeenCalled()

@@ -249,6 +249,25 @@ describe('uploadCrewAvatar', () => {
   })
 })
 
+describe('uploadCanvasImage', () => {
+  it('sends the picture as the raw body, typed, to the canvas it joins', async () => {
+    const file = new File(['png'], 'login screen.png', { type: 'image/png' })
+    await api.uploadCanvasImage('my board', file)
+    const { url, init } = call()
+    expect(url).toBe('/api/artifacts/my%20board/assets')
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBe(file)
+    expect(init?.headers).toMatchObject({ 'Content-Type': 'image/png' })
+  })
+
+  it('falls back to a generic type for a blob that carries none', async () => {
+    await api.uploadCanvasImage('b', new Blob(['x']))
+    const { url, headers } = call()
+    expect(url).toBe('/api/artifacts/b/assets')
+    expect(headers['Content-Type']).toBe('application/octet-stream')
+  })
+})
+
 describe('uploadFiles', () => {
   // The upload goes over XMLHttpRequest, the one browser API with upload
   // progress, so these tests answer a scripted XHR instead of `fetchMock`.
@@ -286,6 +305,12 @@ describe('uploadFiles', () => {
     const pending = api.uploadFiles([png('a.png')])
     ;(await nextXhr()).respond(500, 'not json', { statusText: 'Internal Server Error' })
     expect(await pending).toMatchObject({ paths: [], error: 'Internal Server Error' })
+  })
+
+  it('names the status when a proxy error page comes back with no status text', async () => {
+    const pending = api.uploadFiles([png('a.png')])
+    ;(await nextXhr()).respond(503, '<!DOCTYPE html><html><body>Service Unavailable</body></html>')
+    expect(await pending).toMatchObject({ paths: [], error: 'HTTP 503' })
   })
 
   it('hands the start and each step of the bytes going out to onProgress', async () => {
@@ -601,7 +626,7 @@ describe('every api method issues one well-formed /api request', () => {
   // anchor navigates to and issues no fetch, so the one-request probe below
   // cannot apply. Covered by a direct URL assertion in `query-string builders`
   // (`ApiClient.coverage.construction.test.tsx`).
-  const HAND_TESTED = new Set(['sttTranscribe', 'uploadFiles', 'uploadCrewAvatar', 'installFromRegistryStream', 'exportPlanYaml', 'skills', 'slashCommands', 'appSessionStatus', 'wakatimeExportUrl'])
+  const HAND_TESTED = new Set(['sttTranscribe', 'uploadFiles', 'uploadCrewAvatar', 'uploadCanvasImage', 'installFromRegistryStream', 'exportPlanYaml', 'skills', 'slashCommands', 'appSessionStatus', 'wakatimeExportUrl'])
 
   type AnyFn = (...args: unknown[]) => unknown
   const methods = Object.entries(api as unknown as Record<string, AnyFn>)
@@ -636,6 +661,8 @@ describe('every api method issues one well-formed /api request', () => {
     // A decide takes the typed target it is bound to, not a bare id.
     decideApproval: [{ origin: 'native', id: 'sw-1', slot: 'sw-2', mid: 'sw-3' }, 'approve'],
     memoryRecordHistory: ['member-reviewer', { kind: 'fact', id: 'user.contact' }, 25, 0],
+    // A Start takes what to copy as an object: hand picks or a selection.
+    memoryCopyJobStart: ['member-source', 'member-target', 'press-0001', '', { items: [{ kind: 'fact', id: 'user.contact' }] }],
     // `invokeFileMenuItem(item, ctx)`: the URL is `item.endpoint`.
     invokeFileMenuItem: [
       { id: 'send', app: 'doc-store', endpoint: '/api/apps/doc-store/send' },
@@ -662,6 +689,8 @@ describe('every api method issues one well-formed /api request', () => {
     chatHistoryAround: ['sw-1', 0, 20, CALLER_SIGNAL, 'sw-2'],
     // `chatHistoryCounts(slot, params, signal)`: the query string is built from `params`.
     chatHistoryCounts: ['sw-1', { q: 'sw-2', since: 1, until: 2 }, CALLER_SIGNAL],
+    // `chatHistoryPrompts(slot, limit, signal)`: `limit` is a count.
+    chatHistoryPrompts: ['sw-1', 20, CALLER_SIGNAL],
     spawnStatus: ['sw-1', { signal: CALLER_SIGNAL }],
     fileSearch: ['sw-1', 'sw-2', CALLER_SIGNAL],
     pathComplete: ['sw-1', 'sw-2', 'sw-3', CALLER_SIGNAL],

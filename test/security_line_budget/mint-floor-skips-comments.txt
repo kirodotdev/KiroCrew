@@ -1,0 +1,15 @@
++34
+The credential-mint floor now reads its argv-word scan through the same
+`_heredoc_data_view` the ssh-to-self and self-subcommand floors take, so a
+here-document body no program runs -- `cat`/`tee`, or a bare `python [-]` whose
+every statement only stores or prints -- is blanked before the floor tokenises.
+A mention of the CLI name and the mint verb inside such a body, commonly a
+comment line in a script fed over stdin, is then data rather than a command and
+is no longer refused. The inline-program check still reads the body as written,
+so an `import kiro_crew.cli` on stdin and a bash body a shell runs stay refused;
+the view is taken on the command as written then lowered, and the mint floor
+declines it at its own call site on a `\r` or a backslash-joined `<<` line so a
+CRLF body cannot blank a mint after it, leaving the shared view unchanged for its
+other callers. The lines are the two split checks with their reasons (the
+inline-program check over the bash and PowerShell readings of the unblanked text,
+then the verb scan over the data view), the view call, and the call-site guard.

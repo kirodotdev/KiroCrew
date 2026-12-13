@@ -1,10 +1,9 @@
 """Kiro Crew core imports no Papyrus code and names the app nowhere it could act on it.
 
-Papyrus is to move out of this repository intact, so no module outside
-``src/kiro_crew/apps/builtins/`` may import its package -- by an ``import`` statement,
-a ``from`` import (absolute or relative), or an ``importlib.import_module`` /
-``__import__`` call spelled with a literal. The core reaches it only the way it
-reaches every built-in: by name through ``BUILTIN_NAMES``.
+Papyrus runs from its own repository at the commit its adoption pin names, and core
+ships no copy of it, so no core module may import its former package -- by an
+``import`` statement, a ``from`` import (absolute or relative), or an
+``importlib.import_module`` / ``__import__`` call spelled with a literal.
 
 The second half is a ratchet on the app's NAME in core code. Every string literal
 outside a docstring that mentions it is listed below with the reason it stays, so a
@@ -31,18 +30,8 @@ _IMPORT_CALLS = frozenset({"import_module", "__import__"})
 
 #: Every core string literal that names the app, and why it stays.
 _NAMED_LITERALS: dict[tuple[str, str], str] = {
-    # The five Papyrus skills ship in ``builtin_skills/`` like every other packaged
-    # skill, so the closed skill-id list names them; ``test_feature_usage`` pins the
-    # list equal to that tree.
-    ("kiro_crew/metrics/feature_usage.py", "papyrus-diagnose-compilation"): "shipped skill",
-    ("kiro_crew/metrics/feature_usage.py", "papyrus-latex-comments"): "shipped skill",
-    ("kiro_crew/metrics/feature_usage.py", "papyrus-latex-suggestions"): "shipped skill",
-    ("kiro_crew/metrics/feature_usage.py", "papyrus-make-fluent"): "shipped skill",
-    ("kiro_crew/metrics/feature_usage.py", "papyrus-writing"): "shipped skill",
-    # The redaction-posture classification names every module in the package that
-    # calls the redactor, built-in apps included; a row leaves with its module.
-    ("kiro_crew/security_posture.py", "apps/builtins/papyrus/backend/routes.py"): "posture row",
-    # Setup's sandbox prompt names the app as an example of what a refusal disables.
+    # Setup's sandbox prompt names the app as an example of what a refusal disables;
+    # an installed Papyrus still compiles only through the sandbox.
     (
         "kiro_crew/cli_setup.py",
         "  Papyrus compiler on this host — they will report a sandbox error.",

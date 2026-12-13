@@ -78,7 +78,7 @@ def _write_config(home: Path, telemetry: dict, dashboard: "dict | None" = None) 
 def _built(monkeypatch, home: Path) -> "tuple[bool, list[str]]":
     """Run the real build; return (recording, names of the readers it built)."""
     built: list = []
-    monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c: built.append(d.name) or None)
+    monkeypatch.setattr(pm, "_build_otlp_reader", lambda d, c, **_: built.append(d.name) or None)
     with patch.object(pm, "_default_metrics_dir", return_value=home / "metrics"):
         with patch("kiro_crew.sel.sel"):
             recording = pm.get_recorder().enabled

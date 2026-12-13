@@ -1678,7 +1678,7 @@ class TestManagerAnnounce:
         m = _manager(tmp_path)
         with caplog.at_level(logging.WARNING, logger=mgr.logger.name):
             m._warn_if_unowned(pong)
-        assert not caplog.records
+        assert not [r for r in caplog.records if r.name == mgr.logger.name]
 
     @pytest.mark.asyncio
     async def test_a_start_before_the_bind_sends_nothing(self, tmp_path, monkeypatch):
@@ -1820,7 +1820,7 @@ async def _spawn_argv(monkeypatch, tmp_path, m: mgr.GatewayManager) -> list[str]
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", launch)
     monkeypatch.setattr(m, "_gatewayd_log_path", lambda: tmp_path / "logs" / "mcp-gatewayd.stdout")
-    monkeypatch.setattr(m, "_host_available_mb", lambda: 2048.0)
+    monkeypatch.setattr(m, "_host_memory_mb", lambda: 2048.0)
     monkeypatch.setattr(m, "_credential_watch_paths", lambda: [])
     await m._spawn_once()
     (argv,) = launched

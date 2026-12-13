@@ -44,9 +44,7 @@ def _make_request(body: dict) -> MagicMock:
     return owner_claims(request)
 
 
-# ---------------------------------------------------------------------------
 # Scope helpers: _set_kirocrew_entry, _set_scope_entry, _remove_kirocrew_entry
-# ---------------------------------------------------------------------------
 
 
 class TestSetKirocrewEntry:
@@ -176,9 +174,7 @@ class TestLoadJsonOrEmptyUndecodable:
         assert path.read_bytes() == _LATIN1_MCP_JSON
 
 
-# ---------------------------------------------------------------------------
 # api_mcp_apply: preservation rule + batched writes
-# ---------------------------------------------------------------------------
 
 
 class TestApplyEndpoint:
@@ -670,11 +666,9 @@ class TestApplyEndpoint:
         assert "governance" in errors[0].getMessage()
 
 
-# ---------------------------------------------------------------------------
 # Name validation: malicious / malformed server names are rejected before any
 # scope mutation or subprocess call.  These lock the _is_valid_mcp_name
 # contract in so a future regex change can't silently weaken it.
-# ---------------------------------------------------------------------------
 
 
 class TestHostileNameRejection:
@@ -808,12 +802,10 @@ class TestHostileNameRejection:
         assert "legit-tool" in actions["tools"]
 
 
-# ---------------------------------------------------------------------------
 # _is_valid_mcp_name — the allowlist contract, tested directly.  App-provided
 # servers are keyed ``<app>:<server>`` (enumerated from ~/.kiro/agents/*.json),
 # so the charset must admit a NON-LEADING colon; the leading-char class and the
 # separate ``..`` traversal check must stay intact.
-# ---------------------------------------------------------------------------
 
 
 class TestMcpNameValidator:
@@ -894,10 +886,8 @@ class TestApplyAcceptsAppProvidedName:
         assert "kirocrew" in result["actions"]
 
 
-# ---------------------------------------------------------------------------
 # api_mcp_gateway_set_stub — the endpoint the Pool toggle calls.  App-provided
 # names must clear its gate; a leading colon must still 400.
-# ---------------------------------------------------------------------------
 
 
 def _make_stub_request(body: dict) -> MagicMock:
@@ -996,9 +986,7 @@ class TestSetStubNameGate:
         assert _resolve_stub_servers(written) == ["auto-improvement:auto-improvement"]
 
 
-# ---------------------------------------------------------------------------
 # api_mcp_global_scopes — the extra_mcp_scopes() seam surfaced to the UI
-# ---------------------------------------------------------------------------
 
 
 class TestGlobalScopesEndpoint:

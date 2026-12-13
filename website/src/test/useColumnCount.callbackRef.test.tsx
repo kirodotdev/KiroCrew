@@ -54,6 +54,7 @@ function Probe({ show, minColWidth = 300 }: { show: boolean; minColWidth?: numbe
 
 describe('useColumnCount callback ref (#7193)', () => {
   beforeEach(() => {
+    mockClientWidth = 0
     MockResizeObserver.instances = []
     vi.stubGlobal('ResizeObserver', MockResizeObserver)
     Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true, writable: true })

@@ -9,7 +9,8 @@ hydrates a second copy of a run that is still resident, places one row in the wi
 twice, or parks the pump for as long as a far deferral lasts. The window-entry guard
 that keeps a new spawn behind an older row waiting on disk (``taskq_should_window``
 and its async twin) is left to the queue-depth reconcile tests, which already red its
-deletion in both copies.
+deletion in both copies and the async twin's loosening; the sync copy's loosening,
+which those tests miss, is pinned here.
 
 ``AUTOSDE.yaml``'s ``an-invariant-line-needs-a-mutation-pin`` requires each pin to
 red under three mutations, not one:
@@ -87,6 +88,50 @@ async def _store_only_head(hz: ManagerHarness) -> tuple[SubagentInfo, SubagentIn
     assert hz.mgr._admission._evict_for_lanes(1) == 1
     assert _window(hz) == [] and hz.state(older) == model.QUEUED
     return blocker, older
+
+
+class TestASpawnNeverJumpsAnOlderRowWaitingOnDisk:
+    """``taskq_should_window``'s ``return waiting_outside == 0`` (the sync copy).
+
+    ``spawn`` lets a just-accepted row straight into the window only when no OTHER
+    row is waiting outside it; otherwise the row stays store-only and the refill
+    brings it in behind the older one, which keeps dispatch FIFO across the window
+    boundary.
+
+    - deleted (``return True``): held by ``test_queue_depth_reconcile.py``'s
+      ``test_a_row_spawned_after_stop_alls_read_starts_once_the_stop_ends``, and by
+      this class;
+    - loosened (``waiting_outside <= 1``): a new spawn goes into the window past one
+      older row waiting on disk;
+    - healthy: with nothing waiting outside, a spawn joins the window at once, and
+      the refill brings the older row in ahead of the newer one.
+    """
+
+    @pytest.mark.asyncio
+    async def test_a_new_spawn_stays_behind_one_older_row_on_disk(
+        self, h: Callable[..., Any]
+    ) -> None:
+        hz = await h()
+        _blocker, older = await _store_only_head(hz)
+
+        newer = hz.spawn("newer", parent=PARENT)
+        assert _window(hz) == []
+        assert hz.state(newer) == model.QUEUED
+        assert hz.mgr._admission.taskq_refill_window() == 2
+        assert _window(hz) == [older.id, newer.id]
+
+    @pytest.mark.asyncio
+    async def test_the_healthy_side_a_spawn_with_nothing_waiting_joins_the_window(
+        self, h: Callable[..., Any]
+    ) -> None:
+        hz = await h()
+        blocker = hz.spawn("blocker", parent=PARENT)
+        await hz.settle()
+        first = hz.spawn("first", parent=PARENT)
+        second = hz.spawn("second", parent=PARENT)
+        assert _window(hz) == [first.id, second.id]
+        await hz.end(hz.live(blocker))
+        assert hz.started == [blocker.id, first.id]
 
 
 class TestAResidentRunsRowIsNeverHydratedAgain:

@@ -147,6 +147,77 @@ def test_generation_specs_live_only_in_the_private_project_scope(
     assert work_dir.parent == warm._warm_generations_dir()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("platform", ("darwin", "win32"))
+async def test_a_delegated_spawn_lets_only_the_helpers_own_spawn_start_in_its_run_dir_folder(
+    _agents_dir: Path,
+    _private_warm_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+):
+    """A spawn delegated to kiro-cli's own sandbox refuses a workspace inside the default run
+    dir. The warm engine's spawn of the helper passes for exactly its own generation folder:
+    a sibling under ``run/``, the folder's parent and a folder inside it are still refused,
+    the reaper started after the spawn carries no pass, and outside the helper's spawn the
+    same folder is refused."""
+    from kiro_crew import sandbox, sandbox_delegation
+    from kiro_crew.instances import run_marker
+
+    sibling = _private_warm_home / "run" / "workspace"
+    sibling.mkdir(parents=True)
+
+    def _delegated_guard(path: Path) -> str | None:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(sandbox, "config_dir", lambda: _private_warm_home)
+            mp.setattr(run_marker, "_DEFAULT_RUN_DIR", _private_warm_home / "run")
+            mp.setattr(sandbox, "_resolved_kiro_agents_targets", lambda: [])
+            mp.setattr(sandbox, "kiro_internal_sandbox_enabled", lambda: True)
+            mp.setattr(sandbox.sys, "platform", platform)
+            return sandbox.delegated_workspace_exposes_sealed_target(path)
+
+    seen: dict[str, Any] = {}
+
+    class _GuardedSpawn:
+        pid = 4242
+
+        def __init__(self, **kwargs: Any) -> None:
+            self.work_dir = Path(kwargs["work_dir"])
+
+        async def spawn(self, start_priority=None) -> None:
+            folder = self.work_dir
+            for label, path in (
+                ("helper", folder),
+                ("sibling", sibling),
+                ("parent", folder.parent),
+                ("inside", folder / ".kiro"),
+            ):
+                seen[label] = _delegated_guard(path)
+
+        def is_alive(self) -> bool:
+            return True
+
+    async def _reaper(generation: int) -> None:
+        seen["reaper"] = sandbox_delegation._CONNECT_HELPER_WORKSPACE.get()
+
+    monkeypatch.setattr(warm, "_acp_runtime_factory", lambda: _GuardedSpawn)
+    monkeypatch.setattr(warm, "_warm_mint_reaper", _reaper)
+    monkeypatch.setattr(warm.platform_compat, "process_start_time", lambda pid: f"start-{pid}")
+    monkeypatch.setattr(warm.platform_compat, "get_process_start_id", lambda pid: f"start-{pid}")
+
+    assert await warm._warm_mint._ensure_locked([_provider("linear")]) is not None
+
+    assert seen["helper"] is None
+    for label in ("sibling", "parent", "inside"):
+        assert seen[label] is not None and "default run dir" in seen[label], label
+    await warm._warm_mint._reaper
+    assert seen["reaper"] is None
+    assert sandbox_delegation._CONNECT_HELPER_WORKSPACE.get() is None
+    work_dir = warm._warm_mint._runtime.work_dir
+    assert work_dir.parent == warm._warm_generations_dir()
+    refused = _delegated_guard(work_dir)
+    assert refused is not None and "default run dir" in refused
+
+
 def test_private_generation_specs_are_not_offered_by_agent_discovery(
     _agents_dir: Path,
     _private_warm_home: Path,

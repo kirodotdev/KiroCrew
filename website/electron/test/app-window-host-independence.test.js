@@ -17,7 +17,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const SHELL = path.join(__dirname, "..");
-const BUILTINS = path.join(SHELL, "..", "..", "src", "kiro_crew", "apps", "builtins");
+const APPS = path.join(SHELL, "..", "..", "src", "kiro_crew", "apps");
+const BUILTINS = path.join(APPS, "builtins");
+const ADOPTION_PINS = path.join(APPS, "adoption-pins.json");
 const HOST_FILES = [
   "app-local-files.js",
   "app-window-gateways.js",
@@ -37,11 +39,18 @@ const APP_SHELL_DIRS = ["crew-companion", "mochi"];
 /** main.js's requires of app-owned shell code. Shrink only. */
 const APP_SHELL_REQUIRES = ["./crew-companion/index", "./mochi-session-token", "./mochi/index"];
 
+/**
+ * Every built-in app name: the packages the wheel still ships, and every app its
+ * adoption pins name. A built-in whose package has left core keeps its pin row,
+ * and its shell code can still ship, so the gate must keep reading its name.
+ */
 function builtinNames() {
-  return fs
+  const packages = fs
     .readdirSync(BUILTINS, { withFileTypes: true })
     .filter((d) => d.isDirectory() && !d.name.startsWith("_"))
-    .flatMap((d) => [d.name, d.name.replace(/_/g, "-")]);
+    .map((d) => d.name);
+  const pinned = JSON.parse(fs.readFileSync(ADOPTION_PINS, "utf-8")).pins.map((row) => row.name);
+  return [...packages, ...pinned].flatMap((name) => [name, name.replace(/_/g, "-")]);
 }
 
 test("the builtin list this gate reads is not empty", () => {

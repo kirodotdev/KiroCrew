@@ -3,13 +3,16 @@ history search window, read in bounded pages."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.dashboard import chat_history_search as shs
 from kiro_crew.history import ConversationLog
@@ -75,6 +78,17 @@ def test_hits_come_newest_first_with_their_row_index():
     assert [h["index"] for h in body["hits"]] == [2, 0]
     assert body["hits"][0]["mid"] == "m2"
     assert body["next_before"] is None
+
+
+def test_a_text_hit_names_the_spans_of_its_excerpt_the_query_matched():
+    log = _PagedRows([_row(0, "git push --force to main"), _row(1, "wir mögen die STRASSE nicht")])
+
+    flag = _search(log, query=shs.message_query("--force"))["hits"][0]
+    word = _search(log, query=shs.message_query("strasse"))["hits"][0]
+
+    assert flag.get("marks") == [[9, 16]]
+    assert word.get("marks") == [[14, 21]]
+    assert _search(log)["hits"][0].get("marks") is None
 
 
 def test_search_retries_the_whole_response_when_rotation_lands_between_pages(monkeypatch):
@@ -152,7 +166,11 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     rows = [
         _row(0, "[attached_file 1] /home/u/report.pdf"),
         _row(1, "look", files=[str(cat)]),
-        _row(2, f"drawn ![chart](<{chart.as_posix()}>)", role="assistant"),
+        _row(
+            2,
+            f"drawn ![chart](<{md_image_dest(chart.as_posix(), angle_wrapped=True)}>)",
+            role="assistant",
+        ),
         _row(3, "plain words"),
     ]
     log = _PagedRows(rows)
@@ -166,6 +184,14 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     assert images["hits"][0]["snippet"] == "drawn"
     assert files["hits"][1]["snippet"] == ""
     assert files["hits"][1]["file_count"] == 1
+
+
+def test_a_reference_inside_another_ones_title_goes_with_it_and_the_words_after_stay():
+    # The scan reports the inner reference as well as the outer one, and
+    # cutting the inner one first moves the text under the outer span.
+    row = 'see ![a](/home/u/a.png "next to ![b](/home/u/b.png) here") and pick one'
+
+    assert shs.readable_text(row) == "see  and pick one"
 
 
 def test_kind_links_keeps_rows_with_a_web_link_and_the_snippet_reads_as_text():
@@ -265,9 +291,9 @@ def test_a_widget_reply_is_found_by_its_title_and_prose_never_its_body():
 def test_only_a_markdown_widget_body_counts_its_pictures_and_videos(tmp_path):
     quoted, shot = tmp_path / "example.png", tmp_path / "shot.png"
     replies = [
-        f'<mcwidget title="Ex"><pre>![example](<{quoted.as_posix()}>)</pre></mcwidget>',
+        f'<mcwidget title="Ex"><pre>![example](<{md_image_dest(quoted.as_posix(), angle_wrapped=True)}>)</pre></mcwidget>',
         '<mcwidget title="Ex"><pre>![clip](/home/u/clip.mp4)</pre></mcwidget>',
-        f'<mcwidget title="Board">![shot](<{shot.as_posix()}>)</mcwidget>',
+        f'<mcwidget title="Board">![shot](<{md_image_dest(shot.as_posix(), angle_wrapped=True)}>)</mcwidget>',
         '<mcwidget title="Reel">![reel](/home/u/reel.mp4)</mcwidget>',
     ]
     log = _PagedRows([_row(i, text, role="assistant") for i, text in enumerate(replies)])
@@ -288,6 +314,225 @@ def test_a_sent_video_is_a_video_and_a_file():
 
     assert [h["index"] for h in body["hits"]] == [0]
     assert (body["counts"]["videos"], body["counts"]["files"]) == (1, 1)
+
+
+def test_a_picture_video_or_attachment_is_found_by_alt_text_and_name_never_its_folder(tmp_path):
+    # An absolute path on this platform, so the row has a local picture on Windows too.
+    shot = tmp_path / "sessions" / "dashboard_member-x.attachments" / "1f49-composer-dark.webp"
+    log = _PagedRows(
+        [
+            _row(
+                0,
+                f"Composer, dark\n\n![输入框深色]({md_image_dest(shot)})",
+                role="assistant",
+            ),
+            _row(1, "[attached_file 1] /home/u/uploads/clip.webm"),
+            _row(2, "watch ![the demo](/home/u/demo.mp4)", role="assistant"),
+        ]
+    )
+
+    def found(q: str) -> list[int]:
+        return [h["index"] for h in _search(log, query=shs.message_query(q))["hits"]]
+
+    assert found("输入框深色") == [0]
+    assert found("composer-dark") == [0]
+    assert found("clip.webm") == [1]
+    assert found("the demo") == [2]
+    assert found("demo.mp4") == [2]
+    # A folder on the way to a file is no name a person gave it.
+    assert found("attachments") == []
+    assert found("sessions") == []
+    assert found("uploads") == []
+    # A hit found by a name keeps the prose as its excerpt, with no path in it.
+    hit = _search(log, query=shs.message_query("composer-dark"))["hits"][0]
+    assert hit["snippet"] == "Composer, dark"
+
+
+def _webp(moving: bool) -> bytes:
+    """The first bytes of a WebP: a VP8X chunk, with the animation flag when *moving*."""
+    flags = 0x02 if moving else 0x00
+    return (
+        b"RIFF"
+        + (30).to_bytes(4, "little")
+        + b"WEBP"
+        + b"VP8X"
+        + (10).to_bytes(4, "little")
+        + bytes([flags])
+        + bytes(9)
+    )
+
+
+def _gif(frames: int) -> bytes:
+    """A GIF with *frames* one-pixel frames and no colour table."""
+    frame = b"\x2c" + bytes(4) + b"\x01\x00\x01\x00" + b"\x00" + b"\x02\x02\x44\x01\x00"
+    return b"GIF89a" + b"\x01\x00\x01\x00\x00\x00\x00" + frame * frames + b"\x3b"
+
+
+def test_a_moving_picture_is_a_video_and_stays_a_picture(tmp_path):
+    files = {
+        "moving.webp": _webp(True),
+        "still.webp": _webp(False),
+        "moving.gif": _gif(2),
+        "still.gif": _gif(1),
+        "cut.gif": _gif(2)[:20],
+    }
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    names = [*files, "missing.webp"]
+    log = _PagedRows(
+        [
+            _row(i, f"![clip {i}]({(tmp_path / n).as_posix()})", role="assistant")
+            for i, n in enumerate(names)
+        ]
+    )
+
+    videos = _search(log, kind="videos")
+    images = _search(log, kind="images")
+
+    assert [h["index"] for h in videos["hits"]] == [2, 0]
+    assert [h["video_names"] for h in videos["hits"]] == [["moving.gif"], ["moving.webp"]]
+    assert [h["index"] for h in images["hits"]] == [5, 4, 3, 2, 1, 0]
+    assert images["hits"][-1]["image_count"] == 1
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes on this platform")
+def test_a_pipe_named_like_a_picture_is_never_read(tmp_path):
+    pipe = tmp_path / "clip.webp"
+    os.mkfifo(pipe)
+
+    assert shs.is_moving_picture(pipe.as_posix()) is False
+
+
+def test_the_animation_read_stops_at_its_byte_cap(tmp_path, monkeypatch):
+    # The second frame sits past the cap: the picture reads as still.
+    big = tmp_path / "big.gif"
+    head = _gif(1)[:-1]
+    big.write_bytes(head + b"\x21\xfe" + (b"\xff" + bytes(255)) * 2 + b"\x00" + _gif(1)[13:])
+    assert shs.is_moving_picture(big.as_posix()) is True
+
+    # The answer is cached by the file's identity, not by the cap.
+    shs._moves_at.cache_clear()
+    monkeypatch.setattr(shs, "ANIMATION_READ_BYTES", len(head) + 10)
+
+    assert shs.is_moving_picture(big.as_posix()) is False
+
+
+def test_a_looping_gif_moves_even_when_its_first_frame_passes_the_cap(tmp_path, monkeypatch):
+    looping = tmp_path / "loop.gif"
+    loop_ext = b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00"
+    looping.write_bytes(_gif(1)[:13] + loop_ext + _gif(1)[13:])
+    monkeypatch.setattr(shs, "ANIMATION_READ_BYTES", 13 + len(loop_ext))
+
+    assert shs.is_moving_picture(looping.as_posix()) is True
+
+
+def test_a_picture_linked_to_a_credential_file_is_never_read(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".aws").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    secret = home / ".aws" / "credentials"
+    secret.write_bytes(_gif(2))
+    plain = tmp_path / "plain.gif"
+    plain.write_bytes(_gif(2))
+    clip = tmp_path / "clip.gif"
+    try:
+        clip.symlink_to(secret)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this platform")
+    assert shs.is_moving_picture(plain.as_posix()) is True
+
+    def no_read(head):
+        raise AssertionError("a refused picture was read")
+
+    monkeypatch.setattr(shs, "_picture_moves", no_read)
+
+    assert shs.is_moving_picture(clip.as_posix()) is False
+
+
+def test_a_moving_picture_after_four_stills_is_still_a_video(tmp_path):
+    clip = tmp_path / "clip.gif"
+    clip.write_bytes(_gif(2))
+    stills = " ".join(f"![s{i}]({(tmp_path / f's{i}.png').as_posix()})" for i in range(4))
+    log = _PagedRows([_row(0, f"{stills} ![clip]({clip.as_posix()})", role="assistant")])
+
+    videos = _search(log, kind="videos")["hits"]
+
+    assert [h["index"] for h in videos] == [0]
+    assert videos[0]["video_names"] == ["clip.gif"]
+
+
+def test_a_linked_file_with_parentheses_or_spaces_in_its_path_counts_as_a_file():
+    text = "read [notes](/work/notes(1).pdf) and [meeting](</work/meeting notes.pdf>)"
+    log = _PagedRows([_row(0, text, role="assistant")])
+
+    pdfs = _search(log, kind="pdfs")["hits"]
+
+    assert [h["index"] for h in pdfs] == [0]
+    assert pdfs[0]["pdf_names"] == ["notes(1).pdf", "meeting notes.pdf"]
+    assert pdfs[0]["file_count"] == 2
+
+
+def test_a_linked_local_file_counts_as_a_file_and_by_its_type(tmp_path):
+    # The picture is a path this platform calls absolute, so it counts on Windows too.
+    text = (
+        "see [demo](/home/u/demo.webm), [spec](~/docs/spec.pdf), [page](C:\\out\\page.html), "
+        "[route](/api/outbox/x.txt), [shot](/home/u/shot.png), [settings](/settings/security) "
+        f"and ![pic]({md_image_dest(tmp_path / 'pic.png')})"
+    )
+    log = _PagedRows([_row(0, text, role="assistant"), _row(1, "plain words")])
+
+    files = _search(log, kind="files")["hits"]
+    videos = _search(log, kind="videos")["hits"]
+    pdfs = _search(log, kind="pdfs")["hits"]
+    html = _search(log, kind="html")["hits"]
+
+    assert [h["index"] for h in files] == [0]
+    assert files[0]["file_count"] == 3
+    assert videos[0]["video_names"] == ["demo.webm"]
+    assert pdfs[0]["pdf_names"] == ["spec.pdf"]
+    assert html[0]["html_names"] == ["page.html"]
+    assert files[0]["image_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_counts_route_agrees_with_the_search_route_on_media(monkeypatch, tmp_path):
+    clip = tmp_path / "clip.webp"
+    clip.write_bytes(_webp(True))
+    log = _PagedRows(
+        [
+            _row(0, f"![液态玻璃]({clip.as_posix()})", role="assistant"),
+            _row(1, "[attached_file 1] /home/u/talk.mov"),
+            _row(2, "read [notes](/home/u/notes.pdf)", role="assistant"),
+            _row(3, "plain words"),
+        ]
+    )
+    monkeypatch.setattr(shs, "slot_history_key", lambda slot: "k")
+    app = _app(log, {"chat-1": _slot("k")})
+
+    for q in ("液态玻璃", "clip", "talk", "notes"):
+        _, search = await _get(app, f"/api/chat/slots/chat-1/history/search?q={q}")
+        _, counts = await _get(app, f"/api/chat/slots/chat-1/history/counts?q={q}")
+        assert counts["counts"] == search["counts"], q
+    _, counts = await _get(app, "/api/chat/slots/chat-1/history/counts")
+    assert (counts["counts"]["videos"], counts["counts"]["files"], counts["counts"]["pdfs"]) == (
+        2,
+        2,
+        1,
+    )
+
+
+def test_the_search_cache_stores_names_and_the_moving_picture_kind(tmp_path):
+    from kiro_crew.dashboard import chat_history_cached as chc
+
+    clip = tmp_path / "clip.webp"
+    clip.write_bytes(_webp(True))
+    entry = chc.cache_entry(_row(0, f"![液态玻璃]({clip.as_posix()})", role="assistant"), 0)
+
+    _index, _ts, bits, body, *_rest = entry
+    assert bits & chc._KIND_BITS["videos"] and bits & chc._KIND_BITS["images"]
+    assert "液态玻璃" in body and "clip.webp" in body
+    assert tmp_path.name not in body
 
 
 def test_a_credential_in_a_file_name_or_widget_title_is_redacted():
@@ -709,7 +954,9 @@ async def test_row_layout_holds_across_appends_and_changes_with_a_rotation(
     _, appended = await _get(app, path)
     generation = log.rotation_generation(key)
     for i in range(100):
-        log.append(key, "user", f"plum filler {i:03d} with enough text to rotate " * 4)
+        await asyncio.to_thread(
+            log.append, key, "user", f"plum filler {i:03d} with enough text to rotate " * 4
+        )
         if log.rotation_generation(key) != generation:
             break
     assert log.rotation_generation(key) != generation, "fixture must rotate"
@@ -1104,6 +1351,45 @@ def test_a_user_hit_keeps_its_sender_stamps_and_a_reply_keeps_none():
     by_index = {h["index"]: h for h in hits}
     assert by_index[0]["meta"] == {"author": author, "turnActor": "app", "appLabel": "notes"}
     assert "meta" not in by_index[1]
+
+
+def test_a_credential_in_a_user_hits_sender_stamps_is_redacted():
+    token = SAMPLE_SLACK_BOT_TOKEN
+    author = {"id": "u1", "kind": "user", "display": {"name": f"ann {token}"}}
+    log = _PagedRows([_row(0, "plum", author=author, turnActor="app", appLabel=token)])
+
+    hits = _search(log, query=shs.message_query("plum"))["hits"]
+
+    assert [h["index"] for h in hits] == [0]
+    assert token not in json.dumps(hits[0]["meta"])
+    assert hits[0]["meta"]["author"]["id"] == "u1"
+    assert hits[0]["meta"]["turnActor"] == "app"
+
+
+def test_a_search_cache_stored_with_raw_sender_stamps_is_rebuilt(tmp_path):
+    """Format 3 stored a user hit's sender stamps unredacted, and a cached hit is
+    served as stored, so a format-3 cache is dropped and rebuilt."""
+    import sqlite3
+
+    from kiro_crew import chat_search_cache as csc
+    from kiro_crew._sqlite_compat import fts5_available
+    from kiro_crew.dashboard import chat_history_cached as chc
+    from kiro_crew.history import ConversationLog
+
+    if not fts5_available():
+        pytest.skip("SQLite has no FTS5")
+    log = ConversationLog(base_dir=tmp_path)
+    key = "dashboard:chat-1"
+    log.append(key, "user", "plum")
+    store = csc.store_for(log._dir)
+    store.update(log, key, chc.cache_entry)
+    store.close_all()
+    conn = sqlite3.connect(store.path(key))
+    conn.execute("PRAGMA user_version=3")
+    conn.close()
+    with store._use(key, 0) as reopened:
+        assert reopened.execute("SELECT count(*) FROM rows").fetchone()[0] == 0
+    store.close_all()
 
 
 def _mixed_rows(n: int, pic: Path) -> list[dict]:

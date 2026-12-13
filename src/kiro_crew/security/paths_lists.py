@@ -35,7 +35,16 @@ def _leaf_segments(spec: str) -> list[str]:
     return spec.split(_LEAF_SEPARATOR)
 
 
+#: KAS's key store under the Kiro home. ``keys/gateway.json`` holds the gateway key a
+#: user enters for KAS, and an agent that read it could call that gateway as the user.
+#: This is the ``$HOME``-rooted default: ``KIRO_HOME`` moves the folder with the rest
+#: of the Kiro home, so ``_home_dir_targets_uncached`` and
+#: ``sandbox_credential_targets`` re-anchor it under the override too.
+_KAS_KEYS_DIR = ".kiro/keys"
+
+
 _SENSITIVE_HOME_DIRS: list[str] = [
+    _KAS_KEYS_DIR,
     # Gateway-owned Kiro auth staging. Owner-only filesystem mode does not
     # isolate another process running as the same UID, so every agent sandbox
     # and the shared read/write hook floor hide this fixed parent.
@@ -166,6 +175,7 @@ _CREW_HOME_PREFIXES: tuple[str, ...] = (".kiro/crew", ".kirocrew")
 
 _CREW_SECRET_LEAVES: list[str] = [
     "scratch/.trees.json",  # Reads expose other trees; writes remap resumes.
+    "scratch/.owners.json",  # The index's overflow: the same ownership evidence.
     # Gateway diagnostics, for the reason the sandbox mask gives: the rows carry
     # frame labels, folded stacks and process detail, and the owner-gated read
     # routes redact them on the way out while the files themselves do not. A file
@@ -255,14 +265,18 @@ _CREW_SECRET_LEAVES: list[str] = [
     # opens every one of them directly rather than through this gate, so the app
     # keeps working and future state files are covered without a new entry.
     "apps/aws-control/data",
-    # The same app's gateway-owned transfer staging. Not a secret store: it holds
-    # object bytes in flight between the AWS CLI's write and the gateway's
-    # read-back. It is fenced because the destination path is what a same-UID
-    # agent would swap for a link to make the CLI -- which writes with the
-    # gateway's reach -- land those bytes on a credential file. Every agent
-    # sandbox masks the directory as well (``sandbox._CREW_HIDDEN_LEAVES``); the
-    # one CLI spawn that must write into it is granted its per-call subdirectory
-    # explicitly.
+    # The gateway-owned transfer staging. It holds object bytes in flight between
+    # the AWS CLI's write and the gateway's read-back, and the copy of the data
+    # home a snapshot build or restore makes in the clear (``snapshot_scratch``).
+    # It is fenced because the destination path is what a same-UID agent would
+    # swap for a link to make the CLI -- which writes with the gateway's reach --
+    # land those bytes on a credential file, and because that copy carries the
+    # credential leaves it was made from. Every agent sandbox masks the directory
+    # as well (``sandbox._CREW_HIDDEN_LEAVES``); the one CLI spawn that must write
+    # into it is granted its per-call subdirectory explicitly.
+    "transfer-staging",
+    # The staging leaf the AWS Control app's own copies stage under, fenced exactly as
+    # above until a later change confirms no host still holds data under it.
     "aws-control-staging",
     # Kiro Space store sign-ins, one folder per added store. Only the gateway and the
     # CLI child it runs open them; an agent that could write one could swap in another
@@ -377,6 +391,11 @@ _CREW_SECRET_LEAVES: list[str] = [
     "browser-harness",
     # The optional channel SDKs the gateway imports (``sdk_extras``). Same fences.
     "extras",
+    # ``computer_use.driver_runtime.install.RUNTIME_LEAF``: the pinned driver the gateway EXECUTES,
+    # its install record and private home, setup progress and the desktop check record
+    # (``computer_use.check_record``). As ``browser-harness``: READONLY in-sandbox and fenced from
+    # file tools, so nothing sandboxed can swap the driver or a record, or record a check as passed.
+    "computer-use",
     # The Harness daemon's runtime directory: its IPC socket (the Windows port file
     # carries the IPC token), pid file and log (``browser_harness.supervisor``).
     # Whoever can open the socket drives the user's Chrome, so only the gateway may.
@@ -461,11 +480,15 @@ _CREW_SECRET_LEAVES: list[str] = [
     # state lives in the file. The gateway's own writers open the store
     # directly, not through this gate, so the cron service is unaffected; the
     # cost is that a human hand-edit through an agent shell is refused, the
-    # same trade-off every other keystone leaf makes. The ``cron-history``
+    # same trade-off every other keystone leaf makes. The store is the DIRECTORY
+    # ``cron-store`` so its temp files are fenced too. The ``cron-history``
     # sidecar directory (per-job records plus the index) sits on the same floor:
     # it is a tamperable audit trail of those runs, and one directory rule
     # covers the records, the index, and the lock/temp files — the same
     # treatment ``webhooks`` and ``profiles`` already get.
+    "cron-store",
+    # The pre-relocation location, still read by a gateway that has not migrated the
+    # store and by a standalone chat started before it did.
     "crons.json",
     "cron-history",
     # The in-flight run markers (``cron_inflight``) belong on the same floor for
@@ -699,8 +722,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # working.
     "auth-store-staging",
     # Gateway-only staging holds wheels between their digest check and install,
-    # and import trees before restore. Both have the same top-level, whole-directory
-    # sandbox mask as auth-store-staging; the gateway opens them directly.
+    # and import uploads and trees before restore. Both have the same top-level,
+    # whole-directory sandbox mask as auth-store-staging; the gateway opens them
+    # directly.
     "update-staging",
     "import-staging",
     # Mediated-secret owner-signed egress policy: writable, it would let an agent try
@@ -1134,6 +1158,20 @@ _WRITE_PROTECTED_HOME_PATHS += [
 
 
 _WRITE_PROTECTED_HOME_PATHS += [
+    # Worktree leftover receipts (``dashboard/handlers/worktree_leftovers``): a
+    # receipt authorizes the next worktree create for its branch to delete the
+    # directory at the derived path, so an agent that could write one could have
+    # the gateway delete the user's own folder. Readable (a path, a branch and an
+    # inode, no secret); there is no legitimate agent WRITE, the gateway writes it
+    # directly from its own cleanup. The directory is also mounted read-only in
+    # the sandbox (``sandbox._CREW_READONLY_LEAVES``); this entry covers the
+    # file-edit tool on a host with no OS sandbox.
+    f"{prefix}/worktree-leftovers"
+    for prefix in _CREW_HOME_PREFIXES
+]
+
+
+_WRITE_PROTECTED_HOME_PATHS += [
     # The redaction allow-list (``redaction-allow/hosts.json``,
     # ``security.redaction_allow``): the hosts a reader allowed long-query and
     # base64 links for. An agent that could write it could allow the host it
@@ -1215,8 +1253,9 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # forger reads the same spec it does.
     #
     # ``alias_record._write`` opens the path directly via ``atomic_write`` and does not route
-    # through this gate, so both record writes still work; only the agent's own file-edit
-    # tool is refused.
+    # through this gate, so both record writes still work; the agent's own file-edit tool is
+    # refused here, and a sandboxed shell meets the read-only seal
+    # (``sandbox._CREW_READONLY_LEAVES``).
     f"{prefix}/connections-tool-aliases.json"
     for prefix in _CREW_HOME_PREFIXES
 ]
@@ -1277,8 +1316,8 @@ _WRITE_PROTECTED_HOME_PATHS += [
     # dashboard file viewer lists ``app-sources`` as a browsable root
     # (``apps.builtins.file_explorer.server``), knowledge indexing walks it, and
     # reading an installed app's code is how anyone debugs one. Classifying it
-    # read+write sensitive would break those. Shell writes sit on the same footing
-    # as ``config.json``'s, with the file-edit tool gate as the enforcement point.
+    # read+write sensitive would break those. Shell writes are refused by the OS
+    # sandbox, which seals the root read-only (``sandbox._CREW_READONLY_LEAVES``).
     #
     # The gateway's own installer is unaffected: ``_clone_build_app`` clones,
     # builds and prunes through direct Python/subprocess calls, which are not
@@ -1359,10 +1398,9 @@ _WRITE_PROTECTED_HOME_PATHS += list(_KIRO_MATE_STATE_LEAVES)
 # directly without routing through this gate, so app registration, health-check
 # promotion and that scrub keep working; only the agent's file-edit tool is refused.
 #
-# A LEAF, not the ``settings`` directory: that directory also holds
-# ``amazon-internal.json``, whose ``sandbox`` key ``sandbox.py`` reads, and fencing a
-# whole kiro-cli-owned directory on this file's account would claim a protection this
-# entry has not reasoned about.
+# A LEAF, not the ``settings`` directory: fencing a whole kiro-cli-owned directory on
+# this file's account would claim a protection this entry has not reasoned about. The
+# one other leaf there that a security decision reads has its own entry below.
 #
 # A literal, like the agents dir, to avoid a config->security import cycle, and
 # deliberately not resolved through a data-home helper:
@@ -1374,6 +1412,34 @@ _KIRO_SETTINGS_MCP_JSON = ".kiro/settings/mcp.json"
 
 
 _WRITE_PROTECTED_HOME_PATHS += [_KIRO_SETTINGS_MCP_JSON]
+
+
+# ── kiro-cli's internal-sandbox switch (~/.kiro/settings/amazon-internal.json) ──
+# Its ``sandbox`` key decides, on macOS, whether a kiro-cli spawn runs under Kiro Crew's
+# Seatbelt profile or under kiro-cli's own sandbox (``sandbox_delegation``), so only the
+# owner changes it, from a terminal. WRITE-protection only: the gateway reads it through
+# ``hooks.safe_read_file``, which refuses a read-sensitive path. kiro-cli's in-chat
+# settings writes to it are refused inside Crew's sandbox, as its writes to the registry
+# above are. ``$HOME`` only, so it stays off ``_KIRO_CLI_WRITE_TIER_LEAVES``: kiro-cli's
+# launcher reads this copy whatever ``KIRO_HOME`` says. The OS half is
+# ``sandbox_seals._resolved_kiro_internal_settings_targets``.
+_KIRO_SETTINGS_INTERNAL_JSON = ".kiro/settings/amazon-internal.json"
+
+
+_WRITE_PROTECTED_HOME_PATHS += [_KIRO_SETTINGS_INTERNAL_JSON]
+
+
+# ── The user's hook registrations (~/.kiro/hooks) ──
+# Each file is a hook: kiro-cli loads its ``*.json`` files, Crew fires them on its
+# permission path and folds the ``*.sh`` scripts into the agent specs it writes. An
+# agent that could delete or edit one would switch the person's PreToolUse gate off
+# from its next turn, so the whole directory is fenced, like the agents dir. Write
+# protection only: every reader still reads it. No Crew code writes a file there. The OS half
+# is ``sandbox_seals._resolved_kiro_hooks_targets``.
+_KIRO_HOOKS_DIR = ".kiro/hooks"
+
+
+_WRITE_PROTECTED_HOME_PATHS += [_KIRO_HOOKS_DIR]
 
 
 # ── Kiro Crew's own MCP registry (<data home>/mcp.json) ──
@@ -1426,6 +1492,7 @@ _KIRO_PERMISSION_RULE_LEAVES: tuple[str, ...] = (
 _KIRO_CLI_WRITE_TIER_LEAVES: tuple[str, ...] = (
     _KIRO_AGENTS_DIR,
     _KIRO_SETTINGS_MCP_JSON,
+    _KIRO_HOOKS_DIR,
     *_KIRO_PERMISSION_RULE_LEAVES,
     _KIRO_MATE_AGENTS_DIR,
     *_KIRO_MATE_STATE_LEAVES,

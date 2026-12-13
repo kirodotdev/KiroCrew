@@ -14,6 +14,7 @@ checkout the gateway executes:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew.service import live_target as live_target_module
 from kiro_crew.service.live_target import (
     _FILENAME,
     EXEC_MARKER,
@@ -773,6 +775,33 @@ class TestMaybeReexec:
         monkeypatch.setattr(os, "execve", mock_execve)
         assert maybe_reexec(["gateway"]) is False
         mock_execve.assert_not_called()
+
+    def test_the_exec_keeps_inherited_signal_ignores(self, tmp_path, monkeypatch):
+        """The successor starts with the ignores its launcher asked for, not the released handler."""
+        checkout = _make_valid_checkout(tmp_path)
+        write_target(checkout)
+        monkeypatch.setattr(sys, "argv", ["/usr/bin/kirocrew", "gateway"])
+        monkeypatch.delenv(EXEC_MARKER, raising=False)
+        monkeypatch.setattr(os, "chdir", MagicMock())
+        events: list[str] = []
+
+        @contextlib.contextmanager
+        def recording_keep():
+            events.append("keep")
+            try:
+                yield ()
+            finally:
+                events.append("release again")
+
+        monkeypatch.setattr(live_target_module, "kept_across_exec", recording_keep)
+
+        def failing_execve(*_args):
+            events.append("exec")
+            raise OSError("no exec in a test")
+
+        monkeypatch.setattr(os, "execve", failing_execve)
+        assert maybe_reexec(["gateway"]) is False
+        assert events == ["keep", "exec", "release again"]
 
     def test_exec_path_argv_and_env(self, tmp_path, monkeypatch):
         """On exec: argv is [kcbin, *argv], env has EXEC_MARKER + PROJECT_DIR + PATH."""

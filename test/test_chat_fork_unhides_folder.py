@@ -75,7 +75,7 @@ async def _dashboard_fork(state, payload=None) -> tuple[int, dict]:
     ids=["head", "tail"],
 )
 async def test_a_dashboard_fork_unhides_the_inherited_folder(tmp_path, payload) -> None:
-    state, _parent, row = _seeded(tmp_path)
+    state, _parent, row = await asyncio.to_thread(_seeded, tmp_path)
 
     status, body = await _dashboard_fork(state, payload)
 
@@ -88,7 +88,7 @@ async def test_a_dashboard_fork_unhides_the_inherited_folder(tmp_path, payload) 
 async def test_the_pushed_frame_carries_the_visible_folder(tmp_path) -> None:
     """The last slots frame the fork broadcasts already has the folder visible,
     so an open sidebar draws the child without waiting for another push."""
-    state, _parent, _row = _seeded(tmp_path)
+    state, _parent, _row = await asyncio.to_thread(_seeded, tmp_path)
     frames: list[list[dict]] = []
     real_push = state.push_slots_update
 
@@ -108,7 +108,7 @@ async def test_the_pushed_frame_carries_the_visible_folder(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_an_unfiled_fork_touches_no_folder(tmp_path, monkeypatch) -> None:
-    state, _parent, _row = _seeded(tmp_path, folder_hidden=None)
+    state, _parent, _row = await asyncio.to_thread(_seeded, tmp_path, folder_hidden=None)
     calls: list[str] = []
 
     async def _never(*_args, **_kwargs):
@@ -130,7 +130,7 @@ async def test_a_fork_refused_at_acknowledgment_leaves_the_folder_hidden(
 ) -> None:
     """A source deleted during the destination save rolls the child back with a
     409. The un-hide comes after that boundary, so the folder stays hidden."""
-    state, _parent, row = _seeded(tmp_path)
+    state, _parent, row = await asyncio.to_thread(_seeded, tmp_path)
     monkeypatch.setattr(
         chat_fork, "session_delete_witness", lambda *_a, **_k: DeleteWitness.DELETED
     )
@@ -147,7 +147,7 @@ async def test_an_unhide_failure_does_not_fail_a_committed_fork(tmp_path, monkey
     """The child is saved and acknowledged before the un-hide runs. A folder-store
     failure then must not report failure for a session that exists, or the
     caller's retry would make a duplicate."""
-    state, _parent, row = _seeded(tmp_path)
+    state, _parent, row = await asyncio.to_thread(_seeded, tmp_path)
 
     async def _boom(*_args, **_kwargs):
         raise OSError("folder store unwritable")

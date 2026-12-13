@@ -358,7 +358,11 @@ def test_a_wake_is_one_hidden_turn_whose_handoff_follows_the_session_tools(
     _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: has_tools)
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
     ((args, kwargs),) = sent
-    assert args[1] is slot and kwargs == {"human_seen": False, "mirror_reply_only": True}
+    assert args[1] is slot and kwargs == {
+        "human_seen": False,
+        "mirror_reply_only": True,
+        "sound_automation": True,
+    }
     prompt = args[2]
     assert prompt.startswith("[Heartbeat]")
     assert "Keep docs current" in prompt and "pages reviewed" in prompt
@@ -495,10 +499,17 @@ def test_a_hidden_turn_carries_no_person_so_nothing_to_do_ends_it(_floor_monkeyp
     assert seen["_turn_actor"] == "gateway"
     # Any other hidden turn mirrors as before; the Heartbeat's stamp reaches the turn.
     assert seen["_mirror_reply_only"] is False
+    assert seen["_sound_automation"] is None
     mate_welcome.dispatch_hidden_turn(
-        State(), Slot(), "[Heartbeat] ...", human_seen=False, mirror_reply_only=True
+        State(),
+        Slot(),
+        "[Heartbeat] ...",
+        human_seen=False,
+        mirror_reply_only=True,
+        sound_automation=True,
     )
     assert seen["_mirror_reply_only"] is True
+    assert seen["_sound_automation"] is True
     flags = {
         "producer_is_user_facing": bool(seen.get("_directive_user_origin")),
         "producer_is_self_wake": bool(seen.get("_directive_self_wake")),
@@ -574,16 +585,55 @@ def test_a_wake_while_a_monitor_loop_drives_the_thread_starts_no_turn(_floor_mon
     asked: list[tuple] = []
     looping = [True]
 
-    def worker_looping(service: Any, key: str) -> bool:
+    def worker_loop_will_fire(service: Any, key: str) -> bool:
         asked.append((service, key))
         return looping[0]
 
     # The work ledger's own answer, asked about this thread with the live service.
-    _floor_monkeypatch.setattr(ledger_wake, "worker_looping", worker_looping)
+    _floor_monkeypatch.setattr(ledger_wake, "worker_loop_will_fire", worker_loop_will_fire)
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == goal_reminder.LOOP_SKIP
     assert sent == [] and asked == [(svc, slot.key)]
     looping[0] = False
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert len(sent) == 1
+
+
+def test_a_wake_while_the_patrol_waits_on_a_person_starts_a_turn(_floor_monkeypatch) -> None:
+    import kiro_crew.autonudge as autonudge
+    from kiro_crew import ledger_wake
+    from kiro_crew.autonudge_service.model import NudgeLoop
+
+    state = FakeState()
+    slug, slot = _armed(state)
+    sent: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
+    )
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: False)
+    # The thread's patrol: bound to the bare slot key, active, with budget left, held
+    # because every open item waits on a person (``_holds_for_person_wait`` set
+    # ``waiting_on_person`` after each item's ask record matched its fingerprint).
+    patrol = NudgeLoop(
+        id="loop-patrol",
+        slot_key=slot.key,
+        message="patrol",
+        max_cycles=10,
+        waiting_on_person=True,
+    )
+
+    class _Loops:
+        def get_by_slot(self, key: str) -> NudgeLoop | None:
+            return patrol if key == slot.key else None
+
+    svc = _Loops()
+    _floor_monkeypatch.setattr(autonudge, "get_instance", lambda: svc)
+    # The ledger's liveness answer is unchanged: the held patrol still loops, so its
+    # worker's stall wake stays suppressed and the crew row keeps reading it as work.
+    assert ledger_wake.worker_looping(svc, slot.key) is True
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
+    assert len(sent) == 1
+    patrol.waiting_on_person = False
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == goal_reminder.LOOP_SKIP
     assert len(sent) == 1
 
 
@@ -722,7 +772,11 @@ def test_a_wake_loads_an_unloaded_thread_and_starts_one_turn(_floor_monkeypatch)
     # heartbeat switch stops a wake, not the tab), then the parked-send pass runs.
     assert loads == [(slot.key, True), ("drain", True)]
     ((args, kwargs),) = sent
-    assert args[1] is slot and kwargs == {"human_seen": False, "mirror_reply_only": True}
+    assert args[1] is slot and kwargs == {
+        "human_seen": False,
+        "mirror_reply_only": True,
+        "sound_automation": True,
+    }
     assert args[2].startswith("[Heartbeat]")
     # The next wake finds the thread loaded and loads nothing.
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"
@@ -795,3 +849,27 @@ def test_a_stopping_gateway_loads_no_thread(_floor_monkeypatch) -> None:
     _floor_monkeypatch.setattr(goal_reminder, "gateway_stopping", lambda: True)
     assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == goal_reminder.STOPPING_SKIP
     assert loads == []
+
+
+def test_a_wake_while_the_bot_is_paused_skips_and_owes_nothing(
+    _floor_monkeypatch, tmp_path
+) -> None:
+    from crew_pause_store import isolate_pause_store
+
+    from kiro_crew import crew_pause
+
+    isolate_pause_store(_floor_monkeypatch, tmp_path / "crew-pause.json")
+    state = FakeState()
+    slug, slot = _armed(state)
+    sent: list[tuple] = []
+    _floor_monkeypatch.setattr(
+        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
+    )
+    _floor_monkeypatch.setattr(goal_reminder, "member_has_session_tools", lambda _m: True)
+    crew_pause.pause(slot.key, [], [])
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "skipped: the Bot is paused"
+    assert sent == []
+    # Resume runs nothing that was skipped; the next wake starts its own turn.
+    crew_pause.resume(slot.key)
+    assert crew_pause.record(slot.key) is None and sent == []
+    assert asyncio.run(goal_reminder.fire(state, _Job(slug))) == "started"

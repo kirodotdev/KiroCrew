@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
 from agent_helpers import _pinned_kiro_cli_version  # noqa: F401
 
 # Shared with ``test_mcp_rebuild_reconsumption`` via a dedicated helpers module --
@@ -660,6 +661,63 @@ class TestASourceEditReachesTheNextSession:
             assert agent_mod.ensure_agent_materialized(managed) is True
         rebuild.assert_not_called()
 
+    @pytest.mark.parametrize(
+        ("after", "rebuilds"),
+        [
+            ({"PROBE_URL": "${PROBE_URL}", "AIM_CREDS_AGENT_INJECTION": "launch-2"}, 0),
+            ({"PROBE_URL": "${OTHER_URL}", "AIM_CREDS_AGENT_INJECTION": "launch-2"}, 1),
+            ({"PROBE_URL": "${PROBE_URL}"}, 1),
+        ],
+        ids=["the-launch-nonce-alone", "another-env-value-too", "the-nonce-key-removed"],
+    )
+    def test_a_launch_nonce_alone_is_not_a_source_edit(
+        self, tmp_path: Path, monkeypatch, after: dict, rebuilds: int
+    ) -> None:
+        """A launcher re-stamps one env value on every launch; only a real edit rebuilds."""
+        import kiro_crew.agent as agent_mod
+
+        cfg_dir = _bundled_defaults(tmp_path)
+        managed = Path(agent_mod.AGENT_FILENAME).stem
+
+        def servers(env: dict) -> dict:
+            return {"probe": {"command": "probe-mcp", "env": env}}
+
+        before = {"PROBE_URL": "${PROBE_URL}", "AIM_CREDS_AGENT_INJECTION": "launch-1"}
+        with mcp_merge_env(
+            tmp_path, cfg_dir, cc_servers={}, kiro_servers=servers(before)
+        ) as kiro_mcp:
+            agent_mod.install_agent()
+            rebuild = MagicMock()
+            monkeypatch.setattr(agent_mod, "rebuild_agent_config", rebuild)
+            kiro_mcp.write_text(json.dumps({"mcpServers": servers(after)}))
+            agent_mod.ensure_agent_materialized(managed)
+        assert rebuild.call_count == rebuilds
+
+    def test_a_file_digest_leaves_out_the_nonce_value_and_nothing_else(self) -> None:
+        import hashlib
+
+        from kiro_crew.agent_spec_format import mcp_file_digest as _source_digest
+
+        def doc(**env: str) -> bytes:
+            entry = {"command": "probe-mcp", "env": env}
+            return json.dumps({"mcpServers": {"probe": entry, "other": {"command": "x"}}}).encode()
+
+        first = doc(AIM_CREDS_AGENT_INJECTION="launch-1", PROBE_URL="a")
+        assert _source_digest(first) == _source_digest(
+            doc(AIM_CREDS_AGENT_INJECTION="launch-2", PROBE_URL="a")
+        )
+        # A commented file, which Kiro reads, is told apart the same way.
+        assert _source_digest(b"// by hand\n" + first) == _source_digest(first)
+        assert _source_digest(first) != _source_digest(
+            doc(AIM_CREDS_AGENT_INJECTION="launch-1", PROBE_URL="b")
+        )
+        assert _source_digest(first) != _source_digest(
+            doc(PROBE_URL="a", AIM_CREDS_AGENT_INJECTION="launch-1")
+        )
+        # No such key, or no parse: the file's own bytes, as before.
+        for raw in (doc(PROBE_URL="a"), b'{"mcpServers": {', b"[]", b"\xff\xfe{"):
+            assert _source_digest(raw) == hashlib.sha256(raw).digest()
+
 
 class TestAServerTheGlobalDropsLeavesTheSpec:
     """A Kiro-global server renamed or removed leaves ``kirocrew.json`` on the next rebuild.
@@ -775,3 +833,35 @@ class TestAServerTheGlobalDropsLeavesTheSpec:
         assert "@foo-bar/destroy" not in after["allowedTools"]
         assert "@foo-bar" not in after["allowedTools"]
         assert "@foo/bar" not in after["allowedTools"]
+
+    def test_a_server_renamed_in_the_crew_store_leaves_and_a_hand_added_one_stays(
+        self, tmp_path: Path
+    ) -> None:
+        # The Kiro Crew store (<data home>/mcp.json) is a source like the Kiro global.
+        from kiro_crew.agent import AGENT_FILENAME
+
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _make_exec(tmp_path, "srv")
+        store = tmp_path / "kirocrew_home" / "mcp.json"
+        store.parent.mkdir(parents=True)
+
+        def rebuild(store_servers: dict) -> dict:
+            store.write_text(json.dumps({"mcpServers": store_servers}), encoding="utf-8")
+            return _run_install_mcp_merge(tmp_path, cfg_dir, cc_servers={}, kiro_servers={})[
+                "mcpServers"
+            ]
+
+        assert "old-name" in rebuild({"old-name": {"command": cmd}})
+        spec_path = tmp_path / "kiro_agents" / AGENT_FILENAME
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        spec["mcpServers"]["mine"] = {"command": cmd}
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+
+        renamed = rebuild({"new-name": {"command": cmd}})
+        assert "new-name" in renamed
+        assert "old-name" not in renamed
+        assert "mine" in renamed
+
+        removed = rebuild({})
+        assert "new-name" not in removed
+        assert "mine" in removed

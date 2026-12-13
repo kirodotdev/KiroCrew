@@ -127,7 +127,9 @@ from kiro_crew.messaging.queue_drain import (
     register_drain,
     tag_entry,
 )
+from kiro_crew.messaging.queue_receipt import MAX_COLLAPSE as _MAX_COLLAPSE
 from kiro_crew.messaging.queue_receipt import ReceiptQueue, ReceiptSurface, receipt_address_key
+from kiro_crew.messaging.turn_places import TurnPlaces
 from kiro_crew.mirror_admission import sign_mirror_admission
 from kiro_crew.safety_override import describe_grant_lifetime, safety_override
 from kiro_crew.sel import sel
@@ -170,7 +172,7 @@ from kiro_crew.webex.transport_dispatch_origin import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.context import ContextBuilder
@@ -180,12 +182,6 @@ if TYPE_CHECKING:
     from kiro_crew.webex.transport import WebexTransport
 
 logger = logging.getLogger(__name__)
-
-# How many queued messages collapse into one drained turn, so a burst gets one
-# coherent answer. The surplus waits in order (never dropped), keeping the
-# combined prompt bounded. Same value as the Telegram and Discord drains: one
-# person will not burst past it mid-turn.
-_MAX_COLLAPSE = 50
 
 # Bound on an in-place compaction so a backend that streams text without ever
 # reporting a compaction result cannot hold the session semaphore for the
@@ -276,6 +272,9 @@ class WebexDispatcher:
         # Per-conversation agent picked with /agent. Keyed by ROUTE (a DM or a
         # space), because the agent is part of the session key.
         self._agent_picks: ChannelAgentPicks[str] = ChannelAgentPicks()
+        self._turn_rooms = TurnPlaces()  # the room a held turn answers in
+        # Session keys whose compaction prompt `_compact_provider` is running.
+        self._compacting: set[str] = set()
 
     # ── Turn dispatch (transport's dispatch callback) ──────────────────────
 
@@ -520,16 +519,14 @@ class WebexDispatcher:
         # path; ``on_busy`` captures what the shared owner cannot see. Keyed on the
         # ROUTE (``_route_of``), so a group space never lands in a private session.
         override_mode, body = parse_mid_turn_override(text) if interpret_commands else (None, text)
-        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
-        # turn), so narrow before reusing ``session_key``.
-        resolved_key = await resolve_pre_turn(
-            conv=self._conv,
-            sessions=self.sessions,
-            key=route,
-            session_key_for=self._session_key,
-            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
-            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
-            on_busy=lambda sk: self._handle_busy(
+        from kiro_crew.messaging.turn_ceiling import refuse_generated_turn
+
+        async def _on_busy(sk: str) -> None:
+            if refuse_generated_turn():
+                # A plain nudge that finds the session held skips its cycle, as on
+                # Discord: it never steers or queues itself into that turn.
+                return
+            await self._handle_busy(
                 inbound,
                 sk,
                 body,
@@ -544,7 +541,18 @@ class WebexDispatcher:
                     skill_trigger_text=skill_trigger_text,
                     option_press=option_press,
                 ),
-            ),
+            )
+
+        # ``resolve_pre_turn`` returns ``str | None`` (None = folded into a running
+        # turn), so narrow before reusing ``session_key``.
+        resolved_key = await resolve_pre_turn(
+            conv=self._conv,
+            sessions=self.sessions,
+            key=route,
+            session_key_for=self._session_key,
+            idle_minutes=int(self._live_cfg().messaging.idle_reset_minutes),
+            daily_reset_hour=int(self._live_cfg().messaging.daily_reset_hour),
+            on_busy=_on_busy,
         )
         if resolved_key is None:
             return  # folded into the running turn
@@ -569,15 +577,26 @@ class WebexDispatcher:
             if self.approval_mode == APPROVAL_INTERACTIVE
             else None
         )
-        # Files become prompt material before the turn starts, so the agent sees
+        # Files become prompt material before the turn is sent, so the agent sees
         # them as context rather than as a separate event. A message carrying
         # files is never steered (steer forwards TEXT ONLY and would drop every
         # file), which the busy path above already guarantees by queueing it.
+        # The fetch runs once the turn holds the session (``prepare``): Webex
+        # scans a file before serving it, and a message sent while it downloads
+        # must find the session busy and queue behind it, not run ahead of it.
         temp_paths: list[str] = []
-        if inbound.file_urls:
-            ingested = await process_webex_attachments(self.client, inbound)
-            temp_paths = list(ingested.temp_paths)
-            body = append_attachment_context(body, ingested)
+        images: list[str] = []
+        fetched: list[Any] = []
+        client = self.client
+
+        async def _prepare(_provider: Any, prompt: str) -> str:
+            # Fetched once per message, so a second attempt reuses the files.
+            if not fetched:
+                ingested = await process_webex_attachments(client, inbound)
+                temp_paths.extend(ingested.temp_paths)
+                images.extend(ingested.image_paths)
+                fetched.append(ingested)
+            return append_attachment_context(prompt, fetched[0])
 
         renderer = WebexRenderer(
             self.client,
@@ -611,12 +630,31 @@ class WebexDispatcher:
 
             await surface_dispatcher_session(self)
 
+        def _answering() -> bool:  # this turn's token for the room record
+            return renderer._started and not renderer._finalized
+
+        def _bind_provider(provider: Any) -> None:
+            self._turn_rooms.hold(session_key, _answering, room_id, provider)
+            # The upload root has to be the provider's OWN resolved cwd, so extraction is
+            # confined to the directory this session actually works in. Read through the
+            # pipeline's hook rather than from the session map up here: on the FIRST turn of
+            # a generation no session exists yet, so reading it early leaves uploads off for
+            # exactly that turn. Without a root they stay off. The runtime's own
+            # `$KIROCREW_SCRATCH` goes beside it: that is where the agent is told to stage
+            # screenshots.
+            renderer.authorize_upload_root(
+                getattr(provider, "cwd", "") or "",
+                scratch_root=str(getattr(provider, "work_scratch_dir", None) or ""),
+            )
+
         _pick_before = self._model_pref.get(email)
         try:
             await drive_turn(
                 ChannelTurn(
                     start_priority=person_priority(inbound.person_origin),
                     channel_type="webex",
+                    # The token ``/stop`` and the queue name this sender by.
+                    owner=_entry_owner(inbound),
                     session_key=session_key,
                     inbound_route=inbound_route,
                     # Session-directive consumer: monitor_start / autonudge_stop /
@@ -629,6 +667,7 @@ class WebexDispatcher:
                     conversation_id=conversation_id,
                     agent=agent,
                     user_text=body,
+                    prepare=_prepare if inbound.file_urls else None,
                     skill_trigger_text=skill_trigger_text,
                     quick_prompts=not option_press,
                     renderer=renderer,
@@ -645,21 +684,12 @@ class WebexDispatcher:
                     # Read per request, not captured here, so a grant taken or
                     # revoked mid-turn takes effect on the next tool.
                     auto_approve_session=lambda: safety_override().is_active(),
+                    # The grant is the owner's: another allow-listed sender is denied.
+                    honor_auto_approve=self._is_owner(inbound.person_email),
                     origin_conversation=self._origin_mirror_link(room_id),
-                    # The upload root has to be the provider's OWN resolved cwd, so
-                    # extraction is confined to the directory this session actually
-                    # works in. Read through the pipeline's hook rather than from
-                    # the session map up here: on the FIRST turn of a generation no
-                    # session exists yet, so reading it early leaves uploads off
-                    # for exactly that turn. Without a root they stay off. The
-                    # runtime's own `$KIROCREW_SCRATCH` goes beside it: that is
-                    # where the agent is told to stage screenshots.
-                    bind_provider=lambda p: renderer.authorize_upload_root(
-                        getattr(p, "cwd", "") or "",
-                        scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
-                    ),
+                    bind_provider=_bind_provider,
                     persist=lambda user_text, reply, is_new: self._persist_turn(
-                        session_key, user_text, reply, is_new, agent
+                        session_key, user_text, reply, is_new, agent, images
                     ),
                     notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
                     model=_pick_before or None,
@@ -682,6 +712,8 @@ class WebexDispatcher:
                 before=_pick_before,
             )
         finally:
+            self._conv.record_turn_end(route, time.time())
+            self._turn_rooms.release(session_key, _answering)
             # A reservation the driver never awaited (the prompt rendered, then the
             # turn failed before the decider) would otherwise outlive this turn and
             # be resolved by a stray answer to a later prompt.
@@ -730,13 +762,21 @@ class WebexDispatcher:
         # agent one turn later rather than never.
         if inbound.file_urls:
             mode = "queue"
+        # Only the owner's message steers: the running turn may hold the owner's
+        # auto-approve grants. Anyone else's message queues and runs as its own turn.
+        if not self._is_owner(inbound.person_email):
+            mode = "queue"
+        # A compaction (this dispatcher's or Crew's automatic one) runs a prompt that
+        # answers nothing, so a message steered into it is never answered.
+        if session_key in self._compacting or compaction_in_flight(self.sessions, session_key):
+            mode = "queue"
         if mode != "queue":
             provider = self.sessions.get_provider(session_key)
             steer = getattr(provider, "steer", None)
             has_active = getattr(provider, "has_active_turn", None)
             live = has_active is None or bool(has_active())
             steered = bool(
-                live
+                (live and self._turn_rooms.steers(session_key, inbound.room_id, provider))
                 and getattr(provider, "supports_steer", False)
                 and steer is not None
                 and await steer(text)
@@ -1157,7 +1197,7 @@ class WebexDispatcher:
         # Recorded before the busy check, so a Stop landing while the session is
         # between an abandoned attempt and its replay still counts (see
         # ``note_user_stop``).
-        note_user_stop(self.sessions, session_key)
+        await note_user_stop(self.sessions, session_key, owner)
         cancelled_turn = False
         if force:
             try:
@@ -1348,11 +1388,18 @@ class WebexDispatcher:
         reply_text: str,
         is_new: bool,
         agent: str | None = None,
+        images: Sequence[str] = (),
     ) -> None:
-        """Record the turn to conversation_log (dashboard visibility + restart)."""
+        """Record the turn to conversation_log (dashboard visibility + restart).
+
+        *images* are the pictures downloaded for the message: the log keeps a copy
+        with the session, because the turn deletes their temp files when it ends.
+        """
         if self.conv_log is None:
             return
-        self.conv_log.append(session_key, "user", user_text, agent=agent, mid=mint_row_mid())
+        self.conv_log.append(
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
+        )
         if reply_text:
             self.conv_log.append(
                 session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()
@@ -1391,7 +1438,7 @@ class WebexDispatcher:
                 return
         if pct >= hard_pct:
             self._conv.clear_awaiting(route)
-            ok, detail = await self._compact_provider(provider)
+            ok, detail = await self._compact_provider(session_key, provider)
             await self._reply(
                 inbound,
                 (
@@ -1409,11 +1456,15 @@ class WebexDispatcher:
                 "to compress it, or `/new` to start fresh.",
             )
 
-    async def _compact_provider(self, provider: Any, focus: str = "") -> tuple[bool, str]:
+    async def _compact_provider(
+        self, session_key: str, provider: Any, focus: str = ""
+    ) -> tuple[bool, str]:
         """Compact in place and report what actually happened.
 
         *focus* is the cleaned text after a typed ``/compact``; empty calls
         ``provider.compact()`` with no argument, as the automatic path does.
+        *session_key* stays in ``_compacting`` until the compaction ends, so a
+        message sent meanwhile queues instead of steering into it.
 
         Returns ``(ok, detail)`` where *detail* explains a failure. The result is
         READ rather than assumed: the ACP client synthesizes a completion event
@@ -1426,6 +1477,7 @@ class WebexDispatcher:
         Bounded because the provider's own prompt deadline is measured in hours,
         and the caller holds the session semaphore for the whole wait.
         """
+        self._compacting.add(session_key)
         try:
             await asyncio.wait_for(
                 provider.compact(focus) if focus else provider.compact(),
@@ -1440,6 +1492,8 @@ class WebexDispatcher:
         except Exception:
             logger.warning("Webex: compaction failed", exc_info=True)
             return False, "failed"
+        finally:
+            self._compacting.discard(session_key)
         kind = str(result.get("type") or "") if isinstance(result, dict) else ""
         if kind in _COMPACT_FAILURE_TYPES:
             logger.warning("Webex: compaction reported %s", kind)
@@ -1477,7 +1531,7 @@ class WebexDispatcher:
             if unsupported:
                 await self._reply(inbound, compact_unsupported_reply(unsupported))
                 return
-            ok, detail = await self._compact_provider(provider, focus)
+            ok, detail = await self._compact_provider(session_key, provider, focus)
             await self._reply(
                 inbound,
                 (

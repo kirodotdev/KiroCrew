@@ -1,12 +1,15 @@
 """Where the gateway keeps each crewmate's governing records, and their one-time move.
 
-Three record kinds govern a crewmate and are written only by the gateway, on a person's
-action: its permanent rules (``member-rules/``), its goals (``member-goals/``) and its DM
-thread binding (``member-bindings/``), one ``<slug>.json`` each. App records hold the
+Four record kinds govern a crewmate and are written only by the gateway, on a person's
+action: its permanent rules (``member-rules/``), its goals (``member-goals/``), its DM
+thread binding (``member-bindings/``) and its Soul (``member-soul/``), one ``<slug>.json``
+each. App records hold the
 owner's decisions about each installed app: its approved permissions, disable and
 startup approval (``app-grants/``, ``app-disabled/`` and ``app-startup/``,
 ``apps.protected_app_state``) and the crewmates it may reach (``app-bot-grants/``,
-``apps.bot_grant_store``); they never had an old layout. They live in the
+``apps.bot_grant_store``), and the Slack messages the gateway posted for it and the
+threads it linked (``app-slack-posts/``, ``apps.app_slack_posts``); they never had an old
+layout. They live in the
 top-level ``<data home>/member-records/`` directory, which the OS sandbox masks in every
 mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the agent file tools refuse
 (``security.paths_lists._CREW_SECRET_LEAVES``). Nothing that runs inside a sandbox reads
@@ -48,8 +51,10 @@ MEMBER_RECORDS_LEAF = "member-records"
 #: ``protected_app_state.APP_CRONS_DELETED_KIND``, ``protected_app_state.APP_STARTUP_KIND``,
 #: ``bot_grant_store.APP_BOT_GRANTS_KIND``, ``local_authorization.LOCAL_GRANTS_KIND``,
 #: ``protected_app_ui.APP_UI_KIND``, ``crew_api_approval_records.APPROVALS_KIND``,
-#: ``crew_api_response_records.RESPONSES_KIND`` and
-#: ``crew_api_conversations.CONVERSATIONS_KIND``;
+#: ``crew_api_response_records.RESPONSES_KIND``,
+#: ``crew_api_conversations.CONVERSATIONS_KIND``, ``app_turn_transcripts.KIND``,
+#: ``crew_api_idempotency.IDEMPOTENCY_KIND``, ``app_slack_posts.KIND`` and
+#: ``member_space.SOUL_DIR_NAME``;
 #: a test pins them. Only
 #: :data:`MIGRATED_KINDS` had an old layout under ``trust/``.
 RECORD_KINDS: tuple[str, ...] = (
@@ -69,6 +74,10 @@ RECORD_KINDS: tuple[str, ...] = (
     "crew-api-responses",
     "crew-api-conversations",
     "crew-api-events",
+    "app-turn-transcripts",
+    "crew-api-idempotency",
+    "app-slack-posts",
+    "member-soul",
 )
 
 #: The kinds the one-time move carries from ``trust/``: the ones an older build kept
@@ -153,25 +162,32 @@ def outstanding_kinds() -> list[str]:
 #: Why the latest pass in this process did not seal, for the spawn refusal's message.
 last_failure: str = ""
 
+_sealed_homes: set[Path] = set()
+
 
 def _inside_sandbox() -> bool:
     return bool(os.environ.get(_IN_SANDBOX_MARKER))
 
 
-def ensure_migrated() -> bool:
+def ensure_migrated(*, recheck: bool = False) -> bool:
     """Run :func:`migrate_from_trust` on the live data home; whether the move is sealed.
 
-    One ``stat`` once sealed. Never raises: a failed pass is logged, its source files
-    stay where they are, and the next call tries again. Does nothing inside a sandbox,
-    where the records directory is a masked stand-in and a move would land nowhere.
-    A records directory this process may not read is reported unsealed, untouched:
-    that is the mask in a sandboxed child whose entry point dropped the marker.
+    No resolve and no marker check once this process has seen the data home sealed,
+    unless *recheck* asks for the marker to be checked again (spawn prep does). Never raises:
+    a failed pass is logged, its source files stay where they are, and the next call
+    tries again. Does nothing inside a sandbox, where the records directory is a masked
+    stand-in and a move would land nowhere. A records directory this process may not
+    read is reported unsealed, untouched: that is the mask in a sandboxed child whose
+    entry point dropped the marker.
     """
     global last_failure
     if _inside_sandbox():
         return False
     try:
-        home = data_home().resolve()
+        named = data_home()
+        if named in _sealed_homes and not recheck:
+            return True
+        home = named.resolve()
     except Exception:  # noqa: BLE001 - the data home is unresolvable; nothing to move
         logger.debug("could not resolve the data home for the member records move", exc_info=True)
         return False
@@ -179,15 +195,18 @@ def ensure_migrated() -> bool:
     # ``os.stat``, not ``Path.is_file()``: from Python 3.14 that returns False on EACCES.
     try:
         if stat.S_ISREG(os.stat(root / MIGRATION_MARKER).st_mode):
+            _sealed_homes.add(named)
             return True
     except PermissionError as exc:
         # ``mcp_entry`` and ``cli.main`` drop the marker, so a sandboxed child reaches
         # here. Unsealed, so a reader of a kind with old records still refuses.
+        _sealed_homes.discard(named)
         last_failure = f"{root} is not readable ({exc.strerror})"
         logger.debug("the member records directory %s is not readable here", root)
         return False
     except OSError:
         pass  # no marker yet: the move below runs and seals
+    _sealed_homes.discard(named)
     if not home.is_dir():
         return False
     try:
@@ -201,7 +220,10 @@ def ensure_migrated() -> bool:
             exc_info=True,
         )
         return False
-    return (root / MIGRATION_MARKER).is_file()
+    if (root / MIGRATION_MARKER).is_file():
+        _sealed_homes.add(named)
+        return True
+    return False
 
 
 def _read_regular_no_follow(path: Path) -> bytes | None:

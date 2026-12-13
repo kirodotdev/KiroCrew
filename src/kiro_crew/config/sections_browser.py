@@ -446,6 +446,20 @@ class BrowserConfig:
             "document, not what is inside frames. Off by default.",
         ),
     )
+    local_network_access: bool = field(
+        default=True,
+        metadata=_meta(
+            "Let the agent's browser reach your local network",
+            "Kiro's Chromium lets every page it opens send requests to private-network "
+            "addresses this machine can reach (such as 10.x or 192.168.x), which some "
+            "internal sites need to load, including services on this machine that "
+            "listen on a network address. Loopback (127.0.0.1, localhost) and the "
+            "cloud metadata services (such as 169.254.169.254) stay blocked either "
+            "way. Off leaves Chromium's own default: blocked when it "
+            "runs with no window, a prompt when it has one. Takes effect the next "
+            "time the browser starts.",
+        ),
+    )
     live: BrowserLiveConfig = field(
         default_factory=BrowserLiveConfig,
         metadata=_meta("Live view", "The live view of the agent's browser in chat."),
@@ -486,6 +500,10 @@ class BrowserConfig:
         would reach anyway). Accepts whatever ``json.loads`` produced, ``None`` and
         a non-dict included.
         """
+        # Imported here, not at module level: every module-level name an owner binds
+        # is served by the ``config.sections`` facade, whose import list is frozen.
+        from kiro_crew.config.fields import _coerce_bool
+
         if not isinstance(section, dict):
             return cls()
         reader = SectionReader(cls, section)
@@ -493,6 +511,14 @@ class BrowserConfig:
             choice=_validated_choice(reader.get("choice")),
             isolation=_validated_isolation(reader.get("isolation")),
             report_changes=reader.read("report_changes", _safe_bool),
+            # ``_coerce_bool`` with an OFF fallback, as ``auto_update`` does: a
+            # hand-written ``"false"`` must stay off, and a value nobody can
+            # read must not widen what pages reach. Only an ABSENT key is on.
+            local_network_access=(
+                reader.default("local_network_access")
+                if "local_network_access" not in section
+                else _coerce_bool(section.get("local_network_access"), False)
+            ),
             live=BrowserLiveConfig.from_raw(section.get("live")),
             credentials=BrowserCredentialsConfig.from_raw(section.get("credentials")),
             recording=BrowserRecordingConfig.from_raw(section.get("recording")),

@@ -265,7 +265,7 @@ def test_hook_permissions_keep_only_approved_raw_recipes(
             )
         ),
     )
-    monkeypatch.setattr(manager, "_read_installed", lambda app: {"name": app})
+    monkeypatch.setattr(manager, "_read_installed", lambda app, **_: {"name": app})
     monkeypatch.setattr(manager, "_effective_approved_grants", lambda app, meta: grants)
     row = {
         "name": "tunes",
@@ -789,6 +789,8 @@ async def test_the_watch_ends_once_the_recipe_is_withdrawn(watched: SimpleNamesp
     await async_wait_until(lambda: watched.page.clicks, describe=lambda: "a skip")
     watched.recipes = ()
     await async_wait_until(task.done, describe=lambda: "the watch still runs")
+    assert task.exception() is None
+    assert KEY not in watch._WATCHES
 
 
 @pytest.mark.asyncio

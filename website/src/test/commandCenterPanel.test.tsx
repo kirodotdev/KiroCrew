@@ -15,9 +15,9 @@ import { i18nT } from '../i18n/t'
 const mockState = vi.hoisted(() => ({ chunkLoadFails: false }))
 
 vi.mock('../pages/members/CrewDynamicDashboard', () => ({
-  default: ({ target, onAct }: { target: { kind: string; slot?: string; slug?: string; member?: string }; onAct?: (text: string) => void }) => {
+  default: ({ target, displayName, onAct }: { target: { kind: string; slot?: string; slug?: string; member?: string }; displayName: string; onAct?: (text: string) => void }) => {
     if (mockState.chunkLoadFails) throw new Error('Failed to fetch dynamically imported module')
-    return <div data-testid="session-dynamic-dashboard" data-kind={target.kind} data-slot={target.slot} data-slug={target.slug} data-member={target.member}>
+    return <div data-testid="session-dynamic-dashboard" data-kind={target.kind} data-slot={target.slot} data-slug={target.slug} data-member={target.member} data-display-name={displayName}>
       dynamic dashboard
       <button type="button" onClick={() => onAct?.('Re-dispatch it')}>page option</button>
     </div>
@@ -77,6 +77,22 @@ describe('task dashboard host controls', () => {
     expect(page).toHaveAttribute('data-kind', 'member')
     expect(page).toHaveAttribute('data-slug', 'mate')
     expect(page).toHaveAttribute('data-member', 'Mate')
+    expect(page).toHaveAttribute('data-display-name', 'Mate')
+  })
+
+  it('titles the first Bot\'s page by the name the roster shows, not by its key', async () => {
+    vi.mocked(api.members).mockResolvedValue({ members: [{ name: 'mate', slug: 'mate', slot_key: 'mate-dm', running: false }] })
+    renderWithProviders(<CommandCenterPanel slot="mate-dm" active />, { store: taskStore() })
+    const page = await screen.findByTestId('session-dynamic-dashboard', {}, LAZY_DASHBOARD_WAIT)
+    expect(page).toHaveAttribute('data-member', 'mate')
+    expect(page).toHaveAttribute('data-display-name', i18nT('components.assistantWelcome.default_name'))
+  })
+
+  it('titles the first Bot\'s page by a display name it has', async () => {
+    vi.mocked(api.members).mockResolvedValue({ members: [{ name: 'mate', display_name: 'Scout', slug: 'mate', slot_key: 'mate-dm', running: false }] })
+    renderWithProviders(<CommandCenterPanel slot="mate-dm" active />, { store: taskStore() })
+    const page = await screen.findByTestId('session-dynamic-dashboard', {}, LAZY_DASHBOARD_WAIT)
+    expect(page).toHaveAttribute('data-display-name', 'Scout')
   })
 
   it('says the dashboard could not be loaded when the roster cannot be read, and mounts no page', async () => {

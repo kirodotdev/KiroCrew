@@ -31,6 +31,7 @@ import pytest
 from kiro_crew.apps import official_catalog as oc
 from kiro_crew.apps import official_category_order as oco
 from kiro_crew.apps import official_editorial as oe
+from kiro_crew.apps import official_usage_scores as ous
 from kiro_crew.apps import routes
 
 # ---------------------------------------------------------------------------
@@ -38,7 +39,9 @@ from kiro_crew.apps import routes
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("mod", [oc, oco, oe], ids=["catalog", "category-order", "editorial"])
+@pytest.mark.parametrize(
+    "mod", [oc, oco, oe, ous], ids=["catalog", "category-order", "editorial", "usage-scores"]
+)
 class TestForgetCache:
     def test_drops_a_cached_document(self, mod, monkeypatch, tmp_path):
         path = tmp_path / "doc.json"
@@ -112,6 +115,7 @@ def _stubbed_lists(monkeypatch):
     monkeypatch.setattr(routes, "list_catalog_apps", _no_catalog)
     monkeypatch.setattr(routes, "load_category_order", lambda: [])
     monkeypatch.setattr(routes, "load_sections", lambda: [])
+    monkeypatch.setattr(routes, "load_usage_scores", lambda: {})
     monkeypatch.setattr(routes, "get_server_platform", lambda: {"os": "linux", "arch": "x86_64"})
 
 
@@ -121,6 +125,7 @@ def _forget_counter(monkeypatch):
     monkeypatch.setattr(routes.official_catalog, "forget_cache", lambda: calls.append("catalog"))
     monkeypatch.setattr(routes, "forget_category_order_cache", lambda: calls.append("order"))
     monkeypatch.setattr(routes, "forget_editorial_cache", lambda: calls.append("editorial"))
+    monkeypatch.setattr(routes, "forget_usage_scores_cache", lambda: calls.append("scores"))
     return calls
 
 
@@ -134,11 +139,11 @@ def _body(resp: Any) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 class TestRegistryRefreshEndpoint:
-    async def test_refresh_drops_all_three_document_caches(self, _forget_counter):
+    async def test_refresh_drops_every_document_cache(self, _forget_counter):
         resp = await routes.handle_registry_refresh(_OwnerRequest())  # type: ignore[arg-type]
         assert resp.status == 200
         assert _body(resp) == {"ok": True}
-        assert sorted(_forget_counter) == ["catalog", "editorial", "order"]
+        assert sorted(_forget_counter) == ["catalog", "editorial", "order", "scores"]
 
     async def test_the_listing_says_when_it_is_the_offline_fallback(
         self, _stubbed_lists, monkeypatch
@@ -156,6 +161,28 @@ class TestRegistryRefreshEndpoint:
         monkeypatch.setattr(routes, "_announce_app_updates", _noop_announce)
         resp = await routes.handle_registry(_FakeRequest())  # type: ignore[arg-type]
         assert _body(resp)["catalogUnavailable"] is False
+
+    async def test_the_listing_says_when_the_operator_held_the_catalog_off(
+        self, _stubbed_lists, monkeypatch
+    ):
+        # A store held off the network chose its offline listing, so the page must
+        # not read it as a failed update check; an unreachable catalog still does.
+        monkeypatch.setattr(oc, "store_fetch_skipped", lambda: False)
+        body = _body(await routes.handle_registry(_FakeRequest()))  # type: ignore[arg-type]
+        assert (body["catalogUnavailable"], body["catalogFetchSkipped"]) == (True, False)
+
+        monkeypatch.setattr(oc, "store_fetch_skipped", lambda: True)
+        body = _body(await routes.handle_registry(_FakeRequest()))  # type: ignore[arg-type]
+        assert (body["catalogUnavailable"], body["catalogFetchSkipped"]) == (True, True)
+
+        async def _catalog():
+            return [{"name": "from-catalog"}]
+
+        # A fresh saved catalog still renders with the switch on: nothing was skipped.
+        monkeypatch.setattr(routes, "list_catalog_apps", _catalog)
+        monkeypatch.setattr(routes, "_announce_app_updates", _noop_announce)
+        body = _body(await routes.handle_registry(_FakeRequest()))  # type: ignore[arg-type]
+        assert (body["catalogUnavailable"], body["catalogFetchSkipped"]) == (False, False)
 
     async def test_the_listing_get_never_drops_a_cache(self, _stubbed_lists, _forget_counter):
         # The read path must stay read-only: a state-changing GET would be

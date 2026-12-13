@@ -210,9 +210,7 @@ def test_parse_list_value_returns_the_json_list_or_refuses():
         _parse_list_value(TRUSTED, "[a,b]")
 
 
-# --------------------------------------------------------------------------- #
 # --value-base64: the value as one attached token, so no shell can rewrite it
-# --------------------------------------------------------------------------- #
 
 EXTRA_PATHS = "skills.extra_paths"
 #: Base64 of ``["C:/my skills/a&b's/é"]`` -- padded, and carrying a non-ASCII letter.

@@ -10,18 +10,23 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-import os
 import signal
 import subprocess
 import sys
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import spawn_test_helpers
 
-from kiro_crew import _process_group_supervisor, platform_compat, session_memory_guard
+from kiro_crew import (
+    _process_group_supervisor,
+    platform_compat,
+    session_memory_guard,
+    session_memory_guard_hold,
+)
 from kiro_crew.resource_status import (
     POSTURE_AMPLE,
     POSTURE_CRITICAL,
@@ -38,8 +43,11 @@ from kiro_crew.session_memory_guard import (
     pick,
     scan,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
-GATEWAY = os.getpid()
+# A gateway pid no fake tree uses: the worker's real pid can equal a fake one
+# (Windows pids are multiples of 4), and a protected fake pid hides its tree.
+GATEWAY = UNALLOCATABLE_PID
 PYTEST = b"/venv/bin/python\x00-m\x00pytest\x00-n\x002\x00test"
 XDIST = b"/venv/bin/python\x00-c\x00import sys;exec(eval(sys.stdin.readline()))"
 
@@ -157,6 +165,7 @@ class TestVictimChoice:
         host.add(110, b"/bin/zsh\x00-c\x00npm run build", 5.0, 104)
         host.add(111, b"/usr/bin/node\x00build.js", 6000.0, 110)
         host.add(120, b"/usr/bin/node\x00/npm/bin/npx-cli.js\x00some-mcp", 50.0, 104)
+        host.unmarked.add(120)  # an MCP launcher carries no shell-tool marker
         host.add(121, b"/bin/sh\x00-c\x00some-mcp", 5.0, 120)  # npx runs the bin via sh
         host.add(122, b"/usr/bin/node\x00some-mcp/server.js", 7000.0, 121)
         found = scan({100: "chat-a"}, frozenset({100}), host.view())
@@ -172,6 +181,7 @@ class TestVictimChoice:
         host.add(110, b"/bin/bash\x00-c\x00make", 5.0, 104)
         host.add(111, b"/usr/bin/node\x00build.js", 6000.0, 110)
         host.add(120, b"/usr/bin/node\x00/npm/bin/npx-cli.js\x00some-mcp", 50.0, 104)
+        host.unmarked.add(120)  # an MCP launcher carries no shell-tool marker
         host.add(121, b"/bin/sh\x00-c\x00some-mcp", 5.0, 120)
         host.add(122, b"/usr/bin/node\x00server.js", 7000.0, 121)
         found = scan({100: "chat-a"}, frozenset({100}), host.view())
@@ -206,6 +216,7 @@ class TestVictimChoice:
         host.add(103, b"/usr/bin/kiro-cli\x00acp", 300.0, 100)
         host.add(110, b"/bin/bash\x00-c\x00ls", 5.0, 103)
         host.add(120, b"/usr/bin/node\x00/npm/bin/npx-cli.js\x00some-mcp", 50.0, 103)
+        host.unmarked.add(120)
         host.add(121, b"/bin/sh\x00-c\x00some-mcp", 5.0, 120)
         host.add(122, b"/usr/bin/node\x00some-mcp/server.js", 7000.0, 121)
         found = scan({100: "chat-a"}, frozenset({100}), host.view())
@@ -222,6 +233,7 @@ class TestVictimChoice:
         host = FakeHost()
         _runtime(host, 100)
         host.add(110, b"/usr/bin/node\x00server.js", 6000.0, 100)  # not a shell
+        host.unmarked.add(110)  # and no shell-tool marker: an MCP server
         _shell_tree(host, 100, 200, 400.0)  # a shell tree of 405 MB
         found = scan({100: "chat-a"}, frozenset({100}), host.view())
         assert [c.root_pid for c in found] == [200]
@@ -410,9 +422,14 @@ class FakeManager:
         }
         self._memory_guard = MemoryGuardState()
         self.told: list[tuple[str, str, str | None]] = []
-        self.on_memory_guard_stop = lambda key, notice, summary: self.told.append(
-            (key, notice, summary)
-        )
+        #: The item each report was fenced to (kernel kills only), in ``told`` order.
+        self.told_items: list[str | None] = []
+
+        def _told(key: str, notice: str, summary: str | None, item: str | None = None) -> None:
+            self.told.append((key, notice, summary))
+            self.told_items.append(item)
+
+        self.on_memory_guard_stop = _told
 
     def _pool_pids(self) -> set[int]:
         return set()
@@ -438,6 +455,9 @@ def two_sessions(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeManager, list[Can
         return host.view()
 
     monkeypatch.setattr(session_memory_guard, "host_view", view_off_the_loop)
+    # The pass protects its own process: give it the stand-in pid, not the worker's.
+    # The one builder of the pass's inputs reads the pid there.
+    monkeypatch.setattr(session_memory_guard_hold, "os", SimpleNamespace(getpid=lambda: GATEWAY))
     stops: list[Candidate] = []
 
     def fake_stop(candidate: Candidate, protected: frozenset[int]) -> tuple[int, str]:
@@ -703,3 +723,33 @@ class TestPass:
 
         asyncio.run(scenario())
         assert started == [1]
+
+
+def _refuse_pidfd_open(pid: int) -> int:
+    raise OSError(38, "pidfd_open refused")  # ENOSYS, as a pre-5.3 kernel answers
+
+
+# One plain `sleep` child serves both cases; where `sleep` is a script the helper falls
+# back to an interpreter, and the group keeps those starts on one worker.
+@pytest.mark.xdist_group(name="memory_guard_real_children")
+def test_the_stop_gate_says_yes_only_where_the_pinned_terminator_ends_a_process(
+    tmp_path: Path,
+) -> None:
+    """``can_stop_trees`` picks the notice, and ``terminate_pids_pinned``, which ``stop``
+    hands the tree to, keeps it: on every host a real process handed to the terminator
+    ends exactly when the gate says trees can be stopped, with ``pidfd_open`` refused
+    first (the child must survive) and then as the host has it."""
+    proc = subprocess.Popen(spawn_test_helpers.plain_sleeper_argv(60), cwd=tmp_path)
+    try:
+        start = platform_compat.get_process_start_id(proc.pid)
+        assert start
+        with pytest.MonkeyPatch.context() as refused:
+            refused.setattr(_process_group_supervisor, "_pidfd_open", _refuse_pidfd_open)
+            ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
+            assert session_memory_guard.can_stop_trees() is (ended == 1)
+        ended = platform_compat.terminate_pids_pinned([(proc.pid, start)], grace_secs=0.0)
+        assert session_memory_guard.can_stop_trees() is (ended == 1)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)

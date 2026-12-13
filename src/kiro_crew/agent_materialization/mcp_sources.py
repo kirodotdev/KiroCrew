@@ -14,7 +14,6 @@ App ownership is read from the manifests that mint the keys
 from __future__ import annotations
 
 import functools
-import hashlib
 import itertools
 import json
 import os
@@ -26,7 +25,8 @@ from typing import Any, NamedTuple
 from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
-from kiro_crew.agent_materialization import auto_approve, mcp_aliases
+from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases, mcp_pin
+from kiro_crew.agent_spec_format import mcp_file_digest
 from kiro_crew.env import (
     MCP_PATH_HINT,
     dedup_path,
@@ -43,7 +43,11 @@ from kiro_crew.mcp_cleanup import (
     mcp_entry_names_launch,
     warn_invalid_disabled,
 )
-from kiro_crew.mcp_gateway.secret_uri import routed_for_secret_reference, secret_reference_keys
+from kiro_crew.mcp_gateway.secret_uri import (
+    routed_for_secret_reference,
+    secret_reference_keys,
+    unresolved_reference_remedy,
+)
 from kiro_crew.mcp_provenance import (
     COPIED_KEY,
     DERIVED_KEY,
@@ -95,8 +99,8 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
     """
     servers: dict[str, Any] = {}
     try:
-        # Imported lazily: kiro_crew.apps imports back into agent/security, so a
-        # module-level import here would close a cycle.
+        # Imported lazily: kiro_crew.apps imports back into agent/security (an import cycle).
+        from kiro_crew.apps import bridges as app_bridges
         from kiro_crew.apps.bridges import is_app_backend_mcp_url, registered_app_mcp_servers
         from kiro_crew.apps.manager import get_app_manifest, is_app_enabled, list_apps
     except Exception:  # noqa: BLE001 — apps subsystem unavailable
@@ -143,7 +147,7 @@ def _collect_app_mcp_servers(*, audit: bool = True) -> dict[str, Any]:
                         continue
                     chosen = dict(spec)
                 else:
-                    chosen = dict(spec)  # stdio/command: nothing to resolve
+                    chosen = app_bridges.with_app_mcp_env(name, spec)  # as _register_mcp_servers
                 servers[ref] = auto_approve._ceiling_filtered_spec(ref, chosen, audit=audit)
         except Exception:  # noqa: BLE001 — one bad app must not poison the rest
             agent_mod.logger.warning("Skipping MCP servers for app %s (manifest error)", name)
@@ -319,6 +323,7 @@ def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
 # ``/opt/node/bin/npx``), so the pairing test is the discovery module's "same
 # program" comparison, not string equality.
 _COMMAND_UNIT_KEYS = ("args", "env")
+_Pin = mcp_pin.Pin  # a moved PATH's pin with the new args/env
 
 #: What an edition server's entry takes from the edition only. Its ``env`` is merged
 #: key by key instead (see the store loop in :func:`merge_mcp_sources`).
@@ -350,16 +355,16 @@ def _other_server(own: dict, entry: dict) -> str | None:
     return None
 
 
-def _merge_command_unit(existing: dict, spec: dict) -> dict | None:
+def _merge_command_unit(existing: dict, spec: dict, name: str | None = None) -> dict | None:
     """Project *spec*'s ``command``/``args``/``env`` onto *existing* as one unit.
 
     A source naming the program the entry already runs keeps the entry's RESOLVED
-    command (``/…/bin/npx`` for a bare ``npx``); one that switched programs has its
-    command written and the replaced unit returned, which
-    :func:`resolve_mcp_servers` tries last. An entry carrying a provenance record
-    is an agent-only declaration and keeps its own program: which of the two wins
-    is the precedence question ``resolve_mcp_servers`` leaves open. Projected, not
-    merged: a key the source dropped is removed.
+    command (``/…/bin/npx`` for a bare ``npx``); one that switched programs, or moved the
+    declared ``env.PATH`` its bare name is found on (a :data:`_Pin`), has its command
+    written and the unit to fall back on returned for :func:`resolve_mcp_servers`. An
+    entry carrying a provenance record is an agent-only declaration and keeps its own
+    program: which of the two wins is the precedence question ``resolve_mcp_servers``
+    leaves open. Projected, not merged: a key the source dropped is removed.
     """
     source_cmd = spec.get("command")
     entry_cmd = existing.get("command")
@@ -371,13 +376,19 @@ def _merge_command_unit(existing: dict, spec: dict) -> dict | None:
     # at call time; a module-level import here would close that cycle. The
     # comparison is the one the dashboard's sync trigger uses, so the merge
     # reconciles exactly the command/env divergence the dashboard offers to sync.
-    from kiro_crew.mcp_discovery import _commands_diverged
+    from kiro_crew.mcp_discovery import _commands_diverged, _search_path_moved
 
+    recorded = recorded_source(existing) is not None
     replaced = None
     if _commands_diverged(source_cmd, entry_cmd):
-        if recorded_source(existing) is not None:
+        if recorded:
             return None
         replaced = {k: existing[k] for k in ("command", *_COMMAND_UNIT_KEYS) if k in existing}
+        existing["command"] = source_cmd
+    elif not recorded and _search_path_moved(
+        source_cmd, spec.get("env"), existing.get("env"), name, entry_cmd
+    ):
+        replaced = mcp_pin.pin_unit(spec, entry_cmd)
         existing["command"] = source_cmd
     for key in _COMMAND_UNIT_KEYS:
         if key in spec:
@@ -447,7 +458,7 @@ def _merge_source_owned(
     stale.discard(name)
     _project_modifier_keys(existing, spec)
     if not edition_owned:
-        _previous = _merge_command_unit(existing, spec)
+        _previous = _merge_command_unit(existing, spec, name)
         if _previous is not None:
             replaced[name] = _previous
 
@@ -523,7 +534,7 @@ def user_mcp_files() -> list[Path]:
     """
     return [
         agent_mod._user_dir() / "mcp.json",
-        agent_mod._KIRO_MCP_JSON,
+        agent_mod._kiro_mcp_json(),
         *_extra_mcp_scope_globals(),
     ]
 
@@ -540,7 +551,7 @@ def sources_fingerprint() -> tuple[tuple[str, bytes | None], ...]:
     answer: list[tuple[str, bytes | None]] = []
     for path in user_mcp_files():
         try:
-            digest: bytes | None = hashlib.sha256(Path(path).read_bytes()).digest()
+            digest: bytes | None = mcp_file_digest(Path(path).read_bytes())
         except OSError:
             digest = None
         answer.append((str(path), digest))
@@ -743,7 +754,7 @@ def _adopt_stale_alias_rendering(
 def merge_mcp_sources(config: dict) -> McpSources:
     """Merge the app, Kiro-global, provider-global and store MCP servers into *config*.
 
-    A Kiro-global server the config lacks is copied in stamped
+    A Kiro-global or Kiro Crew store server is copied in stamped
     :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, and a stamped entry no source
     launches any more is removed (docs/architecture/mcp.md, "Merge order").
 
@@ -811,7 +822,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
     # raw key (``demo:@playwright/mcp``) claims the alias it renders as.
     _unclaimed = set(_stale) - _app_aliases
 
-    shared_mcp, answered = _load_scope(agent_mod._KIRO_MCP_JSON)
+    shared_mcp, answered = _load_scope(agent_mod._kiro_mcp_json())
     for name, spec in shared_mcp.items():
         if isinstance(spec, dict) and name not in managed_names:
             if _declares_server(spec):
@@ -833,7 +844,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 copied=True,
             )
             if name in edition_names and mcp_entry_names_launch(spec):
-                _claims.setdefault(name, (agent_mod._KIRO_MCP_JSON, spec))
+                _claims.setdefault(name, (agent_mod._kiro_mcp_json(), spec))
 
     # Edition-contributed provider globals (CPP seam) rank BELOW the Kiro global:
     # a name claimed earlier in this pass was retired from ``_stale``, so these only
@@ -864,10 +875,8 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 if name in edition_names and mcp_entry_names_launch(spec):
                     _claims.setdefault(name, (scope_global, spec))
 
-    # ~/.kiro/crew/mcp.json overrides kiro mcp.json for the kirocrew agent —
-    # kirocrew-specific config wins in a tie.
-    # Uses update() to merge into existing specs, preserving user-set fields
-    # like autoApprove while letting kirocrew's command/args/env win.
+    # ~/.kiro/crew/mcp.json outranks the scope globals for the kirocrew agent: update()
+    # keeps user-set fields like autoApprove while the store's command/args/env win.
     # Skip managed servers for the same reason as above.
     kirocrew_store = agent_mod._user_dir() / "mcp.json"
     kirocrew_mcp, store_answered = _load_scope(kirocrew_store)
@@ -896,6 +905,9 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 for key in _COMMAND_UNIT_KEYS:
                     mcps[name].pop(key, None)
                 mcps[name].update(_replaced.pop(name))
+            elif name not in edition_names and isinstance(_replaced.get(name), _Pin):
+                # The store's args/env decide the moved PATH's fallback (see overlay_store).
+                mcp_pin.overlay_store(mcps[name], _replaced, name, spec)
             if name in mcps and isinstance(mcps[name], dict):
                 # An edition-supplied name keeps the edition's invocation, as it
                 # does against a scope global (_merge_source_owned): a store copy
@@ -908,12 +920,13 @@ def merge_mcp_sources(config: dict) -> McpSources:
                     if name in edition_names
                     else spec
                 )
+                # A key the store dropped leaves what no source claimed: a modifier (_stale), and,
+                # once every scope was read, a launch key of a server only the store declares.
                 if name in _stale:
-                    # No earlier source claimed the name in this pass, so the
-                    # entry is the previous rebuild's and the store is the only
-                    # source of its modifier keys: one the store dropped (a tool
-                    # switched back on, a removed timeout) leaves the spec too.
                     _project_modifier_keys(mcps[name], spec)
+                if answered and _declares_server(spec) and name in _unclaimed - edition_names:
+                    for key in {"command", *_COMMAND_UNIT_KEYS}.difference(spec):
+                        mcps[name].pop(key, None)
                 # mcps[name] is a private copy (globals were copied in above),
                 # so update() does not mutate any source dict.
                 mcps[name].update(own)
@@ -928,7 +941,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                     if isinstance(shipped_env, dict):
                         mcps[name]["env"] = {**shipped_env, **store_env}
             else:
-                mcps[name] = dict(spec)
+                mcps[name] = {**spec, COPIED_KEY: True}
     # A stamp a user file carries (a hand copy of a rendered entry) is not
     # app-sourced: only the app loop's own entries keep one.
     for name, entry in config.get("mcpServers", {}).items():
@@ -1231,27 +1244,12 @@ def _unrouted_secret_reference(
         return False
     if mcp_server_alias(name) in app_owned():
         return False
-    from kiro_crew.mcp_gateway import is_gateway_supported  # deferred, like the routing read
-
-    if is_gateway_supported():
-        remedy = (
-            "Turn on routing for the server in MCP Management, approve its launch "
-            "there and restart, so the gateway starts it and resolves the reference "
-            "from the vault."
-        )
-    else:
-        # Routing cannot help here: the gateway does not run on this platform.
-        remedy = (
-            "The MCP gateway does not run on this platform, so no reference can be "
-            "resolved here: put the credential in the env directly, or remove the "
-            "server."
-        )
     agent_mod.logger.warning(
         "Not starting MCP server %r: env %s holds a secret:// reference, which is "
         "resolved only when the MCP gateway starts the server. %s",
         name,
         ", ".join(repr(k) for k in keys),
-        remedy,
+        unresolved_reference_remedy(managed_mcp._mcp_registry_mode()),
     )
     return True
 
@@ -1541,7 +1539,7 @@ def resolve_mcp_servers(
         spec = _lift_withheld_mute(spec)
         # Build candidate specs in priority order: the merged winner first,
         # then the same server from each source as a resolution fallback, and
-        # last the unit the entry ran before its source switched programs.
+        # the unit _merge_command_unit returned last, or after the winner for a _Pin.
         candidates: list[tuple[str, dict]] = [("winner", spec)]
         for label, src in _scopes:
             alt = src.get(name)
@@ -1549,7 +1547,8 @@ def resolve_mcp_servers(
                 candidates.append((label, alt))
         _previous = sources.replaced_units.get(name)
         if _previous is not None:
-            candidates.append(("previous", _previous))
+            _at = 1 if isinstance(_previous, _Pin) else len(candidates)
+            candidates.insert(_at, ("previous", _previous))
 
         resolved: str | None = None
         chosen: dict = spec

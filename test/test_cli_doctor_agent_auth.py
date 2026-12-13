@@ -679,6 +679,27 @@ class TestDoctorKasBundle:
         assert f"crew vault:  {detail}" in out
         assert kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY in out
         assert "auth owner:  Kiro Crew vault" in out
+        assert "kirocrew kas logout" not in out
+
+    def test_a_stored_sign_in_that_keeps_the_key_out_names_the_sign_out(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """``agent.kas_api_key_sign_in`` is on and the key is set, but a stored
+        sign-in owns the route: the row says how to let the key in."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, kas_bundle.KAS_PIN_VERSION)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda: [installed.version])
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: True)
+        detail = "social/Google, expired, refresh token rejected -> not usable"
+        monkeypatch.setattr("kiro_crew.auth.bridge.describe_vault_identity", lambda: detail)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_waits_on_sign_out", lambda environ: True)
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        assert "auth owner:  Kiro Crew vault" in out
+        assert "run `kirocrew kas logout`, then `kirocrew restart`." in out
 
 
 class TestDoctorAgentAuthOnTheBundleRoute:
@@ -1404,22 +1425,32 @@ class TestDoctorKiroCliPickOnAnOldKiroCli:
         assert issues[0].startswith("kiro-cli cannot serve the KAS engine")
 
     @pytest.mark.parametrize(
-        ("selected", "verdict", "expected"),
+        ("selected", "verdict", "kas_selectable", "expected"),
         [
-            (True, (None, None), False),
-            (True, (False, "no v3"), False),
-            (True, (True, None), True),
-            (False, (None, None), True),
+            (True, (None, None), True, False),
+            (True, (False, "no v3"), True, False),
+            (True, (True, None), True, True),
+            (True, (True, None), False, False),
+            (False, (None, None), True, True),
+            (False, (None, None), False, True),
         ],
-        ids=["kiro-pick-unknown", "kiro-pick-gap", "kiro-pick-on-kas", "kas-pick"],
+        ids=[
+            "kiro-pick-unknown",
+            "kiro-pick-gap",
+            "kiro-pick-on-kas",
+            "kiro-pick-kas-not-selectable",
+            "kas-pick",
+            "kas-pick-kas-not-selectable",
+        ],
     )
     def test_kas_only_rows_run_only_where_the_pick_runs_on_kas(
-        self, monkeypatch, capsys, selected, verdict, expected
+        self, monkeypatch, capsys, selected, verdict, kas_selectable, expected
     ):
         """A Kiro CLI pick kept on v2 gets no KAS permissions or tool-name rows."""
         ran: list[str] = []
         monkeypatch.setattr(cli_doctor, "_kiro_cli_selected", lambda: selected)
         monkeypatch.setattr("kiro_crew.agent_sdk.kas_engine_verdict", lambda: verdict)
+        monkeypatch.setattr(cli_doctor, "_kas_selectable", lambda: kas_selectable)
         monkeypatch.setattr(
             cli_doctor, "_report_kas_spec_permissions", lambda issues: ran.append("perm")
         )

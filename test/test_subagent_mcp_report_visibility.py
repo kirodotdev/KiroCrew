@@ -61,6 +61,16 @@ def _info(agent: str = "researcher") -> SubagentInfo:
     return SubagentInfo(id="sub-1", task="call the tool", agent=agent)
 
 
+def _run_log(caplog) -> list[logging.LogRecord]:
+    """The records the code under test logged.
+
+    ``caplog`` captures every logger in the worker, so a record from elsewhere (a task
+    an earlier test left behind, reporting itself when the collector reclaims it)
+    lands beside them.
+    """
+    return [r for r in caplog.records if r.name == "kiro_crew.subagent_manager.run"]
+
+
 class TestProblemSummary:
     def test_the_provider_contract_names_the_capability(self):
         # Declared on the protocol, not probed off the instance: a consumer that
@@ -137,7 +147,7 @@ class TestOperatorWarning:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.run"):
             returned = _coordinator()._warn_unusable_mcp_servers(_info(), _provider(report))
 
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+        warnings = [r for r in _run_log(caplog) if r.levelno == logging.WARNING]
         assert len(warnings) == 1
         line = warnings[0].getMessage()
         assert "sub-1" in line
@@ -157,7 +167,7 @@ class TestOperatorWarning:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.run"):
             returned = _coordinator()._warn_unusable_mcp_servers(_info(), _provider(report))
         assert "docs-mcp" in returned
-        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+        assert len([r for r in _run_log(caplog) if r.levelno == logging.WARNING]) == 1
 
     def test_clean_report_says_nothing_anywhere(self, caplog):
         report = _report(
@@ -167,7 +177,7 @@ class TestOperatorWarning:
         with caplog.at_level(logging.DEBUG, logger="kiro_crew.subagent_manager.run"):
             returned = _coordinator()._warn_unusable_mcp_servers(_info(), _provider(report))
         assert returned == ""
-        assert caplog.records == []
+        assert _run_log(caplog) == []
 
     def test_provider_keeping_no_report_says_nothing(self, caplog):
         # The declared default of ``LLMProvider.mcp_session_report``. "No report"
@@ -175,7 +185,7 @@ class TestOperatorWarning:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.run"):
             returned = _coordinator()._warn_unusable_mcp_servers(_info(), _provider(None))
         assert returned == ""
-        assert caplog.records == []
+        assert _run_log(caplog) == []
 
     def test_an_unreadable_report_never_reaches_the_run(self, caplog):
         provider = MagicMock()
@@ -183,7 +193,7 @@ class TestOperatorWarning:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.run"):
             returned = _coordinator()._warn_unusable_mcp_servers(_info(), provider)
         assert returned == ""
-        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
+        assert [r for r in _run_log(caplog) if r.levelno >= logging.WARNING] == []
 
 
 class TestPromptNotice:
@@ -244,7 +254,7 @@ class TestServerAuthoredTextNeverReachesTheModel:
         )
         with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.run"):
             returned = _coordinator()._warn_unusable_mcp_servers(_info(), _provider(report))
-        logged = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        logged = [r.getMessage() for r in _run_log(caplog) if r.levelno == logging.WARNING]
 
         assert len(logged) == 1
         assert INJECTED_DIRECTIVE in logged[0]

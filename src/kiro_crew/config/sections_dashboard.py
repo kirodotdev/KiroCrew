@@ -34,9 +34,8 @@ EXTERNAL_TERMINAL_APPS: tuple[str, ...] = (
 
 # The values ``dashboard.default_approval_mode`` takes: the mode a plain chat the
 # owner starts from the dashboard opens on (``dashboard.chat_default_mode``).
-# ``trust`` is deliberately absent (rfc-default-approval-mode section 6), and
 # ``yolo`` is process-wide, never one chat's start mode.
-DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads")
+DEFAULT_APPROVAL_MODES: tuple[str, ...] = ("normal", "trust_reads", "trust")
 
 # The local editors the Markdown panel's "Open in <editor>" row can target
 # (``dashboard.remote_editor.editor``). Each id is the URL scheme of an editor
@@ -49,11 +48,11 @@ REMOTE_EDITOR_IDS: tuple[str, ...] = ("vscode", "kiro")
 # grammar the desktop app's editor-link check takes (``HOSTNAME_RE`` in
 # ``website/electron/validation.js``). Nothing that adds URL structure after
 # ``ssh-remote+``, and no leading ``-`` the editor's ssh could read as an option.
-# One DNS label, then any number of `.label`; written out so the module defines
-# no private helper name the `sections` facade would have to re-export.
+# One label (an alias may hold `_`), then any number of `.label`; written out so
+# the module defines no private helper name the `sections` facade must re-export.
 REMOTE_EDITOR_HOST_PATTERN = (
-    r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
-    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)?$"
+    r"^(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?"
+    r"(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*)?$"
 )
 
 # The dashboard's feature-preview switches (Settings > Developer > Feature
@@ -70,6 +69,9 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "bot_chat_app_tools",
     "bridge_approvals",
     "chat_runtime_sharing",
+    # Has server behavior: kiro_crew.worker_guidance.enabled gates every guidance
+    # file read, conductor.md, work_dispatch(guidance=) and the chat's guidance route.
+    "conductor_worker_guidance",
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,
     # the connector socket, the chat choice and every start on it.
     "connected_computers",
@@ -82,9 +84,16 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     "dashboard_stale_wake",
     "explore",
     "folder_conductor",
+    # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
+    # installed App's Crew API grant: making it, its token exchange and every use of its
+    # token.
+    "installed_app_crew_api",
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
+    # Has server behavior: kiro_crew.pod_host_sign_in lends a pod's bundled KAS
+    # engine this host's Crew sign-in (access tokens only) while it is on.
+    "pod_host_sign_in",
     "remote_crew_chat",
     "session_environments",
     "session_harness",
@@ -325,7 +334,9 @@ class DashboardConfig:
             "Session-less internal calls",
             "What the gateway does with an internal call that names no session and comes "
             "from a process it cannot place outside the agent sandbox. 'log' admits it and "
-            "writes a security log row (one per caller and path every 10 minutes); "
+            "writes a security log row (one per caller and path every 10 minutes; an "
+            "'unchecked' row means the check was skipped while busy, so that caller is "
+            "not yet shown clear); "
             "'enforce' refuses it. Stays 'log' until the log shows no Kiro Crew tool of "
             "this shape. Takes effect on the next call; no restart.",
             enum=["log", "enforce"],
@@ -491,6 +502,17 @@ class DashboardConfig:
             "Concatenate follow-up messages while the agent is busy instead of queueing them separately.",
         ),
     )
+    title_refresh_enabled: bool = field(
+        default=True,
+        metadata=_meta(
+            "Refresh Auto Titles",
+            "Re-examine a session's auto-generated title as the conversation "
+            "goes on, on the schedule set by title_refresh_every_turns. Off keeps "
+            "the first auto title: the only refresh left is the one after the "
+            "first turn for a title that began as a bare link, a ticket key or "
+            "the truncated first message. Takes effect on the next turn; no restart.",
+        ),
+    )
     title_refresh_every_turns: int = field(
         default=0,
         metadata=_meta(
@@ -526,6 +548,23 @@ class DashboardConfig:
             "by hand is never changed. Takes effect on the next title; no restart.",
         ),
     )
+    title_instructions: str = field(
+        default="",
+        metadata=_meta(
+            "Title Instructions",
+            "How the auto-generated title of a dashboard chat or a Slack or Telegram conversation "
+            'should read, in your own words, for example "Start with the repo name, then a verb". '
+            "It replaces only the built-in style (a short title of 3-6 words, no quotes, no "
+            "punctuation), for a dashboard chat's first title and every refresh and for a Slack "
+            "or Telegram conversation's name. The rules around it stay fixed: the conversation "
+            "is never a task, no tools, and SKIP, plus KEEP and the title language for a "
+            "dashboard chat. A title longer than 12 words (24 characters in Chinese, Japanese or "
+            "Thai; 40 for a Slack or Telegram conversation) or written as a sentence is not used, "
+            "and one longer than 80 characters is cut. Empty (default) keeps the built-in style. "
+            "Up to 1000 characters; a longer hand-edited value is cut at 1000. A title you "
+            "renamed by hand is never changed. Takes effect on the next title; no restart.",
+        ),
+    )
     upload_max_mb: int = field(
         default=100,
         metadata=_meta(
@@ -549,6 +588,19 @@ class DashboardConfig:
             "over 8 MiB is skipped; each prompt shows at most 3 files, 20 columns "
             "each, with cells cut to 40 characters. Off by default: the agent then "
             "gets the path alone. Takes effect on the next message; no restart.",
+        ),
+    )
+    import_agent_files: bool = field(
+        default=False,
+        metadata=_meta(
+            "Import Agent Definition Files As Bots",
+            "When on, the Bot import card also takes one agent definition file "
+            "(Markdown with a front matter block, then the prompt): its name, "
+            "description and model hint fill the card and its body, at most 4,000 "
+            "characters, becomes the Bot's rules. A tool list, hooks and MCP servers "
+            "are never carried. Off by default: the file picker does not offer such "
+            "a file and one that is sent anyway is refused as before. Takes effect "
+            "on the next import; no restart.",
         ),
     )
     mcp_probe_timeout_secs: int = field(
@@ -632,7 +684,9 @@ class DashboardConfig:
             "New chats start on",
             "Approval mode a plain chat you start from the dashboard opens on: "
             "'normal' asks before each tool; 'trust_reads' runs read-only tools "
-            "and read-only shell commands without asking. Crewmates, channels, "
+            "and read-only shell commands without asking; 'trust' runs tools without "
+            "asking and answers block-rule override cards, as picking Trust in the chat "
+            "does. Crewmates, channels, "
             "schedules and agents keep their own settings, and the approval-modes "
             "policy can hold a chat on 'normal'.",
             enum=list(DEFAULT_APPROVAL_MODES),
@@ -760,7 +814,7 @@ class DashboardConfig:
         ),
     )
     warm_task_brief: bool = field(
-        default=True,
+        default=False,
         metadata=_meta(
             "Since You Left Briefs",
             "When you return to a conductor mode chat or a bot thread after 30 minutes "
@@ -854,9 +908,9 @@ class DashboardConfig:
     show_bot_sessions_in_list: bool = field(
         default=False,
         metadata=_meta(
-            "Show all bots in my Sessions",
-            "List the sessions your bots open in your Sessions list, each in its "
-            "bot's folder. While on, no bot's own switch applies.",
+            "Show every bot's sessions in Sessions",
+            "Sessions your bots open for their work also show on the Sessions "
+            "page, each in its bot's folder. While on, no bot's own switch applies.",
         ),
     )
     auto_open_conductor_board: bool = field(
@@ -1102,6 +1156,18 @@ class DashboardConfig:
             "new chats are unfiled.",
         ),
     )
+    # Read at each create, so turning it on or off needs no restart.
+    new_chat_previous_project: bool = field(
+        default=False,
+        metadata=_meta(
+            "Use the Previous Chat's Working Directory for New Chats",
+            "Open a New dashboard chat in the working directory of the chat you last "
+            "had open. A folder you pick that is linked to a project keeps its "
+            "project. A chat with a Bot, or one an agent, an app, a schedule or a "
+            "messaging channel started, lends nothing. A directory that is gone or "
+            "cannot be used falls back to where new chats start, with a notice.",
+        ),
+    )
     theme_mode: str = field(
         default="",
         metadata=_meta(
@@ -1294,6 +1360,19 @@ class DashboardConfig:
             "version stays in skipped_versions. Validated as one "
             "atomic record by the PATCH allowlist (dashboard.update_nudge); "
             "no Settings control reads it, so it carries no schema properties.",
+        ),
+    )
+    # Default TRUE: every install has shown these reminders. A config that never
+    # mentions the key must keep showing them.
+    update_reminders: bool = field(
+        default=True,
+        metadata=_meta(
+            "Remind Me About Updates",
+            "Show update reminders in the dashboard and the desktop app: the update "
+            "popup, the desktop app's system notification and the update pill in the "
+            "top bar. Off hides all three; Settings > About still shows that an update "
+            "exists and every update action. An update the install requires (it is "
+            "below the minimum version) is shown either way.",
         ),
     )
     translucent_panels: str = field(
@@ -1518,8 +1597,8 @@ class DashboardConfig:
             "Each listed host authenticates only from its own `gh auth login "
             "--hostname <host>` entry; the github.com token is never sent to it. "
             "A host that is also listed in gitlab_hosts or jira_hosts is refused. "
-            "The Code Review Sage app reads its own github_hosts list from its "
-            "app config, not this one; list a host in both to use it in both.",
+            "An app's own gh commands (permissions.githubCli) reach a GitHub "
+            "Enterprise host only when it is listed here as well.",
         ),
     )
     gitlab_hosts: list[str] = field(
@@ -1534,6 +1613,9 @@ class DashboardConfig:
             "only sent to the glab CLI if its host is an exact member of this "
             "list, so a pasted link cannot aim the credential-bearing CLI at an "
             "arbitrary or internal host. Suffixes and wildcards are not matched. "
+            "An instance served under a relative URL root lists it after the "
+            "host (gitlab.example.com/gitlab); Issue Radar does not use such an "
+            "entry. "
             "Adding an entry authorizes the local glab CLI, with its token, to "
             "reach that host, including hosts only resolvable on your network.",
         ),

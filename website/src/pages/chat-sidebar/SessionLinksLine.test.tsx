@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { SessionStatusLinksLine } from './SessionLinksLine'
 import type { SidebarSourceLink } from './types'
+import { pressMouse } from '../../test/mousePress'
 
 const gh = (number: number, extra: Partial<SidebarSourceLink> = {}): SidebarSourceLink => ({
   provider: 'github', number, label: `#${number}`, kind: 'change', state: 'open',
@@ -41,7 +42,7 @@ describe('SessionStatusLinksLine (#38200)', () => {
   it('expands the chip strip on a click and folds it on the next, without reaching the row', () => {
     const onRow = renderLine([gh(1), gh(2)])
     const count = screen.getByTestId('session-links-count')
-    fireEvent.mouseDown(count)
+    pressMouse(count)
     fireEvent.click(count)
     expect(count).toHaveAttribute('aria-expanded', 'true')
     expect(count).toHaveAccessibleName('Hide linked items')

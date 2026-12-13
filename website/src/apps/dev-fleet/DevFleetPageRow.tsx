@@ -91,7 +91,7 @@ const prStateLabel = (state?: string) => PR_STATE_LABEL[state ?? '']?.() ?? (sta
 
 /* ─── Detail Panel (expanded row) ─── */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export function DetailPanel({ w, d, busy, onRemove, onLoadLogs, logs, logsLoading }: { w: Worktree; d: any; busy: Record<string, boolean>; onRemove: () => void; onLoadLogs: () => void; logs?: string; logsLoading?: boolean }) {
+export function DetailPanel({ w, d, busy, refreshing, onRemove, onLoadLogs, logs, logsLoading }: { w: Worktree; d: any; busy: Record<string, boolean>; refreshing?: boolean; onRemove: () => void; onLoadLogs: () => void; logs?: string; logsLoading?: boolean }) {
   const mono: CSSProperties = { fontFamily: 'ui-monospace, SF Mono, Menlo, monospace', fontSize: 11.5 }
   const mutedSm: CSSProperties = { fontSize: 11, color: 'var(--muted)', lineHeight: 1.6 }
   const [logsOpen, setLogsOpen] = useState(false)
@@ -190,8 +190,9 @@ export function DetailPanel({ w, d, busy, onRemove, onLoadLogs, logs, logsLoadin
             {iconLabel(<FileText size={12} className="lucide-inline" />, logsLoading ? i18nT('pages.devFleetPage.loading') : logsOpen ? i18nT('pages.devFleetPage.hide_logs') : i18nT('pages.devFleetPage.load_pod_logs'))}
           </Btn>
         ) : null}
+        {/* While the detail is re-read, `d` is the last answer: Remove would send its old file list. */}
         {!w.is_main ? (
-          <Btn danger onClick={onRemove} disabled={!!busy[w.name + ':remove']}>
+          <Btn danger onClick={onRemove} disabled={!!busy[w.name + ':remove'] || !!refreshing}>
             {iconLabel(<Trash2 size={13} className="lucide-inline" />, i18nT('pages.devFleetPage.remove'))}
           </Btn>
         ) : null}

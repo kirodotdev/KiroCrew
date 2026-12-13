@@ -406,6 +406,13 @@ _GIT_EXEC_NEUTRALIZER_PAIRS: tuple[tuple[str, str], ...] = (
     _GIT_NO_FSMONITOR_PAIR,
 )
 
+#: Refuses HTTP redirects on the gateway's registry fetches only
+#: (``checkout._HOOKS_NEUTRALIZER_ARGV``): the clone-host check vets only the URL
+#: git is given, so git must not follow a redirect to a host that check never saw.
+#: The operator's own ``kirocrew app install <url>`` has no such check and keeps
+#: git's default, so a renamed repository still installs there.
+_GIT_NO_REDIRECTS_PAIR: tuple[str, str] = ("http.followRedirects", "false")
+
 
 def _lfs_endpoint_pin_argv(git_url: str) -> tuple[str, ...]:
     """``-c lfs.url=<endpoint>`` that pins Git LFS to *git_url*'s own host.
@@ -577,12 +584,43 @@ def _normalize_git_target(url: str) -> str:
     return f"{scheme.lower()}://{username}{hostport}{suffix}"
 
 
+def _has_git_suffix(url: str) -> bool:
+    """Whether *url* names its repository with a trailing ``.git``."""
+
+    return _strip_git_target_userinfo(url).rstrip("/").endswith(".git")
+
+
+def _grant_repository(url: str) -> str:
+    """The form an execution grant records: normalized, but keeping a ``.git`` suffix.
+
+    A server may serve different repositories at ``/repo`` and ``/repo.git``, so the
+    spelling the operator reviewed is part of what they consent to.
+    """
+
+    normalized = _normalize_git_target(url)
+    return normalized + ".git" if normalized and _has_git_suffix(url) else normalized
+
+
 def _same_git_target(a: str, b: str) -> bool:
     """Whether two clone URLs name the same repository."""
 
     if _git_target_is_unsupported(a) or _git_target_is_unsupported(b):
         return False
     return bool(a) and _normalize_git_target(a) == _normalize_git_target(b)
+
+
+def _same_git_url_text(a: str, b: str) -> bool:
+    """Whether two clone URLs are the same text apart from credentials.
+
+    Stricter than :func:`_same_git_target`, for the URL git fetches an INSTALLED
+    app's code from: a server may serve different repositories at ``/repo.git`` and
+    ``/repo``, so that fetch must use exactly the URL the app was installed from.
+    Credentials select who fetches, not what, so rotating them is not a change.
+    """
+
+    if _git_target_is_unsupported(a) or _git_target_is_unsupported(b):
+        return False
+    return bool(a) and _strip_git_target_userinfo(a) == _strip_git_target_userinfo(b)
 
 
 # Auth/permission failure classes on the clone-failure surface. The clone
@@ -615,6 +653,14 @@ _GIT_AUTH_FAILURE_MARKERS = (
 #: The fixed label a redacted fetch keeps for GitHub's "Repository not found", so
 #: the private-repository check in ``gh_credential`` can still read it.
 _GIT_REPOSITORY_NOT_FOUND_LABEL = "the repository was not found"
+
+#: libcurl's line for a redirect git refused to follow ("The requested URL returned
+#: error: 301"; ``http.followRedirects`` is off on every registry fetch), and the
+#: fixed label a redacted fetch keeps for it. :func:`_git_output_is_redirect` reads both.
+_GIT_REDIRECT_MARKERS: tuple[str, ...] = tuple(
+    f"returned error: {code}" for code in (301, 302, 303, 307, 308)
+)
+_GIT_REDIRECT_LABEL = "the server answered with a redirect"
 
 _GIT_FAILURE_CLASS_LABELS: tuple[tuple[str, str], ...] = (
     # libcurl's proxy phrasings ("Could not resolve proxy: …", "Received HTTP code
@@ -658,11 +704,18 @@ _GIT_FAILURE_CLASS_LABELS: tuple[tuple[str, str], ...] = (
     ("ssl backend", "a TLS/SSL error occurred"),
     ("gnutls_handshake", "a TLS/SSL error occurred"),
     ("tls handshake", "a TLS/SSL error occurred"),
+    *((marker, _GIT_REDIRECT_LABEL) for marker in _GIT_REDIRECT_MARKERS),
     # GitHub's "remote: Repository not found." phrase contains spaces that no
     # repo URL path can match. Last so it cannot shadow a more specific failure;
     # deliberately not bare "not found" or git's URL-bearing fatal line.
     ("repository not found", _GIT_REPOSITORY_NOT_FOUND_LABEL),
 )
+
+
+def _git_output_is_redirect(text: str) -> bool:
+    """Whether git *text* (raw, or reduced to a fixed label) says it refused a redirect."""
+    low = text.lower()
+    return _GIT_REDIRECT_LABEL in low or any(marker in low for marker in _GIT_REDIRECT_MARKERS)
 
 
 def _git_output_is_auth_shaped(text: str) -> bool:

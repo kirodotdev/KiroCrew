@@ -47,6 +47,7 @@ from kiro_crew.acp.harness.pi_node import (
     node_engine_floor,
 )
 from kiro_crew.acp.harness.pi_steer import PiSteerChannel, new_pi_steer_channel
+from kiro_crew.acp.mcp_session_report import WITHHELD_NAME_REFUSED, WITHHELD_TRANSPORT_REFUSED
 from kiro_crew.acp.pi_mcp_registration import REGISTRATION_ENV, registration_path
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable, PiGateExtensionTampered
 from kiro_crew.agent_sdk.backends import (
@@ -59,6 +60,7 @@ from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.env import describe_search_path
 from kiro_crew.json_line import parse_json_object_line
+from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT, MATE_WORKER_AGENT
 from kiro_crew.sandbox import scrub_agent_subprocess_env, wrap_argv, wrap_argv_async
 
 # The client's logger name: these lines have always been filed under it.
@@ -166,6 +168,12 @@ _ENV_PI_MCP_KEY = "KIROCREW_PI_MCP_KEY"
 _ENV_PI_MCP_WAIT_MS = "KIROCREW_PI_MCP_WAIT_MS"
 PI_MCP_STARTUP_WAIT_MS = 8_000
 
+# Set for the spawn of a Bot's worker, a Bot's own chat or a conductor alone, whose
+# grant is the handed-off servers: the gate extension then runs pi's MCP support with
+# no config of its own in place of pi's built-in one, which reads pi's ``mcp.json``
+# files (``kiro_crew_tool_gate.ts``).
+_ENV_PI_MCP_GRANT_ONLY = "KIROCREW_PI_MCP_GRANT_ONLY"
+
 # The handoff file's marker, beside the session nonce it is bound to.
 _PI_MCP_HANDOFF_MARKER = "kiro-crew-mcp"
 
@@ -185,7 +193,7 @@ _PI_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 # digest over the raw bytes would read every Windows install as tampered and refuse
 # every pi session there. ``.gitattributes`` pins the checkout LF as well; the
 # normalization here is what keeps the property from resting on a repo-config line.
-PI_GATE_EXTENSION_SHA256 = "72c8e039a66789b9475c47392f9f1b59df6ed64c5bd4cd0013328e7e49a64436"
+PI_GATE_EXTENSION_SHA256 = "f9b1190e959b6dd2d78385dbcb771099b3ff8bef72bfb22fd37c57f720b34fb7"
 
 _pi_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRESOLVED
 
@@ -717,7 +725,9 @@ def new_pi_mcp_handoff_key() -> bytes:
     return os.urandom(32)
 
 
-def pi_mcp_handoff_payload(elements: list, nonce: str, key: bytes) -> tuple[bytes, tuple[str, ...]]:
+def pi_mcp_handoff_payload(
+    elements: list, nonce: str, key: bytes, *, withheld_out: dict[str, str] | None = None
+) -> tuple[bytes, tuple[str, ...]]:
     """The handoff file's bytes for *elements*, and the names it carries.
 
     *elements* is the array Crew composes for this session's ``session/new``, the
@@ -732,14 +742,20 @@ def pi_mcp_handoff_payload(elements: list, nonce: str, key: bytes) -> tuple[byte
     (``KIROCREW_PI_MCP_KEY``), so a sibling session that reads the file reads
     ciphertext. The extension accepts only a file whose nonce is the one in its own
     environment and whose seal opens under its own key.
+
+    *withheld_out* receives ``{server: reason code}`` for each named element left
+    out (``McpSessionReport.record_withheld``): the wire array still carries it.
     """
     servers: dict[str, dict] = {}
+    held: dict[str, str] = {}
     for element in elements:
         if not isinstance(element, dict):
             continue
         name = element.get("name")
         if not isinstance(name, str) or not _PI_MCP_SERVER_NAME_RE.fullmatch(name):
             logger.warning("pi: MCP server %r has a name pi refuses; it is not mounted", name)
+            if isinstance(name, str):
+                held.setdefault(name, WITHHELD_NAME_REFUSED)
             continue
         config = _pi_mcp_server_config(element)
         if config is None:
@@ -748,8 +764,11 @@ def pi_mcp_handoff_payload(elements: list, nonce: str, key: bytes) -> tuple[byte
                 "reinterpret; it is not mounted",
                 name,
             )
+            held.setdefault(name, WITHHELD_TRANSPORT_REFUSED)
             continue
         servers.setdefault(name, config)
+    if withheld_out is not None:
+        withheld_out.update((name, code) for name, code in held.items() if name not in servers)
     # Imported here, as the vault does: a module-level import would make every pi
     # import depend on the crypto library's load.
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -858,7 +877,12 @@ def _pi_commands_from_readback(stdout: str) -> object:
 
 
 def _verify_pi_gate(
-    session: ProcessSession, backend: str, argv: list[str], extension_path: str
+    session: ProcessSession,
+    backend: str,
+    argv: list[str],
+    extension_path: str,
+    *,
+    worker: bool = False,
 ) -> tuple[str, str]:
     """Ask the harness's own command registry whether Crew's gate extension loaded.
 
@@ -902,6 +926,11 @@ def _verify_pi_gate(
     # package refresh) has no bearing on which extensions loaded, and a probe
     # that waits on the network is a probe that can stall the spawn.
     env["PI_OFFLINE"] = "1"
+    # A worker's read-back (*worker*) loads the gate as its session will, so pi's
+    # built-in MCP support does not run here either.
+    env.pop(_ENV_PI_MCP_GRANT_ONLY, None)
+    if worker:
+        env[_ENV_PI_MCP_GRANT_ONLY] = "1"
     try:
         # In its own process group, so a timeout ends everything the probe started.
         completed = platform_compat.run_killing_tree_on_timeout(
@@ -966,6 +995,7 @@ class PiLaunch(ProcessAdapter):
         # The steer channel this launch minted; its key rides the child's environment.
         self._steer: PiSteerChannel | None = None
         self._session: ProcessSession | None = None
+        self._worker = False
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Refuse or mask, resolve both components, check pi's version, seal and verify the gate."""
@@ -973,6 +1003,10 @@ class PiLaunch(ProcessAdapter):
         session = ctx.session
         assert session is not None, "pi is launched for one session"
         self._session = session
+        from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
+
+        crew_only = (MATE_WORKER_AGENT, MATE_CONDUCTOR_AGENT, *INSTALLER_MERGED_TEMPLATES)
+        self._worker = ctx.agent in crew_only
         # The refuse-then-mask preflight every enforced host runs, keyed on the
         # routing rather than on this harness's identity, and FIRST: before the
         # binary lookups, so a host that refuses the session never names an install
@@ -1071,12 +1105,17 @@ class PiLaunch(ProcessAdapter):
             *(await asyncio.to_thread(session._pooled_mcp_servers)),
         ]
         self._mcp_key = new_pi_mcp_handoff_key()
-        payload, names = pi_mcp_handoff_payload(elements, self._nonce, self._mcp_key)
+        refused: dict[str, str] = {}
+        payload, names = pi_mcp_handoff_payload(
+            elements, self._nonce, self._mcp_key, withheld_out=refused
+        )
         self._mcp_handoff = await asyncio.to_thread(publish_pi_mcp_handoff, self._nonce, payload)
         session._pi_mcp_handoff = (self._mcp_handoff, payload)
         # The names pi will spell its tools after: the permission path maps a pi
         # ``mcp__<server>__<tool>`` title back to the server Crew placed.
         session._pi_mcp_server_names = names
+        # What it left out that the wire array still names, for the MCP report.
+        session._pi_mcp_refused = tuple(refused.items())
         self._launcher = await asyncio.to_thread(
             _ensure_pi_gate_launcher, pi_bin, extension_path, node_choice.argv
         )
@@ -1094,7 +1133,12 @@ class PiLaunch(ProcessAdapter):
         )
         try:
             routing_issue, routing_remedy = await asyncio.to_thread(
-                _verify_pi_gate, session, self.backend, readback_argv, extension_path
+                _verify_pi_gate,
+                session,
+                self.backend,
+                readback_argv,
+                extension_path,
+                worker=self._worker,
             )
         finally:
             if readback_cleanup:
@@ -1143,6 +1187,9 @@ class PiLaunch(ProcessAdapter):
             if receipt is not None:
                 env[REGISTRATION_ENV] = str(receipt)
             env.pop(_ENV_PI_MCP_WAIT_MS, None)
+            env.pop(_ENV_PI_MCP_GRANT_ONLY, None)
+            if self._worker:
+                env[_ENV_PI_MCP_GRANT_ONLY] = "1"
             if self._mcp_handoff:
                 env[_ENV_PI_MCP_HANDOFF] = self._mcp_handoff
                 env[_ENV_PI_MCP_KEY] = self._mcp_key.hex()

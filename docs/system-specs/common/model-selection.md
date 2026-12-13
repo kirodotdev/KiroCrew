@@ -24,24 +24,44 @@ characters. It also accepts a provider-qualified id, the spelling a backend that
 resolves its model from its advertised list uses (OpenCode, Pi): two or more
 such segments joined by `/` (`provider/model`, `provider/org/model`), with an
 optional `:tag` on the last segment (`ollama/qwen3:8b`), at most 256
-characters, the bound `model_registry` keeps on an advertised id. Every
+characters, the bound `model_registry` keeps on an advertised id. It also
+accepts the Bedrock model ARN Claude Code on Bedrock advertises
+(`arn:aws:bedrock:<region>:<account>:inference-profile/<id>[1m]`), under the
+same 256-character bound, as `BEDROCK_MODEL_ARN_PATTERN` spells it: anchored
+piece by piece, never `arn:.*`. The `aws` partition (`aws-cn`, `aws-us-gov`,
+`aws-eusc` and the like), the `bedrock` service, a lowercase region, a
+12-digit ASCII account (empty only for a `foundation-model`, which has none),
+one of `inference-profile`, `application-inference-profile` and
+`foundation-model`, and one resource id in the model-segment charset with up to
+two `:version` parts (`-v2:0`, `-v2:1:200k`) and the `[1m]` window suffix. Every
 segment starts with an alphanumeric, so an id is never an option flag, an
-absolute path or a `.`/`..` hop. Empty segments, a colon anywhere but a
-trailing tag, whitespace, control characters (a trailing newline included) and
+absolute path or a `.`/`..` hop. Empty segments (the foundation model's empty
+account aside), a colon anywhere but a trailing tag or an ARN's own fields,
+whitespace, control characters (a trailing newline included) and
 shell metacharacters are rejected, and so are empty, unbalanced, nested,
-repeated or non-trailing bracket qualifiers. The existing field length limit
+repeated or non-trailing bracket qualifiers, another service or resource type,
+an uppercase region and a Unicode digit. The existing field length limit
 still applies. This format check does not establish entitlement or alter the
 separate `MODEL_ID_RE` grammar (the check `AcpRuntime` applies to a `model=`
 argument) or ACP
 runtime validation. The Settings model pins (`_MODEL_PIN_PATTERN`) build their
-qualified branch from the same `QUALIFIED_MODEL_PATTERN`, so a picker cannot
-offer an id one boundary refuses and a sibling accepts.
+qualified and ARN branches from the same `QUALIFIED_MODEL_PATTERN` and
+`BEDROCK_MODEL_ARN_PATTERN`, so a picker cannot offer an id one boundary
+refuses and a sibling accepts, and a saved `agent.role_models.subagent_light`
+pin passes the re-check a light spawn runs on it.
 
 `POST /api/spawn` also checks a qualified id against the backend the request
 names (each `spawn_run` batch entry is its own request). A backend that does not
-resolve its model from an advertised list refuses it, and once the named backend
-has advertised a list, read the way `GET /api/models` reads it (the newest live
-session, else the namespace cache), an id missing from it is refused too. Both
+resolve its model from an advertised list refuses it, unless it takes its model
+at launch (Strands, whose qualified ids are `<provider>/<model>`) and the id is
+its own: such a backend takes it, as `GET /api/models` lists it, and the list
+check below applies to it too. An id is Strands' own unless
+`strands_model_is_foreign` reads it as another harness's, the id its launch
+would drop; such an id gets the same refusal as on any backend that does not
+take qualified ids.
+Once the named backend has advertised a list, read the way `GET /api/models`
+reads it (the newest live session, else the namespace cache), an id missing
+from it is refused too. Both
 refusals answer HTTP 400 with the `model_unavailable` code the chat model switch
 already uses; an empty list cannot be checked and is trusted.
 Bare and bracketed names get no membership gate. A request that names no backend
@@ -128,9 +148,11 @@ not yet read is looked for again at the following turn; a `set_model` that lands
 first ends the wait, since the session runs that model.
 
 KAS sends no `models` object; its list is only the `configOptions` `model`
-select, and it defaults a new session to `auto`. From engine 0.66.117 the
+select, and it defaults a new session to `auto`. On engines 0.66.117 to 0.66.127 the
 `session/new` answer carries no `model` select: the engine sends it in a
-`config_option_update` about 0.3 s later. A config option update is read by one
+`config_option_update` about 0.3 s later. Engine 0.66.157 (measured) puts the select
+in the answer too and still sends the update, so the wait below has nothing to wait
+for. A config option update is read by one
 reader, `absorb_config_options`, on the live stream and in the start path's
 notification drain; on KAS it runs `store_config_options` (served ids, served
 model, engine catalog). After its drain, KAS's managed-MCP start step
@@ -138,13 +160,17 @@ model, engine catalog). After its drain, KAS's managed-MCP start step
 `settle_kas_model_select`: on an engine known to send the select late
 (`kas_engine_features.engine_sends_model_select_late`: the bundle route at 0.66.117
 or later; the relay route's engine version is unknown), while the select is still
-missing, it keeps draining (at most `_KAS_SELECT_WAIT_SECS`, 2 s) until the select
-is in, then runs the pooled check below on it, whether the drain or this wait read
-it, before any prompt. The pooled check asks that select
-one question: is the session on an `auto` the select does not list? If so it moves
-to a listed id. The select never becomes the session's advertised list, so the
-picker's entitlement narrowing and the explicit-pick guard are unchanged for KAS,
-and a concrete model the session already runs is never moved off.
+missing, it keeps draining (at most `_KAS_SELECT_WAIT_SECS`, 2 s, or the caller's
+`wait_secs`) until the select is in, then runs the pooled check below on it, whether
+the drain or this wait read it, before any prompt. The engine builds the select from
+its own model-list call, so behind a slow list call it comes seconds later, past
+that bound (measured on 0.66.117 with the list answered after 6 s: no select in the
+`session/new` answer, the full one in a `config_option_update` at 6 s). The pooled
+check asks that select one question: is the session on an `auto` the select does
+not list? If so it moves to a listed id. The select never becomes the session's
+advertised list, so the picker's entitlement narrowing and the explicit-pick guard
+are unchanged for KAS, and a concrete model the session already runs is never moved
+off.
 
 The select answers one more question, at the wire: is the pin `set_model` is about
 to send listed? KAS accepts any id on `session/set_config_option` and then fails
@@ -196,7 +222,15 @@ select (`select_lists_only_its_current_model`: one entry, not `auto`, equal to i
 earlier response gave and `record_catalog` does not record it, as for a response
 with no select. A reopened chat therefore judges no pin before the turn: a pin the
 engine does not serve fails that turn with `InvalidModelError`, and every other pick
-switches the live session.
+switches the live session. The bundled engine gives a reopened chat one more such
+answer: a `session/load` on an engine process whose model list has not landed yet
+(behind a slow list call) answers with `auto` alone, and the full list follows in a
+`config_option_update`. So an `auto`-only select never replaces rows recorded for the
+same account that name a concrete model (`kas_model_catalog.rows_name_a_model`); on a
+cold catalog, or for another account, it records as before, and the picker reads such
+rows again (the cold-read bullet below). An account whose served list really shrinks
+to `auto` alone keeps the earlier rows until the gateway restarts; a pick of one of
+them then fails at the wire.
 
 Auto is a value KAS takes like any other, though it advertises no list to find it
 in. `AcpSessionHandle.set_model("auto")` on KAS sends it through
@@ -313,7 +347,21 @@ must see, but never saves it as its last-good list, and reads again every 8
 seconds with no failure notice. That is `modelListHealth`'s cold flag, kept
 apart from `degraded`: the failure notices read only `degraded`, and the
 composer chip and the split-pane picker read either before they call a pinned
-model unavailable, so a pin keeps its name while the list is cold. A failed read
+model unavailable, so a pin keeps its name while the list is cold. The held list
+(the browser's last-good copy of the configured list, `kc.acp.models.v1`: 24 h,
+stamped with the account tag and with the route, the raw `agent.acp_backend` and
+`agent.kas_bundle` the page's config names, dropped on a backend switch or
+sign-in change) is also what every picker shows before a page's first answer
+arrives (`useAvailableModels`'s `placeholderData`, configured list only), and
+only for the route it was saved under: the route the config names once it is
+read, and before that the route this browser's config last named
+(`kc.acp.route.v1`), so a reload shows it at once and a config answer naming
+another route swaps it for that route's list or `auto`. A switch made in this
+browser is recorded as it lands, so it never shows the old route's models; a slow
+`/api/models` never leaves the picker on `auto` alone, and the live read still
+runs and replaces it. A list whose route changed while it was in flight is not
+saved, and a failed read never falls back to another route's list. A held list found when the page loads sets the same cold flag
+until that first live answer, so it cannot call a pin unavailable either. A failed read
 while cold still falls back to the held list, as every failed read does, and
 each re-read still goes through kiro-cli's readiness gate, which probes kiro-cli
 again at most every 30 seconds. One cold read there keeps the gate's 503
@@ -444,13 +492,17 @@ Its labels read `<provider>/<model> (<variant>)`; the picker shows them without
 
 A session on an `AcpRuntime` is put on its configured model by ONE function,
 `apply_configured_model(handle, configured_model, backend=...)` in
-`acp/session_handle_model_selection.py`. Two starts call it: the runtime's own
-first session (`_start_kiro_runtime_impl` in `providers/acp_runtime_start.py`,
-which records the write as its `set_model` phase) and a sub-agent's session on
-its parent's runtime (`_apply_shared_start_model` in
-`subagent_parts/model_choice.py`, reached from `subagent_manager/run_start.py`,
-through the SDK's thin delegation in `agent_sdk/drivers/acp.py`). So the steps
-cannot differ between a dedicated process and a shared one:
+`acp/session_handle_model_selection.py`. Start paths that call it include:
+
+- The runtime's first session (`_start_kiro_runtime_impl` in
+  `providers/acp_runtime_start.py`), which records the write as its `set_model` phase.
+- A sub-agent's session on its parent's runtime (`_apply_shared_start_model` in
+  `subagent_parts/model_choice.py`, reached from `subagent_manager/run_start.py`
+  through `agent_sdk/drivers/acp.py`).
+- A fresh Task Runner Codex session on its run's shared runtime
+  (`_apply_codex_task_model` in `session_allocation.py`, through the same SDK driver).
+
+These paths share the model selection steps:
 
 1. `""` or `auto` sends nothing: the harness picks.
 2. A pin another harness's catalog owns (`model_scope.pin_applies`, judged with
@@ -459,8 +511,62 @@ cannot differ between a dedicated process and a shared one:
    (`resolve_pin_spelling_on`). One the fold cannot place earns ONE forced
    revalidation (`refresh_available_models(force=True)`) before it is withheld; a
    withheld pin logs a warning and is recorded in `model_pin_refused`.
-4. Anything else goes to `AcpSessionHandle.set_model`. A write that fails is
-   logged and never fails the start.
+4. Anything else goes to `AcpSessionHandle.set_model`. By default a failed
+   write is logged and the session starts on its current model.
+
+Task Runner passes `raise_on_error=True` for a configured Codex model pin.
+A failed write or a refused pin fails that session's start. Task Runner also
+checks that Codex reports the requested model after applying the pin. If model
+setup fails, Task Runner shuts down the new session before registering it and
+leaves the run's shared runtime available to other sessions.
+
+On KAS the runtime's own first session sends it earlier. KAS answers every
+request late while it connects a new session's MCP servers, so a pin sent after
+the start's MCP wait could outlast its 10 s bound. `providers/kas_start_pin.py`
+starts a task from `create_session`'s `on_mode_set`, once the mode is set. The
+task waits for the session's own `model` select to name a concrete model
+(`kas_model_select_known`, the evidence `set_model` judges a pin by), which from
+engine 0.66.117 comes in a `config_option_update` the MCP wait's drain stores
+(`AcpSessionHandle.kas_select_seen`), then runs `apply_configured_model` while
+that wait runs, so an unserved pin is still refused before it is sent. A select
+that has not come when the wait ends sends nothing early, and the pin goes after
+the wait, as on every other start. The served-default switch
+(`ensure_served_default`) comes after the pin's write: until the pin's task has
+made that check itself (`kas_switch_off_unserved_auto`), the MCP wait leaves it
+to the task (`served_default_after_pin`), so the switch never lands on top of the
+pin, is never sent twice, and a refusal the pin recorded survives it. The MCP
+wait never waits for the pin, whose answer may wait for that wait's end. The
+check judges only a session still on `auto`. The start's effort
+follows the pin's answer at once (`AcpProvider._apply_initial_effort` with
+`client=handle`), because KAS offers `effortLevel` only once a concrete model
+is set, and `start()` then skips its own effort push. The config-option writes
+read their answers from the runtime, not the session queue, and wait until the
+later of 10 s and the end of the MCP wait ([acp-client](../modules/acp-client.md)).
+The `set_model` phase then records only the part of the pin's write that ran
+after `create_session` returned, without the effort write. A write of the pin's
+task still unanswered at that deadline does not hold the start: the task sets
+`PinProgress.released`, the start goes on, and the task keeps waiting for each
+answer for at most `LATE_ANSWER_BOUND` (120 s, `acp/kas_start_late_answer.py`).
+The `set_model` phase then ends at the pin's own answer when the late write is
+the effort's, else at the release. Only the pin's write and the effort after it
+wait past the deadline. The served-default switch the task makes keeps its own
+deadline, so a pin that was never written never leaves the effort to the task.
+The engine applies such a write, so an answer in that time ends it as an
+on-time one does: the session is recorded on the pin and the effort follows.
+The task holds the start's effort from its first step
+(`AcpProvider._start_effort_applied`, set by `start_pin_early`), so `start()`
+does not push it while the task waits; the task gives it back only when it wrote
+nothing. The session's teardown cancels it (`AcpSessionHandle.start_pin_task`). An
+answer that lands after a later write of the same option or of the model went
+out on the session is dropped (`AcpAnswerSuperseded`, counted per option in
+`config_writes_sent`), and the task then sends neither the served-default switch
+nor the effort over that write. A write of an unrelated option, such as
+`approveForMe`, drops nothing. A start the
+organization's sandbox rule refused runs again on a new session
+(`retried_over_loopback`) and sets the mode twice. The start holds one pin task
+(`EarlyPinSlot`), the live session's: the second `on_mode_set` cancels the
+refused session's task and forgets the effort it pushed, so the start waits only
+for the session it keeps.
 
 Whether a model-pinned sub-agent takes the shared runtime at all is a separate,
 earlier question, answered by a named capability and not by which harness it is:
@@ -488,6 +594,13 @@ an out-of-scope pin reads exactly like an unset one:
   model chip and by every new session a caller starts without naming a model
   (`session._session_model`, run inside `get_or_create`). It scopes against the
   configured backend, or against the per-session backend the session layer passes.
+  The chip resolves the slot's agent in the namespace the slot was stamped in: it
+  sends the slot's `agent_kind` as `kind` on `GET /api/agents/resolved-model`,
+  which passes `member` or `template` on as `selection_kind` and ignores any other
+  value, so a template chat whose name a Bot also uses names the template's model,
+  as its turns run it. A reader that names a Bot on purpose (the Bot editor, Settings >
+  Chat) and an unstamped slot send no `kind`, and a Bot's name then resolves to the
+  Bot.
 
 The two MUST agree on whether a pin survives, or the chip names a model no turn
 runs. `test_model_scope_wire_paths.py` pins that agreement.
@@ -505,6 +618,14 @@ entitlement race can advertise a degraded subset, so a list that drops a cached 
 is held rather than applied (`refresh_advertised_models(confirm_shrink=True)`):
 the cache keeps its ids and takes only the list's additions until the same list is
 read again, which replaces it. A real downgrade narrows the cache one session later.
+On the shared-runtime feed (`_feed_advertised_model_cache`), a backend in
+`ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE` (codex) is not held: its list replaces the
+cache on the first read, because the hold keeps the picker offering, with no chat
+open and after a restart, models the account's list has dropped. The cost is
+accepted (read from Codex's source, not measured): a chat whose Codex catalog read
+fails lists Codex's built-in models, which can lack some the account has, and drops
+them from the cache until the next chat that reads the account's list
+(`docs/decisions/2026-11-30-a-codex-model-list-replaces-the-saved-list-on-its-first-read.md`).
 For `kiro` and `kas` the `acp` bucket is filled by
 `GET /api/models` from the `chat --list-models` catalog — the UNFILTERED rows,
 before the deprecation and entitlement narrowing, because a deprecated or
@@ -598,6 +719,15 @@ namespace mismatch). The seam heals the snapshot in place, so the validator read
 the fresh answer; a deadline miss is a retryable 400, never an acceptance on no
 evidence, and a probe failure proceeds on the snapshot as it was. The crew
 handlers run it before taking the config lock, so no probe holds the lock.
+A crew pin save retries a literal miss through the session start's fold
+(`resolve_pin_spelling_on` on the member's harness) and refuses only a pin that
+fold cannot place either. The PATCH pins keep the literal check together: they
+share one validator call site with no per-key choice, and the refusal-fallback
+swap's explicit `set_model` refuses a literal miss on kiro-cli.
+The `diagnose_settings` model-pin probe judges a Bot's own pin on the Bot's own
+harness (`crewmate_harness.crew_model_pin_backend`) against its cached list, and
+a crew row with no member id on its harness pin (or KAS when its worker spec
+forces it), else the default harness, where its chats start.
 
 The vocabulary side and the spelling side fold ids with ONE function. A pin can be
 native to a harness while spelled in another namespace's provider-id form:
@@ -613,7 +743,10 @@ warning came to name a spelling problem. It is a SPELLING fold, never a model fo
 `claude-opus-4.8` share a key, but the registry lists them as two canonical models
 and `same_registered_model` refuses to fold one onto the other -- a pin never
 resolves to its neighbour with a different context window. Two ids the registry
-cannot both place are unknown, not different, and fold on spelling alone.
+cannot both place are unknown, not different, and fold on spelling alone. The
+version-less alias fallback below keeps the window too: a pin with a `[1m]` marker
+or a 1M served window takes the alias's advertised `[1m]` spelling (`sonnet[1m]`)
+over the bare one, the id the seed's deduped list names.
 
 `resolve_wire_model_id` has one fallback past the spelling fold. An adapter can
 advertise a bare family alias (`fable`, `opus`) where a session stored the dotted
@@ -697,9 +830,19 @@ its own once the cache refreshes with a list that carries it.
   grammar, `_MODEL_PIN_PATTERN` in `dashboard/handlers/core_config_schema.py`: a bare id, or the
   provider-qualified `provider/model` form OpenCode advertises, built from the
   same `QUALIFIED_MODEL_PATTERN` the spawn and cron model-name check uses (so
-  `ollama/qwen3:8b` saves too). It refuses empty
-  segments and shell metacharacters; `_validate_role_model` then judges
-  entitlement as above. The chat default `agent.model` uses the same grammar
+  `ollama/qwen3:8b` saves too), or the Bedrock model ARN Claude Code on Bedrock
+  advertises, built from the same `BEDROCK_MODEL_ARN_PATTERN` (its shape is
+  above, with the model-name validator). The bare and qualified branches keep
+  their 64-character bound inside the pattern; only an ARN may use the pin's
+  256-character field (`_MODEL_PIN_MAX_LEN`, `model_registry.ADVERTISED_MODEL_ID_MAX_CHARS`, the model-name validator's bound),
+  so nothing else the pins refused before is admitted: no leading `-`, no
+  whitespace, no shell metacharacter, no second `/` in the resource id, no
+  other service or resource type. A saved ARN reaches the claude backend
+  unchanged: `apply_configured_model` finds it in the session's advertised list
+  and sends it as the `model` option verbatim, and `_validate_role_model` judges
+  it against that list like any other id (an ARN the session does not advertise
+  is refused). Every branch refuses shell metacharacters; `_validate_role_model`
+  then judges entitlement as above. The chat default `agent.model` uses the same grammar
   (its picker lists the same names) without the entitlement check, and so does
   `knowledge.extraction_model`: its picker lists the default harness's models,
   while the knowledge pool's zero-tool workers may run on another backend
@@ -726,11 +869,17 @@ its own once the cache refreshes with a list that carries it.
   configured default until that backend advertises its choices.
 - A cold read does not wait for a chat. When `/api/models` answers cold for the
   configured harness (an advertised-selection backend with nothing cached, or the
-  KAS bundle route with no recording for the signed-in account),
+  KAS bundle route with no recording for the signed-in account, or one whose rows
+  name `auto` alone, `kas_model_catalog.rows_name_a_model`: served as they are, and
+  read again because a reopened chat's answer from before the engine's list landed
+  looks the same),
   `dashboard/handlers/models_cold_probe.start_cold_model_probe` opens one
   throwaway background session on the shared runtime (`get_bg_session`, then
   `destroy`) in a background task, and the request answers at once. Its
-  `session/new` fills the list through the same capture a chat session uses, and
+  `session/new` fills the list through the same capture a chat session uses (on
+  KAS's bundle route it first waits, `COLD_PROBE_SELECT_WAIT_SECS`, the engine's own
+  30 s model-list bound, for a select the engine sends after the answer, since a
+  session destroyed before it lands records nothing), and
   a `models_changed` frame (tier 0, empty payload) makes every dashboard re-read
   `['available-models']`. Nothing persistent is registered, so a later harness
   switch finds no leftover background entry. One probe runs at a time, at most
@@ -848,12 +997,36 @@ its own once the cache refreshes with a list that carries it.
   session on the install's harness, or one whose read has not loaded, shows no
   mark.
 - The composer chip's marker (`modelChipMarker` in `website/src/lib/model.ts`)
+  reads `agent` when a slot with no model of its own shows the model its agent
+  sets: `GET /api/agents/resolved-model` answers `agent_model: true` when tier 1 or
+  2 (the crew pin, `templates.<name>.model` or the template file's `model`) gave
+  its `model`, and the chip's hover and accessible name say the agent set it, not
+  the Default Model. It asks with the slot's `agent_kind` too, so on a template
+  chat the agent is the template: `agent_model` comes from
+  `templates.<name>.model` or the template file's `model`, and `pinned` is false.
+  That is display only; which model runs does not change. It
   reads `default` only when the model shown is the Settings default and the slot
-  takes it from there, and `auto` when the session was served a different model
-  for a slot that picked Auto or holds a withheld pin. A pin, an agent's own
-  model, or a default the surface cannot read carries no marker. When the config
+  takes it from there through an agent that sets none, and `auto` when the session
+  was served a different model for a slot that picked Auto or holds a withheld pin.
+  A pin, or a default the surface cannot read, carries no marker. When the config
   read or the agent-pin read fails (`useSettingsDefaultModel` reports `failed`),
   the composer shows an inline "failed to load config" notice instead.
+- The Bots list (Customize ▸ Bots, card and list view) shows the model a Bot
+  sets itself: each `GET /api/agents` row carries `own_model`, the
+  handler-added `resolve_agent_tier_model` answer (the crew pin,
+  `templates.<name>.model` or the template file's `model`; `""` for a project
+  row), judged on the harness the Bot's chats start on, as the editor's
+  resolved-model readout judges it (its harness pin or the KAS its worker spec
+  needs, else `agent.member_acp_backend` for a Bot with a member id, else the
+  Settings harness), and masked like `model` because a template file is agent-
+  and package-writable. It reads Inherited only when `own_model` is
+  empty. The row's `model` stays the crew pin alone, which the editor writes
+  back; a crew PUT reads no `own_model` key. The guide's `agents.model` target
+  (the editor's model field) carries the "switch a bot over to auto" term, so
+  "switch this bot to auto" opens the Bot's own field, not Settings ▸ Chat ▸
+  Default Model. find_ui needs the content words both sides share to be 60% of
+  all the content words either side has, so the third content word ("over")
+  keeps "bot auto reply" from matching it.
 - When the configured list failed with `kiro_prerequisite_required` (kiro-cli's
   own login is missing or expired; `markModelsAuthRequired` in
   `providers/adapters/acp.ts`), both composer pickers and the Settings ▸ Chat
@@ -885,10 +1058,14 @@ its own once the cache refreshes with a list that carries it.
   (`allocation_requested_model`) with the model it inherits now (the Bot's model, else
   the default). When they differ
   it queues the same reset a model pick queues, consumed with `skip_if_busy`, so a
-  turn already streaming on that session is never cut. An empty stamp is unknown and
-  triggers nothing. A slot pin never triggers it. An engine fallback moves the live
-  session without moving its stamp, so it triggers nothing either: the thread runs on
-  the engine's model until its next fresh start, then on its Bot's model again. A
+  turn already streaming on that session is never cut. An empty stamp on a chat's
+  live session means it was allocated with no model, on Auto, so it takes the same
+  reset once the slot inherits a model. The stamp names only the start model, so a
+  session Auto or an in-place pick had already put on that model restarts once, as
+  one with a recorded start model does. A slot pin never triggers it. An engine
+  fallback moves the live session without moving its stamp, so it triggers nothing
+  either: the thread runs on the engine's model until its next fresh start, then on
+  its Bot's model again. A
   `slot.model` an
   earlier backfill stored is indistinguishable from a person's pick, so nothing
   clears it on its own: it stays until the user picks Auto in that chat, or presses
@@ -975,19 +1152,21 @@ its own once the cache refreshes with a list that carries it.
   rule is in [session-control](../modules/session-control.md).
 - **A Bot's own chat follows the person's latest choice.** Its `slot.model` and
   `slot.reasoning_effort` outrank the Bot's profile on every turn, and that chat
-  shows no model or effort control, so a save of the Bot's `model` clears the
-  chat's own model (with `jev_route` and a deferred switch) and a save of its
+  shows no model or effort control, so a change of the Bot's `model` clears the
+  chat's own model (with `jev_route` and a deferred switch) and a change of its
   `reasoning_effort` clears the chat's own effort (`dashboard/bot_chat_follow.py`).
   A queued `session_set_model` pick stays queued: each save moves only its own
   field's pick generation, so `apply_pending_model_pick` drops that half and keeps
-  the other. `PUT /api/agents/{name}` clears on every save
-  whose body carries the field, an unchanged value included, after it has
+  the other. `PUT /api/agents/{name}` clears a field only when the save changes
+  its stored value, so a rename, or a body that repeats the stored model or
+  effort, keeps the chat's picks. It clears after it has
   rebuilt the session defaults for a changed effort or a changed model, so a turn
   that consumes the queued reset restarts on the saved values (a Bot that
   inherits a model reaches its session through the session manager's own
   config, which that rebuild replaces); the Bot editor sends
-  both fields on every save, renaming included, and the Bot's `set_model` card
-  goes through the same route. A change of `agents.<name>.model` or
+  `model` and `reasoning_effort` only when the person changed them, and the
+  Profile card's rows and the Bot's `set_model` card
+  go through the same route. A change of `agents.<name>.model` or
   `agents.<name>.reasoning_effort` from any other writer (`kirocrew agent update
   --model`, `kirocrew config set`, a hand edit of `config.json`) clears it through
   the config watcher's `bot_chat.follow` applier, which runs after the session
@@ -1003,10 +1182,24 @@ its own once the cache refreshes with a list that carries it.
   a throttle or refusal fallback serves the chat (whether or not the chat keeps a
   model of its own), queues the reset a model pick queues, so a
   live session started on the old value restarts at the chat's next turn and
-  never during one. A closed chat has its line patched. A
-  pick made in the chat afterwards wins until the next save. Only `mode="member"`
-  slots on that Bot change: other chats, the sessions the Bot dispatches and a
-  save of `worker_model` or `worker_reasoning_effort` leave every pick alone.
+  never during one. A change of the Bot's effort queues it for a chat with no
+  effort of its own too (none, or only a queued pick), since that chat's live
+  session runs the Bot's old level. So does a change of the Bot's model to Auto
+  for a chat with no model of its own, whatever the Default Model is: with the
+  Default Model on Auto as well, the turn's stamp check has no inherited model to
+  compare the live session's start with (a session already on a concrete Default
+  Model restarts once). So does any change of the Bot's model for a chat with no
+  model of its own whose live session's allocation stamp is empty, because it
+  started with the Bot and the Default Model both on Auto, as the turn's stamp check
+  does (a session Auto had already put on the saved model restarts once). A save
+  that also changes the Bot's harness
+  reloads the open chat onto the saved model and level, and that reload counts as
+  the follow of both. A closed chat has its line patched, and a
+  tab still open on it (a workflow result tab) is cleared as an open chat is. A
+  pick made in the chat afterwards wins until the next save. Only that Bot's
+  `mode="member"` slots and the tabs on their line change: other chats, the sessions
+  the Bot dispatches and a save of `worker_model` or `worker_reasoning_effort`
+  leave every pick alone.
 - **A served context window** is declared only through `agent.model_context_tokens`, one
   entry per EXACT model id as `agent.model` carries it (`model_registry.model_window`
   matches it as written, so two servers of the same weights stay distinct). It is an
@@ -1065,7 +1258,11 @@ its own once the cache refreshes with a list that carries it.
   (`chat_handlers._try_live_model_switch`) reads `provider_model_pin_refused` after
   the call and raises `AcpModelUnavailable` itself, so the handler answers 400 and
   the slot keeps its old model instead of reporting a switch the session never
-  made. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
+  made. The Webex `/model` pick (`webex/transport_dispatch_commands._apply_model`)
+  reads `provider_model_pin_refused` after the call the same way and answers a
+  refusal with its failed-switch reply ("Couldn't switch this conversation … it
+  applies to your next conversation"), keeping the stored preference for the next
+  session. `AcpClient.set_model` (dedicated runtime) raises inside the call itself.
   The same raise reaches `session_control.apply_deferred_model_switch` when a pick
   taken mid-turn lands at the turn boundary; with no request left to answer it arms
   the deferred reset instead, and the cold start's withheld-pin handling is what
@@ -1076,11 +1273,21 @@ its own once the cache refreshes with a list that carries it.
   and the session keeps its model, the same contract as the config-option branch,
   so the dashboard pick answers 4xx instead of resetting. No reply within the wait
   is read as accepted and the model is recorded.
+  The Telegram `/model` press (`telegram/dispatch/pickers._apply_model`) and the
+  Discord `!model` pick, button or typed name
+  (`discord/transport_dispatch_model_picker._apply_model`), read
+  `provider_model_pin_refused` after the same call and answer a refusal "Couldn't
+  switch this conversation to X — it applies to your next conversation" (`/new` or
+  `!new`; a resumed Telegram session: "the resumed session was not changed"), never
+  "Now using X".
   A startup pin that a kiro session withholds because the account does not serve
   it (`AcpClient._apply_startup_model` on the dedicated runtime,
   `apply_configured_model` on the shared one) is recorded in `model_pin_refused` the same
   way, so the cron acquire step in `slack/gateway_runtime/cron_fire.py` annotates the result and
   blanks the pinned model on the usage row instead of billing a model that never ran.
+  A dashboard turn does the same from the slot's spawn verdict (`slot.model_withheld`):
+  its usage row (`turn_stats._on_complete`, and `_persist_abnormal_turn_usage` for a
+  turn that ends abnormally) names the model the session served, never the kept pin.
   Both refusals carry `advertised_but_refused` from the same verdict, which selects
   the adapter-mismatch wording; `AcpModelUnavailable` requires `backend=` and shows
   the `kiro-cli whoami` hint only for backends that sign in through the host
@@ -1088,6 +1295,12 @@ its own once the cache refreshes with a list that carries it.
 - The predicate is only meaningful where the advertised ids share a namespace with the
   id being tested, and callers gate on that. Comparing ids across two harnesses'
   namespaces calls every legitimate model unusable (harness-parity invariant `H12`).
+- **A chat's own pick stored in another spelling of a list row** reads as that row in
+  the model chips: the selection-capabilities read names the row as `pin_row`
+  (`slot_effort._pin_row_field`) when the pick applies to the harness
+  (`model_scope.pin_applies`) and `resolve_pin_spelling` finds it in the live session's
+  list, else in the harness's last advertised list. `displayPinnedModel` reads the pick
+  as that row while its own list has it; nothing else about the chip changes.
 
 Member create and update validation pass the DM slot's backend to the shared
 model-pin check. When the configured default harness (`agent.acp_backend`) and
@@ -1113,6 +1326,12 @@ live session has advertised a list, after a gateway restart for example.
 The `claude_code` seam's `cc_model` (`_BACKGROUND_CC_MODEL` in `agent_parts/spec_build.py`) is the one
 allowed concrete fallback, because that backend cannot resolve `"auto"`. Keep it off
 the default path.
+
+`EVAL_CREW_MODEL` / `EVAL_CLAUDE_MODEL` in `model_registry.py` are benchmark pins,
+not fallbacks: `kirocrew eval run --suite tasks` measures every arm on one stated
+model on purpose, so it pins that model unless `--crew-model` / `--claude-model` name
+another, and refuses `auto` (a run on an alias says nothing about which model ran).
+No product path reads them.
 
 ## The gate
 

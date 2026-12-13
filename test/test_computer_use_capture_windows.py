@@ -1,18 +1,14 @@
-"""``computer_use.capture_windows`` — the blank-frame gate and the capture floors.
+"""``computer_use.capture_windows``: the capture floors and the blank-frame stamp.
 
-Runs on every platform: the decision functions here are pure over a byte buffer,
-and the two that are not are driven through fakes, so no window is captured and no
-native library loads.
+Runs on every platform: everything here is driven through fakes, so no window is
+captured and no native library loads. The blank-frame rule is shared with the other
+drivers and tested in ``test_computer_use_blank_frame.py``; here a uniform buffer only
+has to raise :class:`BlankFrame` and reach the model as ``OMITTED_BLANK_FRAME``.
+``PrintWindow`` returns success while producing a uniform buffer, so its return value
+carries no information at all.
 
-This module shipped with NO direct test, which is why a review found four defects
-in it at once. The one that mattered is pinned first: :func:`_has_content` is the
-ONLY thing standing between a swapchain window that reports a successful capture
-and a blank rectangle relayed to the model as though it were the application.
-``PrintWindow`` returns success while producing a uniform buffer, so the return
-value carries no information at all.
-
-Three later cases carry more weight than the rest, because each was a defect that
-no test could see and no code reading would reveal:
+Three cases carry more weight than the rest, because each was a defect that no test
+could see and no code reading would reveal:
 
 * the capture must not fall back to ``BitBlt``, which reads the SCREEN and so can
   put an unauthorized application's pixels in a frame labelled as the target's;
@@ -30,154 +26,15 @@ import threading
 
 import pytest
 
+from kiro_crew.computer_use import capture_bound
 from kiro_crew.computer_use import capture_windows as C
-from kiro_crew.computer_use.types import MAX_SCREENSHOT_MAX_PX
-
-#: Bytes per pixel at the module's current depth. Derived rather than written as a
-#: literal: the depth is dictated by what ``PW_RENDERFULLCONTENT`` will render into
-#: (see ``capture_windows._BITSPIXEL``), so a test that hardcodes 3 or 4 stops
-#: describing the buffer the code actually builds the moment that changes.
-_BPP = C._BITSPIXEL // 8
-
-
-def _stride(width: int, *, bpp: int = _BPP) -> int:
-    """The DIB's DWORD-aligned row length, as ``_capture_window_bitmap`` computes it."""
-    return ((width * bpp * 8 + 31) // 32) * 4
-
-
-def _frame(width: int, height: int, *, fill: int = 0xFF, pad: int = 0x00, bpp: int = _BPP) -> bytes:
-    """A uniform top-down DIB of *width* x *height*, alignment padding included.
-
-    This is the shape of a real blank capture: the pixels are one repeated value and
-    the alignment padding is a DIFFERENT one, which is exactly what defeated the
-    original distinct-byte count. *bpp* is overridable so the padding-exclusion
-    tests can build a genuinely padded buffer regardless of the current depth — at
-    32bpp every row is already aligned, so a same-depth frame could not exercise it.
-    """
-    row = bytes([fill]) * (width * bpp) + bytes([pad]) * (_stride(width, bpp=bpp) - width * bpp)
-    return row * height
-
-
-class TestHasContentRejectsABlankFrame:
-    """A uniform frame is a FAILED capture and must never be relayed."""
-
-    @pytest.mark.parametrize("width", [1005, 301, 302, 807, 1919])
-    def test_row_padding_does_not_count_as_content(self, width: int) -> None:
-        """**The defect this test exists for**, kept at the depth that HAS padding.
-
-        Rows are DWORD-aligned, so a 24bpp frame of most widths carries 1-3 bytes of
-        ``0x00`` padding per row. Those bytes are not pixels, but a naive
-        distinct-byte count over the raw buffer sees them as a second value and
-        passes a genuinely blank frame — measured on 694 of the 1245 padded widths in
-        300..1959, including a real 1005x733 window. The model then receives a blank
-        rectangle, which is worse than no image because it reasons about the blank as
-        though it were the application.
-
-        Pinned at an explicit 24bpp because a 32bpp row is inherently aligned: at the
-        current depth there is no padding to mistake for a pixel, so a same-depth
-        frame would assert nothing and the exclusion could be deleted unnoticed.
-        """
-        buf = _frame(width, 40, bpp=3)
-        assert _stride(width, bpp=3) != width * 3, "this width must actually be padded"
-        assert C._has_content(buf, width=width, bits_per_pixel=24) is False
-
-    @pytest.mark.parametrize("width", [1920, 2560, 3840, 640])
-    def test_an_unpadded_blank_frame_is_still_blank(self, width: int) -> None:
-        """The current depth's shape: every row aligned, nothing but pixel bytes."""
-        assert _stride(width) == width * _BPP
-        assert C._has_content(_frame(width, 20), width=width) is False
-
-    def test_an_all_zero_frame_is_blank(self) -> None:
-        assert C._has_content(_frame(1005, 30, fill=0x00), width=1005) is False
-
-    def test_an_empty_buffer_is_blank(self) -> None:
-        assert C._has_content(b"", width=100) is False
-
-
-class TestHasContentAcceptsARealFrame:
-    """The gate must not discard captures that DID work."""
-
-    def test_a_frame_with_a_varied_body_is_content(self) -> None:
-        width, height = 1005, 200
-        stride = _stride(width)
-        buf = bytearray(_frame(width, height))
-        # A gradient across the body, the shape of any real window content.
-        for row in range(height):
-            for col in range(0, width * _BPP, 7):
-                buf[row * stride + col] = (row * 3 + col) % 256
-        assert C._has_content(bytes(buf), width=width) is True
-
-    @staticmethod
-    def _vary_channel(width: int, height: int, channel: int) -> bytes:
-        """A uniform frame whose *channel* alone varies across every pixel."""
-        stride = _stride(width)
-        buf = bytearray(_frame(width, height))
-        for row in range(height):
-            for pixel in range(width):
-                buf[row * stride + pixel * _BPP + channel] = (pixel * 5) % 256
-        return bytes(buf)
-
-    @pytest.mark.parametrize("width", [1920, 2560, 3840])
-    @pytest.mark.parametrize("channel", [0, 1, 2], ids=["blue", "green", "red"])
-    def test_content_in_ANY_COLOUR_channel_is_not_discarded(self, width: int, channel: int) -> None:
-        """The other direction of the bug: a comparison blind to some channels.
-
-        A byte-wise probe step can alias onto a byte lane (1920x60 at 32bpp gives an
-        even step, visiting two of four), so a frame differing only in the unvisited
-        channels reads as blank and a real screenshot is thrown away. Comparing whole
-        PIXELS removes the question — every channel is part of the compared value — and
-        this is parametrized over all three colour channels to pin exactly that.
-        """
-        assert C._has_content(self._vary_channel(width, 60, channel), width=width) is True
-
-    @pytest.mark.parametrize("width", [1920, 2560])
-    def test_a_varying_ALPHA_lane_alone_is_NOT_content(self, width: int) -> None:
-        """**Alpha is excluded, and that is a floor rather than a nicety.**
-
-        GDI leaves alpha undefined on the ``PrintWindow`` path — a fresh DIB section is
-        zeroed and what DWM writes there is unspecified — so a verdict that reads it
-        depends on a byte no renderer promises. It fails in both directions, and the
-        dangerous one is here: 32bpp opaque grey is ``20 20 20 FF``, two distinct BYTE
-        values from ONE repeated pixel, so a byte-wise threshold of two passes a blank
-        window on its alpha lane alone.
-        """
-        assert C._has_content(self._vary_channel(width, 60, 3), width=width) is False
-
-    @pytest.mark.parametrize(
-        ("pixel", "what"),
-        [
-            ((0x20, 0x20, 0x20, 0xFF), "opaque grey"),
-            ((0xFF, 0xFF, 0xFF, 0xFF), "opaque white"),
-            ((0x00, 0x00, 0x00, 0xFF), "opaque black"),
-        ],
-    )
-    def test_a_uniform_OPAQUE_frame_is_blank(self, pixel: "tuple[int, ...]", what: str) -> None:
-        """One repeated pixel is a failed capture whatever its alpha says."""
-        width, height = 800, 60
-        buf = (bytes(pixel) * width) * height
-        assert C._has_content(buf, width=width) is False, f"a uniform {what} frame passed"
-
-    def test_content_in_the_body_is_found_not_only_the_caption(self) -> None:
-        """The DIB is top-down, so a head-only sample sees just the title bar.
-
-        A fixed prefix produced two real failures: a solid caption over varied
-        content read as blank, and WindowsTerminal's present caption over an absent
-        swapchain body read as content.
-        """
-        width, height = 1005, 400
-        stride = _stride(width)
-        buf = bytearray(_frame(width, height))
-        for row in range(height - 30, height):
-            for col in range(0, width * _BPP, 5):
-                buf[row * stride + col] = (col + row) % 256
-        assert C._has_content(bytes(buf), width=width) is True
-
-
-class TestHasContentWithoutAWidth:
-    def test_it_stays_total_when_the_width_is_unknown(self) -> None:
-        """Callers all pass a width; the fallback must not raise."""
-        assert C._has_content(b"\x00" * 4096) is False
-        assert C._has_content(b"\x00\xff" * 2048) is True
+from kiro_crew.computer_use.types import (
+    MAX_SCREENSHOT_MAX_PX,
+    OMITTED_BLANK_FRAME,
+    OMITTED_CAPTURE_FAILED,
+    OMITTED_MINIMIZED,
+)
+from kiro_crew.testing.wait import default_timeout
 
 
 class TestBindGdiRefusesAnUnspecifiedSignature:
@@ -300,6 +157,7 @@ class _Snap:
         self.has_secure = has_secure
         self.truncated = truncated
         self.depth_truncated = depth_truncated
+        self.elements = ()
 
         class _App:
             pass
@@ -683,7 +541,7 @@ class TestCaptureWindowBitmap:
         if calls is None:
             calls = []
         # A properly sized 64x8 DIB with VARIED pixels at the module's own depth.
-        # ``_has_content`` samples by stride and excludes row padding, so a buffer of
+        # The blank check samples by stride and excludes row padding, so a buffer of
         # the wrong LENGTH reads as blank and the success path is never exercised.
         _stride = ((64 * C._BITSPIXEL + 31) // 32) * 4
         _varied = bytes((i * 7) % 256 for i in range(_stride)) * 8
@@ -780,13 +638,32 @@ class TestCaptureWindowBitmap:
         assert ("DeleteDC", 0x200) in freed
         assert ("ReleaseDC", 0x100) in freed
 
-    def test_a_BLANK_frame_returns_None(self, monkeypatch) -> None:
+    def test_a_BLANK_frame_raises_BlankFrame(self, monkeypatch) -> None:
         """``PrintWindow`` reports success over a uniform buffer for a swapchain
-        surface, so the pixels decide and a uniform frame is never relayed."""
+        surface, so the pixels decide and a uniform frame is never relayed. The
+        rejection is its own signal, distinct from the ``None`` of a failed call, so
+        the caller can tell the model which of the two happened."""
         _blank = bytes([0xFF]) * (((64 * C._BITSPIXEL + 31) // 32) * 4 * 8)
         freed = self._gdi(monkeypatch, pixels=_blank)
-        assert C._capture_window_bitmap(0x10) is None
+        with pytest.raises(C.BlankFrame):
+            C._capture_window_bitmap(0x10)
         assert ("DeleteObject", 0x400) in freed, "the DIB leaked on the blank path"
+
+    @pytest.mark.parametrize(("lane", "blank"), [(0, False), (3, True)], ids=["blue", "alpha"])
+    def test_the_check_reads_the_colour_bytes_and_never_alpha(
+        self, monkeypatch, lane: int, blank: bool
+    ) -> None:
+        """The layout the capture hands the shared check starts at the first colour
+        byte and leaves out the alpha byte GDI does not define on this path."""
+        frame = bytearray(b"\x20\x20\x20\xff" * (64 * 8))
+        for pixel in range(64 * 8):
+            frame[pixel * 4 + lane] = pixel % 251
+        self._gdi(monkeypatch, pixels=bytes(frame))
+        if blank:
+            with pytest.raises(C.BlankFrame):
+                C._capture_window_bitmap(0x10)
+        else:
+            assert C._capture_window_bitmap(0x10) is not None
 
     def test_a_blank_frame_is_NOT_retried_through_BitBlt(self, monkeypatch) -> None:
         """**A confinement floor, not an optimisation.**
@@ -807,7 +684,8 @@ class TestCaptureWindowBitmap:
         _blank = bytes([0xFF]) * (((64 * C._BITSPIXEL + 31) // 32) * 4 * 8)
         self._gdi(monkeypatch, pixels=_blank)
         monkeypatch.setattr(C._gdi_libraries()[1], "BitBlt", forbidden, raising=False)
-        assert C._capture_window_bitmap(0x10) is None
+        with pytest.raises(C.BlankFrame):
+            C._capture_window_bitmap(0x10)
         assert called == [], "a blank PrintWindow fell back to BitBlt, which reads the screen"
 
     def test_the_capture_asks_for_PW_RENDERFULLCONTENT(self, monkeypatch) -> None:
@@ -880,6 +758,12 @@ class TestCaptureWindowBitmap:
 class TestCaptureSnapshotImageEndToEnd:
     """``capture_snapshot_image`` — the floors, then the happy path, then degradation."""
 
+    @pytest.fixture(autouse=True)
+    def _in_time(self, _floor_monkeypatch) -> None:
+        """A capture expected in time waits under the lost-run bound rather than the
+        5 s production deadline, so a slow runner cannot turn it into a drop."""
+        _floor_monkeypatch.setattr(capture_bound, "CAPTURE_DEADLINE_SECS", default_timeout())
+
     @staticmethod
     def _snap(**kw):
         from kiro_crew.computer_use.types import AppRef, Snapshot
@@ -898,6 +782,7 @@ class TestCaptureSnapshotImageEndToEnd:
         monkeypatch,
         *,
         minimized=False,
+        layered=False,
         captured=True,
         raw=b"JPEG",
         path="/tmp/s.jpeg",
@@ -907,6 +792,8 @@ class TestCaptureSnapshotImageEndToEnd:
 
         monkeypatch.setattr(C.windows_ffi, "dpi_awareness_scope", contextlib.nullcontext)
         monkeypatch.setattr(C.windows_ffi, "window_is_minimized", lambda h: minimized)
+        monkeypatch.setattr(C.windows_ffi, "window_is_layered", lambda h: layered)
+        monkeypatch.setattr(C.windows_ffi, "window_responds", lambda h: True)
         monkeypatch.setattr(
             C, "_capture_window_bitmap", lambda h: (object(), 100, 50) if captured else None
         )
@@ -915,8 +802,10 @@ class TestCaptureSnapshotImageEndToEnd:
         monkeypatch.setattr(C, "_gdi_libraries", lambda: (object(), object(), _DisposeSpy()))
         # The relay spawns a POST thread, so it is always replaced — a real one would
         # reach the network from a unit test.
+        from kiro_crew.computer_use import screencast
+
         monkeypatch.setattr(
-            C.screencast,
+            screencast,
             "emit_snapshot_frame",
             lambda snap: (relayed.append(snap) if relayed is not None else True),
         )
@@ -930,33 +819,15 @@ class TestCaptureSnapshotImageEndToEnd:
         assert (out.image_width, out.image_height) == (64, 32)
         assert out.image_path == "/tmp/s.jpeg"
 
-    def test_the_frame_is_MIRRORED_to_the_live_view(self, monkeypatch) -> None:
-        """Without this call the dashboard's live-view panel is permanently blank on
-        Windows, while working on macOS — the relay itself is platform-agnostic.
-
-        The ENCODED snapshot is relayed, not the bare one: the mirror shows these exact
-        already-downscaled bytes rather than capturing the window a second time.
-        """
+    def test_the_capture_layer_does_not_relay_the_frame_itself(self, monkeypatch) -> None:
+        """The live-view mirror moved above the seam (``service.snapshot`` through
+        ``floors.emit_live_frame``) so every backend gets it from one place; a relay
+        from here as well would mirror each Windows frame twice."""
         relayed: list = []
         self._plumbing(monkeypatch, relayed=relayed)
         out = C.capture_snapshot_image(self._snap())
-        assert len(relayed) == 1, "the live-view relay was never called"
-        assert relayed[0] is out
-        assert relayed[0].image_jpeg == b"JPEG"
-
-    def test_a_RAISING_relay_does_not_lose_the_capture(self, monkeypatch) -> None:
-        """A decorative mirror must never turn a successful observation into a failure.
-
-        The relay is itself contracted never to raise; this pins the outer guard that
-        holds if that inner contract is ever broken.
-        """
-
-        def boom(snap):
-            raise RuntimeError("the relay broke its contract")
-
-        self._plumbing(monkeypatch)
-        monkeypatch.setattr(C.screencast, "emit_snapshot_frame", boom)
-        assert C.capture_snapshot_image(self._snap()).image_jpeg == b"JPEG"
+        assert out.image_jpeg == b"JPEG"
+        assert relayed == []
 
     def test_a_SUPPRESSED_capture_is_never_relayed(self, monkeypatch) -> None:
         """The secure floor returns before the relay exists to be called.
@@ -970,29 +841,61 @@ class TestCaptureSnapshotImageEndToEnd:
         assert C.capture_snapshot_image(snap) is snap
         assert relayed == []
 
+    @staticmethod
+    def _dropped(snap, out, code: str) -> None:
+        """*out* is *snap* with no image and *code* as the one stamped reason.
+
+        A drop exit that returns *snap* unchanged hands the model the tree, no
+        screenshot and no reason, and the model retries in a loop. The field-by-field
+        comparison keeps the stamp purely additive.
+        """
+        import dataclasses
+
+        assert out.image_omitted == code
+        assert out.image_jpeg == b"" and out.image_path == ""
+        for f in dataclasses.fields(type(snap)):
+            if f.name != "image_omitted":
+                assert getattr(out, f.name) == getattr(snap, f.name), f.name
+
     def test_a_MINIMIZED_window_is_refused_with_the_tree_intact(self, monkeypatch) -> None:
         """It stays IsWindowVisible with its rect parked off-screen, so the capture would
         succeed over a uniform buffer and the blank gate would reject it with no stated
-        cause. The UIA tree of a minimized window reads perfectly well."""
+        cause. The UIA tree of a minimized window reads perfectly well, and the result
+        names the minimization so the model does not retry the capture."""
         self._plumbing(monkeypatch, minimized=True)
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_MINIMIZED)
+
+    def test_a_BLANK_frame_names_the_blank_capture(self, monkeypatch) -> None:
+        """The gate rejects a swapchain window's uniform ``PrintWindow`` frame. The
+        rejection is not a failure, so it carries its own wording rather than the
+        generic one."""
+        import contextlib
+
+        def blank(h):
+            raise C.BlankFrame
+
+        self._plumbing(monkeypatch)
+        monkeypatch.setattr(C.windows_ffi, "dpi_awareness_scope", contextlib.nullcontext)
+        monkeypatch.setattr(C, "_capture_window_bitmap", blank)
+        snap = self._snap()
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_BLANK_FRAME)
 
     def test_a_failed_CAPTURE_degrades_to_the_tree(self, monkeypatch) -> None:
         self._plumbing(monkeypatch, captured=False)
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
 
     def test_an_EMPTY_encode_degrades_to_the_tree(self, monkeypatch) -> None:
         self._plumbing(monkeypatch, raw=b"")
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
 
     def test_a_failed_PERSIST_degrades_to_the_tree(self, monkeypatch) -> None:
         """No path means nothing to hand the model, even though bytes exist."""
         self._plumbing(monkeypatch, path="")
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
 
     def test_a_RAISING_capture_never_propagates(self, monkeypatch) -> None:
         """The tree is the primary channel, so a capture failure degrades the result
@@ -1004,9 +907,15 @@ class TestCaptureSnapshotImageEndToEnd:
 
         monkeypatch.setattr(C.windows_ffi, "dpi_awareness_scope", contextlib.nullcontext)
         monkeypatch.setattr(C.windows_ffi, "window_is_minimized", lambda h: False)
+        monkeypatch.setattr(C.windows_ffi, "window_is_layered", lambda h: False)
         monkeypatch.setattr(C, "_capture_window_bitmap", boom)
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
+
+    def test_a_full_capture_stamps_no_reason(self, monkeypatch) -> None:
+        self._plumbing(monkeypatch)
+        out = C.capture_snapshot_image(self._snap())
+        assert out.image_path and out.image_omitted == ""
 
     def test_an_unreadable_MINIMIZED_probe_still_attempts_the_capture(self, monkeypatch) -> None:
         """Never fatal: an unreadable window state degrades to trying, not to failing."""
@@ -1029,11 +938,13 @@ class TestCaptureSnapshotImageEndToEnd:
 
         monkeypatch.setattr(C.windows_ffi, "dpi_awareness_scope", contextlib.nullcontext)
         monkeypatch.setattr(C.windows_ffi, "window_is_minimized", lambda h: False)
+        monkeypatch.setattr(C.windows_ffi, "window_is_layered", lambda h: False)
+        monkeypatch.setattr(C.windows_ffi, "window_responds", lambda h: True)
         monkeypatch.setattr(C, "_capture_window_bitmap", lambda h: (object(), 100, 50))
         monkeypatch.setattr(C, "_encode_jpeg", boom)
         monkeypatch.setattr(C, "_gdi_libraries", lambda: (object(), object(), spy))
         snap = self._snap()
-        assert C.capture_snapshot_image(snap) is snap
+        self._dropped(snap, C.capture_snapshot_image(snap), OMITTED_CAPTURE_FAILED)
         assert spy.disposed, "the GDI+ bitmap leaked when the encode raised"
 
 

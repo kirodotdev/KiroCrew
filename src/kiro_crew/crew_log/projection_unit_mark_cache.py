@@ -1,12 +1,14 @@
-"""An older unit's slot-fold mark, settled by two stats while its files have not moved.
+"""A unit's slot-fold mark, settled by two stats while its files have not moved.
 
 A warm slot read compares every unit's mark (:func:`projection_slot_memo._unit_mark`)
 with the one its cell was folded at. The full mark opens the log, resolves its path,
 reads the header twice, lists the segments and reads ``.cuts``: about 240 file system
 calls per unit per read. Every value in it comes from the unit's directory and segment
-files, so this module keeps each older unit's mark beside one ``lstat`` of the directory
-and of each segment, and hands the mark back while those stamps hold. Any difference, a
-missing file or a link reads the full mark again.
+files, so this module keeps a unit's mark beside one ``lstat`` of the directory and of
+each segment, and hands the mark back while those stamps hold. Any difference, a missing
+file or a link reads the full mark again. An older unit is stamped on every full read
+that finds it settled; the newest unit, which is the one being written, is stamped only
+once a full read shows it quiet, so a unit taking writes pays the full mark alone.
 """
 
 from __future__ import annotations
@@ -36,10 +38,14 @@ _MARK_CACHE_LIMIT: Final[int] = 4096
 
 
 class _Mark(Protocol):
-    """What this cache needs of a mark: whether its identity is known."""
+    """What this cache needs of a mark: whether its identity is known, and when its
+    newest segment last moved."""
 
     @property
     def origin(self) -> "str | None": ...
+
+    @property
+    def mtime_ns(self) -> "int | None": ...
 
 
 _M = TypeVar("_M", bound=_Mark)
@@ -137,15 +143,47 @@ def _read_and_cache_mark(home: str, unit_id: str, read: "Callable[[str], _M]") -
     return mark
 
 
+def _held_mark(home: str, unit_id: str) -> Any:
+    """*unit_id*'s cached mark while its directory and segments stat as they did when
+    it was read, or ``None``."""
+    with _mark_cache_guard:
+        held = _mark_cache.get((home, unit_id))
+    if held is not None and _segment_stamps(held.directory, held.segments) == held.stamps:
+        return held.mark
+    return None
+
+
 def _older_unit_mark(home: str, unit_id: str, read: "Callable[[str], _M]") -> _M:
     """An older unit's mark from two stats when nothing about its files has moved.
 
     *read* is the full mark. A single-segment unit whose directory and segment stat the
     same as when its mark was read costs two ``lstat``; anything else calls *read*.
     """
-    with _mark_cache_guard:
-        held = _mark_cache.get((home, unit_id))
-    if held is not None and _segment_stamps(held.directory, held.segments) == held.stamps:
-        cached: _M = held.mark
-        return cached
+    held: "_M | None" = _held_mark(home, unit_id)
+    if held is not None:
+        return held
     return _read_and_cache_mark(home, unit_id, read)
+
+
+def _newest_unit_mark(home: str, unit_id: str, read: "Callable[[str], _M]") -> _M:
+    """The newest unit's mark: from two stats while it is quiet, else exactly *read*.
+
+    The newest unit is the one a live slot writes to, and a write moves its stamps, so
+    stamping it on every read would add a stat pass to every read that then misses. It
+    is stamped only when the full mark shows its newest segment unmoved for longer than
+    the racy window, which costs that read once more; until then it costs *read* alone,
+    and a cached mark it outgrew is dropped so the next read does not stat it again.
+    """
+    held: "_M | None" = _held_mark(home, unit_id)
+    if held is not None:
+        return held
+    mark = read(unit_id)
+    if (
+        mark.origin is not None
+        and mark.mtime_ns is not None
+        and mark.mtime_ns < time.time_ns() - _MARK_RACY_NS
+    ):
+        return _read_and_cache_mark(home, unit_id, read)
+    with _mark_cache_guard:
+        _mark_cache.pop((home, unit_id), None)
+    return mark

@@ -320,6 +320,10 @@ async def _internal_send(
     finally:
         state(self).internal_fids.discard(fid)
         self._pending_requests.pop(fid, None)
+        if fut.done() and not fut.cancelled():
+            # The backend-gone broadcast can fail the call while its frames are still
+            # being written; read that failure, or asyncio logs it as never retrieved.
+            fut.exception()
 
 
 def answers_internal_call(self: Backend, line: bytes) -> bool:

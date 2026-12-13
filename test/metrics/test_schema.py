@@ -12,9 +12,7 @@ from kiro_crew.metrics.schema import (
     validate_name,
 )
 
-# ---------------------------------------------------------------------------
 # C4 — Namespace validation: app cannot spoof kirocrew.*
-# ---------------------------------------------------------------------------
 
 
 class TestValidateName:
@@ -60,9 +58,7 @@ class TestValidateName:
             validate_name("")
 
 
-# ---------------------------------------------------------------------------
 # C4 — Attribute validation: credential redaction + cardinality cap
-# ---------------------------------------------------------------------------
 
 
 class TestValidateAttrs:
@@ -119,9 +115,7 @@ class TestValidateAttrs:
         assert result == attrs
 
 
-# ---------------------------------------------------------------------------
 # Privacy: redact() helper
-# ---------------------------------------------------------------------------
 
 
 class TestRedact:
@@ -190,9 +184,7 @@ class TestRedact:
         )
 
 
-# ---------------------------------------------------------------------------
 # Reach of the entropy backstop — characterisation, not a target
-# ---------------------------------------------------------------------------
 
 
 class TestEntropyBackstopReach:

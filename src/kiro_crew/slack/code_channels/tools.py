@@ -168,13 +168,13 @@ THREAD_NO_CODE_TAB_TEXT = (
     "with a one-line summary of the change and the PR link; do not paste the diff."
 )
 TOO_MANY_VIEWS_TEXT = (
-    "Error: this channel already has Slack's maximum of five tabs and none of them is one "
-    "of your own views that could make room. Update one of your existing views (same "
+    "Error: this channel already has Slack's maximum number of tabs and none of them is "
+    "one of your own views that could make room. Update one of your existing views (same "
     "view_key) instead of adding a new one."
 )
 PLAN_TAB_FULL_TEXT = (
-    "The Plan tab could not be added: the channel already has five tabs and none of them "
-    "is one of your views. The canvas is still in the channel."
+    "The Plan tab could not be added: the channel already has Slack's maximum number of "
+    "tabs and none of them is one of your views. The canvas is still in the channel."
 )
 TOO_MANY_SECTIONS_TEXT = (
     "Error: Slack could not update the plan canvas: it has too many sections to compare. "
@@ -1042,12 +1042,7 @@ async def _publish_canvas_locked(call: Call, channel: str, markdown: str, title:
                 admits=_admits(call),
             )
             view_note = " It is the Plan tab; people can comment, only you edit it."
-            if removed and views.is_pr_tab({"key": removed, "type": views.PR_VIEW_TYPE}):
-                view_note += (
-                    f" To make room, the pull request tab {removed!r} was removed; it comes "
-                    "back when a tab frees up."
-                )
-            elif removed:
+            if removed:
                 view_note += f" To make room, your older view {removed!r} was removed."
         except CodeChannelApiError as exc:
             logger.info("code channel %s: plan tab not attached: %s", channel, exc.code)

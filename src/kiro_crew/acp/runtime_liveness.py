@@ -342,9 +342,21 @@ def has_active_or_initializing_sessions(self: AcpRuntime) -> bool:
     than killed, so no caller has to absorb that window with a respawn.
     The init scope opens before ``create_session``'s admission gate, so a
     claim still queued behind the gate already counts.
+
+    The scope closes when ``session/new`` answers, and the queue is registered
+    only after the harness's ``after_session_start`` round trip (codex's helper
+    ``/rename``, claude's mode pin). A session the host has created but no caller
+    holds a handle for yet (``_unclaimed_new_sessions``) is counted too, so that
+    gap does not read idle either. Such an id stays counted until
+    ``create_session`` returns its handle or ``terminate_session`` tears it down,
+    which also covers the teardown round trip of a late or probe session.
     """
 
-    return bool(self._session_queues) or self._session_inits_in_flight > 0
+    return (
+        bool(self._session_queues)
+        or self._session_inits_in_flight > 0
+        or bool(self._unclaimed_new_sessions)
+    )
 
 
 def saw_not_logged_in(self: AcpRuntime) -> bool:
@@ -849,9 +861,9 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     at the moment of a probe taken under the bare file's own lock -- a live
     holder of the number keeps its line. On POSIX, the root's own lines only: a
     descendant that outlived the root is reparented and still running, and
-    its own ``kiro_pids.txt`` line is what the sweep reaps it by. On Windows a
-    descendant has no such line, so the confirmed exit drains the root's
-    exact-handle tree and its job instead, which also retires the root's lines.
+    its own ``kiro_pids.txt`` line is what the sweep reaps it by. On Windows the
+    confirmed exit drains the root's exact-handle tree and its job instead, which
+    also reaches a member no line names and retires the root's lines.
 
     Offloaded to a thread because the untrack takes the file locks the sweep
     contends for, and this runs on the event loop.
@@ -890,10 +902,10 @@ async def _retire_tracking_after_exit(self: AcpRuntime) -> None:
     # kill path's own docstring requires.
     self._note_reaped(process.returncode, after_kill=False)
     if platform_compat.IS_WINDOWS:
-        # A Windows descendant gets no registry line of its own, so the sweep
-        # cannot reap what the root left running. Drain the tree the way
-        # ``_kill_inner`` does; the drain retires the root's tracking under its
-        # pin, and a drain it cannot confirm keeps the pins for the sweep.
+        # A sweep ends only the descendants a line names, so drain the whole tree
+        # now the way ``_kill_inner`` does, its job included; the drain retires the
+        # root's tracking under its pin, and a drain it cannot confirm keeps the
+        # pins for the sweep.
         try:
             await platform_compat.terminate_windows_asyncio_tree(process)
         except platform_compat.WindowsTreeDrainPending as exc:

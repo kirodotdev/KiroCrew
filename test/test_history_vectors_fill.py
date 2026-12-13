@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import embeddings
+from kiro_crew import embeddings, history_listing_memo
 from kiro_crew import history_vectors_fill as fill
 from kiro_crew import history_vectors_index as chunking
 from kiro_crew.eval.bench import session_recall
@@ -71,6 +71,14 @@ def space(monkeypatch: pytest.MonkeyPatch) -> dict:
         fill, "embeds_on_this_host", lambda embedder: isinstance(embedder, _Embedder)
     )
     return state
+
+
+@pytest.fixture(autouse=True)
+def _no_listing_memo(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    # ``_write`` writes as another process would, which moves no write epoch, and a
+    # rewrite in place or a create inside the directory stamp's clock tick moves no
+    # stamp, so the whole-listing memo would answer the next pass from before it.
+    _floor_monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
 
 
 def _write(base: Path, key: str, *texts: str, mode: str = "persistent") -> None:

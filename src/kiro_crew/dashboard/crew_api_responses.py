@@ -1,4 +1,5 @@
-"""``POST /v1/responses``: run one turn for the machine owner, answered as JSON or a stream.
+"""``POST /v1/responses``: run one turn for the machine owner, or for an app with a Bot
+of its grant, answered as JSON or a stream.
 
 The Crew API's Responses subset (``docs/request-for-change/rfc-crew-api.md``, section
 3.3). Each request runs on a session of its own, through the engine entry every turn
@@ -8,8 +9,15 @@ end on that same object.
 
 What this route serves:
 
-* The machine owner alone. A Shared Crew teammate, an app credential and an internal
-  caller get ``403 owner_only``.
+* The machine owner, and an app credential of local authorization that holds
+  ``responses:write`` and ``bots:chat``, with a Bot of its grant as ``model``
+  (``crew_api_grant_turn``). A Bot outside the grant is ``404 model_not_found``, as
+  a name nobody has. The app's turn runs on a session that belongs to its grant
+  (``crew_api_app_turn``): every tool call waits for the owner's answer, the Bot's
+  memory is used as the grant's memory setting says, and the turn's conversation is
+  the grant's own, which no other Crew API caller reads; the owner's dashboard
+  still shows the session. A Shared Crew teammate, an installed
+  app's token and an internal caller get ``403 owner_only``.
 * A turn in a conversation (``crew_api_conversations``). ``conversation`` names one;
   ``previous_response_id`` names the one that turn ran in; with neither, the turn
   starts a new one. The session is still the request's own: a turn in a conversation
@@ -27,8 +35,9 @@ What this route serves:
   engine and is answered ``200`` with ``status: failed`` and the capacity message.
 
 A turn that ended is kept as a record (``crew_api_response_records``) for the
-retention period, and ``crew_api_response_reads`` reads it back. The
-``Idempotency-Key`` header is not read.
+retention period, and ``crew_api_response_reads`` reads it back. A request with an
+``Idempotency-Key`` runs its turn once per key (``crew_api_idempotency``): a retry gets
+the kept turn again, as JSON or as its stream.
 """
 
 from __future__ import annotations
@@ -47,18 +56,31 @@ from aiohttp import web
 
 from kiro_crew.agent_sdk import TURN_STOP_REASON_CANCELLED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCEL_UNACKED
+from kiro_crew.dashboard import crew_api_grant_turn
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
+from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY, EXPANSIONS_OFF_META_KEY
 from kiro_crew.dashboard.chat_handlers import (
     _retract_failed_newborn,
     stop_slot_turn,
     write_sse_or_abort,
 )
+from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import _run_chat
-from kiro_crew.dashboard.chat_utils import _sync_dashboard_slots
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY, _sync_dashboard_slots
+from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
+from kiro_crew.dashboard.crew_api_approvals import (
+    ApprovalIndex,
+    gateway_approval_index,
+    record_raised,
+)
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_conversations import (
     CONVERSATIONS_KEY,
     OWNER,
+    Caller,
     ConversationStore,
+    busy_is_callers,
     metadata_refusal,
 )
 from kiro_crew.dashboard.crew_api_errors import (
@@ -69,25 +91,31 @@ from kiro_crew.dashboard.crew_api_errors import (
     request_id_for,
 )
 from kiro_crew.dashboard.crew_api_event_records import (
+    APPROVAL_DECIDED,
+    APPROVAL_REQUESTED,
     MESSAGE_CREATED,
     TURN_COMPLETED,
     TURN_STARTED,
     EventLog,
 )
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+from kiro_crew.dashboard.crew_api_grant_turn import GrantTurn
 from kiro_crew.dashboard.crew_api_models import usable_models_off_loop
 from kiro_crew.dashboard.crew_api_owner import owner_route
+from kiro_crew.dashboard.crew_api_response_reads import replay_turn
 from kiro_crew.dashboard.crew_api_response_records import (
     MAX_REQUEST_BYTES,
     NAMESPACE,
     STORE_KEY,
     RecordNotDurable,
     ResponseStore,
+    belongs_to,
     is_conversation_id,
     is_response_id,
     request_bytes,
 )
 from kiro_crew.dashboard.crew_api_response_stream import Events, encode
+from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
 from kiro_crew.dashboard.kiro_readiness import (
     KAS_TURN_REFUSED_CODE,
     reject_if_kiro_unverified,
@@ -112,6 +140,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     native_cancel_ack_timeout_secs,
     spawn_guarded_turn,
 )
+from kiro_crew.prompt_segments import SegmentedPrompt
 from kiro_crew.sel import sel
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import initiated_by
@@ -492,11 +521,14 @@ async def _answer(
     task: "asyncio.Task[Any]",
     answering: _Answering,
     said: "Callable[[str | None], Awaitable[None]] | None" = None,
+    turn_stream: "_TurnStream | None" = None,
 ) -> dict[str, Any]:
     """Read the turn's rows until it ends, and build the ``Response`` it is answered with.
 
     *said* is how a stream follows the turn: it is awaited with each piece of reply
     text as it is read, and with ``None`` when a wait ended with nothing new.
+    *turn_stream* is the turn's conversation stream, which is told of each tool
+    prompt as its row is read.
     """
     collected: list[str] = []
     outcome = _TurnOutcome()
@@ -507,17 +539,22 @@ async def _answer(
         task = slot.task or task
         # Read before the drain: a turn that ended meanwhile has written its last row.
         finished = task.done()
+        asked = False
         for row in slot.drain():
             outcome.observe(row)
             if row.get("cls") == "done":
                 ended = True
                 break
+            # The prompt's future is registered in the step that wrote its row.
+            asked = asked or row.get("role") == "permission"
             if row.get("role") == "chunk" or (row.get("role") == "assistant" and not collected):
                 collected.append(row.get("content") or "")
                 if said is not None:
                     await said(collected[-1])
         if ended or finished:
             break
+        if asked and turn_stream is not None:
+            await turn_stream.approvals_raised(state, slot.key)
         if _client_gone(request):
             await stop_slot_turn(state, slot, source="crew_api", escalate=False)
             await _settled(task)
@@ -562,6 +599,7 @@ async def _stream(
     task: "asyncio.Task[Any]",
     answering: _Answering,
     keep: "Callable[[dict[str, Any], dict[str, Any] | None], Awaitable[None]]",
+    turn_stream: "_TurnStream | None",
 ) -> web.StreamResponse:
     """Answer the turn as Responses stream events, and *keep* how it ended.
 
@@ -592,7 +630,7 @@ async def _stream(
         await resp.prepare(request)
         await _write(events.start(answering.response("in_progress")))
         try:
-            final = await _answer(request, state, slot, task, answering, _said)
+            final = await _answer(request, state, slot, task, answering, _said, turn_stream)
         except CallerGone:
             # Stopped for a reader that left: the ending the write path below keeps.
             raise ConnectionResetError from None
@@ -635,7 +673,7 @@ async def _engine_refusal(request: web.Request, state: DashboardState, slot: Any
         return None
     harness_turn, turn_session = turn_gate_target(state, slot.key)
     blocked = await reject_if_kiro_unverified(
-        request, harness_turn=harness_turn, session_key=turn_session
+        request, harness_turn=harness_turn, session_key=turn_session, rewrites_history=False
     )
     if blocked is None:
         return None
@@ -651,8 +689,17 @@ async def _engine_refusal(request: web.Request, state: DashboardState, slot: Any
     return Refusal(503, "instance_unavailable", message)
 
 
-async def _audit(request: web.Request, response_id: str, slot_key: str, model: str) -> None:
+async def _audit(
+    request: web.Request, response_id: str, slot_key: str, model: str, grant: GrantTurn | None
+) -> None:
+    """The row that says a turn was let in: who asked, the turn, its session and its
+    ``model``; for a grant's turn also the grant, its app and the Bot's member id.
+    Never the request's text."""
     caller = str(request.get("user") or "unknown")
+    resources = f"response={response_id} slot={slot_key} model={model}"
+    if grant is not None:
+        # The app's client_id is in the credential's own row (``crew_api_auth``).
+        resources += f" grant={grant.grant_id} member={grant.member_id}"
 
     def write() -> None:
         sel().log_api_access(
@@ -660,7 +707,7 @@ async def _audit(request: web.Request, response_id: str, slot_key: str, model: s
             operation=OPERATION,
             outcome="allowed",
             source="crew_api",
-            resources=f"response={response_id} slot={slot_key} model={model}",
+            resources=resources,
         )
 
     try:
@@ -675,6 +722,7 @@ async def _record(
     response: dict[str, Any],
     items: list[dict[str, Any]],
     stream: dict[str, Any] | None,
+    caller: Caller,
 ) -> bool:
     """Keep the turn that ended as *response*, so it can be read back; whether a
     read finds it.
@@ -688,9 +736,8 @@ async def _record(
         "response": response,
         "input": items,
         "stream": stream,
-        # The owner's turn: no grant made it. Nothing reads these two yet; they are
-        # written so that a record can be told from another caller's later.
-        "created_by_grant": None,
+        # kept_turn uses this owner to decide which caller may read the turn.
+        "created_by_grant": caller.grant,
         "namespace": NAMESPACE,
     }
     try:
@@ -724,9 +771,9 @@ def _records_unreadable() -> Refusal:
 
 
 async def _conversation_of(
-    store: ResponseStore, conversations: ConversationStore, response_id: str
+    store: ResponseStore, conversations: ConversationStore, response_id: str, caller: Caller
 ) -> str:
-    """The conversation the turn *response_id* ran in, or the :class:`Refusal`.
+    """The conversation the turn *response_id* of *caller* ran in, or the :class:`Refusal`.
 
     A kept turn is one its conversation lists: a record the conversation does not
     list cannot be named, as it cannot be read back.
@@ -736,8 +783,11 @@ async def _conversation_of(
         raise missing
     # Read before the disk is, as a read of the turn does (``crew_api_response_reads``).
     running = store.live.get(response_id)
+    if running is not None and not belongs_to(running, caller.grant):
+        # Another caller's running turn reads as absent, as its record does.
+        running = None
     try:
-        kept = await asyncio.to_thread(conversations.kept_turn, store, response_id, OWNER)
+        kept = await asyncio.to_thread(conversations.kept_turn, store, response_id, caller)
     except OSError:
         raise _records_unreadable() from None
     found = kept if kept is not None else running
@@ -751,7 +801,7 @@ async def _conversation_of(
 
 
 async def _named_conversation(
-    parsed: ParsedRequest, store: ResponseStore, conversations: ConversationStore
+    parsed: ParsedRequest, store: ResponseStore, conversations: ConversationStore, caller: Caller
 ) -> str | None:
     """The id of the conversation the request asks to continue; ``None`` when it
     names none. The id has this gateway's shape and is not known to exist yet."""
@@ -760,7 +810,7 @@ async def _named_conversation(
         raise _no_conversation()
     if parsed.previous_response_id is None:
         return named
-    via = await _conversation_of(store, conversations, parsed.previous_response_id)
+    via = await _conversation_of(store, conversations, parsed.previous_response_id, caller)
     if named is not None and named != via:
         raise _invalid("conversation and previous_response_id name different conversations")
     return via
@@ -799,6 +849,7 @@ def _continued(
     conversation_id: str,
     conversations: ConversationStore,
     store: ResponseStore,
+    caller: Caller,
 ) -> str:
     """The prompt of a turn that continues *conversation_id*: its earlier turns as
     context, then the request's own input. Blocks: it reads the records.
@@ -809,7 +860,7 @@ def _continued(
     whose record is gone is a damaged or removed file: the turn is refused, never
     run with part of what came before.
     """
-    record = conversations.turn_started(conversation_id, OWNER, keep_turns=store.keep_with)
+    record = conversations.turn_started(conversation_id, caller, keep_turns=store.keep_with)
     if record is None:
         raise _no_conversation()
     messages: list[dict[str, str]] = []
@@ -874,6 +925,8 @@ class _TurnStream:
         self._response_id = response_id
         self._last: asyncio.Future[None] | None = None
         self.ended = False
+        #: The ``apr_`` ids of the approvals this turn announced.
+        self._announced: set[str] = set()
 
     def _then(self, write: Callable[[], None]) -> asyncio.Future[None]:
         loop = asyncio.get_running_loop()
@@ -894,12 +947,123 @@ class _TurnStream:
         self._last = job
         return job
 
-    def started(self) -> asyncio.Future[None]:
+    def _append(self, kind: str, **data: Any) -> asyncio.Future[None]:
         return self._then(
             functools.partial(
-                self._events.append, self._conversation_id, TURN_STARTED, self._response_id
+                self._events.append, self._conversation_id, kind, self._response_id, **data
             )
         )
+
+    def started(self) -> asyncio.Future[None]:
+        return self._append(TURN_STARTED)
+
+    async def approvals_raised(self, state: Any, slot_key: str) -> None:
+        """Announce each approval waiting on the turn's session that it has not
+        announced: ``approval.requested`` once its record is written, then
+        ``approval.decided`` once its ending is written too.
+
+        Records that cannot be read or written announce nothing and leave the stream
+        broken, as an event that cannot be written does. Never changes the turn.
+        """
+        try:
+            raised = await record_raised(state, slot_key)
+        except Exception as exc:
+            logger.warning(
+                "Crew API turn %s announced no approval: its record was not written (%s)",
+                self._response_id,
+                type(exc).__name__,
+            )
+            lost = functools.partial(self._events.lost, self._conversation_id)
+            await asyncio.shield(self._then(lost))
+            return
+        for record, future in raised:
+            if record["id"] in self._announced:
+                continue
+            self._announced.add(record["id"])
+            await asyncio.shield(self._append(APPROVAL_REQUESTED, approval_id=record["id"]))
+            # Runs after the record's own watcher and after a route's answer, both of
+            # which write the ending into *record*.
+            index = gateway_approval_index(state)
+            future.add_done_callback(functools.partial(self._decided, index, record))
+
+    def _decided(
+        self, index: ApprovalIndex, record: dict[str, Any], _future: Any, asked: bool = True
+    ) -> None:
+        """Write how the approval *record* names ended, once *index* has stored that
+        ending. A done callback of its request.
+
+        Its place in the stream is taken now, so the turn's end still comes after it.
+        Nothing is written for one still pending, which the gateway's stop cut and
+        the next process reads as ended by the restart, nor after the turn's end.
+        *asked* is false for an approval whose ``approval.requested`` is not in the
+        stream yet: it is then written first.
+        """
+        if record["state"] == "pending" or self.ended:
+            return
+        data = {"approval_id": record["id"], "state": record["state"]}
+        if record["expired_reason"] is not None:
+            data["expired_reason"] = record["expired_reason"]
+        self._last = asyncio.get_running_loop().create_task(
+            self._decided_once_stored(index, self._last, data, asked)
+        )
+
+    def ended_by_cancel(self, index: ApprovalIndex, record: dict[str, Any]) -> None:
+        """Announce the approval *record* names, which the cancel route has just ended.
+
+        Called in the step that refused its request, so no prompt the cancel ends is
+        missing from the stream. One the turn had announced is ended by its own done
+        callback; one it had not gets ``approval.requested`` and ``approval.decided``
+        here, in that order.
+        """
+        if record["id"] not in self._announced:
+            self._announced.add(record["id"])
+            self._decided(index, record, None, asked=False)
+
+    def _approval_events(self, data: dict[str, Any], asked: bool) -> None:
+        """Write ``approval.decided`` with *data*, after the approval's
+        ``approval.requested`` when it was not *asked* yet. Blocks; never raises."""
+        if not asked:
+            self._events.append(
+                self._conversation_id,
+                APPROVAL_REQUESTED,
+                self._response_id,
+                approval_id=data["approval_id"],
+            )
+        self._events.append(self._conversation_id, APPROVAL_DECIDED, self._response_id, **data)
+
+    async def _decided_once_stored(
+        self,
+        index: ApprovalIndex,
+        before: asyncio.Future[None] | None,
+        data: dict[str, Any],
+        asked: bool,
+    ) -> None:
+        """Write ``approval.decided`` with *data* after the write *before*, once *index*
+        stored the ending. An ending that cannot be stored is not announced: the stream
+        is marked broken in its place."""
+        write: Callable[[], None] = functools.partial(self._approval_events, data, asked)
+        try:
+            await index.store()
+        except Exception as exc:
+            logger.warning(
+                "Crew API approval %s ended; its ending was not stored, so it was not "
+                "announced (%s)",
+                data["approval_id"],
+                type(exc).__name__,
+            )
+            write = functools.partial(self._events.lost, self._conversation_id)
+        if before is not None and not before.done():
+            await asyncio.wait((before,))
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, write)
+        except RuntimeError as exc:
+            # The gateway is stopping and takes no more writes; the stream's open
+            # marker stays, so the next process takes the stream as broken.
+            logger.warning(
+                "Crew API approval %s ended; its end was not written to the event stream: %s",
+                data["approval_id"],
+                type(exc).__name__,
+            )
 
     def ended_with(self, item_ids: list[str], result: str) -> asyncio.Future[None]:
         """The turn ended as *result*, and the history now lists *item_ids* of it."""
@@ -922,6 +1086,7 @@ async def _note_turn(
     conversation_id: str,
     response: dict[str, Any],
     kept: bool,
+    caller: Caller,
 ) -> bool:
     """Tell the conversation its turn ended, and keep its turns as long as it is
     kept; whether the conversation's record now holds the turn.
@@ -934,7 +1099,7 @@ async def _note_turn(
         # turns' records first, so none of them goes before the conversation does.
         record = conversations.turn_ended(
             conversation_id,
-            OWNER,
+            caller,
             model=response["model"],
             kept=response["id"] if kept else None,
             keep_turns=store.keep_with,
@@ -989,9 +1154,32 @@ async def _respond(request: web.Request) -> web.StreamResponse:
     except ValueError:
         raise _invalid("the body must be JSON") from None
     parsed = parse_request(body)
+    credential = request.get(CREDENTIAL_KEY)
+    grant: GrantTurn | None = None
     # Judged for every turn: no turn is allowed by what an earlier one was.
-    if parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
+    if credential is not None:
+        try:
+            # Off the loop: it reads the Bot roster and the grant record.
+            grant = await asyncio.to_thread(crew_api_grant_turn.admit, credential, parsed.model)
+        except crew_api_grant_turn.TurnRefused as refused:
+            raise Refusal(refused.status, refused.code, refused.message) from None
+    elif parsed.model not in {row["id"] for row in await usable_models_off_loop()}:
         raise Refusal(404, "model_not_found", "no agent or Bot has that name")
+    # After the checks above, so they answer a retry as they answer any request. An
+    # app's keys are its grant's (``crew_api_idempotency._caller``).
+    return await idempotency.run_once(
+        request,
+        body,
+        lambda: _respond_parsed(request, parsed, grant),
+        result=idempotency.TURN,
+        replay=replay_turn,
+    )
+
+
+async def _respond_parsed(
+    request: web.Request, parsed: ParsedRequest, grant: GrantTurn | None
+) -> web.StreamResponse:
+    caller = OWNER if grant is None else Caller(grant.grant_id)
     store: ResponseStore = request.app[STORE_KEY]
     conversations: ConversationStore = request.app[CONVERSATIONS_KEY]
     # What the record will keep of the request. A request too large to keep is run
@@ -1001,27 +1189,47 @@ async def _respond(request: web.Request) -> web.StreamResponse:
     sent = [text for _role, text in parsed.items]
     if request_bytes(sent, parsed.ignored) <= MAX_REQUEST_BYTES:
         items = await asyncio.to_thread(_input_items, parsed)
-    conversation_id = await _named_conversation(parsed, store, conversations)
+    if grant is not None and items is None:
+        # A turn that is not kept is not among the running turns a revoked grant's
+        # are stopped from (``crew_api_response_cancel``), so a grant runs none.
+        raise Refusal(413, "payload_too_large", "the input is too large")
+    conversation_id = await _named_conversation(parsed, store, conversations, caller)
     if conversation_id is None:
         # A new conversation: ``_run`` makes it once the turn is let in.
-        return await _run(request, parsed, parsed.prompt, items, None)
+        return await _run(request, parsed, parsed.prompt, items, None, caller, grant)
     if items is None:
         # Run and not kept, it would be missing from every later turn.
         raise Refusal(413, "payload_too_large", "the input is too large for a conversation")
     if not conversations.claim(conversation_id):
+        try:
+            mine = await busy_is_callers(conversations, conversation_id, caller)
+        except OSError:
+            raise _records_unreadable() from None
+        if not mine:
+            raise _no_conversation()
         raise Refusal(409, "response_in_progress", "the conversation already has a turn running")
     try:
         try:
             prompt = await asyncio.to_thread(
-                _continued, parsed, conversation_id, conversations, store
+                _continued, parsed, conversation_id, conversations, store, caller
             )
         except OSError:
             raise _records_unreadable() from None
-        return await _run(request, parsed, prompt, items, conversation_id)
+        return await _run(request, parsed, prompt, items, conversation_id, caller, grant)
     finally:
         # Every way out, a refusal, a failure and a cancelled handler included: a
         # conversation left taken would answer 409 until the gateway restarts.
         conversations.release(conversation_id)
+
+
+#: What a local grant's prompt row carries: every limit of its first run that
+#: ``chat_regenerate`` reads back from a row.
+_GRANT_ROW_MARKS: Final = (
+    TEXT_INJECTED_META_KEY,
+    CARD_ORIGIN_META_KEY,
+    COMMANDS_OFF_META_KEY,
+    EXPANSIONS_OFF_META_KEY,
+)
 
 
 async def _run(
@@ -1030,8 +1238,14 @@ async def _run(
     prompt: str,
     items: list[dict[str, Any]] | None,
     conversation_id: str | None,
+    caller: Caller,
+    grant: GrantTurn | None,
 ) -> web.StreamResponse:
     """Run the one turn of a request on a session of its own, and answer it.
+
+    *grant* is what a local grant's turn runs under, ``None`` for the owner's. Its
+    session belongs to the grant (``crew_api_app_turn.grant_of``) and runs in the
+    memory mode the grant's memory setting names.
 
     *conversation_id* is the conversation the caller holds for this turn; ``None``
     for a turn that starts one. That one is made here, after the session ceiling,
@@ -1047,7 +1261,14 @@ async def _run(
             429, "concurrency_limit", "too many sessions are live", extra={"limit": "turns"}
         )
     response_id = "resp_" + uuid.uuid4().hex
-    slot = state.get_or_create_slot("resp-" + response_id.removeprefix("resp_"))
+    if grant is None:
+        slot = state.get_or_create_slot("resp-" + response_id.removeprefix("resp_"))
+    else:
+        slot = state.get_or_create_slot(
+            GRANT_SLOT_PREFIX + response_id.removeprefix("resp_"),
+            app=grant.claim,
+            memory_mode=session_memory_mode(grant.memory),
+        )
     # One request's session, removed when it returns: nobody views its card.
     slot._dashboard_card_exempt = True
     slot.agent = parsed.model
@@ -1060,7 +1281,7 @@ async def _run(
         if refusal is not None:
             _retract_failed_newborn(state, slot)
             raise refusal
-        await _audit(request, response_id, slot.key, parsed.model)
+        await _audit(request, response_id, slot.key, parsed.model, grant)
         # A request too large to keep starts no conversation: the conversation would
         # not hold the turn, and a later turn would run without it.
         if conversation_id is None and items is not None:
@@ -1070,7 +1291,7 @@ async def _run(
                 if not conversations.claim(new_id):
                     raise ValueError("the conversation is already claimed")
                 started = new_id
-                await asyncio.to_thread(conversations.create, {}, OWNER, conversation_id=new_id)
+                await asyncio.to_thread(conversations.create, {}, caller, conversation_id=new_id)
             except Exception as exc:  # the record must never change the turn's answer
                 if started is not None:
                     conversations.release(started)
@@ -1085,7 +1306,20 @@ async def _run(
         # session may have been closed meanwhile.
         if state._slots.get(slot.key) is not slot or slot.is_closing:
             raise Refusal(500, "internal_error", "the turn could not be run")
-        slot.append("user", prompt, "msg msg-u")
+        # History lists this session once the request returns, and its answer can be
+        # regenerated from there. A row that holds the earlier conversation is marked,
+        # so that regenerate sends its text as context. The owner's row also keeps the
+        # person's authority over session directives the turn below runs with. An app
+        # wrote a grant's, so it is always marked injected and a card's (no
+        # auto-approval), with commands and mentions off, and never the person's: the
+        # row is what a session reopened from History keeps, without the grant's owner.
+        if grant is not None:
+            meta: dict[str, Any] | None = dict.fromkeys(_GRANT_ROW_MARKS, True)
+        elif isinstance(prompt, SegmentedPrompt):
+            meta = {TEXT_INJECTED_META_KEY: True, PERSON_REQUEST_META_KEY: True}
+        else:
+            meta = None
+        slot.append("user", prompt, "msg msg-u", meta=meta)
         with slot.pending_consumer():
             # The turn is charged to its caller: fair admission judges it inside
             # ``_run_chat``, and an unnamed person's turn would go to a shared budget.
@@ -1097,7 +1331,7 @@ async def _run(
                         state,
                         slot,
                         prompt,
-                        _directive_user_origin=True,
+                        _directive_user_origin=grant is None,
                         # The prompt is composed from the request's items, not typed.
                         _message_is_typed=False,
                     ),
@@ -1115,9 +1349,11 @@ async def _run(
                         response_id,
                     )
                 else:
-                    kept = await _record(store, response, items, stream)
+                    kept = await _record(store, response, items, stream, caller)
                 if conversation_id is not None:
-                    noted = await _note_turn(conversations, store, conversation_id, response, kept)
+                    noted = await _note_turn(
+                        conversations, store, conversation_id, response, kept, caller
+                    )
                     if kept and not noted:
                         await _unkeep(store, response_id)
                     # After the records: an event names only what can be read.
@@ -1134,20 +1370,32 @@ async def _run(
                 store.live[response_id] = {
                     "response": answering.response("in_progress"),
                     "input": items,
+                    # For the cancel route (``crew_api_response_cancel``): the session
+                    # to stop, what is set once this handler has kept the turn, and
+                    # the turn's conversation stream once it has one.
+                    "slot": slot,
+                    "ended": asyncio.get_running_loop().create_future(),
+                    "stream": None,
                 }
+                # Readable from here, so a retry that finds it running can be told it.
+                idempotency.note_result(request, response_id, stream=parsed.stream)
             if conversation_id is not None:
                 stream_of_turn = _TurnStream(conversations.events, conversation_id, response_id)
+                if items is not None:
+                    store.live[response_id]["stream"] = stream_of_turn
                 await asyncio.shield(stream_of_turn.started())
             if parsed.stream:
-                return await _stream(request, state, slot, task, answering, _keep)
-            final = await _answer(request, state, slot, task, answering)
+                return await _stream(request, state, slot, task, answering, _keep, stream_of_turn)
+            final = await _answer(request, state, slot, task, answering, None, stream_of_turn)
             await _keep(final, None)
             return web.json_response(final)
     finally:
         if started is not None:
             # The caller of this function releases a conversation it named.
             conversations.release(started)
-        store.live.pop(response_id, None)
+        running = store.live.pop(response_id, None)
+        if running is not None:
+            running["ended"].set_result(None)
         if stream_of_turn is not None and not stream_of_turn.ended:
             # The turn was announced and this handler ends without its answer. Not
             # awaited: a cancelled handler must not wait here, and the write never raises.
@@ -1169,9 +1417,11 @@ async def _run(
 
 
 async def _create_response(request: web.Request) -> web.StreamResponse:
-    denied = await _host_owner_refusal(request, OPERATION)
-    if denied is not None:
-        return denied
+    if request.get(CREDENTIAL_KEY) is None:
+        # Not a verified app credential: only the machine owner runs a turn.
+        denied = await _host_owner_refusal(request, OPERATION)
+        if denied is not None:
+            return denied
     try:
         return await _respond(request)
     except Refusal as refusal:
@@ -1184,5 +1434,7 @@ async def _create_response(request: web.Request) -> web.StreamResponse:
         )
 
 
-#: POST /v1/responses. Served by the owner gate, then by the machine-owner check above.
-api_responses = owner_route(_create_response, OPERATION)
+#: POST /v1/responses serves a verified app credential that holds ``responses:write``
+#: with a Bot of its grant (``crew_api_grant_turn``). Every other caller passes the
+#: owner gate, then the machine-owner check above.
+api_responses = owner_route(_create_response, OPERATION, app_route=ROUTE_KEY)

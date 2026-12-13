@@ -1,5 +1,5 @@
-"""The Usage page's session activity: the kiro-cli and KAS sessions on disk and the
-sessions of other harnesses from their usage rows, the parse cached and run off the
+"""The Usage page's session activity: the kiro-cli sessions on disk and the sessions
+of KAS and other harnesses from their usage rows, the parse cached and run off the
 event loop, and the snapshot a request waits for only briefly.
 
 An owner of :mod:`kiro_crew.dashboard.handlers.usage`: callers and tests import and
@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import stat
 import time
 from collections import Counter
 from datetime import datetime, timedelta
@@ -21,6 +23,7 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers.usage_spend import daily_spend, spend_key_for_slot
 from kiro_crew.dashboard.handlers.usage_store import (
+    _RECORD_KEEPING_HARNESSES,
     _SESSIONS_HISTORY_DAYS,
     _SHARD_COUNTED_HARNESSES,
     _SHARD_COUNTED_PROVIDERS,
@@ -67,7 +70,13 @@ _SESSIONS_CACHE_LOCK = LoopBoundLock()
 _TRANSCRIPT_COUNTS: dict[str, tuple[int, int, str | None, int, int]] = {}
 
 
-def _kas_transcripts(kas_root: Path, cli_dir: Path) -> tuple[list[Path], int]:
+#: The transcript file inside each KAS record directory.
+_KAS_MESSAGES = "messages.jsonl"
+
+
+def _kas_transcripts(
+    kas_root: Path, cli_dir: Path
+) -> tuple[list[tuple[Path, os.stat_result | None]], int]:
     """The KAS ``messages.jsonl`` paths under ``kas_root`` and the unread directory count.
 
     The KAS harness writes one record per session as
@@ -81,6 +90,13 @@ def _kas_transcripts(kas_root: Path, cli_dir: Path) -> tuple[list[Path], int]:
     Each record directory is opened through the pin that :func:`_pin_listing_dir`
     takes on the root. A link at the name fails that open and is skipped without a
     listing.
+
+    Each path comes with the ``lstat`` of its messages file, read through a pin on
+    the record directory, or ``None`` when the record is a link or could not be
+    read. :func:`_parse_sessions` uses it to leave the path check to the
+    transcripts it reads. A record directory that holds no messages file is left
+    out: the record holds only its session.json, or the harness tore it down after
+    the listing.
     """
     try:
         root = _pin_listing_dir(kas_root)
@@ -92,7 +108,7 @@ def _kas_transcripts(kas_root: Path, cli_dir: Path) -> tuple[list[Path], int]:
         # Refused by the path check, as a home on an untrusted network share is:
         # its sessions did not load, so it counts like an unreadable root.
         return [], 1
-    found: list[Path] = []
+    found: list[tuple[Path, os.stat_result | None]] = []
     unread_dirs = 0
     with root:
         try:
@@ -109,16 +125,40 @@ def _kas_transcripts(kas_root: Path, cli_dir: Path) -> tuple[list[Path], int]:
                 if child is None:
                     continue
                 with child:
-                    records = child.names()
+                    for r in child.names():
+                        record = _kas_record(child, r) if r.startswith("sess_") else None
+                        if record is not None:
+                            found.append(record)
             except (FileNotFoundError, NotADirectoryError):
                 continue
             except OSError:
                 unread_dirs += 1
                 continue
-            found.extend(
-                Path(child.path) / r / "messages.jsonl" for r in records if r.startswith("sess_")
-            )
     return found, unread_dirs
+
+
+def _kas_record(
+    parent: platform_compat.PinnedDirectory, name: str
+) -> tuple[Path, os.stat_result | None] | None:
+    """The record *name*'s messages path with its ``lstat``, or ``None`` when it has none.
+
+    The ``lstat`` is read through a pin on the record directory, and is ``None`` when
+    the record is a link or the pin could not answer, so the path check decides what
+    happens to that transcript. A real record directory without a messages file
+    answers ``None``.
+    """
+    path = Path(parent.path, name, _KAS_MESSAGES)
+    try:
+        pinned = parent.child_if_real_dir(name)
+        if pinned is None:
+            return path, None
+        with pinned:
+            leaf = pinned._lstat(_KAS_MESSAGES)
+            if leaf is None and _KAS_MESSAGES not in pinned.names():
+                return None
+    except OSError:
+        return path, None
+    return path, leaf
 
 
 def _pin_listing_dir(path: Path) -> platform_compat.PinnedDirectory | None:
@@ -220,21 +260,30 @@ def _row_messages(obj: dict) -> int:
     return 1 if obj.get("delivered") is False else 2
 
 
-def _shard_sessions(days: int) -> dict[str, tuple[str, int]]:
+def _shard_sessions(days: int) -> tuple[dict[str, tuple[str, int, int | None]], set[str]]:
     """Sessions of :data:`_SHARD_COUNTED_PROVIDERS` and :data:`_SHARD_COUNTED_HARNESSES`
-    over the last *days*, from the usage rows.
+    over the last *days*, from the usage rows, and the KAS sessions the rows hold.
 
-    ``{session: (day, messages)}``. A session is the row's ``acp_session_id``, else
+    ``{session: (day, messages, tool calls)}``, the tool calls added up from the
+    rows' ``tool_calls`` field, or ``None`` when no row of the session carries
+    it (a row written before the field). A session is the row's ``acp_session_id``, else
     its ``transcript`` key, else its ``slot``. Its day is the local day of its earliest row in the window, the
     way a transcript is filed under its first row's day. A row outside the per-row
     epoch cutoff, with no parseable day, with no key, written by a
     background one-liner (:data:`_BACKGROUND_CALL_SURFACE_PREFIX`), or whose slot
     is not a session in its own right (:func:`is_session_slot`, which leaves out
     subagents) is skipped. A shard that cannot be read costs only its own rows.
+
+    A row of :data:`_RECORD_KEEPING_HARNESSES` counts only with its
+    ``acp_session_id``, the one key its engine record is named by. The set holds
+    every such id, a skipped row's too, so :func:`_parse_sessions` counts none of
+    those records a second time.
     """
     cutoff = time.time() - (days * 86400)
     first: dict[str, tuple[float, str]] = {}
     messages: Counter = Counter()
+    tools: dict[str, int] = {}
+    row_owned: set[str] = set()
     for path in _shards_in_window(days):
         try:
             with path.open("rb") as fh:
@@ -255,6 +304,11 @@ def _shard_sessions(days: int) -> dict[str, tuple[str, int]]:
                         and obj.get("harness") not in _SHARD_COUNTED_HARNESSES
                     ):
                         continue
+                    if obj.get("harness") in _RECORD_KEEPING_HARNESSES:
+                        sid = obj.get("acp_session_id")
+                        if not isinstance(sid, str) or not sid:
+                            continue
+                        row_owned.add(sid)
                     surface = obj.get("surface")
                     if isinstance(surface, str) and surface.startswith(
                         _BACKGROUND_CALL_SURFACE_PREFIX
@@ -281,11 +335,14 @@ def _shard_sessions(days: int) -> dict[str, tuple[str, int]]:
                     if day is None or not isinstance(key, str) or not key:
                         continue
                     messages[key] += _row_messages(obj)
+                    row_tools = obj.get("tool_calls")
+                    if isinstance(row_tools, int) and not isinstance(row_tools, bool):
+                        tools[key] = tools.get(key, 0) + max(row_tools, 0)
                     if key not in first or ts_epoch < first[key][0]:
                         first[key] = (ts_epoch, day)
         except (OSError, UnicodeDecodeError):
             continue
-    return {key: (first[key][1], messages[key]) for key in first}
+    return {key: (first[key][1], messages[key], tools.get(key)) for key in first}, row_owned
 
 
 def _parse_sessions() -> dict:
@@ -318,6 +375,7 @@ def _parse_sessions() -> dict:
     # reads the period keys unconditionally, so an error-only object is not a
     # degraded answer, it is a differently-shaped one.
     read_error: dict[str, str] = {}
+    leaves: dict[str, os.stat_result | None] = {}
     try:
         pinned = _pin_listing_dir(sessions_dir)
         if pinned is None:
@@ -329,7 +387,9 @@ def _parse_sessions() -> dict:
             unreadable_session_dirs += 1
         else:
             with pinned:
-                entries = [Path(pinned.path) / name for name in pinned.names()]
+                names = pinned.names()
+                entries = [Path(pinned.path) / name for name in names]
+                leaves = {name: pinned._lstat(name) for name in names if name.endswith(".jsonl")}
     except FileNotFoundError:
         # First-run homes have no transcript directory yet; use the same
         # complete zero statistics as an existing, empty directory.
@@ -344,16 +404,44 @@ def _parse_sessions() -> dict:
             "code": "sessions_dir_unreadable",
         }
 
-    transcripts = [(f, False) for f in entries if f.suffix == ".jsonl"]
-    kas_paths, unread_kas_dirs = _kas_transcripts(sessions_dir.parent, sessions_dir)
+    transcripts = [(f, False, leaves.get(f.name)) for f in entries if f.suffix == ".jsonl"]
+    kas_records, unread_kas_dirs = _kas_transcripts(sessions_dir.parent, sessions_dir)
     unreadable_session_dirs += unread_kas_dirs
-    transcripts += [(f, True) for f in kas_paths]
+    transcripts += [(f, True, leaf) for f, leaf in kas_records]
+
+    # Sessions on a harness that writes none of the transcripts above (Claude
+    # Code), and KAS sessions, are counted from their usage rows, tool calls
+    # included. A row written before ``tool_calls`` carries none: a KAS record
+    # still on disk then adds the tool calls it holds beyond the rows, and one
+    # the rows do not name (a turn written before ``harness``) is counted from
+    # the record.
+    shard_sessions, row_owned = _shard_sessions(_SESSIONS_HISTORY_DAYS)
 
     global _TRANSCRIPT_COUNTS
     previous_counts = _TRANSCRIPT_COUNTS
     seen_counts: dict[str, tuple[int, int, str | None, int, int]] = {}
+    # (mtime, day, messages, tool calls, KAS session id) of every transcript in the
+    # window; the id is None for a kiro-cli transcript.
+    counted: list[tuple[float, str | None, int, int, str | None]] = []
 
-    for f, kas in transcripts:
+    for f, kas, leaf in transcripts:
+        sid = f.parent.name if kas else None
+        # The path check gates the READ. It resolves its anchors afresh on every call,
+        # so over many transcripts it is most of a refresh's time. The window and the
+        # counts cache are therefore asked first, of the regular file the directory
+        # pin found at the name: one outside the window is counted and never read,
+        # and an unchanged one keeps the counts of the checked read that stored them.
+        # A link, an entry the pin could not read, and every transcript that is read
+        # take the full check below.
+        if leaf is not None and stat.S_ISREG(leaf.st_mode):
+            if leaf.st_mtime < cutoff:
+                all_time_sessions += sid not in row_owned
+                continue
+            unchanged = previous_counts.get(str(f))
+            if unchanged is not None and unchanged[:2] == (leaf.st_mtime_ns, leaf.st_size):
+                seen_counts[str(f)] = unchanged
+                counted.append((leaf.st_mtime, unchanged[2], unchanged[3], unchanged[4], sid))
+                continue
         # Validate path through hooks.py (resolves symlinks, checks sensitive)
         resolved_str = validate_file_path(str(f))
         if resolved_str is None:
@@ -384,7 +472,7 @@ def _parse_sessions() -> dict:
             continue
         mtime = st.st_mtime
         if mtime < cutoff:
-            all_time_sessions += 1
+            all_time_sessions += sid not in row_owned
             continue
 
         key = str(resolved)
@@ -402,7 +490,20 @@ def _parse_sessions() -> dict:
                 continue
             day, msgs, tools = parsed
             seen_counts[key] = (st.st_mtime_ns, st.st_size, day, msgs, tools)
+        counted.append((mtime, day, msgs, tools, sid))
 
+    for mtime, day, msgs, tools, sid in counted:
+        if sid in row_owned:
+            # Counted from its rows below; a session the rows leave out (a
+            # sub-agent, a background call) adds nothing here either. The record
+            # holds every turn's tool calls, the rows only those written since
+            # ``tool_calls``, so the session counts the larger: the record adds
+            # what it holds beyond the rows.
+            if sid in shard_sessions:
+                extra = max(tools - (shard_sessions[sid][2] or 0), 0)
+                daily_tools[shard_sessions[sid][0]] += extra
+                total_tools += extra
+            continue
         if day is None:
             day = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d")
 
@@ -416,15 +517,14 @@ def _parse_sessions() -> dict:
 
     _TRANSCRIPT_COUNTS = seen_counts
 
-    # Sessions on a harness that writes none of the transcripts above (Claude
-    # Code) are counted from their usage rows, into the same totals. Those rows
-    # carry no tool-call count, so such a session adds no tool calls.
-    for day, msgs in _shard_sessions(_SESSIONS_HISTORY_DAYS).values():
+    for day, msgs, row_tools in shard_sessions.values():
         daily[day] += 1
         total_sessions += 1
         all_time_sessions += 1
         daily_msgs[day] += msgs
         total_msgs += msgs
+        daily_tools[day] += row_tools or 0
+        total_tools += row_tools or 0
 
     if refused_transcripts:
         # Server-side only: %s of a Path is a filesystem path, which the

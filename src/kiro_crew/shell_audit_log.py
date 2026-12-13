@@ -72,7 +72,10 @@ SHELL_AUDIT_LOG_NAME = "audit.log"
 #: Rotate ``audit.log`` aside once it reaches this size. At the measured rate
 #: (4.4 MB in five weeks on one install) 8 MiB is about nine and a half weeks
 #: of shell history in the live file before the first rotation, and with the
-#: one kept generation roughly four months on disk. The steady-state bound on
+#: one kept generation roughly four months on disk; fewer where shell results
+#: run long, since a record carries the result as the hook got it: whole on
+#: kiro-cli, up to ``hook_output.SPEC_HOOK_OUTPUT_CHAR_CAP`` characters where Kiro
+#: Crew runs the hook (``hook_output.spec_hook_output``). The steady-state bound on
 #: disk is this cap plus one cleanup-tick interval (at most
 #: ``SessionCleanup.MAX_TICK_INTERVAL_SECS``) of shell activity of overshoot on
 #: the live file, times the two generations kept.

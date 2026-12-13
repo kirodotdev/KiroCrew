@@ -67,6 +67,10 @@ _HISTORY_IDLE_HOURS_MIN = 0.5
 _HISTORY_IDLE_HOURS_MAX = 24.0
 _HISTORY_MAX_DAYS_MIN = 7
 _HISTORY_MAX_DAYS_MAX = 365
+#: How long Test recall's session-start preview may take before it answers 504:
+#: past the embedding model's cold-load wait, so the first preview after an idle
+#: unload still loads the model and answers.
+_SESSION_START_PREVIEW_TIMEOUT_SECS = 60.0
 
 
 def memory_recall_deadline(
@@ -192,6 +196,7 @@ async def _memory_write_gate(
         sk,
         operation,
         blocks_persisted_mode=is_incognito_transcript,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
@@ -595,6 +600,8 @@ class _MemorySectionNotObject(Exception):
 
 async def api_memory_settings(request: web.Request) -> web.Response:
     """GET/PUT /api/memory/settings — memory consolidation config."""
+    from kiro_crew.config.memory_sections import pinned_memory_mode_from
+
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
     if request.method == "PUT":
         # The body may carry `migrated`, which is the same install-wide flag
@@ -644,6 +651,18 @@ async def api_memory_settings(request: web.Request) -> web.Response:
                 return web.json_response(
                     {"error": "history_max_days must be an integer"}, status=400
                 )
+        if "pinned_memory" in body:
+            from kiro_crew.config.memory_sections import PINNED_MEMORY_MODES
+
+            if body["pinned_memory"] not in PINNED_MEMORY_MODES:
+                return web.json_response(
+                    {
+                        "error": "pinned_memory must be 'off' or 'enforce'",
+                        "code": "pinned_memory_invalid",
+                    },
+                    status=400,
+                )
+            updates["pinned_memory"] = body["pinned_memory"]
         if "migrated" in body:
             # A spelled "false"/"0"/"no"/"off" means False; any other value
             # keeps the truthiness it has always been saved with.
@@ -700,6 +719,7 @@ async def api_memory_settings(request: web.Request) -> web.Response:
             "history_idle_hours": cfg.memory.history_idle_hours,
             "history_max_days": cfg.memory.history_max_days,
             "migrated": cfg.memory.migrated,
+            "pinned_memory": pinned_memory_mode_from(getattr(cfg.memory, "pinned_memory", None)),
         }
     )
 
@@ -779,6 +799,32 @@ async def api_memory_semantic_write(request: web.Request) -> web.Response:
     # there as a 500; it is refused here like a missing one.
     if not isinstance(key, str) or not key or value is None:
         return web.json_response({"error": "key and value required"}, status=400)
+    # A ``lesson.*`` write is a new lesson, so it meets learn_add's field cap. It is
+    # checked here and not in ``validate_semantic``, which the re-tier and edit
+    # paths also run on stored lessons that may be longer.
+    if key.startswith("lesson."):
+        from kiro_crew.lesson_validation import oversized_lesson_value_reason
+
+        # Before any store check; nothing has bounded this body's size yet.
+        too_long = oversized_lesson_value_reason(value)
+        if too_long is not None:
+            from kiro_crew.constants import MAX_SHORT_STRING
+
+            _sel().log_api_access(
+                caller=request.headers.get("X-Session-Key", ""),
+                operation="semantic.write",
+                outcome="rejected",
+                source="dashboard",
+                resources=f"{too_long}:{key}",
+            )
+            field = too_long.removesuffix("_too_long")
+            return web.json_response(
+                {
+                    "error": f"A lesson's {field} is at most {MAX_SHORT_STRING} characters",
+                    "code": too_long,
+                },
+                status=422,
+            )
     # set_semantic may embed via blocking in-process model inference (and a
     # ~1s model load on first call); offload so it can't stall the event loop.
     err = await asyncio.to_thread(store.set_semantic, key, value, confidence, source)
@@ -1184,8 +1230,8 @@ async def api_memory_migrate(request: web.Request) -> web.Response:
     if store_name:
         return web.json_response(
             {
-                "error": "Legacy Markdown migration is only available for Global Memory V1. "
-                "Use Choose starting knowledge to copy selected records into a member's memory.",
+                "error": "Markdown import is only available for Global memory. "
+                "To give a bot some records, use Copy from another memory on its memory page.",
                 "code": "migration_requires_global_memory",
             },
             status=400,
@@ -1282,7 +1328,19 @@ async def api_memory_context_preview(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     query = request.query.get("q", "")[:500]
-    session_start = await _session_start_preview(state, _store_name, request.query.get("q", ""))
+    # Bounded so a busy embed pool cannot hold the request open. Not a recall
+    # deadline: that one also cuts the cold model load short, and the build a
+    # real session start runs waits for it.
+    try:
+        session_start = await asyncio.wait_for(
+            _session_start_preview(state, _store_name, request.query.get("q", "")),
+            timeout=_SESSION_START_PREVIEW_TIMEOUT_SECS,
+        )
+    except asyncio.TimeoutError:
+        return web.json_response(
+            {"error": "Memory recall timed out.", "code": "memory_recall_timeout"},
+            status=504,
+        )
     if store.algorithm_version == "v2":
         preview = await run_in_embed_pool(store.get_context_preview, query_text=query)
         return web.json_response(
@@ -1382,7 +1440,7 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
         target_store = await asyncio.to_thread(store_of_session, state.conversation_log, key)
     except (ValueError, OSError):
         return web.json_response(
-            {"error": "The member memory binding is unavailable.", "code": "store_unavailable"},
+            {"error": "This conversation's memory is unavailable.", "code": "store_unavailable"},
             status=503,
         )
     refusal = await require_private_memory_session(
@@ -1513,6 +1571,9 @@ async def api_memory_consolidate(request: web.Request) -> web.Response:
                 },
                 status=429,
             )
+        # A press is a person asking now, so it ends the process-wide wait a refused
+        # start of the shared consolidation session began.
+        state.consolidator._shared_session_wait_until = 0.0
         task = asyncio.create_task(state.consolidator._consolidate(key, include_history))
         dispatched = True
         state.consolidator._tasks.add(task)
@@ -1568,8 +1629,8 @@ async def api_memory_promote(request: web.Request) -> web.Response:
     if store.algorithm_version == "v2":
         return web.json_response(
             {
-                "error": "Automatic episode promotion is not available for member memory. "
-                "Review and edit the member's records explicitly.",
+                "error": "Automatic episode promotion is not available for a bot's memory. "
+                "Review and edit the bot's records yourself.",
                 "code": "promotion_unavailable_for_member_memory",
             },
             status=400,
@@ -1651,15 +1712,18 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MODEL_LOAD_TIMEOUT_SECS,
         _PIP_STDERR_LOG_CHARS,
         _SETUP_STEP_LEGACY,
+        _STORE_OPEN_TIMEOUT_SECS,
         _apply_embedding_model,
         _embedding_repair_status,
         _embedding_setup_status,
         _ensure_pip_available,
         _faiss_install_lock,
         _ollama_provider_refusal,
+        _open_unopened_stores,
         _probe_model_path,
         _redact_pip_stderr,
         _store_progress_adapter,
+        _unopened_store_rebuilt,
         _write_embed_model_config,
         api_memory_disable_embeddings,
         api_memory_embedding_model,

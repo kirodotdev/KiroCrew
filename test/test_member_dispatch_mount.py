@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import member_mount_checks
 import pytest
+import test_member_mount_deepseek as _deepseek
 
 import kiro_crew.validation  # noqa: F401 - break the legacy import cycle first
 from kiro_crew import acp_tool_gate
@@ -36,17 +37,23 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_OPENCODE,
     ACP_BACKEND_PI,
     ACP_BACKENDS_MEMBER_DISPATCH,
+    ACP_BACKENDS_MEMBER_PANEL,
     ACP_BACKENDS_SESSION_MCP_ARRAY,
 )
+from kiro_crew.acp_backends import ACP_BACKENDS_ACP_RUNTIME
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_ACP_CLIENT_SPAWNABLE
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.members import (
     MEMBER_DISPATCH_SERVER,
+    MEMBER_PANEL_SERVER,
     is_member_session_key,
     member_dispatch_session_server,
 )
 from kiro_crew.providers.acp import AcpProvider
 
 MEMBER_KEY = "dashboard_member-autofix"
+#: The deepseek tests' spec-on-disk fixture, shared rather than copied.
+agents_dir = _deepseek.agents_dir
 
 
 @pytest.fixture
@@ -825,6 +832,46 @@ class TestDisabledServerIsNeverMounted:
         assert session_mcp_disabled_servers(None, "not a dict") == frozenset()
 
 
+#: The backends whose member mounts ``AcpClient`` composes, read as the goal-tool
+#: wording reads them (``member_mate_tools._chat_mounts_mate_tools``).
+_CLIENT_COMPOSED = sorted(ACP_BACKENDS_MEMBER_PANEL & ACP_BACKENDS_ACP_CLIENT_SPAWNABLE)
+
+
+class TestAZeroToolSpecTakesNoMemberMount:
+    """A spec that declares ``"tools": []`` gets no tools, session control included."""
+
+    def test_every_member_backend_has_one_composer(self):
+        """The client composes these and ``AcpRuntime`` the rest, so a backend that
+        joins a member set lands on one side of the withhold and of its wording."""
+        members = ACP_BACKENDS_MEMBER_DISPATCH | ACP_BACKENDS_MEMBER_PANEL
+        assert _CLIENT_COMPOSED
+        assert members - set(_CLIENT_COMPOSED) <= ACP_BACKENDS_ACP_RUNTIME
+
+    @pytest.mark.parametrize("backend", _CLIENT_COMPOSED)
+    def test_the_append_withholds_on_every_client_composed_backend(self, backend):
+        stub = _ClientStub()
+        stub.backend = backend
+        stub._spec_zero_tools = True
+        assert AcpClient._append_member_dispatch_server(stub, _base_servers()) == _base_servers()
+        assert stub._member_dispatch_mounted is False
+
+    @pytest.mark.parametrize("backend", sorted(set(_CLIENT_COMPOSED) - {ACP_BACKEND_CLAUDE}))
+    def test_the_resolver_mounts_nothing_for_a_bot_chat(self, agents_dir, tmp_path, backend):
+        """claude's resolver, with its seeded surface and the sent ``session/new``, is
+        pinned in ``test_claude_zero_tools.py``."""
+        (agents_dir / "chat-only.json").write_text(
+            json.dumps({"name": "chat-only", "tools": [], "mcpServers": {}}), encoding="utf-8"
+        )
+        client = _deepseek._client(tmp_path, MEMBER_KEY, backend)
+        client._agent = "chat-only"
+        assert client._resolve_session_mcp_servers() == []
+        assert client.member_dispatch_mounted is False
+        client._agent = "kirocrew"
+        names = {e["name"] for e in client._resolve_session_mcp_servers()}
+        assert {MEMBER_DISPATCH_SERVER, MEMBER_PANEL_SERVER} <= names
+        assert client.member_dispatch_mounted is True
+
+
 class TestRuntimeMemberThreading:
     """The member flag must reach the KAS projection through the runtime."""
 
@@ -844,7 +891,9 @@ class TestRuntimeMemberThreading:
         import kiro_crew.mcp_gateway.session_servers as session_servers_mod
 
         monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: Path("/agents"))
-        monkeypatch.setattr(kas_agents_mod, "load_agent_spec", lambda _dir, agent: {"name": agent})
+        monkeypatch.setattr(
+            kas_agents_mod, "load_agent_spec", lambda _dir, agent, **_kw: {"name": agent}
+        )
         monkeypatch.setattr(
             session_servers_mod, "injection_server_names", lambda _o, _a: frozenset()
         )
@@ -866,6 +915,8 @@ class TestRuntimeMemberThreading:
             governance_app=None,
             scope_muted=None,
             prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append(member_dispatch)
             return [{"id": agent}]
@@ -928,7 +979,9 @@ class TestMemberServerJoinsSubtraction:
         import kiro_crew.mcp_gateway.session_servers as session_servers_mod
 
         monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: Path("/agents"))
-        monkeypatch.setattr(kas_agents_mod, "load_agent_spec", lambda _dir, agent: {"name": agent})
+        monkeypatch.setattr(
+            kas_agents_mod, "load_agent_spec", lambda _dir, agent, **_kw: {"name": agent}
+        )
         monkeypatch.setattr(
             session_servers_mod, "injection_server_names", lambda _o, _a: frozenset()
         )
@@ -951,6 +1004,8 @@ class TestMemberServerJoinsSubtraction:
             governance_app=None,
             scope_muted=None,
             prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append(frozenset(stub_server_names))
             return [{"id": agent}]
@@ -974,7 +1029,9 @@ class TestMemberServerJoinsSubtraction:
         import kiro_crew.mcp_gateway.session_servers as session_servers_mod
 
         monkeypatch.setattr(paths_mod, "kiro_agents_dir", lambda: Path("/agents"))
-        monkeypatch.setattr(kas_agents_mod, "load_agent_spec", lambda _dir, agent: {"name": agent})
+        monkeypatch.setattr(
+            kas_agents_mod, "load_agent_spec", lambda _dir, agent, **_kw: {"name": agent}
+        )
         monkeypatch.setattr(
             session_servers_mod, "injection_server_names", lambda _o, _a: frozenset()
         )
@@ -997,6 +1054,8 @@ class TestMemberServerJoinsSubtraction:
             governance_app=None,
             scope_muted=None,
             prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append(frozenset(stub_server_names))
             return [{"id": agent}]

@@ -683,29 +683,37 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
     answers = getattr(gw_cfg, "cwd_use", None) or {}
     bindings = getattr(gw_cfg, "cwd_use_launch", None) or {}
     observed_roots = frozenset(n for n in observed if folder_use.asks_for_roots(observed, n))
+    folder_kept = declarations.folder_users(stub_set, folder_free, answers, bindings)
     roots_excluded = declarations.per_chat(
         rows.keys(), observed_roots, folder_free, answers, bindings
     )
+    # Kept per chat by the rewriter on every start, like a roots request, but
+    # reported apart from ``cwd_roots``: no folder answer changes it, so the
+    # row must not offer one.
+    labelled = declarations.labelled_among(rows.keys())
 
     result: list[dict[str, Any]] = []
     for name in sorted(rows):
         row = rows[name]
         is_stdio = row["transport"] == "stdio"
         denylisted = name in UNPOOLABLE_SERVERS
-        # Separated on purpose: ``can_stub`` is a property of the server (is
-        # there a stdio pipe, is it denylisted) while ``stub`` is the
-        # operator's choice. The UI needs both — one disables the control, the
-        # other sets it — and collapsing them would make an unstubbable server
-        # look like one the operator declined.
+        # Separated on purpose: ``can_stub`` is a property of the server (a
+        # stdio pipe, not denylisted, not asking roots, not session-labelled;
+        # the ``cwd_roots`` and ``session_label`` fields name which) while
+        # ``stub`` is the operator's choice. The UI needs both — one disables
+        # the control, the other sets it — and collapsing them would make an
+        # unstubbable server look like one the operator declined.
         asked_roots = name in roots_excluded
         answer = folder_use.effective_answer(name, answers, bindings, declarations.launch(name))
-        can_stub = is_stdio and not denylisted and not asked_roots
+        can_stub = is_stdio and not denylisted and not asked_roots and name not in labelled
         # ``stub_servers`` is the only thing that produces a stub, so it is the
         # only thing this row may report. ``entry_poolable`` is still returned
         # below as information — a spec-level ``poolable: true`` does not opt a
         # server in, and reading it as "stubbed" here would make the row claim a stub
         # the broker has not created.
-        stubbed = can_stub and name in stub_set
+        # A launch that names the chat's folder runs per chat whatever the share
+        # list says (the rewriter's ``folder_users``), so the row says so.
+        stubbed = can_stub and name in stub_set and name not in folder_kept
         # Whether stubbing this server could actually produce a SHARED backend.
         # The rewriter leaves an env-declaring entry unwrapped when the pooled
         # spawn would withhold a declared key (every key with
@@ -766,9 +774,13 @@ async def api_mcp_gateway_servers(request: web.Request) -> web.Response:
                     folder_free,
                     answer,
                     asked_roots=folder_use.roots_observed(name, observed_roots),
+                    launch_free=declarations.launch_free(name),
                 )
                 is not None,
                 "cwd_roots": asked_roots,
+                # The session-label opt-in keeps it per chat on every start; no
+                # folder answer changes that.
+                "session_label": name in labelled,
                 "entry_poolable": row["entry_poolable"],
                 "pooling_blocked_by_env": pooling_blocked,
                 "pooling_blocked_by_env_when_shared": nothing_shared,

@@ -182,7 +182,11 @@ def test_a_contributor_without_the_method_contributes_nothing(cfg, caplog) -> No
     _with(_Legacy(), cfg)
     with caplog.at_level("WARNING", logger="kiro_crew.dashboard.server"):
         assert _mixed_internal_api_paths() == _MIXED_INTERNAL_API_PATHS
-    assert not [r for r in caplog.records if r.levelname in ("WARNING", "ERROR")]
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.dashboard.server" and r.levelname in ("WARNING", "ERROR")
+    ]
 
 
 def test_a_raising_contributor_does_warn(cfg, caplog) -> None:

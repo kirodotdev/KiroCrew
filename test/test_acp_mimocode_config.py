@@ -641,7 +641,7 @@ def test_an_unusable_ambient_value_yields_the_seed_alone(
         }
     else:
         assert seed == {"memory": {"disable_write": True}, "permission": "ask"}
-    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    warnings = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.acp.client"]
     assert warnings == [
         f"MIMOCODE_CONFIG_CONTENT {logged}, so this session's harness config carries "
         "only Crew's permission routing."
@@ -656,7 +656,7 @@ def test_no_ambient_value_is_merged_silently(monkeypatch, caplog, ambient) -> No
     with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
         seed = json.loads(mimocode_mod._mimocode_routing_config(ACP_BACKEND_MIMOCODE))
     assert seed == {"memory": {"disable_write": True}, "permission": "ask"}
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [r for r in caplog.records if r.name == "kiro_crew.acp.client"]
 
 
 def test_an_ambient_permission_is_replaced_and_its_other_keys_kept(monkeypatch) -> None:

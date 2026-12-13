@@ -72,7 +72,55 @@ async def test_failed_cron_cleanup_does_not_report_a_successful_revoke(
         async with _client() as client:
             resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
             assert resp.status == 200, await resp.text()
-            assert (await resp.json())["disabled"] is True
+            body = await resp.json()
+            assert body["disabled"] is True
+            # The success note is a finished step, not a warning on the revoke.
+            assert body["warnings"] == []
+    assert _APP not in _stored(home).get("apps_trusted", [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("job_cleanup", "expected_warnings"),
+    [
+        pytest.param(
+            "partial: removed 2, 1 worker(s) still running",
+            ["job cleanup incomplete: partial: removed 2, 1 worker(s) still running"],
+            id="workers-still-running",
+        ),
+        pytest.param(
+            "failed: run records may remain",
+            ["job cleanup incomplete: failed: run records may remain"],
+            id="store-unreadable",
+        ),
+        pytest.param("removed 3 run record(s)", [], id="clean"),
+    ],
+)
+async def test_unfinished_job_cleanup_reaches_the_revoke_response(
+    home: Path, tmp_path: Path, mock_sel, job_cleanup: str, expected_warnings: list[str]
+):
+    # ``on_app_disable`` reports the durable-job cleanup as PROSE in ``job_cleanup``.
+    # An unfinished value rides on the revoke's 200 as a warning the operator can
+    # read; whether it should refuse the revocation instead is not decided here,
+    # so the grant still goes.
+    import kiro_crew.apps.teardown as appteardown
+
+    async def _jobs(name: str, record: dict, **_kw: object) -> dict:
+        return {"cron_cleanup": "removed 1 job(s)", "job_cleanup": job_cleanup}
+
+    _install(tmp_path, _APP, enabled=True)
+    with (
+        patch.object(appteardown, "on_app_disable", _jobs),
+        patch.object(appteardown, "stop_app_backend", lambda name: True),
+        patch.object(appteardown, "deregister_app", lambda name: None),
+    ):
+        async with _client() as client:
+            assert (await client.post(f"/api/security/trusted-apps/{_APP}")).status == 200
+            resp = await client.delete(f"/api/security/trusted-apps/{_APP}")
+            assert resp.status == 200, await resp.text()
+            body = await resp.json()
+            assert body["disabled"] is True
+            assert body["warnings"] == expected_warnings
     assert _APP not in _stored(home).get("apps_trusted", [])
 
 

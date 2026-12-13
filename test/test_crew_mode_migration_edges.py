@@ -64,6 +64,7 @@ class _State:
     def __init__(self, *slots: Any) -> None:
         self._slots = {s.key: s for s in slots}
         self.notices: list[tuple[str, str, str]] = []
+        self.copies: list[Any] = []
         self.conversation_log = None
         self._background_tasks: set[Any] = set()
         # The dashboard's start-up restore ran and finished.
@@ -73,8 +74,9 @@ class _State:
     def push_slots_update(self) -> None:
         pass
 
-    def notify(self, category: str, title: str, body: str) -> None:
+    def notify(self, category: str, title: str, body: str, *, i18n: Any = None) -> None:
         self.notices.append((category, title, body))
+        self.copies.append(i18n)
 
 
 def _answer(code: str | None, status: int = 409):
@@ -160,6 +162,14 @@ async def test_E1_a_permanent_refusal_never_advances_the_name_and_tells_the_pers
     assert switch.mig._failed == {"bad": "agent_choice_unavailable"}
     assert switch.mig.read_applied() == "kirocrew-conductor"
     assert len(state.notices) == 1 and "bad (agent_choice_unavailable)" in state.notices[0][2]
+    assert state.notices[0][1] == _mig.NOTE_COPY["crew_mode_chats_not_moved"][0]
+    # The bell renders the note in the dashboard's language from its copy id.
+    assert state.copies == [
+        {
+            "id": "crew_mode_chats_not_moved",
+            "params": {"target": "better-conductor", "names": "bad (agent_choice_unavailable)"},
+        }
+    ]
     # The idle loop does not hammer a permanent refusal, nor repeat the notice.
     n = len(switch.calls)
     await switch.mig.reconcile(state, retry_failed=False)
@@ -347,11 +357,89 @@ async def test_F3_a_template_installed_later_heals_without_a_config_edit(switch,
     state = _State(root)
     assert await switch.mig.reconcile(state) is None
     assert "until it is installed" in state.notices[0][2]
+    assert state.notices[0][1] == _mig.NOTE_COPY["crew_mode_agent_unusable"][0]
+    assert state.copies == [
+        {
+            "id": "crew_mode_agent_unusable",
+            "params": {
+                "configured": "new-conductor",
+                "why": "agent_not_found",
+                "fallback": "kirocrew-conductor",
+            },
+        }
+    ]
     # Installed now; the next idle tick checks the name again and moves the root.
     verdict["why"] = ""
     await switch.mig.reconcile(state, retry_failed=False)
     assert root.agent == "new-conductor"
     assert crew_mode.crew_mode_agent() == "new-conductor"
+
+
+def _reports(monkeypatch, caplog) -> Any:
+    """Count the unusable-name reports: ``(notices, audit rows, error lines)``."""
+    audits: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(_mig, "_audit", lambda *a, **k: audits.append(a))
+    caplog.set_level("ERROR", logger=_mig.__name__)
+
+    def count(state: _State) -> tuple[int, int, int]:
+        errors = [r for r in caplog.records if "cannot run Crew Mode" in r.getMessage()]
+        return len(state.notices), len(audits), len(errors)
+
+    return count
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "applied, configured",
+    [(None, crew_mode.DEFAULT_CREW_MODE_AGENT), ("kirocrew-conductor", "typo-conductr")],
+    ids=["the-default-with-nothing-applied", "a-mistyped-name"],
+)
+async def test_E6_an_unusable_name_is_reported_once_across_idle_ticks(
+    switch, monkeypatch, caplog, applied, configured
+):
+    # With nothing applied the shipped default is its own fallback, so
+    # ``crew_mode.set_unusable`` records nothing for it.
+    if applied is not None:
+        switch.mig.write_applied(applied)
+    _target(monkeypatch, configured)
+    monkeypatch.setattr(switch.mig, "_usable", lambda name: "agent_not_found")
+    count = _reports(monkeypatch, caplog)
+    state = _State(_slot("r"))
+    for _ in range(4):
+        assert await switch.mig.reconcile(state, retry_failed=False) is None
+    assert count(state) == (1, 1, 1)
+    assert switch.calls == []
+    assert switch.mig.read_applied() == applied
+    assert crew_mode.crew_mode_agent() == (applied or configured)
+
+
+@pytest.mark.asyncio
+async def test_E6_a_name_that_heals_and_breaks_again_or_another_name_is_reported_again(
+    switch, monkeypatch, caplog
+):
+    switch.mig.write_applied("kirocrew-conductor")
+    _target(monkeypatch, "new-conductor")
+    verdict = {"why": "agent_not_found"}
+    monkeypatch.setattr(switch.mig, "_usable", lambda name: verdict["why"])
+    count = _reports(monkeypatch, caplog)
+    # A busy root keeps the name unapplied after it heals, so it can break again.
+    state = _State(_slot("r", running=True))
+    for _ in range(2):
+        await switch.mig.reconcile(state, retry_failed=False)
+    assert count(state) == (1, 1, 1)
+    verdict["why"] = ""
+    await switch.mig.reconcile(state, retry_failed=False)
+    assert crew_mode.crew_mode_agent() == "new-conductor"
+    assert switch.mig.read_applied() == "kirocrew-conductor"
+    verdict["why"] = "agent_not_found"
+    for _ in range(2):
+        await switch.mig.reconcile(state, retry_failed=False)
+    assert count(state) == (2, 2, 2)
+    _target(monkeypatch, "other-conductor")
+    for _ in range(2):
+        await switch.mig.reconcile(state, retry_failed=False)
+    assert count(state) == (3, 3, 3)
+    assert "other-conductor" in state.notices[-1][2]
 
 
 def test_E6_usable_asks_the_template_namespace_and_refuses_an_unknown_template(monkeypatch):
@@ -378,6 +466,22 @@ def test_E6_usable_asks_the_template_namespace_and_refuses_an_unknown_template(m
     assert mig._usable("kirocrew-conductor") == ""
     assert asked and set(asked) == {"template"}
     assert mig._usable("../x") == "invalid_agent_name"
+
+
+@pytest.mark.parametrize("copy_id", sorted(_mig.NOTE_COPY))
+def test_the_stored_english_is_the_catalog_english(copy_id):
+    """The bell renders the copy id; the OS banner and the feed read the stored text."""
+    import json
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "website" / "src" / "i18n" / "locales"
+    copy = json.loads((root / "en.manual.json").read_text(encoding="utf-8"))
+    note = copy["components"]["notifications"]["systemNote"]
+    title, body = _mig.NOTE_COPY[copy_id]
+    assert note[f"{copy_id}_title"] == title
+    catalog = re.sub(r"\{\{(\w+)\}\}", r"{\1}", note[f"{copy_id}_body"])
+    assert catalog.replace("{productName}", "Kiro Crew") == body
 
 
 def test_E10_a_migration_switch_counts_no_turned_on():

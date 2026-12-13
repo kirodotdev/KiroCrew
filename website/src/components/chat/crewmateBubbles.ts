@@ -113,8 +113,9 @@ export function isCrewmateChatRow(m: ChatMessage): boolean {
   // A stop card records the person's own Stop press, so it stays drawn.
   if (m.role === 'system') return isStopCard(m)
   // Runtime notices belong to Sessions, not the conversation with a person
-  // (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md).
-  if (m.role === 'notice') return false
+  // (docs/decisions/2026-10-09-crewmate-chat-draws-messages-only.md). A
+  // pinned-memory notice is one too, though it is written as a card.
+  if (m.role === 'notice' || isPinnedMemoryNotice(m)) return false
   // The transient-5xx ladder writes its progress under the `error` role
   // (`meta.notice = transient_retrying | transient_resuming`). A pending link
   // is a runtime notice in all but role — the gateway has already re-queued
@@ -201,7 +202,7 @@ export function awaitingCrewmateReply(all: ChatMessage[], sendId: string | undef
   if (i < 0 || all[i].meta?.deliveryUnconfirmed) return false
   for (let j = i + 1; j < all.length; j += 1) {
     const m = all[j]
-    if (isPendingTransientNotice(m)) continue
+    if (isPendingTransientNotice(m) || isPinnedMemoryNotice(m)) continue
     if (m.role === 'assistant' || m.role === 'error' || m.role === CARD_ROW_ROLE || isStopCard(m)) return false
     if (m.role === 'permission' && !m.meta?.resolved) return false
   }
@@ -250,9 +251,21 @@ function chained(
  *  the card store's imports). */
 const CARD_ROW_ROLE = 'card'
 
+/** The pinned-memory changes the crewmate made on purpose. Drawn here like a
+ *  saved lesson: the person asked for the pin and needs to see it landed. */
+const PINNED_BY_CREWMATE: ReadonlySet<unknown> = new Set(['pinned', 'unpinned'])
+
+/** A pinned-memory notice (`chat_cards.pinned_memory_card` with a status other
+ *  than a pin or an unpin: a memory deleted, replaced or expired). It is the
+ *  runtime talking, so this chat treats it as a notice. */
+function isPinnedMemoryNotice(m: ChatMessage): boolean {
+  const card = m.meta?.card as { surface?: unknown; status?: unknown } | undefined
+  return m.role === CARD_ROW_ROLE && card?.surface === 'pinned' && !PINNED_BY_CREWMATE.has(card.status)
+}
+
 /** A row that belongs to the crewmate's run: its speech, or its own proposal. */
 function isRunMember(m: ChatMessage): boolean {
-  return isCrewmateSpeech(m) || m.role === CARD_ROW_ROLE
+  return isCrewmateSpeech(m) || (m.role === CARD_ROW_ROLE && !isPinnedMemoryNotice(m))
 }
 
 /** A completion envelope is a turn boundary WHATEVER role carries it: a
@@ -319,16 +332,40 @@ const CORNERS: Record<CrewmateRunPosition, string> = {
  *  theme already keeps readable on `--bg-hover`. In forced-colors mode the fill
  *  is taken away, so a border is drawn there and only there. The markdown's
  *  outermost first/last block margins are zeroed so the bubble's own padding is
- *  the whole inset. The width is `max-w-full`, not a `ch` cap: the bubble is a
- *  block and spans the content column the transcript row clamps to
- *  --mc-content-width, so Settings → Chat → Content Width governs it as it
- *  governs the user's bubble (#30200). Not `w-fit` like the user's bubble: a
- *  reply can be only a widget frame or a change card, which take no intrinsic
- *  width, and inside `w-fit` they collapse to a sliver. Inside a flex column
- *  with `items-start` (the typing bubble, the reply thread) the bubble still
- *  shrinks to its content. */
+ *  the whole inset. The width follows the user's bubble: `w-fit max-w-full`, so
+ *  a short reply hugs its text and a long one, a wide table or a long code
+ *  block grows to the content column the transcript row clamps to
+ *  --mc-content-width and wraps or scrolls there, and Settings → Chat →
+ *  Content Width caps it as it caps the user's bubble. Some blocks size
+ *  themselves to the box around them and have no width of their own to fit
+ *  to: a `<mcwidget>` frame and its streaming placeholder, a mermaid diagram
+ *  (drawn `width="100%"`) and its streaming placeholder, an outermost raw
+ *  `<svg>` with a percentage width, or with a viewBox, no width and no height
+ *  or a percentage one (marked by `rehypeMarkSvgWithoutWidth`, which first
+ *  removes any `data-fills-bubble` the message's own HTML carries; a nested
+ *  `<svg>` and KaTeX's own are never marked), and the `[GRILL:]` card, whose
+ *  fields grow with what is typed. Inside `w-fit` they collapse or widen as
+ *  they fill, so each carries `data-fills-bubble` and a bubble that holds one
+ *  spans the column (`has-[[data-fills-bubble]]:w-full`). The markdown widget
+ *  carries it too: every widget streams in as the placeholder, so without it
+ *  a markdown widget's bubble would shrink when the widget completes. So do
+ *  an excalidraw diagram, its failure box and its streaming placeholder: the
+ *  block is empty until its lazy renderer draws the scene, so without it the
+ *  bubble would collapse to a sliver, then jump to the diagram. So do a
+ *  PlantUML block, whose source gives way to the picture when the host's
+ *  render answers, and a link preview card with the paragraph it replaces
+ *  while the preview loads: without the mark the bubble would jump from the
+ *  source or the address to the picture or the card. So does a
+ *  warm brief's waiting cards block: inside `w-fit` its row of cards shrinks
+ *  toward the cards' 140px bases, so a short ask wraps that fits on one line
+ *  across the column. A finished brief has no waiting cards and fits its
+ *  text. A view the reader switches (the raw markdown, a card's Raw view) or
+ *  a card they open in place may change the width, as content that needs more
+ *  room does. A change card is its own row, never inside a bubble, and spans
+ *  the column on its own. No `ch` cap: it would stop every reply short of the
+ *  column whatever the setting says. */
 const BUBBLE_BASE =
-  'crewmate-bubble forced-colors:border px-3.5 py-1.5 max-w-full [&>.group>:first-child]:mt-0 [&>.group>:last-child]:mb-0'
+  'crewmate-bubble forced-colors:border px-3.5 py-1.5 w-fit max-w-full has-[[data-fills-bubble]]:w-full [&>.group>:first-child]:mt-0 [&>.group>:last-child]:mb-0'
 
 /** Classes for the crewmate's message bubble at `pos`. */
 export function crewmateBubbleClass(pos: CrewmateRunPosition): string {

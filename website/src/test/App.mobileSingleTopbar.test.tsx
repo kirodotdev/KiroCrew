@@ -20,11 +20,13 @@
  * ChatPage.mobileSingleTopbar.test.tsx) and renders whatever rail it is handed.
  */
 import { useLayoutEffect, useState } from 'react'
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { captureMockDefaults } from './mockDefaults'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useLocation } from 'react-router-dom'
 import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { renderWithProviders } from './helpers'
+import { LAZY_ROUTE_CHUNK } from './lazyRouteChunk'
 import App from '../App'
 import { api } from '../api/client'
 import { useMobileNavRail, useMobileRosterBar } from '../components/MobileNavRailContext'
@@ -124,6 +126,11 @@ const header = () => document.querySelector('header.topbar') as HTMLElement
 /** Ceiling for a wait behind App's React.lazy route boundary. */
 const LAZY_ROUTE = { timeout: 5000 }
 const flowChildren = (el: HTMLElement) => [...el.children].filter(c => !c.className.includes('absolute'))
+
+// Each test starts from these mocks' own answers: a cleared mock keeps the answer
+// an earlier test set, and the next test would read it.
+const restoreApiDefaults = captureMockDefaults(api)
+beforeEach(restoreApiDefaults)
 
 describe('phone chat page: one top bar', () => {
   it('renders the single-bar variant with the chat page portal targets and none of the old shell controls', async () => {
@@ -225,7 +232,7 @@ describe('phone chat page: one top bar', () => {
   it('keeps the logo -> nav drawer on other phone pages and still has three in-flow header cells', async () => {
     localStorage.setItem('mc-onboarded', '1')
     renderWithProviders(<App />, { route: '/settings' })
-    await screen.findByTestId('settings-page')
+    await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
     const h = header()
     expect(h).not.toHaveClass('topbar-single')
     expect(within(h).getByRole('button', { name: 'Open menu' })).toBeInTheDocument()
@@ -379,7 +386,7 @@ describe('phone chat page: one top bar', () => {
   it('shows a reconnecting strip under the bar while the socket is down, since the phone has no capsule dot', async () => {
     localStorage.setItem('mc-onboarded', '1')
     const { store } = renderWithProviders(<App />, { route: '/settings' })
-    await screen.findByTestId('settings-page')
+    await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
     // The page's first socket is still opening: nothing has failed yet (#34947).
     expect(screen.queryByTestId('mobile-offline-strip')).toBeNull()
     // Drive the transport state explicitly rather than resting on the store's
@@ -412,7 +419,7 @@ describe('phone chat page: one top bar', () => {
     vi.mocked(isAuthBannerShown).mockReturnValue(true)
     try {
       const { store } = renderWithProviders(<App />, { route: '/settings' })
-      await screen.findByTestId('settings-page')
+      await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
       // Same explicit transport state as above, or `connected` may already be
       // on and the absence below would prove nothing about the auth gate.
       act(() => { store.dispatch(sseDisconnected()) })
@@ -464,7 +471,7 @@ describe('phone chat page: one top bar', () => {
 
       // Every other phone page: the nav drawer has no account row either.
       renderWithProviders(<App />, { route: '/settings' })
-      await screen.findByTestId('settings-page')
+      await screen.findByTestId('settings-page', undefined, LAZY_ROUTE_CHUNK)
       fireEvent.click(within(header()).getByRole('button', { name: 'Open menu' }))
       const nav = await screen.findByRole('navigation', { name: 'Main navigation' })
       const row = await within(nav).findByRole('button', { name: 'Account & Settings' })

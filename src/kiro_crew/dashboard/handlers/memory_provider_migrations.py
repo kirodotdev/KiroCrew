@@ -348,6 +348,15 @@ async def _read_capped(request: web.Request, cap: int) -> bytes:
     return b"".join(chunks)
 
 
+def _listed(refused: list[str], cap: int) -> list[str]:
+    """The first *cap* refused lines, and how many more there were."""
+    hidden = len(refused) - cap
+    if hidden <= 0:
+        return refused
+    noun = "line is" if hidden == 1 else "lines are"
+    return refused[:cap] + [f"{hidden} more refused {noun} not listed"]
+
+
 async def api_memory_provider_import(request: web.Request) -> web.Response:
     """POST /api/memory/provider/import: a ``kirocrew-memory/1`` file, as a move job.
 
@@ -363,7 +372,7 @@ async def api_memory_provider_import(request: web.Request) -> web.Response:
     raw = await _read_capped(request, migration.MAX_IMPORT_BYTES)
     items, errors, warnings = await asyncio.to_thread(migration.parse_import, raw)
     if errors and not items:
-        return base._json_error("; ".join(errors[:5]), "invalid_import")
+        return base._json_error("; ".join(_listed(errors, 5)), "invalid_import")
     job = await asyncio.to_thread(
         lambda: migration.new_job(
             source=migration.file_source_id(raw),
@@ -376,7 +385,7 @@ async def api_memory_provider_import(request: web.Request) -> web.Response:
             caller=caller,
         )
     )
-    job.notes.extend(warnings + errors[:20])
+    job.notes.extend(warnings + _listed(errors, 20))
     base._audit(caller, "import", "allowed", resources=f"{job.id}:{provider_id}")
     migration.start(
         migration.run_job(

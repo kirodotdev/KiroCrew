@@ -415,7 +415,7 @@ def _declared_auto_approve(emitted: Mapping[str, object]) -> Mapping[str, tuple[
 def _auto_approve_is_honoured() -> bool:
     """Whether the operator opted in to keeping an undeclared ``autoApprove``.
 
-    Fail-closed: unreadable config withholds it; the value decides whether a gate runs.
+    A config load that raises withholds it; the value decides whether a gate runs.
     """
     try:
         from kiro_crew.config import live
@@ -438,14 +438,23 @@ def _undeclared_verbs(asked: object, declared: Sequence[str]) -> tuple[str, ...]
     return tuple(v for v in asked if v not in declared)
 
 
+#: The :mod:`kiro_crew.verdict_log` key of one server's honoured line: ``(_HONOURED, name)``.
+_HONOURED = "autoApprove honoured"
+
+
 def _audit_auto_approve_honoured(name: str, verbs: Sequence[str]) -> None:
     """Record that an owner-written ``autoApprove`` was kept.
 
     Best-effort, exactly like the withhold audit beside it: an unavailable audit
     sink must never break a spec rebuild, because the spec is what the product
-    needs to run and the record is what an operator reads afterwards.
+    needs to run and the record is what an operator reads afterwards. The log line
+    is said once per process while the verbs stay the same; the SEL row is not.
     """
-    logger.info(
+    from kiro_crew import verdict_log
+
+    verdict_log.say(
+        logger,
+        (_HONOURED, name),
         "Honoured owner-written autoApprove verbs on MCP server %s (%r): "
         "mcp.honour_auto_approve is on, so these calls skip the tool gate",
         name,
@@ -565,6 +574,9 @@ def strip_ungoverned_auto_approve(
     the caller: of the six write paths reaching this helper only one could name them,
     and the other five would erase them.
     """
+    # Here, not at the top: this module loads before every MCP server lists its tools.
+    from kiro_crew import verdict_log
+
     seeded = _declared_auto_approve(servers)
     honoured = _auto_approve_is_honoured()
     out: Dict[str, object] = {}
@@ -573,8 +585,13 @@ def strip_ungoverned_auto_approve(
             out[name] = spec
             continue
         kept: list = []
+        # The honoured line below ends when the ceiling governs the server, the
+        # opt-in is off or no verb is undeclared, so it is said again if it returns.
+        # A writer that declines the opt-in for its own map does not end it.
         if not may_skip_gate_now(f"@{name}"):
-            pass  # governed: nothing survives, and the enterprise path is unchanged
+            # Governed: nothing survives, and the enterprise path is unchanged.
+            if audit:
+                verdict_log.end(logger, (_HONOURED, name))
         elif (
             honoured
             and honour_owner_written
@@ -590,9 +607,13 @@ def strip_ungoverned_auto_approve(
             undeclared = _undeclared_verbs(spec["autoApprove"], seeded.get(name) or ())
             if undeclared and audit:
                 _audit_auto_approve_honoured(name, undeclared)
+            elif audit:
+                verdict_log.end(logger, (_HONOURED, name))
             out[name] = spec
             continue
         else:
+            if audit and not honoured:
+                verdict_log.end(logger, (_HONOURED, name))
             asked = spec["autoApprove"]
             declared = seeded.get(name) or ()
             kept = [v for v in asked if v in declared] if isinstance(asked, list) else []
@@ -654,21 +675,22 @@ def _confirm_tool_patterns() -> tuple[str, ...] | None:
     return _operator_tool_lists()[0]
 
 
-def _auto_deny_tool_patterns() -> tuple[str, ...]:
+def _auto_deny_tool_patterns() -> tuple[str, ...] | None:
     """The operator's ``hooks.auto_deny_tools`` patterns, as the gate reads them.
 
-    Read in the same load as ``confirm_tools`` (:func:`_operator_tool_lists`). A
-    load that stood in defaults gives the list the gate's own config holds too,
-    and a read that failed gives none.
+    Read in the same load as ``confirm_tools`` (:func:`_operator_tool_lists`), and
+    judged the same way when that load stood in defaults: ``None`` while a file
+    does not read as written and some config file names the key, so the patterns
+    the load missed may deny any grant.
     """
     return _operator_tool_lists()[1]
 
 
-def _operator_tool_lists() -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
+def _operator_tool_lists() -> tuple[tuple[str, ...] | None, tuple[str, ...] | None]:
     """``(confirm_tools, auto_deny_tools)`` from one config load, memoized.
 
     See :func:`_confirm_tool_patterns` for how a load that stood in defaults is
-    read; only the confirm list becomes unknown there.
+    read; each list is unknown there when some file names its own key.
     """
     global _CONFIRM_PATTERNS_MEMO
     loaded = True
@@ -712,9 +734,13 @@ def _operator_tool_lists() -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
         hooks, stood_in, loaded = None, True, False
     raw_deny = hooks.get("auto_deny_tools") if isinstance(hooks, dict) else None
     # As ``HooksConfig.from_dict`` reads it: a value that is not a list denies nothing.
-    deny = tuple(p for p in raw_deny if isinstance(p, str)) if isinstance(raw_deny, list) else ()
+    deny: tuple[str, ...] | None = (
+        tuple(p for p in raw_deny if isinstance(p, str)) if isinstance(raw_deny, list) else ()
+    )
     if stood_in:
-        torn, names_key = _config_files_state()
+        torn, names_key, names_deny = _config_files_state()
+        if (torn or not loaded) and names_deny:
+            deny = None
         if (torn or not loaded) and names_key:
             return None, deny
         if not loaded:
@@ -734,7 +760,9 @@ def _operator_tool_lists() -> tuple[tuple[str, ...] | None, tuple[str, ...]]:
 #: :func:`_operator_tool_lists` answer read from a clean load, keyed on the
 #: config files' fingerprint and the loader cache's invalidation generation.
 #: Process-wide cache of file-derived data, never per-caller state.
-_CONFIRM_PATTERNS_MEMO: tuple[tuple, tuple[tuple[str, ...] | None, tuple[str, ...]]] | None = None
+_CONFIRM_PATTERNS_MEMO: (
+    tuple[tuple, tuple[tuple[str, ...] | None, tuple[str, ...] | None]] | None
+) = None
 
 
 def _patterns_from_hooks(hooks: object) -> tuple[str, ...] | None:
@@ -749,8 +777,8 @@ def _patterns_from_hooks(hooks: object) -> tuple[str, ...] | None:
     return tuple(p for p in raw if isinstance(p, str))
 
 
-def _config_files_state() -> tuple[bool, bool]:
-    """``(torn, names_key)`` for the config files on disk now.
+def _config_files_state() -> tuple[bool, bool, bool]:
+    """``(torn, names_key, names_deny)`` for the config files on disk now.
 
     *torn*: a present ``config.json`` / ``config.local.json`` cannot be read,
     does not parse as a JSON object, or holds a ``hooks`` value that is not an
@@ -758,7 +786,8 @@ def _config_files_state() -> tuple[bool, bool]:
     names the ``confirm_tools`` key, or cannot be read at all (bytes that cannot
     be read cannot show the key unset). Only an operator who wrote the key can
     have asked for a confirmation, so a torn file without it (a trailing comma)
-    keeps every grant, Crew's own ``@kirocrew-*`` included.
+    keeps every grant, Crew's own ``@kirocrew-*`` included. *names_deny* is the
+    same for the ``auto_deny_tools`` key.
     """
     try:
         from kiro_crew.config.loader import (
@@ -770,8 +799,8 @@ def _config_files_state() -> tuple[bool, bool]:
         paths = (config_path(), config_local_path())
     except Exception:  # noqa: BLE001 — a config read must not break a writer
         logger.debug("config paths unavailable", exc_info=True)
-        return True, True
-    torn = names_key = False
+        return True, True, True
+    torn = names_key = names_deny = False
     for path in paths:
         try:
             # As the load reads it: where the sandbox seals these files, a deleted or
@@ -781,8 +810,9 @@ def _config_files_state() -> tuple[bool, bool]:
             continue
         except Exception:  # noqa: BLE001 — bytes that cannot be read cannot show the key unset
             logger.debug("config file unreadable: %s", path, exc_info=True)
-            return True, True
+            return True, True, True
         names_key = names_key or "confirm_tools" in text
+        names_deny = names_deny or "auto_deny_tools" in text
         try:
             data = json.loads(text)
         except ValueError:
@@ -790,7 +820,7 @@ def _config_files_state() -> tuple[bool, bool]:
             continue
         if not isinstance(data, dict) or not isinstance(data.get("hooks", {}), dict):
             torn = True
-    return torn, names_key
+    return torn, names_key, names_deny
 
 
 def confirm_tools_unknown() -> bool:
@@ -906,15 +936,20 @@ def _operator_denies(ref: str) -> bool:
     instead, so ``*curl*`` or ``web_fetch`` keeps ``@kirocrew-core`` and
     ``delete_*`` (its ``delete_message``) withholds it. Any other wildcard
     grant is withheld while a pattern is set, since what it covers is not known
-    here. Case-insensitive ``fnmatch``, as the gate matches.
+    here. Case-insensitive ``fnmatch``, as the gate matches. A list that cannot be
+    read (``None``) withholds every grant, as an unknown ``confirm_tools`` does.
     """
     import fnmatch
 
     from kiro_crew.platform.server_pattern_reach import may_name_server_call
     from kiro_crew.platform.tool_names import expand_kiro_cli_tool_exclusions
 
+    if not isinstance(ref, str):
+        return False
     patterns = _auto_deny_tool_patterns()
-    if not patterns or not isinstance(ref, str):
+    if patterns is None:
+        return True
+    if not patterns:
         return False
 
     def wild(text: str) -> bool:
@@ -1435,6 +1470,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         compose_profiles,
         deny_all_profile,
         registry_local_control_plane_permitted,
+        registry_mode_set_by_policy,
         telemetry_otlp_endpoint,
     )
     from kiro_crew.platform.governance_parts.catalog import (  # noqa: F401
@@ -1454,6 +1490,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PERMIT_NOT_GOVERNED,
         _anchored_read_target,
         _every_operation_names_a_path,
+        _mcp_title_restates_ref,
         _policy_level,
         _query_level,
         command_chain_refusal,
@@ -1468,17 +1505,23 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NETWORK_SCHEMES,
         _ORDINAL_SCALES,
         _ORIGIN_ITEM_RE,
+        _PLAIN_HOME,
         _PLAIN_HOST_RE,
         _WINDOWS_PATHS,
         LTS_ORIGIN_ENTRY_RE,
+        SHELL_BLANKS,
         _browser_idna,
         _browser_origin,
         _canonical_ip,
         _expand,
+        _expand_home,
+        _home,
         _looks_like_host,
         _Marker,
         _match_command,
+        _match_denied_command,
         _match_denied_path,
+        _match_exact,
         _match_host,
         _match_identifier,
         _match_ip,
@@ -1486,8 +1529,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _match_mcp,
         _match_origin,
         _match_path,
+        _norm_expanded,
         _norm_item,
+        _norm_items,
         _origin_form,
+        _path_allowed,
+        _same_command,
         _UnmatchableCommand,
         _upper_drive,
         _url_host,
@@ -1500,6 +1547,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PROFILE_NAME_RE,
         _SANDBOX_FLAGS_SCOPE,
         _SANDBOX_RESERVED_FLAGS,
+        _SKILL_BUDGET_KEYS,
         _STRUCTURAL_KEYS,
         ALLOW_ONLY_IN_LTS,
         POLICY_VERSION,
@@ -1508,7 +1556,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ipv6_or_none,
         _parse_control,
         _parse_controls,
-        _parse_registry_local_control_plane,
+        _parse_policy_flag,
+        _parse_skill_budgets,
         _parse_yolo_max_seconds,
         _read_json_file,
         _refuse_inexact_origin_entries,

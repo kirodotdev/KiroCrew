@@ -120,10 +120,13 @@ def runtime_hop_verdict(info: Any, exc: BaseException, *, shutting_down: bool) -
     too); no stop, reap or shutdown; and an enabled
     block whose ``triggers`` hold the verdict and whose chain has a member after
     this backend. Synchronous: the config read is the fingerprint-checked cache
-    ``_should_use_session_sharing`` reads too.
+    ``_should_use_session_sharing`` reads too. A run that requires a harness
+    guarantee (``info.require``) never hops: the chain is not consulted for it.
     """
     from kiro_crew.agent_sdk.drivers.acp_vocab import is_unpinned_pick
 
+    if getattr(info, "require", ()):
+        return None
     verdict = runtime_verdict(exc)
     if verdict is None or info.backend is None:
         return None
@@ -165,11 +168,12 @@ def can_start(state: Any) -> bool:
 
     Installed (or not provably missing: an ``unknown`` probe does not block) and
     not installed after the gateway cached its absence (``restart_required``).
-    The spawn endpoint and the run-time hop read availability through this one rule.
+    The spawn endpoint and the run-time hop read availability through this one rule,
+    which lives in ``agent_sdk.backend_install.startable_now``.
     """
-    from kiro_crew.agent_sdk.backend_install import MISSING
+    from kiro_crew.agent_sdk.backend_install import startable_now
 
-    return bool(state.installed != MISSING and not state.restart_required)
+    return startable_now(state)
 
 
 def _available_backends() -> list[str]:
@@ -188,8 +192,11 @@ async def take_runtime_hop(info: Any, manager: Any) -> None:
     ``info.backend`` becomes the new backend, which is what the respawned run
     starts on and what a continuation later reads, and ``info.failover_from``
     keeps the backend the caller asked for (the FIRST one, across several hops),
-    so ``spawn_status`` and ``spawn_list`` say where the work went. The run's
-    ``state.json`` ``backend`` is written FIRST, through the run's own off-loop
+    so ``spawn_status`` and ``spawn_list`` say where the work went.
+    ``info.resolved_model`` is cleared in the same step, because the model the
+    refused attempt served belongs to the refused backend; the successor's spawn
+    read or first text chunk fills in the one it serves. The run's ``state.json``
+    ``backend`` and ``resolved_model`` are written FIRST, through the run's own off-loop
     writer, so a continuation after a restart resumes on the harness that holds
     the conversation; a write that did not land ends the recovery instead. The raise names the members tried; the recovery's failure
     path records it.
@@ -206,10 +213,14 @@ async def take_runtime_hop(info: Any, manager: Any) -> None:
         )
     # Persist before publishing: a continuation after a restart reads
     # ``state.json`` ``backend``, so a hop the record does not hold must not run.
-    if not await manager._write_state_off_loop(info, "failover backend", backend=hop):
+    # The model reads ``""`` (unknown) until the successor names its own.
+    if not await manager._write_state_off_loop(
+        info, "failover backend", backend=hop, resolved_model=""
+    ):
         raise RuntimeError(f"could not record the move to {backend_to_stored(hop)!r}")
     info.failover_from = info.failover_from or current
     info.backend = hop
+    info.resolved_model = ""
     logger.warning(
         "Subagent %s: %s on %r before any output; agent.acp_failover moved it to %r",
         info.id,

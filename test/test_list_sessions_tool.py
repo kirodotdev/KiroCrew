@@ -7,13 +7,34 @@ Companion to test_search_chat_history.py — same seeding/dispatch conventions
 
 from __future__ import annotations
 
+import json
 import os
+import sys
 from datetime import UTC, datetime
 
 import pytest
 
-from kiro_crew import mcp_core
+from kiro_crew import history_listing_memo, mcp_core
 from kiro_crew.history import ConversationLog
+
+#: The transcript opens under ``dir`` while it is set; see :func:`_counted_listing`.
+_opens: dict = {"dir": None, "count": 0}
+
+
+def _count_transcript_opens(event: str, args: tuple) -> None:
+    base = _opens["dir"]
+    if base is None or event != "open" or not args:
+        return
+    target = args[0]
+    if isinstance(target, (str, bytes, os.PathLike)):
+        path = os.fsdecode(target)
+        if path.startswith(base) and path.endswith(".jsonl"):
+            _opens["count"] += 1
+
+
+# An audit hook cannot be removed, so it is installed once and counts only while
+# ``_opens["dir"]`` names a directory.
+sys.addaudithook(_count_transcript_opens)
 
 
 @pytest.fixture(autouse=True)
@@ -74,8 +95,10 @@ class TestListSessionsTool:
         _seed_sessions(tmp_path)
 
         def _fake_post(path, body=None, *, timeout=30, session_key=None):
-            assert path == "/api/sessions/summarize"
             assert session_key == "dashboard:global-v1"
+            if path == "/api/sessions/history-access":
+                return {"ok": True}
+            assert path == "/api/sessions/summarize"
             # Return a summary only for chat-1 to prove per-key attach + fallback.
             return {"summaries": {"dashboard_chat-1": "Configuring the redis timeout"}}
 
@@ -91,6 +114,8 @@ class TestListSessionsTool:
 
         def _fake_post(path, body=None, *, timeout=30, session_key=None):
             assert session_key == "dashboard:global-v1"
+            if path == "/api/sessions/history-access":
+                return {"ok": True}
             return {"error": "backend unavailable"}
 
         monkeypatch.setattr(mcp_core, "_post", _fake_post)
@@ -103,12 +128,17 @@ class TestListSessionsTool:
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
         _seed_sessions(tmp_path)
 
-        def _boom(*a, **k):
-            raise AssertionError("_post must not be called when summarize is false")
+        posted: list[str] = []
 
-        monkeypatch.setattr(mcp_core, "_post", _boom)
+        def _record(path, *a, **k):
+            posted.append(path)
+            return {"ok": True}
+
+        monkeypatch.setattr(mcp_core, "_post", _record)
         out = mcp_core._call_tool_inner("list_sessions", {})
         assert "dashboard_chat-1" in out
+        # Only the history question; no summarize call.
+        assert posted == ["/api/sessions/history-access"]
 
     def test_workspace_scoping_excludes_other_workspace(self, tmp_path, monkeypatch):
         # list_sessions() rows omit `workspace`, so scoping MUST
@@ -156,3 +186,69 @@ class TestListSessionsTool:
         out = mcp_core._call_tool_inner("list_sessions", {})
         assert "last active 2030-01-02T03:04 UTC" in out
         assert "created 2030-01-02T03:04 UTC" in out
+
+
+class TestRepeatListingReads:
+    SESSIONS = 60
+    LIMIT = 20
+
+    @pytest.fixture
+    def sessions(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        # Each call below stands for a call made after the whole-listing memo expired.
+        monkeypatch.setattr(history_listing_memo, "TTL_SECS", 0.0)
+        base = tmp_path / "sessions"
+        base.mkdir(parents=True)
+        cl = ConversationLog(base_dir=base)
+        oldest = datetime(2020, 1, 1, tzinfo=UTC).timestamp()
+        for i in range(self.SESSIONS):
+            key = f"dashboard_chat-{i:03d}"
+            cl.append(key, "user", f"question number {i}")
+            cl.append(key, "assistant", "x" * 200)
+            os.utime(base / f"{key}.jsonl", (oldest + i, oldest + i))
+        return base
+
+    @classmethod
+    def _counted_listing(cls, base) -> tuple[str, int]:
+        _opens["dir"], _opens["count"] = os.fspath(base), 0
+        try:
+            out = mcp_core._call_tool_inner(
+                "list_sessions", {"limit": cls.LIMIT, "all_workspaces": True}
+            )
+        finally:
+            _opens["dir"] = None
+        return out, _opens["count"]
+
+    @staticmethod
+    def _keys(out: str) -> list[str]:
+        return [line.split("`")[1] for line in out.splitlines() if line.startswith("**")]
+
+    def test_a_repeat_listing_opens_no_unchanged_transcript(self, sessions):
+        first, opened_first = self._counted_listing(sessions)
+        second, opened_second = self._counted_listing(sessions)
+        third, opened_third = self._counted_listing(sessions)
+        assert opened_first >= self.SESSIONS
+        assert first == second == third
+        assert (opened_second, opened_third) == (0, 0)
+        scan = [row["key"] for row in ConversationLog(base_dir=sessions).list_sessions()]
+        assert self._keys(first) == scan[: self.LIMIT]
+
+    def test_another_writers_append_shows_on_the_next_listing(self, sessions):
+        before, _ = self._counted_listing(sessions)
+        oldest = "dashboard_chat-000"
+        assert oldest not in self._keys(before)
+        with open(sessions / f"{oldest}.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"role": "assistant", "content": "y" * 4000}) + "\n")
+        after, opened = self._counted_listing(sessions)
+        assert self._keys(after)[0] == oldest
+        assert opened == 1, "only the appended transcript is read again"
+        fresh = next(
+            row
+            for row in ConversationLog(base_dir=sessions).list_sessions()
+            if row["key"] == oldest
+        )
+        row_line = after.split(f"`{oldest}`", 1)[1].splitlines()[1]
+        size = os.stat(sessions / f"{oldest}.jsonl").st_size
+        assert fresh["size_bytes"] == size
+        assert f"transcript {size / 1000:.1f} KB" in row_line
+        assert "msgs" not in after

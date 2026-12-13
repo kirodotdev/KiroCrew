@@ -10,7 +10,6 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.agents import (
         _WINDOWS_RESERVED_NAMES,
-        CapabilityError,
         _read_agent_spec,
         _roster_mask,
         agent_spec_candidates,
@@ -213,12 +212,10 @@ def _rebind_crew_locked(
                     raise FileNotFoundError(new_target)
         if entry.get("kiro_agent") == new_target:
             return None
-        try:
-            require_unmanaged_template(entry.get("kiro_agent", ""))
-        except CapabilityError as exc:
-            if exc.code == "capabilities_editor_required" and exc.status == 409:
-                raise _StaleBinding() from None
-            raise
+        # A managed current template is refused by design, not a concurrent
+        # change: the refusal reaches the caller with its own code, never as
+        # a stale binding whose "reload and retry" could never succeed.
+        require_unmanaged_template(entry.get("kiro_agent", ""))
         # Checked INSIDE the critical section, like the staleness check: a
         # fork recording lineage after a handler's pre-validation must not
         # slip another crew's private copy into this binding.

@@ -11,8 +11,9 @@ These tests pin what is particular to this facade: every name the test trees pat
 through it reaches every module holding it; the owners are exactly the ``change_cards_*.py``
 siblings, loaded lowest layer first; the code the facade keeps stays bound on it; the
 names it serves from outside the family are visible to type checkers; the family logs
-under the facade's name; the moved classes keep the facade's module; and the facade
-still runs as ``python -m``.
+under the facade's name; the moved classes keep the facade's module; the facade
+still runs as ``python -m``; and no module outside the family imports an owner
+directly.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -276,3 +278,21 @@ def test_the_test_tree_walk_reaches_this_file() -> None:
     walked = {path.resolve() for path in _test_tree_files()}
     assert _THIS_FILE in walked
     assert source_corpus.repo_root() / "test" / "test_change_cards.py" in walked
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "dashboard/change_cards.py" in importers
+    assert importers - family == set()

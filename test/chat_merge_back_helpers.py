@@ -462,13 +462,14 @@ def _queued_merge_context(index: int) -> dict:
 
 
 def _restrict_parent_chain(chats, mode: str = "temporary") -> str:
-    """Restrict the parent's requested member of its real transcript chain."""
-    from kiro_crew import history as history_mod
+    """Restrict the parent's requested member of its real transcript chain.
 
+    A coroutine awaits ``asyncio.to_thread(_restrict_parent_chain, chats)``: the
+    write's rename gets no Windows retry on the event loop.
+    """
     log = chats.state.conversation_log
     parent_key = slot_history_key(chats.parent)
-    with history_mod.allow_on_loop_persist():
-        log.update_metadata(parent_key, {"memory_mode": mode})
+    log.update_metadata(parent_key, {"memory_mode": mode})
     assert log.get_metadata(parent_key)["memory_mode"] == mode
     return parent_key
 

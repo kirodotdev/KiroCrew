@@ -24,6 +24,15 @@ hosts exactly one session (:mod:`kiro_crew.loopback_peer`). It then runs the
 very stdio launch, session token included, that the element named. This module
 holds that table.
 
+The same site serves a second case, with no registry: an engine that refuses to
+start any stdio server because the organization requires Kiro's sandbox and that
+sandbox is not running (``@kiro/agent`` 0.66.135 and later). The start is then
+run once more with Crew's own servers as web entries on this site
+(``acp.mcp_reattempt.retried_over_loopback``), which the engine only connects
+to. A web entry carries its session token as :data:`TOKEN_HEADER`, so the site
+knows the session from the request and still requires the caller to be that
+session's engine.
+
 Recording a session is bookkeeping with no I/O, so it adds nothing to a session
 start. The process table is read in one place, :func:`candidate_pids`, which
 the site calls off the event loop.
@@ -33,7 +42,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -58,10 +67,26 @@ LOOPBACK_PORT = 5470
 LOOPBACK_HOST = "127.0.0.1"
 PATH_PREFIX = "/mcp/"
 
-#: The loopback names added to a KAS engine's ``NO_PROXY`` so the engine dials
-#: the site directly and the TCP peer is the engine itself, not a proxy.
-LOOPBACK_NO_PROXY: tuple[str, ...] = ("127.0.0.1", "localhost")
-NO_PROXY_KEYS: tuple[str, ...] = ("NO_PROXY", "no_proxy")
+#: What tells a registry-governed Kiro profile apart: the KAS start check's own
+#: failure with the mode off (``acp.session_handle_mcp._registry_filtered_message``).
+#: Every line that says how to turn the mode off locally carries it (the KAS chat
+#: notice, the projection's registry-mode warning, ``kirocrew doctor``), so no
+#: surface sends a governed user back to the start that check refuses. It sits
+#: outside the ACP layer so the doctor reads it without crossing the agent-SDK
+#: boundary.
+REGISTRY_GOVERNED_ANSWER = (
+    "Where KAS chats start, a chat started with registry mode off that fails at once, "
+    "naming Crew's servers as filtered by this account's MCP registry, is the host's "
+    "own answer that the profile is registry-governed, whatever the local sign-in "
+    "check says: registry mode belongs on there, and Crew's servers then run only "
+    "once the registry's catalog lists them (the enterprise MCP governance guide has "
+    "the entries)."
+)
+
+#: The request header a web entry carries its session token in. Not a secret on
+#: its own (the token also rides a stdio element's ``env``), so the site checks
+#: the caller's process as well.
+TOKEN_HEADER = "X-Kirocrew-Session-Token"
 
 
 def engine_resolves_session_pointers(version: str | None) -> bool:
@@ -151,7 +176,8 @@ class _Runtime:
 _TABLE: dict[int, _Runtime] = {}
 _LOCK = threading.Lock()
 #: Set while this gateway holds the loopback listener (the site sets and clears
-#: it). The site binds only where ``agent.mcp_registry_mode`` is declared.
+#: it). The site binds only where ``agent.mcp_registry_mode`` or the security
+#: policy's ``mcp_registry_mode`` declares registry mode.
 _LISTENING = threading.Event()
 
 
@@ -200,6 +226,7 @@ def register(
     start that did not finish. Any other record stays, and the engine then
     hosts two sessions and is refused (:func:`resolve`).
     """
+    global _NO_START_ID
     if not pid:
         return 0
     launches: dict[str, Launch] = {}
@@ -227,6 +254,19 @@ def register(
         )
     if not launches:
         return 0
+    if started is None:
+        # In-process and non-blocking on every platform, so safe on the loop.
+        started = platform_compat.get_process_start_id(pid)
+    if started is None:
+        # Without a start id a later process given the same pid (Windows reuses
+        # them quickly) would inherit this record, so nothing is recorded.
+        logger.warning(
+            "registry loopback: no start id for runtime pid %s; its Crew servers are not served",
+            pid,
+        )
+        _NO_START_ID = True
+        return 0
+    _NO_START_ID = False
     with _LOCK:
         runtime = _TABLE.get(pid)
         if runtime is None or runtime.started != started:
@@ -290,11 +330,15 @@ def forget(token: str = "", *, pid: int | None = None, session_id: str = "") -> 
 
 
 def _is_process(pid: int, started: str | None) -> bool:
-    """Whether *pid* is alive and is still the process that had start id *started*."""
-    if not platform_compat.pid_exists(pid):
+    """Whether *pid* is alive and is still the process that had start id *started*.
+
+    An unknown start id on either side answers False: a reused pid must never
+    pass for the process that was recorded.
+    """
+    if started is None or not platform_compat.pid_exists(pid):
         return False
     now = platform_compat.get_process_start_id(pid)
-    return started is None or now is None or started == now
+    return now is not None and started == now
 
 
 def candidate_pids() -> frozenset[int]:
@@ -322,6 +366,12 @@ def candidate_pids() -> frozenset[int]:
                 runtime.engine_started = platform_compat.get_process_start_id(engine)
         engines.add(runtime.engine or pid)
     return frozenset(engines)
+
+
+def recorded_engines() -> frozenset[int]:
+    """The engine pids the table holds now, read in memory with no process lookup."""
+    with _LOCK:
+        return frozenset(runtime.engine or pid for pid, runtime in _TABLE.items())
 
 
 def _sessions_of(pid: int) -> dict[str, _Session]:
@@ -361,8 +411,42 @@ def token_live(pid: int, token: str) -> bool:
         return token in _sessions_of(pid)
 
 
-def set_listening(held: bool) -> None:
-    """Record whether this gateway holds the loopback listener."""
+def resolve_token(pid: int, token: str, server: str) -> Launch | None:
+    """The launch *server* runs for the session of engine *pid* that *token* names.
+
+    For a web entry, whose request names its session: an engine process that
+    hosts several sessions is served, each by its own token. None when *pid*
+    does not host that session.
+    """
+    with _LOCK:
+        session = _sessions_of(pid).get(token)
+        return session.launches.get(server) if session else None
+
+
+#: Why the declared listener is not held, ``""`` while it is held or not declared.
+_REFUSAL = ""
+
+
+#: Whether the latest record was skipped because its runtime gave no start id.
+#: shortcut: one flag for the gateway, as with ``_REFUSAL``; key it by pid if a host
+#: is seen where only some engines lack a start id.
+_NO_START_ID = False
+
+
+def no_start_id() -> bool:
+    """Whether the latest session's Crew servers went unrecorded for want of a start id."""
+    return _NO_START_ID
+
+
+def listener_refusal() -> str:
+    """Why registry mode is declared but this gateway does not hold the listener."""
+    return _REFUSAL
+
+
+def set_listening(held: bool, refusal: str = "") -> None:
+    """Record whether this gateway holds the loopback listener, and why not when it failed."""
+    global _REFUSAL
+    _REFUSAL = "" if held else refusal
     if held and not _LISTENING.is_set():
         logger.info(
             "registry mode is declared and the loopback site is up; KAS sessions now "
@@ -378,25 +462,125 @@ def host_is_registry_governed() -> bool:
     """Whether this gateway serves Crew's servers to KAS under an MCP registry.
 
     True while it holds the loopback listener, which it binds at start only
-    where ``agent.mcp_registry_mode`` is declared. An in-memory flag: the sharing
+    where ``agent.mcp_registry_mode`` or the security policy's ``mcp_registry_mode``
+    declares registry mode. An in-memory flag: the sharing
     decisions that ask run on the event loop.
     """
     return _LISTENING.is_set()
 
 
-def with_loopback_no_proxy(env: MutableMapping[str, str]) -> None:
-    """Add the loopback names to both ``NO_PROXY`` spellings of *env*, in place."""
-    merged = ",".join(env.get(k, "") for k in NO_PROXY_KEYS)
-    entries = [e.strip() for e in merged.split(",") if e.strip()]
-    for name in LOOPBACK_NO_PROXY:
-        if name not in entries:
-            entries.append(name)
-    value = ",".join(dict.fromkeys(entries))
-    for key in NO_PROXY_KEYS:
-        env[key] = value
+# ── the organization's sandbox rule ──
+
+#: The value of each engine frame that, together, say the organization's sandbox
+#: rule is in force for a session and the engine's sandbox is not running. Rules
+#: the engine could not read report another ``policyState``.
+_RULE_FRAMES: Mapping[str, tuple[str, str]] = {
+    "_kiro/governance/state": ("policyState", "in-force"),
+    "_kiro/sandbox/status": ("status", "unavailable"),
+}
+#: Sessions whose frames are kept; the oldest goes first. A start reads its own
+#: within seconds of the frames, so only starts in flight need to fit.
+_RULE_SESSIONS_CAP = 64
+# session id -> frame method -> whether its latest frame carried the value above
+_RULE_SEEN: dict[str, dict[str, bool]] = {}
+
+
+def note_sandbox_frame(method: Any, params: Any) -> None:
+    """Keep what an engine frame says of its session's policy state or sandbox."""
+    want = _RULE_FRAMES.get(method) if isinstance(method, str) else None
+    if want is None or not isinstance(params, Mapping):
+        return
+    session_id = params.get("sessionId")
+    if not isinstance(session_id, str) or not session_id:
+        return
+    with _LOCK:
+        _RULE_SEEN.setdefault(session_id, {})[method] = params.get(want[0]) == want[1]
+        while len(_RULE_SEEN) > _RULE_SESSIONS_CAP:
+            del _RULE_SEEN[next(iter(_RULE_SEEN))]
+
+
+def sandbox_rule_refused(session_id: str, elements: Any, report_of: Callable[[], Any]) -> bool:
+    """Whether the engine refused *session_id*'s stdio servers of Crew's under the rule.
+
+    Read from the engine's data, never from an error's wording: its frames for
+    this session say the organization's rules are in force and its sandbox is
+    not running, and of the stdio servers of Crew's in *elements* at least one
+    has failed and none has started. The engine refuses them over several
+    status frames and the start fails at the first, so the rest may still read
+    as starting. *report_of* gives the session's ``McpSessionReport`` and is
+    asked only when the frames say so. False when the engine could not read the
+    rules, so that start stays stopped.
+
+    Only the elements :func:`web_entries` would replace count, so a start that
+    was already sent web entries is never refused a second time.
+    """
+    with _LOCK:
+        seen = _RULE_SEEN.pop(session_id, {})
+    if not all(seen.get(method) for method in _RULE_FRAMES):
+        return False
+    crew = {e["name"] for e in elements or () if _is_control_plane(e) and _token_of(e)}
+    if not crew:
+        return False
+    report = report_of()
+    failed = set(report.not_ready().get("failed", ()))
+    return bool(crew & failed) and crew <= failed | set(report.still_starting(sorted(crew)))
+
+
+def web_entries(
+    pid: int | None,
+    elements: list[dict[str, Any]],
+    cwd: str,
+    port: int,
+    session_id: str = "",
+    started: str | None = None,
+    channel_id: str = "",
+) -> list[dict[str, Any]]:
+    """*elements* with each stdio server of Crew's as a web entry on this gateway.
+
+    The entry names the loopback site at *port* and carries the element's
+    session token (:data:`TOKEN_HEADER`). The launch the site then runs for it
+    is recorded as :func:`register` records a pointer's, *channel_id* included. An element without a
+    token, and every server that is not Crew's, is kept as it is: the engine
+    still starts or refuses those itself.
+
+    *session_id* is the session a ``session/load`` restores. A new session is
+    recorded under its own token until the engine names it: a web entry's
+    request says which session it is, so one engine process may hold several
+    starts at once, and :func:`register` would replace an unnamed record.
+    shortcut: the record of a start that then fails stays until its runtime
+    exits; drop it from the start's failure arm if such records ever add up.
+    """
+    crew = [e for e in elements if _is_control_plane(e) and _token_of(e)]
+    if crew:
+        register(
+            pid,
+            mark_control_plane_pointers(crew),
+            cwd,
+            session_id or _token_of(crew[0]),
+            started,
+            channel_id,
+        )
+    sent = {id(e) for e in crew}
+    return [
+        (
+            {
+                "type": "http",
+                "name": e["name"],
+                "url": f"http://{LOOPBACK_HOST}:{port}{PATH_PREFIX}{e['name']}",
+                "headers": [{"name": TOKEN_HEADER, "value": _token_of(e)}],
+            }
+            if id(e) in sent
+            else e
+        )
+        for e in elements
+    ]
 
 
 def _reset_for_tests() -> None:
+    global _REFUSAL, _NO_START_ID
     with _LOCK:
         _TABLE.clear()
+        _RULE_SEEN.clear()
     _LISTENING.clear()
+    _REFUSAL = ""
+    _NO_START_ID = False

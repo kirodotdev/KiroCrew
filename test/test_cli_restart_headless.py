@@ -388,7 +388,7 @@ def test_the_home_lock_is_held_for_the_whole_gateway_run(monkeypatch, run_fails)
         patch("kiro_crew.cli.GatewayLock", lock_cls),
         patch("kiro_crew.cli_server._gateway"),
         patch("kiro_crew.cli.asyncio.run", side_effect=run),
-        patch("kiro_crew.cli.faulthandler.enable"),
+        patch("faulthandler.enable"),
     ):
         from kiro_crew.cli import main
 
@@ -525,7 +525,7 @@ def test_restart_timeout_names_the_served_surface(restart, holder, monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_dev_fleet_foreground_restart_keeps_headless(restart, holder, monkeypatch):
-    from kiro_crew.apps.builtins.dev_fleet.gateway_service import ForegroundBackend
+    from kiro_crew.service.gateway_backends import ForegroundBackend
 
     holder.argv = ["kirocrew", "gateway", "--headless"]
     monkeypatch.setattr(ForegroundBackend, "_usable_launcher", staticmethod(lambda path: path))

@@ -41,10 +41,9 @@ const app = (name, displayName, icon, enabled, origin = 'registry') => ({
 })
 
 const ENABLED = [
-  app('agent-worlds', 'Agent Worlds', 'Globe', true),
+  app('atlas', 'Atlas', 'Globe', true),
   app('research-lab', 'Research Lab', 'FlaskConical', true),
   app('aws-control', 'AWS Control', 'Cloud', true, 'builtin'),
-  app('code-review-sage', 'Code Review Sage', 'SearchCode', true),
   app('design-critique', 'Design Critique', 'PenTool', true),
   app('dev-fleet', 'Dev Fleet', 'Server', true),
   app('files', 'Files', 'Files', true, 'builtin'),

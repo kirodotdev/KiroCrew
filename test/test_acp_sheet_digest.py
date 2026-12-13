@@ -178,6 +178,26 @@ def test_a_semicolon_csv_is_read_as_columns(uploads, digest_on):
 
 
 @pytest.mark.parametrize(
+    ("name", "body", "rows"),
+    [
+        ("lf.csv", b"\nid,name\n1,apple\n2,pear\n", 2),
+        ("crlf_bom.csv", b"\xef\xbb\xbf\r\n\r\nid,name\r\n1,apple\r\n", 1),
+        ("semi.csv", b"\nid;name\n1;apple\n2;pear\n", 2),
+        ("tabs.tsv", b"\nid\tname\n1\tapple\n", 1),
+    ],
+)
+def test_blank_lines_before_the_header_keep_the_digest(uploads, digest_on, name, body, rows):
+    lines = _text(str(_stage(uploads, name, body))).split("\n")
+    assert f"{rows} data rows; 2 columns: id (integer), name (text)" in lines
+    assert "sample: 1 | apple" in lines
+
+
+def test_a_sheet_of_blank_lines_alone_adds_nothing(uploads, digest_on):
+    message = str(_stage(uploads, "blank.csv", b"\n\r\n\n"))
+    assert _text(message) == message
+
+
+@pytest.mark.parametrize(
     ("name", "body", "shape"),
     [
         ("quoted.csv", '"a;b",c\n1,2\n', "2 columns: a;b (integer), c (integer)"),

@@ -710,6 +710,13 @@ async def test_kas_readiness_delays_prompt_until_active_managed_tools(
 
         turn = asyncio.create_task(collect())
         try:
+            # ``external`` is ``failed`` in this session's first snapshot, before it
+            # was ever ``connecting``: a failure kept from another session, which
+            # the turn start re-attempts (``mcp_reattempt``) before the prompt.
+            reset = await wire.take(wire.sent)
+            assert reset["method"] == "_kiro/mcp/resetServer"
+            assert reset["params"]["serverName"] == "external"
+            _feed(wire.reader, {"id": reset["id"], "result": {"success": True}})
             request = await wire.take(wire.sent)
             assert request["method"] == "session/prompt"
             assert handle._queue.parked is False, "a running turn's queue must not drop frames"

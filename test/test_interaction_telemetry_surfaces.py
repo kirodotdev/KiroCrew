@@ -34,14 +34,14 @@ _REPORTING_SITES: dict[str, tuple[str, str | None]] = {
     "telegram/dispatch/turn_engine.py": ("_run_turn", "telegram"),
     "task_executor.py": ("execute_task", "task"),
     "messaging/dispatch.py": ("_run", None),
-    "slack/gateway_runtime/cron_turn.py": ("_cron_run_sequence", "cron"),
+    "slack/gateway_runtime/cron_turn.py": ("_cron_run_single", "cron"),
+    "slack/gateway_runtime/cron_turn_sequence.py": ("_cron_run_sequence", "cron"),
     "slack/gateway_runtime/heartbeat_turns.py": ("_heartbeat_task", "heartbeat"),
     "slack/gateway_runtime/runtime_charge.py": ("_inject_with_retry", "subagent_report"),
 }
 
 #: A second function in the same module that also reports a landed turn.
 _EXTRA_SITES: list[tuple[str, str, str | None]] = [
-    ("slack/gateway_runtime/cron_turn.py", "_cron_run_single", "cron"),
     # A prompt a Stop hook continues lands before the run ends.
     ("subagent_manager/run_turn.py", "_stream_with_transient_retry", "subagent"),
 ]

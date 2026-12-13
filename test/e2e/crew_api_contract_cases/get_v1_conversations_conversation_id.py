@@ -26,5 +26,25 @@ CASES = [
         "not_found",
         path={"conversation_id": "conv_" + "0" * 32},
     ),
-    Case("an app is refused while the route serves the owner alone", APP, 403, "owner_only"),
+    Case(
+        "an app reads a conversation of its own grant",
+        APP,
+        200,
+        path=lambda gateway: {"conversation_id": gateway.app_conversation()},
+        check=_holds_no_turn,
+    ),
+    Case(
+        "the owner's conversation is not found to an app",
+        APP,
+        404,
+        "not_found",
+        path=lambda gateway: {"conversation_id": gateway.conversation()},
+    ),
+    Case(
+        "an app's conversation is not found to the owner",
+        OWNER,
+        404,
+        "not_found",
+        path=lambda gateway: {"conversation_id": gateway.app_conversation()},
+    ),
 ]

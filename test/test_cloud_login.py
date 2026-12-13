@@ -316,6 +316,8 @@ class TestStartDeviceLogin:
         )
         opened = {}
         monkeypatch.setattr(login, "_browser_open_supported", lambda: True)
+        # A user's own lookup value keeps the faked opener in process on Windows too.
+        monkeypatch.setenv("NoDefaultCurrentDirectoryInExePath", "1")
         monkeypatch.setattr(login.webbrowser, "open", lambda u, **_k: opened.update(url=u))
         p = login.start_device_login("i-0abc", "dev", open_browser=True)
         assert p.code == "ABCD-9999"
@@ -494,20 +496,79 @@ class TestWaitUntilLoggedIn:
         monkeypatch.setattr(login, "is_logged_in", lambda *a, **k: False)
         assert login.wait_until_logged_in("i-0abc", "dev", attempts=3) is False
 
+    def test_stops_at_the_wall_clock_budget_however_slow_each_check(self, monkeypatch):
+        clock = [0.0]
+        checks: list[float] = []
+        pauses: list[float] = []
+
+        def slow_check(*_a, **_k):
+            checks.append(clock[0])
+            clock[0] += 8.0  # one remote check takes seconds of its own
+            return False
+
+        def sleep(secs):
+            assert secs > 0
+            pauses.append(secs)
+            clock[0] += secs
+
+        monkeypatch.setattr(login, "_now", lambda: clock[0])
+        monkeypatch.setattr(ssm, "_sleep", sleep)
+        monkeypatch.setattr(login, "is_logged_in", slow_check)
+        lefts: list[float] = []
+        assert login.wait_until_logged_in("i-0abc", "dev", on_wait=lefts.append) is False
+        assert clock[0] <= login.SIGNIN_WAIT_SECONDS + 8.0
+        assert all(start < login.SIGNIN_WAIT_SECONDS for start in checks)
+        assert len(checks) < login.SIGNIN_WAIT_ATTEMPTS
+        assert lefts == sorted(lefts, reverse=True) and lefts[0] == 142.0
+        assert all(p <= login.SIGNIN_POLL_SECONDS for p in pauses)
+
+    def test_no_check_starts_once_a_clipped_pause_reaches_the_deadline(self, monkeypatch):
+        clock = [0.0]
+        checks: list[float] = []
+        pauses: list[float] = []
+        check_time = login.SIGNIN_WAIT_SECONDS - 2.0
+
+        def check(*_a, **_k):
+            checks.append(clock[0])
+            clock[0] += check_time
+            return False
+
+        def sleep(secs):
+            assert secs > 0
+            pauses.append(secs)
+            clock[0] += secs
+
+        monkeypatch.setattr(login, "_now", lambda: clock[0])
+        monkeypatch.setattr(ssm, "_sleep", sleep)
+        monkeypatch.setattr(login, "is_logged_in", check)
+        # The check leaves 2 s, the pause is clipped to 2 s, no check starts at the deadline.
+        assert login.wait_until_logged_in("i-0abc", "dev") is False
+        assert (checks, pauses) == ([0.0], [2.0])
+        checks.clear()
+        pauses.clear()
+        clock[0] = 0.0
+        monkeypatch.setattr(login, "SIGNIN_WAIT_SECONDS", 0)
+        assert login.wait_until_logged_in("i-0abc", "dev") is False
+        assert (checks, pauses) == ([0.0], [])  # the first check always runs, then no pause
+
+    def test_limit_and_status_wording(self):
+        assert login.signin_wait_limit() == "about 2.5 min"
+        assert login.signin_wait_status(125.7) == "Waiting for sign-in approval… about 2:05 left"
+        assert login.signin_wait_status(-3) == "Waiting for sign-in approval… about 0:00 left"
+
 
 class TestIdentityProviderFlags:
-    """The --identity-provider, --license, and --region flags must be forwarded
-    to the kiro-cli login command on the remote instance."""
+    """The --identity-provider and --region flags must be forwarded to the
+    kiro-cli login command on the remote instance, and --license never is."""
 
     def test_device_login_command_appends_all_flags(self):
         cmd = login._device_login_command(
             replace_existing=False,
             identity_provider="https://d-1234567890.awsapps.com/start",
-            license_="pro",
             idp_region="us-east-1",
         )
         assert "--identity-provider https://d-1234567890.awsapps.com/start" in cmd
-        assert "--license pro" in cmd
+        assert "--license" not in cmd
         assert "--region us-east-1" in cmd
         # Flags appear on BOTH the stdbuf and the non-stdbuf branches.
         lines_with_login = [ln for ln in cmd.splitlines() if "login --use-device-flow" in ln]
@@ -536,20 +597,16 @@ class TestIdentityProviderFlags:
         as a single quoted token — never as executable shell syntax."""
         evil = "$(touch /tmp/pwned)"
         spaced = "https://idp.example.com/start page"
-        quoted = "pro'; touch /tmp/pwned; echo '"
         cmd = login._device_login_command(
             replace_existing=False,
             identity_provider=evil,
-            license_=quoted,
             idp_region=spaced,
         )
         # The raw (unquoted) interpolations must NOT appear.
         assert f"--identity-provider {evil}" not in cmd
-        assert f"--license {quoted}" not in cmd
         assert f"--region {spaced}" not in cmd
         # The shell-quoted forms must appear instead.
         assert f"--identity-provider {shlex.quote(evil)}" in cmd
-        assert f"--license {shlex.quote(quoted)}" in cmd
         assert f"--region {shlex.quote(spaced)}" in cmd
         # Each value round-trips through shell tokenization as ONE token equal
         # to the original string, on every launch branch.
@@ -559,7 +616,6 @@ class TestIdentityProviderFlags:
             tokens = shlex.split(line.strip().rstrip("&").strip())
             for flag, value in (
                 ("--identity-provider", evil),
-                ("--license", quoted),
                 ("--region", spaced),
             ):
                 idx = tokens.index(flag)
@@ -576,11 +632,9 @@ class TestIdentityProviderFlags:
     def test_resume_login_command_forwards_flags(self):
         cmd = login._resume_login_command(
             identity_provider="https://d-1234567890.awsapps.com/start",
-            license_="free",
             idp_region="eu-west-1",
         )
         assert "--identity-provider https://d-1234567890.awsapps.com/start" in cmd
-        assert "--license free" in cmd
         assert "--region eu-west-1" in cmd
 
     def test_start_device_login_passes_flags_to_command(self, monkeypatch):
@@ -608,7 +662,7 @@ class TestIdentityProviderFlags:
             ),
         )
         assert "--identity-provider https://d-test.awsapps.com/start" in captured["command"]
-        assert "--license pro" in captured["command"]
+        assert "--license" not in captured["command"]
         assert "--region us-east-1" in captured["command"]
 
     def test_callback_login_command_does_not_get_identity_flags(self):

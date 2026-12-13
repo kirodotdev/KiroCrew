@@ -132,6 +132,11 @@ case "$url" in
     ' "$FIXTURES/ci_runs.json" "$FIXTURES/green_runs.json" "$FIXTURES/codeql_pr_runs.json" "$cr"
     exit 0 ;;
   *"/actions/runs?event=dynamic"*)         cat "$FIXTURES/codeql_runs.json"; exit 0 ;;
+  *"/actions/runs/"*"/jobs"*)
+    # One run attempt's jobs, read for a red PR Policy run. No fixture is a
+    # job that never reached its Screenshot Evidence report step.
+    if [ -f "$FIXTURES/jobs.json" ]; then cat "$FIXTURES/jobs.json"; else echo '{"jobs":[]}'; fi
+    exit 0 ;;
   *"/actions/runs/"[0-9]*)
     # One run by id, read when the head_sha listing came back empty and the
     # head's check-runs name the run. run_<id>.json is the run object; no
@@ -1099,6 +1104,57 @@ class TestSameSecondRunCollapse:
                 "run_started_at": f"2026-08-11T{start}Z",
             }
             for run_id, conclusion, start in later
+        ]
+        (runner.fixtures / "ci_runs.json").write_text(_runs_json("ci.yml", runs))
+        proc, outputs = runner.evaluate()
+        assert proc.returncode == 0, proc.stderr
+        assert outputs["status_state"] == state
+
+    @pytest.mark.parametrize(
+        ("twins", "state"),
+        [
+            # The max-id run is cancelled while it waits for an earlier-started
+            # twin that runs on and decides the lane.
+            ([(400, "success", "00:01:55", "00:03:00", "a")], "success"),
+            ([(400, "failure", "00:01:55", "00:03:00", "a")], "failure"),
+            (
+                [
+                    (300, "success", "00:01:40", "00:01:45", "a"),
+                    (400, "failure", "00:01:55", "00:03:00", "a"),
+                ],
+                "failure",
+            ),
+            ([(400, "in_progress", "00:01:55", "00:03:00", "a")], "pending"),
+            # A twin that finished before the cancel: a cancelled re-run.
+            ([(400, "success", "00:01:50", "00:01:58", "a")], "failure"),
+            ([(400, "cancelled", "00:01:55", "00:03:00", "a")], "failure"),
+            # Another head's run never answers for this head.
+            ([(400, "success", "00:01:58", "00:03:00", "b")], "failure"),
+            ([(400, "success", "00:01:55", None, "a")], "failure"),
+        ],
+    )
+    def test_cancelled_max_id_yields_to_a_twin_in_flight_at_the_cancel(
+        self, runner: Runner, twins: list, state: str
+    ):
+        runs = [
+            {
+                "id": 500,
+                "head_sha": "a" * 40,
+                "status": "completed",
+                "conclusion": "cancelled",
+                "run_started_at": "2026-08-11T00:01:57Z",
+                "updated_at": "2026-08-11T00:01:59Z",
+            }
+        ] + [
+            {
+                "id": run_id,
+                "head_sha": sha * 40,
+                "status": "in_progress" if outcome == "in_progress" else "completed",
+                "conclusion": None if outcome == "in_progress" else outcome,
+                "run_started_at": f"2026-08-11T{start}Z",
+                "updated_at": updated and f"2026-08-11T{updated}Z",
+            }
+            for run_id, outcome, start, updated, sha in twins
         ]
         (runner.fixtures / "ci_runs.json").write_text(_runs_json("ci.yml", runs))
         proc, outputs = runner.evaluate()

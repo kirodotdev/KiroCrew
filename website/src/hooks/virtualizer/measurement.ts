@@ -480,12 +480,33 @@ export function useRowMeasurement<T>(ctx: {
       now - gestureScrollAtRef.current <= SCROLL_SETTLE_MS
     if (readerGesture) gestureScrollAtRef.current = now
     if (recordWidthRef.current !== null && el.clientWidth !== recordWidthRef.current && !readerGesture) return
-    recordWidthRef.current = el.clientWidth
     const foldTop = el.getBoundingClientRect().top
     const tops = liveTopRef.current
     const heights = seenHeightRef.current
-    for (const node of elIndexRef.current.keys()) {
-      const box = measureBorderBox(node as HTMLElement)
+    const live = liveHeightRef.current
+    const fired = firedAnchorRef.current
+    // Likewise a frame where a row at or above the reader's row (the fired
+    // row, else the first on record reaching below the fold) shows a height
+    // the observer has not delivered: a commit between frames re-wrapped it,
+    // and recorded, the coming fire would pay nothing. A row below the reader
+    // moves nothing they see, and a row that grows by appending (the streaming
+    // reply, undelivered in most frames) is credited nothing by the fire:
+    // freezing for either would hand a jump's travel to the fire.
+    const firedRow = fired && tops.has(fired.node) ? fired.node : null
+    const boxes = [...elIndexRef.current].sort((a, b) => a[1] - b[1])
+      .map(([node, idx]) => [node, measureBorderBox(node as HTMLElement), idx] as const)
+    if (!readerGesture) {
+      for (const [node, box, idx] of boxes) {
+        const delivered = live.get(node)
+        const appends = (idx === streamingIndexRef.current || idx === graceIndexRef.current) && !isRailSettling()
+        if (!appends && box.height > 0 && delivered !== undefined && box.height !== delivered) return
+        const top = tops.get(node)
+        const height = heights.get(node) ?? delivered
+        if (firedRow ? node === firedRow : top !== undefined && height !== undefined && top + height > 0) break
+      }
+    }
+    recordWidthRef.current = el.clientWidth
+    for (const [node, box] of boxes) {
       if (box.top !== null) tops.set(node, box.top - foldTop)
       if (box.height > 0) heights.set(node, box.height)
     }
@@ -498,7 +519,6 @@ export function useRowMeasurement<T>(ctx: {
     // the content below it, what the reader was reading, by its whole change.
     // A scroll that took the row off screen (a jump no reader input caused)
     // has left it, so the reader's row is chosen anew then too.
-    const fired = firedAnchorRef.current
     const firedTop = fired ? tops.get(fired.node) : undefined
     const firedHeight = fired ? heights.get(fired.node) : undefined
     const firedOnScreen = firedTop !== undefined && firedHeight !== undefined &&
@@ -509,7 +529,7 @@ export function useRowMeasurement<T>(ctx: {
       return
     }
     firedAnchorRef.current = null
-  }, [elIndexRef, firedAnchorRef, lastHardInputAtRef, measurementIndex])
+  }, [elIndexRef, firedAnchorRef, lastHardInputAtRef, measurementIndex, streamingIndexRef, graceIndexRef])
   const shiftRowTops = useCallback((delta: number) => {
     const tops = liveTopRef.current
     for (const [node, top] of tops) tops.set(node, top - delta)

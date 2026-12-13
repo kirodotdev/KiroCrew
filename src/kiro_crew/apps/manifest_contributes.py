@@ -20,6 +20,7 @@ from typing import Any
 
 from kiro_crew.apps.app_hosts import HOST_RE as _HOST_RE
 from kiro_crew.apps.app_hosts import host_list_errors, normalize_host
+from kiro_crew.apps.manifest_guide_targets import GuideTargetsConfig
 from kiro_crew.apps.manifest_memory_providers import MemoryProvidersConfig
 from kiro_crew.apps.manifest_session_create import SessionCreateItemsConfig
 
@@ -764,7 +765,17 @@ class LinkPreviewConfig:
             errors.append(f"{where}: id must be a storage-safe slug ({self.id!r})")
         if not self.entry:
             errors.append(f"{where}: missing entry")
-        errors.extend(host_list_errors(where, self.hosts, self.bad_hosts, None))
+        # A provider fires on its hosts' links, its text patterns, or both; with
+        # neither it would install clean and never fire.
+        errors.extend(
+            host_list_errors(
+                where,
+                self.hosts,
+                self.bad_hosts,
+                None,
+                required=not self.textPatterns and not self.bad_text_patterns,
+            )
+        )
         if self.bad_full_url:
             errors.append(f"{where}: fullUrl must be true or false")
         if self.bad_text_patterns:
@@ -1581,6 +1592,8 @@ class Contributes:
     sessionCreateItems: SessionCreateItemsConfig = field(  # noqa: N815
         default_factory=SessionCreateItemsConfig
     )
+    #: Controls on the app's page a guide may point at (``manifest_guide_targets``).
+    guideTargets: GuideTargetsConfig = field(default_factory=GuideTargetsConfig)  # noqa: N815
     #: MCP servers this app offers to a Bot's own chat (``kiro_crew.bot_chat_app_tools``):
     #: each ``{"agent", "server"}`` names a server one of the app's own agents declares.
     #: Nothing mounts from this alone: the owner approves the ``tools`` Bot scope and
@@ -1630,6 +1643,8 @@ class Contributes:
             d["memoryProviders"] = self.memoryProviders.to_list()
         if self.sessionCreateItems.items:
             d["sessionCreateItems"] = self.sessionCreateItems.to_list()
+        if self.guideTargets.items:
+            d["guideTargets"] = self.guideTargets.to_list()
         if self.botChatServers:
             d["botChatServers"] = [dict(s) for s in self.botChatServers]
         return d
@@ -1726,6 +1741,7 @@ class Contributes:
             dropped_file_menu_items=sum(1 for i in item_entries if not isinstance(i, dict)),
             memoryProviders=MemoryProvidersConfig.from_value(data.get("memoryProviders")),
             sessionCreateItems=SessionCreateItemsConfig.from_value(data.get("sessionCreateItems")),
+            guideTargets=GuideTargetsConfig.from_value(data.get("guideTargets")),
         )
 
     def validate(self) -> list[str]:
@@ -1757,11 +1773,9 @@ class Contributes:
                 "author is never told one was dropped"
             )
         if len(self.commands) > _MAX_COMMANDS_PER_APP:
-            # Mirrors the frontend's slice. The fourth of four bounds to be mirrored
-            # and the last one missed, which is the same failure the title cap had:
-            # the manifest installed clean and the launcher then dropped the overflow,
-            # so a thirty-command app lost ten rows with no error its author could see.
-            # A cap that only one side enforces is not a cap; it is a silent truncation.
+            # Mirrors the frontend's slice. A cap that only one side enforces is a
+            # silent truncation: the manifest installs clean and the launcher drops
+            # the overflow, with no error its author can see.
             errors.append(
                 f"contributes.commands: {len(self.commands)} commands exceeds the "
                 f"limit of {_MAX_COMMANDS_PER_APP}"
@@ -1926,6 +1940,7 @@ class Contributes:
                 "objects with non-empty string values"
             )
         errors.extend(self.sessionCreateItems.errors)
+        errors.extend(self.guideTargets.errors)
         return errors
 
     def _validate_selection_actions(self) -> list[str]:

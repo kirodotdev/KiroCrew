@@ -5,7 +5,7 @@
 // the same `limit` the Billing card divides by; it is not clamped at 100%; and
 // it is a dash, never "0%", when there is no allowance to divide by.
 //
-import { describe, it, expect, vi, afterEach, onTestFinished } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach, onTestFinished } from 'vitest'
 import { render, screen, waitFor, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { NormalizedUsage } from '../providers'
@@ -84,6 +84,7 @@ async function phoneLines(): Promise<string[]> {
   return within(table).getAllByRole('row').filter(r => r.hasAttribute('data-phone-line')).map(r => r.textContent ?? '')
 }
 
+beforeEach(() => { current = usage([], null) })
 afterEach(() => cleanup())
 
 describe('UsageTab Daily History credits columns (#3371)', () => {

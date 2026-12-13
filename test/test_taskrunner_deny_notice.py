@@ -86,7 +86,7 @@ class _Provider:
     def context_usage_pct(self) -> float:
         return self._pct.pop(0) if self._pct else 0.0
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.calls.append("steer")
         self.steered.append(message)
         return True
@@ -276,7 +276,7 @@ async def test_backend_without_steer_only_rejects(tmp_path):
 async def test_a_failing_steer_still_rejects(tmp_path):
     provider = _Provider()
 
-    async def _boom(message: str) -> bool:
+    async def _boom(message: str, *, origin: str = "user") -> bool:
         provider.calls.append("steer")
         raise RuntimeError("pipe closed")
 
@@ -295,7 +295,7 @@ async def test_audit_lands_before_the_steer(tmp_path, monkeypatch):
     monkeypatch.setattr(task_executor, "sel", lambda: fake_sel)
     provider = _Provider()
 
-    async def _steer(message: str) -> bool:
+    async def _steer(message: str, *, origin: str = "user") -> bool:
         order.append("steer")
         return True
 
@@ -327,7 +327,8 @@ async def test_the_notices_steer_acknowledgement_is_not_in_the_steps_result(tmp_
     provider = _AcknowledgingProvider()
     task = Task(index=1, title="T", description="d")
     ctx = _ctx(ToolHookResult(action=TOOL_ALLOW))
-    assert await _run_step(provider, ctx, tmp_path=tmp_path, task=task) is True
+    # The refused push fails the step; its result still records the answer.
+    assert await _run_step(provider, ctx, tmp_path=tmp_path, task=task) is False
     assert provider.calls == ["steer", "reject"], provider.calls
     assert task.result == "Checking. I could not push the branch."
 
@@ -382,6 +383,8 @@ class _Site:
 
 #: ``task_planner`` denies inline: audit, steer, reject at each site.
 _PLANNER_SITES = (
+    # The agent spec's own PreToolUse hooks, asked first.
+    _Site('"spec_hook_deny"', "host"),
     _Site('error="hook_deny"', "host"),
     _Site('error="no_hook_store"', "host"),
     # An organisation's web ``ask`` (``web_ask_rule``): decomposition has nobody to ask.

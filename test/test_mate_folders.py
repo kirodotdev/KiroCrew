@@ -95,6 +95,50 @@ def test_a_display_name_change_renames_the_home():
     assert next(f for f in state._folders if f["id"] == home)["name"] == "Scout"
 
 
+def _thread(
+    agent: str, store: str, *, mode: str = "member", title: str = "Radar", origin: str = "member"
+):
+    return SimpleNamespace(
+        key=f"chat-{agent}-{store}-{mode}-{origin}",
+        agent=agent,
+        mode=mode,
+        memory_store=store,
+        title=title,
+        _titled=True,
+        _title_origin=origin,
+        _title_low_signal=False,
+        _title_epoch=0,
+    )
+
+
+def test_a_display_name_change_retitles_only_that_mates_loaded_own_thread():
+    own = _thread("radar", "member-radar-0123")
+    other_mate = _thread("fixer", "member-fixer-4567")
+    # A legacy Bot on the shared store shares the store name, never the key.
+    shared_store_mate = _thread("scout", "member-radar-0123")
+    worker_chat = _thread("radar", "member-radar-0123", mode="", title="Worker run", origin="auto")
+    person_named = _thread("radar", "member-radar-0123", title="My radar", origin="user")
+    # A deleted Bot's thread stays loaded when one is recreated under its key.
+    predecessor = _thread("radar", "member-radar-old")
+    state = _FolderState()
+    slots = (own, other_mate, shared_store_mate, worker_chat, person_named, predecessor)
+    state._slots = {s.key: s for s in slots}
+    state.titles = []
+    state.push_slot_title = lambda key, title, full=True: state.titles.append((key, title))
+    state.push_slot_patch = lambda key, fields: None
+    state.push_slots_update = lambda: None
+
+    _run(mf.follow_display_name(state, "radar", "member-radar-0123", "Radar Scout"))
+
+    assert own.title == "Radar Scout"
+    assert state.titles == [(own.key, "Radar Scout")]
+    assert other_mate.title == "Radar"
+    assert shared_store_mate.title == "Radar"
+    assert worker_chat.title == "Worker run"
+    assert person_named.title == "My radar"
+    assert predecessor.title == "Radar"
+
+
 def test_rename_without_a_home_writes_nothing():
     state = _FolderState()
     _run(mf.rename_mate_home(state, PRINCIPAL, "Radar"))

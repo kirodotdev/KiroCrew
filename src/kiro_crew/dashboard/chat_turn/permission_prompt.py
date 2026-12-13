@@ -36,6 +36,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     format_approval_no_budget_card,
     format_approval_timeout_card,
 )
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, hook_tool_input
 from kiro_crew.safety_override import yolo_policy_permits
 from kiro_crew.security.readonly_bash import (
@@ -70,6 +71,7 @@ if TYPE_CHECKING:
         logger,
         pin_human_approval,
         post_linked_approval,
+        read_effective_agent,
         redact_credentials,
         redact_exfiltration_urls,
         sel,
@@ -84,6 +86,7 @@ if TYPE_CHECKING:
         _reject_invalid_tool,
         _steer_policy_notice,
     )
+    from kiro_crew.dashboard.chat_turn.recipient import slack_approval_withheld
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _audit_approve_refused,
         _deny_override_card_meta,
@@ -150,6 +153,13 @@ async def _on_permission_prompt(
                 else {"reason": "batch_rejection"}
             ),
         )
+        # A host-caused cascade's reject also carries Crew's own reason where the
+        # request takes one (KAS), so each member's tool result says "not the user".
+        _cascade_reject = (
+            host_reject_kwargs(event, _cascade_cause, cause=DENY_CAUSE_BATCH_CASCADE)
+            if _cascade_cause
+            else {}
+        )
         if _cascade_cause and not _batch_cascade_steered:
             # Host-caused cascade: the batch's originating decline
             # was an auto-decline (approval timeout, no budget,
@@ -177,6 +187,7 @@ async def _on_permission_prompt(
                 _cascade_cause,
                 [],
                 cause=DENY_CAUSE_BATCH_CASCADE,
+                reason_sent=bool(_cascade_reject),
             )
             turn._batch_cascade_steered = _batch_cascade_steered
         # User-originated cascade. When the
@@ -188,7 +199,10 @@ async def _on_permission_prompt(
         # Host-caused cascades are corrected by the
         # provenance-gated steer above.
         await _reject_attributed(
-            client, event.request_id, attribution="exempt: user-originated cascade"
+            client,
+            event.request_id,
+            attribution="exempt: user-originated cascade",
+            reason=_cascade_reject.get("reason", ""),
         )
         slot.append(
             "tool",
@@ -364,7 +378,16 @@ async def _on_permission_prompt(
         # Imported here: this body runs on the chat runner module's globals.
         from kiro_crew.dashboard import always_allow_tool
 
-        perm_meta.update(await asyncio.to_thread(always_allow_tool.card_fields, event))
+        # The agent that serves this turn, as the gate reads it for the grant
+        # (``ToolCall.resolved_agent``), never the slot's alias.
+        perm_meta.update(
+            await asyncio.to_thread(
+                always_allow_tool.card_fields,
+                event,
+                resolved_agent=read_effective_agent(client),
+                session_key=session_key,
+            )
+        )
     if event.takes_rejection_reason and _override_offer is None:
         # The card may ask why: this backend hands a rejection's reason to the
         # model. Not on a deny-rule override card, whose rejection is the rule's
@@ -392,6 +415,15 @@ async def _on_permission_prompt(
         perm_meta[person_ask.CARD_META_KEY] = "1"
         person_ask.strip_standing_grants(turn._web_ask, perm_meta)
         perm_meta.update(person_ask.aws_card_mark(turn._web_ask))
+        if _override_offer is None:
+            # A deny-rule override card keeps its own actions: a soft-confirm allow
+            # would be read as a refusal there (``deny_override.override_decision``).
+            perm_meta.update(await person_ask.soft_card_mark(turn._web_ask, event))
+        from kiro_crew.dashboard.deny_override import slot_is_owners, turn_is_owners
+
+        if "soft_confirm" in perm_meta and slot_is_owners(slot) and turn_is_owners(slot):
+            # Always allow writes the owner's keystone: only the owner's own chat offers it.
+            perm_meta["soft_confirm_always"] = "1"
     # A decline known before the row exists is born into the row. Spec:
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
     if tool_approval_timeout_secs() <= 0:
@@ -422,6 +454,19 @@ async def _on_permission_prompt(
             slack_reply_client(
                 state, session_key, slot._slack_channel, turn=turn, notice=APPROVAL_NOTICE
             )
+    # A thread an app linked takes the prompt only while a post of the app's there would
+    # pass. Asked here, BEFORE the card's future exists, as the reconnect wait is. The
+    # answer is for the destination the slot holds when the ask returns, and there is no
+    # await from there to the post below, so the destination asked is the one posted to.
+    _approval_link_withheld = bool(
+        "resolved" not in perm_meta
+        and _override_offer is None
+        and slot._slack_linked
+        and slot._slack_channel
+        and slot._slack_thread_ts
+        and state.slack_client
+        and await slack_approval_withheld(turn, slot)
+    )
     permission_row = slot.append(
         "permission",
         f"{_child_lf_warning}{_safe_title}" if _child_lf_warning else _safe_title,
@@ -478,6 +523,8 @@ async def _on_permission_prompt(
         # would solicit an answer where they are not looking;
         # the dashboard carries the same prompt.
         and not slack_mirror_is_paused(state, session_key)
+        # Nor into a thread an app linked whose rules withhold it (asked above).
+        and not _approval_link_withheld
     ):
         try:
             # A Slack Code channel's own session posts top-level,
@@ -683,15 +730,12 @@ async def _on_permission_prompt(
     # card's advice. Read before the wait from what is already in scope. Not when
     # YOLO is already active, since the prompt still reached a person (the grant
     # does not reach this chat, or skipped this call); not when policy does not
-    # permit YOLO, which then cannot be turned on; not for a deny-rules
-    # override card, which only the owner's own click approves (deny_override);
-    # not when no auto-approve answers this request (a card's turn, a held Bot
+    # permit YOLO, which then cannot be turned on; not when no auto-approve answers this request (a card's turn, a held Bot
     # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a child
     # call the YOLO rung never takes (``child_unconditional_grant_eligible``).
     _yolo_covers = not (
         state.is_yolo_active()
         or not yolo_policy_permits()
-        or _override_offer is not None
         or turn._no_auto_approve
         or not event.child_unconditional_grant_eligible
     )
@@ -1081,6 +1125,7 @@ async def _on_permission_prompt(
                 refusal_reasons=_refusal_reasons,
                 refusal_notices=_refusal_notices,
                 metadata={"reason": "interactive"},
+                refusal_causes=turn._refusal_causes,
             )
         else:
             # BEFORE approve_tool, not after: the approval response
@@ -1106,7 +1151,11 @@ async def _on_permission_prompt(
             # running `gh` at all. Same reason the trusted-pattern tier
             # in _on_permission_request tests it.
             if event.is_shell and cmd:
-                await asyncio.to_thread(pin_human_approval, cmd)
+                await asyncio.to_thread(
+                    pin_human_approval,
+                    cmd,
+                    shell_loads_no_profile=getattr(event, "shell_loads_no_profile", False) is True,
+                )
             # The transport floor judges the call again, so it gets the keys the
             # gate was judged with: an override's, or the session's overrides
             # (none for almost every call, which then goes through unchanged).
@@ -1212,6 +1261,14 @@ async def _on_permission_prompt(
         # arms render are already the human's explanation, so the
         # display row the policy paths add would paint the same
         # event twice.
+        # A host auto-decline sends Crew's own reason (KAS only): the tool
+        # result then says "not the user" itself, and the notice says so. It
+        # never becomes _sent_reason below, so nothing treats it as someone's words.
+        _host_reason = (
+            host_reject_kwargs(event, _host_deny_reason, cause=_host_deny_cause).get("reason", "")
+            if _host_deny_cause
+            else ""
+        )
         if _host_deny_cause:
             await _steer_policy_notice(
                 client,
@@ -1219,6 +1276,7 @@ async def _on_permission_prompt(
                 _host_deny_reason,
                 [],
                 cause=_host_deny_cause,
+                reason_sent=bool(_host_reason),
             )
         # Interactive user denial. The person
         # clicked Reject (or "reject once"), so kiro-cli's "User
@@ -1246,7 +1304,7 @@ async def _on_permission_prompt(
             client,
             event.request_id,
             attribution="exempt: interactive user denial",
-            reason=_sent_reason,
+            reason=_sent_reason or _host_reason,
         )
         if _safety_reason:
             _reject_label = tool_row(

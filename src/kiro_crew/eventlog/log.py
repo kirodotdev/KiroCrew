@@ -462,6 +462,13 @@ class MemberLog:
                     stored, data, src=_src_for(stored), max_tail_seq=max_tail_seq
                 )
             except CrewLogError as exc:
+                # A refusal writes nothing, but the store may already have claimed
+                # the lease for it (an entry over the size ceiling, a payload that
+                # cannot be serialized). No reload replaces the handle on this exit,
+                # so without this the lease would outlive the append and every other
+                # process's append to this member would wait out its budget and drop.
+                # A no-op on a contention refusal, where no lease was taken.
+                self._crew_log.release_ownership()
                 code = getattr(exc, "code", "")
                 # A refused PAYLOAD raises ValueError, like the unknown-type check:
                 # callers tell bad input from a server fault by exception type.

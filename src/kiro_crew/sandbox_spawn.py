@@ -29,22 +29,27 @@ from kiro_crew.sandbox_argv import (
     _LAUNCHER_INTERPRETER_FLAGS,
     _SANDBOX_ARTIFACT_PREFIX,
     _unset_env_argv,
+    session_services_kept,
 )
 from kiro_crew.sandbox_cgroup import _probe_cgroup_scope
 from kiro_crew.sandbox_delegation import kiro_internal_sandbox_enabled
-from kiro_crew.sandbox_probe import _inside_kirocrew_sandbox, _macos_sandbox_state
+from kiro_crew.sandbox_probe import enclosing_sandbox_tier
 from kiro_crew.sandbox_rlimit import run_limited
 from kiro_crew.sandbox_slice import cgroup_scope_argv
 from kiro_crew.sandbox_tiers import (
     _AGENT_DENIED_ENV_KEYS,
     _PYTHON_ENV_PREFIXES,
     _SENSITIVE_ENV_PREFIXES,
+    _TIER_ORDINALS,
     _clamp_sandbox_mode_to_floor,
+    _floor_mandates_sandbox,
     _governance_sandbox_floor,
+    _mode_to_level,
 )
 from kiro_crew.sandbox_unavailable import (
     _TRUSTED_LAUNCHER_TIMEOUT_SECS,
     SandboxUnavailableError,
+    _allow_unsandboxed_exec,
     launcher_refusal,
 )
 from kiro_crew.sandbox_wrap import (
@@ -187,7 +192,7 @@ def credential_mask_applies(mode: str) -> bool:
     # was built for the tier's own hidden dirs -- which deliberately leave ~/.aws,
     # ~/.ssh and ~/.kube readable for kiro-cli's sake -- so it is NOT a substitute for
     # an adapter-specific credential mask.
-    if _inside_kirocrew_sandbox() and _macos_sandbox_state() is not False:
+    if enclosing_sandbox_tier() is not None:
         return False
     if detect_backend(config_mode=effective) != "none":
         return True
@@ -210,6 +215,55 @@ def credential_mask_applies(mode: str) -> bool:
     # ENFORCED adapter reaches here at all: ``enforce_sandbox_floor`` returns early
     # for every harness this core does not enforce, so no first-class path changes.
     return False
+
+
+def applied_sandbox_state(configured: str) -> dict[str, object]:
+    """What :func:`wrap_argv` does to a process spawned at *configured*, for a status display.
+
+    Read-only, and it decides nothing: it walks ``wrap_argv``'s own branches in
+    ``wrap_argv``'s order with the predicates ``wrap_argv`` calls, so a display built
+    on it reports what a spawn gets instead of the stored setting. *configured* is the
+    ``mode`` the spawn would hand ``wrap_argv``: pass ``configured_sandbox_mode()`` for
+    the tier a session starts at (``agent.sandbox``). Like
+    :func:`credential_mask_applies` it lives beside those branches so it cannot drift
+    from them.
+
+    Returns ``state``, ``tier`` (``off``, ``standard``, ``cc`` or ``strict``: the tier
+    in force after the edition lock and the governed ``sandbox.min_level`` floor, or
+    the outer sandbox's tier when this process is already inside one) and
+    ``raised_by_policy`` (the governed floor put the tier above the stored setting).
+    ``state`` is ``enforced`` when a sandbox confines the process, ``off`` when the
+    tier in force is ``off``, ``unenforced`` when a tier is set and the process runs
+    with no sandbox, and ``refused`` when a tier is set and the spawn is refused.
+
+    Three things it does not fold in, each decided per spawn: a harness's own
+    ``agent.harness_sandbox`` floor, a spawn handed to kiro-cli's internal sandbox
+    (macOS, and Windows for the Kiro CLI), and the first-party fixed-argv carve-out.
+    A host with no backend therefore reads ``unenforced`` or ``refused`` here even
+    though one of those spawns takes its own path.
+
+    Blocking on a cold or transient probe (:func:`detect_backend` forks): call it off
+    the event loop.
+    """
+    floor = _governance_sandbox_floor()
+    mode = _clamp_sandbox_mode_to_floor(configured, floor)
+    raised = mode != _clamp_sandbox_mode_to_floor(configured, None)
+    tier = "off" if mode == "off" else _mode_to_level(mode)
+    if mode == "off":
+        state = "off"
+    elif (outer := enclosing_sandbox_tier()) is not None:
+        # The nested passthrough: no fresh wrap, the outer sandbox confines the
+        # child at ITS tier. An outer tier the launcher did not export reads as
+        # the weakest, so the display never claims more than is known.
+        state = "enforced"
+        tier = outer if outer in _TIER_ORDINALS else "standard"
+    elif detect_backend(config_mode=mode) != "none":
+        state = "enforced"
+    elif _allow_unsandboxed_exec() and not _floor_mandates_sandbox(floor):
+        state = "unenforced"
+    else:
+        state = "refused"
+    return {"state": state, "tier": tier, "raised_by_policy": raised}
 
 
 def spawn_delegates_masking() -> bool:
@@ -255,9 +309,12 @@ def unconfined_live_agent_pid(pids: "Iterable[int]") -> int | None:
     while the hazard is a process already running. This asks about the processes.
 
     Reuses the platform predicates ``member_memory_auth`` uses for the same
-    question rather than inventing a second answer: on Linux a confined child
-    holds different user/mount namespaces than the gateway, so MATCHING
-    namespaces mean unconfined; on macOS Seatbelt membership is read directly.
+    question rather than inventing a second answer, though the owner check adds
+    a mount-only fallback on kernels without user namespaces that this predicate
+    deliberately does not use (an unreadable namespace stays unconfined here).
+    On Linux a confined child holds different user/mount namespaces than the
+    gateway, so MATCHING namespaces mean unconfined; on macOS Seatbelt
+    membership is read directly.
     Both return ``None`` when the answer cannot be read, and an unreadable
     process counts as UNCONFINED -- "cannot verify" is not "is confined".
 
@@ -653,9 +710,13 @@ def sandboxed_spawn_argv(
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
+    extra_expose_files: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     first_party_fixed_argv: bool = False,
     is_kiro_cli: bool | None = None,
+    keep_session_services: bool = False,
 ) -> tuple[list[str], dict[str, str], str | None]:
     """Single chokepoint for agent-influenced subprocess spawns.
 
@@ -685,6 +746,13 @@ def sandboxed_spawn_argv(
         extra_private_dirs: The spawn's OWN directories inside a hidden tree
             (its ``agent_scratch`` dir under the masked scratch root). Re-exposed
             read-write as a window; the parent's mask and every sibling stay hidden.
+        extra_private_dir_ids: ``(path, st_dev, st_ino)`` for windows the caller
+            resolved and statted itself; the backend refuses the spawn when the name
+            reaches another directory -- see :func:`wrap_argv`.
+        extra_readonly_windows: Directories inside an ``extra_hidden_dirs`` entry
+            re-exposed READ-ONLY as a live window -- see :func:`wrap_argv`.
+        extra_expose_files: Files inside an ``extra_hidden_dirs`` entry kept
+            READABLE and never writable -- see :func:`wrap_argv`.
         extra_writable_dirs: Self-derived scratch directories inside the sealed
             runtime parent that the child must be able to write — see
             :func:`wrap_argv`. Validated; refused candidates degrade to the
@@ -697,6 +765,13 @@ def sandboxed_spawn_argv(
             decision, asking for a tier the child cannot honour) and its own
             hand-rolled wrap+scrub+scope (and drift from the contract every other
             spawn gets). ``None`` keeps ``wrap_argv``'s own classification.
+        keep_session_services: True ONLY for a spawn that starts, stops or reads
+            pods as user units (Dev Fleet's ``kirocrew pod up|down|restart|status|ls``)
+            or the gateway's own unit (``gateway_cutover.host_tools.run_tool``'s
+            ``systemctl --user`` / ``systemd-run --user`` calls): its plan leaves the user service manager and the session buses reachable
+            and keeps the bus address it was handed (``sandbox_argv.session_services_kept``).
+            A call site names it; nothing about the argv grants it. Inside a sandbox the
+            spawn passes through the enclosing one, so it reaches nothing more there.
         first_party_fixed_argv: Threaded to :func:`wrap_argv`. True ONLY for
             spawns whose full argv is derived inside this package with zero
             agent/repo/user-config influence, or that run the ACP kiro-cli
@@ -709,26 +784,40 @@ def sandboxed_spawn_argv(
         pass *scrubbed_env* as the subprocess ``env=`` and unlink *cleanup_path*
         (a temp launcher/profile) after the child exits.
     """
-    if extra_hidden_dirs or extra_visible_dirs or extra_private_dirs or extra_writable_dirs:
-        wrapped, cleanup = wrap_argv(
-            argv,
-            mode=mode,
-            strip_python_env=strip_python_env,
-            extra_hidden_dirs=extra_hidden_dirs,
-            extra_visible_dirs=extra_visible_dirs,
-            extra_private_dirs=extra_private_dirs,
-            extra_writable_dirs=extra_writable_dirs,
-            first_party_fixed_argv=first_party_fixed_argv,
-            is_kiro_cli=is_kiro_cli,
-        )
-    else:
-        wrapped, cleanup = wrap_argv(
-            argv,
-            mode=mode,
-            strip_python_env=strip_python_env,
-            first_party_fixed_argv=first_party_fixed_argv,
-            is_kiro_cli=is_kiro_cli,
-        )
+    if not isinstance(keep_session_services, bool):
+        raise TypeError("keep_session_services must be a bool")
+    # Only a caller that starts or stops pods as user units asks for this, by name.
+    with session_services_kept(keep_session_services):
+        if (
+            extra_hidden_dirs
+            or extra_visible_dirs
+            or extra_private_dirs
+            or extra_readonly_windows
+            or extra_expose_files
+            or extra_writable_dirs
+        ):
+            wrapped, cleanup = wrap_argv(
+                argv,
+                mode=mode,
+                strip_python_env=strip_python_env,
+                extra_hidden_dirs=extra_hidden_dirs,
+                extra_visible_dirs=extra_visible_dirs,
+                extra_private_dirs=extra_private_dirs,
+                extra_private_dir_ids=extra_private_dir_ids,
+                extra_readonly_windows=extra_readonly_windows,
+                extra_expose_files=extra_expose_files,
+                extra_writable_dirs=extra_writable_dirs,
+                first_party_fixed_argv=first_party_fixed_argv,
+                is_kiro_cli=is_kiro_cli,
+            )
+        else:
+            wrapped, cleanup = wrap_argv(
+                argv,
+                mode=mode,
+                strip_python_env=strip_python_env,
+                first_party_fixed_argv=first_party_fixed_argv,
+                is_kiro_cli=is_kiro_cli,
+            )
     # ``wrap_argv`` only strips PYTHONPATH/PYTHONHOME inside the launcher script,
     # so on the fail-open path (no sandbox backend, opted-in unsandboxed exec) it
     # returns argv unmodified and the strip never happens. Apply the same strip
@@ -883,8 +972,12 @@ async def sandboxed_spawn_argv_async(
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
+    extra_expose_files: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     first_party_fixed_argv: bool = False,
+    keep_session_services: bool = False,
     executor: ThreadPoolExecutor | None = None,
     _prepare: Callable[..., tuple[list[str], dict[str, str], str | None]] | None = None,
 ) -> tuple[list[str], dict[str, str], str | None]:
@@ -907,10 +1000,18 @@ async def sandboxed_spawn_argv_async(
         options["extra_visible_dirs"] = extra_visible_dirs
     if extra_private_dirs:
         options["extra_private_dirs"] = extra_private_dirs
+    if extra_private_dir_ids:
+        options["extra_private_dir_ids"] = extra_private_dir_ids
+    if extra_readonly_windows:
+        options["extra_readonly_windows"] = extra_readonly_windows
+    if extra_expose_files:
+        options["extra_expose_files"] = extra_expose_files
     if extra_writable_dirs:
         options["extra_writable_dirs"] = extra_writable_dirs
     if first_party_fixed_argv:
         options["first_party_fixed_argv"] = True
+    if keep_session_services:
+        options["keep_session_services"] = True
     return await shielded_prepare_off_loop(
         functools.partial(
             sandboxed_spawn_argv if _prepare is None else _prepare,

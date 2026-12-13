@@ -14,9 +14,11 @@ Four mechanisms clean up processes. They are complementary — not redundant.
 
 2. ``_cleanup_orphaned_mcp_servers()`` — **periodic** (every ~5 min).
    Reads ``kiro_pids.txt`` (child:parent[:start-id] entries). Kills children whose parent
-   is confirmed dead. PPid-based reuse guard prevents killing recycled PIDs.
+   is confirmed dead. PPid-based reuse guard prevents killing recycled PIDs on POSIX;
+   on Windows a child is ended only by an exact handle matching its recorded token.
    Also prunes dead bare PIDs. *Depends on (1)* — children are only orphaned
-   after their sandbox root is killed.
+   after their sandbox root is killed (on Windows ``cleanup_orphaned_sessions`` runs
+   it first, for the recorded children of a root that already exited).
 
 3. ``_expire_idle()`` — **periodic** (every ~5 min).
    Kills sessions idle for >``timeout_secs`` (default 60 min) via
@@ -51,8 +53,8 @@ member: the class binds it by name (``kiro_crew.session``), so it reads and writ
 manager's own state on the instance, and a patch of the member on the class or
 on an instance reaches every caller.
 
-Instance fields written: ``_cleanup``, ``_idle_compaction_probe``, ``_injection_probe``,
-``_subagent_probe``.
+Instance fields written: ``_cleanup``, ``_idle_compaction_probe``, ``_idle_hold``,
+``_injection_probe``, ``_subagent_probe``.
 
 Instance fields read: none.
 """
@@ -62,7 +64,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import platform_compat, released_sessions, shutdown_event
@@ -74,6 +76,7 @@ from kiro_crew.pycache_gc import PYCACHE_GC_INTERVAL_SECS, prune_pycache
 from kiro_crew.sandbox import cleanup_stale_sandbox_profiles
 from kiro_crew.sel import sel
 from kiro_crew.session_cleanup import CleanupDeps, SessionCleanup
+from kiro_crew.session_idle_clock import SweepTally
 from kiro_crew.session_parts.policy import (
     _CHANNEL_PREFIX,
     _PERSISTENT_KEYS,
@@ -156,7 +159,9 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         # counts against its runtime's ceiling. Measurement only.
         build_child_map=lambda: _build_child_map(session_members=True),
         rss_mb_from_tree=lambda pid, child_map: _rss_mb_from_tree(pid, child_map),
-        get_session_rss_mb=lambda pid: get_session_rss_mb(pid),
+        # The Windows tick's reading, with the same session members: the job's
+        # members outside the runtime's lineage tree.
+        get_session_rss_mb=lambda pid: get_session_rss_mb(pid, session_members=True),
         is_windows=lambda: platform_compat.IS_WINDOWS,
         getpid=lambda: os.getpid(),
         monotonic=lambda: time.monotonic(),
@@ -175,6 +180,8 @@ def _cleanup_deps(self: SessionManager) -> CleanupDeps:
         has_attached_subagents=lambda key: self._has_attached_subagents(key),
         # Same reason, different owner: the gateway installs this one.
         has_pending_injection=lambda key: self._has_pending_injection(key),
+        # And again: the dashboard installs the idle hold.
+        idle_held_keys=lambda: self._idle_held_keys(),
     )
 
 
@@ -269,6 +276,29 @@ def _has_pending_injection(self: SessionManager, key: str) -> bool:
     return bool(probe(key))
 
 
+def set_idle_hold(self: SessionManager, fn: "Callable[[], Iterable[str]] | None") -> None:
+    """Install the "which session keys must the idle clock not expire right now?" source.
+
+    The idle sweep adds what it names to ``session.idle_exempt_keys`` for that
+    sweep only, and asks again just before each idle reset; nothing is written to
+    the config. It holds the idle axis alone, as the list does: a held session
+    whose slot has closed is still reaped as orphaned, and the RSS recycle never
+    asks. The dashboard installs it for chats whose Kiro Workflows run is working
+    or waiting on a person in the chat's own process. Synchronous and must not
+    raise: a raising source stops that sweep, which then expires nothing. ``None``
+    uninstalls it.
+    """
+    self._idle_hold = fn
+
+
+def _idle_held_keys(self: SessionManager) -> frozenset[str]:
+    """The keys the installed idle hold names, folded onto the live sessions; none without one."""
+    hold = getattr(self, "_idle_hold", None)
+    if hold is None:
+        return frozenset()
+    return frozenset(self._fold_key(key) for key in hold())
+
+
 def set_idle_compaction_probe(
     self: SessionManager, fn: "Callable[[str, float | None], str | None] | None"
 ) -> None:
@@ -361,5 +391,13 @@ def set_active_dashboard_slots(self: SessionManager, slot_keys: set[str]) -> Non
 
 
 async def _expire_idle(self: SessionManager, timeout_secs: int) -> None:
-    """Expire idle and orphaned sessions using the cleanup policy."""
-    await self._cleanup_boundary()._expire_idle(timeout_secs)
+    """Expire idle and orphaned sessions, then write the sweep's one summary line.
+
+    The line is written here, in a ``finally``, so a sweep that raises or is
+    cancelled part way still reports what it ended and where it stopped.
+    """
+    tally = SweepTally()
+    try:
+        await self._cleanup_boundary()._expire_idle(timeout_secs, tally)
+    finally:
+        tally.log(logger)

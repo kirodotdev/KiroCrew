@@ -26,12 +26,17 @@ from kiro_crew.platform_compat_identity import (
 )
 from kiro_crew.platform_compat_native import (
     IS_LINUX,
+    IS_MACOS,
     IS_POSIX,
     IS_WINDOWS,
     _ProcessEntry32,
     _windows_last_error,
 )
-from kiro_crew.platform_compat_proctable import ProcessStartIdentity, darwin_child_pids
+from kiro_crew.platform_compat_proctable import (
+    ProcessStartIdentity,
+    darwin_child_pids,
+    proc_child_map,
+)
 from kiro_crew.platform_compat_trust import trusted_system_bin
 
 
@@ -496,6 +501,60 @@ def process_descendant_identities(
     if pid not in identities:
         return []
     return _ordered_posix_descendant_identities(pid, identities)
+
+
+def pinned_descendants(pid: int) -> list[tuple[int, str]] | None:
+    """*pid*'s live descendants as ``(pid, start id)`` for a stop; ``None`` when unreadable.
+
+    Read BEFORE the signal: a signal reparents an orphaned grandchild to init and
+    erases the parent link this walk follows. A child's parent and start id come
+    from one kernel record (:func:`get_process_start_identity`), and the record
+    counts only while that parent is the process that listed it, so a pid
+    recycled between the listing and the read is dropped with its subtree, and a
+    parent whose own identity changed while its children were read takes them
+    out with it. Unlike :func:`process_descendant_identities` it accepts a child
+    whose start tick equals its parent's: a launcher script's child routinely
+    starts within the same tick, and a stop needs that child where listener
+    attribution needs the order (that walk answers ``None`` for 4 of 10 such
+    launcher trees). Linux reads ``/proc`` once (:func:`proc_child_map`); macOS
+    asks the kernel for each process's children; another host has no reader.
+    """
+    if type(pid) is not int or pid <= 1:
+        return None
+    child_map: dict[int, list[int]] | None = None
+    if IS_LINUX:
+        child_map = proc_child_map()
+        if child_map is None:
+            return None
+    elif not IS_MACOS:
+        return None
+    root = get_process_start_identity(pid)
+    if root is None:
+        return None
+    found: list[tuple[int, str]] = []
+    frontier: list[tuple[int, ProcessStartIdentity]] = [(pid, root)]
+    seen = {pid}
+    while frontier:
+        parent, expected = frontier.pop(0)
+        kids = child_map.get(parent, []) if child_map is not None else darwin_child_pids(parent)
+        if kids is None:
+            return None
+        accepted: list[tuple[int, ProcessStartIdentity]] = []
+        for kid in kids:
+            if kid <= 1 or kid in seen:
+                continue
+            identity = get_process_start_identity(kid)
+            # Gone since it was listed, or its pid now names a stranger.
+            if identity is None or identity.ppid != parent:
+                continue
+            accepted.append((kid, identity))
+        if get_process_start_identity(parent) != expected:
+            continue
+        for kid, identity in accepted:
+            seen.add(kid)
+            found.append((kid, identity.start_id))
+            frontier.append((kid, identity))
+    return found
 
 
 def process_descendants(pid: int) -> list[int]:

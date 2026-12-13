@@ -2,14 +2,16 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createRef, useState } from 'react'
 import type { MutableRefObject, RefObject } from 'react'
-import { $getRoot, $getSelection, $isRangeSelection, CAN_REDO_COMMAND, CAN_UNDO_COMMAND, COMMAND_PRIORITY_LOW, CONTROLLED_TEXT_INSERTION_COMMAND, COPY_COMMAND, KEY_ARROW_DOWN_COMMAND, KEY_ARROW_UP_COMMAND, KEY_BACKSPACE_COMMAND, KEY_DELETE_COMMAND, KEY_ENTER_COMMAND, KEY_MODIFIER_COMMAND, PASTE_COMMAND, REDO_COMMAND, UNDO_COMMAND, type LexicalCommand, type LexicalEditor } from 'lexical'
+import { $createRangeSelection, $getRoot, $getSelection, $isRangeSelection, $setSelection, type ElementNode, CAN_REDO_COMMAND, CAN_UNDO_COMMAND, COMMAND_PRIORITY_LOW, CONTROLLED_TEXT_INSERTION_COMMAND, COPY_COMMAND, KEY_ARROW_DOWN_COMMAND, KEY_ARROW_UP_COMMAND, KEY_BACKSPACE_COMMAND, KEY_DELETE_COMMAND, KEY_ENTER_COMMAND, KEY_MODIFIER_COMMAND, INSERT_LINE_BREAK_COMMAND, PASTE_COMMAND, REDO_COMMAND, UNDO_COMMAND, type LexicalCommand, type LexicalEditor } from 'lexical'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LexicalComposerInput from '../components/LexicalComposerInput'
 import { IS_MAC } from '../hooks/useKeyboardShortcuts'
 import type { ComposerControl } from '../components/composerControl'
 import type { PromptHistoryItem } from '../components/composerPromptHistory'
-import { formatToken, type PasteBlock } from '../utils/pasteTokens'
+import { expandAll, formatToken, type PasteBlock } from '../utils/pasteTokens'
 import { quoteIntoDraft } from '../chat-core/composer/quoteDraft'
+import { FENCED_PYTHON, PYTHON_PASTE } from './codePasteSamples'
+import { loadChatConfig, saveChatConfig } from '../pages/chat/ChatSettings'
 
 const block: PasteBlock = {
   id: 'paste-1',
@@ -629,6 +631,40 @@ describe('LexicalComposerInput', () => {
     unregisterUndo()
   })
 
+  describe('copying a chip writes the text the draft sends', () => {
+    const fenced: PasteBlock = { id: 'paste-f', seq: 2, lines: 14, content: FENCED_PYTHON }
+
+    async function copyAll(initial: string, blocks: PasteBlock[]): Promise<string> {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost initial={initial} initialBlocks={blocks} editorRef={editorRef} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      act(() => {
+        editorRef.current!.update(() => {
+          const paragraph = $getRoot().getFirstChildOrThrow<ElementNode>()
+          paragraph.select(0, paragraph.getChildrenSize())
+        }, { discrete: true })
+      })
+      const clipboard = { setData: vi.fn() }
+      const event = new Event('copy', { cancelable: true }) as ClipboardEvent
+      Object.defineProperty(event, 'clipboardData', { value: clipboard })
+      act(() => { editorRef.current!.dispatchCommand(COPY_COMMAND, event) })
+      return clipboard.setData.mock.calls.at(-1)?.[1] as string
+    }
+
+    it.each([
+      ['after text', `Why?${formatToken(fenced)}`],
+      ['between text', `see ${formatToken(fenced)} please`],
+    ])('copies a fenced chip %s as the wire text', async (_case, initial) => {
+      const copied = await copyAll(initial, [fenced])
+      expect(copied).toBe(expandAll(initial, [fenced]))
+      expect(copied).toContain(`\n${FENCED_PYTHON}`)
+    })
+
+    it('copies a prose chip between text unchanged', async () => {
+      expect(await copyAll(`see ${formatToken(block)} please`, [block])).toBe(`see ${block.content} please`)
+    })
+  })
+
   it('does not send when Enter commits an IME composition', async () => {
     const onSend = vi.fn()
     const editorRef = createRef<LexicalEditor>()
@@ -798,6 +834,177 @@ describe('LexicalComposerInput', () => {
     await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(payload))
     expect(screen.getByTestId('blocks')).toHaveTextContent('[]')
     expect(screen.queryByTestId('paste-token-1')).not.toBeInTheDocument()
+  })
+
+  describe('code paste', () => {
+    const codePaste = (text: string) => {
+      const event = new Event('paste', { cancelable: true }) as ClipboardEvent
+      Object.defineProperty(event, 'clipboardData', {
+        value: { types: ['text/plain'], items: [], getData: (type: string) => (type === 'text/plain' ? text : '') },
+      })
+      return event
+    }
+    const blocks = () => JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as PasteBlock[]
+
+    it('stores a code paste as a fenced block behind the chip', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(screen.getByTestId('paste-token-1')).toBeInTheDocument())
+      expect(blocks()).toEqual([expect.objectContaining({ lines: 14, content: FENCED_PYTHON })])
+    })
+
+    describe('with Paste Code as a Code Block off', () => {
+      beforeEach(() => {
+        localStorage.setItem('mc-chat-config', JSON.stringify({ fencePastedCode: false }))
+      })
+
+      it('stores a code paste as plain text behind the chip', async () => {
+        const editorRef = createRef<LexicalEditor>()
+        render(<ControlledHost editorRef={editorRef} />)
+        await waitFor(() => expect(editorRef.current).not.toBeNull())
+        await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+        await waitFor(() => expect(screen.getByTestId('paste-token-1')).toBeInTheDocument())
+        expect(blocks()).toEqual([expect.objectContaining({ lines: 14, content: PYTHON_PASTE })])
+      })
+
+      it('inserts a code paste as plain text when showFullPastes is on', async () => {
+        const editorRef = createRef<LexicalEditor>()
+        render(<ControlledHost editorRef={editorRef} initial="Why?" showFullPastes />)
+        await waitFor(() => expect(editorRef.current).not.toBeNull())
+        await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+        await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`Why?${PYTHON_PASTE}`))
+        expect(blocks()).toEqual([])
+      })
+    })
+
+    it('follows Paste Code as a Code Block when it changes after mount', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(blocks()).toEqual([expect.objectContaining({ content: FENCED_PYTHON })]))
+      saveChatConfig({ ...loadChatConfig(), fencePastedCode: false })
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(blocks()).toHaveLength(2))
+      expect(blocks()[1]).toEqual(expect.objectContaining({ content: PYTHON_PASTE }))
+    })
+
+    it.each([
+      ['a clean paste', PYTHON_PASTE],
+      ['a paste with trailing blank lines', `${PYTHON_PASTE}\n\n`],
+    ])('inserts the fenced text for %s when showFullPastes is on', async (_case, text) => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial="Why?" showFullPastes />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(text))
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`Why?\n${FENCED_PYTHON}`))
+      expect(blocks()).toEqual([])
+    })
+
+    it('starts the fenced text on the line the caret is on when that line is empty', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial={'Why?\n'} showFullPastes />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`Why?\n${FENCED_PYTHON}`))
+    })
+
+    it.each([
+      ['text on both sides', 'Why does this fail? It returns False.', 20, `Why does this fail? \n${FENCED_PYTHON}\nIt returns False.`],
+      ['the end of a line with text below', 'Why does this fail?\nThanks', 19, `Why does this fail?\n${FENCED_PYTHON}\nThanks`],
+    ])('puts the fenced text on lines of its own at %s when showFullPastes is on', async (_case, initial, caret, expected) => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial={initial} showFullPastes />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      const editor = editorRef.current!
+      act(() => {
+        editor.update(() => {
+          const node = $getRoot().getAllTextNodes()[0]
+          const selection = $createRangeSelection()
+          selection.anchor.set(node.getKey(), caret, 'text')
+          selection.focus.set(node.getKey(), caret, 'text')
+          $setSelection(selection)
+          editor.dispatchCommand(PASTE_COMMAND, codePaste(PYTHON_PASTE))
+        }, { discrete: true })
+      })
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(expected))
+    })
+
+    it('keeps a paste after a bare quote prefix plain', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial="> " showFullPastes />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`> ${PYTHON_PASTE}`))
+    })
+
+    it('pastes code as it is after Ctrl+Shift+V', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(blocks()).toEqual([expect.objectContaining({ content: FENCED_PYTHON })]))
+      act(() => {
+        editorRef.current!.dispatchCommand(KEY_MODIFIER_COMMAND, new KeyboardEvent('keydown', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true }))
+      })
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(screen.getByTestId('value').textContent?.endsWith(PYTHON_PASTE) ?? false).toBe(true))
+      expect(screen.getByTestId('value').textContent).not.toContain('```')
+      expect(blocks()).toHaveLength(1)
+    })
+
+    it('one undo takes the fenced paste back out', async () => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial="Why?" />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+      await waitFor(() => expect(blocks()).toEqual([expect.objectContaining({ content: FENCED_PYTHON })]))
+      act(() => { editorRef.current!.dispatchCommand(UNDO_COMMAND, undefined) })
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe('Why?'))
+    })
+
+    // A closed fence, then text. Points are [text node, offset]: the start of
+    // `x = 1` is inside the fence, the end of `after` is past it. The
+    // selection is built in the same update as the paste, because jsdom's DOM
+    // selection keeps no direction for the editor to read back.
+    const draft = '```python\nx = 1\n```\nafter'
+    it.each([
+      ['a selection that starts inside the fence', ['x = 1', 0], ['after', 5], PYTHON_PASTE],
+      ['a backwards selection that starts inside the fence', ['after', 5], ['x = 1', 0], PYTHON_PASTE],
+      ['a caret after the closed fence', ['after', 5], ['after', 5], FENCED_PYTHON],
+    ] as const)('reads the draft before %s', async (_case, anchor, focus, stored) => {
+      const editorRef = createRef<LexicalEditor>()
+      render(<ControlledHost editorRef={editorRef} initial={draft} />)
+      await waitFor(() => expect(editorRef.current).not.toBeNull())
+      const editor = editorRef.current!
+      act(() => {
+        editor.update(() => {
+          const textNode = (text: string) => $getRoot().getAllTextNodes().find(node => node.getTextContent() === text)!
+          const selection = $createRangeSelection()
+          selection.anchor.set(textNode(anchor[0]).getKey(), anchor[1], 'text')
+          selection.focus.set(textNode(focus[0]).getKey(), focus[1], 'text')
+          $setSelection(selection)
+          editor.dispatchCommand(PASTE_COMMAND, codePaste(PYTHON_PASTE))
+        }, { discrete: true })
+      })
+      await waitFor(() => expect(blocks()).toEqual([expect.objectContaining({ content: stored })]))
+    })
+
+    const fencedBlock: PasteBlock = { id: 'paste-code', seq: 1, lines: 14, content: FENCED_PYTHON }
+    const fencedToken = formatToken(fencedBlock)
+    it.each([
+      ['right after text', `Why?${fencedToken}`, `Why?\n${FENCED_PYTHON}`],
+      ['mid-line', `See ${fencedToken} please`, `See \n${FENCED_PYTHON}\n please`],
+      ['between matching typed fences', `\`\`\`\n${fencedToken}\n\`\`\``, `\`\`\`\n${FENCED_PYTHON}\n\`\`\``],
+      ['inside a longer typed fence', `\`\`\`\`markdown\n${fencedToken}\n\`\`\`\``, `\`\`\`\`markdown\n${FENCED_PYTHON}\n\`\`\`\``],
+    ])('opens a fenced chip %s the way the textarea does', async (_case, initial, expected) => {
+      render(<ControlledHost initial={initial} initialBlocks={[fencedBlock]} />)
+      fireEvent.doubleClick(await screen.findByTestId('paste-token-1'))
+      await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(expected))
+      expect(blocks()).toEqual([])
+    })
   })
 
   it.each(['Enter', ' '])('opens a selected token preview on %s activation', async key => {
@@ -1124,4 +1331,75 @@ describe('LexicalComposerInput', () => {
     expect(onEditLastRequest).not.toHaveBeenCalled()
   })
 
+})
+
+describe('LexicalComposerInput chip context', () => {
+  const openBlock: PasteBlock = {
+    id: 'open-fence',
+    seq: 1,
+    lines: 3,
+    content: '```python\na = 1\nb = 2',
+  }
+
+  const codePaste = (text: string) => {
+    const event = new Event('paste', { cancelable: true }) as ClipboardEvent
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        types: ['text/plain'],
+        items: [],
+        getData: (type: string) => type === 'text/plain' ? text : '',
+      },
+    })
+    return event
+  }
+
+  it('keeps code plain after an open-fence chip and a line break', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    render(
+      <ControlledHost
+        initial={formatToken(openBlock)}
+        initialBlocks={[openBlock]}
+        editorRef={editorRef}
+      />,
+    )
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    await dispatchAtEnd(editorRef.current!, INSERT_LINE_BREAK_COMMAND, false)
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`${formatToken(openBlock)}\n`))
+    await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+    await waitFor(() => {
+      const blocks = JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as PasteBlock[]
+      expect(blocks).toHaveLength(2)
+    })
+    const blocks = JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as PasteBlock[]
+    expect(blocks[0]).toEqual(openBlock)
+    expect(blocks[1]).toEqual(expect.objectContaining({ content: PYTHON_PASTE }))
+  })
+})
+
+describe('LexicalComposerInput code paste: terminal draft', () => {
+  const codePaste = (text: string) => {
+    const event = new Event('paste', { cancelable: true }) as ClipboardEvent
+    Object.defineProperty(event, 'clipboardData', {
+      value: { types: ['text/plain'], items: [], getData: (type: string) => (type === 'text/plain' ? text : '') },
+    })
+    return event
+  }
+
+  it('stores a code paste into a `! ` draft as it was pasted', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    render(<ControlledHost editorRef={editorRef} initial="! " />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+    await waitFor(() => expect(screen.getByTestId('paste-token-1')).toBeInTheDocument())
+    const blocks = JSON.parse(screen.getByTestId('blocks').textContent ?? '[]') as PasteBlock[]
+    expect(blocks).toEqual([expect.objectContaining({ content: PYTHON_PASTE })])
+  })
+
+  it('inserts a code paste into a `! ` draft as it was pasted when showFullPastes is on', async () => {
+    const editorRef = createRef<LexicalEditor>()
+    render(<ControlledHost editorRef={editorRef} initial="! " showFullPastes />)
+    await waitFor(() => expect(editorRef.current).not.toBeNull())
+    await dispatchAtEnd(editorRef.current!, PASTE_COMMAND, codePaste(PYTHON_PASTE))
+    await waitFor(() => expect(screen.getByTestId('value').textContent).toBe(`! ${PYTHON_PASTE}`))
+  })
 })

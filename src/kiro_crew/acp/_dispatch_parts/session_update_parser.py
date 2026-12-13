@@ -34,6 +34,7 @@ from kiro_crew.acp._dispatch_parts.tool_call_provenance import (
 )
 from kiro_crew.acp._dispatch_parts.tool_result_events import (
     _build_tool_result_event,
+    note_spawn_call_receipt,
     parse_todo_snapshot,
 )
 from kiro_crew.acp.harness_tool_names import start_event_tool_id
@@ -49,6 +50,7 @@ from kiro_crew.acp.types import (
     UPDATE_TOOL_CALL_UPDATE,
     AcpEvent,
 )
+from kiro_crew.acp_backends import ACP_BACKENDS_SPAWN_CALL_RECEIPTS
 from kiro_crew.metrics.tool_calls import note_tool_call_started
 from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS
 
@@ -61,7 +63,9 @@ from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS
 #
 # The parser is PURE except for the optional caller-owned ``tool_input_cache``
 # dict it may write (the ``toolCallId -> redacted input`` map each class keeps so
-# a later tool result can recover the originating input). All redaction of
+# a later tool result can recover the originating input) and two process-wide
+# records: the tool-call metrics registry (``kiro_crew.metrics.tool_calls``) and the
+# ``spawn_call_receipts`` a completed ``spawn_sub_agents`` update notes. All redaction of
 # LLM-influenced fields (titles, inputs, purposes, outputs) happens in this parser,
 # through the helpers in ``surfaced_text``, so tool data is never surfaced
 # unredacted. Stats and stale/stall bookkeeping stay
@@ -392,7 +396,7 @@ def _build_tool_call_event(
         diff_old_text=_diff_old_text,
         diff_path=_diff_path,
         harness_tool_id=_event_tool_id,
-        claude_mcp_tool_name=claude_mcp_stamp(update, _stated_tool_name, backend=harness_backend),
+        claude_mcp_tool_name=claude_mcp_stamp(update, backend=harness_backend),
     )
 
 
@@ -410,6 +414,7 @@ def _build_tool_refinement_event(
     tool_kind_cache: dict[str, str] | None = None,
     identity_unreadable_cache: dict[str, bool] | None = None,
     harness_tool_name_cache: dict[str, str] | None = None,
+    harness_backend: str = "",
 ) -> AcpEvent | None:
     """Build an ``EVENT_TOOL_CALL_UPDATE`` (refined title/kind/input) for a tool.
 
@@ -570,6 +575,7 @@ def _build_tool_refinement_event(
         is_shell=is_shell,
         diff_old_text=_diff_old_text,
         diff_path=_diff_path,
+        claude_mcp_tool_name=claude_mcp_stamp(update, backend=harness_backend),
     )
 
 
@@ -589,6 +595,7 @@ def parse_session_update(
     cache_overflow: set[str] | None = None,
     identity_unreadable_cache: dict[str, bool] | None = None,
     harness_backend: str = "",
+    spawn_receipts: bool = False,
 ) -> list[AcpEvent]:
     """Parse one ``session/update`` inner ``update`` dict into ``AcpEvent``s.
 
@@ -607,6 +614,9 @@ def parse_session_update(
     through ``AcpSessionHandle._tool_call_cache_overflow_for_wire`` -- retains as
     it always did; the bound is the KAS projection's, not a change to the
     first-class harness's construction (H13).
+    ``spawn_receipts`` is True only for frames that name the session itself: on
+    kiro-cli they may report a ``spawn_sub_agents`` reply
+    (:func:`note_spawn_call_receipt`); a child's or a sessionless frame never does.
     """
     if not isinstance(update, dict):
         return []
@@ -647,6 +657,9 @@ def parse_session_update(
         result = _build_tool_result_event(update, cache_scope)
         if result is not None:
             events.append(result)
+        if spawn_receipts and harness_backend in ACP_BACKENDS_SPAWN_CALL_RECEIPTS:
+            # Read before the caller releases the call's caches at its terminal.
+            note_spawn_call_receipt(update, mcp_server_name_cache, tool_name_cache, cache_scope)
         refine = _build_tool_refinement_event(
             update,
             tool_input_cache,
@@ -661,6 +674,7 @@ def parse_session_update(
             tool_kind_cache=tool_kind_cache,
             identity_unreadable_cache=identity_unreadable_cache,
             harness_tool_name_cache=harness_tool_name_cache,
+            harness_backend=harness_backend,
         )
         if refine is not None:
             events.append(refine)

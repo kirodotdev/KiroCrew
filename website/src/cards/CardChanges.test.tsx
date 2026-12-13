@@ -246,17 +246,6 @@ describe('CardChanges', () => {
     expect(screen.getByText('run.py')).toBeTruthy()
   })
 
-  it('shows the "request tools" flag as off → on in plain words, with what it means', () => {
-    render(<CardChanges changes={[{ field: 'dynamic_capabilities', label: 'dynamic_capabilities', before: false, after: true }]} />)
-    const value = screen.getByTestId('change-card-value').textContent ?? ''
-    expect(value).toContain(L('tool_access_not_allowed'))
-    expect(value).toContain(L('tool_access_allowed'))
-    expect(value).not.toMatch(/true|false/)
-    expect(screen.getByText(L('field_dynamic_capabilities'))).toBeTruthy()
-    expect(screen.getByTestId('change-card-hint')).toHaveTextContent(L('dynamic_capabilities_hint'))
-    expect(L('field_dynamic_capabilities')).not.toMatch(/preview|dynamic/i)
-  })
-
   it("shows an import card's sender and what it leaves out in the reader's language", () => {
     render(<CardChanges changes={[
       { field: 'sender', label: 'From', after: 'Ana' },

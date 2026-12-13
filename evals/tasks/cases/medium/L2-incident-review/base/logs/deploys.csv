@@ -1,0 +1,6 @@
+time_utc,service,version,note
+2026-02-17T12:40:00Z,api,v3.18.0,
+2026-02-17T13:55:00Z,worker,v2.9.0,
+2026-02-17T14:05:00Z,api,v3.18.1,
+2026-02-17T14:31:00Z,api,v3.18.2,hotfix attempt
+2026-02-17T14:50:00Z,worker,v2.8.4,rollback

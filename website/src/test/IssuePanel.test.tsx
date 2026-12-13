@@ -233,6 +233,24 @@ describe('IssuePanel', () => {
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
   })
 
+  it('offers the requested issue page from the load-failure card', async () => {
+    mockApi.fetchIssueSource.mockRejectedValue(new Error('gh: 503 upstream unavailable'))
+    renderPanel({ issues: [links[0]] })
+    await screen.findByTestId('issue-panel-load-error')
+    const open = screen.getAllByRole('link', { name: 'Open issue' })
+    expect(open).toHaveLength(1)
+    expect(open[0]).toHaveAttribute('href', openIssue.url)
+    expect(open[0]).toHaveAttribute('target', '_blank')
+    expect(open[0]).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('draws no issue link on the failure card for a URL the sanitizer refuses', async () => {
+    mockApi.fetchIssueSource.mockRejectedValue(new Error('gh: 503 upstream unavailable'))
+    renderPanel({ issues: [{ ...links[0], url: 'javascript:alert(1)' }] })
+    await screen.findByTestId('issue-panel-load-error')
+    expect(screen.queryByRole('link', { name: 'Open issue' })).toBeNull()
+  })
+
   it('shows a failed section read through ErrorNotice, not only the partial banner', async () => {
     mockApi.fetchIssueSource.mockResolvedValue({
       ...openIssue,

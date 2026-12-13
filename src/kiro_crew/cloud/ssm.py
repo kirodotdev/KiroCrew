@@ -32,10 +32,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from kiro_crew import platform_compat
+from kiro_crew import github_runner, platform_compat, terminal_safe
 from kiro_crew.cloud import aws
 from kiro_crew.deploy.engine import (
+    AwsToolLeftOff,
     aws_spawn_env,
+    aws_tool_left_off,
     resolve_aws_bin,
     resolve_aws_tool_bin,
     resolve_aws_tool_bin_with_refusals,
@@ -276,6 +278,44 @@ def session_manager_plugin_installed() -> bool:
     return shutil.which(resolve_aws_tool_bin(_SESSION_MANAGER_PLUGIN)) is not None
 
 
+def session_manager_plugin_left_off() -> Optional[AwsToolLeftOff]:
+    """The accepted plugin that the ``aws`` and ``ssh`` children cannot find by name, or None.
+
+    :func:`session_manager_plugin_installed` answers only whether the provenance check
+    accepted a file. A child looks the plugin up by name on the PATH the deploy
+    engine gives it, which leaves out a fallback dir the directory check refuses or
+    that holds another refused tool, so an accepted plugin there is still not found.
+    This reports that case and changes nothing about what is accepted, offered or
+    started: the checks that turn Launch on and start a connect read
+    :func:`session_manager_plugin_installed` as before.
+    """
+    return aws_tool_left_off(_SESSION_MANAGER_PLUGIN)
+
+
+def left_off_step(folder: str) -> str:
+    """What the administrator changes about *folder*, a plugin folder left off the child
+    PATH, as the words after "ask the administrator ... to": no command, since changing
+    the folder's owner or mode is the administrator's call."""
+    # The strict policy refuses on root alone changing a file and on links, never on other accounts.
+    if github_runner.strict_provider_bins():
+        return (
+            f"make {folder}, every folder above it and the aws and session-manager-plugin in "
+            "it changeable only by root, with no symbolic links."
+        )
+    return f"stop other accounts from changing {folder} and the programs in it."
+
+
+def session_manager_plugin_left_off_message(left_off: AwsToolLeftOff) -> str:
+    """The sentence for *left_off*: the administrator's step, the failure, the check's reason."""
+    step = left_off_step(f"the folder {left_off.directory}")
+    return (
+        f"Ask the administrator of the computer that runs the gateway to {step} Until then, "
+        "Session Manager connects fail: the aws and ssh programs the gateway starts never "
+        f"look in that folder for session-manager-plugin at {left_off.path}, because the "
+        f"gateway leaves it off their PATH. What the folder check found: {left_off.reason}."
+    )
+
+
 @dataclass(frozen=True)
 class PluginRefusal:
     """A Session Manager plugin (or ``aws`` CLI) that is installed but failed the provenance check.
@@ -288,6 +328,11 @@ class PluginRefusal:
     (see :data:`_REFUSAL_CODES`), "" for a reason no code covers. For an
     ``other_owner`` refusal, ``owner_uid`` is the owning account's uid and
     ``owner`` its login name on this host, "" when it has none.
+
+    ``refused_components`` lists every file and folder the check refuses on the
+    way to the candidate as ``(path, reason)``, in the order the check reads them,
+    so the first is the one ``reason`` names. Empty unless ``reason`` is a
+    third-account ownership refusal from that walk (see :func:`_refused_components`).
     """
 
     path: str
@@ -296,6 +341,7 @@ class PluginRefusal:
     code: str = ""
     owner: str = ""
     owner_uid: Optional[int] = None
+    refused_components: tuple[tuple[str, str], ...] = ()
 
 
 def session_manager_plugin_refusal() -> Optional[PluginRefusal]:
@@ -310,7 +356,7 @@ def session_manager_plugin_refusal() -> Optional[PluginRefusal]:
     Reads the same walk :func:`session_manager_plugin_installed` performs and
     changes nothing about what is accepted.
     """
-    return _tool_refusal(_SESSION_MANAGER_PLUGIN, _plugin_ownership_remedy)
+    return _tool_refusal(_SESSION_MANAGER_PLUGIN, _plugin_ownership_remedy, list_components=True)
 
 
 def aws_cli_refusal() -> Optional[PluginRefusal]:
@@ -324,9 +370,12 @@ def aws_cli_refusal() -> Optional[PluginRefusal]:
     return _tool_refusal("aws", lambda _candidate, _reason: "")
 
 
-def _tool_refusal(name: str, remedy_for: Callable[[str, str], str]) -> Optional[PluginRefusal]:
+def _tool_refusal(
+    name: str, remedy_for: Callable[[str, str], str], *, list_components: bool = False
+) -> Optional[PluginRefusal]:
     """The candidate for *name* to report, or None (accepted or absent): the first
-    refused one *remedy_for* has a fix for, else the first refused one."""
+    refused one *remedy_for* has a fix for, else the first refused one. With
+    *list_components*, it carries every component the check refuses on its way."""
     resolved, refusals = resolve_aws_tool_bin_with_refusals(name)
     if os.path.isabs(resolved) or not refusals:
         return None
@@ -345,7 +394,67 @@ def _tool_refusal(name: str, remedy_for: Callable[[str, str], str]) -> Optional[
         code=code,
         owner=_account_name(owner_uid) if owner_uid is not None else "",
         owner_uid=owner_uid,
+        # Walked from the resolver's own candidate, so the bin folder holding the
+        # link is read too, not only the folders of the file it points at.
+        refused_components=(
+            _refused_components(first.path, first.reason) if list_components else ()
+        ),
     )
+
+
+def _refused_components(candidate: str, reason: str) -> tuple[tuple[str, str], ...]:
+    """Every file and folder on the way to *candidate* the provenance check refuses.
+
+    The check stops at the first component it refuses, so a user who clears that
+    one meets the next on the next try. This asks the check's own per-component
+    rule (:func:`github_runner.check_provider_path_component`, relaxed policy) about
+    every component the check's walk reads, in the check's order: the file, then
+    its folders from the root. It changes nothing about what is accepted.
+
+    Only when *reason* is that rule's third-account ownership refusal (code
+    ``other_owner``). Every other refusal lists nothing, as when the walk cannot
+    be read: the root-gateway, Windows and strict-policy refusals come before
+    that walk or from another one, and a world-writable component stays on the
+    one-reason message.
+    """
+    geteuid = getattr(os, "geteuid", None)
+    if geteuid is None or _classify_refusal(reason)[0] != "other_owner":
+        return ()
+    walk = platform_compat.traversed_components_and_links(candidate)
+    if walk is None:
+        return ()
+    components = walk[0]
+    labelled = [(components[-1], "executable")]
+    labelled += [(parent, "executable parent") for parent in components[:-1]]
+    refused: list[tuple[str, str]] = []
+    for component, label in labelled:
+        try:
+            github_runner.check_provider_path_component(
+                component, label=label, uid=geteuid(), strict=False
+            )
+        except ValueError as exc:
+            # A link target's folder names are printed: one line, no live controls.
+            refused.append((terminal_safe.safe_terminal_line(str(component)), str(exc)))
+    return tuple(refused)
+
+
+def refused_components_to_name(refusal: PluginRefusal) -> tuple[tuple[str, str], ...]:
+    """``refusal.refused_components``, or () when the only one is the path the
+    refusal already shows with that reason. A folder's reason has no path, and a
+    link shown in place of the file it points at names neither, so those are named."""
+    components = refusal.refused_components
+    if components == ((refusal.path, refusal.reason),):
+        return ()
+    return components
+
+
+def _refused_list(refusal: PluginRefusal) -> str:
+    """One sentence naming every refused component with its path, or ""."""
+    components = refused_components_to_name(refusal)
+    if not components:
+        return ""
+    named = "; ".join(f"{path}: {reason}" for path, reason in components)
+    return f" The ownership check refuses each of these: {named}."
 
 
 #: The provenance check's POSIX refusals, each matched against its whole wording
@@ -467,7 +576,10 @@ def session_manager_plugin_install_hint(retry: str = _CLI_CONNECT_RETRY) -> str:
 #: The next step for a refused ``aws`` CLI or plugin with no fix command, by
 #: refusal code. A root gateway and the strict policy are not cleared by an
 #: ownership change, and another account's file must not be made trusted: the
-#: step for it is a copy from AWS, in folders only root or this account own.
+#: step for it is a copy from AWS, in folders only root or this account own. A
+#: file any account can change may have been changed, so it must not be made to
+#: pass either: it is uninstalled before its folders are secured, and installed
+#: again after.
 REFUSAL_NEXT_STEP = {
     "other_owner": (
         "Install a copy with AWS's own installer, then rerun. That copy runs only if "
@@ -475,10 +587,22 @@ REFUSAL_NEXT_STEP = {
         "runs as. If a folder such as /usr/local/bin belongs to the other account, an "
         "administrator must make root its owner first (see the Remote Crew on EC2 guide)."
     ),
+    "world_writable": (
+        "Uninstall it, have an administrator remove other accounts' write access from "
+        "the folders above it after looking at what they hold (see the Remote Crew on "
+        "EC2 guide), then install it again with AWS's own installer and rerun. Do not "
+        "make it pass by changing its permissions: any account on this computer can "
+        "change it or a folder above it, and it may have been changed since it was "
+        "installed. A copy runs only if it and every folder above it belong to root or "
+        "to the account the gateway runs as, and neither it nor a folder above it is "
+        "writable by every account, except a folder with the sticky bit."
+    ),
     "root_gateway": "Start the gateway from a regular account instead of root, then rerun.",
     "strict_policy": (
-        "Install it where only root can change the file and its folders, at a path "
-        "with no symbolic links, then rerun."
+        "Under the strict check, a program in /usr/local/bin is used only if its path there "
+        "goes through no symbolic link, and only root can change it and every folder above "
+        "it. An administrator of the computer that runs the gateway has to set that up; then "
+        "rerun."
     ),
     "": "Fix the file's ownership or permissions so the check passes, then rerun.",
 }
@@ -489,16 +613,17 @@ def session_manager_plugin_unavailable_message(retry: str = _CLI_CONNECT_RETRY) 
 
     A plugin that is installed but refused by the provenance check is not "not
     installed", and the install hint would hide the reason. The message then
-    names the file, the check's reason and, when one is known, the command that
-    clears it. Changes nothing about what is accepted. *retry* goes to the
-    install hint.
+    names the file, the check's reason, for an ownership refusal every file and
+    folder the check refuses on the way and, when one is known, the command that
+    clears it.
+    Changes nothing about what is accepted. *retry* goes to the install hint.
     """
     refusal = session_manager_plugin_refusal()
     if refusal is None:
         return session_manager_plugin_install_hint(retry)
     message = (
         f"session-manager-plugin is installed at {refusal.path} but was refused: "
-        f"{refusal.reason}."
+        f"{refusal.reason}.{_refused_list(refusal)}"
     )
     if refusal.remedy_command:
         # Making the tree root-owned turns whatever binary is in it into an
@@ -519,15 +644,30 @@ def refusal_next_step(reason: str) -> str:
 
 
 def reinstall_cannot_clear_refusal() -> bool:
-    """True when the refused plugin sits in AWS's own install tree with a known fix.
+    """True when a plugin refused inside AWS's install tree gets no install over it.
 
-    That is the one refusal reinstalling cannot clear: the installer rewrites the
-    same file and leaves its ownership as it was. A refused copy elsewhere (a
+    Two refusals there: one with a known fix, which reinstalling cannot clear
+    (the installer rewrites the same file and leaves its ownership as it was),
+    and one because any account can change the file or a folder above it. For
+    that one the step is to uninstall it first, and whether a reinstall of the
+    same version rewrites the file and its mode is not known (``dnf install`` of
+    an installed version does nothing). A refused copy whose file is elsewhere (a
     second account's Homebrew) can still be shadowed by a fresh AWS install, so
     the install offer stays for it.
     """
     refusal = session_manager_plugin_refusal()
-    return refusal is not None and bool(refusal.remedy_command)
+    if refusal is None:
+        return False
+    if refusal.remedy_command:
+        return True
+    if refusal.code != "world_writable":
+        return False
+    try:
+        prefix = Path(os.path.realpath(_AWS_PKG_PLUGIN_PREFIX))
+        real = Path(os.path.realpath(refusal.path))
+    except OSError:
+        return False
+    return prefix in real.parents
 
 
 def session_manager_plugin_install_command() -> str:
@@ -610,8 +750,8 @@ def install_session_manager_plugin() -> PluginInstallResult:
     if session_manager_plugin_installed():
         return PluginInstallResult(ok=True, message="session-manager-plugin already installed")
     if reinstall_cannot_clear_refusal():
-        # Refused inside AWS's own install tree: the installer rewrites that same
-        # file without fixing its ownership.
+        # Refused inside AWS's own install tree in a way an install over it does not
+        # clear, or may not: the message names the step that does.
         return PluginInstallResult(ok=False, message=session_manager_plugin_unavailable_message())
 
     import tempfile
@@ -732,6 +872,8 @@ def open_port_forward(
     # ``os.getpgid`` of the reaped pid names nothing.
     with contextlib.suppress(AttributeError):  # a Popen stand-in without a __dict__
         proc.ssm_pgid = _spawned_group(proc)  # type: ignore[attr-defined]
+        proc.ssm_start_time = _spawned_start_time(proc)  # type: ignore[attr-defined]
+        proc.ssm_local_port = local_port  # type: ignore[attr-defined]
     if capture_stdout:
         _start_stdout_drain(proc)
     return proc
@@ -751,6 +893,19 @@ def _spawned_group(proc: subprocess.Popen) -> Optional[int]:
     # No poll() here: nothing has waited on the child yet, so even a wrapper
     # that already exited is an un-reaped zombie whose pid still names it.
     return pid if platform_compat.pgroup_of(pid) == pid else None
+
+
+def _spawned_start_time(proc: subprocess.Popen) -> Optional[str]:
+    """The creation identity of a just-spawned forward's wrapper, or ``None``.
+
+    Windows only: it is the identity :func:`_reap_windows_survivors` pins to drain
+    the wrapper's descendants once the wrapper has exited, when ``taskkill /T``
+    cannot walk them. POSIX records the group instead.
+    """
+    pid = getattr(proc, "pid", None)
+    if os.name != "nt" or type(pid) is not int or pid <= 1:
+        return None
+    return platform_compat.process_start_time(pid)
 
 
 def _start_stdout_drain(proc: subprocess.Popen) -> None:
@@ -821,13 +976,19 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
     (``ssm_pgid``, see :func:`open_port_forward`) is what gets signalled, and
     any member it still has after the wrapper is gone is sent SIGTERM, then
     SIGKILL, each followed by a bounded wait for the group to empty. Only that
-    one group is signalled, so another forward's plugin is never touched.
+    one group is signalled, so another forward's plugin is never touched. On
+    Windows ``taskkill /T`` cannot walk a tree whose root has exited, so every
+    teardown ends with :func:`_reap_windows_survivors`, which drains what the
+    exited wrapper still anchors through the creation time recorded at spawn
+    (``ssm_start_time``). It also runs after a tree kill that succeeded, since
+    the wrapper can exit between ``poll()`` and ``taskkill``.
     """
     if proc is None:
         return
     pgid = _recorded_group(proc)
     if proc.poll() is not None:
         _reap_group_survivors(pgid, term_sent=False)
+        _reap_windows_survivors(proc)
         return
     group_term_sent = False
 
@@ -841,9 +1002,9 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
             group_term_sent = group_term_sent or sig == platform_compat.SIGTERM
             return True
         try:
-            os.killpg(os.getpgid(proc.pid), sig)
-            return True
-        except (ProcessLookupError, PermissionError, OSError, AttributeError):
+            group = platform_compat.pgroup_of(proc.pid)
+            return group is not None and platform_compat.kill_process_group(group, sig)
+        except (OSError, AttributeError, ValueError):
             return False
 
     def _kill_tree_windows() -> bool:
@@ -892,6 +1053,7 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
 
     if os.name == "nt":
         if _kill_tree_windows():
+            _reap_windows_survivors(proc)
             return
         # Fall through: better a parent-only kill than nothing.
 
@@ -916,6 +1078,34 @@ def kill_port_forward(proc: Optional[subprocess.Popen]) -> None:
         with contextlib.suppress(Exception):
             proc.wait(timeout=5)
     _reap_group_survivors(pgid, term_sent=group_term_sent)
+    _reap_windows_survivors(proc)
+
+
+def _reap_windows_survivors(proc: subprocess.Popen) -> None:
+    """End what an exited wrapper left running, on Windows.
+
+    The drain is :func:`platform_compat.kill_process_tree_pinned` against the
+    wrapper's creation time recorded at spawn: it opens the exited wrapper's
+    process object, which *proc* still holds, ends the descendants it anchors and
+    confirms their exit. When the identity was unreadable at spawn, cannot be
+    pinned, or the drain does not complete, one WARNING names the forwarded port
+    the plugin may still hold. One without the spawn record is left alone.
+    """
+    pid = getattr(proc, "pid", None)
+    if os.name != "nt" or type(pid) is not int or pid <= 1 or not hasattr(proc, "ssm_start_time"):
+        return
+    token = proc.ssm_start_time
+    drained = False
+    if isinstance(token, str) and token:
+        with contextlib.suppress(OSError):
+            drained = platform_compat.kill_process_tree_pinned(pid, token, platform_compat.SIGKILL)
+    if not drained:
+        logger.warning(
+            "session-manager-plugin under aws wrapper pid %d could not be ended or"
+            " identified; forwarded port %s may still be held",
+            pid,
+            getattr(proc, "ssm_local_port", "unknown"),
+        )
 
 
 def _recorded_group(proc: subprocess.Popen) -> Optional[int]:

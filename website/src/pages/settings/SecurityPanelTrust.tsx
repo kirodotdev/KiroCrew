@@ -19,8 +19,9 @@ import {
 import { MEMBERS_ROSTER_QUERY_KEY } from '../../api/membersQuery'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
+import InfoTip from '../../components/InfoTip'
 import BotChatStopActions from '../../components/appstore/BotChatStopActions'
-import { botChatStopFailedNotice } from '../../components/appstore/backendRefused'
+import { botChatStopBotName, botChatStopFailedNotice } from '../../components/appstore/backendRefused'
 
 /* ── Third-party trust confirm target ── */
 type TrustConfirmTarget =
@@ -163,11 +164,7 @@ export function ThirdPartyAppsCard() {
   // Set when that notice came from turning blanket trust off: its retry re-runs
   // the same request, which repeats the sweep.
   const [retryAllOff, setRetryAllOff] = useState(false)
-  const botName = (slug: string): string => {
-    if (slug === 'unknown') return i18nT('pages.appsPage.bot_chat_stop_unknown_bot')
-    const row = (qc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY) ?? []).find(r => r.slug === slug)
-    return row?.display_name || row?.name || slug
-  }
+  const botName = (slug: string): string => botChatStopBotName(slug, qc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY))
 
   // The acknowledgment checkbox resets whenever the modal opens or closes.
   useEffect(() => { setAck(false) }, [confirm])
@@ -254,16 +251,9 @@ export function ThirdPartyAppsCard() {
             const slugs = Array.isArray(rawBots)
               ? rawBots.filter((s): s is string => typeof s === 'string')
               : []
-            const roster = qc.getQueryData<MemberRosterRow[]>(MEMBERS_ROSTER_QUERY_KEY) ?? []
-            const resolveSlug = (slug: string): string =>
-              slug === 'unknown'
-                ? i18nT('pages.appsPage.bot_chat_stop_unknown_bot')
-                : roster.find(r => r.slug === slug)?.display_name
-                  || roster.find(r => r.slug === slug)?.name
-                  || slug
-            const displayNames = slugs.map(resolveSlug).join(', ')
+            const displayNames = slugs.map(botName).join(', ')
             setTrustError(null)
-            setTrustRevokedMessage(botChatStopFailedNotice('revoke', name, slugs, resolveSlug))
+            setTrustRevokedMessage(botChatStopFailedNotice('revoke', name, slugs, botName))
             setRevokedBots({ names: displayNames, count: slugs.length })
             setRevokedAppName(name)
             setRetryAllOff(false)
@@ -306,10 +296,6 @@ export function ThirdPartyAppsCard() {
   return (
     <>
       <SettingsCard>
-        <div className="text-[12px] text-muted mb-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.trustedApps.description')}
-        </div>
-
         {/* UNKNOWN is not OFF. If the snapshot has not resolved, the persisted
             flag may well be on, and rendering the switch at OFF would be wrong
             twice over: the blanket-trust warning below stays hidden while
@@ -341,9 +327,11 @@ export function ThirdPartyAppsCard() {
             saying an already-running app stays up; that stopped being true once
             the falling edge gained a teardown sweep, so the copy was corrected
             and is rendered here rather than left orphaned in the catalogs. */}
-        <div className="text-[12px] text-muted py-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.third_party_apps_scope_note')}
-        </div>
+        {ta?.allowAll === true && (
+          <div className="text-[12px] text-muted py-1 leading-relaxed">
+            {i18nT('pages.settings.securityPanel.third_party_apps_scope_note')}
+          </div>
+        )}
 
         {/* The blanket flag's real cost, in the words #1414 already shipped and
             translated: it trusts every third-party app including future ones. */}
@@ -369,16 +357,15 @@ export function ThirdPartyAppsCard() {
                     sentence in the confirm), because revoking stops an app the
                     user is actively using — learning that afterwards is the
                     failure a first-run reviewer flagged as a blocker. */}
-                <span className="text-[11px] text-muted hidden sm:inline">
-                  {i18nT('pages.settings.securityPanel.trustedApps.revoke_hint')}
-                </span>
                 <Btn
                   danger
+                  className="whitespace-nowrap"
                   disabled={untrust.isPending}
                   onClick={() => setConfirm({ kind: 'revoke-app', name })}
                 >
                   {i18nT('pages.settings.securityPanel.trustedApps.revoke')}
                 </Btn>
+                <InfoTip text={i18nT('pages.settings.securityPanel.trustedApps.revoke_hint')} />
               </div>
             ))}
           </div>
@@ -634,13 +621,6 @@ export function TrustedRegistriesCard() {
   return (
     <>
       <SettingsCard>
-        <div className="text-[12px] text-muted mb-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.trustedRegistries.description')}
-        </div>
-        <div className="text-[12px] text-muted py-1 leading-relaxed">
-          {i18nT('pages.settings.securityPanel.trustedRegistries.pinned_note')}
-        </div>
-
         {/* The trust file is damaged: no registry is trusted until the operator
             fixes or deletes it. No product writer produces a damaged file, so
             there is no in-app repair. */}

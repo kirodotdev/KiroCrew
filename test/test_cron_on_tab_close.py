@@ -7,6 +7,7 @@ The rows stay in the ``cron:<id>`` transcript below the tab's display floor
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,12 +15,17 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
+from kiro_crew.chat_attachments import iter_local_refs, local_destination
 from kiro_crew.cron import CronJob
 from kiro_crew.cron_service.fields import build_job
 from kiro_crew.cron_service.store import _job_from_record, job_record
 from kiro_crew.dashboard import chat_handlers, cron_inject
 from kiro_crew.dashboard.chat_persistence_parts.save_transaction import save_slot_off_loop
+from kiro_crew.dashboard.chat_utils_slots import cron_tab_name
 from kiro_crew.dashboard.display_floor import DISPLAY_FLOOR_KEY
+from kiro_crew.dashboard.handlers import api_sessions
+from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
+from kiro_crew.execution_context import read_session_execution
 from kiro_crew.history import _safe_key
 from kiro_crew.testing.wait import async_wait_until
 
@@ -48,6 +54,8 @@ def state(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
     st.push_slots_update = lambda: None  # type: ignore[method-assign]
     # The tab's workspace is resolved from the agent config, which is not under test.
     monkeypatch.setattr(cron_inject, "cron_tab_workspace", lambda job: "")
+    # The execution binder opens its own log; it reads the same files, as it does live.
+    monkeypatch.setattr("kiro_crew.history._sessions_dir", lambda: tmp_path)
     return st
 
 
@@ -137,6 +145,182 @@ class TestReopenAfterClose:
         assert cron_inject.start_fresh_cron_tab(log, JOB_ID) is False
         log.get_metadata_status = real  # type: ignore[method-assign]
         assert DISPLAY_FLOOR_KEY not in log.get_metadata(KEY)
+        # Nor is the History copy of the rows it would have hidden kept.
+        assert [s["key"] for s in log.list_sessions()] == [_safe_key(KEY)]
+
+
+def _png(i: int) -> bytes:
+    """A distinct small picture's bytes."""
+    return b"\x89PNG\r\n\x1a\n" + bytes([i]) * 64
+
+
+def _picture_path(content: str) -> Path:
+    """The one local picture *content* shows, parsed as the markdown reader parses it."""
+    (ref,) = iter_local_refs(content)
+    path = local_destination(ref.dest)
+    assert path is not None
+    return path
+
+
+async def _history_rows(state: Any) -> list[dict[str, Any]]:
+    """The Older Sessions pane's rows: closed chats a person started or can resume."""
+    app = _make_app(state)
+    app.router.add_get("/api/sessions", api_sessions)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.get("/api/sessions?limit=30&exclude_open=1&user_only=1")
+        assert resp.status == 200
+        return (await resp.json())["sessions"]
+
+
+class TestHiddenRowsInHistory:
+    """The rows a fresh reopen hides are listed in History as a chat of their own."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("memory_mode", ["persistent", "incognito"])
+    async def test_a_fresh_reopen_lists_the_hidden_rows_as_a_chat_that_resumes(
+        self, state: Any, tmp_path: Any, memory_mode: str
+    ) -> None:
+        _write_transcript(
+            tmp_path,
+            4,
+            title="Cron: queue report",
+            title_origin="user",
+            agent="writer",
+            memory_mode=memory_mode,
+            closed=True,
+            closed_id="c1",
+            person_close_id="c1",
+        )
+
+        await cron_inject.ensure_cron_slot(state, _job("fresh"))
+
+        rows = await _history_rows(state)
+        assert len(rows) == 1, rows
+        row = rows[0]
+        assert row["title"] == "Cron: queue report"
+        log = state.conversation_log
+        meta = log.get_metadata(row["key"])
+        link = meta["linked_session_key"]
+        assert _safe_key(link) == row["key"] and link.startswith(f"{KEY}:")
+        assert (meta["closed"], meta["cron_run"], meta["agent"]) == (True, "tab", "writer")
+        assert meta["memory_mode"] == memory_mode
+        assert [m["content"] for m in log.read_messages(link)] == [f"m{i}" for i in range(4)]
+        bound = read_session_execution(link)
+        assert bound is not None
+        assert (bound.template_id, bound.memory_mode) == ("writer", memory_mode)
+        # The job's own transcript keeps every row.
+        assert len(log.read_messages(KEY)) == 4
+
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                f"/api/chat/slots/{row['key']}/resume", json={"key": row["key"]}
+            )
+            assert resp.status == 200
+            body = await resp.json()
+        assert body["key"] == cron_tab_name(link)
+        assert [m["content"] for m in body["messages"]] == [f"m{i}" for i in range(4)]
+        resumed = state.get_slot(cron_tab_name(link))
+        assert resumed.linked_session_key == link
+        assert not is_cron_run_read_only(resumed)
+
+    @pytest.mark.asyncio
+    async def test_a_later_fresh_reopen_copies_only_the_rows_since_the_last(
+        self, state: Any, tmp_path: Any
+    ) -> None:
+        _write_transcript(
+            tmp_path,
+            6,
+            title="Cron: queue report",
+            closed=True,
+            closed_id="c2",
+            person_close_id="c2",
+            **{DISPLAY_FLOOR_KEY: _ts(3)},
+        )
+
+        await cron_inject.ensure_cron_slot(state, _job("fresh"))
+
+        rows = await _history_rows(state)
+        assert len(rows) == 1, rows
+        copied = state.conversation_log.read_messages(rows[0]["key"])
+        assert [m["content"] for m in copied] == ["m4", "m5"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("pictures", [1, 5])
+    async def test_the_copy_keeps_its_pictures_once_the_jobs_chat_is_deleted(
+        self, state: Any, tmp_path: Any, pictures: int
+    ) -> None:
+        # Each run's result shows a chart stored in the job transcript's own folder,
+        # the folder deleting the job's chat purges.
+        job_dir = tmp_path / f"{_safe_key(KEY)}.attachments"
+        job_dir.mkdir()
+        charts = []
+        for i in range(pictures):
+            chart = job_dir / f"{i:08x}-chart.png"
+            chart.write_bytes(_png(i))
+            charts.append(chart)
+        meta = {"title": "Cron: queue report", "title_origin": "user", "closed": True}
+        meta |= {"closed_id": "c1", "person_close_id": "c1"}
+        lines = [json.dumps({"_type": "metadata", "created_at": "2026-11-01T00:00:00", **meta})]
+        for i, chart in enumerate(charts):
+            lines.append(json.dumps({"role": "user", "content": "report", "ts": _ts(2 * i)}))
+            row = {"role": "assistant", "content": f"run {i}\n\n![chart](<{chart.as_posix()}>)"}
+            lines.append(json.dumps({**row, "ts": _ts(2 * i + 1)}))
+        (tmp_path / f"{_safe_key(KEY)}.jsonl").write_text("\n".join(lines) + "\n", "utf-8")
+
+        await cron_inject.ensure_cron_slot(state, _job("fresh"))
+
+        (row,) = await _history_rows(state)
+        log = state.conversation_log
+        copy_key = log.get_metadata(row["key"])["linked_session_key"]
+        copy_dir = tmp_path / f"{_safe_key(copy_key)}.attachments"
+        # The job keeps its own rows, naming its own folder.
+        assert [
+            _picture_path(m["content"]) for m in log.read_messages(KEY) if "![" in m["content"]
+        ] == charts
+        log.delete_session(KEY)
+        assert not any(chart.exists() for chart in charts)
+
+        shown = [m["content"] for m in log.read_messages(copy_key) if "![" in m["content"]]
+        assert len(shown) == pictures
+        for i, content in enumerate(shown):
+            assert content.startswith(f"run {i}\n\n![chart](")
+            stored = _picture_path(content)
+            assert stored.parent == copy_dir and stored.read_bytes() == _png(i)
+
+    @pytest.mark.asyncio
+    async def test_the_copy_keeps_a_regenerated_replys_picture(
+        self, state: Any, tmp_path: Any
+    ) -> None:
+        # The result's other reply, kept by Regenerate, shows a chart from the job's folder.
+        job_dir = tmp_path / f"{_safe_key(KEY)}.attachments"
+        job_dir.mkdir()
+        chart = job_dir / "00000000-chart.png"
+        chart.write_bytes(_png(7))
+        meta = {"title": "Cron: queue report", "closed": True, "closed_id": "c1"}
+        meta |= {"person_close_id": "c1"}
+        variant = {"content": f"retry\n\n![chart](<{chart.as_posix()}>)"}
+        rows = [
+            {"role": "user", "content": "report", "ts": _ts(0)},
+            {"role": "assistant", "content": "run", "variants": [variant], "ts": _ts(1)},
+        ]
+        lines = [json.dumps({"_type": "metadata", "created_at": "2026-11-01T00:00:00", **meta})]
+        lines += [json.dumps(row) for row in rows]
+        (tmp_path / f"{_safe_key(KEY)}.jsonl").write_text("\n".join(lines) + "\n", "utf-8")
+
+        await cron_inject.ensure_cron_slot(state, _job("fresh"))
+
+        (row,) = await _history_rows(state)
+        log = state.conversation_log
+        copy_key = log.get_metadata(row["key"])["linked_session_key"]
+        copy_dir = tmp_path / f"{_safe_key(copy_key)}.attachments"
+        log.delete_session(KEY)
+        assert not chart.exists()
+
+        (reply,) = [m for m in log.read_messages(copy_key) if m.get("variants")]
+        (content,) = [v["content"] for v in reply["variants"]]
+        assert content.startswith("retry\n\n![chart](")
+        stored = _picture_path(content)
+        assert stored.parent == copy_dir and stored.read_bytes() == _png(7)
 
 
 class TestThePersonsClose:

@@ -978,6 +978,77 @@ def test_an_unreadable_pulls_listing_is_inconclusive_never_current() -> None:
         wd.current_or_successor_id(full_page, REPO, verdict)
 
 
+def _gone_identity_runs(field: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """A cancelled orphan whose head repository or head branch is gone, and a newer
+    run of the same pull request at the same SHA that its group cancel would displace."""
+    older = _run(
+        1,
+        minutes_ago=70,
+        status="completed",
+        conclusion="cancelled",
+        updated_minutes_ago=5,
+        event="pull_request",
+        branch="pr",
+        head_sha="sha-1",
+        pr_numbers=(101,),
+    )
+    older[field] = None
+    labeled = _run(
+        2, minutes_ago=10, event="pull_request", branch="pr", head_sha="sha-1", pr_numbers=(101,)
+    )
+    return older, labeled
+
+
+@pytest.mark.parametrize("field", ["head_repository", "head_branch"])
+def test_a_pull_request_run_whose_head_identity_is_gone_is_inconclusive_never_current(
+    field: str,
+) -> None:
+    """A deleted fork sends a null `head_repository`, so `is_fork_run` reads it as a
+    same-repository run. With no head repository or branch to match, the pulls read
+    and the runs listing cannot be scoped to this run, and every listed run would be
+    skipped: the run would be answered "current" while a newer run of its pull
+    request at the same SHA exists, and its re-run would cancel that run through the
+    group. The lookup is `LookupInconclusive` before any read."""
+    older, labeled = _gone_identity_runs(field)
+    api = FakeApi(
+        {"cancelled": [older], "in_progress": [labeled]},
+        {1: [_cancelled_orphan_job(11)], 2: []},
+        # The "" keys stand in for whatever an unscoped read would return, so without
+        # the guard the lookup answers instead of failing on a missing table entry.
+        newest_by_branch={
+            "pr": 2,
+            "": [
+                {
+                    "id": run_id,
+                    "head_repository": {"full_name": REPO},
+                    "head_sha": "sha-1",
+                    "pull_requests": [{"number": 101}],
+                }
+                for run_id in (2, 1)
+            ],
+        },
+        open_pull_heads={"pr": ["sha-1"], "": ["sha-1"]},
+    )
+    judged = wd._base_verdict(older, _policy().now)
+    with pytest.raises(wd.LookupInconclusive):
+        wd.current_or_successor_id(api, REPO, judged)
+    assert api.gets == []
+
+
+def test_a_cancelled_orphan_whose_head_repository_is_gone_is_not_rerun() -> None:
+    """The sweep's view of the same case: the orphan is reported, never re-run."""
+    older, labeled = _gone_identity_runs("head_repository")
+    api = FakeApi(
+        {"cancelled": [older], "in_progress": [labeled]},
+        {1: [_cancelled_orphan_job(11)], 2: []},
+        newest_by_branch={"pr": 2},
+        open_pull_heads={"pr": ["sha-1"]},
+    )
+    _verdicts, outcomes = _sweep(api)
+    assert outcomes.get(1) == wd.OUTCOME_LOOKUP_FAILED
+    assert f"repos/{REPO}/actions/runs/1/rerun" not in api.posts
+
+
 def test_a_human_cancel_of_a_healthy_run_never_matches_the_recovery_fingerprint() -> None:
     """Jobs that ran on a runner, or were cancelled within seconds of queueing, are not orphans."""
     run = _run(1, minutes_ago=30, status="completed", conclusion="cancelled", updated_minutes_ago=5)

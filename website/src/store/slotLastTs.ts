@@ -95,8 +95,8 @@ export const selectSlotLastTs = (state: RootState, key: string): string | undefi
 /** `rows` with each row's `last_ts` replaced by its live value. Rows the
  *  overlay does not move keep their identity, and so does the array when none
  *  moved. For surfaces that sort or label by message recency (palette, command
- *  bar, Worlds, broadcast picker); they re-render on every mid-turn bump, which
- *  is what they need while open. */
+ *  bar, the app SDK's session list, broadcast picker); they re-render on every
+ *  mid-turn bump, which is what they need while open. */
 export const withLiveLastTs = <T extends Pick<ChatSlot, 'key' | 'last_ts'>>(rows: readonly T[], overlay: Overlay): T[] => {
   if (!overlay || !Object.keys(overlay).length) return rows as T[]
   let moved = false

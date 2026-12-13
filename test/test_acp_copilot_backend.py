@@ -245,7 +245,13 @@ def test_allow_all_on_and_autopilot_are_drift_and_the_routed_state_is_not() -> N
         assert bool(issue) is (update["currentModeId"] == _AUTOPILOT)
 
 
-@pytest.mark.parametrize("backend", sorted(acp_backends.ACP_BACKENDS_KNOWN - {COPILOT}))
+#: Backends with no forbidden-mode row. Antigravity has one, and its routed option is
+#: ``mode`` itself, so Copilot's ``autopilot`` is drift there too (any mode but
+#: ``default`` is; ``test_acp_antigravity_backend.py`` pins that).
+_WITHOUT_A_ROW = sorted(acp_backends.ACP_BACKENDS_KNOWN - set(ACP_BACKEND_FORBIDDEN_MODES))
+
+
+@pytest.mark.parametrize("backend", _WITHOUT_A_ROW)
 def test_drift_is_never_read_for_a_backend_without_a_row(backend: str) -> None:
     update = {"sessionUpdate": "current_mode_update", "currentModeId": _AUTOPILOT}
     assert session_config_drift_issue(backend, update) == ""
@@ -328,8 +334,8 @@ def test_the_routed_state_reported_again_is_a_no_op() -> None:
     assert killed == []
 
 
-@pytest.mark.parametrize("backend", sorted(acp_backends.ACP_BACKENDS_KNOWN - {COPILOT}))
-def test_the_tripwire_is_inert_on_every_other_backend(backend: str) -> None:
+@pytest.mark.parametrize("backend", _WITHOUT_A_ROW)
+def test_the_tripwire_is_inert_on_every_backend_without_a_row(backend: str) -> None:
     frame = {
         "method": "session/update",
         "params": {
@@ -687,6 +693,39 @@ async def test_a_mode_report_the_start_drain_reads_still_stops_the_session(tmp_p
     client._kill_process = _kill  # type: ignore[method-assign]
     await client._drain_notifications(duration=0.05, idle_exit=0.05)
     assert client._mcp_notifications == []
+    with pytest.raises(AcpToolGateUnroutable):
+        await client._refuse_session_config_drift()
+    assert killed == [True]
+
+
+@pytest.mark.asyncio
+async def test_another_sessions_drifted_config_report_still_stops_the_start(tmp_path) -> None:
+    """The config handler leaves this session's options alone for another session's
+    report; the drift check after the start's drain still reads that report."""
+    client = AcpClient(work_dir=tmp_path, acp_backend=COPILOT)
+    client._session_id = "copilot-session-1"
+    client._acp_config_options = _options("off")
+    client._mcp_notifications.append(
+        JsonRpcMessage(
+            method="session/update",
+            params={
+                "sessionId": "another-session",
+                "update": {
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": _options("on"),
+                },
+            },
+        )
+    )
+    client._read_message = AsyncMock(return_value=None)
+    killed: list = []
+
+    async def _kill(force: bool = False) -> None:
+        killed.append(force)
+
+    client._kill_process = _kill  # type: ignore[method-assign]
+    await client._drain_notifications(duration=0.05, idle_exit=0.05)
+    assert client._acp_config_options == _options("off")
     with pytest.raises(AcpToolGateUnroutable):
         await client._refuse_session_config_drift()
     assert killed == [True]
@@ -1424,7 +1463,7 @@ def test_a_sensitive_git_pointer_is_never_opened(tmp_path, monkeypatch) -> None:
     work = tmp_path / "work"
     work.mkdir()
     (work / ".git").write_text(f"gitdir: {tmp_path}\n")
-    monkeypatch.setattr(copilot_mod, "is_sensitive_path", lambda p: True)
+    monkeypatch.setattr(copilot_mod, "is_sensitive_canonical_path", lambda p: True)
     opened: list[str] = []
     real_open = os.open
     monkeypatch.setattr(

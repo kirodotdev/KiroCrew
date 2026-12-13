@@ -304,7 +304,7 @@ class TestLLMPoolEffort:
             result = await pool._create_worker()
 
         worker_type.assert_called_once_with(
-            sandbox_mode="auto", effort="high", acp_backend=ACP_BACKEND_KIRO
+            sandbox_mode="auto", effort="high", acp_backend=ACP_BACKEND_KIRO, backend_key=None
         )
         assert result is fake_worker
 
@@ -374,8 +374,8 @@ class TestLLMPoolEffort:
 
     @pytest.mark.asyncio
     async def test_unbound_pool_ignores_extraction_size_config(self):
-        # auto_research_llm_pool (no bound key) is unaffected by the knowledge
-        # pool-size config even when the key is explicitly present.
+        # A pool with no bound key is unaffected by the knowledge pool-size
+        # config even when the key is explicitly present.
         pool = LLMPool(pool_size=2)
         created: list[FakeWorker] = []
 

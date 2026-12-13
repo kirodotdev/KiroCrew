@@ -5,8 +5,8 @@ opencode sends nothing on the child's own session: the subagent is only the pare
 reads that row into the roster and activity events the native cards read, in the
 shape a Claude Code child gets, while the row still renders as the parent's call.
 
-The capture is ``test/fixtures/opencode_native_subagents/task-1.19.1.jsonl``,
-``opencode acp`` 1.19.1 running one ``task`` call against a stub model.
+The capture is ``test/fixtures/opencode_native_subagents/task-1.19.6.jsonl``,
+``opencode acp`` 1.19.6 running one ``task`` call against a stub model.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from kiro_crew.hook_runtime.hook_types import HooksConfig
 from kiro_crew.hooks import HookManager
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
-CAPTURE = Path(__file__).parent / "fixtures" / "opencode_native_subagents" / "task-1.19.1.jsonl"
+CAPTURE = Path(__file__).parent / "fixtures" / "opencode_native_subagents" / "task-1.19.6.jsonl"
 PARENT = "parent-0001"
 TASK_CALL = "call_0_0"
 

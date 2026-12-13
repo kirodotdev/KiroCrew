@@ -77,15 +77,18 @@ def test_lts_computer_use_baseline_lock_names_the_edition(lts, home, monkeypatch
     assert view["locked_by_edition"] is True
 
 
-def test_lts_computer_use_lock_a_term_can_lift_keeps_the_policy_wording(
-    lts, computer_use_term, home, monkeypatch
+@pytest.mark.parametrize(
+    "setup",
+    [
+        pytest.param(("lts", "computer_use_term"), id="lts_lock_a_term_can_lift"),
+        pytest.param((), id="oss_policy_lock"),
+    ],
+)
+def test_a_computer_use_lock_that_is_not_the_editions_keeps_the_policy_wording(
+    setup, request, home, monkeypatch
 ):
-    view = _computer_use_view(monkeypatch, locked=True)
-    assert view["locked_by_policy"] is True
-    assert view["locked_by_edition"] is False
-
-
-def test_oss_computer_use_policy_lock_keeps_the_policy_wording(home, monkeypatch):
+    for fixture in setup:
+        request.getfixturevalue(fixture)
     view = _computer_use_view(monkeypatch, locked=True)
     assert view["locked_by_policy"] is True
     assert view["locked_by_edition"] is False

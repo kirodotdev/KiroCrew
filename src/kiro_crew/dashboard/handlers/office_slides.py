@@ -228,10 +228,10 @@ def _sel():
     return sel()
 
 
-def _log(outcome: str, resources: str, error: str = "") -> None:
+def _log(outcome: str, resources: str, error: str = "", tool_name: str = _TOOL_NAME) -> None:
     kw = {"error": error} if error else {}
     _sel().log_tool_invocation(
-        session_key="dashboard", tool_name=_TOOL_NAME, outcome=outcome, resources=resources, **kw
+        session_key="dashboard", tool_name=tool_name, outcome=outcome, resources=resources, **kw
     )
 
 
@@ -572,7 +572,7 @@ class _ConvertFailed(Exception):
 def _sensitive_hidden_dirs() -> tuple[str, ...]:
     """Trust-root paths to hide from the child, beyond ``strict`` mode's own list.
 
-    Same derivation as the Papyrus compiler's: ``strict`` hides the third-party
+    ``strict`` hides the third-party
     credential dirs, but Kiro Crew's own keystone files (``.local_secret``,
     ``sel_hmac.key``, ...) sit in the data home, and LibreOffice reads files --
     a crafted deck can link or embed one. Re-anchored under the live data home
@@ -1238,6 +1238,14 @@ def _refuse_open(denied: _files._OpenDenied, raw_path: str) -> _Refusal:
     answer identical inputs identically.
     """
     code, res = denied.code, denied.path
+    if code == "invalid_path" and _files._unc_path_refused(res):
+        return _Refusal(
+            web.json_response(
+                {"error": _files._UNC_PATH_REFUSED_ERROR, "code": "unc_path_refused"}, status=400
+            ),
+            "denied",
+            res,
+        )
     if code == "invalid_path":
         return _Refusal(
             web.json_response(
@@ -1323,13 +1331,13 @@ async def _resolve_path(request: web.Request, tool_name: str) -> tuple[str, web.
         except _files._PathProbeBusy:
             return raw_path, _files._probe_busy_response(resource=raw_path, tool_name=tool_name)
         if err == "cannot_resolve":
-            _log("denied", request.query.get("path", ""), "cannot_resolve")
+            _log("denied", request.query.get("path", ""), "cannot_resolve", tool_name)
             return raw_path, web.json_response(
                 {"error": "cannot resolve: no project dir configured", "code": "no_project_dir"},
                 status=400,
             )
         if err == "outside_project":
-            _log("denied", request.query.get("path", ""), "outside_project")
+            _log("denied", request.query.get("path", ""), "outside_project", tool_name)
             return raw_path, web.json_response(
                 {"error": "path outside project directory", "code": "path_outside_project"},
                 status=400,
@@ -1337,7 +1345,7 @@ async def _resolve_path(request: web.Request, tool_name: str) -> tuple[str, web.
     try:
         validate_tool_args({"path": raw_path}, FILE_READ_SCHEMA)
     except ValidationError:
-        _log("denied", raw_path)
+        _log("denied", raw_path, tool_name=tool_name)
         return raw_path, web.json_response(
             {"error": "invalid input", "code": "invalid_input"}, status=400
         )

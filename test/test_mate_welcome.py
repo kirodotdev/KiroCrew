@@ -279,6 +279,59 @@ class TestGoalWelcome:
         assert "described as: 'Watch the queue'" in kickoff
         assert "in place of asking what your goal should be" in kickoff
 
+    def test_the_kickoff_reads_the_name_for_goal_guesses_the_user_may_pass_over(self):
+        row = SimpleNamespace(display_name="Release Watcher", description="")
+        kickoff = cg.goal_kickoff(row, "release-watcher")
+        assert "You are Release Watcher," in kickoff
+        assert "They chose that name, so read it for what they may want from you" in kickoff
+        assert "offer two or three different guesses at that goal" in kickoff
+        # The guesses are an offer: the user may still state a goal of their own.
+        assert "say they can pick one or tell you a goal of their own" in kickoff
+        # A plain name (Alex) is left to the model to tell apart: no guess, only the question.
+        assert "When your name points at no work, as a plain personal name does" in kickoff
+        assert "offer no guess and only ask" in kickoff
+        # The same reading of the name without the goal tool.
+        no_tools = cg.goal_kickoff(row, "release-watcher", has_mate_tools=False)
+        assert "offer two or three different guesses at that goal" in no_tools
+
+    def test_a_written_goal_still_comes_first_and_the_guesses_follow_it(self):
+        row = SimpleNamespace(display_name="Release Watcher", description="Watch our releases")
+        kickoff = cg.goal_kickoff(row, "release-watcher")
+        draft = kickoff[kickoff.index("described as: 'Watch our releases'") :]
+        assert "put it first: right after the hello, your message restates it" in draft
+        assert "Guesses from your name follow that draft as other choices" in draft
+        assert "never replace it" in draft
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            '{0} "Quote" {name!r} {missing}',
+            "x" * 500,  # the longest name a create or a rename accepts
+            "发布助手 🚀",
+        ],
+    )
+    def test_a_typed_name_reaches_the_kickoff_as_typed(self, name):
+        """Braces and quotes in a name or a description are text, never a format field."""
+        kickoff = cg.goal_kickoff(SimpleNamespace(display_name=name, description="{x} 'y'"), "k")
+        assert f"You are {name}, and the user just created you." in kickoff
+        assert "{x} 'y'" in kickoff
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("label", ["", "Release Watcher"])
+    async def test_the_first_bot_keeps_its_own_hello_whatever_it_is_named(
+        self, tmp_path, dispatched, roster, label
+    ):
+        """Its welcome kind decides, never its label: no goal guess from a name it was given."""
+        mate = SimpleNamespace(display_name=label, description="")
+        roster.agents = {**_ROWS, ASSISTANT_MEMBER_NAME: mate}
+        state = _make_state(tmp_path)
+        _bind_thread(state, MATE_SLUG, ASSISTANT_MEMBER_NAME)
+        assert await cg.maybe_start_first_greeting(state, MATE_SLUG) == cg.STARTED
+        [kickoff] = dispatched.kickoffs
+        assert kickoff == cg.FIRST_WELCOME_WITH_CREW.format(name=label or "Bot", key="mate")
+        assert "what would you like to call me" in kickoff
+        assert "guess" not in kickoff
+
 
 class TestHiddenKickoff:
     @pytest.mark.asyncio
@@ -299,7 +352,14 @@ class TestHiddenKickoff:
         assert seen == [
             (
                 kickoff,
-                {"_synthetic_payload": True, "_turn_actor": "gateway", "_mirror_reply_only": False},
+                {
+                    "_synthetic_payload": True,
+                    "_text_injected": True,
+                    "_turn_actor": "gateway",
+                    "_mirror_reply_only": False,
+                    # Unmarked: a welcome kickoff is not known automation, so it chimes.
+                    "_sound_automation": None,
+                },
             )
         ]
         # The kickoff is never written to the transcript: the only row is the
@@ -326,7 +386,14 @@ class TestHiddenKickoff:
         assert seen == [
             (
                 kickoff,
-                {"_synthetic_payload": True, "_turn_actor": "gateway", "_mirror_reply_only": False},
+                {
+                    "_synthetic_payload": True,
+                    "_text_injected": True,
+                    "_turn_actor": "gateway",
+                    "_mirror_reply_only": False,
+                    # Unmarked: a welcome kickoff is not known automation, so it chimes.
+                    "_sound_automation": None,
+                },
             )
         ]
         assert "Review my PRs" in kickoff

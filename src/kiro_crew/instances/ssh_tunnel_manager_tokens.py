@@ -152,7 +152,7 @@ async def mint_embed_token(
 
     One thing IS recorded: the hop we lent and when the token we issued against
     it expires, in the registry document's own port-keyed lease table (see
-    :meth:`InstanceRegistry.lend_hop`). Until that moment the port is withheld
+    :meth:`InstancesRegistry.lend_hop`). Until that moment the port is withheld
     from allocation -- see :meth:`_reserved_ports` -- because the hub rides the
     port NUMBER, and handing that number to another crew while the hub's token
     is still valid is what delivers one crew's credential to a different crew's
@@ -578,10 +578,14 @@ async def _cancel_token_refresh_and_wait(self: SshTunnelManager, instance_id: st
     would otherwise finish afterwards and store a token minted from the
     pre-edit coordinates against the tunnel the edit rebuilt — the embedded
     dashboard would then be handed a credential the new remote never issued.
+
+    A task that is already done has nothing left to unwind, and is skipped:
+    from CPython 3.14 ``gather`` binds the running loop and refuses a finished
+    task created on an earlier, closed loop.
     """
     task = self._refresh_tasks.get(instance_id)
     self._cancel_token_refresh(instance_id)
-    if task is not None:
+    if task is not None and not task.done():
         await asyncio.gather(task, return_exceptions=True)
 
 

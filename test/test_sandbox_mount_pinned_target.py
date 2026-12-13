@@ -37,6 +37,7 @@ import shutil
 import stat
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, NamedTuple
 
 import pytest
@@ -72,9 +73,7 @@ _MS_REMOUNT = 32
 MountHook = Callable[[object, object, int], None]
 
 
-# --------------------------------------------------------------------------
 # The stand-in libc and the bed
-# --------------------------------------------------------------------------
 
 
 class _Libc(CoveringLibc):
@@ -247,9 +246,7 @@ def _pin(run: Any, path: Path, kind: Callable[[int], bool], **kwargs: Any) -> An
     return program._pin_mount_path(run, str(path).encode(), kind, **kwargs)
 
 
-# --------------------------------------------------------------------------
 # The race, lost on purpose
-# --------------------------------------------------------------------------
 
 
 def test_file_mask_binds_the_pinned_file_when_its_name_is_swapped(tmp_path: Path) -> None:
@@ -370,9 +367,7 @@ def test_known_hosts_is_staged_into_the_standin_before_it_is_mounted(
     assert (bed.ssh / "known_hosts").read_text() == "example.com ssh-rsa AAAA\n"
 
 
-# --------------------------------------------------------------------------
 # A pin that fails must not become a mask that is missing
-# --------------------------------------------------------------------------
 
 
 def _deny_open(monkeypatch: pytest.MonkeyPatch, victim: Path, err: int) -> None:
@@ -668,9 +663,7 @@ def test_the_other_loop_meeting_a_masked_directory_still_skips(tmp_path: Path) -
     assert message is not None and "DIFFERENT object" in message
 
 
-# --------------------------------------------------------------------------
 # One object, two spellings: the second spelling reaches the first one's mask
-# --------------------------------------------------------------------------
 #
 # A symlinked ``$HOME`` makes the data home read as relocated, so every crew
 # hidden leaf can be listed under both spellings while the pre-spawn pass, which
@@ -1133,9 +1126,7 @@ def test_the_file_mask_registers_its_stand_in_too(tmp_path: Path) -> None:
         assert runs[0].own_stand_ins.get(source_id) == target_id, "a stand-in was not registered"
 
 
-# --------------------------------------------------------------------------
 # The other half of the window: the NAME must reach the mask
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("masked", ["aws", "secret", "ssh"])
@@ -1498,9 +1489,7 @@ def test_the_name_check_refuses_when_the_name_cannot_be_read_back(
     assert message is not None and "cannot confirm" in message
 
 
-# --------------------------------------------------------------------------
 # Residual: the write carve-out still resolves its name twice
-# --------------------------------------------------------------------------
 
 
 def test_write_carveout_still_resolves_its_own_name_twice(tmp_path: Path) -> None:
@@ -1557,3 +1546,56 @@ def test_a_stand_in_whose_identity_cannot_be_read_refuses_with_the_blocked_line(
     assert message is not None
     assert message.startswith("sandbox: BLOCKED -- cannot pin the stand-in"), message
     assert str(stand_in) in message and "I/O error" in message
+
+
+@pytest.mark.parametrize("pin", ["identity", "sealed root's entry"])
+def test_every_pin_of_a_stand_in_refuses_an_unreadable_identity_and_closes_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pin: str
+) -> None:
+    """Both pins of a stand-in refuse a failed ``fstat`` with the BLOCKED line, closing once.
+
+    A root sealed around its windows pins its stand-in a second time, to hold the
+    stand-in's own entry (``_record_sealed_source``). That pin reads the identity in the
+    same handler as the identity pin does, so it refuses the same way, and the descriptor
+    the failed read was taken on is closed exactly once in either.
+    """
+    from test_scratch_root_seal_stage_mounts import _OsProxy
+
+    stand_in = tmp_path / "stand-in"
+    stand_in.mkdir()
+    real_open, real_fstat, real_close = program.os.open, program.os.fstat, program.os.close
+    opened: list[int] = []
+    closed: list[int] = []
+
+    def tracking_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        fd = real_open(path, flags, *args, **kwargs)
+        opened.append(fd)
+        return fd
+
+    def failing_fstat(fd: int) -> os.stat_result:
+        if fd in opened:
+            raise OSError(errno.EIO, "I/O error")
+        return real_fstat(fd)
+
+    def tracking_close(fd: int) -> None:
+        if fd in opened:
+            closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(
+        program,
+        "os",
+        _OsProxy(program.os, open=tracking_open, fstat=failing_fstat, close=tracking_close),
+    )
+    if pin == "identity":
+        message = refusal(program._stand_in_identity, str(stand_in).encode())
+    else:
+        run = SimpleNamespace(stand_in_stage=None, stand_in_sources={})
+        message = refusal(
+            program._record_sealed_source, run, "/sealed/root", str(stand_in).encode(), (1, 2)
+        )
+
+    assert message is not None
+    assert message.startswith("sandbox: BLOCKED -- cannot pin the stand-in"), message
+    assert str(stand_in) in message and "I/O error" in message
+    assert len(opened) == 1 and closed == opened

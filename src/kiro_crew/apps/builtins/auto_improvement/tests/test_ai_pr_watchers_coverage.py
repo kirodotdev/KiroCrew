@@ -1433,7 +1433,12 @@ class TestExportFix:
 
     @pytest.mark.parametrize(
         "base_ref,expected",
-        [("origin/main", "origin/main"), ("main", "origin/main"), ("", "origin/HEAD")],
+        [
+            ("origin/main", "refs/remotes/origin/main"),
+            ("main", "refs/remotes/origin/main"),
+            ("upstream/x", "refs/remotes/origin/upstream/x"),
+            ("", "refs/remotes/origin/HEAD"),
+        ],
     )
     def test_the_base_revision_is_spelled_as_the_clone_holds_it(
         self, base_ref: str, expected: str

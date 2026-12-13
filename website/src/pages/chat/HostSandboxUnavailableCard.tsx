@@ -43,7 +43,9 @@ export function HostSandboxUnavailableCard({ meta, onContinue, continuing, owner
   ownerView: ReactNode
 }) {
   const { notOwner } = useViewerIsNotOwner()
-  const owner = useSharedCrewMode(notOwner).data?.owner_label?.trim()
+  const mode = useSharedCrewMode(notOwner).data
+  // A machine name is no one to ask for: the card then says "the Crew's owner".
+  const owner = mode?.owner_label_is_machine ? '' : mode?.owner_label?.trim()
   const [copy, setCopy] = useState<CopyState>('idle')
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => { if (resetTimer.current) clearTimeout(resetTimer.current) }, [])

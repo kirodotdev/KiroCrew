@@ -130,7 +130,8 @@ describe('ThinkingBlock live preview', () => {
     fireEvent.click(screen.getByRole('button'))
 
     expect(liveLine()).toBeNull()
-    expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true')
+    // An expanded block also carries the Copy button, after the toggle.
+    expect(screen.getAllByRole('button')[0].getAttribute('aria-expanded')).toBe('true')
   })
 
   it('labels a settled block as a finished thought, not an in-progress one', () => {
@@ -216,6 +217,17 @@ describe('ThinkingBlock live preview', () => {
     // than the tool payload box beside it; the container must span the row.
     expect(document.querySelector('[class*="max-w-[550px]"]')).toBeNull()
   })
+
+  it('caps the scroll box itself at the reading measure', () => {
+    // A row-wide scroll box under 65ch prose catches the wheel over the empty
+    // space right of the text when Content Width is Full.
+    render(<ThinkingBlock content="settled reasoning" />)
+    fireEvent.click(screen.getByRole('button'))
+    const classes = screen.getByTestId('thinking-body').className.split(/\s+/)
+    expect(classes).toContain('max-w-[65ch]')
+    // `ch` is measured in the box's own font, so the 12px size sits on it too.
+    expect(classes).toContain('text-[12px]')
+  })
 })
 
 /**
@@ -237,7 +249,8 @@ describe('ThinkingBlock expanded follow-tail', () => {
   let writes: number[] = []
 
   const body = () => screen.getByTestId('thinking-body')
-  const expand = () => fireEvent.click(screen.getByRole('button'))
+  // The toggle is the first button; an expanded block adds Copy after it.
+  const expand = () => fireEvent.click(screen.getAllByRole('button')[0])
   /** Move the panel as a READER would, then let the component observe it. */
   const readerScrollsTo = (px: number) => {
     body().scrollTop = px

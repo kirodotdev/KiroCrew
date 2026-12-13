@@ -80,7 +80,9 @@ def _tag_vocabulary(state: DashboardState) -> dict[str, dict]:
     ``slot.tags`` holds ids; the ``status`` field that makes an id a LANE lives on
     the tag object here. Built per dispatch rather than cached: ``state._tags`` is
     mutated under ``_tags_write_lock`` by the tag CRUD, and a stale view would
-    classify a freshly promoted label as not-a-lane.
+    classify a freshly promoted label as not-a-lane. The slot create is the one
+    dispatch that awaits after the lock before it fires, so it takes the lock
+    again to build this view.
     """
     return {
         tag_id: tag
@@ -485,7 +487,22 @@ def _normalize_column(
 async def api_chat_tag_columns(request: web.Request) -> web.Response:
     """GET /api/chat/tag-columns — list sidebar column layout."""
     state: DashboardState = request.app["state"]
+    await _reread_failed_tag_boards(state)
     return web.json_response(sorted(state._tag_boards, key=_order_key))
+
+
+async def _reread_failed_tag_boards(state: DashboardState) -> None:
+    """Re-read ``tag_boards.json`` before a column write or list when its last load failed.
+
+    A file that was only held at boot is intact, so the write works on its columns
+    instead of refusing until a restart. The write lock keeps another column write
+    from reading the list while it is replaced. A file that still cannot be read
+    stays refused: the write that follows fails exactly as it does without this.
+    """
+    if getattr(state, "_tag_boards_load_failed", False) is not True:
+        return
+    async with _tags_write_lock(state):
+        await asyncio.to_thread(state._reload_tag_boards_if_load_failed)
 
 
 def _state_lane_owner(
@@ -546,6 +563,7 @@ async def api_chat_tag_column_create(request: web.Request) -> web.Response:
     # The create budget is charged further down, only on an actual append, so
     # an ``ensure`` retry that finds its twin (or an existing lane) costs nothing.
     rl_source, rl_caller = request_origin(request, what="tag column write", log=logger)
+    await _reread_failed_tag_boards(state)
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
         return body_err
@@ -641,6 +659,7 @@ async def api_chat_tag_column_update(request: web.Request) -> web.Response:
         return refused
     rl_source, rl_caller = request_origin(request, what="tag column write", log=logger)
     cid = request.match_info["id"]
+    await _reread_failed_tag_boards(state)
     column = next((c for c in state._tag_boards if c.get("id") == cid), None)
     if not column:
         return web.json_response({"error": "not found", "code": "not_found"}, status=404)
@@ -709,6 +728,7 @@ async def api_chat_tag_column_delete(request: web.Request) -> web.Response:
         return refused
     rl_source, rl_caller = request_origin(request, what="tag column write", log=logger)
     cid = request.match_info["id"]
+    await _reread_failed_tag_boards(state)
     if not any(c.get("id") == cid for c in state._tag_boards):
         return web.json_response({"error": "not found", "code": "not_found"}, status=404)
     async with _tags_write_lock(state):
@@ -747,6 +767,7 @@ async def api_chat_tag_columns_reorder(request: web.Request) -> web.Response:
     if refused is not None:
         return refused
     rl_source, rl_caller = request_origin(request, what="tag column write", log=logger)
+    await _reread_failed_tag_boards(state)
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
         return body_err

@@ -53,7 +53,7 @@ def legacy_lessons(path: Path) -> Iterator[tuple[Any, Any, Any, Any, str | None]
     """
     content = path.read_bytes().removeprefix(codecs.BOM_UTF8)
     try:
-        lines: list[str | None] = list(content.decode("utf-8").splitlines())
+        lines: list[str | None] = [raw.decode("utf-8") for raw in content.splitlines()]
     except UnicodeDecodeError:
         # One bad byte costs only its own line, like a line that does not parse;
         # a file that decodes reads exactly as before.
@@ -106,6 +106,10 @@ def preference_bullets(files: MemoryFiles, path: Path) -> Iterator[str]:
             yield text
 
 
+#: The key :func:`parse_preference` maps every "I prefer X" bullet to, whatever X is.
+GENERAL_PREFERENCE_KEY = "pref.general"
+
+
 def parse_preference(text: str) -> tuple[str, str] | None:
     """Extract key-value from preference text with better heuristics."""
     # Pattern 1: "key: value"
@@ -119,14 +123,15 @@ def parse_preference(text: str) -> tuple[str, str] | None:
         return (key, match.group(2).strip())
     # Pattern 3: "I prefer X"
     if match := re.match(r"I prefer (.+)", text, re.IGNORECASE):
-        return ("pref.general", match.group(1).strip())
+        return (GENERAL_PREFERENCE_KEY, match.group(1).strip())
     return None
 
 
 def project_entries(files: MemoryFiles, path: Path) -> Iterator[tuple[str, str, str]]:
-    """``("project", name, "")`` or ``("detail", text, project)`` per ``projects.md`` bullet.
+    """``("project", name, bullet)`` or ``("detail", text, project)`` per ``projects.md`` bullet.
 
-    A ``- name: ...`` bullet opens a project; a later plain bullet is a detail of
+    A ``- name: ...`` bullet opens a project (*bullet* is its whole text, for a
+    project the migration keeps as an episode); a later plain bullet is a detail of
     the most recent one. A plain bullet before any project yields nothing, and a
     detail bullet whose text is blank yields ``("detail", "", project)``, which the
     migration counts as skipped. One leading UTF-8 byte-order mark is dropped, as in
@@ -137,10 +142,15 @@ def project_entries(files: MemoryFiles, path: Path) -> Iterator[tuple[str, str, 
         line = line.strip()
         if line.startswith("- ") and ":" in line:
             name = line[2:].split(":")[0].strip()
-            current_project = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
-            yield "project", name, ""
+            current_project = project_slug(name)
+            yield "project", name, line[2:].strip()
         elif line.startswith("- ") and current_project:
             yield "detail", line[2:].strip(), current_project
+
+
+def project_slug(name: str) -> str:
+    """The tag a ``projects.md`` project's episodes carry."""
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
 
 def history_paragraphs(

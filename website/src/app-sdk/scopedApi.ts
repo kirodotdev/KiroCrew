@@ -165,6 +165,7 @@ export interface ChatLaunchCreate {
   title?: string
   folderId?: string
   memoryMode?: string
+  resume?: string
 }
 
 export const AppSdkContext = createContext<AppSdkContextValue | null>(null)
@@ -181,16 +182,27 @@ export function useCtx(): AppSdkContextValue {
 const EXACT_API_ENTRY_MARK = '='
 
 /** Whether a NORMALIZED pathname matches one of the declared API patterns.
- *  Mirrors token_auth._api_pattern_matches: only declared trailing wildcards
- *  are interpreted, an entry marked exact matches only itself, and there are
+ *  Mirrors token_auth._api_pattern_matches: trailing wildcards are interpreted,
+ *  a `*` part before the last one stands for exactly one non-empty segment
+ *  (seam level 23), an entry marked exact matches only itself, and there are
  *  no implicit feature grants. */
 function matchesDeclared(allowedPaths: readonly string[], normalized: string): boolean {
   return allowedPaths.some(entry => {
-    const pattern = entry.trim()
+    let pattern = entry.trim()
     if (!pattern) return false
     if (pattern.startsWith(EXACT_API_ENTRY_MARK)) {
       const exact = pattern.slice(EXACT_API_ENTRY_MARK.length)
       return exact !== '' && normalized === exact
+    }
+    const parts = pattern.split('/')
+    if (parts.slice(0, -1).includes('*')) {
+      const segments = normalized.split('/')
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (parts[i] !== '*') continue
+        if (!segments[i]) return false
+        parts[i] = segments[i]
+      }
+      pattern = parts.join('/')
     }
     if (pattern.endsWith('/*')) {
       const base = pattern.slice(0, -2)
@@ -357,6 +369,7 @@ function createChatLauncher(appName: string, sessionKey: string | undefined): (o
         memory_mode: opts.memoryMode ?? 'persistent',
         ...(opts.title ? { title: opts.title } : {}),
         ...(opts.folderId ? { folder_id: opts.folderId } : {}),
+        ...(opts.resume ? { resume: opts.resume } : {}),
         app_launch: appName,
         embed_app: appName,
       }),

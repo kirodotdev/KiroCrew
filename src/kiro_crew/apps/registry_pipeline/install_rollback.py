@@ -28,6 +28,7 @@ from kiro_crew.apps.registry_pipeline.recovery import (
     _STALE_CHECKOUT_RETENTION_DAYS,
     _restore_moved_aside,
     _stale_sibling,
+    checkout_write_carveout,
 )
 from kiro_crew.apps.registry_pipeline.subprocess_env import minimal_env
 from kiro_crew.sandbox import (
@@ -99,7 +100,12 @@ async def _unpoison_rejected_checkout(
         return
 
     async def _run_git(argv: list[str]) -> int:
-        cmd, _cleanup = await wrap_argv_async(argv, mode="standard", _prepare=wrap_argv)
+        cmd, _cleanup = await wrap_argv_async(
+            argv,
+            mode="standard",
+            extra_writable_dirs=await asyncio.to_thread(checkout_write_carveout, pkg_dir),
+            _prepare=wrap_argv,
+        )
         cmd = cgroup_scope_argv(cmd)
         proc = await create_subprocess_limited(
             *cmd,
@@ -214,11 +220,11 @@ def _layout_cleanup_escaped(app_source: Path, clone_root: Path) -> str:
         )
     try:
         root = clone_root.resolve()
-        target = app_source.resolve()
+        target = platform_compat.resolve_refusing_loops(app_source)
     except (OSError, RuntimeError) as exc:
-        # Exactly what ``Path.resolve`` raises: ``OSError`` for a path it cannot
-        # walk, and ``RuntimeError`` for a symlink LOOP -- non-strict resolution
-        # re-raises ELOOP that way -- which a script can plant as easily as an
+        # ``OSError`` for a path the resolve cannot walk, and ``RuntimeError`` for a
+        # symlink LOOP (``resolve_refusing_loops`` raises it on every interpreter,
+        # as 3.12's own non-strict resolve did) -- which a script can plant as easily as an
         # escape (``rm -rf pkg && ln -s pkg pkg``). Either way the cleanup skips
         # and the rollback that follows still runs; an escaping exception here
         # would leave the poisoned checkout in the live slot for every retry.

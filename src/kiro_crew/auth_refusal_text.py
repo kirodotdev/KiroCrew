@@ -43,8 +43,8 @@ AUTH_REFUSAL_TEXT: dict[str, str] = {
     "ipc_session_unbound": _IPC_UNADMITTED,
     "ipc_session_mismatch": _IPC_UNADMITTED,
     "caller_record_missing": (
-        "this session's cron or subagent record no longer exists; start a new "
-        "session before retrying the tool."
+        "this session's cron, subagent or workflow run record no longer exists; "
+        "start a new session before retrying the tool."
     ),
     "unix_peer_unverified": (
         "the gateway could not verify this Unix-socket caller as the same local "

@@ -176,6 +176,7 @@ from kiro_crew.dashboard.handlers.cron import (  # noqa: E402, F401
     api_lessons,
     api_lessons_create,
     api_lessons_delete,
+    api_lessons_trigger,
     api_lessons_update,
 )
 
@@ -271,6 +272,8 @@ from kiro_crew.dashboard.handlers.members import (  # noqa: E402, F401
     api_member_projections,
     api_member_rules_get,
     api_member_rules_put,
+    api_member_soul_get,
+    api_member_soul_put,
     api_member_thread,
     api_member_wake,
     api_members,
@@ -316,12 +319,24 @@ from kiro_crew.dashboard.handlers.memory_admin import (  # noqa: E402, F401
     api_memory_retired_restore,
     api_memory_stores,
 )
+from kiro_crew.dashboard.handlers.memory_copy_jobs import (  # noqa: E402, F401
+    api_memory_copy_job_start,
+    api_memory_copy_job_undo,
+    api_memory_copy_jobs,
+    api_memory_copy_jobs_outgoing,
+)
 from kiro_crew.dashboard.handlers.memory_edit import (  # noqa: E402, F401
     api_memory_bulk_apply,
     api_memory_bulk_preview,
     api_memory_record_history,
     api_memory_records,
     api_memory_records_refresh,
+)
+from kiro_crew.dashboard.handlers.memory_graph_layout_api import (  # noqa: E402, F401
+    api_memory_graph_nodes,
+    api_memory_graph_overview,
+    api_memory_graph_search,
+    api_memory_graph_select,
 )
 from kiro_crew.dashboard.handlers.memory_member import (  # noqa: E402, F401
     api_memory_recall,
@@ -367,6 +382,7 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_delete_message,
     api_discord_config_get,
     api_discord_config_save,
+    api_discord_intents_get,
     api_feishu_config_get,
     api_feishu_config_save,
     api_feishu_sdk_install,
@@ -378,6 +394,8 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_notification_channel_settings,
     api_notification_channels,
     api_notification_delete,
+    api_notification_dnd_get,
+    api_notification_dnd_put,
     api_notification_unack,
     api_notifications,
     api_notifications_ack_all,
@@ -420,7 +438,8 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_wecom_config_save,
 )
 
-# ── Rendered slides for the file panel (handlers/office_slides.py) ──
+# ── Rendered slides for the file panel (handlers/office_slides.py, office_deck.py) ──
+from kiro_crew.dashboard.handlers.office_deck import api_file_office_deck  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.office_slides import (  # noqa: E402, F401
     api_file_office_slide,
     api_file_office_slides,
@@ -496,6 +515,9 @@ from kiro_crew.dashboard.handlers.sessions import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.skill_budget import (  # noqa: E402, F401
     api_skills_budget,
 )
+
+# ── Skill overlap audit (handlers/skills_audit.py) ──
+from kiro_crew.dashboard.handlers.skills_audit import api_skills_audit  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.sso_login import (  # noqa: E402, F401
     api_sso_login_ws,
 )
@@ -588,6 +610,9 @@ from kiro_crew.dashboard.handlers.telemetry import (  # noqa: E402, F401
 from kiro_crew.dashboard.handlers.telemetry_app_view import (  # noqa: E402, F401
     api_app_view,
 )
+from kiro_crew.dashboard.handlers.telemetry_onboarding_step import (  # noqa: E402, F401
+    api_onboarding_step,
+)
 from kiro_crew.dashboard.handlers.telemetry_ui_control import (  # noqa: E402, F401
     api_ui_control_clicked,
 )
@@ -631,6 +656,7 @@ from kiro_crew.dashboard.handlers.updates import (  # noqa: E402, F401
     _version_key,
     api_changelog,
     api_gateway_restart,
+    api_gateway_restart_census,
     api_log_level,
     api_log_level_get,
     api_logs,
@@ -645,6 +671,7 @@ from kiro_crew.dashboard.handlers.updates import (  # noqa: E402, F401
     api_update_cancel,
     api_update_channel,
     api_update_check,
+    api_update_check_now,
     api_update_disarm,
     api_update_revalidate,
     api_update_simulate,
@@ -687,7 +714,7 @@ from kiro_crew.dashboard.theme_validate import (  # noqa: E402, F401
 # ── Prompts & Skills (extracted to handlers/prompts.py) ──
 
 
-_PROMPT_CACHE_TTL = 5.0  # seconds
+_PROMPT_CACHE_TTL_SECS = 5.0
 _prompt_cache: list[dict[str, Any]] | None = None
 _prompt_cache_ts: float = 0
 
@@ -869,7 +896,7 @@ def _list_aim_prompts(project_dir: Path | None = None) -> list[dict[str, Any]]:
     """
     global _prompt_cache, _prompt_cache_ts  # noqa: PLW0603
     now = time.monotonic()
-    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL:
+    if _prompt_cache is not None and now - _prompt_cache_ts < _PROMPT_CACHE_TTL_SECS:
         base = [dict(p) for p in _prompt_cache]
     else:
         base = _build_prompt_base()
@@ -1041,6 +1068,12 @@ from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_invoke,
 )
 
+# Computer use setup (the first-use dialog and the Settings status card).
+from kiro_crew.dashboard.handlers.computer_use_setup import (  # noqa: E402, F401
+    api_computer_use_setup_get,
+    api_computer_use_setup_post,
+)
+
 # Owner review of a hand-edited sealed keystone file (Settings > Security).
 from kiro_crew.dashboard.handlers.config_pending import (  # noqa: E402, F401
     api_config_pending_apply,
@@ -1132,6 +1165,7 @@ from kiro_crew.dashboard.handlers.onboarding_import import (  # noqa: E402, F401
 )
 from kiro_crew.dashboard.handlers.optimizer import (  # noqa: E402, F401
     handle_optimize,
+    handle_optimizer_instructions,
 )
 
 # The per-folder project-hooks choice (see ``kiro_crew.project_hooks_consent``).

@@ -13,20 +13,18 @@
 #
 # Usage (from a local clone):
 #   git clone https://github.com/kirodotdev/KiroCrew.git
-#   cd kirocrew
+#   cd KiroCrew  # brand-ok: the directory git clone creates
 #   bash install.sh
 #
 # Options:
 #   --voice   Install optional voice extras (pip install -e .[voice])
 #   --no-kas  Use Kiro CLI only: saves agent.kas_bundle off and skips
 #             downloading the KAS engine this release pins. By default
-#             the installer runs `kirocrew kas install` after installing, so
-#             the built-in engine route can be turned on with no download; a
-#             failed download only warns and prints the command to retry.
-#             The switch (agent.kas_bundle) is NOT turned on: a source
-#             checkout defaults to kiro-cli until you choose the engine
-#             yourself. (--kas, the former opt-in, is still
-#             accepted and changes nothing.)
+#             the installer runs `kirocrew kas install` after installing,
+#             because a checkout prefers the built-in engine once you sign in
+#             to Kiro; a failed download prints the command to retry and the
+#             install exits 1. The switch (agent.kas_bundle) is left unset.
+#             (--kas, the former opt-in, is still accepted and changes nothing.)
 #   --mise    Use mise (https://mise.jdx.dev) for Python and Node.js
 #             instead of system package managers. Does not modify your
 #             global mise config.
@@ -36,6 +34,9 @@
 #             Let pip compile a dependency that has no prebuilt wheel for this
 #             host (needs a C toolchain and -dev headers). By default the
 #             install uses prebuilt wheels only and refuses instead of building.
+#   KIROCREW_PREBUILT_FRONTEND=1
+#             Skip the dashboard build when src/kiro_crew/static/dist already holds
+#             one built from this clone's website/ tree (its build-id.json says so).
 # ──────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
@@ -252,7 +253,7 @@ echo ""
 
 if [ ! -f "$KIROCREW_APP_DIR/pyproject.toml" ]; then
     die "Run this from inside a KiroCrew clone (pyproject.toml not found in $KIROCREW_APP_DIR).
-     git clone https://github.com/kirodotdev/KiroCrew.git && cd kirocrew && bash install.sh"
+     git clone https://github.com/kirodotdev/KiroCrew.git && cd KiroCrew && bash install.sh"  # brand-ok: the directory git clone creates
 fi
 
 source_lane_notice
@@ -503,7 +504,7 @@ else
     detail "npm i -g $ACP_NPM_PKG"
 fi
 if [ "$WITH_KAS" -eq 1 ]; then
-    info "The built-in KAS engine will be downloaded after install (skip with --no-kas); the switch stays off until you turn it on."
+    info "The built-in KAS engine will be downloaded after install (skip with --no-kas); Kiro Crew uses it once you sign in to Kiro Crew."
 else
     warn "The default Kiro agent requires Kiro CLI; this installer does not install or sign in to it."
     detail "Install it separately from https://kiro.dev/cli/ and run: kiro-cli login"
@@ -520,7 +521,19 @@ cd "$KIROCREW_APP_DIR"
 # ── Frontend (npm + vite) ──
 # Vite emits to website/dist; we stage it into src/kiro_crew/static/dist
 # where setup.py copies it into the package at install time.
-if has node && [ -d "$KIROCREW_APP_DIR/website" ]; then
+# A cloud crew's bootstrap can stage a release's signed prebuilt dashboard there
+# and set KIROCREW_PREBUILT_FRONTEND=1. It is kept only when its build-id.json
+# names this clone's own website/ tree; otherwise the build below replaces it.
+_prebuilt_tree=""
+_dist_index="$KIROCREW_APP_DIR/src/kiro_crew/static/dist/index.html"
+if [ "${KIROCREW_PREBUILT_FRONTEND:-0}" = "1" ] && [ -f "$_dist_index" ]; then
+    _prebuilt_tree="$("$_py" -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["websiteTree"])' \
+        "$KIROCREW_APP_DIR/src/kiro_crew/static/dist/build-id.json" 2>/dev/null || true)"
+fi
+if [ -n "$_prebuilt_tree" ] \
+    && [ "$_prebuilt_tree" = "$(git -C "$KIROCREW_APP_DIR" rev-parse HEAD:website 2>/dev/null || true)" ]; then
+    ok "Using the prebuilt dashboard (built from this website/ tree)"
+elif has node && [ -d "$KIROCREW_APP_DIR/website" ]; then
     info "Building frontend (website/)…"
     _fe_log="$(mktemp)"
     (
@@ -722,6 +735,17 @@ else
     die "pip install failed. Check: $_venv/bin/pip --version"
 fi
 rm -f "$_pip_log"
+# The memory index (memory.index.mode) needs the memory-index extra, whose
+# usearch wheels need glibc 2.28+ on Linux, so it is never a core dependency.
+# Add it from wheels only where this host has them; with none the install goes
+# on and recall keeps reading every memory.
+# shellcheck disable=SC2086
+if (cd "$KIROCREW_APP_DIR" && KIROCREW_SKIP_FRONTEND=1 "$_venv/bin/pip" install --quiet \
+        $_pip_binary_only -e ".[memory-index]" >/dev/null 2>&1); then
+    ok "Memory index installed (memory-index extra)"
+else
+    warn "No memory-index wheel for this host; recall keeps reading every memory"
+fi
 # Venv fully built and born non-group-writable; restore the caller's umask.
 umask "$_KC_PREV_UMASK"
 
@@ -871,10 +895,9 @@ if [ -n "$_kirocrew" ]; then
     if [ "$WITH_KAS" -eq 1 ]; then
         # The engine this release pins, fetched from the project's CDN and
         # verified against the pin baked into this checkout. The switch is left
-        # alone on purpose: the route is in shadow testing, so turning it on is
-        # the user's own step (Settings → Agent Harness, or `kirocrew config set
-        # agent.kas_bundle true`), never the installer's. A failed download
-        # (offline host, CDN outage) leaves a working install, so it only warns.
+        # unset: a checkout already prefers the engine (acp/kas_build_default.py).
+        # A failed download (offline host, CDN outage) fails the install at the
+        # end, after the next steps, so it is never "installed" without the engine.
         info "Downloading the built-in KAS engine (kirocrew kas install)…"
         # Exit 3 is `kas install`'s "this host cannot run the engine"
         # (cli_kas.py HOST_UNSUPPORTED_EXIT): it already printed why, and a
@@ -882,7 +905,7 @@ if [ -n "$_kirocrew" ]; then
         _kas_rc=0
         "$_kirocrew" kas install || _kas_rc=$?
         if [ "$_kas_rc" -eq 0 ]; then
-            ok "Built-in KAS engine installed (switch it on: kirocrew config set agent.kas_bundle true)"
+            ok "Built-in KAS engine installed"
         elif [ "$_kas_rc" -eq 3 ]; then
             KAS_HOST_UNSUPPORTED=1
             warn "This host cannot run the built-in KAS engine (see above); Kiro Crew is installed without it."
@@ -944,11 +967,10 @@ echo "    ${CYAN}2.${RESET} Set up the default Kiro agent (skip if you selected 
 echo "       ${GREEN}Install Kiro CLI from https://kiro.dev/cli/${RESET}"
 echo "       ${GREEN}kiro-cli login${RESET}"
 if [ "$WITH_KAS" -eq 1 ] && [ "$KAS_HOST_UNSUPPORTED" -eq 0 ]; then
-echo "       To try the built-in KAS engine instead (shadow testing, off by default):"
+echo "       Or use the built-in KAS engine (no Kiro CLI): sign in to Kiro from the dashboard."
 if [ "$KAS_DOWNLOAD_FAILED" -eq 1 ]; then
 echo "       ${GREEN}kirocrew kas install${RESET}  (the download failed during install; retry it first)"
 fi
-echo "       ${GREEN}kirocrew config set agent.kas_bundle true${RESET}  then sign in from the dashboard"
 fi
 echo ""
 echo "    ${CYAN}3.${RESET} Run the setup wizard:"
@@ -988,3 +1010,9 @@ case "$(source_checkout_ref)" in
         detail "(git switch main) to follow one, or use the one-line install." ;;
 esac
 echo ""
+# Engine guarantee: a checkout prefers the built-in KAS engine, so a failed
+# download fails the install. The reason and the retry are printed above.
+if [ "$KAS_DOWNLOAD_FAILED" -eq 1 ]; then
+    echo "ERROR: the built-in KAS engine is not installed. Retry when online: kirocrew kas install" >&2
+    exit 1
+fi

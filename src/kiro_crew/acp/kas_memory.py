@@ -1,16 +1,15 @@
 """Opt-in native Kiro memory for new personal chats, separate from Crew memory.
 
-With ``agent.orchestrator_memory`` off, Crew states no native memory policy and
-KAS runs on its own defaults. With it on, local KAS processes and excluded
-sessions explicitly disable native memory, and personal dashboard chats may
-request read-only recall with reflection off. A saved KAS session keeps its
-policy, so withdrawing recall requires a fresh SID and Crew transcript replay on
-the next cold start, not a live policy change.
+Local KAS processes and sessions explicitly disable native memory, so neither
+the engine's nor the device's own memory setting decides for a Crew chat. With
+``agent.orchestrator_memory`` on, personal dashboard chats may request read-only
+recall with reflection off. A saved KAS session keeps its policy, so withdrawing
+recall requires a fresh SID and Crew transcript replay on the next cold start,
+not a live policy change.
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass
 from typing import Any
@@ -44,23 +43,24 @@ def memory_plan(
     session_memory_mode: str,
     owning_app: str,
     recorded_mode: str,
-    cloud_session: bool = False,
     personal_session: bool = False,
 ) -> MemoryPlan:
-    """Choose native memory without granting it to existing or cloud chats.
+    """Choose native memory without granting it to existing chats.
 
-    With the setting off the plan states no policy, for new and resumed
-    sessions alike, but a saved reading session still rotates.
+    With the setting off every local KAS session states ``disabled``, and a
+    saved reading session rotates.
     """
-    if not kas_backend or cloud_session:
+    if not kas_backend:
         return MemoryPlan(mode="", resume_mode="", rotate=False)
-    if not setting_on:
-        return MemoryPlan(mode="", resume_mode="", rotate=recorded_mode == MODE_READ_ONLY)
     mode = MODE_DISABLED
-    if personal_session and _recalls_host_memories(
-        session_key=session_key,
-        session_memory_mode=session_memory_mode,
-        owning_app=owning_app,
+    if (
+        setting_on
+        and personal_session
+        and _recalls_host_memories(
+            session_key=session_key,
+            session_memory_mode=session_memory_mode,
+            owning_app=owning_app,
+        )
     ):
         mode = MODE_READ_ONLY
     # Loading an explicit KAS record cannot withdraw its memory access.
@@ -102,40 +102,21 @@ def crew_reachable_by_others() -> bool:
         return True
 
 
-def orchestrator_memory_enabled() -> bool:
-    """Whether ``agent.orchestrator_memory`` is a JSON ``true``. Blocking on a config cache miss.
-
-    Off when the config cannot be loaded, which leaves KAS on its own defaults.
-    """
-    try:
-        # Imported per call, like the ACP layer's other config readers, so loading
-        # this module does not load the config plane.
-        from kiro_crew.config.loader import KiroCrewConfig
-
-        return KiroCrewConfig.load().agent.orchestrator_memory is True
-    except Exception:  # noqa: BLE001 -- config must never break a session start
-        logger.debug("config unavailable; stating no native memory policy", exc_info=True)
-        return False
-
-
-async def runtime_memory_mode(backend: str, requested: str | None) -> str:
+def runtime_memory_mode(backend: str, requested: str | None) -> str:
     """The KAS memory mode a session states; ``""`` states none.
 
     A string request is the session's own policy and is kept, ``""`` included,
     so a live reload re-sends exactly what its SID stated. ``None`` means the
-    caller chose nothing: it is ``disabled`` while ``agent.orchestrator_memory``
-    is on, so workers that bypass allocation are still excluded from recall.
-    Other engines get no mode. The Kiro Cloud harness removes the setting from
-    its own request (:func:`without_memory_settings`), so a cloud session states
-    no policy.
+    caller chose nothing: it is ``disabled``, so workers that bypass allocation
+    and pooled sessions are excluded whatever ``agent.orchestrator_memory``
+    reads. Other engines get no mode.
     """
     if backend == ACP_BACKEND_KAS:
         if requested is not None:
             if requested not in {"", MODE_DISABLED, MODE_READ_ONLY}:
                 raise ValueError("Unsupported native Kiro memory mode")
             return requested
-        enabled = await asyncio.to_thread(orchestrator_memory_enabled)
-        return MODE_DISABLED if enabled else ""
+        return MODE_DISABLED
     return ""
 
 
@@ -152,18 +133,6 @@ def sent_memory_mode(params: dict[str, Any]) -> str:
     memory = settings.get("memory") if isinstance(settings, dict) else None
     mode = memory.get("mode") if isinstance(memory, dict) else None
     return mode if isinstance(mode, str) else ""
-
-
-def without_memory_settings(kiro: dict[str, Any]) -> dict[str, Any]:
-    """A copy of a ``_meta.kiro`` envelope that states no native memory policy."""
-    settings = kiro.get("settings")
-    if not isinstance(settings, dict) or "memory" not in settings:
-        return dict(kiro)
-    rest = {key: value for key, value in settings.items() if key != "memory"}
-    out = {key: value for key, value in kiro.items() if key != "settings"}
-    if rest:
-        out["settings"] = rest
-    return out
 
 
 def require_memory_ack(response: dict[str, Any], mode: str) -> None:

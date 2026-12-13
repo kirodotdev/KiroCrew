@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { CorePopoutPage, corePopoutPage, hasPopoutPage, popoutPageCheck } from './corePopoutPages'
-import { hasBuiltinComponent } from '../apps/builtinRegistry'
+import { BUILTIN_COMPONENT_REGISTRY, hasBuiltinComponent } from '../apps/builtinRegistry'
 import type { AppNavRecord } from '../appNav'
 import { appRouteOf } from '../utils/appPopoutRoute'
 
@@ -21,6 +21,9 @@ vi.mock('./ProjectsPage', () => ({
 vi.mock('./ChannelPage', () => ({
   default: () => createElement('div', { 'data-testid': 'channel-page' }),
 }))
+
+/** A route the compiled built-in registry ships a page for, read from the registry itself. */
+const BUILTIN_ROUTE = Object.keys(BUILTIN_COMPONENT_REGISTRY)[0]
 
 describe('core pop-out pages', () => {
   it('Task Runner is a core page, no longer a built-in app route, and still pops out', () => {
@@ -51,7 +54,8 @@ describe('core pop-out pages', () => {
   })
 
   it('a built-in app route still pops out', () => {
-    expect(hasPopoutPage('/md-notebook')).toBe(true)
+    expect(hasBuiltinComponent(BUILTIN_ROUTE)).toBe(true)
+    expect(hasPopoutPage(BUILTIN_ROUTE)).toBe(true)
   })
 })
 
@@ -74,7 +78,7 @@ describe('an adopted former built-in pops out at its legacy route', () => {
     expect(appRouteOf('/former-app/detail', hasPage)).toBe('/former-app')
     // Everything `hasPopoutPage` answers still pops out, and nothing else does.
     expect(hasPage('/projects')).toBe(true)
-    expect(hasPage('/md-notebook')).toBe(true)
+    expect(hasPage(BUILTIN_ROUTE)).toBe(true)
     expect(hasPage('/schedule')).toBe(false)
   })
 

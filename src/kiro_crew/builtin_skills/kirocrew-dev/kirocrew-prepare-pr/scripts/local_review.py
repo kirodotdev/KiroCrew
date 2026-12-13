@@ -50,11 +50,13 @@ Usage:
     python3 local_review.py [--worktree PATH] [--base REF]
                             [--out-dir DIR] [--stage-dir DIR] [--json]
                             [--served-models ID,ID,... | --model-inherited]
+                            [--lane-model NAME=MODEL ...]
 
 Exit:
     0  briefs assembled (paths printed)
     2  environment / state error (not a git repo, no diff, no reviewers, a
-       reviewer whose pin and tier are both unserved to this account, ...)
+       reviewer whose pin and tier are both unserved to this account, ...).
+       Such a reviewer refuses only its own brief: the others are written.
     40 PARITY FAILURE - a workflow does not have the shape we extract from.
        Deliberately loud: emitting a stale hand-written paraphrase instead is
        the exact failure mode this script exists to prevent. When the running
@@ -69,7 +71,6 @@ import os
 import posixpath
 import re
 import secrets
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -80,14 +81,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 EXIT_OK = 0
 EXIT_ENV = 2
 EXIT_PARITY = 40
-
-#: Where this skill lives in the Kiro Crew repository. The copy that runs is
-#: often an installed one outside any checkout, so this is the path the base
-#: commit's copy is looked up under when parity fails.
-SKILL_REPO_PARTS = ("src", "kiro_crew", "builtin_skills", "kirocrew-dev", "kirocrew-prepare-pr")
-SKILL_REPO_DIR = posixpath.join(*SKILL_REPO_PARTS)
-#: This script, relative to the repository root, as path components.
-_SCRIPT_PARTS = SKILL_REPO_PARTS + ("scripts", "local_review.py")
 
 
 class ParityError(Exception):
@@ -155,8 +148,18 @@ _base_ref = _load_sibling("_lr_base_ref", "_base_ref.py")
 _tool_argv = _load_sibling("_lr_tool_argv", "_tool_argv.py")
 # The base-side reads of one review, through one git process.
 _base_files = _load_sibling("_lr_base_files", "_review_base_files.py")
-# Quoting for the spawn lines printed for PowerShell and cmd.exe.
+# The printed commands: the base commit's copy, and their quoting for each shell.
 _quoting = _load_sibling("_lr_quoting", "_review_quoting.py")
+#: Where this skill lives in the Kiro Crew repository, the path the base commit's copy
+#: is looked up under when parity fails.
+SKILL_REPO_PARTS = _quoting.SKILL_REPO_PARTS
+SKILL_REPO_DIR = posixpath.join(*SKILL_REPO_PARTS)
+#: This script, relative to the repository root, as path components.
+_SCRIPT_PARTS = SKILL_REPO_PARTS + ("scripts", "local_review.py")
+# Which model each review lane runs on: its pin, its tier, or an operator's choice.
+_models = _load_sibling("_lr_models", "_review_models.py")
+# A timed run that a launcher's child cannot hold past its timeout on Windows.
+_bounded_run = _load_sibling("_lr_bounded_run", "_bounded_run.py")
 
 
 def _show_base(worktree: str, base_sha: str, relpath: str, base: Any = None) -> tuple[int, str, str]:
@@ -750,7 +753,8 @@ def collect_intent(worktree: str, no_description: str) -> tuple[str, str]:
         if title:
             body = (payload.get("body") or "").strip() or no_description
             return "Title: {}\n\nDescription:\n{}".format(title, body), "pull request"
-    rc, out, _ = run(["git", "log", "-1", "--pretty=%B"], cwd=worktree)
+    # Under log.showSignature a signed commit's verification lines print first.
+    rc, out, _ = run(["git", "log", "-1", "--no-show-signature", "--pretty=%B"], cwd=worktree)
     message = out.strip()
     if not message:
         return "", "unavailable"
@@ -801,6 +805,7 @@ class Lane(NamedTuple):
     profile_model: str = ""
     served_checked: bool = False
     model_inherited: bool = False
+    model_override: bool = False
 
 
 def _normalise_model(model: str) -> str:
@@ -824,16 +829,10 @@ def _model_note(ci_model: str, local_model: str) -> list[str]:
 #: How long the model listing may take before the pins are reported unverified.
 _LIST_MODELS_TIMEOUT_SECS = 60
 
-#: ``assemble``'s default: the pins are not checked against any served list.
-SERVED_NOT_CHECKED = object()
-
-#: ``assemble``'s ``served`` when the dispatch cannot pin a model (an engine
-#: sub-agent): every lane runs on the dispatching chat's own model.
-MODEL_INHERITED = object()
-
-
-class UnservedModel(EnvironmentError):
-    """Neither a reviewer's pin nor any model in its tier is served to this account."""
+SERVED_NOT_CHECKED = _models.SERVED_NOT_CHECKED
+MODEL_INHERITED = _models.MODEL_INHERITED
+UnservedModel = _models.UnservedModel
+resolve_served_model = _models.resolve_served_model
 
 
 def list_served_models() -> Optional[list[str]]:
@@ -847,8 +846,12 @@ def list_served_models() -> Optional[list[str]]:
     if refused:
         return None
     try:
-        proc = subprocess.run(
-            argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        proc = _bounded_run.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=_LIST_MODELS_TIMEOUT_SECS,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -863,67 +866,6 @@ def list_served_models() -> Optional[list[str]]:
         return None
     ids = [row.get("model_id") for row in rows if isinstance(row, dict)]
     return [i for i in ids if isinstance(i, str) and i and i != "auto"]
-
-
-def _in_tier(model: str, tier: str) -> bool:
-    """Whether *model* belongs to *tier*: ``gpt-6.x`` is every ``gpt-6.`` id, else an exact id."""
-    if tier.endswith(".x"):
-        return model.startswith(tier[:-1])
-    return model == tier
-
-
-def resolve_served_model(
-    name: str, pin: str, tier: Optional[str], served: Optional[list[str]]
-) -> tuple[str, list[str]]:
-    """The model reviewer *name* runs on here, and the notes that say why.
-
-    The pin when it is served; else the first served model in *tier*, in the
-    listing's order, with a note naming both; with no listing, the pin, noted as
-    unverified. Raises :class:`UnservedModel` when the tier has no served model
-    either: a review spawned on an unserved pin would otherwise run on the
-    account's default and be read as the pinned model's verdict.
-    """
-    if served is None:
-        return pin, [
-            "SERVED MODEL UNVERIFIED: the account's model list could not be read, so "
-            "{!r} is passed on as pinned. Check the run's served model before reading "
-            "its verdict as that model's.".format(pin)
-        ]
-    if pin in served:
-        return pin, []
-    match = next((m for m in served if tier and _in_tier(m, tier)), None)
-    if match is None:
-        raise UnservedModel(
-            "the {} reviewer pins {!r} (tier {!r}), and this account is served neither "
-            "it nor any model in that tier. Served: {}.".format(
-                name, pin, tier, ", ".join(served) or "none"
-            )
-        )
-    return match, [
-        "MODEL FALLBACK: {!r} is not served to this account, so this lane runs on {!r} "
-        "from tier {!r}. Local green is weaker than server green.".format(pin, match, tier)
-    ]
-
-
-def _on_served_model(lane: Lane, tier: Optional[str], served: Optional[list[str]]) -> Lane:
-    """*lane* moved onto the model :func:`resolve_served_model` picks.
-
-    The profile-against-CI drift note stays as it was: a fallback's own note
-    already says the lane runs on a model other than the pin.
-    """
-    if served is MODEL_INHERITED:
-        note = (
-            "MODEL INHERITED: this lane runs on the dispatching chat's own model, not "
-            "{!r}. Local green is weaker than server green.".format(lane.profile_model)
-        )
-        return lane._replace(notes=lane.notes + [note], model_inherited=True)
-    model, notes = resolve_served_model(lane.name, lane.profile_model, tier, served)
-    return lane._replace(
-        local_model=model,
-        notes=lane.notes + notes,
-        # Unverified (no listing) keeps the brief's instruction to drop to the tier.
-        served_checked=served is not None,
-    )
 
 
 def build_spliced_lane(
@@ -1429,6 +1371,14 @@ def render_task_file(
             "- Model: the dispatching chat's own (profile pins `{}`, CI pins `{}`). Name "
             "the model you ran on in your output.".format(lane.profile_model, lane.ci_model)
         )
+    elif lane.model_override:
+        parts.append(
+            "- Model: `{}`, the operator's override (profile pins `{}`, CI pins `{}`). It "
+            "is a weaker model than CI's lane runs, so local green is weaker than server "
+            "green. Name the model you ran on in your output.".format(
+                lane.local_model, lane.profile_model, lane.ci_model
+            )
+        )
     elif lane.served_checked:
         parts.append(
             "- Model: `{}` (profile pins `{}`, CI pins `{}`), checked as served to this "
@@ -1486,6 +1436,8 @@ def assemble(
     stage_dir: str,
     resolved: Optional[dict[str, str]] = None,
     served: Any = SERVED_NOT_CHECKED,
+    lane_models: Optional[dict[str, str]] = None,
+    rerun: Optional[tuple[str, list[str]]] = None,
 ) -> dict[str, Any]:
     """Assemble every reviewer brief the profile declares. Raises ParityError.
 
@@ -1495,14 +1447,21 @@ def assemble(
 
     ``served`` is the account's served model ids (``None`` when they could not
     be read). Given, each pinned lane runs on :func:`resolve_served_model`'s
-    answer, and a lane whose tier has no served model raises
-    :class:`UnservedModel`. :data:`MODEL_INHERITED` briefs every lane on the
+    answer, and a lane whose tier has no served model is refused: its brief is
+    not written, every other lane's is, and the summary's ``refused`` says why.
+    ``lane_models`` names the model an operator runs a lane on instead
+    (``--lane-model``). :data:`MODEL_INHERITED` briefs every lane on the
     dispatching chat's own model. Left out, the pins are passed on as before.
+
+    ``rerun`` is the ``(script, arguments)`` a refusal of the running profile prints to
+    run from the base commit's copy. Left out, the refusal names resolve_profile.py.
     """
     # One reader for this review's base-side files: it starts git at its first read
     # and is closed here however the assembly ends.
     with _base_files.BaseFiles(run, _tool_argv.resolve, worktree) as base:
-        return _assemble(worktree, base_ref, out_dir, stage_dir, resolved, base, served)
+        return _assemble(
+            worktree, base_ref, out_dir, stage_dir, resolved, base, served, lane_models or {}, rerun
+        )
 
 
 def _assemble(
@@ -1513,6 +1472,8 @@ def _assemble(
     resolved: Optional[dict[str, str]],
     base: Any,
     served: Any,
+    lane_models: dict[str, str],
+    rerun: Optional[tuple[str, list[str]]],
 ) -> dict[str, Any]:
     resolve_profile = _load_sibling("_lr_resolve_profile", "resolve_profile.py")
     # The ref the profile is READ from is settled BEFORE any profile value is
@@ -1522,7 +1483,7 @@ def _assemble(
     profile_ref = base_ref or resolve_profile.default_base_ref(worktree) or _base_ref.ORIGIN_MAIN
     profile_ref = _base_ref.base_revision(profile_ref, lambda a: run(["git", *a], cwd=worktree)[0])
     try:
-        profile = resolve_profile.resolve(worktree, base_ref=profile_ref)
+        profile = resolve_profile.resolve(worktree, base_ref=profile_ref, rerun=rerun)
     except (EnvironmentError, ParityError):
         raise
     except Exception as exc:
@@ -1679,13 +1640,29 @@ def _assemble(
         pinned[name] = bool(reviewer.get("model"))
         lanes.append(lane._replace(profile_model=local_model))
 
+    unknown = sorted(set(lane_models) - {lane.name for lane in lanes})
+    if unknown:
+        raise EnvironmentError(
+            "--lane-model names {}, but the profile's review lanes are {}.".format(
+                ", ".join(unknown), ", ".join(lane.name for lane in lanes)
+            )
+        )
     # Only after every lane extracted: a contract that does not parse is reported
-    # whatever this host's account is served.
-    if served is not SERVED_NOT_CHECKED:
-        lanes = [
-            _on_served_model(lane, tiers[lane.name], served) if pinned[lane.name] else lane
-            for lane in lanes
-        ]
+    # whatever this host's account is served. Each lane is placed on its own, so a
+    # lane refused for an unserved model leaves every other lane's brief written.
+    refused: list[str] = []
+    placed: list[Lane] = []
+    listed = None if served is SERVED_NOT_CHECKED else served
+    for lane in lanes:
+        override = lane_models.get(lane.name)
+        if override is None and (served is SERVED_NOT_CHECKED or not pinned[lane.name]):
+            placed.append(lane)
+            continue
+        try:
+            placed.append(_models.place_lane(lane, tiers[lane.name], listed, override))
+        except UnservedModel as exc:
+            refused.append(str(exc))
+    lanes = placed
 
     os.makedirs(out_dir, exist_ok=True)
     for lane in lanes:
@@ -1725,6 +1702,7 @@ def _assemble(
         "diff": {"path": diff_path, "bytes": diff_bytes},
         "rule_snapshots": rule_paths,
         "tasks": written,
+        "refused": refused,
         "lanes": [
             {
                 "name": lane.name,
@@ -1734,6 +1712,7 @@ def _assemble(
                 "local_model": lane.local_model,
                 "profile_model": lane.profile_model,
                 "model_inherited": lane.model_inherited,
+                "model_override": lane.model_override,
                 "fallback_model": lane.fallback_model,
                 "stages": [label for label, _ in lane.stages],
                 "blocking_budget": lane.budget,
@@ -1787,24 +1766,8 @@ def _pr_number(worktree: str) -> Optional[str]:
     return None if number is None else str(number)
 
 
-def _shell_lines(commands: list[list[str]], windows: bool) -> list[str]:
-    """Indented lines that run ``commands`` in order, under a label per Windows shell.
-
-    PowerShell reads a line that opens with a quoted path as a string, so its lines
-    put the call operator before single-quoted words. cmd.exe gets every word
-    double-quoted, and no lines when a word holds ``%`` or ``!``, which it expands
-    even inside quotes, or a ``"``, which would end the quoting. The quoting follows
-    the launcher hints in ``kiro_prerequisite_status.py``, which this stdlib-only
-    script cannot import.
-    """
-    if not windows:
-        return ["    " + shlex.join(command) for command in commands]
-    lines = ["In PowerShell:"]
-    lines += ["    & " + " ".join(map(_quoting.powershell_quoted, command)) for command in commands]
-    if not any(ch in word for command in commands for word in command for ch in '%!"'):
-        lines.append("In cmd.exe:")
-        lines += ["    " + " ".join(map(_quoting.cmd_quoted, command)) for command in commands]
-    return lines
+# One layout for every printed command, shared with resolve_profile.py's refusal.
+_shell_lines = _quoting.shell_lines
 
 
 def _read_text(path: str) -> Optional[str]:
@@ -1846,21 +1809,9 @@ def stale_copy_hint(worktree: str, base_sha: str, base_ref: str) -> Optional[lis
     checkout_copy = os.path.join(worktree, *_SCRIPT_PARTS)
     if os.path.exists(checkout_copy) and os.path.samefile(running, checkout_copy):
         return None
-    # Never the checkout's copy, even when it matches the base: it loads its
-    # sibling scripts and bundled profile from the branch, so the branch would
-    # choose its own reviewers. A detached worktree of the base supplies all of
-    # them from the base commit. Its directory is created here, empty, private
-    # and unpredictable (mkdtemp), because a fixed name under a shared temp dir
-    # lets another local user plant the code the printed command then runs.
-    # `git worktree add` accepts an existing empty directory; --lock keeps a prune off it.
-    detached = tempfile.mkdtemp(prefix="kirocrew-prepare-pr-base-")
-    commands = [
-        ["git", "-C", worktree, "worktree", "add", "--lock", "--detach", detached, base_sha],
-        [sys.executable, os.path.join(detached, *_SCRIPT_PARTS),
-         "--worktree", worktree, "--base", base_ref],
-        ["git", "-C", worktree, "worktree", "unlock", detached],
-        ["git", "-C", worktree, "worktree", "remove", detached],
-    ]
+    commands = _quoting.base_copy_commands(
+        worktree, base_sha, _SCRIPT_PARTS[-1], ["--worktree", worktree, "--base", base_ref]
+    )
     return [
         "The local_review.py running here ({}) is not the base commit's copy "
         "({} at {}). The workflows come from the base commit, so a copy from "
@@ -1909,7 +1860,21 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="the dispatch cannot pin a model (an engine sub-agent): brief every lane on "
         "the dispatching chat's own model",
     )
+    parser.add_argument(
+        "--lane-model",
+        action="append",
+        default=[],
+        metavar="NAME=MODEL",
+        help="run lane NAME on MODEL, a weaker served model the operator accepts when the "
+        "lane's pin and tier are not served; its brief says so (repeatable)",
+    )
     args = parser.parse_args(argv)
+    if args.lane_model and args.model_inherited:
+        parser.error("--lane-model pins a lane's model, which --model-inherited cannot do")
+    try:
+        lane_models = _models.parse_lane_models(args.lane_model)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     worktree = args.worktree
     if worktree is None:
@@ -1919,6 +1884,15 @@ def main(argv: Optional[list[str]] = None) -> int:
             return EXIT_ENV
         worktree = out.strip()
     worktree = os.path.abspath(worktree)
+    # A refusal of the running profile prints this run's options, in usage order, for the base copy.
+    options = ["--worktree", worktree] + (["--base", args.base] if args.base else [])
+    for flag, path in (("--out-dir", args.out_dir), ("--stage-dir", args.stage_dir)):
+        options += [flag, os.path.abspath(path)] if path else []
+    options += ["--json"] if args.json else []
+    options += ["--served-models", args.served_models] if args.served_models is not None else []
+    options += ["--model-inherited"] if args.model_inherited else []
+    options += [arg for value in args.lane_model for arg in ("--lane-model", value)]
+    rerun = (_SCRIPT_PARTS[-1], options)
 
     # Unique by default for both directories: a fixed name under the shared
     # temp dir lets two concurrent runs write the same brief filenames, and a
@@ -1942,7 +1916,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             served = [m.strip() for m in args.served_models.split(",") if m.strip()]
         else:
             served = list_served_models()
-        summary = assemble(worktree, args.base, out_dir, stage_dir, resolved, served)
+        summary = assemble(
+            worktree, args.base, out_dir, stage_dir, resolved, served, lane_models, rerun
+        )
     except ParityError as exc:
         err("PARITY FAILURE: {}".format(exc))
         hint = None
@@ -1961,9 +1937,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         err("ERROR: {}".format(exc))
         return EXIT_ENV
 
+    for message in summary["refused"]:
+        err("ERROR: {}".format(message))
+    status = EXIT_ENV if summary["refused"] else EXIT_OK
     if args.json:
         print(json.dumps(summary, indent=2, sort_keys=True))
-        return EXIT_OK
+        return status
 
     print("local_review.py: assembled {} reviewer brief(s)".format(len(summary["lanes"])))
     print("  worktree : {}".format(summary["worktree"]))
@@ -1993,7 +1972,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         for warning in lane["warnings"]:
             print("  WARNING  : [{}] {}".format(lane["name"], warning))
-    return EXIT_OK
+    return status
 
 
 if __name__ == "__main__":

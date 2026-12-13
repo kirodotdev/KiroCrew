@@ -21,7 +21,7 @@ vi.mock('../api/apiTransport', async (importOriginal) => {
 const members = Object.keys(api) as (keyof typeof api)[]
 const NESTED: Record<string, string[]> = {
   teams: ['list', 'create', 'update', 'remove'],
-  memberGoals: ['get', 'setGoal', 'removeGoal', 'restoreGoal', 'setKeyResults', 'removeKeyResult', 'restoreKeyResult', 'setSchedules'],
+  memberGoals: ['get', 'setGoal', 'removeGoal', 'restoreGoal', 'setKeyResults', 'removeKeyResult', 'restoreKeyResult', 'setSchedules', 'usage'],
   appearances: ['list', 'detail', 'importBundle', 'remove'],
 }
 

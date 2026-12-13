@@ -14,7 +14,7 @@ import { fitDash, ovalDash } from '../components/canvas/dashFit'
 import { darker, hexToHsv, hsvToHex, inkOn, luminance, toHex } from '../components/canvas/colorMath'
 import { shapeLook } from '../components/canvas/shapeLook'
 import { swatchName } from '../components/canvas/swatchNames'
-import { copyShapes, pasteClip, restack } from '../components/canvas/canvasEditing'
+import { clipForCanvas, copyShapes, pasteClip, restack } from '../components/canvas/canvasEditing'
 import { STICKER_EDGE, STICKER_EDGE_W } from '../components/canvas/canvasPaint'
 import { connectorRoute, connectorSides, movedSegment, segmentDrag } from '../components/canvas/connectorGeometry'
 
@@ -41,6 +41,22 @@ describe('canvas model', () => {
     const { canvas: pasted, ids: fresh } = pasteClip(emptyCanvas(), copyShapes(many, new Set(many.shapes.map(s => s.id)))!)
     expect(new Set(fresh).size).toBe(5_000)
     expect(new Set(pasted.shapes.map(s => s.id)).size).toBe(5_000)
+  })
+
+  it('a clip pasted into another canvas leaves out its pictures and their connectors', () => {
+    const pic: Shape = { id: 'p', kind: 'image', x: 0, y: 0, w: 100, h: 100, text: '', color: 'white', file: 'assets/x.png' }
+    const b: Canvas = {
+      ...emptyCanvas(), shapes: [pic, sticky('a', 200, 0), sticky('b', 500, 0)],
+      connectors: [{ id: 'pa', from: 'p', to: 'a' }, { id: 'ab', from: 'a', to: 'b' }],
+    }
+    const clip = copyShapes(b, new Set(['p', 'a', 'b']))!
+    expect(clipForCanvas(clip, 'one', 'one')).toBe(clip)
+    expect(clipForCanvas(clip, 'one', undefined)).toBe(clip)
+    const other = clipForCanvas(clip, 'one', 'two')!
+    expect(other.shapes.map(s => s.id)).toEqual(['a', 'b'])
+    expect(other.connectors.map(c => c.id)).toEqual(['ab'])
+    expect(clipForCanvas(copyShapes(b, new Set(['p']))!, 'one', 'two')).toBeNull()
+    expect(clipForCanvas(copyShapes(b, new Set(['a']))!, undefined, 'two')!.shapes.map(s => s.id)).toEqual(['a'])
   })
 
   it('a file that repeats an id keeps both shapes, under different ids', () => {
@@ -352,6 +368,37 @@ describe('the canvas', () => {
     expect(screen.getByTestId('canvas-shape-editor')).toBeTruthy()
   })
 
+  it('arrow keys nudge the selection to the next grid snap point, one undo step each', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 5, 12, 'A'), sticky('b', 300, 300, 'B')] }} />)
+    press(20, 30)
+    release(20, 30)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    // Off-grid x lands on the next snap point; y is untouched.
+    expect(latest().shapes[0]).toMatchObject({ x: 12, y: 12 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowUp' }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 24, y: 0 })
+    expect(latest().shapes[1]).toMatchObject({ x: 300, y: 300 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 24, y: 12 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowLeft' }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 12 })
+  })
+
+  it('an arrow key pressed mid-drag is ignored, so the drag stays one undo step', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'A')] }} />)
+    press(100, 100)
+    moveTo(160, 140)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'ArrowRight' }) })
+    moveTo(184, 140)
+    release(184, 140)
+    expect(latest().shapes[0]).toMatchObject({ x: 84, y: 36 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ x: 0, y: 0 })
+  })
+
   it('dragging a shape moves it; Delete removes it; undo brings each step back', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0, 'Move me')] }} />)
     press(100, 100)
@@ -378,6 +425,14 @@ describe('the canvas', () => {
     expect(latest().shapes.find(s => s.id === 'c')).toMatchObject({ x: 116, y: 116 })
   })
 
+  it('resize handles are rounded squares and connect dots are circles', () => {
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0)] }} />)
+    press(100, 100)
+    release(100, 100)
+    expect(screen.getByTestId('handle-se').style.borderRadius).toBe('4px')
+    expect(screen.getAllByTestId('connect-dot')[0].style.borderRadius).toBe('50%')
+  })
+
   it('a corner handle resizes; a sticky stays square', () => {
     render(<Harness initial={{ ...emptyCanvas(), shapes: [sticky('a', 0, 0)] }} />)
     press(100, 100)
@@ -387,6 +442,28 @@ describe('the canvas', () => {
     release(290, 260)
     // The dragged corner snaps to (288, 264); a sticky takes the larger side.
     expect(latest().shapes[0]).toMatchObject({ w: 288, h: 288 })
+  })
+
+  it('Shift while drawing a shape keeps it square, and follows Shift pressed or released mid-drag', () => {
+    render(<Harness initial={emptyCanvas()} />)
+    fireEvent.click(screen.getByTestId('tool-ellipse'))
+    press(100, 100)
+    moveTo(290, 160, { shiftKey: true })
+    expect(latest().shapes[0]).toMatchObject({ kind: 'ellipse', x: 96, y: 96, w: 192, h: 192 })
+    moveTo(290, 160)
+    expect(latest().shapes[0]).toMatchObject({ w: 192, h: 60 })
+    release(290, 160)
+  })
+
+  it('Shift on a corner handle scales a shape from the opposite corner at its own proportions', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 96, y: 96, w: 192, h: 96, text: '', color: 'sky' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(150, 150)
+    release(150, 150)
+    act(() => { fireEvent.pointerDown(screen.getByTestId('handle-se'), at(288, 192)) })
+    moveTo(384, 216, { shiftKey: true })
+    release(384, 216)
+    expect(latest().shapes[0]).toMatchObject({ x: 96, y: 96, w: 288, h: 144 })
   })
 
   it('a text box left empty leaves no undo step behind, so Undo never brings back an empty box', () => {
@@ -623,6 +700,54 @@ describe('the canvas', () => {
     // Well clear of every shape, the dots go.
     hover(250, 400)
     expect(screen.queryAllByTestId('connect-dot')).toHaveLength(0)
+  })
+
+  it('a shape on top of another keeps its dots while you reach for one, and an arrow starts from them', () => {
+    const back: Shape = { ...sticky('back', -300, -300), w: 1000, h: 1000 }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [back, sticky('a', 0, 0), sticky('b', 800, 0)] }} />)
+    const hover = (x: number, y: number) => act(() => { fireEvent.pointerMove(canvas(), at(x, y)) })
+    const dots = () => screen.queryAllByTestId('connect-dot')
+    const owner = () => dots()[0]?.getAttribute('data-connect')
+    hover(100, 100)
+    expect(owner()).toBe('a')
+    // Off a's right edge the pointer is over the big shape below: a keeps hover, so its dots stay.
+    hover(214, 100)
+    expect(owner()).toBe('a')
+    const dot = dots()[1]
+    act(() => { fireEvent.pointerMove(dot, at(214, 100)) })
+    act(() => { fireEvent.pointerDown(dot, at(214, 100)) })
+    moveTo(900, 100)
+    release(900, 100)
+    expect(latest().connectors).toEqual([expect.objectContaining({ from: 'a', to: 'b', fromSide: 'right' })])
+  })
+
+  it('a shape inside a section keeps its dots when the margin reaches the section title', () => {
+    const section: Shape = { id: 'sec', kind: 'section', x: 0, y: 0, w: 600, h: 500, text: 'To do', color: 'smoke' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [section, sticky('a', 100, 10)] }} />)
+    const hover = (x: number, y: number) => act(() => { fireEvent.pointerMove(canvas(), at(x, y)) })
+    hover(200, 100)
+    hover(200, -14)
+    expect(screen.getAllByTestId('connect-dot')[0].getAttribute('data-connect')).toBe('a')
+  })
+
+  it('hover still moves to a shape above, and to the one below once the pointer comes from it or leaves the margin', () => {
+    const back: Shape = { ...sticky('back', 0, 0), w: 600, h: 600 }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [back, sticky('a', 100, 100)] }} />)
+    const hover = (x: number, y: number) => act(() => { fireEvent.pointerMove(canvas(), at(x, y)) })
+    const owner = () => screen.getAllByTestId('connect-dot')[0].getAttribute('data-connect')
+    hover(500, 500)
+    expect(owner()).toBe('back')
+    // Entering the shape stacked above takes hover; coming back out into its margin does not give it up.
+    hover(200, 200)
+    expect(owner()).toBe('a')
+    // Arriving in a's margin from the shape below does not steal hover from it.
+    hover(500, 500)
+    hover(310, 200)
+    expect(owner()).toBe('back')
+    // Past the margin the pointer is on the shape below, which takes hover.
+    hover(200, 200)
+    hover(400, 200)
+    expect(owner()).toBe('back')
   })
 
   it('a connector dropped near a side\'s dot pins that side, even just outside the shape', () => {
@@ -1104,6 +1229,176 @@ describe('the canvas', () => {
     expect(reread(serializeCanvas(latest())).shapes[0]).toMatchObject({ fontSize: 64, bold: true, strike: true, align: 'right' })
   })
 
+  it('a shape or sticky styles all its text from the toolbar and by chord, each style kept in the file', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 0, y: 0, w: 240, h: 120, text: 'Done', color: 'blue' }
+    const note = sticky('s', 400, 0, 'Later')
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect, note] }} />)
+    press(20, 20)
+    release(20, 20)
+    // Bold and strikethrough have buttons; italic and underline only chords.
+    expect(screen.queryByLabelText('Italic')).toBeNull()
+    expect(screen.queryByLabelText('Underline')).toBeNull()
+    fireEvent.click(screen.getByLabelText('Bold'))
+    fireEvent.click(screen.getByLabelText('Strikethrough'))
+    act(() => { fireEvent.keyDown(canvas(), { key: 'i', code: 'KeyI', metaKey: true }) })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'u', code: 'KeyU', ctrlKey: true }) })
+    expect(latest().shapes[0]).toMatchObject({ bold: true, italic: true, underline: true, strike: true })
+    expect(latest().shapes[1].bold).toBeUndefined()
+    const shown = screen.getByText('Done') as HTMLElement
+    expect(shown.style.fontWeight).toBe('700')
+    expect(shown.style.fontStyle).toBe('italic')
+    expect(shown.style.textDecoration).toBe('underline line-through')
+    expect(reread(serializeCanvas(latest())).shapes[0]).toMatchObject({ bold: true, italic: true, underline: true, strike: true })
+    // The same chord again turns the style off, and the file drops it.
+    act(() => { fireEvent.keyDown(canvas(), { key: 'i', code: 'KeyI', metaKey: true }) })
+    expect(latest().shapes[0].italic).toBeUndefined()
+    expect(reread(serializeCanvas(latest())).shapes[0].italic).toBeUndefined()
+    act(() => { fireEvent.keyDown(canvas(), { key: 'x', code: 'KeyX', metaKey: true, shiftKey: true }) })
+    expect(latest().shapes[0].strike).toBeUndefined()
+  })
+
+  it('a style chord restyles the whole box while typing in it', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 0, y: 0, w: 240, h: 120, text: 'Draft', color: 'blue' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(20, 20)
+    release(20, 20)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    const editor = screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement
+    act(() => { fireEvent.keyDown(editor, { key: 'u', code: 'KeyU', metaKey: true }) })
+    expect(latest().shapes[0].underline).toBe(true)
+    expect(editor.style.textDecoration).toBe('underline')
+    expect(screen.getByTestId('canvas-shape-editor')).toBe(editor)
+  })
+
+  it('a chord while typing keeps the typed text and the style as two undo steps, in order', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 0, y: 0, w: 240, h: 120, text: 'Before', color: 'blue' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(20, 20)
+    release(20, 20)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    const editor = screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement
+    fireEvent.change(editor, { target: { value: 'After' } })
+    act(() => { fireEvent.keyDown(editor, { key: 'b', code: 'KeyB', metaKey: true }) })
+    act(() => { editor.blur() })
+    expect(latest().shapes[0]).toMatchObject({ text: 'After', bold: true })
+    // Ending the edit adds no step of its own: undo first drops the bold, then the text.
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0].text).toBe('After')
+    expect(latest().shapes[0].bold).toBeUndefined()
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0].text).toBe('Before')
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes[0].text).toBe('Before')
+  })
+
+  it('the field being typed in keeps the box\'s bold and italic', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 0, y: 0, w: 240, h: 120, text: 'Styled', color: 'blue', bold: true, italic: true }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(20, 20)
+    release(20, 20)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    const editor = screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement
+    expect(editor.style.fontWeight).toBe('700')
+    expect(editor.style.fontStyle).toBe('italic')
+  })
+
+  it('a chord in a new text box left empty leaves no undo step behind', () => {
+    render(<Harness initial={emptyCanvas()} />)
+    fireEvent.click(screen.getByTestId('tool-text'))
+    press(200, 200)
+    release(200, 200)
+    expect(latest().shapes).toHaveLength(1)
+    const editor = screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement
+    act(() => { fireEvent.keyDown(editor, { key: 'b', code: 'KeyB', metaKey: true }) })
+    expect(latest().shapes[0].bold).toBe(true)
+    act(() => { editor.blur() })
+    expect(latest().shapes).toHaveLength(0)
+    // Nothing to undo: no empty box comes back.
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes).toHaveLength(0)
+  })
+
+  it('a chord in a new sticky left empty leaves no undo step behind', () => {
+    render(<Harness initial={emptyCanvas()} />)
+    fireEvent.click(screen.getByTestId('tool-sticky'))
+    press(200, 200)
+    release(200, 200)
+    expect(latest().shapes).toHaveLength(1)
+    const editor = screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement
+    act(() => { fireEvent.keyDown(editor, { key: 'b', code: 'KeyB', metaKey: true }) })
+    act(() => { editor.blur() })
+    expect(latest().shapes).toHaveLength(0)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    expect(latest().shapes).toHaveLength(0)
+  })
+
+  it('a chord follows the letter typed, so Ctrl+C on Dvorak stays Copy', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 0, y: 0, w: 240, h: 120, text: 'Draft', color: 'blue' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(20, 20)
+    release(20, 20)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    const editor = screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement
+    // On Dvorak the key that types "c" sits where QWERTY's "i" is.
+    const copy = fireEvent.keyDown(editor, { key: 'c', code: 'KeyI', ctrlKey: true })
+    expect(copy).toBe(true)
+    expect(latest().shapes[0].italic).toBeUndefined()
+    // And the key that types "i" (QWERTY's "c") makes it italic.
+    act(() => { fireEvent.keyDown(editor, { key: 'i', code: 'KeyC', ctrlKey: true }) })
+    expect(latest().shapes[0].italic).toBe(true)
+  })
+
+  it('the field being typed in re-measures its height when a chord makes the text bold', () => {
+    const rect: Shape = { id: 'r', kind: 'rect', x: 0, y: 0, w: 240, h: 120, text: 'Wraps when bold', color: 'blue' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [rect] }} />)
+    press(20, 20)
+    release(20, 20)
+    act(() => { fireEvent.keyDown(canvas(), { key: 'Enter' }) })
+    const editor = screen.getByTestId('canvas-shape-editor') as HTMLTextAreaElement
+    // jsdom lays nothing out, so stand in a taller wrapped height for bold text.
+    Object.defineProperty(editor, 'scrollHeight', { configurable: true, get: () => (editor.style.fontWeight === '700' ? 44 : 22) })
+    act(() => { fireEvent.change(editor, { target: { value: 'Wraps when bold!' } }) })
+    expect(editor.style.height).toBe('22px')
+    act(() => { fireEvent.keyDown(editor, { key: 'b', code: 'KeyB', metaKey: true }) })
+    expect(editor.style.height).toBe('44px')
+  })
+
+  it('a toggle or chord applies to every selected shape, and reads on when all have it and mixed when some do', () => {
+    const a: Shape = { id: 'a', kind: 'rect', x: 0, y: 0, w: 200, h: 100, text: 'one', color: 'blue', bold: true, italic: true }
+    const b: Shape = { id: 'b', kind: 'rect', x: 0, y: 200, w: 200, h: 100, text: 'two', color: 'blue' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [a, b] }} />)
+    press(-50, -50)
+    moveTo(300, 400)
+    release(300, 400)
+    // One of the two is bold: the button reads mixed, and a click makes both bold.
+    expect(screen.getByLabelText('Bold').getAttribute('aria-pressed')).toBe('mixed')
+    expect(screen.getByLabelText('Bold').querySelector('[data-testid="toggle-mixed-dot"]')).not.toBeNull()
+    expect(screen.getByLabelText('Strikethrough').querySelector('[data-testid="toggle-mixed-dot"]')).toBeNull()
+    expect(screen.getByLabelText('Strikethrough').getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(screen.getByLabelText('Bold'))
+    expect(latest().shapes.map(s => s.bold)).toEqual([true, true])
+    expect(screen.getByLabelText('Bold').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByLabelText('Bold').querySelector('[data-testid="toggle-mixed-dot"]')).toBeNull()
+    act(() => { fireEvent.keyDown(canvas(), { key: 'i', code: 'KeyI', metaKey: true }) })
+    expect(latest().shapes.map(s => s.italic)).toEqual([true, true])
+  })
+
+  it('with an empty shape selected, the toolbar and the chord judge the same shapes', () => {
+    const a: Shape = { id: 'a', kind: 'rect', x: 0, y: 0, w: 200, h: 100, text: 'one', color: 'blue', bold: true }
+    const b: Shape = { id: 'b', kind: 'rect', x: 0, y: 200, w: 200, h: 100, text: '', color: 'blue' }
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [a, b] }} />)
+    press(-50, -50)
+    moveTo(300, 400)
+    release(300, 400)
+    expect(screen.getByLabelText('Bold').getAttribute('aria-pressed')).toBe('mixed')
+    // A click and a chord on the same mixed selection both turn bold on for both.
+    fireEvent.click(screen.getByLabelText('Bold'))
+    expect(latest().shapes.map(s => s.bold)).toEqual([true, true])
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'b', code: 'KeyB', metaKey: true }) })
+    expect(latest().shapes.map(s => s.bold)).toEqual([true, true])
+  })
+
   it('a shape shows text alignment and size only once it has text, and centres its text by default', () => {
     const empty: Shape = { id: 'r', kind: 'rect', x: 0, y: 0, w: 240, h: 120, text: '', color: 'blue' }
     render(<Harness initial={{ ...emptyCanvas(), shapes: [empty] }} />)
@@ -1208,11 +1503,16 @@ describe('the canvas', () => {
     moveTo(500, 404)
     release(500, 404)
     expect(latest().connectors).toEqual([{ id: 'c1', from: 'a', to: 'c', toSide: 'top' }])
-    // An end dropped on empty board leaves the connector as it was.
+    // A press on the handle that barely moves is a slip, and changes nothing.
     act(() => { fireEvent.pointerDown(screen.getByTestId('conn-end-to'), at(500, 400)) })
-    moveTo(1200, 1200)
-    release(1200, 1200)
+    moveTo(503, 402)
+    release(503, 402)
     expect(latest().connectors).toEqual([{ id: 'c1', from: 'a', to: 'c', toSide: 'top' }])
+    // Dropped on empty board, the end comes off its shape and stays there.
+    act(() => { fireEvent.pointerDown(screen.getByTestId('conn-end-to'), at(500, 400)) })
+    moveTo(900, 700)
+    release(900, 700)
+    expect(latest().connectors).toEqual([{ id: 'c1', from: 'a', toPt: { x: 900, y: 696 } }])
   })
 
   it.each(['Colour', 'Border'])('the %s picker wraps its mode row on a phone without shrinking the labels', label => {
@@ -1540,12 +1840,16 @@ describe('the canvas', () => {
     act(() => { fireEvent.pointerDown(screen.getAllByTestId('connect-dot')[3], at(586, 200)) })
     moveTo(200, 250)
     release(200, 250)
-    expect(latest().connectors).toEqual([])
-    // The connector tool does not start a line from a section's label either.
+    // Over the section's body the end stays free, where it was let go.
+    expect(latest().connectors).toEqual([{ id: expect.any(String), from: 'a', fromSide: 'left', toPt: { x: 204, y: 252 } }])
+    // The connector tool does not start a line from a section's label either: it starts there, free.
     fireEvent.click(screen.getByTestId('tool-connector'))
     press(100, 80)
     moveTo(700, 200)
     release(700, 200)
+    expect(latest().connectors[1]).toEqual({ id: expect.any(String), fromPt: { x: 96, y: 84 }, to: 'a' })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
+    act(() => { fireEvent.keyDown(canvas(), { key: 'z', metaKey: true }) })
     expect(latest().connectors).toEqual([])
     // Zoomed out to just under half, the dots are gone from a shape that has them at 100%.
     fireEvent.click(screen.getByTestId('tool-select'))

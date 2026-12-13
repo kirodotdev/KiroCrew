@@ -1,6 +1,8 @@
 const MAX_PROMPT_LENGTH = 4000
 const MAX_CLAIM_LENGTH = 256
 
+/** Reads the payload WITHOUT checking the signature. Act on what it returns
+ *  only for a token the gateway accepted: one from takeUrlToken() (lib/urlToken.ts). */
 function decodePayload(token: string): Record<string, unknown> | null {
   try {
     const parts = token.split('.')

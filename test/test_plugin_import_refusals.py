@@ -218,9 +218,7 @@ class TestStagingAndPublishRefusalsCarryACode:
         _skill(root / "skills", "alpha")
         out = tmp_path / "out"
 
-        with mock.patch.object(
-            plugin_import.os, "replace", side_effect=OSError(39, "Directory not empty")
-        ):
+        with mock.patch.object(os, "replace", side_effect=OSError(39, "Directory not empty")):
             with pytest.raises(plugin_import.PluginImportError) as exc:
                 plugin_import.convert_plugin_package(root, out)
 
@@ -737,7 +735,7 @@ class TestAFailedPublishDoesNotConsumeTheOutputDirectory:
         def _boom(src, dst):
             raise OSError(18, "Invalid cross-device link")
 
-        monkeypatch.setattr(plugin_import.os, "replace", _boom)
+        monkeypatch.setattr(os, "replace", _boom)
 
         with pytest.raises(plugin_import.PluginImportError) as caught:
             plugin_import.convert_plugin_package(source, out_dir)

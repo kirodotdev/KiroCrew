@@ -6,7 +6,7 @@ created: 2026-11-23
 last-audited: 2026-11-23
 audited-at: dcf3c38117
 doc-pr:
-implementation-prs: []
+implementation-prs: [41290, 41396, 41319, 41322, 44391]
 tracking-issues: [41212]
 supersedes: []
 superseded-by: []
@@ -15,7 +15,14 @@ revision: 2
 
 # RFC: Slack thread conductor
 
-- Status: draft, revision 2. Nothing is built. Acceptance is requested from a
+- Status: draft, revision 2. The four pull requests of section 9 are on main:
+  A as [#41290](https://github.com/kirodotdev/KiroCrew/pull/41290), B as
+  [#41396](https://github.com/kirodotdev/KiroCrew/pull/41396), C as
+  [#41319](https://github.com/kirodotdev/KiroCrew/pull/41319) and D as
+  [#41322](https://github.com/kirodotdev/KiroCrew/pull/41322). The
+  `slack.thread_conductor` switch exists and is off by default, and the
+  per-channel canvas of section 5 is on main as
+  [#44391](https://github.com/kirodotdev/KiroCrew/pull/44391). Acceptance is requested from a
   maintainer who owns Slack code channels; the status flips to `accepted` when
   one records it here. Every statement about today's code was checked against
   `main` at `dcf3c38117` and is cited by file and symbol.
@@ -577,15 +584,28 @@ edited in place. It reuses the board package
 - **Needs you.** A worker that waits on a person gets the board's one threaded
   reply mentioning the owner (`render`'s needs-you reply), in the thread.
 
-The Code tab, the Workers tab, the context bar and canvases are code-channel
-surfaces (they need `agents.conversations.*` or `canvases:write`) and are not
-offered.
+The Code tab, the Workers tab, the context bar and the plan canvas are
+code-channel surfaces (they need `agents.conversations.*`) and are not offered.
+
+**The channel's canvas** (added by issue #44337). A board inside a thread is
+folded away by replies, and a channel has one per Conductor thread. Where the
+install holds `canvases:write`, the same brief rows are also kept in one canvas
+the app makes for the channel (`canvases.create` with the channel id, so Slack
+shows it as a tab), one section per Conductor thread with work in progress, each
+linking back to its thread; the thread's board links the canvas. The app writes
+only that canvas, by the id it stored, replacing its whole document
+(`canvases.edit`); the channel's own canvas is never touched, because finding one
+section of it again needs `canvases:read` and ids Slack marks temporary. One
+canvas per thread was not chosen: each would add a channel tab that stays, and a
+Channel Conductor would add one per thread it answers. Details:
+`board/canvas.py` and the gateway spec.
 
 ### 6. Slack scopes
 
-None new. Every call is one the base manifest
-(`src/kiro_crew/slack-manifest.yaml`, the lines without `#@code_channels`)
-already grants:
+None is required. Every call but the optional canvas (section 5) is one the base
+manifest (`src/kiro_crew/slack-manifest.yaml`, the lines without
+`#@code_channels`) already grants; the canvas needs `canvases:write`, which that
+manifest offers on a commented line and code channels already ask for:
 
 | Call | Scope |
 |---|---|
@@ -593,6 +613,7 @@ already grants:
 | Share, privacy and archive reading (`conversations.info`) | `channels:read`, `groups:read`, `im:read` |
 | Post the parent, the notices and the status message; edit it (`chat.postMessage`, `chat.update`) | `chat:write` |
 | `/kirocrew conductor` | `commands` |
+| The channel's canvas, when the install holds the scope (`canvases.create`, `canvases.edit`, `canvases.access.set`; `files.info` for its link) | `canvases:write`; `files:read` |
 
 `assistant:write` (agent sessions) is used when the install already has it, for
 the thread's native status, and is not required. Because the runtime paths ask
@@ -629,7 +650,8 @@ for a code-channel scope.
 3. Workers are one level deep, run at most at the thread's approval mode, and
    share the conductor's project checkout.
 4. Worker details are never shown in the thread, only status and links.
-5. No Code tab, canvas or pinned board.
+5. No Code tab, plan canvas or pinned board. With `canvases:write`, one canvas
+   per channel holds the work in progress of its Conductor threads (section 5).
 6. Not on the LTS build (`conductor_mode_offered` is false there).
 7. One way: no command removes a live binding. Closing the chat ends the
    thread; it never becomes a plain thread again (within the `MAX_REVOKED`

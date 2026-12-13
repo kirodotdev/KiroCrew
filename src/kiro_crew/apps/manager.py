@@ -62,6 +62,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         disable_app,
         enable_app,
         mark_session_approval_consent_pending,
+        revoke_agent_tools,
         session_approval_consent_candidates,
     )
     from kiro_crew.apps.manager_adopt import (  # noqa: F401
@@ -184,6 +185,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _approved_grants_snapshot,
         _approved_grants_stored,
         _approved_grants_text,
+        _card_approved_agent_tools,
         _config_keys_refresh_lock,
         _consented_grant_entries,
         _credential_free_source_metadata,
@@ -191,11 +193,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _disabled_before_upgrade,
         _effective_approved_grants,
         _enabled_on_disk,
+        _FolderSignature,
         _freeze_declared,
         _held_back_entries,
         _import_app_tree_grants,
         _import_app_tree_grants_locked,
         _is_sidecar_entry,
+        _live_manifest,
+        _manifest_reader,
         _next_token_cutoff,
         _now_iso,
         _parse_approved_grants,
@@ -210,6 +215,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _record_lock_state,
         _recorded_app_names,
         _recorded_names_cache,
+        _RecordedNames,
         _restore_approved_grants,
         _scan_installed_app_config_keys,
         _session_approval_consent_unrecorded,
@@ -229,6 +235,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _update_retired_tree_prefix,
         _update_tree_prefix,
         _UpdateMarker,
+        _widening_entries,
         _write_approve_declared,
         _write_approved_grants,
         _write_awaiting_manifest,
@@ -279,6 +286,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _validate_source_path,
         copy_app_tree_as_installed,
         gateway_data_dir_obstruction,
+        git_checkout_obstruction,
         preserved_data_awaits,
     )
     from kiro_crew.apps.manager_uninstall import (  # noqa: F401
@@ -426,7 +434,11 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.apps.worker_auto_approve import (  # noqa: F401
         worker_auto_approve_grant_row,
     )
-    from kiro_crew.atomic_write import atomic_write, replace_with_retry  # noqa: F401
+    from kiro_crew.atomic_write import (  # noqa: F401
+        atomic_write,
+        rename_with_retry,
+        replace_with_retry,
+    )
     from kiro_crew.config.loader import (  # noqa: F401
         ConfigReadError,
         config_dir,

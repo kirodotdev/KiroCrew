@@ -65,7 +65,7 @@ def _admitted_replay(monkeypatch: pytest.MonkeyPatch) -> None:
     """For tests of the replay table alone, driven with no gateway state: every
     replay passes the caller gate, which the route tests below pin."""
 
-    async def _admit(_request, _op, _body):
+    async def _admit(_request, _op, _body, *, to_crew):
         return None
 
     monkeypatch.setattr(session_control_replay, "_readmit", _admit)
@@ -99,7 +99,9 @@ def _lost_then(reply: dict[str, Any], *, lost: int = 1, echo: bool = True):
 
 
 def _call(tool: str, args: dict[str, Any], routes: dict[str, Any]):
-    dash = InMemoryDashboardClient(routes)
+    # session_create reads the caller's row for its folder; an unfiled caller
+    # inherits none, so the create under test is the only write.
+    dash = InMemoryDashboardClient({"GET /api/chat/slots": [], **routes})
     out = TABLE.call(tool, args, ToolContext(dash, Caller.strict(_CALLER)))
     return out, dash
 
@@ -205,7 +207,7 @@ def _reply(response) -> tuple[int, dict[str, Any]]:
 def turns(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     started: list[str] = []
 
-    async def _fake_run_chat(_state, slot, _prompt):
+    async def _fake_run_chat(_state, slot, _prompt, **_kwargs):
         started.append(slot.key)
 
     monkeypatch.setattr("kiro_crew.dashboard.chat_runner._run_chat", _fake_run_chat)
@@ -318,6 +320,13 @@ def test_a_create_resent_after_its_reply_was_lost_opens_one_session(tmp_path) ->
             "/api/session-control/create",
             {"title": "worker"},
             id="create",
+        ),
+        pytest.param(
+            handlers_sc.api_session_control_retry,
+            "retry_target",
+            "/api/session-control/retry",
+            {"target": "chat-2"},
+            id="retry",
         ),
     ],
 )

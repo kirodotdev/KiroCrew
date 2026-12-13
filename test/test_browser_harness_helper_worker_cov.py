@@ -48,6 +48,50 @@ def test_mouse_move_hovers_the_point_it_was_given() -> None:
     assert helpers.calls == [("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 10, "y": 20})]
 
 
+def test_a_click_moves_the_pointer_there_before_it_presses() -> None:
+    # Word on the web places the caret from its own pointer tracking: a press
+    # with no move before it left the caret where it was, and the keys after it
+    # landed at the start of the document or nowhere.
+    helpers = _RecordingHelpers()
+    reply = helper_worker._handle(
+        helpers, {"id": 1, "helper": "click", "kwargs": {"x": 10, "y": 20}}
+    )
+    assert reply["ok"] is True
+    assert [p["type"] for _m, p in helpers.calls] == [
+        "mouseMoved",
+        "mousePressed",
+        "mouseReleased",
+    ]
+    assert all((p["x"], p["y"]) == (10, 20) for _m, p in helpers.calls)
+    pressed, released = helpers.calls[1][1], helpers.calls[2][1]
+    assert (pressed["button"], pressed["buttons"], pressed["clickCount"]) == ("left", 1, 1)
+    assert (released["button"], released["buttons"], released["clickCount"]) == ("left", 0, 1)
+
+
+def test_a_double_click_presses_twice_with_a_rising_click_count() -> None:
+    helpers = _RecordingHelpers()
+    helper_worker._handle(
+        helpers,
+        {"id": 1, "helper": "click", "kwargs": {"x": 5, "y": 6, "button": "left", "clicks": 2}},
+    )
+    seen = [(p["type"], p.get("clickCount")) for _m, p in helpers.calls]
+    assert seen == [
+        ("mouseMoved", None),
+        ("mousePressed", 1),
+        ("mouseReleased", 1),
+        ("mousePressed", 2),
+        ("mouseReleased", 2),
+    ]
+
+
+def test_a_right_click_sets_the_right_button_bit() -> None:
+    helpers = _RecordingHelpers()
+    helper_worker._handle(
+        helpers, {"id": 1, "helper": "click", "kwargs": {"x": 1, "y": 1, "button": "right"}}
+    )
+    assert helpers.calls[1][1]["buttons"] == 2
+
+
 def test_drag_presses_moves_in_steps_and_releases_at_the_target() -> None:
     helpers = _RecordingHelpers()
     reply = helper_worker._handle(
@@ -106,12 +150,30 @@ def test_page_clock_refuses_an_unknown_state_as_an_error_reply() -> None:
 
 
 def test_a_helper_the_harness_release_lacks_is_reported_by_name() -> None:
-    helpers = types.SimpleNamespace(goto_url="not callable")
+    helpers = types.SimpleNamespace(type_text="not callable")
     reply = helper_worker._handle(helpers, {"id": 7, "helper": "page_info"})
     assert reply["ok"] is False
     assert "helper missing in this Harness release: page_info" in reply["error"]
-    reply = helper_worker._handle(helpers, {"id": 8, "helper": "goto", "kwargs": {"url": "x"}})
-    assert reply["ok"] is False and "goto_url" in reply["error"]
+    reply = helper_worker._handle(
+        helpers, {"id": 8, "helper": "type_text", "kwargs": {"text": "x"}}
+    )
+    assert reply["ok"] is False and "type_text" in reply["error"]
+
+
+def test_goto_waits_ten_seconds_for_the_navigate_reply_and_other_calls_keep_the_default() -> None:
+    # A slow page can answer Page.navigate after Harness's 5 s default; that page
+    # must not be reported as a failed navigate while it goes on to render.
+    helpers = _RecordingHelpers()
+    reply = helper_worker._handle(
+        helpers, {"id": 1, "helper": "goto", "kwargs": {"url": "https://slow.test/"}}
+    )
+    assert reply["ok"] is True
+    assert helpers.calls == [
+        ("Page.navigate", {"url": "https://slow.test/", "_response_timeout": 10.0})
+    ]
+    assert helper_worker.NAVIGATE_RESPONSE_TIMEOUT_S == 10.0
+    helper_worker._handle(helpers, {"id": 2, "helper": "mouse_move", "kwargs": {"x": 1, "y": 2}})
+    assert "_response_timeout" not in helpers.calls[-1][1]
 
 
 def test_kwargs_that_are_not_an_object_are_refused() -> None:
@@ -175,7 +237,7 @@ def test_main_answers_each_line_in_order_and_exits_cleanly_at_eof(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     helpers = types.ModuleType("browser_harness.helpers")
-    helpers.goto_url = lambda url: {"url": url}  # type: ignore[attr-defined]
+    helpers.cdp = lambda method, url, _response_timeout: {"url": url}  # type: ignore[attr-defined]
     lines = "\n".join(
         [
             json.dumps({"id": 1, "ping": True}),

@@ -8,10 +8,12 @@
         }
       },
       "auth": {
-        "logout": {}
+        "logout": {},
+        "status": {}
       },
       "loadSession": true,
       "mcpCapabilities": {
+        "acp": true,
         "http": true,
         "sse": true
       },
@@ -26,50 +28,53 @@
         "delete": {},
         "fork": {},
         "list": {},
+        "options": {},
         "resume": {},
+        "status": {},
         "systemPrompt": {
           "mode": {
             "override": {}
           }
-        }
+        },
+        "title": {}
       }
     },
-    "agent_version": "0.94.0",
+    "agent_version": "0.113.0",
     "frame": "response",
-    "id": 0,
+    "id": 1,
     "protocol_version": 1
   },
   {
     "frame": "response",
-    "id": 1,
+    "id": 2,
     "session_id": "sess-1"
   },
   {
     "frame": "response",
-    "id": 2,
+    "id": 3,
     "session_id": "sess-2"
-  },
-  {
-    "frame": "response",
-    "id": 3
   },
   {
     "frame": "response",
     "id": 4
   },
   {
-    "error": {
-      "code": -32603,
-      "data": {
-        "details": "Session not found"
-      },
-      "message": "Internal error"
-    },
     "frame": "response",
     "id": 5
   },
   {
+    "error": {
+      "code": -32002,
+      "data": {
+        "sessionId": "sess-1"
+      },
+      "message": "Resource not found"
+    },
     "frame": "response",
     "id": 6
+  },
+  {
+    "frame": "response",
+    "id": 7
   }
 ]

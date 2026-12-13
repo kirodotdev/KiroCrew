@@ -42,18 +42,14 @@ describe('ChatInput editable record', () => {
     ])
   })
 
-  it('says not editable exactly while streaming dictation makes the box read-only', () => {
+  it('says editable while streaming dictation runs', () => {
     const recording = { voiceRecording: true, voiceTransport: 'stream' as const, voiceDictationPanel: true, voiceSampleRef: { current: createAudioSample() } }
     const { rerender } = renderWithProviders(
       <ComposerVoiceSliceOverride inputProps={recording}><ChatInput {...base} value="" /></ComposerVoiceSliceOverride>,
     )
-    const textBox = screen.getByLabelText('Message input') as HTMLTextAreaElement
-    expect(textBox.readOnly).toBe(true)
-    rerender(<ComposerVoiceSliceOverride inputProps={{ ...recording, voiceTransport: 'batch' }}><ChatInput {...base} value="" /></ComposerVoiceSliceOverride>)
-    expect(textBox.readOnly).toBe(false)
+    expect((screen.getByLabelText('Message input') as HTMLTextAreaElement).readOnly).toBe(false)
     rerender(<ComposerVoiceSliceOverride inputProps={{ ...recording, voiceRecording: false }}><ChatInput {...base} value="" /></ComposerVoiceSliceOverride>)
     expect(composerLines()).toEqual([
-      `${PANE_LOG_PREFIX} composer editable=false reason=streaming_dictation`,
       `${PANE_LOG_PREFIX} composer editable=true reason=voice_recording`,
       `${PANE_LOG_PREFIX} composer editable=true reason=none`,
     ])

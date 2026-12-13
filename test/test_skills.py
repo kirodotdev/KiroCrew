@@ -1311,14 +1311,17 @@ class TestDisabledAppSkillsAreNotTriggered:
         nothing else reports it."""
         import json
 
+        from wheel_copy_limit_sources import shipped_pin_names
+
         import kiro_crew
         from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
 
         pkg = Path(kiro_crew.__file__).resolve().parent
+        # A pinned app whose wheel copy is gone still exists: it runs from its pin.
         apps = {
             json.loads(p.read_text(encoding="utf-8"))["name"]
             for p in (pkg / "apps" / "builtins").glob("*/app.json")
-        }
+        } | shipped_pin_names()
         skill_files = sorted((pkg / "builtin_skills").glob("*/SKILL.md"))
         assert apps and skill_files
         wrong = {}

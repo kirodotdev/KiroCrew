@@ -23,7 +23,9 @@ import shlex
 import urllib.parse
 from typing import Any
 
+from kiro_crew import change_card_hook as _hook_kind
 from kiro_crew import change_card_memory as _memory_kind
+from kiro_crew import change_card_memory_send as _memory_send_kind
 from kiro_crew import guide_catalog
 from kiro_crew import mate_capability_catalog as _mate_catalog
 from kiro_crew import member_goals as _goals
@@ -499,9 +501,10 @@ def build_preview(
             out["changes"].append({"field": "model", "label": "Model", "after": model})
         inherited = [s for s in snapshot.get("inherited_auto_approve") or () if isinstance(s, str)]
         if inherited:
-            # The crewmate runs these without asking from its first turn; the
-            # click grants that, so the card says so and asks for the same
-            # acknowledgement any other widening change does.
+            # Only a card stored by an earlier build has these: today's state
+            # read reports none, since a new Bot gets its own file and no
+            # template grants. Kept so such a card rebuilds to the plan it
+            # stored and keeps its history and Undo.
             out["changes"].append(
                 {
                     "field": "auto_approve",
@@ -588,15 +591,7 @@ def build_preview(
         # it (its display name, from the context); the key is the identity the
         # plan addresses and stays in the params and the path.
         label = str(context.get("label") or p["name"])
-        out["title"] = (
-            # The Preview opt-in a crewmate's first ``request_capabilities`` raises
-            # while its flag is off (``kiro_crew.mate_tool_access``): a question
-            # in the user's words, with no preview internals.
-            f"Allow {label} to ask you for tools its worker needs? "
-            "Each one still needs your approval."
-            if changed == {"dynamic_capabilities": True}
-            else f"Update Bot “{label}”"
-        )
+        out["title"] = f"Update Bot “{label}”"
         # ``field`` lets the card draw the user's word for the field and its
         # values (the dashboard's FIELD_LABELS); ``label`` stays the fallback.
         out["changes"] = [
@@ -924,12 +919,16 @@ def build_preview(
         from kiro_crew.change_card_mcp_server import build_preview as _mcp_server_preview
 
         _mcp_server_preview(p, snapshot, out)
+    elif kind == _hook_kind.KIND_HOOK_CREATE:
+        _hook_kind.build_preview(p, snapshot, out)
     elif kind == KIND_PROJECT_MCP_SERVER:
         from kiro_crew.change_card_project_mcp import build_preview as _project_mcp_preview
 
         _project_mcp_preview(p, snapshot, out)
     elif kind == _memory_kind.KIND_CREWMATE_MEMORY:
         _memory_kind.build_preview(p, snapshot, out, str(context.get("label") or p["member"]))
+    elif kind == _memory_send_kind.KIND_MEMORY_SEND:
+        _memory_send_kind.build_preview(p, snapshot, out, context)
     elif kind == KIND_MCP_TOGGLE:
         if not snapshot.get("exists"):
             raise _fail("not_found", "that MCP server is not configured")
@@ -1306,6 +1305,8 @@ def offers_no_undo(kind: str, params: dict[str, Any]) -> bool:
         KIND_WORKFLOW_UPDATE,
         # Each record keeps its history on the memory page, which restores a version.
         _memory_kind.KIND_CREWMATE_MEMORY,
+        # The Hooks tab edits, switches off and deletes the hook the card made.
+        _hook_kind.KIND_HOOK_CREATE,
     ):
         return True
     return kind == KIND_DENIED_COMMAND and params.get("action") == "add"
@@ -1447,10 +1448,9 @@ def _import_preview(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, An
     if bundled != {s["name"] for s in carried.get("skills") or ()}:
         raise _fail("invalid_param", "each bundled skill needs its files")
     out: dict[str, Any] = {"risk": RISK_NORMAL, "title": f"Import Bot “{p['name']}”"}
-    changes: list[dict[str, Any]] = [
-        {"field": "name", "label": "Name", "after": p["name"]},
-        {"field": "sender", "label": "From", "after": p.get("sender", "")},
-    ]
+    changes: list[dict[str, Any]] = [{"field": "name", "label": "Name", "after": p["name"]}]
+    if p.get("sender"):
+        changes.append({"field": "sender", "label": "From", "after": p["sender"]})
     for key, label in (("description", "Description"), ("model_hint", "Model")):
         if p.get(key):
             changes.append({"field": key, "label": label, "after": p[key]})
@@ -1478,7 +1478,8 @@ def _import_preview(p: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, An
     # because an unset mode opens in MEMBER_APPROVAL_MODE_UNSET_EFFECTIVE.
     inherited = [s for s in snapshot.get("inherited_auto_approve") or () if isinstance(s, str)]
     # ``import_approval`` only when a row of inherited grants follows: its
-    # hint says the crewmate asks like the owner's other crewmates do.
+    # hint says the crewmate asks like the owner's other crewmates do. Only a
+    # card stored by an earlier build has inherited grants (as crewmate.create).
     mode = "import_approval" if inherited else "approval_mode"
     changes.append({"field": mode, "label": "Approval", "after": "normal"})
     if inherited:  # granted by the template, so the press widens (as crewmate.create)

@@ -1,4 +1,4 @@
-"""Per-test resets of the warn-once records of readers that skipped an unreadable file.
+"""Per-test resets of the log-once records of readers that skipped or refused a file.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -11,19 +11,25 @@ import sys
 
 from conftest_guards import per_test_guard
 
-#: (module, set) pairs: each set holds the files whose skipped read this process logged.
+#: (module, set) pairs: each set holds what this process already logged about a skipped read
+#: (the files; for ``kiro_crew.hooks``, the reasons a validated read refused, logged at DEBUG).
 _SKIPPED_READ_SETS = (
     ("kiro_crew.acp.harness.codex", "_SKIPPED_CONFIG_LOGGED"),
     ("kiro_crew.skills_review", "_UNREADABLE_PENDING_LOGGED"),
     ("kiro_crew.subagent_persistence_tombstones", "_UNREADABLE_PRIOR_LOGGED"),
+    ("kiro_crew.hooks", "_VALIDATED_READ_REFUSALS_LOGGED"),
+    # A saved prompt read as UTF-8 that is UTF-16 or UTF-32 is warned about once per file.
+    ("kiro_crew.quick_prompts", "_WARNED_WIDE"),
+    # A project hook-file cap is reported once per folder and file-name list.
+    ("kiro_crew.agent_sdk.project_hook_files", "_truncation_audited"),
 )
 
 
 @per_test_guard
 def _fresh_unreadable_file_warnings(_floor_monkeypatch):
-    """No skipped file read logged yet: an entry or the ``kiro_crew.beacon``
+    """No skipped or refused file read logged yet: an entry or the ``kiro_crew.beacon``
     ``_process_local_id_logged`` flag an earlier test on the same worker left would
-    silence this test's WARNING. Cleared before and after, only when the module is
+    silence this test's log line. Cleared before and after, only when the module is
     already imported, and read with ``getattr`` so a tree without these names
     (``prove.py``'s revert of the change) still runs its tests."""
 

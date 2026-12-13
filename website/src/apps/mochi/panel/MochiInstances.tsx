@@ -4,7 +4,7 @@
  * This is NOT a new mechanism. Core already owns multi-instance
  * (`/api/instances/*`: registry, SSH tunnels, tokens, liveness), and Mochi
  * already has the setting that points at it — `petInstance`, documented in
- * builtins/mochi/settings.py: `"self"` (the local gateway, default) or an
+ * the app's settings.py: `"self"` (the local gateway, default) or an
  * instance id from that list. All this component does is let the user pick.
  *
  * So there is no shell IPC here and no separate Mochi-side notion of an
@@ -88,7 +88,7 @@ function stateKind(inst: CoreInstance): InstanceStateKind | undefined {
  *
  * The ONE exception is the currently-saved choice, which stays listed even when it
  * has gone away. `petInstance` is stored opaquely and survives an absent instance
- * on purpose (see builtins/mochi/settings.py), so hiding it would make a
+ * on purpose (see the app's settings.py), so hiding it would make a
  * remembered choice look lost: the row would vanish AND nothing would be
  * highlighted, since the saved value is not 'self'. Shown with its real state
  * instead, so "your choice is remembered, it just isn't reachable right now" is

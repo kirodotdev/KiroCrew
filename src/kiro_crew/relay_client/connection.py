@@ -25,6 +25,7 @@ import aiohttp
 
 from kiro_crew.relay_client.access_token import access_scope
 from kiro_crew.relay_client.backoff import ConnectionEnd
+from kiro_crew.relay_client.handoff_watch import HANDOFF_PROBE_TIMEOUT_SECONDS, HandoffWatch
 from kiro_crew.relay_client.ingress import CrewIngress, IngressUnavailable
 from kiro_crew.relay_client.protocol import (
     CLOSE_GOING_AWAY,
@@ -163,6 +164,10 @@ class HostConnection:
         #: Set when the relay asked this connection to move; the client opens the next one.
         self.move_requested = asyncio.Event()
         self.move_close_in: float = 0.0
+        #: The ``reason`` of the relay's latest ``reconnect`` (``max-age``, ``drain``).
+        self.move_reason = ""
+        #: HTTP requests still open when this connection ended and were cut.
+        self.cut_http_requests = 0
         #: Set when the relay said it will relay no more requests here (``move-done``).
         self.move_done = asyncio.Event()
         #: True once a drain gave up waiting for ``move-done`` and used the grace.
@@ -174,6 +179,13 @@ class HostConnection:
         self._request_arrived = asyncio.Event()
         #: Set once this connection is closing or closed, by either side.
         self._ended = asyncio.Event()
+        #: Ends this connection when its hand-offs keep failing and the web server
+        #: does not answer a check.
+        self.handoff = HandoffWatch(
+            probe=lambda: self._ingress.probe(HANDOFF_PROBE_TIMEOUT_SECONDS),
+            on_dead=self._local_server_lost,
+            monotonic=monotonic,
+        )
 
     @property
     def credential(self) -> HostCredential:
@@ -264,6 +276,10 @@ class HostConnection:
         finally:
             self._ended.set()
             keepalive.cancel()
+            self.handoff.cancel()
+            self.cut_http_requests = sum(
+                1 for s in self._streams.values() if isinstance(s, HttpStream)
+            )
             await self._cancel_streams()
             if not ws.closed:
                 await self._close_ws(ws, 1000 if self._closing_code is None else self._closing_code)
@@ -275,6 +291,11 @@ class HostConnection:
         ws = self._ws
         if ws is not None and not ws.closed:
             await self._close_ws(ws, code, reason)
+
+    async def _local_server_lost(self, _reason: str) -> None:
+        """End a connection that can serve no request, so the client dials again."""
+        if not self._ended.is_set():
+            await self.close(1000)
 
     async def drain_and_close(self, *, quiet: float = 0.0) -> None:
         """Let open HTTP requests finish, then close with 1000.
@@ -562,6 +583,7 @@ class HostConnection:
             frame["reason"],
             frame["closeInSeconds"],
         )
+        self.move_reason = frame["reason"]
         self.move_close_in = float(min(frame["closeInSeconds"], MOVE_WINDOW_MAX_SECONDS))
         self.move_requested.set()
 
@@ -607,6 +629,7 @@ class HostConnection:
             request_credit=FEATURE_REQUEST_CREDIT in self.features,
             send_unless=self.send,
             on_error=self._ended_streams.add,
+            on_handoff=self.handoff.record,
         )
         self._streams[sid] = stream
         self.http_streams_idle.clear()
@@ -655,6 +678,7 @@ class HostConnection:
             on_done=self._stream_done,
             pause_watchdog_seconds=self._timings.ws_pause_watchdog,
             budget=self._budget,
+            on_handoff=self.handoff.record,
         )
         self._streams[sid] = stream
         stream.start()

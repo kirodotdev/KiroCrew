@@ -23,12 +23,20 @@ from __future__ import annotations
 
 import logging
 
-from kiro_crew.metrics.harness import ATTR_HARNESS, HARNESS_OTHER, HARNESS_UNKNOWN, HARNESS_VALUES
+from kiro_crew.agent_sdk.backends import ACP_BACKENDS_INDEPENDENT_SETUP
+from kiro_crew.metrics.harness import (
+    ATTR_HARNESS,
+    HARNESS_CLAUDE_CODE,
+    HARNESS_OTHER,
+    HARNESS_UNKNOWN,
+    HARNESS_VALUES,
+)
 from kiro_crew.metrics.provider import get_recorder
 from kiro_crew.metrics.usage_attrs import (
     ATTR_ORIGIN,
     ATTR_TRIGGER_SOURCE,
     TRIGGER_OTHER,
+    TRIGGER_USER,
     origin_of,
     trigger_source,
 )
@@ -37,6 +45,12 @@ logger = logging.getLogger(__name__)
 
 TURN_COMPLETED_METRIC = "kirocrew.turn.completed"
 TURN_COMPLETED_DURATION_METRIC = "kirocrew.turn.completed.duration"
+
+#: The harnesses a person brings: the ones first run can set up without Kiro CLI,
+#: and Claude Code through its seam. A person's finished turn on one of them counts
+#: ``own_harness`` in ``kirocrew.feature.used``; named positively, so a harness
+#: added later counts nothing until it joins the set.
+_OWN_HARNESSES = frozenset({*ACP_BACKENDS_INDEPENDENT_SETUP, HARNESS_CLAUDE_CODE})
 
 #: Every label ``metrics.turns.turn_outcome`` returns, plus the surface fallback
 #: ``unclassified``. Spelled here because ``metrics.turns`` imports this module;
@@ -90,5 +104,9 @@ def emit_turn_completed(
         )
         if duration_ms and duration_ms > 0:
             recorder.histogram(TURN_COMPLETED_DURATION_METRIC, duration_ms, unit="ms", attrs=attrs)
+        if attrs[ATTR_TRIGGER_SOURCE] == TRIGGER_USER and attrs[ATTR_HARNESS] in _OWN_HARNESSES:
+            from kiro_crew.feature_days import record_feature
+
+            record_feature("own_harness")
     except Exception:
         logger.debug("turn completed metric emit failed", exc_info=True)

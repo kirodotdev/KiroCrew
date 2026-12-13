@@ -36,7 +36,11 @@ except ModuleNotFoundError:  # pragma: no cover — exercised via monkeypatch
     _xml_fromstring = None  # type: ignore[assignment]
 
 from kiro_crew.bounded_read import bounded_read
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import (
+    gate_expands_spelling,
+    is_sensitive_canonical_path,
+    is_sensitive_path,
+)
 from kiro_crew.sel import sel
 from kiro_crew.zip_vet import (
     TAIL_WINDOW,
@@ -98,6 +102,8 @@ def extract_text(
     filename: str = "",
     max_chars: int | None = None,
     fileobj: IO[bytes] | None = None,
+    *,
+    canonical_gate: bool = False,
 ) -> str:
     """Extract readable text from a document file.
 
@@ -118,15 +124,23 @@ def extract_text(
     bytes measured (no stat→open TOCTOU window). *path* is still used for
     sensitive-path screening, format detection and logging. PDF extraction
     still opens *path*; no current fileobj caller requests PDFs.
+
+    *canonical_gate* lets the screening of a .docx/.pptx *path* answer inline
+    (:func:`_refused`), for a caller on a worker thread such as the dashboard's
+    content search; a .pdf keeps the bounded screen.
     """
-    fmt = _admit(path, mimetype, filename, operation="extract_text")
+    fmt = _admit(path, mimetype, filename, operation="extract_text", canonical_gate=canonical_gate)
     if not fmt:
         return ""
     try:
         if fmt == "docx":
-            return _extract_docx(path, max_chars=max_chars, fileobj=fileobj)
+            return _extract_docx(
+                path, max_chars=max_chars, fileobj=fileobj, canonical_gate=canonical_gate
+            )
         if fmt == "pptx":
-            return _extract_pptx(path, max_chars=max_chars, fileobj=fileobj)
+            return _extract_pptx(
+                path, max_chars=max_chars, fileobj=fileobj, canonical_gate=canonical_gate
+            )
         if fmt == "pdf":
             return _extract_pdf(path, max_chars=max_chars)
     except Exception:
@@ -173,14 +187,33 @@ def extract_slides(
     return []
 
 
-def _admit(path: str, mimetype: str, filename: str, *, operation: str) -> str:
+def _refused(path: str, canonical_gate: bool) -> bool:
+    """The sensitive-path verdict on *path*.
+
+    With *canonical_gate*, a path that is its own strict ``realpath`` and that the gate
+    reads through no ``~`` or variable expansion gives both gates the same candidates,
+    so :func:`is_sensitive_canonical_path` answers, inline off the event loop. Any other
+    path asks the bounded :func:`is_sensitive_path`.
+    """
+    if canonical_gate and not gate_expands_spelling(path):
+        try:
+            if os.path.realpath(path, strict=True) == path:
+                return is_sensitive_canonical_path(path)
+        except OSError:
+            pass
+    return is_sensitive_path(path)
+
+
+def _admit(
+    path: str, mimetype: str, filename: str, *, operation: str, canonical_gate: bool = False
+) -> str:
     """The shared entry gate: refuse sensitive paths, resolve the format.
 
     Returns the format tag (``docx`` / ``pptx`` / ``pdf``) or ``""`` when the
     file must not be parsed -- a refused path (audited under *operation*), an
     unknown format, or an OOXML format with no hardened XML parser available.
     """
-    if is_sensitive_path(path):
+    if _refused(path, canonical_gate):
         logger.warning("Refusing to read sensitive path: %s", path)
         sel().log_api_access(
             caller="doc_parser",
@@ -274,16 +307,20 @@ def _read_zip_entry(
 
 
 def _extract_docx(
-    path: str, max_chars: int | None = None, fileobj: IO[bytes] | None = None,
+    path: str,
+    max_chars: int | None = None,
+    fileobj: IO[bytes] | None = None,
+    *,
+    canonical_gate: bool = False,
 ) -> str:
     """Extract text from a .docx file: the structured preview's walk, flattened.
 
-    Must only be called from extract_text() which enforces is_sensitive_path().
+    Must only be called from extract_text(), which screens the path (:func:`_refused`).
     """
     # circular import: doc_blocks imports this module's archive helpers.
     from kiro_crew.doc_blocks import docx_text
 
-    if is_sensitive_path(path):
+    if _refused(path, canonical_gate):
         return ""
     if not _vet_archive_inventory(path, fileobj):
         return ""
@@ -320,7 +357,7 @@ def _pptx_slide_order(zf: zipfile.ZipFile, strict: bool = False) -> list[tuple[i
         return sorted(
             (int(match.group(1)), name)
             for name in names
-            if (match := _SLIDE_RE.match(name))
+            if (match := _SLIDE_RE.fullmatch(name))
         )
     presentation = _read_zip_entry(zf, "ppt/presentation.xml")
     relationships = _read_zip_entry(zf, "ppt/_rels/presentation.xml.rels")
@@ -360,15 +397,23 @@ def _pptx_slide_order(zf: zipfile.ZipFile, strict: bool = False) -> list[tuple[i
 
 
 def _extract_pptx(
-    path: str, max_chars: int | None = None, fileobj: IO[bytes] | None = None,
+    path: str,
+    max_chars: int | None = None,
+    fileobj: IO[bytes] | None = None,
+    *,
+    canonical_gate: bool = False,
 ) -> str:
     """Extract text from a .pptx file as ONE string, ``--- Slide N ---`` per slide.
 
-    Must only be called from extract_text() which enforces is_sensitive_path().
+    Must only be called from extract_text(), which screens the path (:func:`_refused`).
     The slide walk itself is :func:`_extract_pptx_slides`; this is the flat
     rendering of it that text consumers (knowledge ingest, attachments) read.
     """
-    return join_slides(_extract_pptx_slides(path, max_chars=max_chars, fileobj=fileobj))
+    return join_slides(
+        _extract_pptx_slides(
+            path, max_chars=max_chars, fileobj=fileobj, canonical_gate=canonical_gate
+        )
+    )
 
 
 def join_slides(slides: list[tuple[int, str]]) -> str:
@@ -431,19 +476,19 @@ def _slide_lines(root: Any) -> list[str]:
 
 def _extract_pptx_slides(
     path: str, max_chars: int | None = None, fileobj: IO[bytes] | None = None,
-    strict: bool = False,
+    strict: bool = False, *, canonical_gate: bool = False,
 ) -> list[tuple[int, str]]:
     """Walk a .pptx (ZIP containing ppt/slides/*.xml) and collect each slide's text.
 
     Must only be called through :func:`extract_text` / :func:`extract_slides`,
-    which enforce is_sensitive_path().
+    which screen the path (:func:`_refused`).
 
     With *max_chars* set, slide iteration stops as soon as the collected
     text meets the budget — later slides are never decompressed or parsed,
     so a deck with thousands of slides cannot accumulate unbounded text.
     """
     assert _xml_fromstring is not None  # the callers gate the None case
-    if is_sensitive_path(path):
+    if _refused(path, canonical_gate):
         return []
     if not _vet_archive_inventory(path, fileobj):
         if strict:
@@ -503,7 +548,7 @@ def _extract_pdf(path: str, max_chars: int | None = None) -> str:
     extractor failure (unparseable file, missing pdfplumber, memory / CPU /
     wall-clock ceiling) returns "" so the caller reports "could not extract".
 
-    Must only be called from extract_text() which enforces is_sensitive_path().
+    Must only be called from extract_text(), which screens the path (:func:`_refused`).
     """
     if is_sensitive_path(path):
         return ""

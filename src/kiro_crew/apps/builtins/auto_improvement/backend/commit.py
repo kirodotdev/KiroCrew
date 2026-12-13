@@ -155,7 +155,7 @@ def materialize_queued_diff(
         # No configured url: the push cannot succeed either, so this degrades to
         # "committed locally only" rather than failing outright. Commit on whatever the
         # original clone recorded — stale, but it is the only base available.
-        base_ref_local = f"origin/{branch}"
+        base_ref_local = f"refs/remotes/origin/{branch}"
         if _git(clone, "rev-parse", "--verify", "--quiet", base_ref_local).returncode != 0:
             return {
                 "ok": False,

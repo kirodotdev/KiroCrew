@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import re
 
+from .. import platform_compat
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
@@ -25,7 +26,17 @@ _RM_FLOOR_BY_KIND: dict[str, tuple[str, str]] = {
     for rule in BUILTIN_DENIED_RULES
     if rule.id == rule_id
 }
-_RM_FLOOR_NOTE = "Matched on the rm flags and target, not the pattern text: recursive and force against this directory itself."
+#: The always-on floor's own ids: recursive force deletion of the root or the home
+#: directory itself is refused with no row turned on and no opt-out. They are not
+#: catalog ids, so turning the two rows off cannot reach them.
+RM_UNGATED_FLOOR_IDS: dict[str, str] = {
+    "root": "local-destructive-rm-wipe-root",
+    "home": "local-destructive-rm-wipe-home",
+}
+_RM_UNGATED_FLOOR_NOTE = (
+    "Matched on the rm flags and target: recursive and force against the filesystem root "
+    "or the home directory itself. This floor has no catalog row and no opt-out."
+)
 _RM_FLOOR_UNREAD_NOTE = "Refused because the rm check could not read this command. Simplify it."
 _CAN_FIRE_RE = re.compile(r"(?i)r[^\w\s]*m")  # a literal rm, quote splices allowed
 _RM_WORD_RE = re.compile(r"(?<![\w.-])r[^\w\s/]*m(?![\w.-])")  # rm as its own word
@@ -79,11 +90,16 @@ def _pull_trailing_fd_prefix(seg: "list[str]") -> str:
 
 
 def _can_fire(command: str) -> bool:
-    return bool(_CAN_FIRE_RE.search(command))
+    if platform_compat.IS_WINDOWS and _WINDOWS_CAN_FIRE_RE.search(command):
+        return True
+    if _CAN_FIRE_RE.search(command):
+        return True
+    # A shell folds ``\`` + newline first, so ``r\`` + newline + ``m -rf ~`` runs rm.
+    return "\\\n" in command and bool(_CAN_FIRE_RE.search(_shell._fold_line_continuations(command)))
 
 
-#: The scratch root whose direct entries an ``rm`` may remove without the root row asking.
-_SCRATCH_ROOT = "/tmp"
+#: The scratch roots whose direct entries an ``rm`` may remove without the rm rows asking.
+_SCRATCH_ROOTS = frozenset({"/tmp", "/var/tmp", "~/.cache"})
 #: Characters that make a word more than its literal text (expansion, glob, brace, tilde).
 _NOT_LITERAL = frozenset("$`*?[]{}~\\'\"()")
 #: What may sit right before or after a plain command: nothing, a blank or a separator.
@@ -94,23 +110,70 @@ _PLAIN_SEPARATORS = frozenset({"", ";", "&", "&&", "|", "||", "\n"})
 #: kiro-cli's display prefix on a shell call's title (``Running: rm -rf /tmp/x``).
 _TITLE_PREFIX = "Running:"
 _RM_WORDS = frozenset({"rm", "rm.exe", "rm.cmd", "rm.bat"})  # Windows spellings of rm
+#: Windows only. PowerShell's Remove-Item and its built-in aliases, read for ``-Recurse``.
+#: Its ``rm`` alias is read only with both ``-Recurse`` and ``-Force`` (see below).
+_PS_REMOVE_WORDS = frozenset({"remove-item", "ri", "del", "erase", "rd", "rmdir"})
+#: Windows only. Remove-Item's parameters and the common ones, by how their word binds: a
+#: ``path`` value is a delete target, a ``value`` one (``-Exclude ~``) is not, a switch
+#: takes none. All are listed so a prefix binds only where PowerShell's would.
+_PS_PARAMS = {
+    **dict.fromkeys(("path", "literalpath"), "path"),
+    **dict.fromkeys(
+        "filter include exclude credential stream erroraction warningaction informationaction"
+        " progressaction errorvariable warningvariable informationvariable outvariable"
+        " outbuffer pipelinevariable".split(),
+        "value",
+    ),
+    **dict.fromkeys("recurse whatif force confirm verbose debug".split(), "switch"),
+}
+_PS_ALIASES = dict(
+    pair.split("=")
+    for pair in "pspath=literalpath lp=literalpath wi=whatif cf=confirm vb=verbose db=debug"
+    " ea=erroraction wa=warningaction infa=informationaction proga=progressaction"
+    " ev=errorvariable wv=warningvariable iv=informationvariable ov=outvariable"
+    " ob=outbuffer pv=pipelinevariable".split()
+)
+#: Windows only. cmd deletes whose ``/s`` recurses: rd/rmdir the tree, del/erase its files.
+_CMD_REMOVE_WORDS = frozenset({"rd", "rmdir", "del", "erase"})
+_WINDOWS_CAN_FIRE_RE = re.compile(r"(?i)remove-item|\b(?:ri|rd|del|erase)\b")
+#: A cmd switch word: ``/s``, ``/Q``, ``/s/q``, ``/a:h``. A bare ``/`` is an operand.
+_CMD_SWITCH_RE = re.compile(r"(?:/[A-Za-z?][-:A-Za-z]*)+")
+#: Windows only. A drive root: ``C:/``, ``C:\``, ``C:\*``, any letter. A bare ``C:`` or
+#: ``C:*`` is drive-relative (the current folder on drive C), so the colon needs a
+#: separator; an unquoted ``C:\*`` reaches it as ``C:/*`` through the Windows view.
+_DRIVE_ROOT_RE = re.compile(r"[A-Za-z]:[\\/]+\*?")
+#: Windows only. The ``\`` right after a drive letter or a leading home word (``~\*``,
+#: ``$HOME\``), read as ``/`` for the Windows view. A ``\`` before a newline is a bash
+#: line continuation (``~\`` + newline + ``/.cache`` is ``~/.cache``) and stays.
+#: shortcut: a PowerShell line ending in ``~\`` with more lines after it is not read as
+#: home, because bash would fold it; reading it needs to know which shell runs the text.
+_ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\}))\\(?!\n)")
+#: Windows only. PowerShell's line continuation: a backtick right before a newline (LF or
+#: CRLF), which joins the two lines into one command.
+_PS_CONTINUATION_RE = re.compile(r"`\r?\n")
+#: A word GNU rm reads as short options only: every letter one of its own (``-rf``,
+#: ``-Rfv``). Any other letter makes it refuse the whole command (``-filter``, ``-fo``).
+_GNU_RM_SHORT_RE = re.compile(r"-[dfiIrRv]+")
+#: The glued values that turn a PowerShell switch on: ``-WhatIf:$true``, ``-WhatIf:1``.
+_PS_TRUE_VALUES = frozenset({"$true", "1"})
 
 
 def _is_scratch_entry(word: str) -> bool:
-    """*word* is ``/tmp/<name>``: ONE component directly under the scratch root. With no
-    folder on the way, no symlink an earlier command plants can redirect the delete,
-    and no trailing ``/`` follows a link at ``<name>`` itself."""
+    """*word* is ``<root>/<name>``: ONE component directly under a scratch root. With no
+    folder below the root, no symlink an earlier command plants there can redirect the
+    delete, and no trailing ``/`` follows a link at ``<name>`` itself."""
     root, _, name = word.rpartition("/")
-    return root == _SCRATCH_ROOT and name not in ("", ".", "..")
+    return root in _SCRATCH_ROOTS and name not in ("", ".", "..")
 
 
 def scratch_rm_view(command: str) -> "str | None":
     """*command* with the words of each plain ``rm`` whose every operand is a scratch
-    entry blanked, or ``None`` when there is none. Only the ``local-destructive-rm-rf-root``
-    row reads this view: its pattern matches any ``rm -rf /…``, and ``rm -rf /tmp/build``
-    is not the root. The ``rm`` must be the program word itself, unquoted, with literal
-    words only, no ``--``, and nothing glued on either edge; its redirections stay in
-    the text, and anything else stays for the row to judge."""
+    entry blanked, or ``None`` when there is none. Only the two ``local-destructive-rm-rf-*``
+    rows read this view: their patterns match any ``rm -rf /…`` or ``rm -rf ~…``, and
+    ``rm -rf /tmp/build`` is not the root. The ``rm`` must be the program word itself,
+    unquoted, with literal words only (a leading ``~/`` aside), no ``--``, and nothing
+    glued on either edge; its redirections stay in the text, and anything else stays
+    for the rows to judge."""
     if "rm" not in command:
         return None
     try:
@@ -136,7 +199,8 @@ def scratch_rm_view(command: str) -> "str | None":
             continue
         words = [w.raw for w in argv[1:]]
         operands = [w for w in words if not w.startswith("-")]
-        if not operands or "--" in words or any(set(w) & _NOT_LITERAL for w in words):
+        literal = not any(set(w.removeprefix("~/")) & _NOT_LITERAL for w in words)
+        if not operands or "--" in words or not literal:
             continue
         if all(_is_scratch_entry(w) for w in operands):
             spans.extend((w.start, w.end) for w in argv)
@@ -151,15 +215,31 @@ def scratch_rm_view(command: str) -> "str | None":
 def _names_rm_word(command: str) -> bool:
     """``rm`` as its own word in *command*, once ``${X:-…}`` defaults are resolved, or
     once unquoted parameters are dropped (an unset ``$1`` glued to ``rm`` runs ``rm``)."""
-    resolved = _shell._resolve_param_defaults(command)
-    return any(_RM_WORD_RE.search(text) for text in (command, resolved, _PARAM_RE.sub("", command)))
+    # the shell folds ``r\`` + newline + ``m`` into ``rm`` first; folded once, since a
+    # quoted backslash-newline survives the fold
+    folded = _shell._fold_line_continuations(command) if "\\\n" in command else command
+    texts = dict.fromkeys((command, folded))
+    views = [view for text in texts for view in (text, _shell._resolve_param_defaults(text))]
+    return any(_RM_WORD_RE.search(v) for t in texts for v in (*views, _PARAM_RE.sub("", t)))
 
 
-def _target_kind(word: str) -> "str | None":
-    """``root`` / ``home`` when *word* is that dir itself, with an optional ``/`` or ``/*``."""
+def _is_drive_root(word: str) -> bool:
+    """*word* is a drive root on Windows (:data:`_DRIVE_ROOT_RE`)."""
+    return platform_compat.IS_WINDOWS and _DRIVE_ROOT_RE.fullmatch(word) is not None
+
+
+def _target_kind(word: str, git_bash: bool = True) -> "str | None":
+    """``root`` / ``home`` when *word* is that dir itself, with an optional ``/`` or ``/*``.
+    On Windows a drive root counts as ``root``, and with *git_bash* so does ``/c``, which
+    only a Git Bash ``rm`` spells that way (PowerShell and cmd read it as a folder)."""
+    if _is_drive_root(word):
+        return "root"
     base = word[:-2] if word.endswith("/*") else word
     base = base.rstrip("/") if base.strip("/") else ""
     if word.startswith("/") and base == "":
+        return "root"
+    drive = len(base) == 2 and base[0] == "/" and base[1].isascii() and base[1].isalpha()
+    if drive and git_bash and platform_compat.IS_WINDOWS:
         return "root"
     return "home" if base in _HOME_WORDS else None
 
@@ -171,22 +251,200 @@ def _segments(command: str, track: bool = True) -> "list[str]":
     together, and an escaped or single-quoted ``$`` or any quoted ``~`` is a literal
     ``\\0`` so it can never read as ``$HOME`` or ``~``.
     """
+    return _render_segments(command, track, quoted_tilde=False)
+
+
+def _render_segments(
+    command: str, track: bool, quoted_tilde: bool, also_dropped: bool = False
+) -> "list[str]":
+    """:func:`_segments`; with *quoted_tilde* a quoted ``~`` stays ``~``, because
+    PowerShell resolves ``"~"`` in a path to home. With *also_dropped* each command
+    with a live redirection is rendered once more from the same read, that
+    redirection and its target left out, as bash removes it before it runs the
+    program."""
     out = []
     # ``&>`` is one redirect in bash but a background ``&`` then ``>`` in dash
     for text in dict.fromkeys((command, command.replace("&>", "& >"))):
         for cmd in _commands.read_commands(text, track, heredocs=True):
-            seg: list[str] = []
-            for step in cmd.steps:
-                if step.redirect:
-                    seg.append(" " + _pull_trailing_fd_prefix(seg) + step.text)
-                elif step.char in "$~" and (
-                    len(step.text) == 2 or step.state == 1 or (step.char == "~" and step.state)
-                ):
-                    seg.append("\0")
-                else:
-                    seg.append(step.text)
-            out.append("".join(seg))
+            out.append(_render_command(cmd, quoted_tilde, []))
+            dropped = (
+                sorted((op.start, (target or op).end) for op, target in cmd._parts()[1])
+                if also_dropped
+                else []
+            )
+            if dropped:
+                out.append(_render_command(cmd, quoted_tilde, dropped))
     return out
+
+
+def _render_command(
+    cmd: _commands.ShellCommand, quoted_tilde: bool, dropped: "list[tuple[int, int]]"
+) -> str:
+    """One reader command as a segment string, the steps inside the ordered, disjoint
+    spans of *dropped* left out."""
+    starts = [start for start, _end in dropped]
+    seg: list[str] = []
+    for step in cmd.steps:
+        k = bisect.bisect_right(starts, step.start) - 1
+        if k >= 0 and step.start < dropped[k][1]:
+            continue
+        if step.redirect:
+            seg.append(" " + _pull_trailing_fd_prefix(seg) + step.text)
+        elif step.char in "$~" and (
+            len(step.text) == 2
+            or (step.state == 1 if step.char == "$" else step.state and not quoted_tilde)
+        ):
+            seg.append("\0")
+        else:
+            seg.append(step.text)
+    return "".join(seg)
+
+
+def _program_words(words: "list[str]") -> "list[str]":
+    """*words* from the program word: leading assignments, reserved words that keep
+    command position, leading redirections and words that may expand to nothing are
+    stepped over, so this only adds refusals."""
+    while words:
+        if ENV_ASSIGNMENT_RE.match(words[0]) or words[0] in _shell._KEEPS_COMMAND_POSITION:
+            # ``then`` / ``do`` / ``!`` / ``time`` … leave the next word the program
+            words = words[2:] if words[0] == "time" and words[1:2] == ["-p"] else words[1:]
+            continue
+        is_redirection, consumes_next = _shell._push_token_redirection(words[0])
+        if is_redirection:
+            # a leading redirection runs before the command; drop its word, and
+            # its separate target word too when the operator did not glue one on
+            words = words[1:]
+            if consumes_next and words:
+                words = words[1:]
+            continue
+        if _SUBST in words[0]:
+            # a substitution in command position may expand to nothing
+            bare = words[0].replace(_SUBST, "")
+            words = [bare, *words[1:]] if bare else words[1:]
+            continue
+        bare = _PARAM_RE.sub("", words[0])
+        if bare != words[0] and _shell._program_basename(words[0]) != "rm":
+            # ``${x}rm`` runs ``rm`` when ``x`` is unset; a word already read
+            # as ``rm`` keeps that reading, so this only adds refusals
+            words = [bare, *words[1:]] if bare else words[1:]
+            continue
+        break
+    return words
+
+
+def _past_wrappers(words: "list[str]") -> "list[str]":
+    """*words* from the program a launcher such as ``sudo``, ``env`` or ``timeout`` runs.
+
+    Each launcher's options are read with the argv rules' table of which take a value,
+    so ``sudo rm -rf /`` is read as the ``rm`` it runs. A word list that starts with
+    no wrapper, or names no program after its launchers, comes back unchanged; one
+    whose launcher runs nothing (``sudo -l``, ``command -v``) comes back empty.
+    """
+    if not words or _shell._program_basename(words[0]) not in _wrappers():
+        return words
+    launched = _launched(words, _wrappers())
+    return [] if launched is None else launched or words
+
+
+def _wrappers() -> "dict[str, tuple[frozenset[str], int]]":
+    from .argv_rules import _WRAPPERS  # argv_rules imports this module
+
+    return _WRAPPERS
+
+
+def _launched(
+    words: "list[str]", wrappers: "dict[str, tuple[frozenset[str], int]]"
+) -> "list[str] | None":
+    """The argv *words* runs past its launchers: ``None`` when a launcher option runs
+    no program, and empty when no program word is found.
+
+    An option that takes a value skips it, ``--`` ends the options, and a bundle of
+    short options is read letter by letter as getopt does: ``sudo -iu root rm`` gives
+    ``-u`` the next word and ``nice -n5 rm`` the rest of its own. ``env -S`` /
+    ``--split-string`` (bundled or glued too) runs its value split into words, so
+    ``env -iS'rm -rf ~'`` is read as that ``rm``. An option in :data:`_RUNS_NOTHING`,
+    alone or bundled, means no program runs, so ``sudo -u root -l …`` and
+    ``env sudo -l …`` are found and ``sudo -p -l rm …`` (a prompt of ``-l``) is not.
+    """
+    i = 0
+    while i < len(words):
+        word = words[i]
+        program = _shell._program_basename(word)
+        keyword = word in _shell._KEEPS_COMMAND_POSITION and program not in wrappers
+        if not word or ENV_ASSIGNMENT_RE.match(word) or keyword:  # ``env A=1 sudo …``
+            i += 1
+            continue
+        if program not in wrappers:
+            return words[i:]
+        value_opts, positionals = wrappers[program]
+        value_opts = value_opts | _MORE_VALUE_OPTIONS.get(program, frozenset())
+        nothing = _RUNS_NOTHING.get(program, frozenset())
+        split = program == "env"
+        i += 1
+        # ``env -`` is ``env -i``: a bare ``-`` is an option there, an operand elsewhere
+        while i < len(words) and words[i].startswith("-") and (words[i] != "-" or split):
+            option = _long_option(
+                words[i], value_opts | nothing | (_SPLIT_STRING if split else frozenset())
+            )
+            i += 1
+            script = None
+            if option == "--":
+                break
+            if option in nothing:
+                return None
+            if split and option.partition("=")[0] == "--split-string":
+                script = option.partition("=")[2] if "=" in option else words[i : i + 1]
+            elif option in value_opts:
+                i += 1
+            elif not option.startswith("--"):
+                for at, letter in enumerate(option[1:], 1):
+                    if f"-{letter}" in nothing:
+                        return None
+                    if split and letter == "S":
+                        script = option[at + 1 :] or words[i : i + 1]
+                        break
+                    if f"-{letter}" in value_opts:
+                        i += 1 if at == len(option) - 1 else 0  # else its value is glued on
+                        break
+            if script is not None:
+                if isinstance(script, list):  # the value is the next word
+                    i += len(script)
+                    script = script[0] if script else ""
+                # env reads options inside the split value too (``env -S'-i rm -rf ~'``)
+                # ``\_``, ``\t`` and the like separate words inside the value, as env reads it
+                script = _ENV_SPLIT_BLANK_RE.sub(" ", script)
+                return _launched(["env", *_shell._shell_tokens(script), *words[i:]], wrappers)
+        i += positionals
+    return []
+
+
+_SPLIT_STRING = frozenset({"--split-string"})
+#: The escapes GNU ``env -S`` reads as a blank between words.
+_ENV_SPLIT_BLANK_RE = re.compile(r"\\[_tnvfr]")
+#: Value options the argv rules' table leaves out and this floor reads too:
+#: GNU env's ``-a`` / ``--argv0`` names the program's argv[0] (``env -a x rm -rf ~``),
+#: and BSD / macOS env's ``-P`` names the search path and ``-L`` the login class.
+_MORE_VALUE_OPTIONS = {"env": frozenset({"-a", "--argv0", "-P", "-L"})}
+
+
+def _long_option(option: str, names: "frozenset[str]") -> str:
+    """*option* with a ``--`` name that uniquely starts one of *names* spelled out, as
+    getopt_long reads an abbreviation (``env --u X`` is ``--unset X``); its ``=value``
+    stays on. Any other word comes back unchanged."""
+    name, eq, value = option.partition("=")
+    if not name.startswith("--") or name == "--" or name in names:
+        return option
+    hits = [known for known in names if known.startswith(name)]
+    return hits[0] + eq + value if len(hits) == 1 else option
+
+
+#: A launcher's option that makes it run nothing (it lists, looks up or edits).
+#: Only options that never run the command belong here: ``sudo -k <cmd>`` drops the
+#: cached credentials and still runs it, so ``-k`` is read past like any other option.
+_RUNS_NOTHING: dict[str, frozenset[str]] = {
+    "command": frozenset({"-v", "-V"}),
+    "sudo": frozenset({"-l", "--list", "-e", "--edit"}),
+}
 
 
 def _rm_wipe_targets(command: str) -> "set[str]":
@@ -194,37 +452,44 @@ def _rm_wipe_targets(command: str) -> "set[str]":
     kinds: set[str] = set()
     # read with and without ``${…}`` tracking: the untracked reading is the
     # base one, so tracking can only add refusals
-    for segment in [*_segments(command), *_segments(command, track=False)]:
-        words = _shell._shell_tokens(segment)
-        while words:
-            if ENV_ASSIGNMENT_RE.match(words[0]) or words[0] in _shell._KEEPS_COMMAND_POSITION:
-                # ``then`` / ``do`` / ``!`` / ``time`` … leave the next word the program
-                words = words[2:] if words[0] == "time" and words[1:2] == ["-p"] else words[1:]
-                continue
-            is_redirection, consumes_next = _shell._push_token_redirection(words[0])
-            if is_redirection:
-                # a leading redirection runs before the command; drop its word, and
-                # its separate target word too when the operator did not glue one on
-                words = words[1:]
-                if consumes_next and words:
-                    words = words[1:]
-                continue
-            if _SUBST in words[0]:
-                # a substitution in command position may expand to nothing
-                bare = words[0].replace(_SUBST, "")
-                words = [bare, *words[1:]] if bare else words[1:]
-                continue
-            bare = _PARAM_RE.sub("", words[0])
-            if bare != words[0] and _shell._program_basename(words[0]) != "rm":
-                # ``${x}rm`` runs ``rm`` when ``x`` is unset; a word already read
-                # as ``rm`` keeps that reading, so this only adds refusals
-                words = [bare, *words[1:]] if bare else words[1:]
-                continue
-            break
+    # each segment with whether the rm reading reads it too (the Windows reader reads all)
+    # Bash drops a redirection anywhere in a command before it runs the program, so
+    # ``sudo 2>/dev/null rm -rf /`` runs the same ``rm`` as ``sudo rm -rf /``: each
+    # command with one is also rendered without the live redirections the reader
+    # found, so a quoted ``'>'`` stays a word. The reading as written still stands.
+    segments = [
+        (s, True)
+        for track in (True, False)
+        for s in _render_segments(command, track, quoted_tilde=False, also_dropped=True)
+    ]
+    if platform_compat.IS_WINDOWS:
+        # PowerShell joins a line that ends in a backtick to the next one, so
+        # ``Remove-Item -Recurse -Force `` + backtick-newline + ``~`` is one command; the
+        # shared reader splits it at the newline, so the joined text is read as well.
+        joined = _PS_CONTINUATION_RE.sub(" ", command)
+        for text in dict.fromkeys((command, joined)):
+            if text is not command:
+                segments += [(s, True) for s in _segments(text)]
+            # PowerShell and cmd read that ``\`` as a separator: ``C:\ -Recurse``, ``~\*``
+            view = _ROOT_BACKSLASH_RE.sub(r"\1/", text)
+            segments += [(s, True) for s in _segments(view)] if view != text else []
+            if "~" in text:  # PowerShell resolves a quoted ``~``; rm does not
+                segments += [(s, False) for s in _render_segments(view, True, quoted_tilde=True)]
+    for segment, rm_reads in segments:
+        # ``sudo ${x}rm -rf ~`` runs ``rm`` too: the program word is cleared past each
+        # launcher, and one it exposes (``env ${x}env rm``) is walked; each pass shortens
+        words = _program_words(_shell._shell_tokens(segment))
+        while (launched := _program_words(_past_wrappers(words))) != words:
+            words = launched
         name = _shell._program_basename(words[0]) if words else ""
+        if platform_compat.IS_WINDOWS:
+            kinds |= _windows_wipe_targets(name.lower(), words[1:])
+        if not rm_reads:
+            continue
         if name not in _RM_WORDS and name.lower() not in _RM_WORDS - {"rm"}:  # Windows: any case
             continue
         recursive = force = done = False
+        sure_force = False  # force from a word GNU rm itself reads as options
         operands = []
         for arg in words[1:]:
             if done or not arg.startswith("-") or arg == "-":
@@ -234,12 +499,108 @@ def _rm_wipe_targets(command: str) -> "set[str]":
             elif arg.startswith("--"):
                 recursive = recursive or arg == "--recursive"
                 force = force or arg == "--force"
+                sure_force = sure_force or arg == "--force"
             else:
                 recursive = recursive or "r" in arg or "R" in arg
-                force = force or "f" in arg
+                if "f" in arg:
+                    force = True
+                    sure_force = sure_force or _GNU_RM_SHORT_RE.fullmatch(arg) is not None
         if recursive and force:
-            kinds |= {kind for arg in operands if (kind := _target_kind(arg))}
+            # The f of a word GNU rm cannot take as options (``-WhatIf``, ``-filter``,
+            # ``-fo``) is no GNU force: GNU rm rejects the word before deleting anything,
+            # or reads it as a file name after the first operand. So a drive root, which
+            # only the Windows reading counts, needs a real force word (``-f``, ``-rf``,
+            # ``--force``); PowerShell's own reading of the same words is
+            # ``_windows_wipe_targets``. Every other target keeps the plain reading, where
+            # that f is force.
+            kinds |= {
+                kind
+                for arg in operands
+                if (kind := _target_kind(arg)) and (sure_force or not _is_drive_root(arg))
+            }
     return kinds
+
+
+def _ps_target_kind(word: str) -> "str | None":
+    """:func:`_target_kind` for PowerShell, whose variable names ignore case: ``$home``
+    and ``${Home}/*`` are home there, while the rm reading keeps ``$HOME`` exact."""
+    return _target_kind(word.upper() if word[:1] == "$" else word, git_bash=False)
+
+
+def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
+    """The targets a PowerShell ``Remove-Item -Recurse`` (or an alias) or a cmd
+    ``rd``/``rmdir``/``del``/``erase /s`` wipes. Both readings are tried; each only adds."""
+    kinds: set[str] = set()
+    # PowerShell's ``rm`` alias shares its name with GNU rm: it is read here only when
+    # both ``-Recurse`` and ``-Force`` bind, so a partial ``rm -r ~`` stays allowed
+    ps_rm = name == "rm"
+    if name in _PS_REMOVE_WORDS or ps_rm:
+        flags = {"recurse": False, "whatif": False, "force": False}
+        operands: list[str] = []
+        waiting = ""  # the role of a parameter whose value is the next word
+        # The word before ended in a comma, so this one is the next element of an array.
+        # Whether that comma was quoted is not known here, so the word is read as a path
+        # whatever it looks like: ``C:/*, -WhatIf`` binds ``-WhatIf`` as a second path,
+        # and ``-Exclude *.tmp, ~`` is read with ``~`` as a target (over-refused).
+        after_comma = False
+        done = False  # after ``--`` every word is a path, ``-WhatIf`` and ``-Exclude`` too
+        for arg in args:
+            if arg == "--" and not waiting and not done and not after_comma:
+                done = True
+                continue
+            if done or waiting or after_comma or arg[:1] != "-" or arg == "-":
+                if waiting in ("", "path"):
+                    operands.extend(arg.split(","))  # ``C:\,D:\`` is a list of two paths
+                after_comma, waiting = arg.endswith(","), ""
+                continue
+            param, glued, value = arg[1:].partition(":")  # ``-Path:C:\``
+            param = _ps_param(param.lower())
+            if not param and "," in arg:  # an array its quotes made a word: ``"-x",C:\``
+                operands.extend(arg.split(","))
+            # Any word that ends in a comma goes on into the next word, a dash word too
+            # (``"-old",C:/, -WhatIf`` reaches here as ``-old,C:/,``).
+            after_comma = arg.endswith(",")
+            role = _PS_PARAMS.get(param, "switch")
+            if param == "whatif":
+                flags[param] = _ps_preview_on(glued, value)
+            elif role == "switch" and param in flags:
+                flags[param] = not glued or value.lower() not in ("$false", "0")
+            elif role != "switch" and glued:
+                if role == "path":
+                    operands.extend(value.split(","))
+            elif role != "switch":
+                waiting = role
+        if flags["recurse"] and not flags["whatif"] and (flags["force"] or not ps_rm):
+            # An ``-Include`` / ``-Filter`` exempts nothing: a recursive delete of a root
+            # or home is refused whatever filter it carries.
+            kinds |= {kind for arg in operands if (kind := _ps_target_kind(arg))}
+    if name in _CMD_REMOVE_WORDS:
+        switches = [arg for arg in args if _CMD_SWITCH_RE.fullmatch(arg)]
+        if any(re.search(r"(?i)/s(?![a-z])", arg) for arg in switches):
+            # cmd never expands ``~``: only a drive root is a root there
+            kinds |= {
+                "root"
+                for arg in args
+                if arg not in switches and _target_kind(arg, git_bash=False) == "root"
+            }
+    return kinds
+
+
+def _ps_preview_on(glued: str, value: str) -> bool:
+    """A ``-WhatIf`` word turns the preview on only when that is certain: bare, or glued to
+    ``$true`` / ``1``. An empty or expression value (``-WhatIf:($false)``, which the reader
+    cuts at the paren) may be false, so it exempts nothing."""
+    return not glued or value.lower() in _PS_TRUE_VALUES
+
+
+def _ps_param(word: str) -> str:
+    """The Remove-Item parameter *word* (lower case) binds to: its name, an alias, or the
+    one name it is a prefix of; ``""`` when it binds none or is ambiguous (``-f``)."""
+    word = _PS_ALIASES.get(word, word)
+    if word in _PS_PARAMS:
+        return word
+    names = [name for name in _PS_PARAMS if name.startswith(word)] if word else []
+    return names[0] if len(names) == 1 else ""
 
 
 def _after_shell_verb(tokens: "list[str]", programs: "list[str]", index: int) -> bool:
@@ -351,7 +712,11 @@ def _runs_shell(cmd: "_commands.ShellCommand") -> bool:
     from . import argv_rules  # argv_rules imports this module
 
     words = _shell._shell_tokens(" ".join(word.raw for word in cmd.argv))
-    program, args = argv_rules._program_args(words) or ("", [])
+    # A launcher that runs nothing (``sudo -l sh <<EOF``) feeds no shell its stdin.
+    launched = _launched(words, argv_rules._WRAPPERS)
+    if not launched:
+        return False
+    program, args = _shell._program_basename(launched[0]), launched[1:]
     if program == "busybox" and args:  # busybox's next word is the applet
         program, args = _shell._program_basename(args[0]), args[1:]
     if program not in _LITERAL_SHELLS:
@@ -468,7 +833,7 @@ def _carrier_home(command: str) -> str:
                 spans.append((at, at + 7))
             elif command.startswith("$HOME", at) and not (after.isalnum() or after == "_"):
                 spans.append((at, at + 5))
-    for start, end in sorted(spans, reverse=True):
+    for start, end in sorted(set(spans), reverse=True):
         command = command[:start] + _EXPANDED_HOME + command[end:]
     return command
 
@@ -489,6 +854,11 @@ def _rm_wipe_targets_nested(command: str) -> "set[str]":
         if walked > _WALK_BUDGET_CHARS:  # deep nesting re-reads each suffix: fail closed
             raise RuntimeError(f"rm floor walk passed its budget of {_WALK_BUDGET_CHARS} chars")
         kinds |= _rm_wipe_targets(source)
+        if "&>" in source and (split := source.replace("&>", "& >")) not in seen:
+            # dash ends the command at that ``&`` and runs the rest, so a launcher that
+            # runs nothing before it (``sudo -l x &>/dev/null sh -c '…'``) hides no script
+            seen.add(split)
+            pending.append(split)
         # a quoted heredoc body keeps its backslash-newlines, so fold only outside bodies
         folded = _shell._fold_line_continuations(
             _without_bodies(source) if "<<" in source else source
@@ -504,6 +874,8 @@ def _rm_wipe_targets_nested(command: str) -> "set[str]":
             payloads = _shell._nested_shell_payloads(tokens, allow_join=False)
             if not payloads:
                 continue
+            if "|" not in tokens and _launched(tokens, _wrappers()) is None:
+                continue  # ``sudo -l bash -c '…'`` runs no shell, so no script runs
             script = _literal_shell_script(tokens) if source == command and verbatim else None
             programs = _shell._argv_programs(tokens)
             disqualified = _shell._data_consumer_command_disqualified(tokens)
@@ -522,8 +894,10 @@ def _rm_wipe_targets_nested(command: str) -> "set[str]":
                 ):
                     continue
                 literal = payload == script
-                views = (payload,) if literal else (payload, payload.replace("\\$", "$"))
-                for view in views:
+                payload_views = [payload] if literal else [payload, payload.replace("\\$", "$")]
+                if "\\" in payload:  # an ``env -S`` payload reads ``\_`` / ``\t`` as blanks
+                    payload_views.append(_ENV_SPLIT_BLANK_RE.sub(" ", payload))
+                for view in payload_views:
                     if len(view) < len(source) and view not in seen:
                         seen.add(view)
                         pending.append(view)

@@ -1,4 +1,4 @@
-"""Tests for kiro_crew.sqlite_uri: the read-only SQLite URI built from a path.
+"""Tests for kiro_crew.sqlite_uri: the read-only and read-write SQLite URIs built from a path.
 
 The helper is imported inside each test, so a run without the helper reports each
 test failing instead of the whole module erroring at collection.
@@ -63,3 +63,57 @@ def test_uri_characters_in_the_path_open_that_exact_file_read_only(tmp_path):
                 raise AssertionError("the connection accepted a write")
         finally:
             ro.close()
+
+
+def test_read_write_uri_quotes_and_rewrites_like_the_read_only_one():
+    from kiro_crew.sqlite_uri import read_only_uri, read_write_uri
+
+    class WindowsPath:
+        """A Windows path as the helpers see it on Windows: ``absolute()`` is itself."""
+
+        def __init__(self, raw: str) -> None:
+            self._p = PureWindowsPath(raw)
+
+        def absolute(self) -> PureWindowsPath:
+            return self._p
+
+    unc, drive = WindowsPath(r"\\fileserver\share\crew\k.db"), WindowsPath(
+        r"C:\Users\a b\c#d?e%41\k.db"
+    )
+    assert read_write_uri(unc) == "file:////fileserver/share/crew/k.db?mode=rw"  # type: ignore[arg-type]
+    assert read_write_uri(drive) == "file:///C:/Users/a%20b/c%23d%3Fe%2541/k.db?mode=rw"  # type: ignore[arg-type]
+    for path in (unc, drive):
+        ro, rw = read_only_uri(path), read_write_uri(path)  # type: ignore[arg-type]
+        assert rw[: -len("?mode=rw")] == ro[: -len("?mode=ro")]
+
+
+def test_read_write_uri_opens_that_exact_file_and_never_creates_one(tmp_path):
+    from kiro_crew.sqlite_uri import read_write_uri
+
+    # Windows refuses "?" in a file name; the drive-path test above covers its quoting there.
+    names = ("has space", "has#hash", "has%41pct") + (
+        () if sys.platform == "win32" else ("has?query",)
+    )
+    for name in names:
+        db = tmp_path / name / "k.db"
+        db.parent.mkdir()
+        con = sqlite3.connect(str(db))
+        con.execute("CREATE TABLE t (x)")
+        con.commit()
+        con.close()
+        rw = sqlite3.connect(read_write_uri(db), uri=True)
+        try:
+            rw.execute("INSERT INTO t VALUES (1)")
+            rw.commit()
+        finally:
+            rw.close()
+        check = sqlite3.connect(str(db))
+        try:
+            assert check.execute("SELECT COUNT(*) FROM t").fetchone() == (1,), name
+        finally:
+            check.close()
+    missing = tmp_path / "none" / "k.db"
+    missing.parent.mkdir()
+    with pytest.raises(sqlite3.OperationalError):
+        sqlite3.connect(read_write_uri(missing), uri=True).close()
+    assert not missing.exists()

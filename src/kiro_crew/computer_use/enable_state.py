@@ -34,8 +34,12 @@ from typing import Any
 
 from kiro_crew.atomic_write import atomic_write, text_bytes
 from kiro_crew.computer_use.types import (
+    DRIVER_AUTO,
+    DRIVER_CHOICES,
     STATE_FILE_NAME,
+    STATE_KEY_DRIVER,
     STATE_KEY_ENABLED,
+    STATE_KEY_KEEP_SCREEN_AWAKE,
     PolicyConfig,
 )
 from kiro_crew.config import live as config_live
@@ -51,6 +55,9 @@ _STATE_FILE_MODE = 0o600
 
 #: The governance scope that turns desktop control on.
 _GOVERNANCE_SCOPE = "capabilities.computer_use"
+
+#: The governance scope that lets the owner keep the screen awake during a run.
+_KEEP_SCREEN_AWAKE_SCOPE = "capabilities.keep_screen_awake"
 
 
 def computer_use_state_path() -> Path:
@@ -186,6 +193,43 @@ def locked_by_edition() -> bool:
     from kiro_crew.edition_locks import locked_by_edition as scope_locked_by_edition
 
     return scope_locked_by_edition(_GOVERNANCE_SCOPE)
+
+
+def driver_choice(state: "dict | None" = None) -> str:
+    """Which desktop driver the owner chose: ``auto``, ``native`` or ``upstream``.
+
+    Kept in the keystone (not ``config.json``) because ``upstream`` runs a
+    downloaded third-party binary, which is the owner's call, not the agent's. An
+    absent or unknown value reads as ``auto``, the per-platform default.
+    """
+    data = load_state() if state is None else state
+    value = data.get(STATE_KEY_DRIVER)
+    return value if value in DRIVER_CHOICES else DRIVER_AUTO
+
+
+def keep_screen_awake(state: "dict | None" = None, *, audit_tool: str = "") -> bool:
+    """Whether the owner turned on keeping the screen awake while Computer Use acts.
+
+    Kept in the keystone (not ``config.json``) because the hold also keeps the
+    screen saver and its lock from starting on macOS and Windows, which is the
+    owner's call, not the agent's. Only a real JSON ``true`` turns it on, and a
+    policy that pins ``capabilities.keep_screen_awake`` off keeps it off
+    (:func:`keep_screen_awake_locked_by_policy`).
+    """
+    data = load_state() if state is None else state
+    return data.get(STATE_KEY_KEEP_SCREEN_AWAKE) is True and not keep_screen_awake_locked_by_policy(
+        audit_tool=audit_tool
+    )
+
+
+def keep_screen_awake_locked_by_policy(*, audit_tool: str = "") -> bool:
+    """True when governance forbids keeping the screen awake whatever the owner chose.
+
+    *audit_tool*, from an enforcement call, writes the decision to SEL.
+    """
+    from kiro_crew.edition_locks import policy_permits
+
+    return not policy_permits(_KEEP_SCREEN_AWAKE_SCOPE, audit_tool=audit_tool)
 
 
 def load_policy_config(state: "dict | None" = None) -> PolicyConfig:

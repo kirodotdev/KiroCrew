@@ -958,8 +958,8 @@ async def test_back_to_back_moves_keep_only_one_draining_connection(monkeypatch)
         handoffs = asyncio.Queue()
         now_connected = client._now_connected
 
-        async def record_handoff(conn):
-            await now_connected(conn)
+        async def record_handoff(conn, **kwargs):
+            await now_connected(conn, **kwargs)
             handoffs.put_nowait(conn)
 
         monkeypatch.setattr(client, "_now_connected", record_handoff)

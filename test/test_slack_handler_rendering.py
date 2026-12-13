@@ -841,6 +841,15 @@ class TestMermaidSequenceArrows:
         assert "⇢" in self._seq("A -> B: note")
 
 
+class _BlockRecordingSlackClient(MockSlackClient):
+    """``MockSlackClient`` whose edits also record the ``blocks`` they carry."""
+
+    async def update_message(self, channel, ts, text="", blocks=None):
+        self.actions.append(
+            ("update", {"channel": channel, "ts": ts, "text": text, "blocks": blocks})
+        )
+
+
 class TestStreamingTablePreservation:
     """Tests that tables are preserved when using the streaming API path."""
 
@@ -881,32 +890,35 @@ class TestStreamingTablePreservation:
         assert "| Name | Value |" in final
         assert "•" not in final
 
+    def _assert_edited_in_as_a_markdown_block(self, slack):
+        updates = [a[1] for a in slack.actions if a[0] == "update"]
+        assert updates[-1]["blocks"] == [{"type": "markdown", "text": self.TABLE_RESPONSE}]
+        texts = [a[1]["text"] for a in slack.actions if a[0] in ("post", "update")]
+        assert not any("•" in text for text in texts), slack.actions
+
     @pytest.mark.asyncio
-    async def test_non_streaming_converts_tables(self):
-        """Without streaming, tables should be converted to bullet lists."""
-        slack = MockSlackClient()  # _stream_enabled = False
+    async def test_non_streaming_edits_the_table_in_as_a_markdown_block(self):
+        """Without streaming, the placeholder is edited into a ``markdown`` block,
+        where Slack draws the table mrkdwn would show as bullets."""
+        slack = _BlockRecordingSlackClient()  # _stream_enabled = False
         provider = FakeProvider([LLMEvent(kind="text_chunk", text=self.TABLE_RESPONSE)])
         sessions = FakeSessionManager(provider)
         await handle_message(slack, sessions, "C1", "hi", None, "msg1", "U1")
 
-        updates = [a for a in slack.actions if a[0] == "update"]
-        assert any("•" in a[1]["text"] for a in updates)
+        self._assert_edited_in_as_a_markdown_block(slack)
 
     @pytest.mark.asyncio
-    async def test_stream_failed_to_start_converts_tables(self):
-        """If streaming is enabled but stream_ts is None (failed to start),
-        tables should be converted to bullets since post_message uses mrkdwn."""
-        slack = self._streaming_client()
+    async def test_stream_failed_to_start_edits_the_table_in_as_a_markdown_block(self):
+        """If streaming is enabled but stream_ts is None (failed to start), the
+        placeholder is edited into a ``markdown`` block as with no stream at all."""
+        slack = _BlockRecordingSlackClient()
+        slack._stream_enabled = True
         slack._start_stream_fails = True  # simulate stream failing to start
         provider = FakeProvider([LLMEvent(kind="text_chunk", text=self.TABLE_RESPONSE)])
         sessions = FakeSessionManager(provider)
         await handle_message(slack, sessions, "C1", "hi", None, "msg1", "U1")
 
-        # Fallback path uses update or post — either way tables must be bullets
-        all_text_actions = [a for a in slack.actions if a[0] in ("post", "update")]
-        assert any(
-            "•" in a[1]["text"] for a in all_text_actions
-        ), "Tables should be converted to bullets when stream fails to start"
+        self._assert_edited_in_as_a_markdown_block(slack)
 
     @pytest.mark.asyncio
     async def test_streaming_redaction_triggers_update_with_converted_tables(self):

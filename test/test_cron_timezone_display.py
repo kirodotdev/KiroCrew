@@ -48,6 +48,13 @@ class TestFormatScheduleTimezone:
         result = format_schedule(sched, tz_name="Asia/Tokyo")
         assert "JST" in result or "Tokyo" in result or "Asia" in result
 
+    def test_name_zone_names_the_iana_zone(self) -> None:
+        sched = CronSchedule(kind="cron", cron_expr="0 9 * * *")
+        assert format_schedule(sched, tz_name="Asia/Seoul") == "At 9:00 AM KST"
+        assert (
+            format_schedule(sched, tz_name="Asia/Seoul", name_zone=True) == "At 9:00 AM Asia/Seoul"
+        )
+
 
 class TestDashboardCronsTimezone:
     """GET /api/crons uses job.timezone for schedule display and returns timezone field."""
@@ -214,8 +221,10 @@ class TestCliCronTimezone:
             mock_cls.return_value.list_jobs.return_value = [job]
             cli_commands._cron_dispatch(Namespace(cron_action="list"))
         result = capsys.readouterr().out
-        assert "KST" in result
-        assert "EDT" not in result and "EST" not in result
+        # The zone reads as the Schedule page names it, not as an abbreviation.
+        assert "At 9:00 AM Asia/Seoul" in result
+        assert "KST" not in result
+        assert "America/New_York" not in result and "EDT" not in result and "EST" not in result
 
     def test_cron_add_uses_returned_job_timezone(self, capsys) -> None:
         from argparse import Namespace
@@ -242,8 +251,8 @@ class TestCliCronTimezone:
             mock_cls.return_value.add_job.return_value = job
             cli_commands._cron_dispatch(args)
         result = capsys.readouterr().out
-        assert "KST" in result
-        assert "EDT" not in result and "EST" not in result
+        assert "At 9:00 AM Asia/Seoul" in result
+        assert "America/New_York" not in result and "EDT" not in result and "EST" not in result
 
 
 class TestCronTimezoneDst:

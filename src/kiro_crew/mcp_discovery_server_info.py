@@ -62,9 +62,12 @@ def _mcp_sources() -> tuple[tuple[Path, str], ...]:
     """
     if _MCP_SOURCES is not None:
         return _MCP_SOURCES
+    from kiro_crew.config.paths import kiro_home
+
     return (
         (data_home() / "mcp.json", SCOPE_KIROCREW),
-        (Path.home() / ".kiro" / "settings" / "mcp.json", SCOPE_KIRO_GLOBAL),
+        # kiro-cli's global MCP file, under ``KIRO_HOME`` when it is set.
+        (kiro_home() / "settings" / "mcp.json", SCOPE_KIRO_GLOBAL),
     )
 
 
@@ -312,6 +315,15 @@ class McpServerInfo:
     # (``mcp_oauth_projection.oauth_withheld``: it names a ``clientSecret``, or
     # keeps nothing Crew sends). A flag only; the block itself never leaves here.
     oauth_withheld: bool = False
+    # The entry's own ``oauth`` block names a ``clientSecret`` (a flag only, never
+    # serialized): it wins over one entered on the MCP Servers row.
+    config_client_secret: bool = False
+    # The entry's own ``oauth.issuer``, or "" (never serialized): a secret entered
+    # on the row is kept for this url, client id and issuer together.
+    oauth_issuer: str = ""
+    # The entry's own ``oauth.mode`` is ``client-credentials`` (a flag only, never
+    # serialized): it always needs a client secret.
+    oauth_client_credentials: bool = False
     # unknown | ok | error | probing | outdated | disabled | needs_auth | registry
     # | routed (a secret:// server the running gateway starts; not probed here)
     status: str = "unknown"

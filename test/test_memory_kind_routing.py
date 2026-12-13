@@ -20,7 +20,7 @@ from member_memory_helpers import declare_v2_store
 
 from kiro_crew import memory_kind_routing as mkr
 from kiro_crew.config.section_builders import _build_memory_config
-from kiro_crew.history import HistoryConsolidator
+from kiro_crew.history import _CONSOLIDATION_MAX_ATTEMPTS, HistoryConsolidator
 from kiro_crew.history_consolidation_span import _PersistenceDisabledMidRun
 from kiro_crew.vector_memory import (
     _AUDITABLE_REJECT_CODES,
@@ -537,16 +537,25 @@ def test_enforce_asks_the_wider_state_rules_and_the_mixed_item_rule() -> None:
 # the label call
 
 
-_CHAT = {"role": "user", "content": "the transcript says CHAT-ONLY-TEXT"}
+# The user turn states the name, so the name rule keeps the answer's user.name.
+_CHAT = {"role": "user", "content": "I am Sam; the transcript says CHAT-ONLY-TEXT"}
 
 
 async def _run_pass(
-    tmp_path, monkeypatch, mode: str, label=None
+    tmp_path,
+    monkeypatch,
+    mode: str,
+    label=None,
+    seen: dict | None = None,
+    attempts: int = 0,
+    answer=_answer,
 ) -> tuple[list[str], VectorMemoryStore]:
     """One history pass on a real V1 store; returns every prompt sent, and the store.
 
     The first call answers :func:`_answer`; a later one goes to *label*, which
-    defaults to answering each item's own tag.
+    defaults to answering each item's own tag. *seen* gets the log and memory mocks.
+    *attempts* is the span's charged count before the pass. *answer* builds the
+    first call's answer.
     """
     from consolidation_lease_helpers import lease_aware_log
 
@@ -555,10 +564,14 @@ async def _run_pass(
     _with_mode(monkeypatch, mode)
     log = lease_aware_log()
     log.snapshot_for_consolidation.return_value = ([_CHAT], 1, 0, 0)
-    log.consolidation_retry_state.return_value = (0, 0.0)
+    log.consolidation_retry_state.return_value = (attempts, 0.0)
+    log.record_consolidation_failure.return_value = (attempts + 1, 0.0)
+    log.record_consolidation_environment_failure.return_value = (1, 0.0)
     memory = MagicMock()
     memory.read_preferences.return_value = ""
     memory.read_projects.return_value = ""
+    if seen is not None:
+        seen.update(log=log, memory=memory)
     store = _v1(tmp_path, mode)
     c = HistoryConsolidator(
         log=log, memory=memory, sessions=None, vector_store=store, migrated=True
@@ -572,7 +585,7 @@ async def _run_pass(
     async def fake_llm(prompt: str, **_: object) -> object:
         prompts.append(prompt)
         if len(prompts) == 1:
-            return _answer()
+            return answer()
         return await ask(prompt)
 
     monkeypatch.setattr(executors, "run_in_memory_background_pool", inline)
@@ -672,17 +685,94 @@ async def test_enforce_drops_what_the_label_call_says_is_state(tmp_path, monkeyp
 @pytest.mark.parametrize(
     "label", [_raises, _not_dispatched, _unusable, _times_out], ids=lambda f: f.__name__
 )
-async def test_a_failed_label_call_under_enforce_writes_as_off(
+async def test_a_failed_label_call_under_enforce_writes_nothing_and_is_retried(
     tmp_path, monkeypatch, label
 ) -> None:
     _, off = await _run_pass(tmp_path / "off", monkeypatch, "off")
-    _, enforce = await _run_pass(tmp_path / "enforce", monkeypatch, "enforce", label=label)
+    seen: dict = {}
+    _, enforce = await _run_pass(
+        tmp_path / "enforce",
+        monkeypatch,
+        "enforce",
+        label=label,
+        seen=seen,
+        attempts=_CONSOLIDATION_MAX_ATTEMPTS - 2,
+    )
     try:
-        assert (_facts(enforce), _episodes(enforce)) == (_facts(off), _episodes(off))
+        assert "project.app.ci_status" in _facts(off), "off writes this answer"
+        assert _facts(enforce) == {}, "not even pref.* or user.*: the whole pass waits"
         assert _events(enforce, "work_state") == []
+        seen["memory"].append_history.assert_not_called()
+        log = seen["log"]
+        charged = (
+            log.record_consolidation_failure.call_count,
+            log.record_consolidation_environment_failure.call_count,
+        )
+        assert charged == ((0, 1) if label is _not_dispatched else (1, 0))
     finally:
         off.close()
         enforce.close()
+
+
+async def _sorry(prompt: str) -> object:
+    from kiro_crew.history_consolidation_span import _ConsolidationReplyUnusable
+
+    raise _ConsolidationReplyUnusable("the reply carried no JSON object")
+
+
+@pytest.mark.asyncio
+async def test_the_attempt_that_would_abandon_the_span_writes_it_without_the_routed_items(
+    tmp_path, monkeypatch
+) -> None:
+    seen: dict = {}
+    _, store = await _run_pass(
+        tmp_path,
+        monkeypatch,
+        "enforce",
+        label=_sorry,
+        seen=seen,
+        attempts=_CONSOLIDATION_MAX_ATTEMPTS - 1,
+    )
+    try:
+        assert set(_facts(store)) == {"pref.editor", "user.name"}, "no routed item, unlabelled"
+        assert _events(store, "work_state") == []
+        seen["log"].record_consolidation_failure.assert_not_called()
+        seen["log"].mark_consolidated.assert_called_once()
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_the_span_written_without_routed_items_never_pulls_an_item_into_the_window(
+    tmp_path, monkeypatch
+) -> None:
+    from kiro_crew.vector_memory_constants import _MAX_SEMANTIC_PER_CONSOLIDATION as cap
+
+    def overflowing() -> dict:
+        # A routed item opens the window and an unrouted one sits just past it.
+        semantic = [{"key": "project.app.auth_design", "value": "keychain", "confidence": 0.9}]
+        semantic += [
+            {"key": f"user.fact_{n}", "value": f"fact {n}", "confidence": 0.9}
+            for n in range(cap - 1)
+        ]
+        semantic.append({"key": "user.past_the_window", "value": "unseen", "confidence": 0.9})
+        return {**_answer(), "semantic": semantic}
+
+    _, store = await _run_pass(
+        tmp_path,
+        monkeypatch,
+        "enforce",
+        label=_sorry,
+        attempts=_CONSOLIDATION_MAX_ATTEMPTS - 1,
+        answer=overflowing,
+    )
+    try:
+        facts = _facts(store)
+        assert "user.past_the_window" not in facts, "no item moves into the writers' window"
+        assert "project.app.auth_design" not in facts, "no routed item, unlabelled"
+        assert len(facts) == cap - 1, "the window's other items are kept"
+    finally:
+        store.close()
 
 
 @pytest.mark.asyncio
@@ -744,9 +834,9 @@ async def test_the_label_prompt_is_bounded_and_one_over_the_cap_is_not_sent(monk
     assert called == [prompt]
     assert {item["kind"] for item in out["semantic"]} == {"state"}
     monkeypatch.setattr(mkr, "LABEL_INPUT_TOKENS", mkr.label_prompt_tokens(prompt) - 1)
-    out = await mkr.label_enforce_kinds(answer, answer, ask)
+    with pytest.raises(mkr.KindLabelUnavailable):
+        await mkr.label_enforce_kinds(answer, answer, ask)
     assert called == [prompt], "a prompt over the cap is never sent"
-    assert {item["kind"] for item in out["semantic"]} == {"fact"}, "unlabelled writes as off"
 
 
 def test_labels_are_read_by_index_and_unknown_kinds_are_none() -> None:

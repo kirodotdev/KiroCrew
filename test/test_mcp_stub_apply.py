@@ -12,12 +12,14 @@ new launch approval.
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from kiro_crew.slack.gateway import GatewayOrchestrator
+from kiro_crew.testing.wait import finished, until_parked
 
 
 def _orch(stub: list[str]) -> GatewayOrchestrator:
@@ -409,3 +411,217 @@ async def test_a_sharing_toggle_needs_no_restart_when_every_marked_server_is_ser
     out = await orch._apply_mcp_gateway_enabled(True)
 
     assert out == {"enabled": True, "running": True, "ping_ok": True, "restart_required": False}
+
+
+@pytest.mark.asyncio
+async def test_a_sharing_apply_answers_for_the_daemon_it_started(monkeypatch) -> None:
+    """The next broker writer may take the lock the moment this apply lets it go
+    and stop the daemon it just started (the declaration watch's stub apply, a
+    few seconds after Apply & Restart). The answer judges this apply's own start,
+    so the page does not report a restart that succeeded as failed."""
+    orch = _orch(["alpha-mcp"])
+    orch._mcp_stub_servers_started = frozenset({"alpha-mcp"})
+    orch._mcp_overlay_refresh_lock = asyncio.Lock()
+
+    async def _yield(*_a) -> bool:
+        await asyncio.sleep(0)
+        return True
+
+    started = SimpleNamespace(is_running=True, ping=AsyncMock(side_effect=_yield))
+    orch.sessions = SimpleNamespace(refresh_defaults=AsyncMock(side_effect=_yield))
+
+    async def _init(stub_servers: frozenset[str] | None = None) -> None:
+        orch._mcp_gateway_manager = started
+
+    async def _stop() -> None:
+        if orch._mcp_gateway_manager is not None:
+            orch._mcp_gateway_manager.is_running = False
+        orch._mcp_gateway_manager = None
+
+    async def _next_writer() -> None:
+        async with orch._mcp_overlay_refresh_lock:
+            await _stop()
+
+    monkeypatch.setattr(orch, "_init_mcp_gateway", _init)
+    monkeypatch.setattr(orch, "_stop_mcp_broker", _stop)
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda: orch._cfg)
+    )
+
+    lock = orch._mcp_overlay_refresh_lock
+    await lock.acquire()
+    apply = asyncio.create_task(orch._apply_mcp_gateway_enabled(True))
+    await until_parked(lock)  # the apply waits on the lock first
+    writer = asyncio.create_task(_next_writer())
+    await until_parked(lock, count=2)  # and the next writer queues behind it
+    lock.release()
+    out = await finished(apply, "the sharing apply")
+    await finished(writer, "the next writer")
+
+    assert started.is_running is False  # the next writer did stop it afterwards
+    assert out["running"] is True
+    assert out["ping_ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_sharing_apply_restarts_the_set_served_once_it_holds_the_lock(
+    monkeypatch,
+) -> None:
+    """The declaration watch's stub apply replaces the served set under the same
+    lock. A sharing apply that queued behind it (an Apply & Restart press) must
+    restart the set that apply left serving: restarting the one served before it
+    waited would hand the broker the pre-edit set while config holds the new one,
+    and nothing would correct it until the next gateway start."""
+    orch = _orch(["alpha-mcp"])
+    orch._mcp_stub_servers_started = frozenset({"alpha-mcp"})
+    orch._mcp_gateway_manager = MagicMock(name="old-broker")
+    orch._mcp_overlay_refresh_lock = asyncio.Lock()
+    started_with: list[frozenset[str]] = []
+
+    async def _init(stub_servers: frozenset[str] | None = None) -> None:
+        started_with.append(frozenset(stub_servers or ()))
+        orch._mcp_stub_servers_started = frozenset(stub_servers or ())
+        orch._mcp_gateway_manager = SimpleNamespace(
+            is_running=True, ping=AsyncMock(return_value=True)
+        )
+
+    async def _stop() -> None:
+        orch._mcp_gateway_manager = None
+
+    monkeypatch.setattr(orch, "_init_mcp_gateway", _init)
+    monkeypatch.setattr(orch, "_stop_mcp_broker", _stop)
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda: orch._cfg)
+    )
+
+    lock = orch._mcp_overlay_refresh_lock
+    await lock.acquire()
+    apply = asyncio.create_task(orch._apply_mcp_gateway_enabled(True))
+    await until_parked(lock)  # the apply waits on the lock
+    # What the watch's stub apply leaves behind while it holds the lock: the
+    # edited set in config, a broker it started, and that set served.
+    orch._cfg = SimpleNamespace(mcp_gateway=SimpleNamespace(stub_servers=["alpha-mcp", "beta-mcp"]))
+    orch._mcp_gateway_manager = MagicMock(name="watch-broker")
+    orch._mcp_stub_servers_started = frozenset({"alpha-mcp", "beta-mcp"})
+    lock.release()
+    out = await finished(apply, "the sharing apply")
+
+    assert started_with == [
+        frozenset({"alpha-mcp", "beta-mcp"})
+    ], "the sharing apply restarted the set served before it waited on the lock"
+    assert out["restart_required"] is False
+    # The config is read under the lock too, so it agrees with the served set.
+    orch.sessions.refresh_defaults.assert_awaited_once_with()
+
+
+@pytest.mark.asyncio
+async def test_a_sharing_apply_publishes_a_broker_that_failed_to_start_as_down(
+    monkeypatch,
+) -> None:
+    """A start the rewriter gave up on leaves the served set and neither a broker
+    nor a retry. Apply & Restart reads that as a broker that is down, not as no
+    broker, so the next press starts it again and the page keeps saying so."""
+    monkeypatch.setattr("kiro_crew.slack.gateway.is_gateway_supported", lambda: True)
+    orch = _orch(["alpha-mcp"])
+    orch._mcp_gateway_manager = MagicMock()
+    orch._mcp_stub_servers_started = frozenset({"alpha-mcp"})
+    _pin_broker_calls(monkeypatch, orch)
+
+    async def _rewriter_fails(stub_servers: frozenset[str] | None = None) -> None:
+        orch._mcp_stub_servers_started = frozenset(stub_servers or ())
+
+    monkeypatch.setattr(orch, "_init_mcp_gateway", _rewriter_fails)
+    await orch._apply_mcp_gateway_enabled(True)
+
+    assert orch._mcp_gateway_manager is None and orch._mcp_gateway_pending is None
+    assert orch.dashboard_state._mcp_gateway_down is True
+
+    started = SimpleNamespace(is_running=True, ping=AsyncMock(return_value=True))
+
+    async def _comes_up(stub_servers: frozenset[str] | None = None) -> None:
+        orch._mcp_stub_servers_started = frozenset(stub_servers or ())
+        orch._mcp_gateway_manager = started
+
+    monkeypatch.setattr(orch, "_init_mcp_gateway", _comes_up)
+    await orch._apply_mcp_gateway_enabled(True)
+
+    assert orch.dashboard_state._mcp_gateway_manager is started
+    assert orch.dashboard_state._mcp_gateway_down is False
+
+
+#: The broker functions log through the gateway module's logger.
+_BROKER_LOG = "kiro_crew.slack.gateway"
+
+
+def _stop_reasons(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == _BROKER_LOG and "stopping the gateway daemon" in r.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("configured", "serving", "launch_approved", "names"),
+    [
+        (["alpha-mcp", "beta-mcp"], {"alpha-mcp"}, False, "now routed: beta-mcp"),
+        (["alpha-mcp"], {"alpha-mcp", "beta-mcp"}, False, "no longer routed: beta-mcp"),
+        (["alpha-mcp"], {"alpha-mcp"}, True, "the launch of a routed server"),
+    ],
+    ids=["a-server-added", "a-server-dropped", "a-launch-approved"],
+)
+async def test_a_stub_change_that_stops_the_daemon_says_why(
+    monkeypatch, caplog, configured, serving, launch_approved, names
+) -> None:
+    """The daemon's own log shows only that it stopped: the gateway names the cause."""
+    orch = _orch(configured)
+    orch._mcp_gateway_manager = MagicMock()
+    orch._mcp_stub_servers_started = frozenset(serving)
+    _pin_broker_calls(monkeypatch, orch)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.sessions.reset_sessions", AsyncMock(return_value=0)
+    )
+
+    with caplog.at_level("WARNING", logger=_BROKER_LOG):
+        await orch._apply_mcp_stub(launch_approved=launch_approved)
+
+    (reason,) = _stop_reasons(caplog)
+    assert names in reason
+
+
+@pytest.mark.asyncio
+async def test_an_apply_that_stops_no_daemon_logs_no_stop(monkeypatch, caplog) -> None:
+    orch = _orch(["alpha-mcp"])
+    orch._mcp_stub_servers_started = frozenset()
+    _pin_broker_calls(monkeypatch, orch)
+
+    with caplog.at_level("WARNING", logger=_BROKER_LOG):
+        await orch._apply_mcp_stub()
+
+    assert _stop_reasons(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_a_sharing_toggle_that_stops_the_daemon_says_why(monkeypatch, caplog) -> None:
+    orch = _orch(["alpha-mcp"])
+    orch._mcp_gateway_manager = MagicMock()
+    orch._mcp_stub_servers_started = frozenset({"alpha-mcp"})
+
+    async def _stop() -> None:
+        orch._mcp_gateway_manager = None
+
+    async def _init(stub_servers: frozenset[str] | None = None) -> None:
+        pass
+
+    monkeypatch.setattr(orch, "_init_mcp_gateway", _init)
+    monkeypatch.setattr(orch, "_stop_mcp_broker", _stop)
+    monkeypatch.setattr(
+        "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda: orch._cfg)
+    )
+
+    with caplog.at_level("WARNING", logger=_BROKER_LOG):
+        await orch._apply_mcp_gateway_enabled(False)
+
+    (reason,) = _stop_reasons(caplog)
+    assert "sharing was turned off" in reason

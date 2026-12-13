@@ -27,7 +27,7 @@ export function tipRuns(body: string): { kind: 'text' | 'bold' | 'code'; text: s
   return out
 }
 
-/** The divider and the tip line, placed after "Thinking…" in ChatFooter. */
+/** The tip line, placed after "Thinking…" in ChatFooter. */
 export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
   tip: ExploratoryTip
   onShown: () => void
@@ -44,9 +44,7 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
   const [fits, setFits] = useState(!phone)
   useEffect(() => { if (!phone || fits) onShown() }, [onShown, tip.id, phone, fits])
   // Desktop: the row wraps (ChatFooter), so a tip too long for the space after
-  // "Thinking..." drops to its own line and wraps there. The divider separates
-  // the two only while they share a line; on its own line it is hidden but
-  // keeps its space, so hiding it cannot change the width that decided the wrap.
+  // "Thinking..." drops to its own line and wraps there.
   const ref = useRef<HTMLDivElement>(null)
   const contentRef = useRef<HTMLDivElement>(null)
   const [ownLine, setOwnLine] = useState(false)
@@ -71,11 +69,11 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
   }, [tip.id, phone])
   const text = (
     <span className={phone ? 'whitespace-nowrap' : 'min-w-0 break-words'} data-testid="thinking-tip-text">
-      {i18nT('components.markdownPanel.tip')}{' '}
+      <span className="text-accent" data-testid="thinking-tip-label">{i18nT('components.markdownPanel.tip')}</span>{' '}
       {tipRuns(tip.body).map((run, i) => run.kind === 'bold'
         ? <strong key={i} className="font-semibold text-text">{run.text}</strong>
         : run.kind === 'code'
-          ? <code key={i} className="font-mono text-[12px] px-1 py-px rounded border border-border">{run.text}</code>
+          ? <kbd key={i} className="font-mono text-[12px] px-1 py-px rounded bg-bg-hover border border-border">{run.text}</kbd>
           : <span key={i}>{run.text}</span>)}
     </span>
   )
@@ -127,7 +125,6 @@ export function ThinkingTip({ tip, onShown, onDismiss, dismissError = null }: {
       className="group flex items-start gap-2 min-w-0 max-w-full text-[13px] text-muted"
       {...motionProps}
     >
-      <span className={`w-px h-3.5 mt-[3px] bg-border shrink-0${ownLine ? ' invisible' : ''}`} aria-hidden="true" />
       {text}
       {dismissButton}
       {errorNotice}
@@ -147,7 +144,7 @@ export function ThinkingTipRow({ statusRow, tip, loadError, onShown, onDismiss, 
   dismissError: string | null
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 max-w-full">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 max-w-full">
       {statusRow}
       {tip && <ThinkingTip tip={tip} onShown={onShown} onDismiss={onDismiss} dismissError={dismissError} />}
       {/* No hand-off: this row sits above the chat composer, whose draft is

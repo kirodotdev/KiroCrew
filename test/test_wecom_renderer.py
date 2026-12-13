@@ -6,6 +6,7 @@ import dataclasses
 from types import SimpleNamespace
 
 import pytest
+from image_destination_helpers import md_image_dest
 from redaction_structured_cases import github_classic
 
 from conftest import CREDENTIAL_STRADDLE_SHAPES, assert_rejected_without_backtracking
@@ -1055,7 +1056,7 @@ class TestInlineImages:
         )
         r.authorize_upload_root(str(tmp_path))
         await r.on_turn_start()
-        await r.on_text_chunk(f"![chart]({chart})")
+        await r.on_text_chunk(f"![chart]({md_image_dest(chart)})")
         await r.on_done()
         await r.close()
 
@@ -1088,7 +1089,9 @@ class TestInlineImages:
         )
         r.authorize_upload_root(str(tmp_path))
         await r.on_turn_start()
-        await r.on_text_chunk(f"![chart]({chart})\n\n" + "word " * WECOM_SAFE_REPLY_CHARS)
+        await r.on_text_chunk(
+            f"![chart]({md_image_dest(chart)})\n\n" + "word " * WECOM_SAFE_REPLY_CHARS
+        )
         await r.on_done()
         await r.close()
 
@@ -1124,7 +1127,7 @@ class TestInlineImages:
         )
         r.authorize_upload_root(str(tmp_path))
         await r.on_turn_start()
-        await r.on_text_chunk(f"![chart]({chart})")
+        await r.on_text_chunk(f"![chart]({md_image_dest(chart)})")
         await r.on_done()
         await r.close()
 

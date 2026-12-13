@@ -9,9 +9,9 @@ could persist a reference the store is obliged to refuse.
 The two sides cannot share the store's own copy of the rule.
 ``config/sections.py`` is deliberately one-way ("it must not import the loader,
 schema, or validation modules") and the store reads the filesystem, so pulling
-it into a config load would put ``json``/``shutil`` and a directory walk behind
-every load. So the rule lives here, in a module that imports nothing but the
-standard library, and both sides read it.
+it into a config load would load that filesystem reader on every load. So the
+rule lives here, in a module that imports nothing but the standard library,
+and both sides read it.
 
 The character class is what the pack store has always enforced, unchanged:
 ``str.isalnum`` plus dash and underscore. ``isalnum`` is Unicode-aware, so the

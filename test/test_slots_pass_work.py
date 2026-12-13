@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -73,6 +74,9 @@ async def _one_row_flush(tmp_path: Path) -> tuple[_Counts, list[dict]]:
     real_serialize = DashboardState.serialize_slot
     real_dumps = json.dumps
     counting = False
+    # ``json.dumps`` is patched on the stdlib module, so the patch reaches every
+    # thread: count only this test's calls, not a dashboard daemon thread's.
+    own_thread = threading.get_ident()
 
     def serialize_spy(self, *args, **kwargs):
         if counting:
@@ -80,7 +84,7 @@ async def _one_row_flush(tmp_path: Path) -> tuple[_Counts, list[dict]]:
         return real_serialize(self, *args, **kwargs)
 
     def dumps_spy(*args, **kwargs):
-        if counting and _dashboard_caller():
+        if counting and threading.get_ident() == own_thread and _dashboard_caller():
             counts.dumps += 1
         return real_dumps(*args, **kwargs)
 
@@ -155,8 +159,13 @@ async def test_one_row_flush_serializes_at_most_three_passes(tmp_path: Path) -> 
 @pytest.mark.asyncio
 async def test_one_row_flush_dumps_budget(tmp_path: Path) -> None:
     counts, frames = await _measured_flush(tmp_path)
+    assert frames, "the flush sent no slot-list frame, so nothing was measured"
     envelope_fields = max(len(frame) - 1 for frame in frames)
     budget = 3 * 1 + envelope_fields + len(frames)
+    assert counts.dumps >= len(frames), (
+        f"one flush ran {counts.dumps} json.dumps calls from dashboard code on the test "
+        f"thread but sent {len(frames)} frame(s), so the flush was not measured"
+    )
     assert counts.dumps <= budget, (
         f"one flush ran {counts.dumps} json.dumps calls from dashboard code; the budget is "
         f"3 per dirty row + {envelope_fields} envelope fields + {len(frames)} frame(s) = {budget}"

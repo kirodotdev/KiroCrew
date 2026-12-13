@@ -1,5 +1,6 @@
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState, type ComponentProps } from 'react'
 import { Download, Eye, Image as ImageIcon, ImageOff, RotateCw } from 'lucide-react'
+import { RemountOnHostMove } from './AdoptPaneHost'
 import { useTheme } from '../hooks/useTheme'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
 import { useFrameSrc } from '../hooks/useFrameSrc'
@@ -124,7 +125,7 @@ export function isEditableKind(kind: Artifact['kind']): boolean {
 export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   kind, content, editing, onChange, previewRef, editorRef,
   comments, activeCommentId, scrollNonce, onActivateComment, unreadRootIds,
-  heightStyle, flush, scrollMemoryKey, headingRail = false,
+  heightStyle, flush, scrollMemoryKey, headingRail = false, scrollRef,
 }: {
   kind: Artifact['kind']
   content: string
@@ -160,11 +161,14 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   scrollMemoryKey?: string
   /** Show the heading rail beside a read-only markdown body, the same rail a
    *  markdown FILE gets (#26608). Opt-in per caller: the full-page viewer
-   *  passes it. It wraps the scroller in a positioned box for the rail, so a
+   *  and the chat side panel pass it. It wraps the scroller in a positioned box for the rail, so a
    *  caller keeps it fixed for an instance's life, which keeps the scroller
    *  (and its scroll position) mounted across edit toggles. The rail itself
    *  shows only for two or more headings. */
   headingRail?: boolean
+  /** The body's own scroll box, for a host that reads where the reader is in it
+   *  (the detail page's Edit opens at the block at its top edge). */
+  scrollRef?: React.RefObject<HTMLDivElement>
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const fileType = fileTypeForKind(kind)
@@ -172,7 +176,8 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   const isRichType = fileType === 'json' || fileType === 'svg' || fileType === 'html' || fileType === 'image' || fileType === 'csv' || fileType === 'pdf'
   const isMarkdown = fileType === 'markdown'
   const lang = langFor(ext)
-  const scrollerRef = useRef<HTMLDivElement>(null)
+  const ownScrollerRef = useRef<HTMLDivElement>(null)
+  const scrollerRef = scrollRef ?? ownScrollerRef
   // This div is the REAL scroll container for natively-rendered artifacts —
   // the panel's outer wrapper never overflows (measured in the #5701 capture
   // harness), so the memory must live here to observe anything.
@@ -224,9 +229,11 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
   )
   if (!headingRail) return scroller
   // The rail floats over the scroller's right edge, so it sits in a box that
-  // shares the scroller's size rather than inside the scrolled content.
+  // shares the scroller's size rather than inside the scrolled content. A
+  // caller's `heightStyle` sizes the scroller from its container (the side
+  // panel's `height: 100%`), so the box fills that container too.
   return (
-    <div className="relative">
+    <div className={heightStyle ? 'relative h-full' : 'relative'}>
       {scroller}
       {showRail && <MarkdownOutlineRail containerRef={scrollerRef} />}
     </div>
@@ -234,8 +241,14 @@ export const ArtifactBodyNative = memo(function ArtifactBodyNative({
 })
 
 /** Renders widget / html artifacts in a sandboxed iframe with theme-var
- * injection. */
-export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
+ * injection. In a kept host that moves (the chat's side panel across a fold),
+ * the browser reloads the frame onto its spent single-use document URL, a 404,
+ * so the frame starts over with a new document instead (`RemountOnHostMove`). */
+export const ArtifactBodyIframe = memo(function ArtifactBodyIframe(props: ComponentProps<typeof ArtifactDocumentFrame>) {
+  return <RemountOnHostMove><ArtifactDocumentFrame {...props} /></RemountOnHostMove>
+})
+
+function ArtifactDocumentFrame({
   artifact, slug, previewStyle, comments, onSelect, onOpenThread, scrollToCommentId, activeId, unreadRootIds,
   heightStyle, relayWheel = false,
 }: {
@@ -568,7 +581,7 @@ export const ArtifactBodyIframe = memo(function ArtifactBodyIframe({
       )}
     </div>
   )
-})
+}
 
 /** The URL the image bytes stream from. The server sets Content-Type, so the
  * browser renders it directly in an <img> / downloads it via an anchor — the

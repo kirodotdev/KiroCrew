@@ -9,9 +9,10 @@
 # issue_radar/__init__.py and code_review_sage/__init__.py):
 #
 # * ``agent_pod_api.py`` — the AGENT-facing pod lifecycle routes.
-# * ``gateway_routes.py`` — the live-target cutover, restart, read broker and removal
-#   leases, which reach the bind-masked pointer and so cannot run in the backend
-#   (see that module for why).
+# * ``gateway_routes.py`` — a pod's dashboard token and the release worktree, which
+#   need the gateway's own namespaces and so cannot run in the backend (see that
+#   module for why). The live-target cutover, its pointer state, the removal leases
+#   and the restart are core's routes, which the page and the backend call.
 #
 # What the app asks of the host (the BUILD rlimit, the env it needs
 # forwarded, its config section, its strict-internal and relay-refused paths) is the

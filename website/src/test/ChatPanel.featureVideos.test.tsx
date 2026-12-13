@@ -66,6 +66,7 @@ vi.mock('../api/client', () => ({
 }))
 
 import { ChatPanel } from '../pages/settings/ChatPanel'
+import { UIModeProvider } from '../hooks/useUIMode'
 
 import { Provider } from 'react-redux'
 
@@ -76,7 +77,7 @@ import { createTestStore } from './helpers'
 
 function wrap(ui: React.ReactElement, store = createTestStore(), sub = 'discovery') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(<MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}><Provider store={store}><QueryClientProvider client={qc}>{ui}</QueryClientProvider></Provider></MemoryRouter>)
+  return render(<MemoryRouter initialEntries={[`/settings?tab=chat&sub=${sub}`]}><Provider store={store}><QueryClientProvider client={qc}><UIModeProvider>{ui}</UIModeProvider></QueryClientProvider></Provider></MemoryRouter>)
 }
 
 const statusLine = () => screen.queryByTestId('feature-video-status')

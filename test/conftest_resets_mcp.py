@@ -1,4 +1,5 @@
-"""Per-test resets of process-global MCP discovery and agent-rebuild state.
+"""Per-test resets of process-global MCP discovery and agent-rebuild state, and the
+bound that keeps the ``.mcp.json`` walk inside the run's temp tree.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -7,9 +8,78 @@ never collected.
 
 from __future__ import annotations
 
+import functools
+import os
 import sys
+from typing import Callable
 
 from conftest_guards import per_test_guard
+
+#: The modules that bind ``claude_mcp_json_folders``: where it is defined, and its caller,
+#: which imports it by name.
+_MCP_JSON_WALK_MODULES = (
+    "kiro_crew.project_mcp_approvals",
+    "kiro_crew.agent_sdk.project_mcp_holds",
+)
+
+
+def bounded_walk(walk: Callable[..., list[str]], root: str | os.PathLike[str]):
+    """*walk*, keeping the session folder and only the parents inside *root*.
+
+    ``claude_mcp_json_folders`` reads the ``.mcp.json`` of every folder above the session
+    folder, as Claude Code does, and leaves out only the home folder. A test points
+    ``HOME`` at a temp folder, so on a machine whose temp tree sits under the real home
+    the real home's ``.mcp.json`` would join the test's project servers.
+    """
+    walk = getattr(walk, "__wrapped__", walk)
+
+    @functools.wraps(walk)
+    def bounded(folder, *args, **kwargs):
+        folders = walk(folder, *args, **kwargs)
+        top = os.path.realpath(root)
+        prefix = top.rstrip(os.sep) + os.sep
+        return folders[:1] + [f for f in folders[1:] if f == top or f.startswith(prefix)]
+
+    return bounded
+
+
+@per_test_guard
+def _reset_handed_mcp_path_dirs():
+    """Start each test with no registered MCP dirs handed to gatewayd.
+
+    ``env.adopt_registered_path_dirs`` rebinds a process global that every later
+    ``mcp_search_path`` appends, so dirs one test adopted would reach the next.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.env")
+        if module is not None:
+            module._handed_path_dirs = ()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _project_mcp_walk_stays_in_basetemp(request, _floor_monkeypatch):
+    """Drop each parent folder above pytest's basetemp from the ``.mcp.json`` walk.
+
+    Patched where it is defined, and in its caller when that is already imported; a
+    caller imported during a test binds the patched walk, which stays bounded by the
+    same basetemp afterwards.
+    """
+    import kiro_crew.project_mcp_approvals  # noqa: F401 -- light; the definition site
+
+    root = request.getfixturevalue("tmp_path_factory").getbasetemp()
+    for name in _MCP_JSON_WALK_MODULES:
+        walk = getattr(sys.modules.get(name), "claude_mcp_json_folders", None)
+        if walk is not None:
+            _floor_monkeypatch.setattr(
+                sys.modules[name], "claude_mcp_json_folders", bounded_walk(walk, root)
+            )
 
 
 @per_test_guard
@@ -29,6 +99,48 @@ def _reset_mcp_sources_read_snapshot():
             module = sys.modules.get(name)
             if module is not None and hasattr(module, "_mcp_sources_read"):
                 module._mcp_sources_read = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_light_wait_resumed():
+    """Start each test with no light wait to resume from.
+
+    ``mcp_light_wait.resumed`` is set once per process, by the wait a relayed server ran
+    before its package imported anything, and ``relay_before_boot`` resumes from it. One
+    test's value would hand a later test on the same worker stale frames and framing
+    instead of its own relay attempt.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_light_wait")
+        if module is not None:
+            module.resumed = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_live_broker_manager():
+    """Start each test with no broker manager published in ``live_manager._LIVE_MANAGER``.
+
+    The broker publishes its manager there for the KAS readiness barrier; one a test
+    published would answer the next test's spawn-gate reads.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_gateway.live_manager")
+        if module is not None:
+            module.set_live_manager(None)
 
     clear()
     try:
@@ -190,10 +302,64 @@ def _cold_registry_loopback():
         site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
         if site is not None:
             site._BRIDGES.clear()
-            site._RUNNER = site._SWEEPER = None
+            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = site._REBIND = None
+            site._WEB_PORT = 0
 
     clear()
     try:
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _no_mcp_auto_share(request, _floor_monkeypatch):
+    """Keep the gateway start's auto-share pass off the host's own MCP servers.
+
+    ``mcp_gateway.auto_share`` lists every configured server (the host's
+    ``~/.kiro`` included) and writes a stub for each into config, so a test that
+    starts the gateway would otherwise stub servers it never declared. A module
+    that tests the pass itself sets ``AUTO_SHARE = True``.
+    """
+    if getattr(request.module, "AUTO_SHARE", False):
+        return
+    from kiro_crew.mcp_gateway import auto_share
+
+    _floor_monkeypatch.setattr(auto_share, "share_declared_servers", lambda: [])
+    # The declaration watch it starts polls for as long as the gateway runs;
+    # with nothing to watch it returns at once.
+    _floor_monkeypatch.setattr(auto_share, "declaration_files_stat", lambda: None)
+
+
+@per_test_guard
+def _no_first_sight_measure(request, _floor_monkeypatch):
+    """Keep a probe round from starting its unasked pre-flight pass.
+
+    ``mcp_probe._start_first_sight_measure`` spawns each fake ``status="ok"``
+    server twice in the background after a test's probe round, which the test
+    never asked for. A module that tests that pass sets ``FIRST_SIGHT_MEASURE = True``.
+    """
+    if getattr(request.module, "FIRST_SIGHT_MEASURE", False):
+        return
+    from kiro_crew.dashboard.handlers import mcp_probe
+
+    _floor_monkeypatch.setattr(mcp_probe, "_start_first_sight_measure", lambda *_a: None)
+
+
+@per_test_guard
+def _no_backend_sandbox(request, _floor_monkeypatch):
+    """Spawn gateway backends without the global sandbox, except where it is the subject.
+
+    ``backend.spawn_backend`` wraps a shared backend in the host's sandbox and
+    refuses the share where none can be built, as inside a test worker that is
+    already sandboxed. Tests that start a real backend pin what it does once
+    running. A module that tests the wrap itself sets ``BACKEND_SANDBOX = True``.
+    """
+    if getattr(request.module, "BACKEND_SANDBOX", False):
+        return
+    from kiro_crew.mcp_gateway import backend
+
+    async def _unwrapped(argv, _env, _tmp, _secrets=(), **_kwargs):
+        return argv, None, False
+
+    _floor_monkeypatch.setattr(backend, "_sandboxed_backend_argv", _unwrapped)

@@ -16,7 +16,9 @@ defines it (``kiro_crew._facade_mirror``). This file pins:
 * the read ceiling, which ``_adopt_read_ceiling`` rebinds at run time, is bound in
   ``stub_link`` alone, beside every reader of it;
 * every name an owner imports from the rest of ``kiro_crew`` and the facade serves is
-  named in the facade's ``TYPE_CHECKING`` block, where type checkers read it.
+  named in the facade's ``TYPE_CHECKING`` block, where type checkers read it;
+* no module outside the family imports an owner directly, since a patch through the
+  facade would miss that module's bindings.
 """
 
 from __future__ import annotations
@@ -32,7 +34,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import owner_import_scan
 import pytest
+import source_corpus
 
 from kiro_crew import _facade_mirror
 from kiro_crew.mcp_gateway import stub, stub_link
@@ -192,9 +196,7 @@ def run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _Run:
     return _Run(monkeypatch, tmp_path)
 
 
-# --------------------------------------------------------------------------- #
 # _amain: the ways out before any bridge runs
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -313,9 +315,7 @@ async def test_an_unrecognised_log_level_falls_back_to_warning(
     assert levels == ["WARNING"]
 
 
-# --------------------------------------------------------------------------- #
 # _amain: the bridge loop and its exits
-# --------------------------------------------------------------------------- #
 
 
 @pytest.mark.asyncio
@@ -404,9 +404,7 @@ async def test_a_token_carrying_warm_pool_stub_runs_no_recaller(run: _Run) -> No
     assert "recaller" not in run.kinds()
 
 
-# --------------------------------------------------------------------------- #
 # main and the signal handlers
-# --------------------------------------------------------------------------- #
 
 
 def test_main_exits_through_hard_exit_with_the_amain_code(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -460,9 +458,7 @@ def test_a_loop_without_signal_support_is_left_alone(refusal: type[BaseException
     assert not stop.is_set()
 
 
-# --------------------------------------------------------------------------- #
 # The facade's contract
-# --------------------------------------------------------------------------- #
 
 
 def _probe(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -588,3 +584,22 @@ def test_the_mirror_holds_the_stub_family() -> None:
     index = vars(stub)[_facade_mirror.INDEX_ATTRIBUTE]
     assert index.owners == stub._STUB_OWNERS
     assert index.excluded == ()
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(stub._STUB_OWNERS)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py"
+        for name in (stub.__name__, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # The facade importing its owners proves the scan reads real imports.
+    assert "mcp_gateway/stub.py" in importers
+    assert importers - family == set()

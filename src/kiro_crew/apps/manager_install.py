@@ -34,8 +34,10 @@ from kiro_crew.apps.manager_records import (
     INSTALLED_META_FILENAME,
     AppResult,
     InstalledApp,
+    InstalledRecordShapeError,
     _approved_grants_after_manifest_change,
     _approved_grants_snapshot,
+    _card_approved_agent_tools,
     _consented_grant_entries,
     _effective_approved_grants,
     _held_back_entries,
@@ -46,6 +48,7 @@ from kiro_crew.apps.manager_records import (
     _session_control_widening,
     _tree_swap,
     _UpdateMarker,
+    _widening_entries,
     _write_approved_grants,
     _write_installed,
     app_data_dir,
@@ -79,10 +82,12 @@ from kiro_crew.apps.manager_tree import (
     _validate_source_path,
     copy_app_tree_as_installed,
     gateway_data_dir_obstruction,
+    git_checkout_obstruction,
     preserved_data_awaits,
 )
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.point_grants import grant_source
+from kiro_crew.atomic_write import rename_with_retry
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform_compat import is_link_or_junction, rmtree_force
 from kiro_crew.sel import sel
@@ -162,6 +167,7 @@ def install_app(
     source_repository: str = "",
     market_source: str = "",
     source_commit: str = "",
+    agent_tools_consent: list[str] | tuple[str, ...] = (),
 ) -> AppResult:
     """Install an app from a local directory path.
 
@@ -177,6 +183,11 @@ def install_app(
     ``sourceCommit = source_commit``, so no record ever names the staging folder
     as the source of marketplace code; a local-folder grant would admit that.
     The install-time trust check then compares against the listing coordinate.
+
+    ``agent_tools_consent`` is the ``agentTools`` entries the owner's trust card
+    listed. Only those the manifest declares are approved; every other declared
+    tool waits for the owner on the app's page, so an install no card preceded
+    approves none.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -267,7 +278,15 @@ def install_app(
 
     # Check if already installed — reject, use update_app() or uninstall first
     hold_app_record_lock(name)
-    existing = _read_installed(name)
+    try:
+        existing = _read_installed(name)
+    except InstalledRecordShapeError as exc:
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} has a damaged {INSTALLED_META_FILENAME}: {exc}",
+            error_code="app_record_damaged",
+        )
     if existing:
         from kiro_crew.apps.market_source import MARKET_OVERWRITE_HINT, is_market_source
 
@@ -347,10 +366,9 @@ def install_app(
     tmp_data = dest.parent / f".{name}-data-tmp"
 
     # BEFORE anything moves: the temp name must be free or hold the gateway's own
-    # stale copy. A link or a file planted there is refused whole -- moving
-    # `data/` onto a directory link would deposit it inside the link's target and
-    # the restore would rename the link, not the data (see
-    # _temp_data_name_obstruction). Nothing has been touched yet.
+    # set-aside copy. A link or a file planted there is refused whole, with a sentence
+    # naming it, where the set-aside rename would fail on it with an opaque OS error
+    # (see _temp_data_name_obstruction). Nothing has been touched yet.
     tmp_obstruction = _temp_data_name_obstruction(tmp_data)
     if tmp_obstruction:
         sel().log_api_access(
@@ -362,32 +380,22 @@ def install_app(
         )
         return AppResult(ok=False, name=name, error=tmp_obstruction)
 
-    # Clean stale tmp from a previous failed install/uninstall.
-    # Only remove tmp_data if the original data/ also exists (proving tmp is
-    # truly stale). If data/ is gone, tmp_data may be the sole surviving copy.
-    try:
-        if _owned_data_dir(tmp_data):
-            if existing_data and _owned_data_dir(existing_data):
-                shutil.rmtree(str(tmp_data))
-    except OSError as cleanup_exc:
-        logger.error(
-            "Failed to clean stale temp dir %s for app %s: %s",
-            tmp_data,
-            name,
-            cleanup_exc,
+    # Data in two places: nothing here tells which copy is complete, so the install
+    # is refused and neither is deleted, as update_app does. A lone tmp_data is restored.
+    if _owned_data_dir(tmp_data) and existing_data and _owned_data_dir(existing_data):
+        two_places = (
+            f"{tmp_data} holds a copy of this app's data left by an earlier "
+            "interrupted install, update or uninstall; move what you need from it "
+            f"back into {existing_data} and remove it, then retry the install."
         )
         sel().log_api_access(
             caller="app_install",
-            operation="install",
-            outcome="failed",
+            operation="data_in_two_places",
+            outcome="rejected",
             resources=f"name={name!r}",
-            error=f"stale temp cleanup: {cleanup_exc}",
+            error=two_places,
         )
-        return AppResult(
-            ok=False,
-            name=name,
-            error=f"cannot clean stale temp dir {tmp_data}: {cleanup_exc}",
-        )
+        return AppResult(ok=False, name=name, error=two_places)
 
     # BEFORE the transaction opens, the same question the copied tree and the
     # preview answer, asked of an app directory already standing at `dest` with
@@ -410,14 +418,24 @@ def install_app(
             )
             return AppResult(ok=False, name=name, error=refusal)
 
-    try:
-        if existing_data and _owned_data_dir(existing_data):
-            shutil.move(str(existing_data), str(tmp_data))
-        elif _owned_data_dir(tmp_data):
-            # tmp_data is the sole surviving copy from a prior crash —
-            # keep it intact; it will be restored after copytree.
-            pass
+    # Kept data is set aside by a rename BEFORE the transaction: a rename Windows
+    # refuses (a file in data/ open) returns here with data/ untouched, never
+    # reaching the cleanup below that removes `dest`. Otherwise an owned tmp_data
+    # is the sole surviving copy from a prior crash, restored after the copy.
+    if existing_data and _owned_data_dir(existing_data):
+        try:
+            rename_with_retry(existing_data, tmp_data)
+        except OSError as exc:
+            sel().log_api_access(
+                caller="app_install",
+                operation="install",
+                outcome="failed",
+                resources=f"name={name!r}",
+                error=f"data set-aside: {exc}",
+            )
+            return AppResult(ok=False, name=name, error=f"cannot move the kept data aside: {exc}")
 
+    try:
         if dest.exists():
             # No installed metadata for this app (checked above), yet the dest dir
             # exists. Emptied by the move above, it is what a default uninstall
@@ -460,7 +478,7 @@ def install_app(
         if _owned_data_dir(tmp_data):
             restored = dest / "data"
             _remove_any_shape(restored)
-            shutil.move(str(tmp_data), str(restored))
+            rename_with_retry(tmp_data, restored)
         # What now stands at `data` is what app_data_dir() below will meet: the
         # preserved directory just put back, the source's own `data/` on a first
         # install, or nothing. Anything else there -- a shipped FILE, a dangling
@@ -491,15 +509,16 @@ def install_app(
         )
         return AppResult(ok=False, name=name, error=str(exc))
     except (OSError, shutil.Error, ValueError) as exc:
-        # Clean up partial install first
+        # rmtree_force clears read-only entries; a `data/` that still stays fails the
+        # restore below, and the next install refuses the data in two places.
         if dest.exists():
-            shutil.rmtree(dest, ignore_errors=True)
+            rmtree_force(dest)
         protected_app_ui.forget(name)
         # Restore preserved data to the clean dest
         try:
             if _owned_data_dir(tmp_data):
                 dest.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(tmp_data), str(dest / "data"))
+                rename_with_retry(tmp_data, dest / "data")
         except OSError as restore_exc:
             logger.error(
                 "Failed to restore preserved data for app %s; " "data left at %s: %s",
@@ -558,7 +577,10 @@ def install_app(
             error_code="app_install_approvals_unreadable",
         )
     try:
-        _write_approved_grants(name, _consented_grant_entries(grant_source(manifest)))
+        declared = grant_source(manifest)
+        grants = _consented_grant_entries(declared)
+        grants["agentTools"] = _card_approved_agent_tools(name, declared, agent_tools_consent)
+        _write_approved_grants(name, grants)
         if not manifest.ui.startup:
             protected_app_state.write_startup_text(name, None)
         _write_installed(name, meta)
@@ -660,8 +682,9 @@ def update_app(
     builtin-owned record becomes a registry record of *repository* at *commit*
     (``origin=registry``, ``lifecycle=gateway``) in the same transaction. It is
     refused BEFORE anything is mutated unless the record is builtin-owned and the
-    new manifest neither holds back a grant nor adds ``sessionApproval``, so an
-    adopted app keeps its ``enabled`` flag and every approved grant.
+    new manifest neither holds back a grant the adoption does not carry
+    (``builtin_adoption_checks.held_outside_carried``) nor widens session control,
+    so an adopted app keeps its ``enabled`` flag and every approved grant.
     """
     # Imported here, not at module level: the MCP listing imports this module and
     # its import budget has no room (test_mcp_listing_import_budget).
@@ -721,7 +744,15 @@ def update_app(
     # the record's pending state must not depend on a second manifest read.
     hold_app_record_lock(name)
     old_manifest = get_app_manifest(name)
-    existing = _read_installed(name, manifest=old_manifest)
+    try:
+        existing = _read_installed(name, manifest=old_manifest)
+    except InstalledRecordShapeError as exc:
+        return AppResult(
+            ok=False,
+            name=name,
+            error=f"app {name!r} has a damaged {INSTALLED_META_FILENAME}: {exc}",
+            error_code="app_record_damaged",
+        )
     if not existing:
         return AppResult(ok=False, name=name, error=f"app {name!r} is not installed")
 
@@ -788,7 +819,8 @@ def update_app(
         old_permissions=baseline.grants if baseline is not None else grant_source(old_manifest),
         new_permissions=grant_source(manifest),
     )
-    widened_grants = any(_held_back_entries(approved_grants, grant_source(manifest)).values())
+    grant_widening = _widening_entries(name, approved_grants, grant_source(manifest))
+    widened_grants = any(grant_widening.values())
     # Same discriminator as ``manager_builtins._builtin_owns_install`` (a later
     # owner, so not importable here): only ``register_builtin_apps`` writes it.
     builtin_owned = existing.source == "builtin" or existing.origin == "builtin"
@@ -800,12 +832,80 @@ def update_app(
                 error=f"app {name!r} is not a built-in record",
                 error_code="not_builtin_owned",
             )
-        if widened_session_approval or widened_grants:
+        # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+        from kiro_crew.apps.builtin_adoption_checks import held_outside_carried
+
+        # The held entries an adoption may not carry, from the one answer the adoption
+        # check reads too, so the check and the swap agree on one tree.
+        adoption_held = held_outside_carried(
+            _held_back_entries(approved_grants, grant_source(manifest))
+        )
+        if widened_session_approval or any(adoption_held.values()):
             return AppResult(
                 ok=False,
                 name=name,
                 error="the repository version requests permissions the built-in did not hold",
                 error_code="adoption_would_widen",
+            )
+
+    # An automatic update has no consent moment, so it refuses ANY widening here,
+    # against the manifest that would actually run, before a file moves. The
+    # registry pipeline checks its prefetched manifest earlier to skip the clone;
+    # this is the check that binds.
+    from kiro_crew.apps import update_consent
+
+    if update_consent.permission_widening_refused():
+        from kiro_crew.apps.registry_pipeline.catalog import _version_newer
+
+        # An automatic update installs only a version newer than the one it
+        # replaces. The index it was chosen from can name a newer version than
+        # the source actually carries.
+        if not _version_newer(manifest.version, old_version):
+            return AppResult(
+                ok=False,
+                name=name,
+                error=(
+                    f"the source has version {manifest.version!r}, which is not newer "
+                    f"than the installed {old_version!r}"
+                ),
+                error_code=update_consent.NOT_NEWER_CODE,
+            )
+        if old_manifest is None:
+            # No baseline to compare with, so nothing is known to be approved.
+            sel().log_api_access(
+                caller="app_update",
+                operation="auto_update_consent",
+                outcome="rejected",
+                resources=f"name={name!r} version={manifest.version}",
+                error="installed manifest unreadable",
+            )
+            return AppResult(
+                ok=False,
+                name=name,
+                error=update_consent.UNREADABLE_BASELINE_REFUSAL,
+                error_code=update_consent.NEEDS_CONSENT_CODE,
+            )
+        widened = update_consent.widened_permissions(old_manifest.permissions, manifest.permissions)
+        # Whatever the Update button would install held back (a staged grant entry
+        # the owner has not approved, ``ui.frameSources`` and ``contributes`` points
+        # included) or turned off (session control it newly reaches) waits for the
+        # owner too, named by family, so the field list above is not the only gate.
+        widened += [f for f, entries in grant_widening.items() if entries and f not in widened]
+        if widened_session_approval and "sessionApproval" not in widened:
+            widened.append("sessionApproval")
+        if widened:
+            sel().log_api_access(
+                caller="app_update",
+                operation="auto_update_consent",
+                outcome="rejected",
+                resources=f"name={name!r} version={manifest.version}",
+                error=",".join(widened),
+            )
+            return AppResult(
+                ok=False,
+                name=name,
+                error=update_consent.consent_refusal(widened),
+                error_code=update_consent.NEEDS_CONSENT_CODE,
             )
 
     # Carry every persisted field forward from ``existing``, overriding only
@@ -874,6 +974,20 @@ def update_app(
             error=refusal,
         )
         return AppResult(ok=False, name=name, error=refusal)
+
+    # BEFORE the transaction opens, too: an app folder that is a git checkout keeps
+    # its files. The update route and install_from_registry refuse it before they
+    # stop or clone anything; this binds every caller that reaches the swap.
+    checkout = git_checkout_obstruction(dest)
+    if checkout:
+        sel().log_api_access(
+            caller="app_update",
+            operation="git_checkout",
+            outcome="rejected",
+            resources=f"name={name!r}",
+            error=checkout,
+        )
+        return AppResult(ok=False, name=name, error=checkout, error_code="app_update_git_checkout")
 
     # BEFORE the transaction opens, too: the temp name must be free or the
     # gateway's own stale copy (see _temp_data_name_obstruction and install_app).
@@ -1049,6 +1163,12 @@ def update_app(
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
+    # The record write inside the swap left the Crew API grant alone (the approved
+    # set reads as empty while the swap is open); narrow it now, on the live manifest.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+    crew_api_grant.after_record_write(name, meta.enabled)
     # Ensure data directory exists
     app_data_dir(name)
     # An adoption runs on the boot path before ``register_builtin_apps``, which

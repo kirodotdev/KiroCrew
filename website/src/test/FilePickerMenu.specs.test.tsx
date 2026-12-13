@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, fireEvent } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useRef } from 'react'
 
@@ -11,6 +11,7 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import FilePickerMenu from '../components/FilePickerMenu'
+import { pressMouse } from './mousePress'
 
 /* `@.kiro/specs/<partial>` lists the spec FOLDERS of the project (one listing
    of .kiro/specs/), not a fuzzy search whose tasks.md files would bury them. */
@@ -63,7 +64,7 @@ describe('FilePickerMenu spec mode', () => {
   it('keeps a loose file under .kiro/specs/ pickable as a file', async () => {
     const onSelect = vi.fn()
     render(<Harness query=".kiro/specs/" onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('README.md'))
+    pressMouse(await screen.findByText('README.md'))
     expect(onSelect).toHaveBeenCalledWith({
       path: '/repo/.kiro/specs/README.md',
       relativePath: '.kiro/specs/README.md',
@@ -87,7 +88,7 @@ describe('FilePickerMenu spec mode', () => {
   it('picks a spec as a project-relative folder mention', async () => {
     const onSelect = vi.fn()
     render(<Harness query=".kiro/specs/" onSelect={onSelect} />)
-    fireEvent.mouseDown(await screen.findByText('pod-cli/'))
+    pressMouse(await screen.findByText('pod-cli/'))
     expect(onSelect).toHaveBeenCalledWith({
       path: '/repo/.kiro/specs/pod-cli',
       relativePath: '.kiro/specs/pod-cli/',

@@ -15,13 +15,8 @@ afterEach(async () => {
   if (i18next.language !== 'en') await i18next.changeLanguage('en')
 })
 
-describe('counts on Worlds, knowledge sources, MCP tools and the deny list', () => {
+describe('counts on knowledge sources, MCP tools and the deny list', () => {
   it('picks the English singular and plural forms', () => {
-    expect(i18nT('pages.worldsPage.summary', {
-      present: i18nT('pages.worldsPage.agents_present', at(1)),
-      active: i18nT('pages.worldsPage.agents_active', at(1)),
-      open: i18nT('pages.worldsPage.slots_open', at(7)),
-    })).toBe('1 agent present · 1 active · 7 slots open')
     expect(i18nT('pages.knowledge.sourcesList.items_count', at(1))).toBe('1 item')
     expect(i18nT('pages.knowledge.sourcesList.items_count', at(4))).toBe('4 items')
     expect(i18nT('pages.overview.mcpTab.tools_count', at(1))).toBe('1 tool')
@@ -58,21 +53,9 @@ describe('counts on Worlds, knowledge sources, MCP tools and the deny list', () 
   it('puts the number where Japanese grammar wants it', async () => {
     await i18next.changeLanguage('ja')
     expect(i18nT('pages.overview.mcpTab.tools_count', at(2))).toBe('2 個のツール')
-    expect(i18nT('pages.worldsPage.slots_open', at(3))).toBe('空きスロット 3 個')
-  })
-
-  it('renders the Worlds line in Chinese without a stray measure word', async () => {
-    await i18next.changeLanguage('zh-CN')
-    expect(i18nT('pages.worldsPage.summary', {
-      present: i18nT('pages.worldsPage.agents_present', at(2)),
-      active: i18nT('pages.worldsPage.agents_active', at(1)),
-      open: i18nT('pages.worldsPage.slots_open', at(6)),
-    })).toBe('2 个代理在场，1 个活动，6 个空闲槽位')
   })
 
   it.each([
-    ['pages/WorldsPage.tsx', '{activeCount} {i18nT('],
-    ['pages/WorldsPage.tsx', "{i18nT('pages.worldsPage.present')}"],
     ['pages/knowledge/SourcesList.tsx', '{f.item_count} {i18nT('],
     ['pages/knowledge/SourcesList.tsx', '{s.item_count ?? 0} {i18nT('],
     ['pages/overview/McpTab.tsx', '{s.tools.length} {i18nT('],

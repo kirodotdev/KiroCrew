@@ -94,8 +94,9 @@ export function displayModel(
   degraded = false,
   withheld: boolean | null | undefined = null,
   effective = '',
+  pinRow = '',
 ): string {
-  const shown = displayPinnedModel(pinned, models, degraded, withheld)
+  const shown = displayPinnedModel(pinned, models, degraded, withheld, pinRow)
   if (shown !== 'auto') return shown
   const inherited = normalizeModelKey(effective)
   if (!inherited || inherited === 'auto') return shown
@@ -115,7 +116,11 @@ function displayPinnedModel(
   models: { name: string }[],
   degraded: boolean,
   withheld: boolean | null | undefined,
+  pinRow = '',
 ): string {
+  // `pin_row`: the row the backend's own fold names for a pick stored in another
+  // spelling. While THIS list has that row, the pick reads exactly as that row.
+  if (pinRow && models.some(m => m.name === pinRow)) pinned = pinRow
   const key = normalizeModelKey(pinned)
   if (!key || key === 'auto') return 'auto'
   if (withheld === true) return 'auto'
@@ -156,13 +161,16 @@ export function pinIsWithheld(pinned: string, shown: string): boolean {
 
 /** The marker the composer chip puts beside the model it names.
  *
+ *  `agent` when the slot has no model of its own and the chip names the model
+ *  its agent sets: `agentModel` is that model (the agent's crew pin, template
+ *  setting or template file answered the resolver), `''` when the agent sets
+ *  none. A served model other than it is a substitute and takes no `agent`.
  *  `default` only when that model IS the Settings default and the slot takes it
  *  from there: the session was served it (not over an agent's own pin), or a
  *  slot with no model of its own resolved to it through an agent that pins
  *  nothing. `auto` when the session was served a different model for a slot
  *  that picked Auto or holds a withheld pin, i.e. a model chosen for the user.
- *  No marker otherwise: a pin, an agent's own model, or a default this surface
- *  cannot see (`null`).
+ *  No marker otherwise: a pin, or a default this surface cannot see (`null`).
  *
  *  `shown` / `pinShown` are `displayModel` with and without `served_model`.
  */
@@ -172,10 +180,13 @@ export function modelChipMarker(
   pinShown: string,
   settingsDefault: string | null,
   agentPinned = false,
-): 'default' | 'auto' | null {
+  agentModel = '',
+): 'auto' | 'default' | 'agent' | null {
   const key = normalizeModelKey(shown)
-  if (!key || key === 'auto' || settingsDefault === null) return null
+  if (!key || key === 'auto') return null
   const slotKey = normalizeModelKey(slotModel)
+  if (!slotKey && agentModel && key === normalizeModelKey(agentModel)) return 'agent'
+  if (settingsDefault === null) return null
   const isDefault = !!settingsDefault && normalizeModelKey(settingsDefault) === key
   if (key !== normalizeModelKey(pinShown)) {
     if (isDefault && (slotKey || !agentPinned || normalizeModelKey(pinShown) === 'auto')) return 'default'

@@ -418,6 +418,8 @@ RATE_LIMIT_MARKER_ID = 0
 # clean tick. Negative, so it can never collide with a run id or with the marker
 # above.
 LISTING_TRUNCATED_MARKER_ID = -1
+# And for listed queued runs left without a verdict past the cap (``OUTCOME_UNJUDGED_PAST_CAP``).
+UNJUDGED_MARKER_ID = -4
 # The key of the one unread candidate standing for the young runs the pre-cancel
 # re-read's evidence page did not list. Never a run id: GitHub run ids are positive.
 YOUNG_BAND_UNREAD_ID = -3
@@ -649,6 +651,8 @@ TICK_ABORTED_RATE_LIMITED = "tick-aborted-rate-limited"
 # logs a `::warning::`, which nobody is required to read, so the truncation also
 # carries a verdict and a failed outcome.
 TICK_LISTING_TRUNCATED = "tick-listing-truncated"
+# Tick-level too: the carrier of ``OUTCOME_UNJUDGED_PAST_CAP``, naming the runs.
+TICK_UNJUDGED_PAST_CAP = "tick-unjudged-past-cap"
 
 # Outcomes of acting on a run.
 OUTCOME_DRY_RUN = "dry-run"
@@ -728,6 +732,14 @@ OUTCOME_QUOTA_EXHAUSTED = "aborted-quota-exhausted"
 # not look that far is not a clean tick, so this is a FAILURE like the abort
 # above, rather than only the `::warning::` the paging logs and nobody must read.
 OUTCOME_LISTING_TRUNCATED = "listing-truncated"
+# A listed run in status `queued`, not a fork's, got no verdict although its attempt
+# started ``Policy.exempt_saturation_cap`` or more ago: the read bound went to other
+# runs, and nothing in the row tells it from a lost run. A failed outcome, so it
+# cannot sit behind a green tick; the cap is the age past which saturation no longer
+# holds a judged heal-exempt orphan as a warning. Younger unjudged runs stay on the
+# per-tick line only: over three weekdays of readings (#42674) every one of them
+# started on its own. The attempt start is read off the row, so no call is added.
+OUTCOME_UNJUDGED_PAST_CAP = "unjudged-queued-past-saturation-cap"
 
 # Outcomes that mean a verdict may have been lost: the tick exits 1 on any of them
 # so the workflow run goes red and its log names the run and the command to type.
@@ -742,6 +754,7 @@ FAILED_OUTCOMES = frozenset(
         OUTCOME_LOOKUP_FAILED,
         OUTCOME_ABORTED_RATE_LIMITED,
         OUTCOME_LISTING_TRUNCATED,
+        OUTCOME_UNJUDGED_PAST_CAP,
         OUTCOME_HEAL_SAFETY_UNKNOWN,
         OUTCOME_HUMAN_REQUIRED,
         OUTCOME_RERUN_ATTEMPT_LEFT,
@@ -933,6 +946,7 @@ from runner_watchdog_parts.listing import (  # noqa: E402,F401
     live_runs_within_read_bound,
     top_up_unread_evidence,
     unjudged_line,
+    unjudged_past_cap_note,
     unjudged_queued_runs,
 )
 from runner_watchdog_parts.recovery import (  # noqa: E402,F401
@@ -977,8 +991,12 @@ def render_summary(verdicts: list[RunVerdict], outcomes: dict[int, str], policy:
     lines.append(f"Mode: {'dry run' if policy.dry_run else 'live'}.")
     aborted_markers = [v for v in verdicts if v.verdict == TICK_ABORTED_RATE_LIMITED]
     truncated_markers = [v for v in verdicts if v.verdict == TICK_LISTING_TRUNCATED]
+    unjudged_markers = [v for v in verdicts if v.verdict == TICK_UNJUDGED_PAST_CAP]
     real = [
-        v for v in verdicts if v.verdict not in (TICK_ABORTED_RATE_LIMITED, TICK_LISTING_TRUNCATED)
+        v
+        for v in verdicts
+        if v.verdict
+        not in (TICK_ABORTED_RATE_LIMITED, TICK_LISTING_TRUNCATED, TICK_UNJUDGED_PAST_CAP)
     ]
     lines.append(f"Inspected {len(real)} run(s).")
     if aborted_markers:
@@ -997,6 +1015,9 @@ def render_summary(verdicts: list[RunVerdict], outcomes: dict[int, str], policy:
             f"never classified, so an orphan among them was not seen. The cap is already the API's "
             f"reachable window; narrow the listing instead."
         )
+    if unjudged_markers:
+        lines.append("")
+        lines.append(f"Not judged: {_md(unjudged_markers[0].detail)}.")
     lines.append("")
     acted = [v for v in real if v.actionable]
     reported = [
@@ -1221,13 +1242,21 @@ def run_watchdog(
             f"::warning::the tick hit a GitHub rate limit while gathering ({exc}); it stops listing, "
             f"acts on the {len(verdicts)} run(s) already classified, and the next tick re-lists"
         )
-    # What the tick listed and did not judge, from rows already in hand. A log line and
-    # nothing else: it carries no outcome, so it cannot change the tick's exit code.
-    log(
-        unjudged_line(
-            unjudged_queued_runs(candidate_runs, {v.run_id for v in verdicts}, policy), policy
-        )
-    )
+    # What the tick listed and did not judge, from rows already in hand. The line itself
+    # carries no outcome; a run on it past the cap does (``OUTCOME_UNJUDGED_PAST_CAP``),
+    # except a fork's, which is never failed when read either, and except when a rate
+    # limit stopped the gathering above, which already says why it stopped reading.
+    unjudged = unjudged_queued_runs(candidate_runs, {v.run_id for v in verdicts}, policy)
+    log(unjudged_line(unjudged, policy))
+    past_cap = [
+        run
+        for run in unjudged
+        if aborted is None
+        and not is_fork_run(run, policy.repo)
+        and policy.now - _attempt_started(run) >= policy.exempt_saturation_cap
+    ]
+    if past_cap:
+        log(f"::error::{unjudged_past_cap_note(past_cap, policy)}")
 
     # Recovery goes FIRST and takes the per-tick cap before live heals do. A
     # cancelled orphan has already lost its verdict and only a re-run brings it
@@ -1459,6 +1488,23 @@ def run_watchdog(
             )
         )
         outcomes[LISTING_TRUNCATED_MARKER_ID] = OUTCOME_LISTING_TRUNCATED
+    if past_cap:
+        verdicts.append(
+            RunVerdict(
+                run_id=UNJUDGED_MARKER_ID,
+                run_attempt=0,
+                head_branch="",
+                head_repo="",
+                event="",
+                status="",
+                url="",
+                age=timedelta(0),
+                verdict=TICK_UNJUDGED_PAST_CAP,
+                workflow="",
+                detail=unjudged_past_cap_note(past_cap, policy),
+            )
+        )
+        outcomes[UNJUDGED_MARKER_ID] = OUTCOME_UNJUDGED_PAST_CAP
     return verdicts, outcomes
 
 

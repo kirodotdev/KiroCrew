@@ -44,6 +44,7 @@ from aiohttp import web
 from kiro_crew import memory_backup, memory_schema
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.memory_provider import resolver
 from kiro_crew.memory_stores import (
     DEFAULT_MEMORY_STORE,
     declared_store_names,
@@ -264,7 +265,13 @@ def _list_stores_blocking() -> list[dict[str, Any]]:
         # A store UUID is storage identity, never the seed for a different face.
         member = config.agents.get(owner)
         rows[-1]["owner_avatar"] = member.avatar if member is not None else {}
+        # Read from config on every call and never stored with the store, so a
+        # renamed bot's store shows the new name on the next read.
+        rows[-1]["owner_display_name"] = member.display_name if member is not None else ""
         rows[-1]["memory_version"] = getattr(record, "memory_version", 1)
+        # A copy into this store would be refused (`provider_active_refusal`),
+        # so the copy picker shows it and does not offer it.
+        rows[-1]["provider_replaces"] = not resolver.builtin_writes_allowed(name, config=config)
     return rows
 
 
@@ -371,9 +378,11 @@ async def api_memory_retired(request: web.Request) -> web.Response:
 async def api_memory_retired_restore(request: web.Request) -> web.Response:
     """POST /api/memory/retired/restore — clear one episode's tombstone in place.
 
-    Restores rather than re-inserting, so the row keeps its id, its text, its
-    vector and its ``created_at``; a re-insert would look like a new memory and
-    would re-enter the similarity dedup that may have been what removed it.
+    Restores rather than re-inserting, so the row keeps its id, its text and its
+    ``created_at``; a re-insert would look like a new memory and would re-enter
+    the similarity dedup that may have been what removed it. A tombstone whose
+    vector the daily reclaim already cleared (``memory_disk``) comes back with
+    none, and the repair loop embeds it again.
     """
     denial = await require_owner_dashboard_request(request, "memory.retired.restore")
     if denial is not None:

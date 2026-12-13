@@ -11,8 +11,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
  * callbacks the hook handed in, then re-rendering, which is how the real engine
  * reports the same transitions. */
 
-type Delivery = (text: string, sessionId: string | null, origin: 'stream' | 'batch') => void
-type Opts = { onPartial?: (t: string, s: string | null) => void; onEndpoint?: () => void }
+type TranscriptParts = { parts: readonly string[]; finals: number }
+type Delivery = (text: string, sessionId: string | null, origin: 'stream' | 'batch', parts?: TranscriptParts) => void
+type Opts = {
+  onPartial?: (t: string, s: string | null, parts: TranscriptParts) => void
+  onEndpoint?: () => void
+}
 
 const fx = vi.hoisted(() => {
   const engine = {
@@ -48,7 +52,7 @@ vi.mock('../../api/client', () => ({
   },
 }))
 
-import { useComposerVoice, _resetMicOwner } from './useComposerVoice'
+import { useComposerVoice, composerVoiceInputProps, _resetMicOwner } from './useComposerVoice'
 import { requestDictationMuteToggle } from '../../lib/dictationMute'
 
 function mount({ submit = true, streaming = false, polish = false } = {}) {
@@ -75,8 +79,13 @@ function mount({ submit = true, streaming = false, polish = false } = {}) {
   )
   const render = () => act(() => { view.rerender() })
   const deliver = (text: string, origin: 'stream' | 'batch' = 'batch') =>
-    act(() => { (fx.captured.onText as Delivery)(text, 'slot-a', origin) })
-  const partial = (text: string) => act(() => { (fx.captured.opts as Opts).onPartial?.(text, 'slot-a') })
+    act(() => {
+      const parts = origin === 'stream' ? { parts: [text], finals: 1 } : undefined
+      ;(fx.captured.onText as Delivery)(text, 'slot-a', origin, parts)
+    })
+  const partial = (text: string) => act(() => {
+    (fx.captured.opts as Opts).onPartial?.(text, 'slot-a', { parts: [text], finals: 0 })
+  })
   const startRecording = async () => {
     await act(async () => { await view.result.current.startVoice() })
     render()
@@ -108,6 +117,68 @@ describe('submit on release: batch', () => {
     t.batchAnswers('hello there')
     expect(t.sent).toEqual(['hello there'])
     t.render(); t.render()
+    expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends after a host send clears the box mid-recording', async () => {
+    const t = mount()
+    t.inputRef.current = 'draft to send'
+    await t.startRecording()
+    act(() => { t.view.result.current.disarmForSend() })
+    t.inputRef.current = ''
+    t.render()
+    expect(t.view.result.current.editedDuringCapture).toBe(false)
+
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.batchAnswers('dictated after send')
+    expect(t.sent).toEqual(['dictated after send'])
+    expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends after a held host send leaves the draft in place', async () => {
+    const t = mount()
+    t.inputRef.current = 'held draft'
+    await t.startRecording()
+    act(() => { t.view.result.current.disarmForSend() })
+    t.render()
+    expect(t.inputRef.current).toBe('held draft')
+    expect(t.view.result.current.editedDuringCapture).toBe(false)
+
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.batchAnswers('dictated words')
+    expect(t.sent).toEqual(['held draft dictated words'])
+    expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends text typed during a batch recording and stays unedited', async () => {
+    const t = mount()
+    await t.startRecording()
+    t.inputRef.current = 'typed during recording'
+    t.render()
+    expect(t.view.result.current.editedDuringCapture).toBe(false)
+
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.batchAnswers('dictated words')
+    expect(t.sent).toEqual(['typed during recording dictated words'])
+    expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps batch composition on main submit-on-release behavior', async () => {
+    const t = mount()
+    await t.startRecording()
+    act(() => { t.view.result.current.setVoiceComposing(true) })
+    t.inputRef.current = '日本語'
+    t.render()
+    act(() => { t.view.result.current.setVoiceComposing(false) })
+
+    expect(t.view.result.current.editedDuringCapture).toBe(false)
+    expect(composerVoiceInputProps(t.view.result.current)).toMatchObject({
+      voiceSubmitOnRelease: true,
+      voiceEditedDuringCapture: false,
+    })
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.batchAnswers('dictated words')
+    expect(t.sent).toEqual(['日本語dictated words'])
     expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
   })
 
@@ -281,6 +352,21 @@ describe('submit on release: streaming', () => {
     expect(t.sent).toEqual(['hello world'])
     t.render()
     expect(t.onAutoSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a draft when composition starts during the drain', async () => {
+    const t = mount({ streaming: true })
+    await t.startRecording()
+    t.partial('hello')
+    act(() => { t.view.result.current.stopVoice('finish') })
+    t.render()
+    act(() => { t.view.result.current.setVoiceComposing(true) })
+    t.deliver('hello', 'stream')
+    act(() => { t.view.result.current.setVoiceComposing(false) })
+    t.drainEnds()
+
+    expect(t.inputRef.current).toBe('hello')
+    expect(t.onAutoSubmit).not.toHaveBeenCalled()
   })
 
   it('a send before the release leaves nothing to send twice', async () => {

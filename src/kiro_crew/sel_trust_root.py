@@ -58,6 +58,28 @@ _TRUST_SUBDIR = "trust"
 _HMAC_KEY_MIN_BYTES = 32
 
 
+class SelHmacKeyTooShort(RuntimeError):
+    """The key at ``key_path`` is shorter than ``_HMAC_KEY_MIN_BYTES``.
+
+    A ``RuntimeError`` so every existing ``except RuntimeError`` still catches it;
+    its own type lets :func:`kiro_crew.sel.sel` and the CLI tell it from other
+    init failures and print :attr:`remedy` instead of a traceback.
+    """
+
+    key_path: Path
+
+    @property
+    def remedy(self) -> str:
+        """One plain line naming the file and both ways to repair it."""
+        return (
+            f"The security log signing key {self.key_path} is too short. Restore it "
+            "from backup, or remove it to start a new chain with a new key."
+        )
+
+
+SelHmacKeyTooShort.__module__ = "kiro_crew.sel"
+
+
 def _load_or_create_hmac_key(self: SecurityEventLog) -> bytes:
     trust_dir = self._dir / _TRUST_SUBDIR
     key_path = trust_dir / _HMAC_KEY_FILE
@@ -390,12 +412,14 @@ def _load_existing_hmac_key(key_path: Path) -> bytes:
     # every already-chained record — an operator must consciously
     # rotate/restore the key.
     if len(existing) < _HMAC_KEY_MIN_BYTES:
-        raise RuntimeError(
+        err = SelHmacKeyTooShort(
             f"SEL HMAC key {key_path} is too short ({len(existing)} bytes; "
             f"require >= {_HMAC_KEY_MIN_BYTES}). Refusing to sign the audit "
             "chain with a weak/forgeable key. Restore the correct key from "
             "backup, or remove the file to start a fresh chain with a new key."
         )
+        err.key_path = key_path
+        raise err
     # Re-enforce owner-only perms at LOAD time, not just at creation:
     # the mode may have been relaxed since (backup restore, manual edit,
     # migration) and this key signs the entire audit chain — a

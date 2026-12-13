@@ -297,6 +297,10 @@ RLIMIT_PROFILE_SESSION_HOST = "session_host"
 # Everything the agent runs inherits the bias, including the shell commands its
 # harness executes itself, which no ``tool`` spawn covers.
 RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST = "unbounded_session_host"
+# A session host the cgroup scope DID wrap, but with no ``CPUWeight`` (the cpu
+# controller is not delegated). Same limits as ``session_host`` and no OOM bias:
+# the scope's ``memory.max`` bounds it. It gets the nice increment instead.
+RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST = "unweighted_session_host"
 # A first-party document parser fed untrusted bytes (``pdf_extract_child``). Its
 # ceiling is FIXED, not read from ``resource_limits``: the ``tool`` profile only
 # applies RLIMIT_AS when an operator sets ``max_address_space_mb`` (default 0),
@@ -326,7 +330,24 @@ _PROFILE_OOM_BIAS = {
     # preferred kill target while its cgroup scope bounds it.
     RLIMIT_PROFILE_SESSION_HOST: False,
     RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST: True,
+    RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST: False,
     RLIMIT_PROFILE_NONE: False,
+}
+
+# profile -> nice increment the shim applies before exec. Only a session host
+# with no ``CPUWeight`` over its tree gets one: the one the cgroup scope did NOT
+# wrap, and the one whose scope has no ``CPUWeight`` because the cpu controller
+# is not delegated. Otherwise every runtime and every build it starts competes
+# with the gateway at nice 0. A host running a dozen busy runtimes then starves
+# the gateway's event loop until it stalls or dies, and every session dies with
+# it. Ten matches the first-party worker children (``_CHILD_NICE``): the agents
+# still get all the idle CPU, and yield it to the gateway only under contention.
+# A session host whose scope carries ``CPUWeight`` keeps nice 0: the weight
+# already sets its share.
+_UNBOUNDED_SESSION_HOST_NICE = 10
+_PROFILE_NICE = {
+    RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST: _UNBOUNDED_SESSION_HOST_NICE,
+    RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST: _UNBOUNDED_SESSION_HOST_NICE,
 }
 
 # The shim's own argv contract, mirrored here so a cached prefix can be extended
@@ -336,6 +357,7 @@ _PROFILE_OOM_BIAS = {
 _SHIM_ARGV_SEPARATOR = "--"
 _SHIM_CHDIR_FD_FLAG = "--chdir-fd="
 _SHIM_CTTY_FD_FLAG = "--ctty-fd="
+_SHIM_NICE_FLAG = "--nice="
 _SHIM_SETSID_FLAG = "--setsid"
 _SHIM_CHDIR_FLAG = "--chdir="
 _SHIM_CLOSE_FDS_FLAG = "--close-fds"
@@ -354,7 +376,11 @@ def _rlimit_spec(profile: str) -> str:
 
     if profile == RLIMIT_PROFILE_NONE:
         return ""
-    if profile in (RLIMIT_PROFILE_SESSION_HOST, RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST):
+    if profile in (
+        RLIMIT_PROFILE_SESSION_HOST,
+        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+        RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+    ):
         # Faithful port of session_host_preexec: it touches NOFILE only, and
         # deliberately leaves NPROC/CPU/AS inherited. A session host multiplexes
         # pipe pairs for a whole tree of MCP servers, and the tool-grade 1024 cap
@@ -434,7 +460,8 @@ def spawn_shim_argv(
         return ()
     spec = _rlimit_spec(profile)
     bias = _PROFILE_OOM_BIAS.get(profile, True)
-    if not spec and not bias and ctty_fd is None:
+    nice = _PROFILE_NICE.get(profile, 0)
+    if not spec and not bias and not nice and ctty_fd is None:
         # Nothing to do post-exec: skip the interpreter hop entirely rather than
         # pay ~10ms to exec a shim that would only exec again.
         _SHIM_ARGV_CACHE[key] = ()
@@ -444,6 +471,8 @@ def spawn_shim_argv(
         argv.append(f"--rlimits={spec}")
     if bias:
         argv.append("--oom-bias")
+    if nice:
+        argv.append(f"{_SHIM_NICE_FLAG}{nice}")
     if ctty_fd is not None:
         argv.append(f"{_SHIM_CTTY_FD_FLAG}{ctty_fd}")
     argv.append(_SHIM_ARGV_SEPARATOR)
@@ -482,9 +511,14 @@ def _preexec_for_profile(profile: str) -> "Callable[[], None] | None":
     """Legacy ``preexec_fn`` for *profile*, used only when the shim is missing."""
     if profile == RLIMIT_PROFILE_NONE:
         return None
-    if profile in (RLIMIT_PROFILE_SESSION_HOST, RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST):
-        # The OOM bias rides on the shim only; a shim-less install keeps the
-        # session host's NOFILE headroom, never the tool's 1024 cap.
+    if profile in (
+        RLIMIT_PROFILE_SESSION_HOST,
+        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+        RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
+    ):
+        # The OOM bias and the nice increment ride on the shim only; a shim-less
+        # install keeps the session host's NOFILE headroom, never the tool's
+        # 1024 cap.
         return session_host_preexec()
     if profile == RLIMIT_PROFILE_BUILD:
         return build_resource_limit_preexec()

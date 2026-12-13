@@ -16,10 +16,12 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowLeft, RefreshCw, PowerOff, AlertTriangle, Package, Bot } from 'lucide-react'
 import { AppApiProvider, type AppUpdate } from '../app-sdk'
 import { KeepAliveContext, type KeepAliveControl } from '../app-sdk/keepAlive'
+import { ChatLinkClaimContext } from '../app-sdk/chatLinkClaims'
 import { useReloadHeldFor } from './keptAppReloadHold'
 import { Btn, PageHeader } from './ui'
 import AppLoadingFallback from './AppLoadingFallback'
 import { importAppBundle } from './appBundleImport'
+import { appStartupRefusal } from './appStartupRefusal'
 import { appBundleReplacedSinceImport, noteAppBundleImport } from './appBundleFreshness'
 import { refusedDeclaredOrigin } from './appFrameSources'
 import ErrorNotice from './ErrorNotice'
@@ -28,7 +30,11 @@ import { errMessage } from '../utils/thunkError'
 import { i18nT } from '../i18n/t'
 import { appDisplayName, appDescription } from './appstore/appManifest'
 import { withBase } from '@/lib/basePath'
-import { useAppSlotPush } from '../utils/appSlotPush'
+import { grantedEvents, useAppSlotPush } from '../utils/appSlotPush'
+import { guideAppRootProps } from '../guide/appTargets'
+
+/** The guide root around an app's routed page adds no box: see `guide/appTargets.ts`. */
+const GUIDE_ROOT_STYLE = { display: 'contents' } as const
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -40,6 +46,9 @@ export interface AppHostProps {
     frameSourcesGrant?: { approved: string[]; staged: string[] }
     /** `permissions.browser` verbs the owner approved; published to the page as `info.permissions.browser`. */
     browserGrant?: { approved: string[] }
+    /** The owner-approved grant set; absent when none is stored, which grants
+     *  every declared entry. */
+    approvedGrants?: { events?: string[] }
     name: string
     version?: string
     displayName?: string
@@ -218,6 +227,8 @@ function AppNotFound({ name }: { name: string }) {
   )
 }
 
+/** The button leads to the app's own page under Apps, where its Enable control is:
+ *  the Apps landing (Discover) has none, and a hidden builtin is not in Library. */
 function AppDisabled({ app }: { app: AppHostProps['app'] }) {
   const navigate = useNavigate()
   return (
@@ -227,7 +238,7 @@ function AppDisabled({ app }: { app: AppHostProps['app'] }) {
         <div className="text-center max-w-md">
           <PowerOff size={48} className="text-muted mx-auto mb-4 opacity-30" />
           <p className="text-sm text-muted mb-4">{i18nT('components.appHost.enable_this_app_from_apps_to_use_it')}</p>
-          <Btn onClick={() => navigate('/apps')}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
+          <Btn onClick={() => navigate(`/apps/detail/${encodeURIComponent(app.name)}`)}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
         </div>
       </div>
     </>
@@ -276,6 +287,10 @@ function AppNoUI({ app }: { app: AppHostProps['app'] }) {
   )
 }
 
+/** Terminal commands the person types verbatim, so they stay out of the catalog. */
+const startupApproveCommand = (name: string) => `kirocrew app startup ${name}`
+const startupRevokeCommand = (name: string) => `kirocrew app startup ${name} --revoke`
+
 /** Shown in place of an app whose bundle the gateway replaced after this page imported it. */
 function ReplacedBundleNotice() {
   return (
@@ -311,11 +326,14 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
   // edits confined to a chunk would stay stale. A page reload re-fetches every
   // module (the app's assets are revalidated on each load, and served no-store
   // in dev mode), guaranteeing the latest bytes across the whole graph.
+  // An automatic update (`unattended`) leaves a mounted app running: nobody asked
+  // for it, and both the reload and the notice would end what the page is doing.
+  // appBundleFreshness still records it, so the next mount loads the new files.
   useEffect(() => {
     if (suppressReload) return
     const handler = (e: Event) => {
-      const detail = (e as CustomEvent).detail as { app?: string } | undefined
-      if (detail?.app !== app.name) return
+      const detail = (e as CustomEvent).detail as { app?: string; unattended?: boolean } | undefined
+      if (detail?.app !== app.name || detail.unattended === true) return
       if (holdReloadRef.current) setReplacedWhileHeld(true)
       else window.location.reload()
     }
@@ -377,13 +395,17 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
       noteAppBundleImport(app.name)
       // A startup mount never reloads the page, so a missing registry chunk must
       // not either: it fails here instead and `onFailure` contains it.
-      return importAppBundle(bundlePath, { demanded: !suppressReload }).catch(err => {
+      return importAppBundle(bundlePath, { demanded: !suppressReload }).catch(async err => {
         // eslint-disable-next-line no-console -- surface bundle load failures for debugging
         console.error('[AppHost] Failed to load %s from %s:', app.name, bundlePath, err)
         if (onFailure) {
           onFailure(err)
           return { default: () => null }
         }
+        // A rejected import() carries no status or body, so the gateway's refusal
+        // of an app whose files changed since its startup approval (a 409 with a
+        // remedy) would reach the person as a bare import error.
+        const approvalRefused = (await appStartupRefusal(bundlePath)) !== null
         // Return a module with a default export that shows the error
         return {
           default: () => (
@@ -396,7 +418,17 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
                   askAgent
                   testId="app-host-load-error"
                   className="mb-4 text-left"
-                  message={errMessage(err) || String(err)}
+                  message={approvalRefused
+                    ? i18nT('components.appHost.startup_approval_changed', {
+                      approve: startupApproveCommand(app.name),
+                      revoke: startupRevokeCommand(app.name),
+                    })
+                    : errMessage(err) || String(err)}
+                  footer={approvalRefused
+                    // An approval reaches a tab only on its next load, and a failed
+                    // module import can stay in this document's module map.
+                    ? <Btn onClick={() => window.location.reload()}><RefreshCw size={14} /> {i18nT('components.appHost.reload_page')}</Btn>
+                    : undefined}
                 />
                 <Btn onClick={() => navigate('/apps')}><ArrowLeft size={14} /> {i18nT('components.appHost.apps')}</Btn>
               </div>
@@ -419,8 +451,11 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
   }, [])
 
   const navigateFn = useCallback((path: string) => navigate(path), [navigate])
-  // Own-slot change signals from the dashboard socket (appSlotPush.ts).
-  const slotPush = useAppSlotPush(app.name)
+  // Signals only the slots the app's APPROVED event declarations admit.
+  const slotPush = useAppSlotPush(
+    app.name,
+    grantedEvents(allowedEvents, app.approvedGrants ? (app.approvedGrants.events ?? []) : null),
+  )
 
   // Kept explicit rather than relying on the SDK's default, which is byte-identical:
   // `AppHostCoverage` asserts this bridge's behaviour at the surface that owns it,
@@ -429,6 +464,9 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
     // Dispatch to host notification system
     window.dispatchEvent(new CustomEvent('mc:notify', { detail: { message, ...opts } }))
   }, [])
+
+  // A side-panel tab (`entry` override) is not the page a guide opens.
+  const guideRoot = !entryOverride
 
   return (
     <AppErrorBoundary appName={app.name} onReset={() => setResetKey(k => k + 1)} onFailure={onFailure} onCrash={onCrash}>
@@ -478,7 +516,17 @@ function AppHostInner({ app, entry: entryOverride, active = true, keepAlive, onC
               window reloads, and stays with a way to retry when a page's
               unsaved-changes prompt cancels that reload. */}
           {bundleReplaced || replacedWhileHeld ? <ReplacedBundleNotice /> : (
-            <KeepAliveContext.Provider value={keepAlive ?? null}><LazyApp /></KeepAliveContext.Provider>
+            <KeepAliveContext.Provider value={keepAlive ?? null}>
+              {/* Only the routed page on screen may claim a card's chat links:
+                  a side-panel tab, a startup module and a desktop window mount
+                  an `entry` override, and a kept page is hidden while inactive. */}
+              <ChatLinkClaimContext.Provider value={guideRoot && active}>
+                {/* The guide's root for the routed page (`guide/appTargets.ts`).
+                    `display: contents` draws no box of its own, so the app's own
+                    elements lay out exactly as they would without it. */}
+                {guideRoot ? <div style={GUIDE_ROOT_STYLE} {...guideAppRootProps(app.name)}><LazyApp /></div> : <LazyApp />}
+              </ChatLinkClaimContext.Provider>
+            </KeepAliveContext.Provider>
           )}
         </Suspense>
       </AppApiProvider>

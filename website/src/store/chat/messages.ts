@@ -11,7 +11,7 @@ import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTar
 import { SEND_ATTEMPTS_PER_SLOT_MAX, type ChatState, type SendAttempt } from './state'
 import { isUnsafeKey, normalizeQueueEntries, safeKey } from './wire'
 import { hydrateQueuedBubbles } from './queue'
-import { ensureMsgId, finalizeTrailingStreaming, floorForGen, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage } from './transcript'
+import { ensureMsgId, finalizeTrailingStreaming, floorForGen, mintMsgId, raiseChunkSeq, rowIdentities, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, withoutFinalizedFold } from './transcript'
 import { isOutOfBandRow, isTurnBoundaryUser, mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import { retainServerTotal, setPagingCursor, writeSlotPage } from './slotCache'
 import { evictMcpApps } from './mcpApps'
@@ -259,6 +259,25 @@ export const messageReducers = {
     }
     drop(state.messages, true)
     drop(state.slotMessages[safeKey(slot)])
+  },
+  /** A handed-back send that turned out delivered is no longer "never confirmed": take its id group
+   *  off the reload notice's `recoveredNoticeFor`, and drop the notice once no send it names is left. */
+  retireRecoveredNotice(state: ChatState, action: PayloadAction<{ slot: string; sendId: string }>) {
+    const { slot, sendId } = action.payload
+    if (isUnsafeKey(slot)) return
+    const retire = (msgs: ChatMessage[] | undefined, active = false) => {
+      if (!msgs) return
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        const groups = msgs[i].role === 'notice' ? msgs[i].meta?.recoveredNoticeFor : undefined
+        if (!Array.isArray(groups) || !groups.some(g => Array.isArray(g) && g.includes(sendId))) continue
+        const left = groups.filter(g => !(Array.isArray(g) && g.includes(sendId)))
+        if (left.length) { msgs[i].meta = { ...msgs[i].meta, recoveredNoticeFor: left }; continue }
+        msgs.splice(i, 1)
+        if (active && state._switchLiveFrom !== undefined && i < state._switchLiveFrom) state._switchLiveFrom -= 1
+      }
+    }
+    retire(state.messages, true)
+    retire(state.slotMessages[safeKey(slot)])
   },
   /** Resolve an optimistic steer bubble against the steer POST's own receipt.
    *
@@ -548,7 +567,7 @@ export const messageReducers = {
         // its anchor again.
         if (state.slotPaneHasMore?.[k] !== true) return
         const tail = tailNotInPage(prior.filter(m => m.role !== 'thinking'), messages)
-        const placed = mergePreservedThinking(prior, [...messages, ...tail], messages)
+        const placed = mergePreservedThinking(prior, [...withoutFinalizedFold(messages, tail), ...tail], messages)
         const parked = (state.thinkingOrphans ??= {})
         const seated = reinsertThinkingOrphans(placed, parked[k] ?? [], !hasMore)
         parked[k] = seated.remaining
@@ -561,7 +580,7 @@ export const messageReducers = {
       const tail = tailNotInPage(prior.slice(boundedLen), messages)
       // Reasoning is broadcast-only so the wider page never carries it back.
       // Scoped to the REPLACED region: `tail` already keeps the live tail's own.
-      writeSlotPage(state, slot, mergePreservedThinking(prior.slice(0, boundedLen), [...messages, ...tail], messages), hasMore, undefined, nextBefore)
+      writeSlotPage(state, slot, mergePreservedThinking(prior.slice(0, boundedLen), [...withoutFinalizedFold(messages, tail), ...tail], messages), hasMore, undefined, nextBefore)
       retainServerTotal(state, slot, total, running)
       return
     }
@@ -595,7 +614,9 @@ export const messageReducers = {
       liveRow.content = pageRow.content
       liveRow.rawText = pageRow.content
     }
-    const page = liveRow ? messages.filter(m => m !== pageRow) : messages
+    // A fold no live row stands in for can be an older read of a segment the
+    // pane has since finalized (that segment rides in `tail`): it goes too.
+    const page = liveRow ? messages.filter(m => m !== pageRow) : withoutFinalizedFold(messages, tail)
     const hydrated = hydrateQueuedBubbles([...page, ...tail], queued, true)
     writeSlotPage(state, slot, hydrated, hasMore, bounded ? page.length : undefined, nextBefore)
     retainServerTotal(state, slot, total, running)

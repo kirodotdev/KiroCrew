@@ -43,17 +43,33 @@ followed a render: the keys a ``memory_recall`` delivered, and the stored lesson
 the same per-day, total and byte caps, each kind with its own budget, counted over
 a rolling ``SHADOW_SAMPLE_WINDOW_SECS`` instead of a window that closes, so a stage
 turned on later still sees its outcomes.
+
+A build that served lessons no receipt will name stamps its store in its own file
+under ``unreceipted/`` beside the shards (:func:`note_served_without_receipt`,
+:func:`stamp_unreceipted`): a build outside any collection (a channel, cron,
+heartbeat, hook or CLI turn, under :func:`open_probe`), an incognito chat's build
+(``collect(recorded=False)``), an incognito ``memory_recall``, an agent's
+own ``memory_recall`` in a mode other than auto, and three reads that are not
+builds: an agent's own ``learn_list`` page that lists a keyed lesson, a
+pinned memory send that carries a lesson whole and a lesson trigger's notice
+that was delivered. A stamp is the
+store name and a UTC instant, no lesson and no session; it is written only while
+``memory.dream`` is ``propose``, at most once per store every
+``UNRECEIPTED_EVERY_SECS``. Dreaming reads it (:func:`unreceipted_at`) as
+receipts that cannot prove a lesson unused.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import threading
+import time
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Final
@@ -79,11 +95,20 @@ LESSON_FOLD: Final = "lesson_fold"
 INJECT_LESSONS_PER_TURN: Final = "inject_lessons_per_turn"
 #: Bump when what an :data:`INJECT_LESSONS_PER_TURN` field means changes.
 INJECT_LESSONS_PER_TURN_POLICY: Final = 1
+#: ``memory.lesson_topic_index`` under ``shadow``: the index ``enforce`` would add
+#: after the rule block, as its ``chars`` and its ``topics`` (each topic's ``id``,
+#: rule ``count`` and hashed ``members``, :func:`kiro_crew.memory_lesson_topic_index.member_tag`).
+LESSON_TOPIC_INDEX: Final = "lesson_topic_index"
 
 #: The blocks a line always names, recorded with :func:`record`.
 _BLOCK_KINDS: Final[tuple[str, ...]] = (LESSONS, FINDINGS, TURN_LESSONS)
 #: Stage fields, recorded with :func:`record_stage` and named only when recorded.
-STAGE_KINDS: Final[tuple[str, ...]] = (RULE_AUTHORITY_ORDER, LESSON_FOLD, INJECT_LESSONS_PER_TURN)
+STAGE_KINDS: Final[tuple[str, ...]] = (
+    RULE_AUTHORITY_ORDER,
+    LESSON_FOLD,
+    INJECT_LESSONS_PER_TURN,
+    LESSON_TOPIC_INDEX,
+)
 
 #: Every name a record is keyed by.
 KINDS: Final[tuple[str, ...]] = _BLOCK_KINDS + STAGE_KINDS
@@ -104,7 +129,7 @@ _CONTROL_BLOCK: Final[dict[str, str]] = {
 
 #: Stage fields whose day counter also counts lines by memory store, for a report
 #: that reads its days from the counters rather than from the capped samples.
-_STORE_COUNTED_KINDS: Final[tuple[str, ...]] = (INJECT_LESSONS_PER_TURN,)
+_STORE_COUNTED_KINDS: Final[tuple[str, ...]] = (INJECT_LESSONS_PER_TURN, LESSON_TOPIC_INDEX)
 
 #: The budgeted tiers, whose line also states how many rows the budget cut.
 _COUNTED_KINDS: Final[tuple[str, ...]] = (LESSONS, FINDINGS)
@@ -118,18 +143,123 @@ _SINK: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
 )
 
 
+#: Private sink keys, outside :data:`KINDS` so no line or reader sees them: a
+#: collection whose receipt will not be written, and a build's own probe sink.
+_UNRECORDED: Final = "_unrecorded"
+_PROBE: Final = "_probe"
+
+
 @contextmanager
-def collect() -> Iterator[dict[str, dict[str, Any]]]:
+def collect(*, recorded: bool = True) -> Iterator[dict[str, dict[str, Any]]]:
     """Gather every tier rendered while the block runs, keyed by kind.
 
     The yielded mapping is filled in place; read it after the block exits.
+    *recorded* is ``False`` when no receipt line will be written for it (an
+    incognito session), so a build that serves lessons inside it stamps
+    :func:`stamp_unreceipted`.
     """
-    sink: dict[str, dict[str, Any]] = {}
+    sink: dict[str, dict[str, Any]] = {} if recorded else {_UNRECORDED: {}}
     token = _SINK.set(sink)
     try:
         yield sink
     finally:
         _SINK.reset(token)
+
+
+def open_probe() -> Token[dict[str, dict[str, Any]] | None] | None:
+    """Open a probe sink for a build no collection surrounds; ``None`` when one does.
+
+    Pass the result to :func:`close_probe`. The probe gathers the build's tiers
+    only so :func:`note_served_without_receipt` can tell whether it served lessons.
+    """
+    if _SINK.get() is not None:
+        return None
+    return _SINK.set({_PROBE: {}})
+
+
+def close_probe(token: Token[dict[str, dict[str, Any]] | None] | None) -> None:
+    """Close the probe :func:`open_probe` opened; a no-op for ``None``."""
+    if token is not None:
+        _SINK.reset(token)
+
+
+def note_served_without_receipt(store: str | None) -> None:
+    """Stamp *store* when this build served lessons that no receipt will name.
+
+    That is a build under :func:`open_probe` or inside ``collect(recorded=False)``
+    whose lesson, experience or per-turn block named a row. Never raises.
+    """
+    sink = _SINK.get()
+    if sink is None or (_PROBE not in sink and _UNRECORDED not in sink):
+        return
+    if any((sink.get(kind) or {}).get("ids") for kind in _BLOCK_KINDS):
+        stamp_unreceipted(store)
+
+
+_UNRECEIPTED_DIR: Final = "unreceipted"
+#: At most one :func:`stamp_unreceipted` attempt per store this often.
+UNRECEIPTED_EVERY_SECS: Final = 600
+#: Monotonic time of each store's last stamp attempt in this process.
+_UNRECEIPTED_LAST: dict[str, float] = {}
+
+
+def stamp_unreceipted(store: str | None) -> None:
+    """Record that *store* served lessons no receipt names, as of now. Never raises.
+
+    Writes the UTC instant to the store's own file under ``unreceipted/`` beside the
+    shards (:func:`_unreceipted_path`), only while ``memory.dream`` is ``propose``,
+    at most once per store every :data:`UNRECEIPTED_EVERY_SECS`. One file per store,
+    replaced atomically, so two processes stamping different stores never drop each
+    other's stamp. A skipped stamp leaves the previous one at most that much older,
+    so a hold can end up to that much early against a 30-day span.
+    """
+    name = store or "default"
+    try:
+        from kiro_crew.memory_dream import MODE_PROPOSE, configured_mode
+
+        # Read first, so a build while Dreaming is off never uses up the window.
+        if configured_mode() != MODE_PROPOSE:
+            return
+        tick = time.monotonic()
+        with _STAGE_LOG_LOCK:
+            last = _UNRECEIPTED_LAST.get(name)
+            if last is not None and tick - last < UNRECEIPTED_EVERY_SECS:
+                return
+            _UNRECEIPTED_LAST[name] = tick
+        from kiro_crew.atomic_write import atomic_write
+
+        path = _unreceipted_path(_receipt_dir(), name)
+        if not path.parent.exists():
+            mkdirs_owner_only(path.parent)
+        atomic_write(path, datetime.now(timezone.utc).isoformat(), mode=0o600)
+    except Exception:  # noqa: BLE001 -- an observation must never fail the turn
+        logger.debug("injection receipt: could not stamp %s as unreceipted", name, exc_info=True)
+
+
+def _unreceipted_path(receipt_dir: Path, store: str) -> Path:
+    """The stamp file of *store*: its name when that is a plain file name, else a hash."""
+    plain = store.replace("-", "").replace("_", "").replace(".", "").isalnum()
+    stem = (
+        store
+        if plain and not store.startswith(".")
+        else ("h-" + hashlib.sha256(store.encode("utf-8")).hexdigest()[:24])
+    )
+    return receipt_dir / _UNRECEIPTED_DIR / stem
+
+
+def unreceipted_at(receipt_dir: Path, store: str | None) -> datetime | None:
+    """*store*'s last :func:`stamp_unreceipted` instant in *receipt_dir*, or ``None``.
+
+    ``None`` when the store has no stamp. Raises :class:`OSError` or
+    :class:`ValueError` when its file exists but cannot be read as an instant, so
+    the caller can treat it as unknown.
+    """
+    try:
+        text = _unreceipted_path(receipt_dir, store or "default").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    at = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 def replay(records: dict[str, dict[str, Any]]) -> None:
@@ -249,6 +379,41 @@ def _count_field(raw: object) -> int:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
 
 
+#: Most topics, and most member tags over all topics, one topic-index field keeps.
+_TOPICS_CAP: Final = 64
+_TOPIC_MEMBERS_CAP: Final = 1500
+#: Longest topic id or member tag kept.
+_TAG_CHARS: Final = 16
+
+
+def _topic_list(raw: object) -> list[dict[str, Any]]:
+    """Topic entries with only ``id``, ``count`` and ``members`` tags, never any text."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    room = _TOPIC_MEMBERS_CAP
+    for item in raw[:_TOPICS_CAP]:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+            continue
+        members = [m[:_TAG_CHARS] for m in _str_list(item.get("members")) if m][: max(room, 0)]
+        room -= len(members)
+        out.append(
+            {
+                "id": item["id"][:_TAG_CHARS],
+                "count": _count_field(item.get("count")),
+                "members": members,
+            }
+        )
+    return out
+
+
+def _added_count(entry: dict[str, Any]) -> int:
+    """How many lessons a stage field would add: its ``would_add`` keys, or its indexed rules."""
+    return len(entry.get("would_add") or ()) + sum(
+        _count_field(t.get("count")) for t in entry.get("topics") or () if isinstance(t, dict)
+    )
+
+
 def _stage_from(stage: dict[str, Any]) -> dict[str, Any]:
     """A stored or replayed stage field, rebuilt from only the fields it may carry."""
     return _stage_entry(
@@ -259,6 +424,7 @@ def _stage_from(stage: dict[str, Any]) -> dict[str, Any]:
         _pair_list(stage.get("pairs")) if "pairs" in stage else None,
         chars=_count_field(stage.get("chars")) if "chars" in stage else None,
         lessons=_lesson_list(stage.get("lessons")) if "lessons" in stage else None,
+        topics=_topic_list(stage.get("topics")) if "topics" in stage else None,
     )
 
 
@@ -271,6 +437,7 @@ def _stage_entry(
     *,
     chars: int | None = None,
     lessons: list[dict[str, str]] | None = None,
+    topics: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "mode": mode if isinstance(mode, str) else "",
@@ -287,6 +454,9 @@ def _stage_entry(
         entry["chars"] = chars
     if lessons is not None:
         entry["lessons"] = lessons
+    # And only the topic-index stage names its topics.
+    if topics is not None:
+        entry["topics"] = topics
     return entry
 
 
@@ -300,6 +470,7 @@ def record_stage(
     pairs: Iterable[tuple[str, str]] | None = None,
     chars: int | None = None,
     lessons: Iterable[dict[str, str]] | None = None,
+    topics: Iterable[dict[str, Any]] | None = None,
 ) -> None:
     """Record what stage *kind*'s new policy would change in this composition.
 
@@ -307,7 +478,8 @@ def record_stage(
     into or take out of the block the prompt carries. *pairs*, for a stage that
     groups rows, are ``(kept key, folded key)`` pairs. *chars* and *lessons*, for a
     stage that would add a block, are its size and each added lesson's
-    ``key``, ``tier``, ``source`` and ``created_at``. Like :func:`record`, a later
+    ``key``, ``tier``, ``source`` and ``created_at``. *topics*, for the topic
+    index, are each topic's ``id``, ``count`` and hashed ``members``. Like :func:`record`, a later
     record replaces an earlier one and a call outside a collection is a no-op.
     """
     if kind not in STAGE_KINDS:
@@ -328,6 +500,7 @@ def record_stage(
         _pair_list(list(pairs)) if pairs is not None else None,
         chars=_count_field(chars) if chars is not None else None,
         lessons=_lesson_list(list(lessons)) if lessons is not None else None,
+        topics=_topic_list(list(topics)) if topics is not None else None,
     )
 
 
@@ -391,14 +564,18 @@ def build_outcome_line(
     session_key: str,
     store: str,
     ids: Iterable[object],
+    lessons: int = 0,
+    fact_ranks: Iterable[int] = (),
     now: datetime | None = None,
 ) -> dict[str, Any] | None:
     """One outcome line for :func:`schedule_write`, or ``None`` when it names no key.
 
     The line carries the session's tag (:func:`kiro_crew.memory_shadow_trace.session_tag`),
     never its key, and at most ``OUTCOME_IDS_CAP`` memory keys, never a query or a
-    rule. The caller writes one only while a memory stage is on and never for an
-    incognito or temporary session.
+    rule. A ``recall`` line also carries *lessons*, how many of its leading keys
+    are lessons, and *fact_ranks*, each remaining fact key's position in the
+    delivered facts block, so the report can rank each key within its own block. The caller writes one only
+    while a memory stage is on and never for an incognito or temporary session.
     """
     if kind not in OUTCOME_KINDS:
         raise ValueError(f"unknown outcome kind {kind!r}")
@@ -406,16 +583,19 @@ def build_outcome_line(
     if not keys:
         return None
     stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    keys = keys[: _trace.OUTCOME_IDS_CAP]
+    field: dict[str, Any] = {"mode": "trace", "policy": _trace.TRACE_VERSION, "ids": keys}
+    if kind == RECALL:
+        field["lessons"] = min(max(lessons, 0), len(keys))
+        ranks = [r for r in fact_ranks if isinstance(r, int) and not isinstance(r, bool)]
+        if len(ranks) == len(keys) - field["lessons"]:
+            field["fact_ranks"] = ranks
     return {
         "ts": stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
         "sk": _trace.session_tag(session_key),
         "phase": kind,
         "memory_store": store or "",
-        kind: {
-            "mode": "trace",
-            "policy": _trace.TRACE_VERSION,
-            "ids": keys[: _trace.OUTCOME_IDS_CAP],
-        },
+        kind: field,
     }
 
 
@@ -490,8 +670,14 @@ def _cap_stage_fields(line: dict[str, Any], now: datetime) -> dict[str, Any]:
         by_kind = _as_dict(counts.get(day))
         by_mode = _as_dict(by_kind.get(kind))
         tally = _as_dict(by_mode.get(str(entry.get("mode"))))
-        lists = ("ids",) if kind in OUTCOME_KINDS else ("would_add", "would_drop")
-        for name, n in (("lines", 1), *((k, len(entry.get(k) or ())) for k in lists)):
+        if kind in OUTCOME_KINDS:
+            sizes = [("ids", len(entry.get("ids") or ()))]
+        else:
+            sizes = [
+                ("would_add", _added_count(entry)),
+                ("would_drop", len(entry.get("would_drop") or ())),
+            ]
+        for name, n in (("lines", 1), *sizes):
             tally[name] = _caps._count(tally.get(name)) + n
         if kind in _STORE_COUNTED_KINDS:
             # Per store too, so a store's report counts only its own days and
@@ -499,9 +685,7 @@ def _cap_stage_fields(line: dict[str, Any], now: datetime) -> dict[str, Any]:
             stores = _as_dict(tally.get("stores"))
             store = _as_dict(stores.get(str(line.get("memory_store") or "default")))
             store["lines"] = _caps._count(store.get("lines")) + 1
-            store["would_add"] = _caps._count(store.get("would_add")) + len(
-                entry.get("would_add") or ()
-            )
+            store["would_add"] = _caps._count(store.get("would_add")) + _added_count(entry)
             stores[str(line.get("memory_store") or "default")] = store
             tally["stores"] = stores
         by_mode[str(entry.get("mode"))] = tally
@@ -510,9 +694,14 @@ def _cap_stage_fields(line: dict[str, Any], now: datetime) -> dict[str, Any]:
         stage = _as_dict(stages.get(kind))
         raw_start = stage.get("started_at")
         started = _caps._parse_instant(raw_start) if isinstance(raw_start, str) else None
-        if stage.get("policy") != entry.get("policy") or started is None:
+        # The shadow report scores the store-counted stages only on samples of the
+        # current trace version, so a new trace version restarts their window too.
+        retraced = kind in _STORE_COUNTED_KINDS and stage.get("trace") != _trace.TRACE_VERSION
+        if stage.get("policy") != entry.get("policy") or started is None or retraced:
             started = now
             stage = {"policy": entry.get("policy"), "started_at": now.isoformat()}
+            if kind in _STORE_COUNTED_KINDS:
+                stage["trace"] = _trace.TRACE_VERSION
         # ``{day: [lines, bytes]}`` of fields written under this policy version.
         samples = _as_dict(stage.get("samples"))
         if kind in OUTCOME_KINDS:

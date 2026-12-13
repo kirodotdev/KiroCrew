@@ -17,7 +17,7 @@
         "resume": {}
       }
     },
-    "agent_version": "1.19.1",
+    "agent_version": "1.19.6",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -78,7 +78,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      6754,
+      6774,
       16384
     ],
     "usage_cost": 0.0
@@ -87,7 +87,7 @@
     "frame": "response",
     "id": 3,
     "prompt_tokens": [
-      6737,
+      6757,
       2,
       17,
       0

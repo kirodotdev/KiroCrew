@@ -5,6 +5,7 @@ import { SourceBadge } from './ui'
 import { forwardRef, type ForwardedRef } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { forwardUiLocation } from '../uiLocations/uiLocation'
+import { cn } from '../lib/utils'
 
 /**
  * Thin Radix Select wrapper with the retired StyledSelect's props shape.
@@ -48,6 +49,16 @@ export interface SimpleSelectProps {
   /** Decorative identity icons in option order. Text labels remain the accessible
    * names and typeahead values. Touch keeps the native list plus the selected icon. */
   optionIcons?: React.ReactNode[]
+  /** Muted text after a row's label in the open list (same order as `options`),
+   *  e.g. a key that tells two rows with the same label apart; leave an entry
+   *  undefined for a row with nothing to add. The native list appends it after
+   *  a space, since an `<option>` holds plain text only. */
+  optionNotes?: (string | undefined)[]
+  /** A second line under a row's label in the open list, in muted smaller text
+   *  (same order as `options`); undefined for a row with none. Rows with icons
+   *  only. The native list appends it after " — ". It joins the row's text, so
+   *  a screen reader reads it after the label, once. */
+  optionSublines?: (string | undefined)[]
   value: string
   onChange: (value: string) => void
   /** Optional action at top of dropdown (e.g. "+ New workspace…"). Fires onSelect instead of onChange. */
@@ -131,7 +142,7 @@ export interface SimpleSelectProps {
   'data-ui-location'?: string
 }
 
-const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, triggerContent, variant, truncateLabels, optionBadges, disabled, busy, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
+const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, optionIcons, optionNotes, optionSublines, value, onChange, action, clearLabel, triggerFallback, labelsInListOnly, triggerContent, variant, truncateLabels, optionBadges, disabled, busy, style, id, className, contentClassName, 'aria-label': ariaLabel, 'aria-describedby': ariaDescribedBy, title, 'data-ui-location': uiLocationId }: SimpleSelectProps, forwardedRef: ForwardedRef<HTMLElement>) {
   const isTouch = useIsTouchDevice()
   // While busy the control refuses picks but stays focusable, so native
   // `disabled` is dropped; the refusal is carried by the `aria-*` attributes and
@@ -152,7 +163,8 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
   const selectable = (v: string) => options.includes(v) || (v === '' && emptySelectable)
   const label = (opt: string, i: number) => {
     if (opt === '') return clearLabel ?? optionLabels?.[i] ?? '—'
-    const base = optionLabels?.[i] ?? opt
+    const note = optionNotes?.[i]
+    const base = note ? `${optionLabels?.[i] ?? opt} ${note}` : optionLabels?.[i] ?? opt
     // A badge cannot render as text, so spell the same fact out for the paths
     // that only take a string: the native list and the collapsed trigger.
     const badge = optionBadges?.[i]
@@ -166,6 +178,7 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
     // the browser would silently display the FIRST option and the row would read
     // as if that were the saved setting.
     const unmatched = !selectable(value)
+    const overlay = triggerContent !== undefined && value !== '' && selectable(value)
     const control = (
       <NativeSelect
         id={id}
@@ -179,8 +192,10 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
         // `style` lands on the WRAPPER on both paths. It is layout intent (a flex
         // basis, a min-width), and on this path the `<select>` is `w-full` inside
         // the wrapper — a flex rule placed on it is simply inert.
-        wrapperStyle={selectedIcon ? { flex: '1 1 0', minWidth: 0 } : style}
-        className={className}
+        // Over a custom face the select fills the face's whole box, so every line
+        // of a face that wraps opens the list; a one-line face keeps the caller's height.
+        wrapperStyle={overlay ? { height: '100%' } : selectedIcon ? { flex: '1 1 0', minWidth: 0 } : style}
+        className={overlay ? cn(className, 'h-full') : className}
         busy={busy}
         value={toRadix(value)}
         onChange={e => {
@@ -207,16 +222,16 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
           <NativeSelectOption value={EMPTY_VALUE_SENTINEL}>{clearLabel}</NativeSelectOption>
         )}
         {options.map((opt, i) => (
-          <NativeSelectOption key={opt} value={toRadix(opt)}>{label(opt, i)}</NativeSelectOption>
+          <NativeSelectOption key={opt} value={toRadix(opt)}>{optionSublines?.[i] ? `${label(opt, i)} — ${optionSublines[i]}` : label(opt, i)}</NativeSelectOption>
         ))}
       </NativeSelect>
     )
     // A native select can only show its option text, so the caller's trigger content
     // is drawn under a transparent select that still takes the tap and opens the OS list.
-    if (triggerContent !== undefined && value !== '' && selectable(value)) {
+    if (overlay) {
       return <div style={style} className="relative min-w-0">
         <div aria-hidden="true" className="pointer-events-none flex min-w-0 items-center gap-1 px-1 text-[15px] font-semibold leading-5">{triggerContent}<ChevronDown className="lucide-inline shrink-0 text-muted" /></div>
-        <div className="absolute inset-0 opacity-0">{control}</div>
+        <div data-testid="simple-select-overlay" className="absolute inset-0 opacity-0">{control}</div>
       </div>
     }
     return selectedIcon ? <div style={style} className="flex min-w-0 items-center gap-2"><span aria-hidden="true" className="shrink-0">{selectedIcon}</span>{control}</div> : control
@@ -286,7 +301,15 @@ const SimpleSelect = forwardRef(function SimpleSelect({ options, optionLabels, o
                 ) : icon ? (
                   <span className="flex min-w-0 items-center gap-2">
                     <span aria-hidden="true" className="shrink-0">{icon}</span>
-                    <span className="min-w-0 truncate" title={label(opt, i)}>{label(opt, i)}</span>
+                    {optionSublines?.[i] ? (
+                      <span className="min-w-0">
+                        <span className="block truncate" title={label(opt, i)}>{optionNotes?.[i] ? <>{optionLabels?.[i] ?? opt} <span className="text-muted">{optionNotes[i]}</span></> : label(opt, i)}</span>
+                        {/* The space keeps the label and the line two words in the row's accessible name. */}
+                        {' '}<span data-option-subline className="block truncate text-[11px] leading-4 text-muted">{optionSublines[i]}</span>
+                      </span>
+                    ) : (
+                      <span className="min-w-0 truncate" title={label(opt, i)}>{optionNotes?.[i] ? <>{optionLabels?.[i] ?? opt} <span className="text-muted">{optionNotes[i]}</span></> : label(opt, i)}</span>
+                    )}
                   </span>
                 ) : truncateLabels ? (
                   <span className="block truncate" title={label(opt, i)}>{label(opt, i)}</span>

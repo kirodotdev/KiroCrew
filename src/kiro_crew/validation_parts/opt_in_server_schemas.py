@@ -324,8 +324,22 @@ WORK_LEDGER_RECORD_SCHEMA: ToolSchema = ToolSchema(
         FieldSpec("pick_why", str, max_len=WORK_ASK_OUTCOME_CHARS),
         # ``retire``: only a conductor's reasons; ``crew_unreachable`` is the hub's.
         FieldSpec("reason", str, allowed=frozenset(WORK_CONDUCTOR_RETIRE_REASONS)),
+        # When the patrol rechecks a ``pending`` verdict. The pairing is checked below;
+        # whether it parses, is in the future and within a day is the store's check.
+        FieldSpec("pending_wake_at", str, max_len=40),
     ],
+    custom_validator=lambda cleaned: _validate_work_record(cleaned),
 )
+
+
+def _validate_work_record(cleaned: dict[str, Any]) -> None:
+    """``pending_wake_at`` asks for a recheck, so it rides only on a ``pending`` verdict."""
+    if cleaned.get("pending_wake_at") is not None and (
+        cleaned.get("action") != "verdict" or cleaned.get("verdict") != "pending"
+    ):
+        raise ValidationError(
+            "pending_wake_at", "is allowed only with action verdict and verdict pending"
+        )
 
 
 def _validate_work_report(cleaned: dict[str, Any]) -> None:
@@ -791,7 +805,10 @@ MCP_MATE_SCHEMAS: dict[str, ToolSchema] = {
     ),
     "save_notes": ToolSchema(
         tool_name="save_notes",
-        fields=[FieldSpec("text", str, required=True, max_len=_goals.NOTES_MAX_CHARS)],
+        # Not ``required=True``: a required string refuses one that sanitizes to
+        # nothing, and an empty text is how the notes are cleared. The server
+        # refuses a call without the key (``mcp_mate._call_tool_inner``).
+        fields=[FieldSpec("text", str, max_len=_goals.NOTES_MAX_CHARS)],
     ),
     "memory_list": ToolSchema(
         tool_name="memory_list",

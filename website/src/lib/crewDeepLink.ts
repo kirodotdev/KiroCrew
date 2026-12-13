@@ -179,7 +179,7 @@ export function useCrewDeepLink(): (path: string) => boolean {
 }
 
 /** The query params of a crew link route. */
-const CREW_LINK_PARAMS = ['crew', 'crewSid', 'crewError']
+export const CREW_LINK_PARAMS = ['crew', 'crewSid', 'crewError']
 
 /**
  * Drop from `next` each crew link param the live address no longer carries.
@@ -265,8 +265,10 @@ export function useDeliverPendingPaneSlot(
       const message = pending.member !== undefined
         ? { type: PANE_OPEN_MEMBER_TYPE, v: 1, name: pending.member }
         : { type: PANE_OPEN_SLOT_TYPE, v: 1, key: pending.key }
-      // The pane's exact loopback origin, never '*', like the host model.
-      target.postMessage(message, paneOriginFor(w.port))
+      // The pane's exact loopback origin, never '*', like the host model. A
+      // relayed pane is an opaque origin with no tuple origin to name, so it is
+      // posted '*' -- to this one frame's own window, never a broadcast.
+      target.postMessage(message, w.relayCapability ? '*' : paneOriginFor(w.port))
     } catch {
       return // frame mid-navigation: its next ready retries
     }
@@ -288,7 +290,7 @@ export function usePaneOpenSlot(nav: Nav) {
       if (d?.v !== 1) return
       const deps = {
         navigate: navRef.current.navigate,
-        switchSlot: (key: string) => { dispatch(switchSlot({ key, announceOnMissing: true })) },
+        switchSlot: (key: string) => { dispatch(switchSlot({ key, announceOnMissing: true, pick: true })) },
         mayLeave: navRef.current.mayLeave,
       }
       if (d.type === PANE_OPEN_MEMBER_TYPE && isPaneMemberName(d.name)) {

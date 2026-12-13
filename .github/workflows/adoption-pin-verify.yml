@@ -1,0 +1,246 @@
+# Re-checks every row of src/kiro_crew/apps/adoption-pins.json with
+# `scripts/adoption_pin.py verify`: each pinned app repository is cloned at its
+# commit and its codeload archive downloaded, both trees are hashed and compared
+# with the row, and the gateway's own adoption checks, the App Kit seam level and
+# every frozen `deletedCopy` are run again; a row with a `deletedCopy` is also held
+# to E3's version check against this checkout's own version. A row goes stale
+# without its own file changing: a new grant family or seam level in core moves
+# what the tool expects of a row nobody touched. Nothing else runs the tool, so a stale row surfaced
+# only when someone re-ran it by hand.
+#
+# ADVISORY. This workflow is in neither of pr-readiness.yml's lists, so a red run
+# holds no merge and readiness never waits for it; it is not a required check.
+# test/test_adoption_pin_verify_workflow.py pins that absence.
+#
+# Two paths:
+# * pull_request, only when a change touches the table, the tool or the core
+#   modules whose answers it compares the rows with, or this file. Read-only
+#   token, no secret, so a fork's pull request runs it the same way.
+# * a daily schedule on main (and workflow_dispatch). There nobody watches the
+#   run, so `track` keeps ONE open issue while main is red: it opens it, or
+#   comments on it with the failing rows and the run link, and closes it with a
+#   comment on the first green run. Only that job holds `issues: write`, and it
+#   writes only when the run is on refs/heads/main: a dispatch on any other ref
+#   logs the decision and the body it would post, and files nothing.
+#
+# The network the tool reaches is the pinned app repositories only: github.com
+# for the clone and codeload.github.com for the archive, both anonymous (the
+# tool clones under `anonymous_git_env`, and the checkout keeps no credential).
+name: Adoption Pin Verify
+
+on:
+  pull_request:
+    paths:
+      - "src/kiro_crew/apps/adoption-pins.json"
+      - "scripts/adoption_pin.py"
+      - "src/kiro_crew/apps/point_grants.py"
+      - "src/kiro_crew/apps/backend_sdk/__init__.py"
+      - "src/kiro_crew/apps/audit_sdk.py"
+      - "src/kiro_crew/apps/agent_mcp_policy_entry.py"
+      - "src/kiro_crew/apps/app_sdk_level.py"
+      - "src/kiro_crew/apps/version.py"
+      - "src/kiro_crew/apps/builtin_adoption_*.py"
+      - ".github/workflows/adoption-pin-verify.yml"
+  schedule:
+    - cron: "41 9 * * *" # daily 09:41 UTC
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+# A newer push supersedes a pull request's run. On main one run at a time, the
+# one in progress never cancelled: two runs side by side would both find no open
+# issue and both file one.
+concurrency:
+  group: adoption-pin-verify-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: Re-check the shipped adoption pins
+    # The larger-runner group upstream; a fork running this in its own
+    # repository cannot reach an organization group, so it takes the hosted image.
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # A full-history checkout, the install, and about twenty shallow clones and
+    # archive downloads.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: verify re-derives each `deletedCopy` from the parent
+          # of the commit that deleted the wheel copy, which a shallow clone lacks.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+
+      - name: Install the backend
+        run: uv pip install --system -e .
+
+      - name: Re-check every row
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          # No errexit: the exit status is read after the summary is written.
+          set -u +e
+          out="$RUNNER_TEMP/adoption-pin-verify"
+          mkdir -p "$out"
+          # `verify` prints `<name>: ok` on stdout for a row that matches and
+          # everything else on stderr, so the log keeps both, in order.
+          python scripts/adoption_pin.py verify 2>&1 | tee "$out/verify.log"
+          rc="${PIPESTATUS[0]}"
+          {
+            echo "## adoption_pin.py verify exited $rc"
+            echo ""
+            echo '~~~text'
+            cat "$out/verify.log"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Keep the log for the tracking issue
+        if: ${{ always() && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: adoption-pin-verify-log
+          path: ${{ runner.temp }}/adoption-pin-verify/verify.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  track:
+    name: Track a red main in one issue
+    needs: verify
+    # Every non-pull-request run, red or green: a green one is what closes the issue.
+    if: ${{ always() && github.event_name != 'pull_request' }}
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    # 10 min for the step, plus the 20 min the gh wrapper may spend in total
+    # waiting out a spent API rate limit.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # A daily run that fails on a spent rate limit reports nothing for a day,
+      # so every `gh` call goes through the rate-limit-aware wrapper. Only the
+      # action is checked out; this job runs no repository code.
+      - name: Check out the gh wrapper action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions/gh-rate-limit
+
+      - name: Install rate-limit-aware gh
+        uses: ./.github/actions/gh-rate-limit
+        with:
+          max-wait: "1200"
+
+      # Missing when the verify job ended before its run step wrote one; the
+      # issue then says so instead of naming rows.
+      - name: Fetch the verify log
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: adoption-pin-verify-log
+          path: ${{ runner.temp }}/adoption-pin-verify
+
+      # always(): a red step above must not silence the report of a red main.
+      - name: Open, update or close the tracking issue
+        if: ${{ always() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          export TITLE="adoption_pin.py verify is failing on main"
+          label="adoption-pin-verify"
+          log="$RUNNER_TEMP/adoption-pin-verify/verify.log"
+          body="$RUNNER_TEMP/adoption-pin-verify-issue.md"
+          summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          # The open tracking issue: this label AND this exact title, read from the
+          # issues API by label, never from search (its index lags a create, and a
+          # title search is a phrase match). A failed read aborts the step rather
+          # than filing blind.
+          numbers="$(gh api --paginate "repos/$REPO/issues?state=open&labels=$label&per_page=100" \
+            --jq '.[] | select(.pull_request == null and .title == env.TITLE) | .number')"
+          open_issue="$(printf '%s\n' "$numbers" | sed -n 1p)"
+
+          case "$VERIFY_RESULT" in
+            success) action="$([ -n "$open_issue" ] && echo close || echo none)" ;;
+            # `cancelled` is also a verify job cut off by its timeout-minutes.
+            failure | cancelled) action="$([ -n "$open_issue" ] && echo comment || echo create)" ;;
+            *) action=none ;;
+          esac
+
+          if [ "$action" = comment ] || [ "$action" = create ]; then
+            if [ -s "$log" ]; then
+              passed="$(grep -c ': ok$' "$log" || true)"
+              failing="$(grep -v ': ok$' "$log" | head -c 50000 || true)"
+            else
+              passed=0
+              failing="(no log: the verify job ended before it wrote one)"
+            fi
+            {
+              if [ "$action" = comment ]; then echo "Still failing."; echo ""; fi
+              echo "\`scripts/adoption_pin.py verify\` did not pass on \`main\` at $SHA (verify job: \`$VERIFY_RESULT\`)."
+              echo ""
+              echo "Run: $RUN_URL"
+              echo ""
+              echo "Rows that passed: $passed. Every other line the tool printed, which names the failing row:"
+              echo ""
+              echo '~~~text'
+              printf '%s\n' "$failing"
+              echo '~~~'
+              echo ""
+              echo "The tool checks every row and does not stop at a failing one, so each failing row has its own line above, unless the verify job ended before the tool finished."
+              echo "This issue is closed by the first green run on \`main\`."
+              echo ""
+              echo "<sub>Filed by \`.github/workflows/adoption-pin-verify.yml\`.</sub>"
+            } > "$body"
+          fi
+
+          echo "verify job: $VERIFY_RESULT; open tracking issue: ${open_issue:-none}; action: $action"
+          if [ "$REF" != "refs/heads/main" ]; then
+            echo "::notice title=Issue filing is gated to main::This run is on $REF, so it files nothing. On main it would: $action${open_issue:+ #$open_issue}."
+            if [ -f "$body" ]; then
+              echo "----- the body it would post -----"
+              cat "$body"
+            fi
+            echo "Gated to main: would $action${open_issue:+ #$open_issue}." >> "$summary"
+            exit 0
+          fi
+
+          case "$action" in
+            create)
+              gh label create "$label" --repo "$REPO" --force \
+                --color B60205 \
+                --description "adoption_pin.py verify is red on main; filed by adoption-pin-verify.yml" \
+                >/dev/null \
+                || echo "::notice::Could not ensure the $label label (continuing); it may already exist or label writes may be refused."
+              gh issue create --repo "$REPO" --title "$TITLE" --label "$label" --body-file "$body"
+              ;;
+            comment)
+              gh issue comment "$open_issue" --repo "$REPO" --body-file "$body"
+              ;;
+            close)
+              gh issue close "$open_issue" --repo "$REPO" \
+                --comment "\`scripts/adoption_pin.py verify\` passes again on \`main\` at $SHA: $RUN_URL"
+              ;;
+            none)
+              echo "Nothing to file: verify is $VERIFY_RESULT and no tracking issue is open."
+              ;;
+          esac
+          echo "Tracking issue: $action${open_issue:+ #$open_issue}." >> "$summary"

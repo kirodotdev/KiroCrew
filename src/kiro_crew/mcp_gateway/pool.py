@@ -16,12 +16,11 @@ fields labeled "security boundary" are in that class and are not key
 dimensions: ``sandbox_mode``, ``autoapprove_set_hash``, ``approval_mode``
 and ``trust_all_tools``.
 
-* **The sandbox is not applied to a pooled backend at all.** ``gatewayd``
-  spawns backends outside any mount namespace by design (see the security
-  boundary note in ``backend.spawn_backend``); the per-session sandbox wraps
-  kiro-cli, not a gateway-spawned server. Two sessions configured for
-  different sandbox tiers therefore get processes confined identically --
-  partitioning them buys a second unsandboxed process, not a second sandbox.
+* **A pooled backend has one tier whatever the session's.** ``gatewayd``
+  spawns it in the global ``standard`` sandbox (see the security boundary note
+  in ``backend.spawn_backend``), and a session confined beyond that tier never
+  attaches to it (``session_confinement.uses_shared_backends``: its stubs run
+  each server per chat). Partitioning by tier would buy a second process confined the same.
 * **Approval is decided before a call reaches the gateway.** Tool visibility,
   the ``allowedTools`` grants (a verb a server's autoApprove keeps among them, as
   an entry of the agent's skill view: kiro-cli has no autoApprove field), the
@@ -173,7 +172,7 @@ READ_BUFFER_LIMIT_BYTES: int = (
 # limit) get their text content spilled to file and truncated inline.
 # Config-driven via ``mcp_gateway.response_spill_threshold_bytes`` / env var
 # ``KIROCREW_MCP_SPILL_THRESHOLD``.
-_DEFAULT_SPILL_THRESHOLD = 256 * 1024  # 256 KiB
+_DEFAULT_SPILL_THRESHOLD = 256 * 1024
 
 
 def _resolve_spill_threshold(*, read_config: bool = True) -> int:
@@ -195,9 +194,12 @@ def _resolve_spill_threshold(*, read_config: bool = True) -> int:
     if not read_config:
         return _DEFAULT_SPILL_THRESHOLD
     try:
-        from kiro_crew.config.loader import _raw_config
+        from kiro_crew.config.loader import _raw_config, config_local_path, read_merged_config_files
+        from kiro_crew.config.resolution import _deep_merge
 
-        cfg_val = (_raw_config().get("mcp_gateway") or {}).get("response_spill_threshold_bytes")
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(_raw_config(), read_merged_config_files(config_local_path()))
+        cfg_val = (merged.get("mcp_gateway") or {}).get("response_spill_threshold_bytes")
         if isinstance(cfg_val, int) and not isinstance(cfg_val, bool) and cfg_val >= 0:
             return cfg_val
     except Exception:

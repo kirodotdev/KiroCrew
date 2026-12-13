@@ -9,6 +9,8 @@ the launch started and never creates a second, checked here against a scripted
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 from test_cloud_handlers import FakeEngine, _body, _posix_host, _req, _state  # noqa: F401
 
@@ -16,6 +18,7 @@ from kiro_crew.cloud import launch_engine as le
 from kiro_crew.cloud import launch_job as lj
 from kiro_crew.cloud.aws import AWSError
 from kiro_crew.dashboard import handlers_cloud as hc
+from kiro_crew.dashboard.handlers_cloud_signin_skip import api_cloud_launch_signin_skip
 
 
 class ResumingEngine(FakeEngine):
@@ -90,6 +93,87 @@ async def test_a_resumed_skip_keeps_its_unconfirmed_cleanup_warning(tmp_path):
     [step] = [s for s in listed["steps"] if s["key"] == lj.STEP_SIGNIN]
     assert step["state"] == lj.STEP_SKIPPED
     assert lj.SKIP_ABORT_UNCONFIRMED_DETAIL in step["detail"]
+
+
+class RecordingEngine(ResumingEngine):
+    def __init__(self) -> None:
+        super().__init__()
+        self.signins = 0
+        self.torn_down: list = []
+
+    def begin_signin(self, *, instance_id, profile, region):
+        self.signins += 1
+        return super().begin_signin(instance_id=instance_id, profile=profile, region=region)
+
+    def teardown(self, *, tag, profile, region):
+        self.torn_down.append(tag)
+        return True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "stage"),
+    [
+        ("cancel", "provisioning"),
+        ("signin/skip", "provisioning"),
+        ("signin/skip", "code-showing"),
+        ("signin/skip", "signed-in"),
+    ],
+    ids=["cancel", "skip", "skip-with-code-showing", "skip-after-sign-in-ended"],
+)
+async def test_a_request_accepted_before_a_restart_survives_it(tmp_path, route, stage):
+    state = _state(tmp_path)
+    engine = RecordingEngine()
+    store = state.cloud_launch_store
+    job = store.create(profile="dev", region="us-east-1", size_key="light")
+    job.tag = "kc-resume1"
+    job.status = lj.AWAITING_SIGNIN if stage == "code-showing" else lj.RUNNING
+    job.step(lj.STEP_PREFLIGHT).state = lj.STEP_DONE
+    if stage == "provisioning":
+        job.step(lj.STEP_PROVISION).state = lj.STEP_ACTIVE
+    else:
+        job.instance_id = "i-0signin000000000"
+        job.step(lj.STEP_PROVISION).state = lj.STEP_DONE
+    if stage == "code-showing":
+        job.signin = lj.SigninPrompt(url="https://example.invalid/device", code="OLD-CODE")
+        job.step(lj.STEP_SIGNIN).state = lj.STEP_ACTIVE
+    if stage == "signed-in":
+        # The sign-in confirmed as the skip was accepted; the restart came during Connect.
+        lj.mark_signed_in(job)
+        job.step(lj.STEP_CONNECT).state = lj.STEP_ACTIVE
+    store.save(job)
+    # The worker driving the job: its events, and its own copy of the job, which it
+    # saves again (without the request) on its next progress line.
+    hc._register_cancel(state, job.id, threading.Event())
+    hc._register_skip(state, job.id, lj.SigninSkip())
+    route_handler = (
+        hc.api_cloud_launch_cancel if route == "cancel" else api_cloud_launch_signin_skip
+    )
+    path = f"/api/cloud/launch/{job.id}/{route}"
+    resp = await route_handler(_req("POST", path, state=state, match_info={"id": job.id}))
+    assert resp.status in (200, 202)
+    store.save(job)
+
+    # The restart, before that worker read its event.
+    restarted = _state(tmp_path)
+    restarted.cloud_launch_engine = engine
+    resp = await hc.api_cloud_launch_list(_req("GET", "/api/cloud/launch", state=restarted))
+
+    [listed] = _body(resp)["jobs"]
+    [signin] = [s for s in listed["steps"] if s["key"] == lj.STEP_SIGNIN]
+    if route == "cancel":
+        assert listed["status"] == lj.CANCELLED
+        assert engine.torn_down == ["kc-resume1"]
+        assert engine.resumed == []
+    elif stage == "signed-in":
+        assert listed["status"] == lj.DONE
+        assert listed["signin_skipped"] is False
+        assert listed["signin_detected"] is True
+    else:
+        assert listed["status"] == lj.DONE
+        assert listed["signin_skipped"] is True
+        assert engine.signins == 0
+        assert (lj.SKIP_ABORT_UNCONFIRMED_DETAIL in signin["detail"]) is (stage == "code-showing")
 
 
 @pytest.mark.asyncio

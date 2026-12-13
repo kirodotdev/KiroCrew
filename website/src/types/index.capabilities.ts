@@ -39,6 +39,9 @@ export interface MemoryStoreSummary {
   owner_member?: string
   /** The owner's validated avatar override; use owner_member as its exact seed. */
   owner_avatar?: unknown
+  /** The owner's `display_name` from config, read on every listing; `''` when
+   *  the bot has none or no such bot exists. Name a store with `storeDisplayName`. */
+  owner_display_name?: string
   memory_version?: number | null
   is_default: boolean
   /** `'v1'` is the shared schema every install starts on; `'crew'` is the
@@ -55,6 +58,8 @@ export interface MemoryStoreSummary {
   backup_count: number | null
   /** ISO-8601 UTC, or null when the store has never been backed up. */
   newest_backup: string | null
+  /** A memory provider replaces this store's own memory, so a copy into it is refused. */
+  provider_replaces?: boolean
 }
 
 /** One row of `GET /api/memory/retired` — an episode a semantic write superseded.
@@ -144,6 +149,9 @@ export interface Skill {
    *  SKILL.md path.  Empty list means no agent loads it via kiro-cli's
    *  native ``skill://`` loader (it may still load via Kiro Crew text-injection). */
   loaded_by_agents?: string[]
+  /** Other keys the catalog resolves to this row (a qualified `kiro-user/` spelling, or
+   *  the key of a duplicate row folded into it). Absent when there are none. */
+  aliases?: string[]
 }
 
 /** Response shape for GET /api/skills/budget — the control-plane cost data. */
@@ -179,7 +187,14 @@ export interface SkillBudgetResponse {
   index_budget_chars?: number
   index_listed?: number | null
   index_total?: number | null
+  /** Where the index allowance and the project always-on budget come from:
+   *  the security policy, the config, or the built-in default. Absent from an
+   *  older gateway. */
+  index_budget_source?: SkillAllowanceSource
+  project_always_budget_chars?: number
+  project_always_budget_source?: SkillAllowanceSource
 }
+export type SkillAllowanceSource = 'default' | 'config' | 'policy'
 
 /** A single entry in a skill folder's tree listing. */
 export interface SkillTreeEntry {
@@ -428,6 +443,12 @@ export interface McpTempRefusal {
  *  is kiro-cli's only, so signing in again here is what reaches them. */
 export type McpKasChatSignIn = 'chat' | 'again'
 
+/** A row's `harnessSignInUnused`: chats run on `backend`, a harness that does not
+ *  read the sign-in this row holds or offers (not KAS, and not Kiro CLI).
+ *  `crewSignIn`: that harness reaches MCP sign-in by Kiro Crew and this build can
+ *  turn it on, so the row links to that setting. */
+export type McpHarnessSignInUnused = { backend: string; crewSignIn: boolean }
+
 export interface McpServer {
   name: string; command: string; args?: string[]
   url?: string
@@ -438,6 +459,21 @@ export interface McpServer {
   /** The entry's own `oauth` block reaches no KAS engine: it names a client
    *  secret, or keeps nothing Crew sends. Absent means false. */
   oauthWithheld?: boolean
+  /** Where a remote server with a `clientId` gets its OAuth client secret: its own
+   *  config (`config`), the MCP sign-in vault (`vault`) or nowhere (`none`);
+   *  `unavailable` when no session would read a saved one, with the reason in
+   *  `clientSecretUnavailable`. Absent on rows with no client id. Never the value. */
+  clientSecret?: 'config' | 'vault' | 'none' | 'unavailable'
+  /** Why a `clientSecret: 'unavailable'` row offers no field: MCP sign-in saving
+   *  is off (`storage_off`). */
+  clientSecretUnavailable?: 'storage_off'
+  /** The server signs in with `client-credentials`, so it cannot connect without
+   *  a client secret. Absent means the client may be a public one that needs none. */
+  clientSecretRequired?: boolean
+  /** Which OAuth client (url, client id and issuer) a save or removal from the row
+   *  is for, a digest that is not secret; a request for a client the config has
+   *  since changed is refused. Present with `clientSecret`. */
+  clientSecretTarget?: string
   status: string; error?: string; tools?: string[]
   source: string; enabled: boolean; disabledTools?: string[]
   /** How status/tools were established: "handshake" (real spawn + tools/list)
@@ -477,6 +513,10 @@ export interface McpServer {
    *  OAuth whose sign-in a KAS chat would not use (see `McpKasChatSignIn`).
    *  Absent: no caveat. */
   kasChatSignIn?: McpKasChatSignIn
+  /** Set by the gateway only while chats run on a harness that does not use this
+   *  row's sign-in (see `McpHarnessSignInUnused`), on a row that asked for OAuth
+   *  whose sign-in Kiro Crew does not hold. Absent: no line. */
+  harnessSignInUnused?: McpHarnessSignInUnused
   /** Spec-declared temp keys the probe refused (path already redacted); the
    *  probe ran with the managed temp instead. Absent when nothing was refused. */
   tempRefusals?: McpTempRefusal[]
@@ -502,6 +542,10 @@ export interface McpServer {
    *  shared Kiro MCP config the IDE edits, or a provider global), so the row is
    *  inert here; a row disabled in both reads `shared`. `null` when enabled. */
   disabledIn?: 'shared' | 'kirocrew' | null
+  /** On a `kirocrew` row only: the list switched this server off while it ran and its
+   *  launch (command, arguments, env, URL) is unchanged since, so All on may turn it
+   *  back on. A registry install or custom add nobody switched on never has it. */
+  switchedOffWhileOn?: boolean
   /** The file to edit to re-enable a `shared` row, home collapsed to `~`, when
    *  the backend can name it; `null` when it cannot. */
   disabledInFile?: string | null
@@ -518,6 +562,12 @@ export interface McpServer {
    *  mounted into new sessions. Distinct from `enabled`, which is the user's own
    *  choice and is never overwritten by this. */
   probeFailing?: boolean
+  /** The error and time of this server's latest failed probe, from the same
+   *  record as `probeFailures`; absent once a probe passes. `lastErrorHint` is a
+   *  hint key when that error has a known shape (see `mcp_error_hint`). */
+  lastError?: string
+  lastFailedAt?: number
+  lastErrorHint?: 'command_not_found' | 'auth_rejected' | 'env_missing' | 'timeout' | ''
   /** Set when the latest default-agent rebuild left this server out of the
    *  agent, so its tools never reach a chat. `command` is the declared command
    *  that was not found. Absent when the server was mounted. */

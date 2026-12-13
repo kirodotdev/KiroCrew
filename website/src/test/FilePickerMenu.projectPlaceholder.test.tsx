@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useRef } from 'react'
 
@@ -7,6 +7,7 @@ const mockApi = vi.hoisted(() => ({ fileSearch: vi.fn() }))
 vi.mock('../api/client', () => ({ api: mockApi }))
 
 import FilePickerMenu from '../components/FilePickerMenu'
+import { pressMouse } from './mousePress'
 
 // A fixed mtime: the row's age text is not under test.
 const ROWS = [{ path: '/repo/src/main.ts', name: 'main.ts', size: 10, mtime: 1_700_000_000, kind: 'file' as const }]
@@ -47,7 +48,7 @@ describe('FilePickerMenu placeholder rows across a project change', () => {
     expect(screen.queryByRole('option')).toBeNull()
     release()
 
-    fireEvent.mouseDown(await screen.findByRole('option'))
+    pressMouse(await screen.findByRole('option'))
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ relativePath: 'main.ts' }))
   })
 

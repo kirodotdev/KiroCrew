@@ -78,6 +78,38 @@ async def test_a_note_does_not_clear_an_open_options_ask(tmp_path: Path) -> None
     assert after["has_options"] is True
 
 
+OFFER = "Waiting.\n[OPTIONS: Show the log]\n<!-- option-action:note=Wait for CI -->"
+
+
+@pytest.mark.asyncio
+async def test_a_note_chip_pick_answers_the_options_ask(tmp_path: Path) -> None:
+    state, slot = _slot(tmp_path, ("user", "check CI"), ("assistant", OFFER))
+    assert _row(slot)["has_options"] is True
+    async with _client(state) as client:
+        resp = await client.post(
+            "/api/chat/slots/s1/note",
+            json={"content": "Wait for CI", "optionAction": "note"},
+        )
+        assert resp.status == 200
+    after = _row(slot)
+    assert after["last_message"] == "Wait for CI"
+    assert after["has_options"] is False
+    assert list(after["options"]) == []
+
+
+def test_a_note_chip_pick_older_than_a_new_ask_leaves_that_ask_open(tmp_path: Path) -> None:
+    _, slot = _slot(tmp_path, ("assistant", OFFER))
+    slot.append(
+        "inject",
+        "Wait for CI",
+        "reconcile-note",
+        meta={"noteSession": "sess", "optionAction": "note"},
+    )
+    slot.append("user", "now what")
+    slot.append("assistant", "Next? [OPTIONS: Deploy | Hold]")
+    assert _row(slot)["has_options"] is True
+
+
 def test_a_note_restored_from_disk_still_counts(tmp_path: Path) -> None:
     """On disk the row keeps ``meta.noteSession`` but not its in-memory class."""
     _, slot = _slot(tmp_path, ("assistant", REPLY))

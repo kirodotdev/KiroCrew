@@ -10,7 +10,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import { requestSlotReveal } from '../store/chatSlice'
 import { ThemeProvider } from '../hooks/useTheme'
@@ -136,6 +137,7 @@ function renderSidebar({
   onOpenPeerSession,
   warmInstances = false,
   initialPath,
+  probe,
 }: {
   onOpenPeerSession?: (instanceId: string, key: string) => void
   activeSlot?: string
@@ -159,6 +161,8 @@ function renderSidebar({
   onOpenSlotInNewTab?: (key: string, opts?: { background?: boolean }) => void
   /** Router location, for the top-level /embed/* layouts that mount no top bar. */
   initialPath?: string
+  /** Rendered beside the sidebar, in the same tree and commit. */
+  probe?: ReactNode
 } = {}) {
   // LIVE slots carry the ISO ladder, same as a remote row — that is what lets the
   // two interleave. The remote row's last activity sits between these two.
@@ -224,6 +228,7 @@ function renderSidebar({
               onOpenSlotInNewTab={onOpenSlotInNewTab}
               onOpenPeerSession={onOpenPeerSession}
             />
+            {probe}
           </MemoryRouter>
         </ThemeProvider>
       </Provider>
@@ -787,7 +792,26 @@ describe('ChatSidebar – remote crew sessions in the live list', () => {
     expect(screen.queryByTestId('remote-crew-names-error')).toBeNull()
   })
 
-  it('reports an owner-only 403 in an embedded pane, since only instances_disabled is routine', async () => {
+  it('stays quiet in an embedded pane on an owner_only refusal, as the top bar does', async () => {
+    vi.mocked(isEmbeddedPane).mockReturnValue(true)
+    listInstancesMock.mockRejectedValue(new ApiError(
+      403, 'owner authorization required',
+      JSON.stringify({ error: 'owner authorization required', code: 'owner_only' }),
+    ))
+    // Nothing on screen differs while the read is out, so a second reader of the
+    // key says when the refusal has landed; it renders in the sidebar's commit.
+    function ListStatus() {
+      const { status } = useQuery({ queryKey: ['instances'], queryFn: () => api.listInstances() })
+      return <output data-testid="list-status">{status}</output>
+    }
+    const { container } = renderSidebar({ localNewerRemoteExecutor: 'inst-a', probe: <ListStatus /> })
+
+    await waitFor(() => expect(screen.getByTestId('list-status')).toHaveTextContent('error'))
+    expect(chipOfRemoteExecutedRow(container)).toHaveTextContent('inst-a')
+    expect(screen.queryByTestId('remote-crew-names-error')).toBeNull()
+  })
+
+  it('reports a codeless 403 in an embedded pane, since only instances_disabled and owner_only are routine', async () => {
     vi.mocked(isEmbeddedPane).mockReturnValue(true)
     listInstancesMock.mockRejectedValue(new ApiError(
       403, 'non-owner identity rejected',

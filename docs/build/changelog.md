@@ -134,3 +134,36 @@ for.
 
 Accounting for a commit does not mean writing it up. The budget above decides what
 survives, and the rest is a deliberate, recorded cut.
+
+## Review the prose before anyone else reads it
+
+A section can meet every rule above and still go unread: wordy, the headline buried, or
+phrased like generated text. The GitHub Release body is rendered from it, so before the
+release PR asks for review the section passes at least three rounds of adversarial
+review.
+
+- **The reviewer is a different model family from the author.** Pin GPT 6.2 Astra
+  (`gpt-6.2-astra`). When the account does not serve it, use the newest served `gpt-6.`
+  model and say so in the verdict. When no GPT model is served, the section is
+  unreviewed: say that in the release PR body rather than reviewing on the author's own
+  model.
+- **Each round is a fresh, read-only reviewer** that sees only the section and the rules
+  in this doc. It reads as a busy user would, once, and marks each finding BLOCK (a
+  reader would skip, misread or distrust it) or NIT. It attacks: a sentence that needs a
+  second read; words that can go; promotional or generated-sounding phrasing (delve,
+  crucial, robust, seamless, unlock, "Additionally" openers, a closing summary); the
+  change most readers upgraded for not coming first; a bullet that does not make sense
+  with its heading hidden; a claim of speed or safety with nothing behind it; an item no
+  reader would try, click or notice. Every finding quotes the text and proposes a
+  rewrite.
+- **The author fixes or rebuts every BLOCK** and keeps every fact, location, command,
+  config key and version unchanged. A rewrite that changes one of those is rejected; a
+  finding that says a fact is wrong is checked in the code, not adopted.
+- **Stop after round 3 only when round 3 has no BLOCK.** Otherwise keep going, up to five
+  rounds, then leave the open findings for the release owner to decide.
+- **The release PR body records the result** in one line: the rounds run, the model, and
+  each round's verdict.
+
+Two rules from public changelog guides belong in every draft before round 1: each bullet
+reads alone with its heading hidden, and each item passes a newsworthiness test: would a
+reader care enough to try it? An item that fails is cut, not reworded.

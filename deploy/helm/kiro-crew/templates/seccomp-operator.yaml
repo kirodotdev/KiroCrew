@@ -1,0 +1,14 @@
+{{- if .Values.seccompProfile.operator }}
+# The Crew's seccomp profile for the Security Profiles Operator (1.0 or later).
+# The spec is files/kiro-crew-sandbox.json as is; the operator writes it to
+# /var/lib/kubelet/seccomp/operator/<name>.json on each node it runs on, and
+# the crew-hub container references operator/<name>.json.
+apiVersion: security-profiles-operator.x-k8s.io/v1
+kind: SeccompProfile
+metadata:
+  name: {{ include "kiro-crew.operatorProfileName" . }}
+  labels:
+    {{- include "kiro-crew.baseLabels" . | nindent 4 }}
+    app.kubernetes.io/component: seccomp-profile
+spec: {{ .Files.Get "files/kiro-crew-sandbox.json" | fromJson | toJson }}
+{{- end }}

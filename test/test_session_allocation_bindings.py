@@ -49,6 +49,8 @@ _HOMES: dict[str, str] = {
     "companions": "kiro_crew.session_allocation_parts.companions",
     "eviction": "kiro_crew.session_allocation_parts.eviction",
     "get_or_create": "kiro_crew.session_allocation_parts.get_or_create",
+    "joined_start": "kiro_crew.session_allocation_parts.joined_start",
+    "scratch_ownership": "kiro_crew.session_allocation_parts.scratch_ownership",
 }
 
 #: Member -> (kind, coroutine, signature digest, owner). Frozen at the split: the kind,
@@ -57,6 +59,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "__init__": ("function", False, "398c8297cf1c", "facade"),
     "_allocation_reservations": ("property", False, "32c2221e31f8", "facade"),
     "_append_companion_runtime_rows": ("function", False, "d30b1c0d706e", "companions"),
+    "_apply_codex_task_model": ("function", True, "bd881e093a5b", "facade"),
     "_closing": ("property", False, "a6632a57e602", "facade"),
     "_continuable_fallback": ("property", False, "bc1a086eaf85", "facade"),
     "_continuable_keys": ("property", False, "67a56d539800", "facade"),
@@ -79,7 +82,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_parent_aws_profile": ("function", False, "410e4e9178a1", "companions"),
     "_parent_runtime_kwargs": ("function", False, "f408fa261a2b", "companions"),
     "_reacquire_and_validate": ("function", True, "a7bd750ed9a6", "get_or_create"),
-    "_record_scratch_tree": ("function", True, "d224f00b6cd2", "get_or_create"),
+    "_record_scratch_tree": ("function", True, "6ec3574746fd", "scratch_ownership"),
     "_refuse_if_ending": ("function", False, "4fa619d0b3bc", "facade"),
     "_release_reacquired": ("function", False, "a6707a152144", "get_or_create"),
     "_remember_capability_failure": ("function", False, "6efcfdf79280", "get_or_create"),
@@ -94,6 +97,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_starting_pids": ("property", False, "d657ba783a38", "facade"),
     "_subagent_runtime_locks": ("property", False, "ac58df2ab69b", "facade"),
     "_subagent_runtimes": ("property", False, "16d9fe32838b", "facade"),
+    # Added after the split: a person's bounded wait on a joined resume prefetch.
+    "_wait_for_joined_start": ("function", True, "2de8e8e85866", "joined_start"),
     "active_providers": ("function", False, "6d42d4fe7cc2", "facade"),
     "advance_ownership_generation": ("function", False, "028659ce42ac", "facade"),
     "allocation_predecessor": ("function", False, "f1d40e624ae4", "facade"),
@@ -101,7 +106,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "approval_revocation": ("function", False, "028659ce42ac", "facade"),
     "aws_profile_differs_from_parent": ("function", False, "76593e568eac", "companions"),
     "aws_profile_split_possible": ("function", False, "3780bd272b7a", "companions"),
-    "begin_ending": ("function", False, "958babeb61c8", "facade"),
+    "begin_ending": ("function", False, "3106a0c7ddd0", "facade"),
     "begin_turn": ("function", False, "958babeb61c8", "facade"),
     "cancel_queued": ("function", False, "50fe52427d8c", "facade"),
     "capability_runtime_view": ("function", False, "de139dca2f5d", "facade"),
@@ -147,8 +152,10 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "retract_reservation_cwds": ("function", False, "958babeb61c8", "facade"),
     "runtime_pids": ("function", False, "2468fe0fd6a3", "companions"),
     "seed_conversation": ("function", False, "7b9b418f95e7", "facade"),
+    "send_refusal": ("function", False, "f1d40e624ae4", "facade"),
     "session_generation": ("function", False, "028659ce42ac", "facade"),
     "session_keys": ("function", False, "602c14087aa8", "facade"),
+    "session_sharing_refusal": ("function", False, "2d09d5ecfcac", "companions"),
     "set_approval_policy": ("function", False, "33c822b68141", "facade"),
     "set_continuable_fallback": ("function", False, "b57343683ce0", "facade"),
     "spawn_in_flight": ("function", False, "4b576121a346", "facade"),
@@ -403,6 +410,7 @@ _REFUSALS = (
     "SessionClosingError",
     "SessionEndingError",
     "SpeculativeResumeRefused",
+    "TaskSessionModelError",
 )
 
 

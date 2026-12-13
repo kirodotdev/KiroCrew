@@ -20,6 +20,10 @@ Both scripts take `--arch x64` (the default) or `--arch arm64` on `build` and `v
 
 The stock linux-arm64 engine has the same two blockers as linux-x64: the nodejs.org Node needs glibc 2.28, and `libonnxruntime.so.1` needs 2.27 (for `expf`, `powf` and `logf`). Its `onnxruntime_binding.node` (glibc 2.17, `GLIBCXX_3.4.21`) and the static `rg` already load on AL2.
 
+## Building in CI
+
+The **KAS AL2 Build** workflow (`.github/workflows/kas-al2-build.yml`, manual dispatch only) runs both scripts for both architectures on GitHub-hosted runners (`ubuntu-24.04` and `ubuntu-24.04-arm`), then both `verify` checks. The onnxruntime check uses the run's own AL2 Node and the stock engine and Node of the release `KAS_PIN_VERSION` pins, each checked against its pinned sha256. Each leg uploads its `--out` directory as a run artifact, with `timing.txt` (build and verify wall time, and whether the toolchain cache was restored). It is build only: no credentials, no upload, no pin change.
+
 ## Node
 
 `build-node.sh` builds the Node the pin names (the `-node<N>` part of `KAS_PIN_VERSION` in `src/kiro_crew/acp/kas_pin.py`) inside a pinned `amazonlinux:2` container. It uses AL2's `gcc10` package (GCC 10.5 with binutils 2.35, which assembles simdutf's AVX-512 `vpcompressb`; AL2's default binutils 2.29 does not) and `./configure --partly-static`, so `libstdc++` and `libgcc` are linked in statically. No version suffix is added: `node --version` prints exactly `v<N>`, which the installer requires.
@@ -73,6 +77,46 @@ python3 scripts/kas_bundle_publish.py --kas-dir <KAS build drop> --version 0.66.
 - `--onnx-overlay-linux-<arch>` re-packs only that architecture's engine tarball. Every other platform's tar bytes stay the KAS build's.
 - `provenance.json` beside `manifest.json` records where each piece came from.
 - Name it `KAS_PIN_AL2_VERSION` (`<KAS_PIN_VERSION>-al2`, or `-al2.<n>` for a later republish of the same engine and Node release); a published version is never overwritten.
+
+## Automated publish
+
+A new engine release on the same Node and the same `onnxruntime-node` (the first row of "When to rebuild") needs no rebuild of either AL2 piece, so the **KAS Publish** workflow (`.github/workflows/kas-publish.yml`) publishes it and proposes the pin. It runs daily and by hand, only from `main` of this repository, in the `kas-publish` environment, while the repository variable `KAS_PUBLISH` is `dry-run` or `live`. A dry run builds and prints the uploads and does nothing else. The engine payload is staged under `$RUNNER_TEMP`, outside the checkout, and is never printed, committed or uploaded as a run artifact. For the newest `@kiro/agent` it:
+
+1. Stops when the pin already names `<release>-node<N>` (`<N>` is the pin's Node), and skips to step 5 when that release and its `-al2` republish are both served.
+2. Packages the engine from the published npm package, with a read token for its registry:
+
+   ```bash
+   python3 scripts/kas_bundle_build.py --version <release> --npmrc <npmrc> --work <scratch> --out <drop>
+   ```
+
+   For each of `linux-x64`, `linux-arm64`, `darwin-universal` (both darwin architectures in one tree) and `win32-x64` it runs `npm install` for that platform with install scripts off, keeps `@kiro/agent`'s `dist/server/`, notices and that platform's helper executables plus the dependency closure of the packages `dist/server/acp-server.externals.json` lists, keeps only the platform's native directories, and writes `kas-<platform>.tar.zst`. It refuses to pack a Kiro-owned package with a sourcemap or raw TypeScript, an unminified server, or missing notices, and refuses a `--work` or `--out` inside the checkout.
+3. Takes the AL2 pieces from the release the pin names:
+
+   ```bash
+   python3 scripts/kas_al2_reuse.py --cdn-base https://kas.crew.kiro.dev \
+     --from-version <KAS_PIN_AL2_VERSION> --from-sha256 <KAS_PIN_AL2_MANIFEST_SHA256> \
+     --node-version <N> --kas-dir <drop> --out ./al2-pieces
+   ```
+
+   Every byte is checked against that manifest, whose sha256 is the pin's. Exit status 3 means the new release changes the Node or the `onnxruntime-node` version: the run fails, and a person rebuilds with the **KAS AL2 Build** workflow and publishes by hand.
+4. Publishes both releases with `scripts/kas_bundle_publish.py --s3 ... --cdn-base ...`: `<release>-node<N>`, then `<release>-node<N>-al2` with the arguments in `al2-pieces/publish-args.txt`, each only while its `manifest.json` is not served. The conditional put never replaces an object, and `manifest.json` goes up last, so a served manifest is a finished release. A run stopped part way is finished by the next: the engine tarballs pack to the same bytes, and of a release's `provenance.json` the first copy stays.
+5. Proposes the pin:
+
+   ```bash
+   python3 scripts/kas_pin_bump.py --cdn-base https://kas.crew.kiro.dev \
+     --version <release>-node<N> --al2-version <release>-node<N>-al2 --open-pr
+   ```
+
+   It reads both releases back from the CDN, requires every file each manifest lists to serve its sha256, rewrites the four constants and pushes `chore/kas-pin-<al2-version>`. Every step is decided from the remote, so a rerun resumes: a PR for that branch in any state (a closed one is a person's answer) or a base that already pins the target ends it, a pushed branch without a PR gets one, and anything else builds the branch afresh from the base. The workflow token may not open pull requests in this repository, so the run comments on #20727, once per branch, with a link that opens the PR as whoever clicks it; a PR a person opens runs every CI lane, while one the token opened would run none. The PR stays red until a person re-captures the bundle-route live fixtures under `test/fixtures/acp_frames/kas/` on its branch (`test/test_real_adapter_fixture_pins.py` holds them to the pin's engine release); that person then runs a chat on the new engine and merges.
+
+### What the workflow needs
+
+Nothing below exists until a maintainer creates it; every AWS write needs the owner's approval.
+
+- **AWS role** in the account that owns the KAS bucket, trusted by `token.actions.githubusercontent.com` with `aud` `sts.amazonaws.com` and `sub` exactly `repo:kirodotdev/KiroCrew:environment:kas-publish`. It may:
+  - `s3:PutObject` on `arn:aws:s3:::<KAS bucket>/kas/*`, and nothing else on the bucket; an explicit deny on `s3:DeleteObject*`, `s3:PutObjectAcl`, `s3:PutObjectVersionAcl`, `s3:PutBucket*` and `s3:DeleteBucket*`. No CloudFront action: every version is a new prefix.
+  - Read the engine's package registry: `codeartifact:GetAuthorizationToken` on its domain, `codeartifact:GetRepositoryEndpoint` and `codeartifact:ReadFromRepository` on its repository, and `sts:GetServiceBearerToken` with `sts:AWSServiceName` = `codeartifact.amazonaws.com`. The registry's owners also allow this role in the domain and repository policies.
+- **GitHub**: an environment `kas-publish` limited to `main`, holding the secrets `AWS_KAS_PUBLISH_ROLE_ARN`, `KAS_PUBLISH_BUCKET`, `KAS_REGISTRY_DOMAIN`, `KAS_REGISTRY_OWNER`, `KAS_REGISTRY_REPOSITORY` and `KAS_REGISTRY_REGION`; then the repository variable `KAS_PUBLISH` set to `dry-run`, and to `live` once a dry run reads right.
 
 ## Which host runs which pin
 

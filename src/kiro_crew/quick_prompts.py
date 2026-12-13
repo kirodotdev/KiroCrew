@@ -49,7 +49,12 @@ union is :data:`_RESERVED_TOKENS`, which a user prompt may not claim.
 
 from __future__ import annotations
 
+import codecs
+import logging
+import os
 import re
+import stat
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -57,6 +62,9 @@ from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.security import redact
 from kiro_crew.skills import SkillsLoader
+from kiro_crew.user_json import wide_bom_reason
+
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "QUICK_PROMPTS",
@@ -65,6 +73,7 @@ __all__ = [
     "expand_quick_prompt",
     "user_quick_prompt",
     "user_quick_prompt_menu",
+    "wide_encoded_user_prompts",
 ]
 
 
@@ -248,8 +257,62 @@ class UserQuickPrompt:
     body: str
 
 
+# Each saved prompt already warned about as UTF-16 or UTF-32, so the menu scan
+# that reads every prompt does not log the same line again. A read that finds
+# nothing to warn about removes its entry, so a file saved wide again is named
+# again. The lock makes the check and the add one step across worker threads.
+_WARNED_WIDE: set[str] = set()
+_WARNED_WIDE_LOCK = threading.Lock()
+
+
 def _user_prompts_dir() -> Path:
     return Path.home() / ".kiro" / "prompts"
+
+
+def _wide_slash_reason(path: Path, raw: bytes) -> str | None:
+    """The re-save reason when *path* would be a slash command once saved as UTF-8.
+
+    ``None`` unless *raw* is UTF-16 or marked UTF-32 text
+    (:func:`~kiro_crew.user_json.wide_bom_reason`), the lowercased file name is a
+    token (token-shaped, not a built-in command), and the text, decoded as that
+    encoding, opts in with ``slash_command: true``.
+    """
+    reason = wide_bom_reason(raw)
+    if reason is None:
+        return None
+    token = f"/{path.stem.lower()}"
+    if token in _RESERVED_TOKENS or not _USER_TOKEN_RE.fullmatch(token):
+        return None
+    if raw.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        encoding = "utf-32"
+    elif raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        encoding = "utf-16"
+    else:
+        # Unmarked UTF-16: the NUL follows an ASCII byte in little-endian text.
+        encoding = "utf-16-le" if raw[:1] != b"\0" else "utf-16-be"
+    try:
+        meta = parse_frontmatter(raw.decode(encoding, errors="replace"), SKILL_LOADER)
+    except ValueError:
+        return None
+    if meta.get(_USER_PROMPT_FLAG, "").strip().lower() != "true":
+        return None
+    return reason
+
+
+def _warn_wide_once(path: Path, raw: bytes) -> None:
+    """Log once that *path* would be a slash command if it were saved as UTF-8."""
+    reason = _wide_slash_reason(path, raw)
+    key = str(path)
+    with _WARNED_WIDE_LOCK:
+        if reason is None:
+            _WARNED_WIDE.discard(key)
+            return
+        if key in _WARNED_WIDE:
+            return
+        _WARNED_WIDE.add(key)
+    logger.warning(
+        "saved prompt ~/.kiro/prompts/%s is not read as a slash command: %s", path.name, reason
+    )
 
 
 def _read_user_prompt(path: Path, root: str) -> UserQuickPrompt | None:
@@ -266,7 +329,15 @@ def _read_user_prompt(path: Path, root: str) -> UserQuickPrompt | None:
         return None
     if raw is None:
         return None
-    text = raw.decode("utf-8", errors="replace")
+    # The read below still runs: a wide file finds no column-0 fence and stays
+    # opted out, so only the warning is added.
+    _warn_wide_once(path, raw)
+    # ``utf-8-sig`` drops one leading byte-order mark, which a file saved
+    # "UTF-8 with BOM" (Notepad, PowerShell ``Set-Content -Encoding UTF8``)
+    # carries. Left in, the mark sits in front of the column-0 ``---`` fence,
+    # so the frontmatter parses as empty and the opt-in is lost; it would also
+    # land in the spliced body. A file without the mark decodes as before.
+    text = raw.decode("utf-8-sig", errors="replace")
     try:
         meta = parse_frontmatter(text, SKILL_LOADER)
     except ValueError:
@@ -324,3 +395,51 @@ def reserved_user_prompts() -> list[Path]:
         for path in sorted(prompts_dir.glob("*.md"))
         if f"/{path.stem.lower()}" in _RESERVED_TOKENS and _read_user_prompt(path, root)
     ]
+
+
+def wide_encoded_user_prompts() -> list[tuple[Path, str]]:
+    """The prompts in ``~/.kiro/prompts`` that a UTF-8 re-save would make slash commands.
+
+    The read is UTF-8, so a UTF-16 or marked UTF-32 file's ``slash_command``
+    opt-in is never seen: it has no menu row and its name is sent as typed.
+    ``kirocrew doctor`` names each with the re-save reason of
+    :func:`~kiro_crew.user_json.wide_bom_reason` (see :func:`_wide_slash_reason`
+    for which files qualify). A directory scan.
+    """
+    prompts_dir = _user_prompts_dir()
+    try:
+        root = str(prompts_dir.resolve())
+    except (OSError, RuntimeError):
+        return []
+    found: list[tuple[Path, str]] = []
+    for path in sorted(prompts_dir.glob("*.md")):
+        try:
+            # shortcut: the cap applies to the wide bytes, so a UTF-16 file of
+            # 100-200 KB that would fit once re-saved as UTF-8 is not named;
+            # name it as too large if users hit that.
+            raw = safe_read_file_bytes_nolink(
+                str(path), within_root=root, max_bytes=_USER_PROMPT_MAX_BYTES
+            )
+        except FileTooLargeError:
+            continue
+        reason = None if raw is None else _wide_slash_reason(path, raw)
+        if reason is None:
+            continue
+        # The loader opens ``<lowercase token>.md``: a mixed-case name is named
+        # only where that is this very file (a case-insensitive filesystem).
+        if _same_file(prompts_dir / f"{path.stem.lower()}.md", path):
+            found.append((path, reason))
+    return found
+
+
+def _same_file(loaded_as: Path, path: Path) -> bool:
+    """Whether the loader's *loaded_as* opens *path* itself, following no link."""
+    if loaded_as.name == path.name:
+        return True
+    try:
+        a, b = os.lstat(loaded_as), os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(a.st_mode):
+        return False
+    return (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)

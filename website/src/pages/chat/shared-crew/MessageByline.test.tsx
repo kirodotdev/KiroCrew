@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Provider } from 'react-redux'
 import type { ReactNode } from 'react'
@@ -7,7 +7,7 @@ import { api } from '../../../api/client'
 import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import type { CrewModeResponse } from '../../../api/sharedCrewMode'
 import { useSharedCrewCapabilities, useSharedCrewViewer } from '../../../hooks/sharedCrew/useSharedCrew'
-import { MessageByline, MessageSenderName, OtherSenderBubble, SpeakerHeading, useUserRowSpeaker } from './MessageByline'
+import { MessageByline, MessageSenderName, OtherSenderBubble, SpeakerHeading, useUserRowSpeaker, useUserRowSpeakers } from './MessageByline'
 
 vi.mock('../../../api/client', () => ({ api: { sharedCrewViewer: vi.fn(), sharedCrewCapabilities: vi.fn(), sharedCrewMode: vi.fn(), sharedCrewPeople: vi.fn(), listApps: vi.fn(async () => []) } }))
 const viewer = vi.mocked(api.sharedCrewViewer)
@@ -246,39 +246,105 @@ describe('useUserRowSpeaker', () => {
     expect(spoken()).toEqual(['Research session'])
     expect(owned()).toEqual(['false'])
   })
+
+  it('resolves a whole list as it resolves each row', async () => {
+    const rows = [{ meta: authored('p_bob', 'Bob') }, { meta: authored('p_cy', 'Cy') }, { meta: { turnActor: 'app', appLabel: 'notes-app' } }, { meta: {} }]
+    function List() {
+      const said = useUserRowSpeakers(rows, 's1')
+      return <>{said.map((s, i) => <span key={i} data-testid="spoken" data-own={String(s.own)}>{s.speaker}</span>)}</>
+    }
+    mount(<List />, [SLOT])
+    await waitFor(() => expect(spoken()).toEqual(['You', 'Cy', 'notes-app', 'You']), { timeout: CHAIN_TIMEOUT_MS })
+    expect(owned()).toEqual(['true', 'false', 'false', 'true'])
+  })
+
+  it('does not re-render a list when the slots change and no role it names does', () => {
+    vi.mocked(api.sharedCrewCapabilities).mockReturnValue(new Promise(() => {}))
+    let state = { dashboard: { slots: [{ key: 's1' }] as Array<Record<string, unknown>> } }
+    const listeners = new Set<() => void>()
+    const store = { getState: () => state, subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }, dispatch: (a: unknown) => a }
+    const rows = [{ meta: { relay: { senderKey: 'dashboard:other', via: 'session_send' } } }, { meta: {} }]
+    let renders = 0
+    function List() {
+      renders += 1
+      const said = useUserRowSpeakers(rows, 's1')
+      return <>{said.map((s, i) => <span key={i} data-testid="spoken">{s.speaker}</span>)}</>
+    }
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    render(<Provider store={store as any}><QueryClientProvider client={qc}><List /></QueryClientProvider></Provider>)
+    expect(spoken()).toEqual(['From another chat', 'You'])
+    const before = renders
+    act(() => {
+      state = { dashboard: { slots: [{ key: 's1' }, { key: 'dashboard:new' }] } }
+      listeners.forEach(l => l())
+    })
+    expect(renders).toBe(before)
+    expect(spoken()).toEqual(['From another chat', 'You'])
+  })
+})
+
+// One row as every surface reads it: the bubble, the visible byline, the
+// offscreen heading and the live-region speaker with its own-send flag.
+function Row({ id, name, kind }: { id: string; name: string; kind?: 'human' | 'unknown' }) {
+  const meta = authored(id, name, kind)
+  const said = useUserRowSpeaker(meta)
+  return (
+    <div data-testid={'row-' + id}>
+      <OtherSenderBubble meta={meta}>{(other, held) => <span data-testid="tone">{drawnAs(other, held)}</span>}</OtherSenderBubble>
+      <MessageByline meta={meta} />
+      <SpeakerHeading meta={meta} />
+      <span data-testid="said" data-own={String(said.own)}>{said.speaker}</span>
+      <span data-testid="find-label"><MessageSenderName meta={meta} fallback="You" /></span>
+    </div>
+  )
+}
+/** [bubble, visible name, heading, live-region speaker, own send] of a row.
+ *  The find panel's label for the row is checked against the heading here:
+ *  the two are one rule. */
+function row(id: string) {
+  const el = within(screen.getByTestId('row-' + id))
+  const said = el.getByTestId('said')
+  expect(el.getByTestId('find-label').textContent).toBe(el.getByRole('heading', { level: 2 }).textContent)
+  return [
+    el.getByTestId('tone').textContent,
+    el.queryByTestId('message-byline')?.textContent ?? '',
+    el.getByRole('heading', { level: 2 }).textContent,
+    said.textContent,
+    said.getAttribute('data-own'),
+  ]
+}
+
+describe('a message stamped with another id the server names for the reader', () => {
+  it('is the reader\'s own on every surface, and another person\'s message is still named', async () => {
+    // The Crew owner reading over Tailscale: both reads name their tailnet
+    // principal, and the mode read lists their local id beside it, the id a
+    // connected crew stamps on a send the crew window made through it.
+    const owner = person('p_tailnet', 'Owner')
+    viewer.mockResolvedValue(owner)
+    vi.mocked(api.sharedCrewMode).mockResolvedValue({ ...MODE, viewer: owner, viewer_ids: ['p_local', 'p_tailnet'] })
+    mount(<><Row id="p_local" name="Owner" /><Row id="p_cy" name="Cy" /></>, null)
+    await waitFor(() => expect([row('p_local'), row('p_cy')]).toEqual([
+      ['own', '', 'You', 'You', 'true'],
+      ['other', 'Cy', 'Cy', 'Cy', 'false'],
+    ]), { timeout: CHAIN_TIMEOUT_MS })
+  })
+
+  // Only a known reader's own list counts: an Unknown reader's list names
+  // Unknown, and a list the mode read gives for someone other than the reader
+  // the viewer read names is not that reader's.
+  it.each([
+    ['an Unknown reader', person('unknown', '', 'unknown'), person('unknown', '', 'unknown'), ['unknown'], person('unknown', '', 'unknown'), 'Unattributed'],
+    ['a reader the mode read does not name', person('p_bob', 'Bob'), person('p_tailnet', 'Owner'), ['p_local', 'p_tailnet'], person('p_local', 'Owner'), 'Owner'],
+  ])('lends no ids to %s', async (_case, read, modeViewer, ids, author, shown) => {
+    viewer.mockResolvedValue(read)
+    vi.mocked(api.sharedCrewMode).mockResolvedValue({ ...MODE, viewer: modeViewer, viewer_ids: ids })
+    mount(<Row id={author.id} name={author.display.name} kind={author.kind} />, null)
+    await waitFor(() => expect(row(author.id)).toEqual(['other', shown, shown, shown, 'false']), { timeout: CHAIN_TIMEOUT_MS })
+  })
 })
 
 describe('a stamped message while neither the Crew mode nor the viewer is known', () => {
-  // One row as every surface reads it: the bubble, the visible byline, the
-  // offscreen heading and the live-region speaker with its own-send flag.
-  function Row({ id, name }: { id: string; name: string }) {
-    const meta = authored(id, name)
-    const said = useUserRowSpeaker(meta)
-    return (
-      <div data-testid={'row-' + id}>
-        <OtherSenderBubble meta={meta}>{(other, held) => <span data-testid="tone">{drawnAs(other, held)}</span>}</OtherSenderBubble>
-        <MessageByline meta={meta} />
-        <SpeakerHeading meta={meta} />
-        <span data-testid="said" data-own={String(said.own)}>{said.speaker}</span>
-        <span data-testid="find-label"><MessageSenderName meta={meta} fallback="You" /></span>
-      </div>
-    )
-  }
-  /** [bubble, visible name, heading, live-region speaker, own send] of a row.
-   *  The find panel's label for the row is checked against the heading here:
-   *  the two are one rule. */
-  function row(id: string) {
-    const el = within(screen.getByTestId('row-' + id))
-    const said = el.getByTestId('said')
-    expect(el.getByTestId('find-label').textContent).toBe(el.getByRole('heading', { level: 2 }).textContent)
-    return [
-      el.getByTestId('tone').textContent,
-      el.queryByTestId('message-byline')?.textContent ?? '',
-      el.getByRole('heading', { level: 2 }).textContent,
-      said.textContent,
-      said.getAttribute('data-own'),
-    ]
-  }
   const rows = () => [row('p_ann'), row('p_bob')]
   // Ann is a teammate and Bob is the viewer (`beforeEach`); neither is known
   // to the page until a read answers.

@@ -5,6 +5,7 @@ import { renderWithProviders } from './helpers'
 import WorkspacePicker from '../components/WorkspacePicker'
 import { api } from '../api/client'
 import { ApiError } from '../api/apiError'
+import { pressMouse } from './mousePress'
 
 type BrowseDirsResult = Awaited<ReturnType<typeof api.browseDirs>>
 type PickerProps = ComponentProps<typeof WorkspacePicker>
@@ -730,7 +731,7 @@ describe('WorkspacePicker', () => {
       fireEvent.change(input, { target: { value: '/home/u/typed' } })
       const outside = document.createElement('div')
       document.body.appendChild(outside)
-      fireEvent.mouseDown(outside)
+      pressMouse(outside)
       outside.remove()
       expect(onOpenChange).toHaveBeenCalledWith(false)
 
@@ -876,7 +877,7 @@ describe('WorkspacePicker', () => {
 
       const outside = document.createElement('div')
       document.body.appendChild(outside)
-      fireEvent.mouseDown(outside)
+      pressMouse(outside)
       outside.remove()
       expect(onOpenChange).toHaveBeenCalledWith(false)
       expect(api.browseDirs).toHaveBeenCalledTimes(1)
@@ -1171,7 +1172,7 @@ describe('WorkspacePicker', () => {
       await attachOutsideListener()
       const outside = document.createElement('div')
       document.body.appendChild(outside)
-      fireEvent.mouseDown(outside)
+      pressMouse(outside)
       expect(onOpenChange).toHaveBeenCalledWith(false)
       outside.remove()
     })
@@ -1180,7 +1181,7 @@ describe('WorkspacePicker', () => {
       const { onOpenChange } = renderPicker()
       const input = await pathInput()
       await attachOutsideListener()
-      fireEvent.mouseDown(input)
+      pressMouse(input)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
 
@@ -1188,7 +1189,7 @@ describe('WorkspacePicker', () => {
       const { onOpenChange } = renderPicker()
       await pathInput()
       await attachOutsideListener()
-      fireEvent.mouseDown(anchor)
+      pressMouse(anchor)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
 
@@ -1197,7 +1198,7 @@ describe('WorkspacePicker', () => {
       await pathInput()
       await attachOutsideListener()
       unmount()
-      fireEvent.mouseDown(document.body)
+      pressMouse(document.body)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
 
@@ -1206,7 +1207,7 @@ describe('WorkspacePicker', () => {
       await pathInput()
       unmount()
       await act(async () => { await vi.advanceTimersByTimeAsync(1) })
-      fireEvent.mouseDown(document.body)
+      pressMouse(document.body)
       expect(onOpenChange).not.toHaveBeenCalled()
     })
   })

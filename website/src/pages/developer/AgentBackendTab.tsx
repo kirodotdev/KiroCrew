@@ -10,6 +10,7 @@ import type { AcpBackendProbe } from '../../api/client'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Badge, Btn } from '../../components/ui'
+import InfoTip from '../../components/InfoTip'
 import {
   AgentDetailActions,
   AgentStatusBadge,
@@ -17,12 +18,12 @@ import {
 import { SettingsCard } from '../../components/settings'
 import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
-import { clearCachedModels } from '../../providers/adapters/acp'
+import { rereadModelsAfterSwitch } from '../../providers/adapters/acp'
 import { KiroAccountStatusLine } from './KiroAccountStatusLine'
 import { CrewmateHarnessLine } from './CrewmateHarnessLine'
 import { KasBundleCard, KasEngineDeepLink } from './KasBundleCard'
 import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './OrchestratorMemoryToggle'
-import { StrandsSetupCard } from './StrandsSetupCard'
+import { StrandsSetupCard, StrandsSetupDeepLink } from './StrandsSetupCard'
 import { DeepSeekKeyCard } from './DeepSeekKeyCard'
 import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
@@ -395,7 +396,6 @@ export function AgentBackendTab() {
    * must degrade to auto-only, not to the old backend's ids.
    */
   const applyBackendSwitchSideEffects = () => {
-    qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
     qc.invalidateQueries({ queryKey: ['kas-login-sources'] })
     // The model list is the NEW backend's now. `/api/models` re-reads
     // `agent.acp_backend` on every call, so the server side needs no restart;
@@ -405,8 +405,7 @@ export function AgentBackendTab() {
     // self-heal poll stopping after one live success mean nothing else ever
     // re-asks. That is why the picker looked like it needed a gateway restart:
     // the restart was just the next session spawn.
-    clearCachedModels()
-    qc.resetQueries({ queryKey: ['available-models'] })
+    void rereadModelsAfterSwitch(qc)
     // The usage reading names whichever login the OLD harness ran on (kiro-cli's
     // or the Kiro sign-in's), and the Kiro sign-in card shows that name: drop it.
     qc.resetQueries({ queryKey: ['kiro-usage'] })
@@ -581,7 +580,7 @@ export function AgentBackendTab() {
   const {
     probe, buildExcluded, offered, rows, notInstalled, needsRestart, cannotUse,
     nameOf, sandboxRefusalLine, status,
-  } = harnessList({ backends: probeQ.data?.backends, selectable, current })
+  } = harnessList({ backends: probeQ.data?.backends, selectable, current, kiroCliRunsOnKas: probeQ.data?.kiro_cli_runs_on_kas === true || probeQ.data?.kiro_selection_runs_on_kas === true })
 
 
   /**
@@ -1343,6 +1342,7 @@ export function AgentBackendTab() {
           and captures, where there is no URL to read. */}
       {inRouter && <OrchestratorMemoryDeepLink onOpen={() => highlightRow(KAS)} />}
       {inRouter && <KasEngineDeepLink onOpen={() => highlightRow(KAS)} />}
+      {inRouter && <StrandsSetupDeepLink onOpen={() => highlightRow(STRANDS)} />}
       {/* A stored Kiro CLI pick that sessions run on KAS: kiro-cli now serves its
           v3 (KAS) engine, and the server resolves the pick there
           (`agent_sdk.backends.KIRO_SELECTION_BACKEND`). The list below already
@@ -1362,13 +1362,11 @@ export function AgentBackendTab() {
                   running: nameOf(KAS),
                 })}
               </p>
-              <p className="m-0 text-[13px] leading-relaxed text-text">
-                {i18nT('pages.developer.agentBackendTab.kiro_runs_on_kas')}
-              </p>
             </div>
             <Btn
               primary
               type="button"
+              className="whitespace-nowrap"
               disabled={patchMut.isPending}
               onClick={() => {
                 setSavedKiroAgent(true)
@@ -1377,6 +1375,7 @@ export function AgentBackendTab() {
             >
               {i18nT('pages.developer.agentBackendTab.kiro_runs_on_kas_save')}
             </Btn>
+            <InfoTip text={i18nT('pages.developer.agentBackendTab.kiro_runs_on_kas')} placement="top" />
           </div>
         </SettingsCard>
       )}
@@ -1418,10 +1417,6 @@ export function AgentBackendTab() {
           row={(value, selected) => {
             const row = probe(value)
             const isCurrent = value === current
-            // New sessions run on Kiro Agent, and a Kiro CLI pick would run there
-            // too, so Use on this row would change nothing new sessions run.
-            const kiroRowRunsOnKas =
-              value === KIRO && current === KAS && probeQ.data?.kiro_cli_runs_on_kas === true
             return {
                 icon: (
                   <span className="flex shrink-0 items-center text-muted" aria-hidden="true">
@@ -1442,16 +1437,6 @@ export function AgentBackendTab() {
                         title={i18nT('pages.developer.agentBackendTab.use_button_in_use')}
                       >
                         {i18nT('pages.developer.agentBackendTab.use_button_in_use')}
-                      </span>
-                    )}
-                    {/* The stored pick, when it is not what runs: the callout above
-                        names both, and this row is the one its first half means. */}
-                    {value === KIRO && kiroPickRunsOnKas && (
-                      <span
-                        data-testid="kiro-row-your-setting"
-                        className="text-[11px] font-medium text-muted"
-                      >
-                        {i18nT('pages.developer.agentBackendTab.kiro_runs_on_kas_your_setting')}
                       </span>
                     )}
                     {/* No verdict is not a verdict: a probe that did not answer gets
@@ -1481,33 +1466,6 @@ export function AgentBackendTab() {
                     <div id={STRIP_ID} className="space-y-3">
                       {lead(value)}
                     </div>
-                    {/* What Use DOES, on the one row where the question arises. A
-                        checked row is the one being READ, `aria-current` is the one
-                        RUNNING, and the two coincide by default — so a reader who
-                        checked another row has a radio that says "chosen" and a
-                        button that says "Use", with nothing stating that neither has
-                        switched anything yet. One sentence, directly above the
-                        button, names the from and the to. Absent on the running row
-                        (there is no button), on a harness this build never
-                        offers (same), on one this host refuses (no switch), and on
-                        the Kiro CLI row while new sessions run on Kiro Agent and a
-                        Kiro CLI pick would too, which says that instead. */}
-                    {kiroRowRunsOnKas && (
-                      <p
-                        data-testid="kiro-row-runs-on-kas"
-                        className="text-[12px] leading-relaxed text-muted"
-                      >
-                        {i18nT('pages.developer.agentBackendTab.kiro_row_runs_on_kas')}
-                      </p>
-                    )}
-                    {!buildExcluded(value) && !row?.sandbox_refusal && !isCurrent && !kiroRowRunsOnKas && (
-                      <p className="mb-0 text-[12px] leading-relaxed text-muted">
-                        {i18nT('pages.developer.agentBackendTab.use_switches_new_sessions', {
-                          current: nameOf(current),
-                          name: nameOf(value),
-                        })}
-                      </p>
-                    )}
                     {/* The only control that switches anything. ABSENT rather than
                         dead for the harness already in use (the row says so) and for
                         a harness this build never offers. A harness this host refuses
@@ -1517,7 +1475,7 @@ export function AgentBackendTab() {
                     <AgentDetailActions
                       name={nameOf(value)}
                       onUse={
-                        !buildExcluded(value) && !isCurrent && !kiroRowRunsOnKas
+                        !buildExcluded(value) && !isCurrent
                           ? () => {
                               // A PATCH writing the value already stored still
                               // resolves, which would run `onSuccess` and reset the
@@ -1530,6 +1488,12 @@ export function AgentBackendTab() {
                       }
                       useDisabled={cannotUse(value)}
                       useDescribedBy={STRIP_ID}
+                      useHint={!row?.sandbox_refusal
+                        ? i18nT('pages.developer.agentBackendTab.use_switches_new_sessions', {
+                          current: nameOf(current),
+                          name: nameOf(value),
+                        })
+                        : undefined}
                       busy={busy}
                       switching={patchMut.isPending && patchMut.variables === value}
                       onRecheck={canRecheck ? () => recheckMut.mutate(value) : undefined}
