@@ -47,6 +47,8 @@ interface ComposerAboveBandOptions {
   projectLocked: boolean
   activeTip: ReturnType<typeof useTipTrigger>['tip']
   dismissTip: ReturnType<typeof useTipTrigger>['dismiss']
+  /** Why this turn's tip read failed, or null. */
+  tipError: ReturnType<typeof useTipTrigger>['error']
   /** Send now after a lost send race: a new send of the session's draft. */
   onSendNow: (sessionKey: string) => void
 }
@@ -67,6 +69,7 @@ export function useComposerAboveBand({
   projectLocked,
   activeTip,
   dismissTip,
+  tipError,
   onSendNow,
 }: ComposerAboveBandOptions) {
   const { sessionControls, sessionControlsError, sessionControlStatusError, chatFolders, chatFoldersError, folderSortMode, folderSortError } = controls
@@ -226,7 +229,14 @@ export function useComposerAboveBand({
           </div>
         )}
       </AnimatePresence>
+      {tipError && (
+        <div className="pt-1.5" key="tip-load-error">
+          {/* No hand-off: this sits above the chat composer, whose draft is
+              unsaved local state the hand-off's navigation would discard. */}
+          <ErrorNotice variant="inline" impact="minor" message={tipError} testId="tip-load-error" />
+        </div>
+      )}
     </>
     )
-  }, [sessionControlsError, sessionControlStatusError, chatFoldersError, sessionControls.length, folderSuggestion, activeSlot, chatFolders, folderSortMode, folderSortError, sidebarOnScreen, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, folderDir, slotProject, setProject, projectLocked, activeTip, dismissTip, langGen, onSendNow])
+  }, [sessionControlsError, sessionControlStatusError, chatFoldersError, sessionControls.length, folderSuggestion, activeSlot, chatFolders, folderSortMode, folderSortError, sidebarOnScreen, folderSuggestionAccept, folderSuggestionUndo, folderSuggestionDecline, folderDir, slotProject, setProject, projectLocked, activeTip, dismissTip, tipError, langGen, onSendNow])
 }

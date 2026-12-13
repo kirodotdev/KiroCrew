@@ -7,6 +7,7 @@ import { api } from '../api/client'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useExplorePreview } from '../hooks/usePreviewFlag'
+import { isNotFoundError } from '../api/apiError'
 import MarkdownRenderer from './MarkdownRenderer'
 
 import { i18nT } from '../i18n/t'
@@ -424,7 +425,7 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   }, [isRunning, slotKey, clientGateMs, blocked])
 
   const exploreShown = useExplorePreview()
-  const { data: tipResponse } = useQuery({
+  const { data: tipResponse, error: tipError } = useQuery({
     queryKey: ['tips-next'],
     // A tip waits for the curated copy's load, so it shows localized from its first frame.
     queryFn: () => Promise.all([exploreShown ? api.tipsNext(true) : api.tipsNext(), loadCuratedTips()]).then(([next]) => next),
@@ -466,5 +467,11 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
   // effects run after render, so on the first frame after switching from a
   // running persistent slot to a running temporary slot the stale tip would
   // otherwise flash before the reset effect fires.
-  return { tip: visible && !suppressed && !blocked ? tip ?? null : null, dismiss }
+  // A failed read is named, not silent. A 404 is a gateway that predates the
+  // route, which is not a failure and would repeat every turn. The query keeps
+  // its last error while disabled, so the error counts only while it may run.
+  const failedRead = enabled && isRunning && !suppressed && !blocked && tipError && !isNotFoundError(tipError)
+    ? (tipError instanceof Error ? tipError.message : String(tipError))
+    : null
+  return { tip: visible && !suppressed && !blocked ? tip ?? null : null, dismiss, error: failedRead }
 }
