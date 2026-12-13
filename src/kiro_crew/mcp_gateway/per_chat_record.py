@@ -7,10 +7,12 @@ it started and answers a chat's ``initialize`` and list requests from it until t
 chat's first call starts one (``mcp_gateway.http_front``). It also keeps the list
 requests a copy answered "method not found" (:data:`UNSUPPORTED`).
 
-The key is gatewayd's own: a digest of the server name and the launch identity the
-hazard ledger uses (``hazards.launch_identity``), because gatewayd holds the launch it
-runs and not the declaration a launcher was handed. A new launch (a command, env or
-binary change) starts a new record, and a new gatewayd process starts with none.
+The key is gatewayd's own: a digest of the server name, the launch identity the
+hazard ledger uses (``hazards.launch_identity``) and the folder the copy runs in,
+because gatewayd holds the launch it runs and not the declaration a launcher was
+handed, and a server's lists can depend on its folder. A new launch (a command, env,
+binary or folder change) starts a new record, and a new gatewayd process starts with
+none.
 
 Callers run these off the event loop.
 """
@@ -94,9 +96,9 @@ def record_dir() -> str:
     return str(cache_dir())
 
 
-def record_key(server_name: str, launch_identity: str) -> str:
-    """The record file's key for one launch of *server_name* (hex, as the launcher requires)."""
-    blob = "gatewayd\0" + server_name + "\0" + launch_identity
+def record_key(server_name: str, launch_identity: str, work_dir: str = "") -> str:
+    """The record's key for one launch of *server_name* in *work_dir* (hex, as the launcher requires)."""
+    blob = "gatewayd\0" + server_name + "\0" + launch_identity + "\0" + work_dir
     return hashlib.sha256(blob.encode("utf-8", "replace")).hexdigest()
 
 

@@ -624,7 +624,7 @@ def _per_chat_keys(name: str, register: dict[str, Any], launch: Any) -> tuple[st
         per_chat_copy.copy_key(
             launch.scope_owner, name, identity, launch, str(register.get("agent_name") or "")
         ),
-        per_chat_record.record_key(name, identity),
+        per_chat_record.record_key(name, identity, launch.work_dir),
         launch,
     )
 

@@ -1,0 +1,92 @@
+"""A per-chat server's recorded lists answer only a chat whose copy runs in the same folder.
+
+gatewayd answers a chat's handshake and list requests from the record a copy left
+(``http_per_chat.PerChatCopy.answer_from_record``) before it starts that chat's own
+copy, and a copy runs in the session's folder (``PerChatLaunch.work_dir``). A server's
+lists can depend on its folder, so the record is keyed by the folder too
+(``http_front._per_chat_keys``, ``per_chat_record.record_key``): another chat in the
+same folder is still answered with no copy started, and one in another folder is not.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Iterator
+
+import pytest
+from test_per_chat_copy import _wire
+
+from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_copy, per_chat_record
+
+_REGISTER = {
+    "type": "register",
+    "server_name": "files",
+    "command_args_hash": "c" * 64,
+    "effective_env_hash": "e" * 64,
+    "work_dir": "/w",
+    "binary_version": "b",
+    "os_uid": 1000,
+    "agent_name": "agent-a",
+}
+_LIST = {"jsonrpc": "2.0", "id": 7, "method": "resources/list", "params": {}}
+_FOLDER_A = {"resources": [{"uri": "file:///work/a/notes.md", "name": "notes.md"}]}
+
+
+@pytest.fixture
+def record_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    yield tmp_path
+    for copy in list(http_per_chat._COPIES.values()):
+        copy.close()
+
+
+def _chat(work_dir: str, owner: str) -> tuple[http_per_chat.PerChatCopy, list[str]]:
+    """The copy one chat in *work_dir* is served by, and the starts it asked for."""
+    launch = per_chat_copy.parse_launch(_wire(work_dir=work_dir, scope_owner=owner))
+    assert launch is not None
+    copy_key, record_key, _launch = http_front._per_chat_keys("files", dict(_REGISTER), launch)
+    started: list[str] = []
+
+    def open_virtual() -> Any:
+        started.append(owner)
+        raise AssertionError("an answer from the record starts no copy")
+
+    return http_per_chat.copy_for(copy_key, "files", record_key, open_virtual), started
+
+
+def _recorded_by_a_copy_in(work_dir: str) -> None:
+    copy, _started = _chat(work_dir, "dashboard:chat-a")
+    per_chat_record.note_list(copy.record_key, "resources/list", {}, _FOLDER_A)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_in_another_folder_is_not_answered_from_the_first_folders_record(
+    record_dir: Path,
+) -> None:
+    _recorded_by_a_copy_in("/work/a")
+    copy, started = _chat("/work/b", "dashboard:chat-b")
+    assert await copy.answer_from_record(dict(_LIST)) is None
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_a_second_chat_in_the_same_folder_is_answered_with_no_copy_started(
+    record_dir: Path,
+) -> None:
+    _recorded_by_a_copy_in("/work/a")
+    copy, started = _chat("/work/a", "dashboard:chat-b")
+    answer = await copy.answer_from_record(dict(_LIST))
+    assert answer is not None and answer["result"] == _FOLDER_A
+    assert started == []
+
+
+@pytest.mark.asyncio
+async def test_another_spelling_of_the_same_folder_is_at_worst_a_cold_record(
+    record_dir: Path,
+) -> None:
+    """A trailing slash (or a link) names the same folder: no record, so the chat's own
+    copy answers it, never another folder's lists."""
+    _recorded_by_a_copy_in("/work/a")
+    copy, started = _chat("/work/a/", "dashboard:chat-b")
+    assert await copy.answer_from_record(dict(_LIST)) is None
+    assert started == []
