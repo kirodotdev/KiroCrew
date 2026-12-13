@@ -1853,11 +1853,10 @@ class _GateMixin(ManagerComponent):
 
         _yolo = bool(self._manager._is_yolo and self._manager._is_yolo())
         _hooks = self._manager._ctx_builder.hooks if self._manager._ctx_builder else None
-        # A moved Bot's held ``subagent`` limit, or a planned start on a backend that
-        # runs without its agent's guards (``subagent_backend_guards``): no rung below
-        # starts the sub-agent on its own, and rung 5's approver is told the spawn is
-        # held, so only a person answers it (rung 6 still rejects). The event-loop
-        # entry points hand in their off-loop read; the synchronous callers read here.
+        # A moved Bot's held ``subagent`` limit, or a planned start on a backend that runs
+        # without its agent's guards (``subagent_backend_guards``): no rung below starts
+        # it alone; rung 5's approver is told it is held, so only a person answers (rung 6
+        # still rejects). Event-loop entries hand in an off-loop read; sync ones read here.
         from kiro_crew import subagent_backend_guards as guards
 
         _parent_held_spawn = guards.admission_holds(

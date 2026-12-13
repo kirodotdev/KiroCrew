@@ -469,9 +469,8 @@ class _PumpMixin(ManagerComponent):
             )
             from kiro_crew.subagent_backend_guards import spawn_holds
 
-            # The parent Bot's held sub-agent limits (the live agent, else the one
-            # the row was accepted under) and the guards its backend may run
-            # without, read off the loop the same way.
+            # The parent Bot's held sub-agent limits (the live agent, else the row's)
+            # and the guards its backend may run without, read off the loop the same way.
             parent = str(params.get("parent_session_key") or "")
             agent = str(params.get("_parent_live_agent") or "")
             held = await asyncio.to_thread(spawn_holds, self._manager, parent, agent, params)
