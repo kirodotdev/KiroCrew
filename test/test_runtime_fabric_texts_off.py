@@ -5,7 +5,10 @@ team-lead specs as their installers write them, the worker spec, a Bot conductor
 rules (``context_assembly.member``), the patrol message and the wake line, and the
 crewmate pieces the fabric changes. The hashes are of main 7be16d2b480's renderings
 (off) and the runtime fabric's (on), taken by the same calls; the conductor, team-lead
-and member patrol ones are main 7c8d101d998's and this line's on that main.
+and member patrol ones are main 7c8d101d998's and this line's on that main, and the
+conductor and team-lead specs' and the member patrol's main ad60e5ee4a6's (#51774's
+first-step paragraph in the conductor's, #51654's time sentence in all three, carried as
+written into the on text too).
 """
 
 from __future__ import annotations
@@ -22,20 +25,20 @@ from kiro_crew import agent, edition_locks, fabric_fields, fabric_texts
 #: consumer -> (main's sha256, the trunk's sha256).
 HASHES = {
     "conductor_spec": (
-        "6c42b1215c86e7eb352587ddbeab5dfa4fb4aff602b7c6e61e017b6cf9a003bd",
-        "854ac8a3a5edb302cf7220448ab07c893dd2dfcc52eb0c24bbedc5bd5e729845",
+        "68a34ff84857b1d4359ac17e174395799a77def5f82fde38366cf2649ffa0ce6",
+        "c0ce6b33a61bde52406d25adc007503b7429aaba99a2bb9ac4622e84209af124",
     ),
     "team_lead_spec": (
-        "d0e0987ec6f33eb33264d22446360a41a68ae1b205b072f3e57657ef5724c2db",
-        "f1446a1bc4ef75dac00d7143a46eacf762c7ed9ebd0f82f80c46367ee4dd8fd2",
+        "cf6963227f991fa42945dc86c70f668d0b0b538e89d434e6652b14f169772146",
+        "33ca958b3b0a5b2f9da88c0eebba469e2a078e585b62a8b5de0bdb9906790c02",
     ),
     "worker_spec": (
         "05fa964af26c1b65e8f549520ff72bbad1aaf7ea0491062d5fc5eb09c2640e32",
         "4b3066e9fef170fa187a182f40ed5b7825131fb1f6acfe72653bf18c29d6863a",
     ),
     "member:conductor.patrol": (
-        "aa2d059c8f364d724223d81217584d017ab0f66c9b9092f310a07ec9f8ac2a5c",
-        "29c8988d6c574ef6ee5ea6e4ad7ed5f0d74558894f920f61da7310866b6ae1b7",
+        "46fefbfb5a53d94cffea4d5bbe00f1710862dc5893a72b4869be03a453011670",
+        "00300b679ff70921596e927b56943d0d422958051c4a86bc8aee0de511c509aa",
     ),
     "patrol_message": (
         "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
