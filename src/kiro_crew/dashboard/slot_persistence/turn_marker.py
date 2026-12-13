@@ -108,6 +108,7 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "cardOrigin",
     "slackText",
     "personAuthorityWithheld",
+    "channelOrigin",
     "turnActor",
     "appLabel",
     "author",
@@ -118,6 +119,7 @@ _LOCAL_TURN_PROMPT_TRUE_MARKS = (
     "cardOrigin",
     "slackText",
     "personAuthorityWithheld",
+    "channelOrigin",
 )
 #: Marks kept as a non-empty string, bounded like the identity fields.
 _LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
