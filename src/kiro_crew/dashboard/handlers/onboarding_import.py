@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+from collections import Counter
 from types import ModuleType
 from typing import Any
 
@@ -473,10 +474,16 @@ def _merge_import_results(
         "conflicts": [],
         "item_outcomes": [],
     }
-    seen_diagnostics: set[str] = set()
+    # Every phase's result repeats the plan's and the scan's diagnostics, while
+    # one result lists one entry per item that collided or failed (three
+    # conflicting skills are three identical entries). So an entry is kept as
+    # many times as the one result that lists it most, and the counts match
+    # ``item_outcomes``.
+    held: Counter[str] = Counter()
     for result in results:
         if not isinstance(result, dict):
             raise RuntimeError("invalid import result")
+        in_result: Counter[str] = Counter()
         imported = result.get("imported", {})
         if isinstance(imported, dict):
             for category, count in imported.items():
@@ -495,11 +502,14 @@ def _merge_import_results(
             value = result.get(key)
             if isinstance(value, list):
                 for item in value:
-                    marker = json.dumps(item, sort_keys=True, separators=(",", ":"))
-                    if key == "item_outcomes" or marker not in seen_diagnostics:
+                    if key == "item_outcomes":
                         merged[key].append(item)
-                        if key != "item_outcomes":
-                            seen_diagnostics.add(marker)
+                        continue
+                    marker = key + json.dumps(item, sort_keys=True, separators=(",", ":"))
+                    in_result[marker] += 1
+                    if in_result[marker] > held[marker]:
+                        merged[key].append(item)
+                        held[marker] += 1
     if not merged["imported_count"]:
         merged["imported_count"] = sum(merged["imported"].values())
     return merged
