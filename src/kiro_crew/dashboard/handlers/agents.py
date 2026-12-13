@@ -1754,6 +1754,10 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
 
 _config_lock = LoopBoundLock()
 
+#: Seconds a Bot's removal waits for each worker it closed to finish its close cleanup
+#: before the worktree step (``_close_member_thread_workers``).
+_CLOSED_WORKER_CLEANUP_WAIT_SECS = 10.0
+
 
 def _get_config_lock() -> LoopBoundLock:
     """Return the config lock (loop-bound; rebinds when the running loop changes)."""

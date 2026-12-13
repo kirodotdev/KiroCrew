@@ -38,12 +38,15 @@ settled before it before it removes anything. One that takes the key once the
 close has removed its slot is behind the cleanup, so it finds the slot closed
 (:func:`is_closed_worker`) and touches nothing. The idle sweep's archive removes
 nothing, so a side chat or thread reply on an archived slot goes ahead until a
-cleanup of the same worker, from a later close, has held the key. A turn on a
+cleanup of the same worker, from a later close, or a deletion of its Bot that
+closed the worker has held the key (:func:`fence_deleted_bot_workers`). A turn on a
 slot that left the map, closed or archived, runs where it is
 (:func:`scope_worker_turn`). A worker with no folder of its own,
 there or due back from an earlier close (the Bot's shared worktree, as on the
 Defaults), has nothing to remove and nothing a start would make again, so its
-cleanup neither waits for its starts nor makes its slot closed. A worker
+cleanup neither waits for its starts nor makes its slot closed; a deletion of its
+Bot that closes the worker does, since it removes that worktree
+(:func:`fence_deleted_bot_workers`). A worker
 reopened while its cleanup runs therefore waits for it and then starts on the
 project it left; the next turn's lookup makes the worktree again on the worker's
 branch if it was removed.
@@ -57,7 +60,7 @@ import functools
 import logging
 import os
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -67,12 +70,17 @@ _MAX_KEPT_MOVES = 256
 #: The state attribute mapping each worker slot that left the slot map to its :class:`_Exit`.
 _EXITS = "_worker_exits"
 #: The state attribute mapping a worker key to the :class:`_Exit` its slots that left
-#: the map share until a cleanup of that worker with a folder of its own holds its key.
+#: the map share until a cleanup of that worker with a folder of its own, or a deletion
+#: of its Bot that closed the worker, holds its key.
 _OPEN_EXITS = "_worker_open_exits"
 
 
 class _Exit:
-    """Whether a cleanup of a worker may have removed its folder since its slots holding this left the map."""
+    """Whether a cleanup of a worker may have removed its folder since its slots holding this left the map.
+
+    A deletion of the worker's Bot that closed the worker sets it too
+    (:func:`fence_deleted_bot_workers`), since that removes the Bot's worktrees.
+    """
 
     __slots__ = ("__weakref__", "cleaned")
 
@@ -427,8 +435,11 @@ async def settle_worker_project(state: Any, slot: Any) -> bool:
     (:func:`is_closed_worker`, read holding the key). A cleanup of the worker with a
     folder of its own, its close's or a later close's, has run since the slot left,
     so settling would make again a worktree a cleanup removed, with no cleanup left
-    to remove it, and run there for a session that is gone. A start that settled
-    while the slot was open is ahead of the cleanup, which waits for it to end.
+    to remove it, and run there for a session that is gone; or a deletion of its Bot
+    that closed the worker has held its key since and is removing the Bot's
+    worktrees, the shared one included (:func:`fence_deleted_bot_workers`). A start
+    that settled while the slot was open is ahead of the cleanup, which waits for it
+    to end.
     """
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
@@ -466,7 +477,9 @@ def is_closed_worker(state: Any, slot: Any) -> bool:
     may start there on its behalf: a side question queued behind the reply that
     was running at the close waits behind the cleanup, and the cleanup does not
     wait for it. A slot that left the map any other way, or whose worker has no
-    folder of its own (the Bot's shared worktree), counts as open.
+    folder of its own (the Bot's shared worktree), counts as open, unless a deletion
+    of its Bot that closed the worker has held its key since
+    (:func:`fence_deleted_bot_workers`).
     """
     exit_ = _recorded_exit(state, slot)
     return exit_ is not None and exit_.cleaned
@@ -495,7 +508,8 @@ def note_worker_exit(state: Any, slot: Any) -> None:
     Called in the step that removes it (``close_slot``'s pre-pop check, through
     :func:`reserve_worker_cleanup` for a close). A start on it goes ahead
     (:func:`is_closed_worker`) until a cleanup of its worker with a folder of its
-    own holds the worker's key (:func:`_mark_exits_cleaned`).
+    own, or a deletion of its Bot that closed the worker, holds the worker's key
+    (:func:`_mark_exits_cleaned`).
     Held weakly, so the record goes with the slot.
     """
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
@@ -512,13 +526,45 @@ def note_worker_exit(state: Any, slot: Any) -> None:
 def _mark_exits_cleaned(state: Any, worker: str) -> None:
     """Mark every slot of *worker* that left the map since the last such mark as closed.
 
-    Called by a cleanup of a worker with a folder of its own, once it holds
-    *worker*'s key and before it removes anything; a slot that leaves after this
-    shares a new record.
+    Called holding *worker*'s key: by a cleanup of a worker with a folder of its own
+    before it removes anything, and by its Bot's deletion from the place it takes in
+    the line before the removal reads the live workers
+    (:func:`fence_deleted_bot_workers`); a slot that leaves after this shares a new
+    record.
     """
     exit_ = getattr(state, _OPEN_EXITS, {}).pop(worker, None)
     if exit_ is not None:
         exit_.cleaned = True
+
+
+def fence_deleted_bot_workers(state: Any, workers: Iterable[str]) -> None:
+    """Count the slots of *workers*, the workers a Bot's deletion closed, as closed. Loop only.
+
+    The deletion closes the workers its threads manage, then removes the Bot's
+    worktrees, including the shared one a worker's own close cleanup leaves. It calls
+    this with no await before its :func:`live_worker_keys`. Each worker's exits are
+    marked (:func:`_mark_exits_cleaned`) holding the worker's key: at once when the key
+    is free, else as soon as the cleanup or start holding or waiting for it is done,
+    and that holder keeps the worker live for the removal. The mark covers every slot
+    of the worker that left the map since the last one, an archived slot or one closed
+    before a reopen included. A start on such a slot that asks for the key after this
+    (:func:`settle_worker_project`) is refused, so none runs in a worktree the removal
+    takes away. A slot resumed after this is a new, open slot and is not covered.
+    """
+    for worker in workers:
+        ahead, mine = _join_queue(state, worker)
+        if ahead is None or ahead.done():
+            _mark_holding_key(state, worker, mine)
+        else:
+            ahead.add_done_callback(functools.partial(_mark_holding_key, state, worker, mine))
+
+
+def _mark_holding_key(state: Any, worker: str, mine: asyncio.Future, _ahead: Any = None) -> None:
+    """Mark *worker*'s exits closed from the front of its line (*mine*), then give the key up."""
+    try:
+        _mark_exits_cleaned(state, worker)
+    finally:
+        _leave_queue(state, worker, mine)
 
 
 def _weak_table(state: Any, name: str, kind: type) -> Any:
@@ -1661,7 +1707,8 @@ def reserve_worker_cleanup(state: Any, slot: Any) -> CleanupPlace | None:
     :func:`cancel_worker_cleanup` when it does not. Only a crewmate's worker whose
     project no person picked gets one, since no worktree is applied over a pick.
     Either way *slot*'s exit is recorded (:func:`note_worker_exit`): it counts as
-    closed once a cleanup of the worker with a folder of its own has held the key.
+    closed once a cleanup of the worker with a folder of its own, or a deletion of
+    its Bot that closed the worker, has held the key.
     """
     from kiro_crew.mate_worker import MATE_WORKER_AGENT
 

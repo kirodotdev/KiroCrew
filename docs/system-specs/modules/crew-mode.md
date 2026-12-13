@@ -1517,8 +1517,31 @@ prune also close the open sessions each open thread of the Bot (`member-<slug>` 
 every `member-<slug>.memory-<store>`) still manages, by the managed close a tab close
 runs (`crew_removal._close_member_thread_workers`, through
 `conductor_close._close_managed`), under the same live-crew condition; an app retiring
-its own Bot takes that Bot's workers too. The thread slot itself stays open until a
-same-name adopt retires it.
+its own Bot takes that Bot's workers too (the startup prune of never-used Bots runs
+the same teardown, and finds none). They close in that teardown, after the thread
+sessions and pause records and before the worktree sweep (`remove_for_deleted_bot`,
+below). The sweep starts once the close cleanup of each closed worker with no start
+still running in its worktree, and any start already queued behind that cleanup, have
+given up the worker's key, or after 10 s (`_CLOSED_WORKER_CLEANUP_WAIT_SECS`), so a
+worker the delete closed counts as closed there and the Bot's shared worktree is not kept
+for it; a worker still held at 10 s keeps its worktrees, as before the wait, with one
+warning naming it. Right before it reads which workers are live, with no await in
+between, the delete takes a place in the key line of each worker it closed
+(`crewmate_worktree_scope.fence_deleted_bot_workers`) and, holding the key from that
+place, marks the worker as closed: every slot of that worker that left the slot map
+since the last such mark, an archived one included, counts as closed from then on. With
+the key free the mark is made at once, before the read, and the place is given up, so
+the place does not keep the worker live there (a start still running in its worktree
+does); otherwise it is made right after the cleanup or start that holds or waits for
+the key, and the place keeps the worker live at the read. A
+side chat, thread reply or eager spawn on such a slot that had not asked for the key by
+then is refused (`settle_worker_project`) and its side queue starts nothing
+(`is_closed_worker`), so no start on a slot the delete closed runs in a worktree the
+sweep removes. A worker resumed
+from History after that read gets a new, open slot, which this does not cover: it can
+still lose its shared worktree to the sweep, as on main. The delete and the sync
+prune hold the config lock through the closes and this wait, the prune once per Bot it
+prunes. The thread slot itself stays open until a same-name adopt retires it.
 A template has no workspace of its own, so a worker template a crew opens with
 `session_create` (`agent="kirocrew-worker"`) inherits the crew's workspace along
 with its store; naming another crew bound elsewhere stays refused
@@ -6176,7 +6199,12 @@ things here and leaves every other git step to the worker's prompt
    that close's move (`worker_checkout_repo`), since a start on the worker makes
    that one again. A worker of the Bot's shared worktree (the Defaults) has
    none, so its cleanup ends there: it waits for no start and makes no slot
-   closed, and a close on the public build changes nothing a start sees.
+   closed, and an ordinary close on the public build changes nothing a start
+   sees. The close a Bot's deletion makes does: before its sweep reads which
+   workers are live, the deletion queues a mark of that worker's recorded exits
+   (`fence_deleted_bot_workers`, through `_mark_exits_cleaned`, below), made at
+   once when the key is free, so every slot of it that left the slot map since the
+   previous mark counts as closed.
    Otherwise the cleanup waits for every start
    that settled before it to end before it removes anything; it never cancels
    one, and no new one can settle while it holds the key. A start that takes the
@@ -6190,12 +6218,14 @@ things here and leaves every other git step to the worker's prompt
    nothing. Every exit is recorded as the slot leaves the map (`note_worker_exit`,
    through `reserve_worker_cleanup` for a close), and a cleanup of a worker with
    a folder of its own marks the exits recorded before it
-   (`_mark_exits_cleaned`). The idle sweep's archive (`release_worktrees=False`)
+   (`_mark_exits_cleaned`), as a Bot's deletion does for each worker it closes
+   (`fence_deleted_bot_workers`). The idle sweep's archive (`release_worktrees=False`)
    removes nothing, so a side chat or thread reply still on an archived slot goes
    ahead in its worktree, and its side queue drains; that slot counts as closed
-   only once such a cleanup, from a later close of the worker reopened since, has
-   held the key. A turn on a slot that left the map, closed or archived, runs
-   where it is: it takes no kept move, makes no worktree again and looks nothing
+   only once such a cleanup, from a later close of the worker reopened since, or
+   a deletion of its Bot that closed the worker has held the key. A turn on a
+   slot that left the map, closed or archived, runs where it is: it takes no
+   kept move, makes no worktree again and looks nothing
    up (`scope_worker_turn`), since a worktree made then might have no cleanup
    left to remove it. No holder awaits anything but its own thread
    and, for the cleanup, those starts, which never ask for the key again, so a
