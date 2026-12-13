@@ -32,7 +32,6 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror
 from kiro_crew.agent_discovery import list_agents
-from kiro_crew.autonudge import binding_key_for, structured_monitor_binding_key_for
 from kiro_crew.config.loader import (  # noqa: F401
     KiroCrewConfig,
     config_dir,
@@ -153,6 +152,38 @@ _HANDLER_SURFACE = (
 )
 
 
+#: Names only the AutoNudge tools need -> the module that defines them. ``autonudge``
+#: loads the monitor stack (``irq``, the probes), which no other call reaches, so the
+#: server imports it on first use instead of at boot. ``mcp_core.<name>`` still reads them
+#: (the module ``__getattr__`` below), so a ``monkeypatch.setattr`` / ``mock.patch``
+#: through the facade works as before; this module's own code reads them through
+#: :func:`_on_first_use`, which looks in its globals first, so such a patch still wins.
+_ON_FIRST_USE: dict[str, str] = {
+    "binding_key_for": "kiro_crew.autonudge",
+    "structured_monitor_binding_key_for": "kiro_crew.autonudge",
+}
+
+
+def __getattr__(name: str) -> Any:
+    """Read a name of :data:`_ON_FIRST_USE` from its module, importing it on first use.
+
+    The value is then bound here, as the import on main bound it, so ``vars()``,
+    ``delattr`` and later patches see the module main had.
+    """
+    home = _ON_FIRST_USE.get(name)
+    if home is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(_importlib.import_module(home), name)
+    globals()[name] = value
+    return value
+
+
+def _on_first_use(name: str) -> Any:
+    """*name* as this module binds it now (a patch through the facade), else from its home."""
+    namespace = globals()
+    return namespace[name] if name in namespace else __getattr__(name)
+
+
 # How often a sleeping `wait` polls /api/session-keepalive.
 #
 # Two jobs in one round-trip: keeping the session's activity clock warm (the
@@ -262,12 +293,12 @@ def _autonudge_binding_key(sk: str) -> str | None:
     Delegates to ``autonudge.binding_key_for`` so the MCP tool and the workflow
     ``ctx.nudge`` port share one definition of "nudge-able".
     """
-    return binding_key_for(sk)
+    return _on_first_use("binding_key_for")(sk)
 
 
 def _structured_monitor_binding_key(sk: str) -> str | None:
     """Map a session key only when structured wake delivery is supported."""
-    return structured_monitor_binding_key_for(sk)
+    return _on_first_use("structured_monitor_binding_key_for")(sk)
 
 
 def _artifact_ref_link(slug: str, name: str) -> str:
@@ -728,9 +759,25 @@ for _owner in _OWNERS:
     _importlib.import_module(_owner)
 #: Name this module serves but does not bind -> the owner that answers a read of it.
 _EXPORTS: dict[str, str] = {}
+# The names read on first use are this module's own and no owner reads them, so they are
+# bound while the mirror takes its index: it files them as facade-only, and a patch of one
+# through the facade (and its undo) stays here instead of creating it in every owner. They
+# are unbound again at once, so the first read imports them through ``__getattr__``.
+globals().update(dict.fromkeys(_ON_FIRST_USE))
 _EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+for _first_use_name in _ON_FIRST_USE:
+    del globals()[_first_use_name]
+del _first_use_name
 _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
-__all__ = sorted(n for n in set(globals()) | set(_EXPORTS) if not n.startswith("_"))
+__all__ = sorted(
+    n for n in set(globals()) | set(_EXPORTS) | set(_ON_FIRST_USE) if not n.startswith("_")
+)
+
+if TYPE_CHECKING:  # the names of _ON_FIRST_USE, for type checkers and IDEs
+    from kiro_crew.autonudge import (  # noqa: F401
+        binding_key_for,
+        structured_monitor_binding_key_for,
+    )
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.mcp_core_parts.crew import (  # noqa: F401
