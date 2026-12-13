@@ -73,10 +73,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # 9,034, the next 50 up): the host check before every dispatch wave and the
     # read after a dispatch each cost a model step of about 3 seconds for the load.
     # The runtime fabric line's ``mcp_servers``, ``items`` batch and ``settle`` fields
-    # are served only with the fabric on (``fabric_fields.narrowed``): off, this row
-    # measures main's 9,034 on the merged tree.
-    "kirocrew-pipeline-conductor": 9_050,
-    "kirocrew-security-conductor": 9_050,
+    # are served only with the fabric on (``fabric_fields.narrowed``): this row
+    # measures 9,034 off (main's) and 9,159 on, on the merged tree; the budget covers
+    # the on size, the next 50 up.
+    "kirocrew-pipeline-conductor": 9_200,
+    "kirocrew-security-conductor": 9_200,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
@@ -84,11 +85,11 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # ``include_memory`` (8,211 -> 8,306, the next 50 up); then +50 for ``until_pid``
     # on ``wait`` (8,318 -> 8,379, the next 50 up); then +800 for ``resource_status``
     # and ``session_status`` (8,379 -> 9,194, the next 50 up). The runtime fabric
-    # line's same fields are served only with the fabric on: off, 9,194 on the merged
-    # tree.
-    "kirocrew-conductor": 9_200,
-    "kirocrew-ledger-conductor": 9_200,
-    "kirocrew-team-lead": 9_200,
+    # line's same fields are served only with the fabric on: 9,194 off and 9,319 on,
+    # on the merged tree; the budget covers the on size, the next 50 up.
+    "kirocrew-conductor": 9_350,
+    "kirocrew-ledger-conductor": 9_350,
+    "kirocrew-team-lead": 9_350,
 }
 
 
