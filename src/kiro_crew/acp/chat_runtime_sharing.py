@@ -886,6 +886,11 @@ class ChatRuntimeKey:
         KAS process (``kas_cli_settings.kiro_cli_telemetry_enabled``). KAS takes the
         opt-out once, in ``initialize``, so a chat whose folder opts out must not
         join a process started with telemetry on. Always True for other backends.
+    ``kas_code_intelligence``
+        kiro-cli's ``chat.enableCodeIntelligence`` for the session's own folder
+        (``kas_cli_settings.kiro_cli_code_intelligence_enabled``). KAS takes it once,
+        in ``initialize``, from the founder's folder, so a session whose folder says
+        otherwise founds its own process. Always True for other backends.
     ``trust_scope``
         ``(person, Bot, memory store)``: the person the session's work runs for
         (:func:`share_principal_of`), then the Bot (crew member) and memory store

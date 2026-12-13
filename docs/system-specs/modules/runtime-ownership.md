@@ -241,7 +241,10 @@ key carries those files as `project_seal` and a folder holding one shares only w
 folders whose sealed files are the same. KAS also takes kiro-cli's
 `chat.enableCodeIntelligence` once, at `initialize`, from the founder's folder, so the
 key carries the session's own folder's value as `kas_code_intelligence` and a folder
-that turns it off shares only with folders that do too. macOS keys the folder: a delegated runtime is
+that turns it off shares only with folders that do too. Known limit: the founder's
+spawn reads its folder's value again instead of taking the keyed one, so a `cli.json`
+edited between placement and spawn starts the process on the other value, and later
+sessions whose folders match the key join it. macOS keys the folder: a delegated runtime is
 bound to one folder by descriptor, and Seatbelt seals absent names too. On claude it
 leaves out the same fields (`CLAUDE_PER_SESSION_FIELDS`): the spawn reads none of them,
 and each session writes its own settings seed and envelope from its own agent and
