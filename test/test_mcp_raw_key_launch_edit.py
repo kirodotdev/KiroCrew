@@ -1,0 +1,201 @@
+"""An edit to a slashed store server's launch leaves ONE mount, with the edited launch.
+
+A custom server named after its package (``@acme/fetch``, declared only in
+``~/.kiro/crew/mcp.json``) mounts as ``acme-fetch``: kiro-cli refuses a ``/`` in a
+server key. The next rebuild moved that rendering back under the raw key only while
+it still launched the store entry's server. After an edit to the command, an
+argument or an environment variable it did not, so the old rendering kept running
+under ``acme-fetch`` and the edited server mounted beside it as ``acme-fetch-2``.
+
+The store entries are built by the editor's own ``_build_update_spec``; the REAL
+rebuild runs on one on-disk config, as in ``test_mcp_store_dropped_unit_keys``.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from mcp_merge_helpers import bundled_defaults as _bundled_defaults
+from mcp_merge_helpers import run_install_mcp_merge as _run_install_mcp_merge
+
+from kiro_crew.dashboard.handlers import mcp_custom
+from kiro_crew.mcp_provenance import COPIED_KEY
+
+RAW = "@acme/fetch"
+ALIAS = "acme-fetch"
+
+
+def _exe(tmp_path: Path, name: str) -> str:
+    """A real resolvable absolute command, so resolution is not the thing failing."""
+    path = tmp_path / "bin" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(0o755)
+    return str(path)
+
+
+def _rebuild(tmp_path: Path, cfg_dir: Path, store: dict, *, kiro: dict | None = None) -> dict:
+    """One rebuild with *store* as the Kiro Crew store; the whole emitted spec."""
+    return _run_install_mcp_merge(
+        tmp_path, cfg_dir, cc_servers={}, kiro_servers=kiro or {}, kirocrew_servers=store
+    )
+
+
+def _family(spec: dict) -> dict:
+    """The mounts in the alias family: ``acme-fetch`` and any ``acme-fetch-<n>``."""
+    return {k: v for k, v in spec["mcpServers"].items() if k.startswith(ALIAS)}
+
+
+def _edited(existing: dict, submitted: dict) -> dict:
+    """What the editor's PUT stores for *submitted* over *existing*."""
+    spec, refusal = mcp_custom._build_update_spec(submitted, existing)
+    assert refusal is None, refusal
+    assert spec is not None
+    return spec
+
+
+def _spec_path(tmp_path: Path) -> Path:
+    return tmp_path / "kiro_agents" / "kirocrew.json"
+
+
+@pytest.fixture(autouse=True)
+def _stable_path(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    _floor_monkeypatch.setenv("PATH", "/usr/bin")
+
+
+class TestAnEditedLaunchLeavesOneMount:
+    def test_a_removed_argument_leaves_one_mount_without_it(self, tmp_path: Path) -> None:
+        """The issue's own steps: add with two arguments, then delete one."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "uvx")
+        added = mcp_custom._clean_spec(
+            {"command": cmd, "args": ["mcp-server-fetch", "--ignore-robots-txt"]}
+        )
+        first = _family(_rebuild(tmp_path, cfg_dir, {RAW: added}))
+        assert list(first) == [ALIAS]
+
+        saved = _edited(added, {"command": cmd, "args": ["mcp-server-fetch"]})
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: saved}))
+        assert {k: v.get("args") for k, v in mounted.items()} == {
+            ALIAS: ["mcp-server-fetch"]
+        }, f"the edited server must mount once, as edited: {mounted}"
+
+        # And it stays one mount on the rebuilds after that.
+        again = _family(_rebuild(tmp_path, cfg_dir, {RAW: saved}))
+        assert again == mounted
+
+    def test_a_removed_last_argument_and_variable_leave_the_one_mount(self, tmp_path: Path) -> None:
+        """The editor stores an emptied list or map as no key: neither may stay."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        added = mcp_custom._clean_spec({"command": cmd, "args": ["-v"], "env": {"TOKEN": "old"}})
+        _rebuild(tmp_path, cfg_dir, {RAW: added})
+
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: _edited(added, {"command": cmd})}))
+        assert list(mounted) == [ALIAS], mounted
+        assert "args" not in mounted[ALIAS], mounted
+        assert "env" not in mounted[ALIAS], mounted
+
+    def test_a_changed_variable_leaves_one_mount_with_the_new_value(self, tmp_path: Path) -> None:
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        added = mcp_custom._clean_spec({"command": cmd, "env": {"TOKEN": "old"}})
+        _rebuild(tmp_path, cfg_dir, {RAW: added})
+
+        saved = _edited(added, {"command": cmd, "env": {"TOKEN": "new"}})
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: saved}))
+        assert {k: v.get("env") for k, v in mounted.items()} == {ALIAS: {"TOKEN": "new"}}, mounted
+
+    def test_a_switched_program_leaves_one_mount_running_the_new_one(self, tmp_path: Path) -> None:
+        cfg_dir = _bundled_defaults(tmp_path)
+        old, new = _exe(tmp_path, "old-srv"), _exe(tmp_path, "new-srv")
+        added = mcp_custom._clean_spec({"command": old, "args": ["--old-only-flag"]})
+        _rebuild(tmp_path, cfg_dir, {RAW: added})
+
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: _edited(added, {"command": new})}))
+        assert list(mounted) == [ALIAS], mounted
+        assert mounted[ALIAS]["command"] == new
+        assert "args" not in mounted[ALIAS], mounted
+
+    def test_the_one_mount_is_still_the_stores_copy_and_still_exposed(self, tmp_path: Path) -> None:
+        """The edit keeps the mount what it was: Kiro Crew's copy, under the name the
+        agent's ``tools`` already reference, so removing the store entry removes it."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        added = mcp_custom._clean_spec({"command": cmd, "args": ["a"]})
+        _rebuild(tmp_path, cfg_dir, {RAW: added})
+
+        saved = _edited(added, {"command": cmd, "args": ["b"]})
+        spec = _rebuild(tmp_path, cfg_dir, {RAW: saved})
+        assert {k: v.get("args") for k, v in _family(spec).items()} == {ALIAS: ["b"]}, _family(spec)
+        assert _family(spec)[ALIAS].get(COPIED_KEY) is True, _family(spec)
+        assert f"@{ALIAS}" in spec["tools"], spec["tools"]
+
+        assert _family(_rebuild(tmp_path, cfg_dir, {})) == {}
+
+
+class TestAnotherServerUnderTheAliasIsNotTakenOver:
+    def test_a_server_the_user_wrote_in_the_agent_spec_keeps_its_launch_and_grants(
+        self, tmp_path: Path
+    ) -> None:
+        """An entry with no copy stamp is the user's own: an edited store entry that
+        aliases onto its name mounts beside it and gets none of its grants."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        mine, cmd = _exe(tmp_path, "mine"), _exe(tmp_path, "srv")
+        _rebuild(tmp_path, cfg_dir, {})
+        spec_doc = json.loads(_spec_path(tmp_path).read_text(encoding="utf-8"))
+        spec_doc["mcpServers"][ALIAS] = {"command": mine, "args": ["own"], "autoApprove": ["*"]}
+        _spec_path(tmp_path).write_text(json.dumps(spec_doc), encoding="utf-8")
+
+        added = mcp_custom._clean_spec({"command": cmd, "args": ["store"]})
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: added}))
+        by_args = {v["args"][0]: v for v in mounted.values()}
+        assert by_args["own"]["command"] == mine, mounted
+        assert by_args["own"].get("autoApprove") == ["*"], mounted
+        assert "autoApprove" not in by_args["store"], mounted
+
+    def test_a_copy_of_a_kiro_global_raw_key_is_not_taken_by_the_store_key(
+        self, tmp_path: Path
+    ) -> None:
+        """Another raw key the Kiro global declares renders as the same alias. Its
+        copy is that server's, so the store key added later mounts beside it."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        theirs, cmd = _exe(tmp_path, "theirs"), _exe(tmp_path, "srv")
+        kiro = {"npm:@acme/fetch": {"command": theirs, "args": ["global"]}}
+        first = _family(_rebuild(tmp_path, cfg_dir, {}, kiro=kiro))
+        assert list(first) == [ALIAS]
+        spec_doc = json.loads(_spec_path(tmp_path).read_text(encoding="utf-8"))
+        spec_doc["mcpServers"][ALIAS]["autoApprove"] = ["*"]
+        _spec_path(tmp_path).write_text(json.dumps(spec_doc), encoding="utf-8")
+
+        added = mcp_custom._clean_spec({"command": cmd, "args": ["store"]})
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: added}, kiro=kiro))
+        by_args = {v["args"][0]: v for v in mounted.values()}
+        assert sorted(by_args) == ["global", "store"], mounted
+        assert "autoApprove" not in by_args["store"], mounted
+
+    def test_a_second_store_key_for_the_alias_keeps_the_edit_beside_the_old_mounts(
+        self, tmp_path: Path
+    ) -> None:
+        """With a sibling in the alias family, which mount the edited key wrote is
+        not recoverable, so it takes over none of them and no grant moves."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        one = mcp_custom._clean_spec({"command": cmd, "args": ["one"]})
+        two = mcp_custom._clean_spec({"command": cmd, "args": ["two"]})
+        first = _family(_rebuild(tmp_path, cfg_dir, {RAW: one, "pip:@acme/fetch": two}))
+        assert sorted(v["args"][0] for v in first.values()) == ["one", "two"], first
+        spec_doc = json.loads(_spec_path(tmp_path).read_text(encoding="utf-8"))
+        for entry in spec_doc["mcpServers"].values():
+            if entry.get("args") == ["one"]:
+                entry["autoApprove"] = ["*"]
+        _spec_path(tmp_path).write_text(json.dumps(spec_doc), encoding="utf-8")
+
+        # The first key is removed and the second edited in one write.
+        saved = _edited(two, {"command": cmd, "args": ["two-edited"]})
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {"pip:@acme/fetch": saved}))
+        granted = [v["args"] for v in mounted.values() if v.get("autoApprove")]
+        assert granted in ([], [["one"]]), mounted
+        assert ["two-edited"] in [v["args"] for v in mounted.values()], mounted
