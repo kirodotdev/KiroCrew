@@ -6,9 +6,9 @@ rules (``context_assembly.member``), the patrol message and the wake line, and t
 crewmate pieces the fabric changes. The hashes are of main 7be16d2b480's renderings
 (off) and the runtime fabric's (on), taken by the same calls; the conductor, team-lead
 and member patrol ones are main 7c8d101d998's and this line's on that main, and the
-conductor and team-lead specs' and the member patrol's main ad60e5ee4a6's (its first-step
-paragraph in the conductor's and its time sentence in all three, carried as written into
-the on text too).
+conductor and team-lead specs' and the member patrol's main add36d38c6d's (its first-step
+paragraph in the conductor's, its time sentence and its wake-check wording in all three,
+carried as written into the on text too).
 """
 
 from __future__ import annotations
@@ -25,20 +25,20 @@ from kiro_crew import agent, edition_locks, fabric_fields, fabric_texts
 #: consumer -> (main's sha256, the trunk's sha256).
 HASHES = {
     "conductor_spec": (
-        "68a34ff84857b1d4359ac17e174395799a77def5f82fde38366cf2649ffa0ce6",
-        "c0ce6b33a61bde52406d25adc007503b7429aaba99a2bb9ac4622e84209af124",
+        "faa8d9aaafdfc5b98f8f31190c535a3adab0c22a027f84b719ef3e7e7530ad67",
+        "73aeaf415c3117d364e7973e75b12f4efe3abe6045333382c814d0a360d2956c",
     ),
     "team_lead_spec": (
-        "cf6963227f991fa42945dc86c70f668d0b0b538e89d434e6652b14f169772146",
-        "33ca958b3b0a5b2f9da88c0eebba469e2a078e585b62a8b5de0bdb9906790c02",
+        "0edd0ec6061fc730d6a1ac0d558f43278547a883669b165a974a5ff7e1a1b594",
+        "5b38efa74c575716ad88f91b8d69a995b5da7fec1cab2a40ad9fc1fbe117b84e",
     ),
     "worker_spec": (
         "05fa964af26c1b65e8f549520ff72bbad1aaf7ea0491062d5fc5eb09c2640e32",
         "4b3066e9fef170fa187a182f40ed5b7825131fb1f6acfe72653bf18c29d6863a",
     ),
     "member:conductor.patrol": (
-        "46fefbfb5a53d94cffea4d5bbe00f1710862dc5893a72b4869be03a453011670",
-        "00300b679ff70921596e927b56943d0d422958051c4a86bc8aee0de511c509aa",
+        "1481e02d6a910a072a98b1a5e243d5fd34809c17bd5b1173667bbef1be4c8ca5",
+        "b67e876c9903fc1bdf28a74ae9ed0e4dc3311649371e1ded0e587387f4535261",
     ),
     "patrol_message": (
         "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
@@ -100,13 +100,13 @@ MAINS_TEXT_SHAS = {
     "patrol_message": "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
     "rule:act_by_status": "468abab8c4172ba434336495e227005b81db702987cc39ac84e69e4911a17166",
     "rule:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
-    "rule:wake_check": "1b109806d41b5abbc2f504cedcc9866a85d664f7660e807c544b5aac70f57c99",
+    "rule:wake_check": "4ac36c3b6fcb1e3c6fcfa8d704f723d94cd08fcb488d0b1572402e46757065ed",
     "section:conductor:act_by_status": "468abab8c4172ba434336495e227005b81db702987cc39ac84e69e4911a17166",
     "section:conductor:dispatch_in_one_call": "a0c499bbcf956debf9e42acb117e1d2bef5c9cade0ee0f4c1b3822956b2a7af9",
     "section:conductor:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
     "section:conductor:steer": "6d295e2039795ed34331f698c8ebfc1cfd8271711b552e253765587f4fa0fb92",
     "section:conductor:tracker": "3d7205d480b7a02f28d5554f3e6051279a7f19511fbbce55eb4fb0791c4ac4a3",
-    "section:conductor:wake_check": "1b109806d41b5abbc2f504cedcc9866a85d664f7660e807c544b5aac70f57c99",
+    "section:conductor:wake_check": "4ac36c3b6fcb1e3c6fcfa8d704f723d94cd08fcb488d0b1572402e46757065ed",
     "section:worker:all_tools": "6ed9f1aac2fbd060d77e5ab3523994922650006f9bb76931b1a058ad3815af7d",
     "wake_read_pointer": "b6c501d7b8b15c7607176db3b20acd5ee6c9398dedfd0d1771c9b3c93a1ac415",
 }

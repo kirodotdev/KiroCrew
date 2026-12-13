@@ -85,8 +85,8 @@ workers a `summary=true` page lists as `stale`, `silent` or `steer`, at most 10
 a turn: the other workers' reports already say where they stand.
 
 """,
-    "wake_check": """**A wake with no news is a check.** When the patrol wakes you (about hourly when
-nobody reports) and the ledger shows no report since your last turn, do not just
+    "wake_check": """**A wake with no news is a check.** When the patrol wakes you (its code check
+found something, or two hours passed with nobody reporting) and the ledger shows no report since your last turn, do not just
 re-read the board: for each open item, compare its elapsed time with its
 `budget: <N>m` and look for the files its brief named. Past about 30 open
 items, check the items a `summary=true` page lists instead, and its `reconcile`
