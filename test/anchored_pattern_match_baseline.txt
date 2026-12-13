@@ -72,7 +72,6 @@
  3 dashboard/handlers/webapp_preview.py
  1 dashboard/handlers/worktree.py
  1 dashboard/handlers_instances_peer.py
- 4 dashboard/local_authorization.py
  1 dashboard/messaging_api/discord_settings.py
  1 dashboard/messaging_api/proactive_send.py
  1 dashboard/messaging_api/slack_workspace.py
