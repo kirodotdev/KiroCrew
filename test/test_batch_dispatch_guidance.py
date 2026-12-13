@@ -121,6 +121,15 @@ def test_a_refused_guidance_creates_nothing(on: None) -> None:
     assert not (wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).exists()
 
 
+def test_guidance_for_another_agent_creates_nothing(on: None) -> None:
+    """The guidance is checked against the agent the batch's workers run."""
+    status, body = _dispatch(
+        {"allowed": ["test-writer"], "default": ""}, agent="other-agent", guidance="test-writer"
+    )
+    assert (status, body["code"]) == (409, wg.CODE_WRONG_AGENT)
+    assert wl.list_work_items(CONDUCTOR) == []
+
+
 def test_guidance_with_its_preview_off_creates_nothing() -> None:
     status, body = _dispatch(None, guidance="test-writer")
     assert (status, body["code"]) == (409, wg.CODE_PREVIEW_OFF)
