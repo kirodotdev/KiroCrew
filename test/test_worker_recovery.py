@@ -997,3 +997,23 @@ def test_the_switch_turned_off_while_the_resume_waits_starts_no_turn(monkeypatch
     asyncio.run(main())
     assert resumed == [] and worker.key not in rec.due
     assert rung == ["chat_stopped_error"] and len(filed) == 1
+
+
+def test_a_restored_worker_whose_seed_left_its_window_is_seeded(tmp_path, monkeypatch) -> None:
+    """A restored slot holds only its newest rows. A worker whose last turn alone
+    outgrew that window has no opening row in memory, yet it was seeded: the rows
+    before the window are on disk, so it is neither unseeded nor orphaned."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    key = f"dashboard:{WORKER}"
+    state.conversation_log.append(key, "user", "seed")
+    for i in range(600):
+        state.conversation_log.append(key, "assistant", f"step {i}")
+    slot = _rehydrate_slot_from_history(state, key)
+    assert slot is not None and slot._disk_older_count > 0
+    assert not any(r.get("role") == "user" for r in slot.messages)
+    assert wr._never_seeded(slot) is False

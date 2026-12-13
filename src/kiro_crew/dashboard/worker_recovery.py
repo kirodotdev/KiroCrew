@@ -1135,12 +1135,15 @@ def _never_seeded(slot: Any) -> bool:
 
     Reads the sidebar's rows (``summary_rows``), so a restored slot whose window is
     still pending answers from its tail and nothing is read from disk on the loop.
+    Rows older than the window (``_disk_older_count``) mean it held a turn once.
     """
     from kiro_crew.dashboard.slot_projection import summary_rows
 
     rows = summary_rows(slot) or []
+    older = getattr(slot, "_disk_older_count", 0)
     return (
-        not getattr(slot, "turn_running", False)
+        not (isinstance(older, int) and older > 0)
+        and not getattr(slot, "turn_running", False)
         and not getattr(slot, "running", False)
         and not getattr(slot, "_queue", None)
         and not any(isinstance(r, dict) and r.get("role") in _TURN_ROLES for r in rows)
