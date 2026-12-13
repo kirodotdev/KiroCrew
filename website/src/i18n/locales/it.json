@@ -17069,9 +17069,10 @@
         "agent_template_pin_overrides_default": "Le nuove chat sull'agente <agent/> usano <model/>, che viene dal suo template di agente o dal valore predefinito del backend, non da questa impostazione. Questo agente non fissa un modello da sé, quindi qui non c'è nulla da rimuovere. Per sceglierne uno, apri il selettore del modello della chat e fissa un modello su questo agente.",
         "discovery": "Scoperta",
         "default_approval_mode": "Modalità di approvazione delle nuove chat",
-        "default_approval_mode_reads": "Letture: l’agente guarda i file e cerca senza chiedere, e chiede sempre prima di cambiare qualcosa. Normale: chiede prima di ogni azione.",
-        "default_approval_mode_reads_denied": "La policy di sicurezza della tua organizzazione blocca Letture, quindi le nuove chat partono in Normale, che chiede prima di ogni azione.",
-        "default_approval_mode_hint": "Vale per le chat che avvii dalla dashboard. Crewmate, canali, pianificazioni e agenti mantengono le proprie impostazioni.",
+        "default_approval_mode_modes": "Fiducia: usa gli strumenti senza chiedere, con poche soste di sicurezza. Letture: l’agente guarda i file e cerca senza chiedere, e chiede sempre prima di cambiare qualcosa. Normale: chiede prima di ogni azione.",
+        "default_approval_mode_some_denied": "La policy di sicurezza della tua organizzazione blocca alcune modalità di approvazione. Qui compaiono solo quelle che permette.",
+        "default_approval_mode_all_denied": "La policy di sicurezza della tua organizzazione blocca Letture e Fiducia. Le nuove chat partono in Normale, che chiede prima di ogni azione.",
+        "default_approval_mode_hint": "Fiducia risponde anche alle tue regole di blocco; le regole di sicurezza bloccate rifiutano comunque, e le azioni rischiose, come cancellare un disco, chiedono ancora. Vale per le chat che avvii dalla dashboard. Crewmate, canali, pianificazioni e agenti mantengono le proprie impostazioni.",
         "new_chat_crew_mode": "Avvia le nuove chat in Conductor mode",
         "new_chat_crew_mode_hint": "Il Conductor mode esegue ogni attività in una chat propria e riferisce sulla Bacheca. Puoi disattivarlo prima del primo messaggio. Non per chat in incognito, temporanee o di un altro agente.",
         "new_chat_previous_project": "Usa la directory di lavoro della chat precedente per le nuove chat",
@@ -21751,7 +21752,7 @@
       "truncated": "…(troncato)",
       "session_folder_unavailable": "Questa chat non ha potuto ottenere una propria cartella, quindi si è aperta nella cartella di progetto predefinita. Controlla Nuove cartelle di sessione nelle impostazioni.",
       "previous_project_unavailable": "Questa chat non ha potuto usare la directory di lavoro della chat precedente, che potrebbe essere stata spostata o eliminata, quindi si è aperta dove iniziano le nuove chat.",
-      "default_mode_refused": "La policy della tua organizzazione tiene le nuove chat in Normale, che chiede prima di ogni azione, quindi questa chat è partita in Normale invece che in Letture."
+      "default_start_mode_refused": "La policy della tua organizzazione blocca la modalità iniziale scelta. Questa chat è partita in Normale."
     }
   },
   "utils": {

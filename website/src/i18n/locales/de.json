@@ -16627,9 +16627,10 @@
         "agent_template_pin_overrides_default": "Neue Chats mit dem Agenten <agent/> verwenden <model/>, das aus seiner Agentenvorlage oder dem Backend-Standard stammt, nicht diese Einstellung. Dieser Agent heftet selbst kein Modell an, daher gibt es hier nichts zu entfernen. Um eines zu wählen, öffne die Modellauswahl im Chat und hefte ein Modell an diesen Agenten an.",
         "discovery": "Entdecken",
         "default_approval_mode": "Freigabemodus für neue Chats",
-        "default_approval_mode_reads": "Lesen: Der Agent sieht sich Dateien an und sucht ohne Rückfrage, fragt aber weiterhin, bevor er etwas ändert. Normal: fragt vor jeder Aktion.",
-        "default_approval_mode_reads_denied": "Die Sicherheitsrichtlinie deiner Organisation sperrt Lesen, daher starten neue Chats auf Normal, das vor jeder Aktion fragt.",
-        "default_approval_mode_hint": "Gilt für Chats, die du im Dashboard startest. Crewmates, Kanäle, Zeitpläne und Agenten behalten ihre eigenen Einstellungen.",
+        "default_approval_mode_modes": "Vertrauen: führt Werkzeuge ohne Rückfrage aus, mit wenigen Sicherheitsstopps. Lesen: Der Agent sieht sich Dateien an und sucht ohne Rückfrage, fragt aber weiterhin, bevor er etwas ändert. Normal: fragt vor jeder Aktion.",
+        "default_approval_mode_some_denied": "Die Sicherheitsrichtlinie deiner Organisation sperrt einige Freigabemodi. Hier stehen nur die Modi, die sie erlaubt.",
+        "default_approval_mode_all_denied": "Die Sicherheitsrichtlinie deiner Organisation sperrt Lesen und Vertrauen. Neue Chats starten auf Normal, das vor jeder Aktion fragt.",
+        "default_approval_mode_hint": "Vertrauen beantwortet auch deine Sperrregeln; gesperrte Sicherheitsregeln lehnen weiterhin ab, und riskante Aktionen wie das Löschen einer Festplatte fragen weiterhin. Gilt für Chats, die du im Dashboard startest. Crewmates, Kanäle, Zeitpläne und Agenten behalten ihre eigenen Einstellungen.",
         "new_chat_crew_mode": "Neue Chats im Conductor mode starten",
         "new_chat_crew_mode_hint": "Der Conductor mode führt jede Aufgabe in einem eigenen Chat aus und berichtet auf dem Board. Du kannst ihn vor der ersten Nachricht ausschalten. Nicht für Inkognito-, temporäre oder Chats mit anderem Agenten.",
         "new_chat_previous_project": "Arbeitsverzeichnis des vorherigen Chats für neue Chats verwenden",
@@ -21248,7 +21249,7 @@
       "truncated": "…(gekürzt)",
       "session_folder_unavailable": "Dieser Chat konnte keinen eigenen Ordner erhalten und wurde daher in deinem Standard-Projektordner geöffnet. Prüfe „Neue Sitzungsordner“ in den Einstellungen.",
       "previous_project_unavailable": "Dieser Chat konnte das Arbeitsverzeichnis des vorherigen Chats nicht verwenden, das vielleicht verschoben oder gelöscht wurde, und hat sich daher dort geöffnet, wo neue Chats starten.",
-      "default_mode_refused": "Die Richtlinie deiner Organisation hält neue Chats auf Normal, das vor jeder Aktion fragt, daher startete dieser Chat auf Normal statt auf Lesen."
+      "default_start_mode_refused": "Die Richtlinie deiner Organisation sperrt den gewählten Startmodus. Dieser Chat startete auf Normal."
     }
   },
   "utils": {

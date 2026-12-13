@@ -12664,11 +12664,12 @@
       "sensitive": false,
       "tags": [],
       "label": "New chats start on",
-      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'trust' runs tools without asking and answers block-rule override cards, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
         "normal",
-        "trust_reads"
+        "trust_reads",
+        "trust"
       ],
       "defaultValue": "normal"
     },

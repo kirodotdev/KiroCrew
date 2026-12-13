@@ -354,6 +354,7 @@ from kiro_crew.dashboard.handlers.messaging import _resolve_session_target  # no
 from kiro_crew.dashboard.handlers.prompts_paths import (  # noqa: F401 - owner: uploads
     _is_path_too_long_error,
 )
+from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane  # noqa: F401
 from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
 from kiro_crew.dashboard.session_files import (  # noqa: F401 - owner: git_panel
     _read_rows as _read_session_file_rows,
