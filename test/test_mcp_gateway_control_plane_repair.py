@@ -422,8 +422,12 @@ def _repair_env(
     The declared env goes through a JSON round trip, as a spec read from disk does, so
     no declared value is the pin's own ``str`` object: an identity check would pass here
     and fail on every real spec."""
-    monkeypatch.setattr(agent_mod, "managed_mcp_spec_entry", lambda name, **_kw: dict(_MANAGED))
     _set_pin(monkeypatch, override, markers)
+    # The managed entry carries the gateway's pin as its own ``env``, as the real one
+    # does; the repair passes that env to the sanitizer as what it may skip quietly.
+    pin = agent_mod._managed_mcp_env()
+    managed = {**_MANAGED, **({"env": pin} if pin else {})}
+    monkeypatch.setattr(agent_mod, "managed_mcp_spec_entry", lambda name, **_kw: dict(managed))
     declared = json.loads(json.dumps(env))
     with caplog.at_level(logging.WARNING):
         out = rewriter._repair_control_plane_entry(
