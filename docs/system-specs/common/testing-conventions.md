@@ -983,6 +983,27 @@ shared fixture, and keep one test that drops it and proves the "no" branch
 (a `home` case in the same class). A fake in a shared fixture outlives the check it
 was written for, and nothing reports that it now hides a branch.
 
+### A status test pins the cached runtime result it does not test
+
+Some health fields read a cached probe of the host, not the test's own setup.
+`api_memory_embedding_status` reports `server_healthy` False when
+`_load_llama_class()` is None, and that result is an `lru_cache` shared by every
+test on the same xdist worker. A test that asserts `server_healthy is True` for
+some other reason (a custom model's stamp healed, a download finished) must pin
+the probe it does not test:
+`monkeypatch.setattr(handlers, "_load_llama_class", lambda: object)` on the
+`kiro_crew.dashboard.handlers.memory` facade, whose mirror reaches
+`memory_embeddings`. `TestEmbeddingStatusRuntimeLoad` in
+`test/test_handlers_memory_coverage_embeddings.py` drives the real cases.
+
+MEASURED: `test_missing_or_stale_stamp_heals_without_operator_action` did not
+pin it. On macOS shard 2 it failed `assert False is True` at
+`healed["server_healthy"]` on four unrelated pull requests in three days (Dec
+9 to 13, 2026), while `setup_step` read `done`. A rerun of the same SHA passed:
+which test runs first on a worker changes from run to run, so the cached
+runtime result did too. Main pushes skip the macOS backend shards, so main
+never showed it.
+
 ### Transport readiness before event assertions
 
 Before triggering a broadcast, a WebSocket test waits for each connection's

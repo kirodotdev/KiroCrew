@@ -459,8 +459,8 @@ def _unresumable_work(self: GatewayOrchestrator) -> int:
         if holder.kind != work_holders.SUBAGENT
         and not (holder.kind == work_holders.TURN and holder.name and holder.name in resumed)
     )
-    # Sub-agent work, the census's holders aside: a running run is cut, then
-    # resumed or announced to its parent as interrupted, so every other item of
+    # Sub-agent work, the census's holders aside: a running run the next start
+    # resumes or announces to its parent is cut, and every other item of
     # sub-agent work still waits. An unreadable count waits.
     subagents = getattr(self, "subagent_mgr", None)
     if subagents is not None:

@@ -824,18 +824,22 @@ class SubagentManager:
     def restart_unresumable_count(self) -> int:
         """``pending_work_count`` less the runs the overnight restart may cut.
 
-        A run executing its turn (started, not done) is cut, and the next start
-        resumes it or tells its parent it was interrupted
-        (``subagent_restart_resume``), so it does not wait (the maintainer's
-        ruling). Every other item ``pending_work_count`` counts still waits: a
-        queued spawn, a run parked at its spawn approval or done and still
-        finishing, an announce, follow-up watchers, terminal reports, the orphan
-        reconciliation and abandoned state writers.
+        A run executing its turn (started, not done) with a parent and persistent
+        memory is cut, and the next start resumes it or tells its parent it was
+        interrupted (``subagent_restart_resume``, the orphan sweep), so it does
+        not wait (the maintainer's ruling). A run with no parent or no persistent
+        record gets neither, so it waits, and so does every other item
+        ``pending_work_count`` counts: a queued spawn, a run parked at its spawn
+        approval or done and still finishing, an announce, follow-up watchers,
+        terminal reports, the orphan reconciliation and abandoned state writers.
         """
         executing = {
             run_id
             for run_id, info in list(self._agents.items())
-            if not info.done and info._exec_started is not None
+            if not info.done
+            and info._exec_started is not None
+            and info.parent_session_key
+            and info.memory_mode == "persistent"
         }
         waiting = {
             id(task)
