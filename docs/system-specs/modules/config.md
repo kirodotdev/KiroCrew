@@ -1469,11 +1469,14 @@ checked: against the registry row for the field's dataclass spelling
 (`slack_dm_activation`, `observe_max_messages`), and for `slack.dm_activation`
 against the activation modes. The enum, beacon and
 tailnet gates also run before the local/base split, so they apply to both. So does
-the `knowledge.extraction_model` check (`_extraction_model_error`): the installer
-copies that id into the knowledge agent's spec as written, so a write of it, by its
-dotted key or inside a `knowledge` object, is held to the Settings PATCH spec's
-length bound and pattern. The other model pins take any id here, because an id no
-catalog claims (a regional Bedrock profile) reaches the wire unchanged.
+the model pin check (`_model_pin_error`): the installer copies
+`knowledge.extraction_model` into the knowledge agent's spec as written, and the
+decision gate scrubs a `decisions.nudge_wake.llm_model` outside the bare-id grammar
+from every judge decision, so a write of either, by its dotted key or inside an
+object above it, is held to the Settings PATCH spec's type, length bound and pattern (a
+`null` passes, as it does on a stored leaf). The
+other model pins take any id here, because an id no catalog claims (a regional
+Bedrock profile) reaches the wire unchanged.
 The same write holds an integer or number key to the range of its Settings PATCH
 rule (`_editable_config_spec`: the curated one, else the schema-derived one), and
 `timezone` to the reader's check in `config_all_settings._TEXT_CHECKS`

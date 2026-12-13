@@ -784,6 +784,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _preview,
         _selectable_acp_backends,
         _tier,
+        judge_pin_takes,
+        mark_judge_pin_refusals,
     )
     from kiro_crew.dashboard.handlers.core_config_view import (
         _AGENT_UNTRUSTED_TEXT_FIELDS,
