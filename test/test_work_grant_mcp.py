@@ -526,6 +526,31 @@ async def test_an_unreadable_binding_drops_the_grant(records, monkeypatch, caplo
     assert "dropped at revive" in caplog.text
 
 
+async def test_a_check_that_raises_drops_the_grant(records, monkeypatch, caplog):
+    _open_item()
+    _plant(records, HIST)
+
+    def boom(*a, **k):
+        raise RuntimeError("secret body")
+
+    monkeypatch.setattr(wl, "read_binding", boom)
+    assert grant.drop_closed_grant(WORKER_KEY, HIST) is True
+
+    assert "slack" not in (sel.session_scope(HIST)[0] or ())
+    assert "RuntimeError" in caplog.text and "secret body" not in caplog.text
+
+
+async def test_a_drop_that_fails_is_logged_and_does_not_raise(records, monkeypatch, caplog):
+    _plant(records, HIST)
+
+    def boom(*a, **k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(grant, "_clear", boom)
+    assert grant.drop_closed_grant(WORKER_KEY, HIST) is False
+    assert "not dropped (OSError)" in caplog.text
+
+
 async def test_the_revive_check_reads_and_writes_nothing_with_the_switch_off(records, monkeypatch):
     _plant(records)
     reads: list[str] = []

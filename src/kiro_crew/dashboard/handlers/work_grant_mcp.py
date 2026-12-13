@@ -360,8 +360,9 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
     """At a revive, drop the grant on *record_key* unless *slot_key* holds an open item.
 
     Only this route grants on a chat's record, for an item bound to it, so no binding,
-    a closed or missing item, or an unreadable one (read as absent) drops it. Off,
-    nothing is read. Whether it was dropped. Blocking; never raises.
+    a closed or missing item, or an unreadable one (read as absent) drops it, and so does
+    a check that raises. Off, nothing is read. Whether it was dropped. Blocking; never
+    raises: a drop that fails is logged and the resume goes on.
     """
     from kiro_crew import session_ledger, work_ledger
     from kiro_crew.edition_locks import runtime_fabric_on
@@ -377,11 +378,14 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
         item = work_ledger.read_work_item(*binding) if binding else None
         if item is not None and not item.is_terminal:
             return False
-        logger.warning("grant on %s dropped at revive: no open item holds it", record_key)
+    except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
+        logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)
+    try:
         _clear(record_key, None)
+        logger.warning("grant on %s dropped at revive", record_key)
         return True
-    except Exception:  # noqa: BLE001 - see the docstring
-        logger.warning("grant on %s was not checked at revive", record_key, exc_info=True)
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        logger.warning("grant on %s not dropped (%s)", record_key, type(exc).__name__)
         return False
 
 

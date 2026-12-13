@@ -1264,11 +1264,18 @@ and a failed clear (`drop_grants`, called from the record route); the session is
 brought back the same way, and on claude, codex and pi its reload row says servers
 were removed (`WITHDRAWN_ROW`), where a grant's says they were added (`GRANTED_ROW`).
 An item that closes while its worker has no slot is cleared under
-`slot_transcript_key` of the worker key. A worker tab linked to a channel after it
-started keeps its record under the link key, which that key cannot derive, so the
-record may carry `mcp_granted` until a revive: a History resume or `revive` drops it
-before the slot is published unless the revived chat's binding names an open item
-(`drop_closed_grant`). A child the worker opens (`mcp_selection_for_child`)
+`slot_transcript_key` of the worker key. A record that close misses may carry
+`mcp_granted` until a revive: a History resume or `revive` drops it before the slot is
+published unless the revived chat's binding names an open item (`drop_closed_grant`).
+A check that cannot read the binding or the item, or raises, drops it too; a drop that
+fails is logged and the resume goes on. A chat revived under its link name has no
+binding of its own, so its grant goes even while the item is open; that chat is not
+the item's bound worker, which reports `not_bound`. A worker's record cannot sit under
+a link key: nothing links a worker tab after it started, and a channel-linked tab
+cannot be bound, because no creation stamps it (`worker_not_owned`) and a handoff
+refuses it as a target (`linked_session_target`), so the grant route, which needs a
+bound worker, never writes there. So a session a channel starts on its own key carries
+only the selection it was created with, never a grant. A child the worker opens (`mcp_selection_for_child`)
 and a fork of it (`chat_fork._bind_fork_execution`) take its `mcp_selection`
 without the grants. So does a sub-agent run it spawns: `derive_execution` copies
 both, and the run's start selection (`automated_mcp_scope.child_selection`) drops
