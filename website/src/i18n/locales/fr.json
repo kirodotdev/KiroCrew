@@ -16904,7 +16904,7 @@
         "armed_why_host": "Seule une personne sur l'hôte de la passerelle peut approuver cette mise à jour. Une fois approuvée, la progression s'affiche ici.",
         "overnight_update": "Mettre à jour la nuit",
         "overnight_update_description": "Quand une mise à jour est prête, {{productName}} redémarre dessus peu après minuit dans ton fuseau horaire. Les discussions en cours reprennent là où elles s’étaient arrêtées, et chaque discussion garde ses réglages. Désactivé, les mises à jour attendent que tu redémarres toi-même.",
-        "overnight_update_did_not_come_in": "La version {{version}} ne s'est pas installée pendant la nuit, elle n'est donc plus tentée la nuit. Elle s'installe la prochaine fois que tu quittes {{productName}}."
+        "overnight_update_did_not_come_in": "La version {{version}} ne s'est pas installée pendant la nuit. Elle est retentée la nuit suivante, ou elle s'installe la prochaine fois que tu quittes {{productName}}."
       },
       "botChannelPanel": {
         "allowed_user_ids": "ID d'utilisateurs autorisés",

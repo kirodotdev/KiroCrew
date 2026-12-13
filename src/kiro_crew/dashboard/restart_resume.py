@@ -177,6 +177,55 @@ def cut_slots(
     return sorted(resumed, key=_resume_order), lost
 
 
+def removed_install_slots(state: DashboardState | None, skip: set[str]) -> list[str]:
+    """The idle chats an update cut earlier by removing the install this process runs from.
+
+    No agent could start since, so the restart (or the stop) about to run is
+    what lets their turns run again: they resume with the turns it cuts itself.
+    The chats in *skip* (already recorded) are left out. Same predicate as the
+    next start's resume (``chat_resume_all.restart_can_resume``).
+    """
+    from kiro_crew.dashboard.chat_resume_all import restart_can_resume
+
+    return [
+        name
+        for name, slot in list(getattr(state, "_slots", {}).items())
+        if name not in skip and restart_can_resume(slot) and cut_by_removed_install(slot)
+    ]
+
+
+def cut_by_removed_install(slot: Any) -> bool:
+    """Whether *slot*'s last turn ended on the "install removed" card, unanswered.
+
+    The card a turn gets when an update removed the folder this gateway runs
+    from (``acp.install_removed``, ``GATEWAY_NOTICE_INSTALL_REMOVED``): the
+    transcript shows an interrupted turn and its newest error row carries that
+    token. Reads the rows the sidebar reads, so nothing is loaded from disk.
+    """
+    from kiro_crew.dashboard import gateway_notice as gn
+    from kiro_crew.dashboard.slot_projection import summary_rows
+    from kiro_crew.dashboard.state_parts.transcript_rows import is_turn_interrupted
+
+    try:
+        rows = summary_rows(slot)
+    except AttributeError:
+        # A slot with no transcript (a duck-typed one) shows no such card.
+        return False
+    if not isinstance(rows, list) or not rows or not is_turn_interrupted(rows):
+        return False
+    for row in reversed(rows):
+        if not isinstance(row, dict):
+            continue
+        if row.get("role") == "error":
+            meta = row.get("meta")
+            return isinstance(meta, dict) and (
+                meta.get(gn.GATEWAY_NOTICE_META_KEY) == gn.GATEWAY_NOTICE_INSTALL_REMOVED
+            )
+        if row.get("role") in ("user", "assistant"):
+            return False
+    return False
+
+
 def _task_running(slot: Any) -> bool:
     task = getattr(slot, "task", None)
     return task is not None and not task.done()
@@ -197,6 +246,7 @@ async def record_running_slots(state: DashboardState | None, *, stop: bool = Fal
     try:
         slots = list(getattr(state, "_slots", {}).items())
         names = [n for n, _s in cut_slots(state)[0]]
+        names += removed_install_slots(state, set(names))
         write = write_last_stop if stop else write_intent
         await asyncio.wait_for(asyncio.to_thread(write, names), 5.0)
     except Exception:

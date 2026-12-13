@@ -16904,7 +16904,7 @@
         "armed_why_host": "Solo chi si trova sull'host del gateway può approvare questo aggiornamento. Dopo l'approvazione, l'avanzamento compare qui.",
         "overnight_update": "Aggiorna di notte",
         "overnight_update_description": "Quando un aggiornamento è pronto, {{productName}} si riavvia con esso poco dopo mezzanotte nel tuo fuso orario. Le chat in corso riprendono da dove si erano fermate e ogni chat mantiene le sue impostazioni. Se disattivato, gli aggiornamenti aspettano che riavvii tu.",
-        "overnight_update_did_not_come_in": "La versione {{version}} non si è installata durante la notte, quindi non viene più tentata di notte. Si installa la prossima volta che chiudi {{productName}}."
+        "overnight_update_did_not_come_in": "La versione {{version}} non si è installata durante la notte. Viene ritentata la notte successiva, oppure si installa la prossima volta che chiudi {{productName}}."
       },
       "botChannelPanel": {
         "allowed_user_ids": "ID utente consentiti",

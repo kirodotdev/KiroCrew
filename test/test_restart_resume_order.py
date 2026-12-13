@@ -203,3 +203,46 @@ def test_a_later_chat_dispatches_second_whatever_loads_or_locks_first(monkeypatc
     asyncio.run(chat_resume_all._resume_candidates(SimpleNamespace(), slots, {"app": ""}, outcome))
     assert order == ["first queued", "first started", "second queued", "second started"]
     assert outcome["resumed"] == ["first", "second"]
+
+
+def _idle_chat(tail: list[dict]) -> SimpleNamespace:
+    slot = _slot(running=False)
+    slot.mode = ""
+    slot.messages = [{"role": "user", "content": "go", "ts": "2026-12-13T10:00:00+00:00"}, *tail]
+    return slot
+
+
+_REMOVED = {
+    "role": "error",
+    "content": "Kiro Crew was updated, and the version this copy runs from was removed",
+    "ts": "2026-12-13T10:00:05+00:00",
+    "meta": {"notice": "install_removed"},
+}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_an_update_cut_by_removing_the_install_resumes_with_the_restart(home):
+    """Once an install manager deletes the version a gateway runs from, no
+    agent can start, and every turn ends on the "install removed" card. The restart
+    that brings the new version in is the first chance they have to run again, so
+    the record names them after the turns it cuts itself."""
+    state = SimpleNamespace(
+        _slots={
+            "cut-by-removal": _idle_chat([_REMOVED]),
+            "running": _slot(started=5.0),
+            "other-error": _idle_chat([{**_REMOVED, "meta": {"kind": "transient_retry"}}]),
+            "answered-after": _idle_chat(
+                [_REMOVED, {"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
+            ),
+        }
+    )
+    await restart_resume.record_running_slots(state)
+    recorded = json.loads(restart_resume.intent_path().read_text(encoding="utf-8"))
+    assert recorded == ["running", "cut-by-removal"]
+
+
+@pytest.mark.asyncio
+async def test_the_desktop_apps_stop_records_them_too(home):
+    state = SimpleNamespace(_slots={"cut-by-removal": _idle_chat([_REMOVED])})
+    await restart_resume.record_running_slots(state, stop=True)
+    assert "cut-by-removal" in restart_resume.read_last_stop()
