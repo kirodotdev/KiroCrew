@@ -2538,6 +2538,10 @@
       "yolo_expiration_until_shutdown": "Resta attivo finché non arresti {{productName}} — nessuna scadenza a tempo. Un riavvio lo mantiene.",
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "Disattivato dalla policy di sicurezza della tua organizzazione",
+      "trust_default_tip_body": "Le nuove chat che avvii dalla dashboard possono aprirsi in Fiducia, così non devi cambiarle una per una.",
+      "trust_default_tip_check_failed": "Impossibile verificare se mostrare un suggerimento per rendere Fiducia la modalità predefinita.",
+      "trust_default_tip_open": "Apri impostazione",
+      "trust_default_tip_title": "Rendere Fiducia la modalità predefinita?",
       "yolo_mode_is_an_app_wide_setting": "La modalità YOLO è un'impostazione valida per tutta l'app"
     },
     "appstore": {

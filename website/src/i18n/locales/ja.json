@@ -2392,6 +2392,10 @@
       "yolo_expiration_until_shutdown": "{{productName}} を停止するまでオンのままです—タイムアウト有効期限はありません。再起動しても維持されます。",
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "組織のセキュリティポリシーにより無効化されています",
+      "trust_default_tip_body": "ダッシュボードから始める新しいチャットを「信頼」で開けるので、毎回切り替える必要がなくなります。",
+      "trust_default_tip_check_failed": "「信頼」をデフォルトにするヒントを表示するかどうかを確認できませんでした。",
+      "trust_default_tip_open": "設定を開く",
+      "trust_default_tip_title": "「信頼」をデフォルトにしますか？",
       "yolo_mode_is_an_app_wide_setting": "YOLO モードはアプリ全体の設定です"
     },
     "appstore": {

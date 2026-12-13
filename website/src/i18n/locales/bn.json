@@ -2487,6 +2487,10 @@
       "yolo_expiration_until_shutdown": "তুমি {{productName}} বন্ধ না করা পর্যন্ত এটি চালু থাকে — সময়ের সাথে মেয়াদ শেষ হয় না। রিস্টার্ট হলেও চালু থাকে।",
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "আপনার প্রতিষ্ঠানের সুরক্ষা নীতি দ্বারা নিষ্ক্রিয় করা হয়েছে",
+      "trust_default_tip_body": "ড্যাশবোর্ড থেকে শুরু করা নতুন চ্যাট ট্রাস্টে খুলতে পারে, তাই প্রতিটি আলাদা করে বদলাতে হবে না।",
+      "trust_default_tip_check_failed": "ট্রাস্টকে ডিফল্ট করার পরামর্শ দেখানো হবে কি না, তা যাচাই করা যায়নি।",
+      "trust_default_tip_open": "সেটিং খোলো",
+      "trust_default_tip_title": "ট্রাস্টকে ডিফল্ট করবে?",
       "yolo_mode_is_an_app_wide_setting": "YOLO মোড একটি অ্যাপ-ব্যাপী সেটিং"
     },
     "appstore": {

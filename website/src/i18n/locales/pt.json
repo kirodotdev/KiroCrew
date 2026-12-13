@@ -2538,6 +2538,10 @@
       "yolo_expiration_until_shutdown": "Continua ativado até você parar o {{productName}} — sem expiração por tempo. Um reinício o mantém.",
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "Desativado pela política de segurança da sua organização",
+      "trust_default_tip_body": "Os chats novos que você inicia no painel podem abrir em Confiança, assim você não precisa mudar cada um.",
+      "trust_default_tip_check_failed": "Não foi possível verificar se uma dica para tornar Confiança o padrão deve ser mostrada.",
+      "trust_default_tip_open": "Abrir configuração",
+      "trust_default_tip_title": "Tornar Confiança o padrão?",
       "yolo_mode_is_an_app_wide_setting": "O modo YOLO é uma configuração de todo o app"
     },
     "appstore": {

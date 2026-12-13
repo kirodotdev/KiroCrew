@@ -2436,6 +2436,10 @@
       "yolo_expiration_until_shutdown": "在你停止 {{productName}} 之前保持开启 — 不会按时间过期。重启后仍保持开启。",
       "yolo_label": "YOLO",
       "mode_disabled_by_policy": "已被组织的安全策略禁用",
+      "trust_default_tip_body": "你从仪表板开始的新聊天可以直接用“信任”模式，不用每个都手动切换。",
+      "trust_default_tip_check_failed": "无法确认是否显示“把信任设为默认”的提示。",
+      "trust_default_tip_open": "打开设置",
+      "trust_default_tip_title": "把“信任”设为默认？",
       "yolo_mode_is_an_app_wide_setting": "YOLO 模式是全应用级设置"
     },
     "appstore": {
