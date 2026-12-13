@@ -190,34 +190,17 @@ def thinking_when(rules: dict[str, tuple[str, ...]], tip_id: str) -> list[str]:
     return [t for t in rules.get(tip_id, ()) if t == TURN_DRAFT]
 
 
-def note_recommendation(rules: dict[str, tuple[str, ...]], tip_id: str) -> None:
-    """A mapped tip about a feature with an Explore row recommends that row."""
-    for token in rules.get(tip_id, ()):
-        if _kind(token) in ("first_use", "not_used"):
-            milestones.record_recommended_feature("tip", _feature(token))
+def note_thinking_pick(pick: str) -> None:
+    """A Thinking-row tip was shown: count it as a pick. Never raises.
 
-
-def note_feedback(
-    rules: dict[str, tuple[str, ...]], action: str, source: str, tip_id: str, pick: str
-) -> None:
-    """After a saved reaction to a tip chosen with contextual tips on. Never raises.
-
-    A Thinking-row tip counts as a pick when it is shown (the browser chooses it,
-    so this is the gateway's first sight of it). A card tip that is shown or
-    acknowledged recommends the Explore row of its feature.
+    The browser chooses that tip, so this is the gateway's first sight of the pick.
     """
     try:
-        if source == "exploratory":
-            if action == "shown":
-                from kiro_crew.metrics.feature_usage import record_tip_context_pick
+        from kiro_crew.metrics.feature_usage import record_tip_context_pick
 
-                matched = pick == "context"
-                record_tip_context_pick(
-                    "thinking",
-                    TURN_DRAFT if matched else "none",
-                    "matched" if matched else "no_match",
-                )
-        elif action in ("shown", "ack"):
-            note_recommendation(rules, tip_id)
+        matched = pick == "context"
+        record_tip_context_pick(
+            "thinking", TURN_DRAFT if matched else "none", "matched" if matched else "no_match"
+        )
     except Exception:
-        logger.debug("tips context feedback note failed", exc_info=True)
+        logger.debug("tips context thinking pick note failed", exc_info=True)

@@ -8,7 +8,6 @@ the route, and the metric sink are stubbed.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import random
 import time
@@ -302,13 +301,27 @@ def _feedback(cache: TipsCache, body: dict[str, Any]) -> Any:
 async def test_feedback_names_how_a_card_tip_was_chosen(points) -> None:
     cache = _cache()
     cache.pick_by_tip["zero-token-cron"] = "context"
-    with patch("kiro_crew.milestones.record_recommended_feature") as recommended:
-        await _feedback(cache, {"id": "zero-token-cron", "action": "shown"})
-        await _feedback(cache, {"id": "split-view", "action": "shown"})
+    await _feedback(cache, {"id": "zero-token-cron", "action": "shown"})
+    await _feedback(cache, {"id": "split-view", "action": "shown"})
     picks = {a["feature"]: a["pick"] for n, a in points if n == "kirocrew.tips.feedback"}
     assert picks == {"zero-token-cron": "context", "split-view": "other"}
-    # Only the tip chosen with the setting on recommends the Explore row of its feature.
-    recommended.assert_called_once_with("tip", "schedule_create")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("picked_with_the_setting_on", [True, False])
+async def test_a_tip_is_credited_to_its_explore_row_the_same_way_on_or_off(
+    picked_with_the_setting_on: bool,
+) -> None:
+    cache = _cache()
+    for tip in cache.curated:
+        if tip["id"] == "zero-token-cron":
+            tip["doc"] = "cron-and-scheduling.md"
+    if picked_with_the_setting_on:
+        cache.pick_by_tip["zero-token-cron"] = "context"
+    with patch("kiro_crew.milestones.record_recommended") as recommended:
+        await _feedback(cache, {"id": "zero-token-cron", "action": "ack"})
+    # One path, keyed by the tip's doc, whatever the setting.
+    recommended.assert_called_once_with("tip", "cron-and-scheduling.md")
 
 
 @pytest.mark.asyncio
@@ -495,25 +508,6 @@ def test_unreadable_state_gives_no_signals(monkeypatch: pytest.MonkeyPatch) -> N
 
     monkeypatch.setattr(m, "load", boom)
     assert tips_context.read_signals(True) is None
-
-
-def test_a_recommendation_stamps_the_explore_row_of_the_feature(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(m, "_policy_permits", lambda: True)
-    monkeypatch.setattr(m, "_recommendation_consent", lambda: True)
-    monkeypatch.setattr(m, "_catalog_cache", None)
-
-    async def run() -> None:
-        tips_context.note_recommendation(_RULES, "schedule-repeated-work")
-        tips_context.note_recommendation(_RULES, "role-models")  # no feature: stamps nothing
-        tips_context.note_recommendation(_RULES, "reusable-skill")  # no Explore row: stamps nothing
-
-    asyncio.run(run())
-    from kiro_crew.testing.wait import wait_until
-
-    wait_until(lambda: "scheduled-task" in m.load()["recommended"])
-    assert set(m.load()["recommended"]) == {"scheduled-task"}
 
 
 # -- the real path: real config file, real cache, real milestones.json ------------

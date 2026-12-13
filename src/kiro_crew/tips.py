@@ -1753,6 +1753,6 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
                 st.dismissed.remove(unsaved_dismissal)
             raise
     record_tip_feedback_metric(action, tip_source, tip_doc, tip_id, cache.metric_tip_ids, tip_pick)
-    if tip_pick != "other":
-        tips_context.note_feedback(cache.context_rules, action, tip_source, tip_id, tip_pick)
+    if tip_source == "exploratory" and action == "shown" and tip_pick != "other":
+        tips_context.note_thinking_pick(tip_pick)
     return web.json_response({"ok": True})
