@@ -347,10 +347,40 @@ def _is_user_hooks_dir(hooks_dir: str) -> bool:
         return False
 
 
+#: Added to a hook file's fingerprint entry while one of its tool matchers loads only
+#: as a regex, so an ``on`` given before such matchers loaded, and listed, asks again.
+_REGEX_MARKER = "tool-matchers-read-as-regex"
+
+
+def _regex_marker(file: str, hooks: object) -> list[str]:
+    """``[_REGEX_MARKER]`` for a hook file whose raw *hooks* hold a PreToolUse or
+    PostToolUse matcher the name/glob rule refuses and the regex rule keeps."""
+    if not file.startswith(HOOK_FILE_PREFIX) or not isinstance(hooks, list):
+        return []
+    # circular import: spec_hooks reads this module at call time.
+    from kiro_crew.agent import _KAS_TRIGGER_CANONICAL
+    from kiro_crew.agent_sdk.hook_file_conversion import _regex_matcher_ok
+    from kiro_crew.agent_sdk.spec_hooks import _matcher_ok
+
+    for doc in hooks:
+        if not isinstance(doc, dict):
+            continue
+        trigger, matcher = doc.get("trigger"), doc.get("matcher")
+        if (
+            isinstance(trigger, str)
+            and _KAS_TRIGGER_CANONICAL.get(trigger.lower()) in ("PreToolUse", "PostToolUse")
+            and isinstance(matcher, str)
+            and not _matcher_ok(matcher)
+            and _regex_matcher_ok(matcher)
+        ):
+            return [_REGEX_MARKER]
+    return []
+
+
 def _digest(scanned: list[_Scanned]) -> str:
     entries = sorted(
         (
-            [file, spec.get("name"), spec["hooks"]]
+            [file, spec.get("name"), spec["hooks"], *_regex_marker(file, spec["hooks"])]
             for file, _name, spec in scanned
             if isinstance(spec, dict) and "hooks" in spec
         ),

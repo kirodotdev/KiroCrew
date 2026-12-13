@@ -472,12 +472,17 @@ def _hook_document_action(action: object, *, index: int, entry: object = None) -
 
 
 def _hook_document_from_document(
-    entry: object, *, index: int, matcher_ok: Callable[[object], bool] = _hook_matcher_ok
+    entry: object,
+    *,
+    index: int,
+    matcher_ok: Callable[[object], bool] = _hook_matcher_ok,
+    tool_matcher_ok: Callable[[object], bool] | None = None,
 ) -> dict | None:
     """Validate one KAS hook document, returning the normalized copy or None.
 
     *matcher_ok* is the matcher rule: the object form's by default, which is what
-    kiro-cli's materialized spec receives.
+    kiro-cli's materialized spec receives. *tool_matcher_ok*, when given, also admits a
+    matcher on a PreToolUse/PostToolUse document only.
     """
     if not isinstance(entry, dict):
         _document_warning("kiro_hooks[%d]: hook document is not an object, skipping", index)
@@ -530,7 +535,14 @@ def _hook_document_from_document(
         _document_warning("kiro_hooks[%d]: name is empty, skipping", index)
         _document_rejected("name", "", "name is empty", entry)
         return None
-    if "matcher" in entry and not matcher_ok(entry["matcher"]):
+    if "matcher" in entry and not (
+        matcher_ok(entry["matcher"])
+        or (
+            tool_matcher_ok is not None
+            and trigger in ("PreToolUse", "PostToolUse")
+            and tool_matcher_ok(entry["matcher"])
+        )
+    ):
         _document_warning(
             "kiro_hooks[%d]: matcher contains disallowed characters or is too long, skipping", index
         )
@@ -552,7 +564,9 @@ def _hook_document_from_document(
 
 
 def _hook_documents_from_array_form(
-    hooks: list, matcher_ok: Callable[[object], bool] = _hook_matcher_ok
+    hooks: list,
+    matcher_ok: Callable[[object], bool] = _hook_matcher_ok,
+    tool_matcher_ok: Callable[[object], bool] | None = None,
 ) -> list[dict]:
     """Normalize a KAS array of hook documents to the document list."""
     if len(hooks) > _MAX_SPEC_HOOK_DOCUMENTS:
@@ -564,20 +578,27 @@ def _hook_documents_from_array_form(
         _document_rejected("hooks", str(len(hooks)), "document limit exceeded")
     docs: list[dict] = []
     for index, entry in enumerate(hooks[:_MAX_SPEC_HOOK_DOCUMENTS]):
-        doc = _hook_document_from_document(entry, index=index, matcher_ok=matcher_ok)
+        doc = _hook_document_from_document(
+            entry, index=index, matcher_ok=matcher_ok, tool_matcher_ok=tool_matcher_ok
+        )
         if doc is not None:
             docs.append(doc)
     return docs
 
 
 def normalize_spec_hooks(
-    value: object, *, matcher_ok: Callable[[object], bool] = _hook_matcher_ok
+    value: object,
+    *,
+    matcher_ok: Callable[[object], bool] = _hook_matcher_ok,
+    tool_matcher_ok: Callable[[object], bool] | None = None,
 ) -> list[dict]:
     """Normalize a KAS array of hook documents to the internal document list.
 
     *matcher_ok* defaults to the object form's matcher rule, which kiro-cli's
     materialized spec keeps. Crew's own spec-hook conversion passes its wider
-    rule (``agent_sdk.spec_hooks._matcher_ok``), since it fires the hooks itself.
+    rule (``agent_sdk.spec_hooks._matcher_ok``), since it fires the hooks itself, and
+    for a standalone hook file *tool_matcher_ok* too
+    (``agent_sdk.hook_file_conversion._regex_matcher_ok``), consulted on a tool trigger only.
 
     A rejected element is warned about and SEL-audited rather than raising, which
     is how a spec's ``hooks`` has always treated bad input.
@@ -591,7 +612,7 @@ def normalize_spec_hooks(
     straight to that merge instead.
     """
     if isinstance(value, list):
-        return _hook_documents_from_array_form(value, matcher_ok)
+        return _hook_documents_from_array_form(value, matcher_ok, tool_matcher_ok)
     _document_warning("kiro_hooks is not an array of hook documents, ignoring")
     _document_rejected("hooks", str(value), "hooks is not an array of hook documents")
     return []
