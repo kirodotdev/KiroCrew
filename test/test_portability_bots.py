@@ -568,6 +568,37 @@ class TestTemplateWarning:
         cfg.write_text(json.dumps({"agents": crews}), encoding="utf-8")
         assert pt.missing_crew_templates(cfg) == ([{"crew": "Hand", "kiro_agent": "hand-made"}], 0)
 
+    def test_the_template_refs_read_the_overlay_beside_the_config(self, tmp_path):
+        from kiro_crew.portability_templates import crew_template_refs
+
+        cfg, overlay = tmp_path / "config.json", tmp_path / "config.local.json"
+        cfg.write_text(json.dumps({"agents": {"a": {"kiro_agent": "t1"}}}))
+        overlay.write_text(json.dumps({"agents": {"n": {"kiro_agent": "t9"}}}))
+        assert crew_template_refs(cfg) == [("a", "t1"), ("n", "t9")]
+        for text, refs in (
+            ('{"agents": {"a": {"kiro_agent": "t2"}}}', [("a", "t2")]),
+            ('{"agent": {"default_agent": "d1"}}', [("a", "t1"), ("agent.default_agent", "d1")]),
+            ("{not json", [("a", "t1")]),
+            ("[1]", [("a", "t1")]),
+        ):
+            overlay.write_text(text)
+            assert crew_template_refs(cfg) == refs
+        cfg.unlink()
+        assert crew_template_refs(cfg) == []
+        overlay.write_text('{"agents": {"n": {"kiro_agent": "t9"}}}')
+        assert crew_template_refs(cfg) == [("n", "t9")]
+
+    def test_a_crew_only_the_overlay_names_gets_the_template_warning(self, tmp_path, monkeypatch):
+        from kiro_crew import portability_templates as pt
+        from kiro_crew.config import paths
+
+        monkeypatch.setattr(portability, "kiro_agents_dir", lambda: tmp_path)
+        monkeypatch.setattr(paths, "mate_agents_dir", lambda: tmp_path)
+        cfg = tmp_path / "config.json"
+        cfg.write_text("{}")
+        (tmp_path / "config.local.json").write_text('{"agents": {"n": {"kiro_agent": "t9"}}}')
+        assert pt.missing_crew_templates(cfg) == ([{"crew": "n", "kiro_agent": "t9"}], 0)
+
 
 class TestTranscripts:
     def test_member_thread_of_a_non_imported_slot_is_withheld(
