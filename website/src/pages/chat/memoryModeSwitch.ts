@@ -18,6 +18,7 @@ import { commitSlotSuccession, forgetSlotSuccession, recordSlotSuccession } from
 import { holdSlotUploadFailure, takeSlotUploadFailure } from '../../utils/slotUploadFailures'
 import { writePaneDraft, type PaneDraft } from '../../utils/chatPaneDrafts'
 import { carryComposerDraft, type DraftCarryStores } from './composerDraftCarry'
+import { followSplitDraftHandoff } from '../../utils/splitDraftHandoffRecord'
 
 type Ref<T> = { current: T }
 
@@ -258,6 +259,7 @@ export async function runPaneMemorySwitch(
   // running uploads and the draft read: the replacement pane takes this draft
   // on mount, and each upload lands in the replacement when it finishes.
   writePaneDraft(next, c.readDraft())
+  followSplitDraftHandoff(from, next)
   handOverComposerUploads(from, next)
   c.replace(next)
   return true

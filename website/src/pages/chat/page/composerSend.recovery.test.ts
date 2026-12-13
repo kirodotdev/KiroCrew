@@ -10,13 +10,15 @@ import { __resetDeliveryWarningsForTests } from '../../../utils/deliveryWarning'
 import { formatToken, restoreMissingBlocks, type PasteBlock } from '../../../utils/pasteTokens'
 import { MAX_SESSION_REFS_RECOVERY, formatSessionRefLink } from '../../../utils/sessionRefs'
 import type { RecoveredSends } from '../../../components/useDeliveryWarningStrip'
+import { __resetPaneDraftsForTests, readPaneDraft, subscribePaneDraft } from '../../../utils/chatPaneDrafts'
+import { recordSplitDraftHandoff } from '../../../utils/splitDraftHandoffRecord'
 const SLOT = 'page-a'
 const block: PasteBlock = { id: 'blk1', seq: 1, lines: 3, content: 'one\ntwo\nthree' }
 const sentTurn = (inlined: string, pastes: PasteBlock[] = []): SentTurnRestore => ({ inlined, pastes, sessionRefs: [], quote: null })
 const ref = <T,>(current: T) => ({ current })
 
 /** The chat page's real draft stores and its real `restoreSentTurn`, for a slot the composer is not showing. */
-const mountPage = ({ onScreen = false }: { onScreen?: boolean } = {}) => {
+const mountPage = ({ onScreen = false, inject = vi.fn(), ownsSplit = true }: { onScreen?: boolean; inject?: () => void; ownsSplit?: boolean } = {}) => {
   let stores: ComposerDraftStores = null!
   let page: ReturnType<typeof useComposerSend> = null!
   const hook = renderHook(() => {
@@ -24,11 +26,11 @@ const mountPage = ({ onScreen = false }: { onScreen?: boolean } = {}) => {
     page = useComposerSend({
       activeSlot: null, slots: [], dispatch: vi.fn(), slotRunning: false, autoFollowAllowed: () => false, scrollBottom: vi.fn(),
       drafts: stores.drafts, fileDrafts: stores.fileDrafts, pasteDrafts: stores.pasteDrafts, sessionRefDrafts: stores.sessionRefDrafts,
-      saveDrafts: stores.saveDrafts,
+      saveDrafts: stores.saveDrafts, ownsSplit,
       composerSlotRef: ref<string | null>(onScreen ? SLOT : null), composerMountedRef: ref(true), activeSlotRef: ref<string | null>(null),
       inputRef: ref(''), pendingSessionsRef: ref([]), messageQuote: { recoverInto: (text: string, q: { text: string } | null, live = true) => (q && !live ? `> ${q.text}\n\n${text}` : text) },
       setInput: vi.fn(), installPasteBlocks: vi.fn(), setPendingSessions: vi.fn(), readPasteBlocks: () => [],
-      mergeSlotTokens: vi.fn(), knowledgeFetchRef: ref({ clearResults: vi.fn(), inject: vi.fn(), pendingKnowledge: null }),
+      mergeSlotTokens: vi.fn(), knowledgeFetchRef: ref({ clearResults: vi.fn(), inject, pendingKnowledge: null }),
     } as never)
   })
   // `applied` asks it the way ChatPage does: about the draft text THIS instance holds for the slot.
@@ -42,7 +44,7 @@ const storedPlainText = (): string | undefined => { const v = (JSON.parse(localS
 
 describe('a recovered send whose text reached the page draft while another draft store refused its write', () => {
   beforeEach(() => { localStorage.clear(); sessionStorage.clear(); resetChatDrafts(); __resetDeliveryWarningsForTests() })
-  afterEach(() => { vi.restoreAllMocks() })
+  afterEach(() => { vi.restoreAllMocks(); sessionStorage.clear(); __resetPaneDraftsForTests() })
   it('does not append the text again on reload, restores the paste block its token needs, and lets the record retire once that lands', () => {
     const first = mountPage()
     setDraft(first.stores.drafts.current, SLOT, 'existing draft')
@@ -130,6 +132,26 @@ describe('a recovered send whose text reached the page draft while another draft
   it('restores a legacy id-less token by its one matching seq, an id-bearing token only by id', () => {
     const [legacy, other, gone] = ['x [ Paste #1 · 3 lines ]', { ...block, id: 'blk2' }, formatToken({ ...block, id: 'gone' })]
     expect([[legacy, [block]], [legacy, [block, other]], [gone, [other]]].map(([t, sent]) => restoreMissingBlocks(t as string, [], sent as PasteBlock[]))).toEqual([[block], [], []])
+  })
+  it('routes a refused send into the Split View pane holding the chat\'s draft, which the hand-back keeps', () => {
+    const inject = vi.fn()
+    const page = mountPage({ onScreen: true, inject })
+    recordSplitDraftHandoff(SLOT)
+    expect(page.restore(sentTurn('refused'))).toBe(true)
+    expect([readPaneDraft(SLOT).text, page.stores.drafts.current[SLOT]]).toEqual(['refused', undefined])
+    // A live pane holds it in memory only: its records stay until the pane parks.
+    const off = subscribePaneDraft(SLOT, () => {})
+    expect(page.restore(sentTurn('shown'))).toBe(false)
+    off()
+    const knowledge = [{ id: 'k1' }] as never
+    expect(page.restore({ ...sentTurn('refused'), knowledge })).toBe(false)
+    expect(inject).toHaveBeenCalledWith(knowledge)
+  })
+  it('keeps a refused send in a popout\'s own draft, though it inherited the tab\'s hand-off record', () => {
+    const page = mountPage({ onScreen: true, ownsSplit: false })
+    recordSplitDraftHandoff(SLOT)
+    page.restore(sentTurn('refused'))
+    expect([readPaneDraft(SLOT).text, page.stores.drafts.current[SLOT]]).toEqual(['', 'refused'])
   })
   it('writes the applied ids in the same stored entry as the text, so a refused text write leaves neither', () => {
     const page = mountPage()

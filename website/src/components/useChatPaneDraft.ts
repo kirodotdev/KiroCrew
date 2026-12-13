@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect, useLayoutEffect, useMemo } from 'react'
 import { hasPaneListener, readPaneDraft, takePaneDraft, takePaneDraftSwap, takePaneDraftReply, writePaneDraft, mergePaneDraft, subscribePaneDraft } from '../utils/chatPaneDrafts'
 import { forgetSendRecovery } from '../utils/sendRecoveryStore'
+import { notePaneParked } from '../utils/splitDraftHandoffRecord'
 import type { RecoveredSends } from './useDeliveryWarningStrip'
 import { mergeReplyIntoDraft } from '../utils/chatDrafts'
 import { type PasteBlock, mergeCarriedDraft } from '../utils/pasteTokens'
@@ -135,7 +136,7 @@ export function useChatPaneDraft(slotKey: string) {
   // page restored from the back/forward cache still shows that text, so the
   // parked copy is taken back to keep the live composer the single copy.
   useEffect(() => {
-    const park = () => parkLive(slotKeyRef.current)
+    const park = () => { parkLive(slotKeyRef.current); notePaneParked(slotKeyRef.current) }
     const unpark = (e: PageTransitionEvent) => { if (e.persisted) takePaneDraft(slotKeyRef.current) }
     window.addEventListener('pagehide', park)
     window.addEventListener('pageshow', unpark)

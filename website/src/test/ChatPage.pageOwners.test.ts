@@ -126,6 +126,7 @@ describe('pages/chat/page owners', () => {
       'useAppLaunchIntake',
       'useFollowUpChips',
       'usePageFlags',
+      'useSplitDraftHandoff',
       'useRefusedPress',
       'useComposerSend',
       'useAutoSendIntake',

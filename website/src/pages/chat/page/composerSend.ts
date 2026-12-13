@@ -11,6 +11,8 @@ import type { ChatMessage, ChatSlot } from '../../../types'
 import { expandAll as expandPasteTokens, carryPastes, mergeCarriedDraft, restoreMissingBlocks, type PasteBlock } from '../../../utils/pasteTokens'
 import { appendSessionRefLinks, formatSessionRefLink, mergeSessionRefs, sanitizeSessionRefs, type SessionRef } from '../../../utils/sessionRefs'
 import { sanitizePasteBlocks } from '../../../utils/chatPasteDrafts'
+import { hasPaneListener, mergePaneDraft } from '../../../utils/chatPaneDrafts'
+import { readSplitDraftHandoff } from '../../../utils/splitDraftHandoffRecord'
 import type { PickedFileTokens } from './composerFileMentions'
 import { queuedSendStash } from '../../../hooks/useQueuedMessageActions'
 import { syncSlotRunningFromServer, capturePendingAskId, createSlot, appendMessage, selectComposerBusy, selectSlotTurnRunning, startLocalTurn, endLocalTurn, appendSlotMessage, setSlotRunning, selectPendingTurn, selectSendConfirmed, selectSlotRunEpoch, selectSlotStreamState, markSendUnconfirmed, confirmOptimisticSend, resolveOptimisticSteer, recordSendAttempt, ageFolderSuggestion } from '../../../store/chatSlice'
@@ -65,6 +67,8 @@ interface ComposerSendOptions {
   composerMountedRef: MutableRefObject<boolean>
   /** An embedded page (not a popout) refuses `/fork`, as its transcript hides Fork. */
   forkUnavailable: boolean
+  /** This page owns the tab's split view (not a popout or embedded page): see `useSplitDraftHandoff`. */
+  ownsSplit?: boolean
   setInput: (next: string | ((prev: string) => string)) => void
   inputRef: MutableRefObject<string>
   sendingRef: MutableRefObject<boolean>
@@ -185,7 +189,7 @@ export function parseSentTurn(v: unknown): SentTurnRestore | null {
  * Called from ChatPage at the position its statements held, so React registers its effects in the same order.
  */
 export function useComposerSend({
-  mode, dispatch, slots, connected, activeSlot, knowledgeFetchRef, slotRunning, drafts, fileDrafts, pasteDrafts, saveDrafts, sessionRefDrafts, activeSlotRef, composerSlotRef, composerMountedRef, forkUnavailable,
+  mode, dispatch, slots, connected, activeSlot, knowledgeFetchRef, slotRunning, drafts, fileDrafts, pasteDrafts, saveDrafts, sessionRefDrafts, activeSlotRef, composerSlotRef, composerMountedRef, forkUnavailable, ownsSplit,
   setInput, inputRef, sendingRef, pendingAgentRef, pendingAgentKindRef, setPendingAgent, pendingModelRef, setPendingModel, pendingProjectRef, setPendingProject, setActionError, showActionError,
   messageQuote, setPrefillHint, autoSendRef, setAutoSendTick, newSessionRef, widgetPrefillRef, mergeSlotTokens, pasteBlocksRef, pendingFilesRef, pendingSessionsRef, pickedFileTokens, setPasteBlocks, readPasteBlocks, installPasteBlocks,
   setPendingFiles, setPendingSessions, composerRef, currentProjectRef, colorThemeRef, autoFollowAllowed, scrollBottom, setRefusedPress, createFailReason, announceSent,
@@ -256,6 +260,15 @@ export function useComposerSend({
    * staged while the send was in flight is not clobbered.
    */
   const restoreSentTurn = useCallback((slot: string, sent: SentTurnRestore, recovered?: RecoveredSends) => {
+    // A Split View pane holds this chat's draft, and its hand-back replaces the page's: the send goes there.
+    if (ownsSplit && readSplitDraftHandoff() === slot) {
+      const text = appendSessionRefLinks(sent.quote ? prependQuote(sent.inlined, sent.quote) : sent.inlined, sent.sessionRefs)
+      // Its knowledge goes back to the page's staging: a pane cannot stage it.
+      if (sent.knowledge?.length && composerSlotRef.current === slot) mergeKnowledgeBack(sent.knowledge)
+      // A live pane holds it in memory only: its park retires the records, as `restoreIntoComposer` does.
+      const shown = hasPaneListener(slot)
+      return mergePaneDraft(slot, text, [], sent.pastes, recovered?.ids) && !shown && !sent.knowledge?.length
+    }
     // Its text is already in this draft from an earlier load: only what the draft lacks comes back.
     const inDraft = recovered?.applied === true
     // Ownership of the live composer state, not the active tab: see the

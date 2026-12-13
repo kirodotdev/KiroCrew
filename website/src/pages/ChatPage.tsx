@@ -43,6 +43,7 @@ import { useRunInTerminalConfig, useAppPanelReveal } from './chat/page/panelTabs
 import { useComposerSend } from './chat/page/composerSend'
 import { useFollowupCardActions, useFollowupStarts } from './chat/page/followupCardActions'
 import { usePaneLayoutState, usePanelLayout } from './chat/page/paneLayout'
+import { useSplitDraftHandoff } from './chat/page/splitDraftHandoff'
 import { usePageSelectionActions, useMessageActions } from './chat/page/messageActions'
 import { useTranscriptPins } from './chat/page/transcriptPins'
 import { useTranscriptRendering } from './chat/page/transcriptRendering'
@@ -662,6 +663,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   } = usePageFlags({
     activeSlot, messages, splitMode, fileDrafts, saveDrafts, prevSlot, activeSlotRef, composerSlotRef, pendingFilesRef, setPendingFiles,
   })
+  // After the staged persistence and composer-key advance (see useSplitDraftHandoff).
+  useSplitDraftHandoff({
+    splitOn: splitMode && splitFeatureEnabled, ownsSplit: !embedded && !popout, composerSlotRef, composerDraft, stores: draftStores, stagedNowRef: staging.stagedNowRef, setPendingFiles, setPasteBlocks,
+  })
   const pageOwnsComposer = !(activeSlotRemoteBound || (splitMode && splitFeatureEnabled) || crewWindow)
   const {
     refusedPress, setRefusedPress, showRefusedPress,
@@ -672,7 +677,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const {
     send, restoreSentTurn, composerSend,
   } = useComposerSend({
-    mode, dispatch, slots, connected, activeSlot, knowledgeFetchRef, slotRunning, drafts, fileDrafts, pasteDrafts, saveDrafts, sessionRefDrafts, activeSlotRef, composerSlotRef, composerMountedRef, forkUnavailable,
+    mode, dispatch, slots, connected, activeSlot, knowledgeFetchRef, slotRunning, drafts, fileDrafts, pasteDrafts, saveDrafts, sessionRefDrafts, activeSlotRef, composerSlotRef, composerMountedRef, forkUnavailable, ownsSplit: !embedded && !popout,
     setInput, inputRef, sendingRef, pendingAgentRef, pendingAgentKindRef, setPendingAgent, pendingModelRef, setPendingModel, pendingProjectRef, setPendingProject, setActionError, showActionError,
     messageQuote, setPrefillHint, autoSendRef, setAutoSendTick, newSessionRef, widgetPrefillRef, mergeSlotTokens, pasteBlocksRef, pendingFilesRef, pendingSessionsRef, pickedFileTokens, setPasteBlocks, readPasteBlocks, installPasteBlocks,
     setPendingFiles, setPendingSessions, composerRef, currentProjectRef, colorThemeRef, autoFollowAllowed, scrollBottom, setRefusedPress, createFailReason, announceSent,
