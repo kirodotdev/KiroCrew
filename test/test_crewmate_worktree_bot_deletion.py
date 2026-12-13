@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
+    _init,
     edition_runtime_fixture,
     git_here_fixture,
     repo_fixture,
@@ -388,6 +389,63 @@ async def test_bot_deletion_removes_a_workers_worktree_left_in_the_workspace_it_
     if held != "the old workspace gone":
         assert os.path.isdir(others.cwd)
     assert os.path.exists(here.path) == (held == "no gateway state")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "held", ["nothing", "the project still in A", "an edit in A", "an open session"]
+)
+async def test_bot_deletion_removes_the_folder_a_moved_worker_left_in_its_old_workspace(
+    repo, tmp_path, monkeypatch, edition_runtime, held
+):
+    """A worker ran in workspace A, its Bot was rebound to B, and it moved into B.
+
+    Its current facts name B, so A is recorded only among its prior roots, which
+    its close would remove. An idle archive runs no close, so deleting the Bot
+    removes the clean worktree in A as well as the one in B, after moving a saved
+    project still in A to the checkout. An edit in A or an open session keeps A.
+    """
+    import kiro_crew.config.loader as loader
+    import kiro_crew.history as history
+    from kiro_crew.dashboard.handlers import agents as agents_mod
+
+    edition_runtime(_PerWorker())
+    ws_a, ws_b = str(tmp_path / "ws-a"), str(tmp_path / "ws-b")
+    in_a = cw.ensure("atlas", ws_a, os.path.join(repo, "docs"), worker="w1")
+    notes = _init(tmp_path / "shared" / "notes")
+    scope, config = _scope_env(monkeypatch, ws_a)
+    worker = {"agent": MATE_WORKER_AGENT, "created_by": "member-atlas"}
+    log = _KeyedLog({"dashboard:w1": {"project": in_a.cwd, **worker}})
+    scope._record_worktree_facts(log, "dashboard:w1", config, "Atlas", "w1")
+    monkeypatch.setattr(loader, "workspace_dir_for", lambda _w: ws_b)  # the rebind
+    in_b = cw.ensure("atlas", ws_b, notes, worker="w1")
+    scope._record_worktree_facts(log, "dashboard:w1", config, "Atlas", "w1")  # the move
+    assert [p["folder"] for p in scope._prior_roots(log.meta["dashboard:w1"])] == [
+        cw._worker_dir(ws_a, "atlas", "w1")
+    ]
+    if held != "the project still in A":
+        log.meta["dashboard:w1"]["project"] = in_b.cwd  # the slot's save after the move
+    if held == "an edit in A":
+        with open(os.path.join(in_a.cwd, "a.md"), "w", encoding="utf-8") as fh:
+            fh.write("unsaved work\n")
+    monkeypatch.setattr(agents_mod, "_member_slug_is_claimed", lambda _slug: False)
+    monkeypatch.setattr(history, "ConversationLog", lambda: log)
+    slots = {"w1": SimpleNamespace(key="w1")} if held == "an open session" else {}
+    state = SimpleNamespace(_slots=slots, conversation_log=log)
+
+    await agents_mod._remove_member_leftovers("Atlas", config, "", None, "dashboard", state=state)
+
+    project = log.meta["dashboard:w1"]["project"]
+    if held in ("nothing", "the project still in A"):
+        assert not os.path.exists(in_a.path)
+        assert not os.path.exists(os.path.join(ws_a, "worktrees", "atlas"))
+        assert not os.path.exists(in_b.path)
+        assert os.path.isdir(project)
+    else:
+        assert os.path.isdir(in_a.cwd)
+    if held == "the project still in A":
+        assert project == os.path.join(os.path.realpath(repo), "docs")
+    assert os.path.exists(in_b.path) == (held == "an open session")
 
 
 def test_a_left_worker_folder_reached_through_a_link_is_not_followed(

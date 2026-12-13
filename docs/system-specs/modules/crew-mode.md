@@ -6251,7 +6251,8 @@ things here and leaves every other git step to the worker's prompt
    (`_save_left_workers`, then `_remove_left_worker`): a worker that ran in
    a workspace the Bot was later rebound away from and never moved, or one whose
    close cleanup a crash cut short there, still has worktree facts naming that
-   workspace. A folder counts only when its transcript is listed as this Bot's
+   workspace, and a worker that did move keeps the folder it moved off among its
+   prior roots (`worker_wt_prior`, below), which are read the same way. A folder counts only when its transcript is listed as this Bot's
    worker, its facts name this Bot's slug, and the folder is the very one that
    workspace lays out for this Bot's worker; it gets the close's move first and the
    same removal (any branch, only what `is_provably_disposable` clears). An open
@@ -6291,7 +6292,8 @@ things here and leaves every other git step to the worker's prompt
    start, a held or queued key skips it and keeps the record), and runs the
    close's own move-then-remove holding that key, so a resume meanwhile waits and
    then starts back in its own worktree. Until then such a worktree stays; Bot
-   deletion sweeps it when it sits in the Bot's current workspace.
+   deletion sweeps it in the Bot's current workspace and in any other workspace
+   its recorded facts or prior roots name.
    When the saved
    project sits in one of the worker's worktrees it is rewritten to the same
    folder in the repository's checkout FIRST (only while the saved project is

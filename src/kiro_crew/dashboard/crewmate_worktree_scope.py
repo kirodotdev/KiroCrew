@@ -1006,7 +1006,10 @@ def _save_left_workers(
     *root* is the Bot's worktrees folder in its current workspace. A worker that ran
     in another workspace and never moved into this one (the Bot was rebound) still
     has worktree facts naming that workspace (:func:`_record_worktree_facts`), and
-    so does one whose close cleanup a crash cut short there. The transcripts the
+    so does one whose close cleanup a crash cut short there. A worker that did move
+    keeps the folder it moved off among its prior roots (:func:`_prior_roots`),
+    which only its close cleanup removes otherwise, so those are read the same way.
+    The transcripts the
     listing says may be the Bot's workers (:func:`_may_be_bots_worker`) are read;
     a folder counts when its facts name this slug and the very folder where that
     workspace lays out this Bot's worker, outside *root*, and it is still on disk.
@@ -1016,7 +1019,6 @@ def _save_left_workers(
     that cannot be read names no folder, and a listing that is not complete
     leaves every folder out.
     """
-    from kiro_crew import crewmate_worktree as cw
     from kiro_crew.history_files import transcript_stem, transcript_stems
 
     listing = getattr(log, "list_sessions_status", None)
@@ -1038,38 +1040,55 @@ def _save_left_workers(
         try:
             meta, readable = _metadata_status(log, key)
             facts = _recorded_worktree(log, key) if readable else None
-            if facts is None or facts["slug"] != slug:
+            if facts is None:
                 continue
-            folder = facts["folder"]
-            worker = os.path.basename(folder)
-            workspace = facts["workspace"]
-            # The very folder that workspace lays out for this Bot's worker, reached
-            # through no link below the workspace, and outside the current one.
-            own = cw._worker_dir(workspace, slug, worker)
-            if (
-                own != folder
-                or os.path.realpath(own) != own
-                or os.path.realpath(cw._root(workspace, slug)) == here
-                or not os.path.isdir(own)
-            ):
-                continue
+            recorded = [facts, *_prior_roots(meta)]
         except Exception:  # noqa: BLE001 - facts that cannot be read name no folder
             continue
         stem = transcript_stem(key)
-        if worker in open_folders or stem in open_stems or canonical(stem) in open_stems:
-            held.add(folder)
-            continue
+        is_open = stem in open_stems or canonical(stem) in open_stems
         saved = meta.get("project")
-        may_remove, move = _move_to_checkout(
-            log, worker, key, saved if isinstance(saved, str) else "", folder
-        )
-        if not may_remove:
-            held.add(folder)
-            continue
-        if move is not None:
-            moves.append((key, folder, move))
-        found[folder] = (workspace, worker)
+        for workspace, folder in (p for p in (_left_folder(f, slug, here) for f in recorded) if p):
+            worker = os.path.basename(folder)
+            if is_open or worker in open_folders:
+                held.add(folder)
+                continue
+            may_remove, move = _move_to_checkout(
+                log, worker, key, saved if isinstance(saved, str) else "", folder
+            )
+            if not may_remove:
+                held.add(folder)
+                continue
+            if move is not None:
+                moves.append((key, folder, move))
+            found[folder] = (workspace, worker)
     return [place for folder, place in sorted(found.items()) if folder not in held]
+
+
+def _left_folder(facts: dict[str, str], slug: str, here: str) -> tuple[str, str] | None:
+    """``(workspace, folder)`` when *facts* name Bot *slug*'s worker folder outside *here*, else ``None``.
+
+    The very folder that workspace lays out for this Bot's worker, reached through
+    no link below the workspace, outside the current workspace's root *here*, and
+    still on disk. Facts that name no usable path name no folder.
+    """
+    from kiro_crew import crewmate_worktree as cw
+
+    try:
+        if facts["slug"] != slug:
+            return None
+        folder, workspace = facts["folder"], facts["workspace"]
+        own = cw._worker_dir(workspace, slug, os.path.basename(folder))
+        if (
+            own != folder
+            or os.path.realpath(own) != own
+            or os.path.realpath(cw._root(workspace, slug)) == here
+            or not os.path.isdir(own)
+        ):
+            return None
+    except Exception:  # noqa: BLE001 - facts that cannot be read name no folder
+        return None
+    return workspace, folder
 
 
 def _remove_left_worker(workspace: str, slug: str, worker: str) -> tuple[list[str], list[str]]:
