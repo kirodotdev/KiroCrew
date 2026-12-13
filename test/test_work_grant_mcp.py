@@ -514,17 +514,34 @@ async def test_a_revive_of_a_record_with_no_grant_reads_no_binding(records, monk
 async def test_an_unreadable_binding_drops_the_grant(records, monkeypatch, caplog):
     _open_item()
     _plant(records)
+    wl.binding_path(WORKER_KEY).write_text("{torn", encoding="utf-8")
 
-    from kiro_crew import work_ledger_store
-
-    def unreadable(path, **k):
-        raise PermissionError("disk")
-
-    monkeypatch.setattr(work_ledger_store, "read_bytes_with_retry", unreadable)
     grant.drop_closed_grant(WORKER_KEY, WORKER_KEY)
 
     assert _granted(records) == ()
     assert "dropped at revive" in caplog.text
+
+
+async def test_a_revive_under_the_dashboard_spelling_keeps_an_open_items_grant(records):
+    _open_item()
+    _plant(records, HIST)
+
+    assert grant.drop_closed_grant(f"dashboard_{WORKER_KEY}", HIST) is False
+    assert records.by_key[HIST].mcp_granted == ("slack",)
+
+
+async def test_the_open_item_check_is_reached_and_patched_through_the_facade(records, monkeypatch):
+    from kiro_crew.dashboard.handlers import work_ledger_grant
+
+    real = work_ledger_grant.holds_open_item
+    assert routes.holds_open_item is real
+    _plant(records)
+    with monkeypatch.context() as patched:
+        patched.setattr(routes, "holds_open_item", lambda slot_key: True)
+        assert grant.drop_closed_grant(WORKER_KEY, WORKER_KEY) is False
+        assert _granted(records) == ("slack",)
+    assert routes.holds_open_item is real is work_ledger_grant.holds_open_item
+    assert grant.drop_closed_grant(WORKER_KEY, WORKER_KEY) is True
 
 
 async def test_a_check_that_raises_drops_the_grant(records, monkeypatch, caplog):

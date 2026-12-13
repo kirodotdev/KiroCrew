@@ -144,6 +144,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         retry_unbound_as,
     )
     from kiro_crew.dashboard.handlers.work_ledger_grant import (  # noqa: F401
+        holds_open_item,
         read_own_item,
         record_decision,
     )

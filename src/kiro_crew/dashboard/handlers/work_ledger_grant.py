@@ -1,5 +1,5 @@
-"""The two ledger calls ``work_grant_mcp`` makes: the caller's own item by id, and the
-``decide`` that names the servers it granted.
+"""The ledger calls ``work_grant_mcp`` makes: the caller's own item by id, the
+``decide`` that names the servers it granted, and whether a revived chat holds an open item.
 
 Served through :mod:`kiro_crew.dashboard.handlers.work_ledger`, which callers and tests
 import and patch; this module never imports it. Split out of ``work_ledger_conductor``,
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from kiro_crew import work_ledger
+from kiro_crew import session_ledger, work_ledger
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard.handlers.work_ledger_conductor import _record_conductor_write
 from kiro_crew.dashboard.handlers.work_ledger_recording import _acting_unit
@@ -29,6 +29,14 @@ def read_own_item(key: str, item_id: str) -> work_ledger.WorkItem | None:
         return work_ledger.read_work_item(key, item_id, strict=True)
     except work_ledger.WorkLedgerError:
         return None
+
+
+def holds_open_item(slot_key: str) -> bool:
+    """Whether *slot_key*'s binding names an item that is not terminal. An unreadable
+    binding or item reads as none. Blocking."""
+    binding = work_ledger.read_binding(session_ledger.ledger_key(slot_key))
+    item = work_ledger.read_work_item(*binding) if binding else None
+    return item is not None and not item.is_terminal
 
 
 async def record_decision(

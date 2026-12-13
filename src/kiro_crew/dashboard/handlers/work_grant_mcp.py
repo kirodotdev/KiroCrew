@@ -364,7 +364,6 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
     a check that raises. Off, nothing is read. Whether it was dropped. Blocking; never
     raises: a drop whose write fails twice is logged and the resume goes on.
     """
-    from kiro_crew import session_ledger, work_ledger
     from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.execution_context import read_session_execution
 
@@ -374,9 +373,7 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
         execution = read_session_execution(record_key)
         if execution is None or not execution.mcp_granted:
             return False
-        binding = work_ledger.read_binding(session_ledger.ledger_key(slot_key))
-        item = work_ledger.read_work_item(*binding) if binding else None
-        if item is not None and not item.is_terminal:
+        if routes.holds_open_item(slot_key):
             return False
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
         logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)
