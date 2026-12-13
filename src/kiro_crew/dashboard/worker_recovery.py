@@ -733,7 +733,9 @@ class _Recovery:
             # The Stop answers here, once the save returned, before the bell and report.
             _answer(saved, await save_now(self.state, turn.slot))
         _ring_turn_died(turn, note)  # type: ignore[arg-type]
-        if not _conductor_live(self.state, found[0]):  # found: (conductor_key, item_id, item)
+        # found: (conductor_key, item_id, item). A person's Stop is told even with the
+        # conductor gone: the gone text says to dispatch it again, which the Stop forbids.
+        if reason != "stopped" and not _conductor_live(self.state, found[0]):
             return await self._file_gone_conductor(turn.session_key, *found)
         said = found[2].status == "blocked" and found[2].summary.startswith(STOPPED_PREFIX)
         if reason != "restart" or not said or _opened_since(turn.slot, found[2]):
@@ -749,6 +751,9 @@ class _Recovery:
         again = f"{GAVE_UP_PREFIX} {spent} tries; sending the step again resumes it."
         summary = f"Cause: {cause}. {again}{last}"  # the cause first, the provider's words last
         summary = summary if spent else f"{STOPPED_PREFIX} Cause: {cause}.{last}"  # 0: off
+        # A person's Stop: theirs to decide, so no re-send, no resume, no switch.
+        person = why[0] == "stopped"
+        summary = f"{work_vocab.RECOVERY_PERSON_STOPPED} Cause: {cause}." if person else summary
         summary = " ".join(summary.split())
         if len(summary) > MAX_SUMMARY_CHARS:
             summary = summary[: MAX_SUMMARY_CHARS - 1] + "…"
@@ -759,7 +764,11 @@ class _Recovery:
             conductor_key,
             item_id,
             summary,
-            apply=work_ledger.apply_setup_failure_report,
+            apply=(
+                functools.partial(work_ledger.apply_setup_failure_report, reason="needs_human")
+                if person
+                else work_ledger.apply_setup_failure_report
+            ),
             operation="worker_recovery_report",
         )
         if not filed:  # a miss, as for the gone conductor's report

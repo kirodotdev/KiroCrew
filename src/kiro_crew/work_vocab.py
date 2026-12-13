@@ -163,6 +163,8 @@ RECOVERY_SIGN_IN_WAIT = "Waiting for the Kiro sign-in: the turn resumes by itsel
 #: report filed while ``work_ledger.auto_resume`` is off.
 RECOVERY_GAVE_UP_PREFIX = "Automatic resume gave up after"
 RECOVERY_STOPPED_PREFIX = "Automatic resume is off: Resume the chat, or send the step again."
+#: The report on a turn a person's Stop ended, filed with reason ``needs_human``.
+RECOVERY_PERSON_STOPPED = "A person stopped this worker on purpose. It waits for them to decide."
 
 
 def is_recovery_trace(summary: object) -> bool:
@@ -178,7 +180,7 @@ def is_death_report(summary: object) -> bool:
     switch-off report. Each is filed once per death, so it never repeats the wait before it."""
     text = summary if isinstance(summary, str) else ""
     heads = (text, text.partition(". ")[2] if text.startswith("Cause: ") else "")
-    return text.startswith(RECOVERY_STOPPED_PREFIX) or any(
+    return text.startswith((RECOVERY_STOPPED_PREFIX, RECOVERY_PERSON_STOPPED)) or any(
         s.startswith(RECOVERY_GAVE_UP_PREFIX) for s in heads
     )
 

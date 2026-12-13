@@ -974,19 +974,22 @@ def apply_worker_report(
 
 
 def apply_setup_failure_report(
-    slot_key: str, item_id: str, *, summary: Any
+    slot_key: str, item_id: str, *, summary: Any, reason: Any = None
 ) -> dict[str, Any] | None:
     """The gateway's ``blocked`` report on a worker's item whose session failed to start.
 
     The worker never ran, so it can report nothing, and its item would otherwise stay
     open with no reason until the stale backstop. ``blocked`` with no ``reason``: a
     start that failed is the setup's, which the conductor can retry or re-plan, and
-    no person must act. Written as :func:`apply_guard_report` is: ``artifacts``,
+    no person must act; a person's Stop passes ``needs_human``, since that person
+    decides. Written as :func:`apply_guard_report` is: ``artifacts``,
     ``pr`` and ``discussion`` are kept, and a ``done`` or a reasoned report is left
     alone (``None``: nothing written). The worker's own next report replaces it.
     """
     checked_summary = _require_text(summary, MAX_SUMMARY_CHARS, "summary")
     checked_id = _require_item_id(item_id)
+    if reason is not None:
+        reason = _require_choice(reason, BLOCKED_REASONS, "reason", CODE_INVALID_VALUE)
     with item_lock(slot_key, checked_id, create=False):
         item = read_work_item(slot_key, checked_id)
         if item is None:
@@ -998,7 +1001,7 @@ def apply_setup_failure_report(
         if item.status == "done" or item.reason is not None:
             return None
         item.status = "blocked"
-        item.reason = None
+        item.reason = reason
         item.wake_at = None
         item.summary = checked_summary
         item.last_report_at = _now_iso()

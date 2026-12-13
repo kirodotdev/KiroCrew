@@ -347,7 +347,8 @@ def _resume_harness(monkeypatch, slots: dict[str, Any]) -> tuple[list[str], list
     async def fake_record(state, worker_key, conductor_key, item, summary, *, apply, operation):
         # As the real one answers: the item id when the write landed, "" when refused.
         got = apply(conductor_key, item, summary=summary)
-        if apply is wl.apply_setup_failure_report:
+        # A person's Stop binds reason needs_human onto the same write.
+        if getattr(apply, "func", apply) is wl.apply_setup_failure_report:
             filed.append(summary)
         return item if got is not None else ""
 

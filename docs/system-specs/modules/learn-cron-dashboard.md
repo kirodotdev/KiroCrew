@@ -569,7 +569,13 @@ then, for an item whose conductor is live, one `blocked` report (no `reason`, th
 `_give_up` with no try spent and `apply_setup_failure_report`) that starts with
 `STOPPED_PREFIX` ("Automatic resume is off: Resume the chat, or send the step
 again."), then `Cause: <WHY>.` and `Last error: <the error>`. A gone conductor's item gets
-`GONE_CONDUCTOR_SUMMARY` instead. Each such report wakes the conductor, after the
+`GONE_CONDUCTOR_SUMMARY` instead. A person's Stop (reason `stopped`, switch on or off)
+files neither: its report is `work_vocab.RECOVERY_PERSON_STOPPED` ("A person stopped this
+worker on purpose. It waits for them to decide.") then `Cause: <WHY>.`, with no last error
+(a restart's error says "resume to continue"), carries reason `needs_human`, and is filed
+with the conductor gone too. So the conductor's patrol leaves it to the person
+(`work_ask_record`), never sends the step again, and `open_item` refuses the reasoned
+item: no later start resumes it; the worker's own next report clears the reason. Each such report wakes the conductor, after the
 worker's own `blocked` too, since a death report never repeats the wait before it
 (`work_vocab.is_death_report`, read by `ledger_wake.repeats_wait` and the probe's
 back-to-back rule); as a `blocked` item it holds no stale flag, and its log line reads

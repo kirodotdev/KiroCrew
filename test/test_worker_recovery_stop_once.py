@@ -24,6 +24,7 @@ import pytest
 
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from kiro_crew.work_vocab import RECOVERY_PERSON_STOPPED
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -85,7 +86,8 @@ _WANT = {
 
 
 def _report_kind(summary: str) -> str:
-    if summary.startswith(wr.STOPPED_PREFIX):
+    # A person's Stop files its own text; both are the one blocked report.
+    if summary.startswith((wr.STOPPED_PREFIX, RECOVERY_PERSON_STOPPED)):
         return _BLOCKED
     return _WAIT if summary.startswith("Waiting") else _AUTO
 
@@ -153,7 +155,7 @@ def _world(monkeypatch, kind: str, lag_s: float = 0.0):
     async def _report(_s, _w, _c, _i, summary, **_kw):
         reports.append(summary)
         item.summary = summary
-        item.status = _BLOCKED if summary.startswith(wr.STOPPED_PREFIX) else "progress"
+        item.status = _BLOCKED if _report_kind(summary) == _BLOCKED else "progress"
         when = datetime.now(timezone.utc) - timedelta(seconds=lag_s)
         item.last_report_at = when.isoformat()
         return True
@@ -321,7 +323,7 @@ async def test_every_reason_reads_the_told_stop_after_a_restart(
     told = datetime.now(timezone.utc) - timedelta(seconds=30)
     item = SimpleNamespace(
         status=_BLOCKED,
-        summary=f"{wr.STOPPED_PREFIX} Cause: {wr.WHY['stopped']}.",
+        summary=f"{RECOVERY_PERSON_STOPPED} Cause: {wr.WHY['stopped']}.",
         last_report_at=told.isoformat(),
     )
     monkeypatch.setattr(wr, "open_item", lambda *_a, **_k: ("conductor-key", "it_x", item))
@@ -356,7 +358,7 @@ def _worker_report(item, summary: str, status: str = _BLOCKED) -> None:
 
 _WORKER_TEXT = "Blocked: waiting on review; earlier a Stop ended the turn and I picked it up."
 #: The gateway's own Stop summary, byte for byte (``_Recovery._give_up``).
-_GATEWAY_TEXT = f"{wr.STOPPED_PREFIX} Cause: {wr.WHY['stopped']}."
+_GATEWAY_TEXT = f"{RECOVERY_PERSON_STOPPED} Cause: {wr.WHY['stopped']}."
 
 
 @pytest.mark.asyncio
