@@ -1368,7 +1368,7 @@ yet decided: install from a committed constraints file, or set
 | `backend-test-kernel-lock-owner` | Runs the two strict live-holder/orphan flock cases on an uncontainerized hosted VM (the `kirocrew-runners` group here, `ubuntu-latest` in a fork) with `KIROCREW_LOCK_OWNER_STRICT=1`; full-scope coverage is merged with the shard and IPv6 artifacts. **Skipped on a frontend-only diff** (`only_frontend`); Coverage Gate accepts `skipped` in that case |
 | `pod-boot-windows` | Boots a real worktree Pod under Windows Task Scheduler and pins three canary tests. A PR carrying `ci:pod-scenarios` before its next push also runs the 55-test Pod scenario suite against a built SPA |
 | `backend-test-windows-fail-closed` | Same actor-gated Windows routing, single `-n0` run of `test/test_windows_fail_closed_optin.py` BY NODE ID with the pass count grepped, so a silent skip cannot go green. It boots a real gateway and drives one ACP prompt turn on Windows against real filesystem state |
-| `new-test-stability` | Two matrix jobs on GitHub-hosted Linux (the `kirocrew-runners` group here, `ubuntu-latest` in a fork) and `windows-latest` (never CodeBuild). On a pull request where `changes.outputs.leaf_tests` is not already `true` (leaf PRs are already covered by `backend-test`'s LEAF_REPEAT loop), selects `test_*.py` files directly under `test/` that the PR adds or modifies (`scripts/new_test_stability_scope.py`), excluding corpus-scanning gates and — on Windows — `test/windows-collect-ignore.txt` via `platform_ignore_names("win32")`. Scope uses `HEAD^1..HEAD` on a merge-commit checkout (where `HEAD^1` is the base-branch tip and `HEAD` is the merge commit), so main-branch commits landing after the PR was opened do not inflate the scope. Runs the file list `LEAF_REPEAT` (= 3) times with `-q -n auto --timeout=120` (Linux) / `--timeout=180` (Windows) `--no-cov -m "not ipv6_required and not real_venv" --max-worker-restart=0`. Exits 0 immediately when the filtered list is empty. A failure fails the CI workflow, which PR Readiness reads as blocking |
+| `new-test-stability` | Two matrix jobs on GitHub-hosted Linux (the `kirocrew-runners` group here, `ubuntu-latest` in a fork) and `windows-latest` (never CodeBuild). On a pull request where `changes.outputs.leaf_tests` is not already `true` (leaf PRs are already covered by `backend-test`'s LEAF_REPEAT loop), selects `test_*.py` files directly under `test/` that the PR adds or modifies (`scripts/new_test_stability_scope.py`), excluding corpus-scanning gates and — on Windows — `test/windows-collect-ignore.txt` via `platform_ignore_names("win32")`. Scope uses `HEAD^1..HEAD` on a merge-commit checkout (where `HEAD^1` is the base-branch tip and `HEAD` is the merge commit), so main-branch commits landing after the PR was opened do not inflate the scope. Runs the file list `LEAF_REPEAT` (= 3) times, on argv with `-p scripts.explicit_file_targets` (pytest walks `test/` once per file argument; the plugin skips that walk and keeps the same node ids in the same order), with `-q -n auto --timeout=120` (Linux) / `--timeout=180` (Windows) `--no-cov -m "not ipv6_required and not real_venv" --max-worker-restart=0`. Exits 0 immediately when the filtered list is empty. A failure fails the CI workflow, which PR Readiness reads as blocking |
 | `backend-test-sandbox` | The one job that clears the AppArmor userns restriction, so the tests guarded by `skipif(not userns_available())` EXECUTE instead of skipping. Runs the explicitly listed sandbox-dependent suites, including the real Connected computers bubblewrap/seccomp self-test and outside-write refusal. Installs the Ubuntu bubblewrap package before these tests; a capable runner missing it fails rather than skipping. The shards collect the same files — nothing is deselected — but there the sandbox-guarded tests skip, so this is the only lane where those assertions (the `~/.kiro/crew` keystone among them) actually execute. **Skipped on a frontend-only diff** (`only_frontend`) |
 | `backend-test-crew-container` | "Backend Tests (crew container)". The only lane that runs the crew container image's suite (`crew_image/runtime/container_tests/`). It is separate from the shards because it installs the image's own runtime pins (`container/requirements.txt`: fastapi, uvicorn, httpx, boto3), which that file's header forbids becoming dependencies of the application, and the shards' environment IS the application's, so there the suite's conftest collects nothing. Sets `CREW_CONTAINER_TESTS_REQUIRED=1`, which turns every reason that conftest would decline to collect into a hard error and checks the collection against the tree: every module and every named test the source declares must yield an item, and the total must be at or above `_MIN_COLLECTED` and no more than `_FLOOR_MARGIN` above it. A declared module or test name that stops yielding an item reds on its own name, with no number involved; the count is what catches a test whose parametrize cases drain while its name is still collected. `_MIN_COLLECTED`'s own comment states what that does and does not catch, and is the only place that bound is spelled out. **Skipped on a frontend-only diff** (`only_frontend`) |
 | `real-adapter-contract` | "Real Adapter Contract Tests". The one lane that INSTALLS the adapters the codex and opencode projections were measured against — `@agentclientprotocol/codex-acp` and `opencode-ai`, `npm ci` from the locked manifest in `test/real_adapters/` (its own manifest, not the product's; a bump is its own PR, [harness-auto-update.md](../guides/harness-auto-update.md), so drift shows up there) — so the four contract tests that drive a real adapter execute instead of skipping. Everywhere else they skip, which left the element shape, the child environment, the refused transports and the eviction verb resting on one local run. Selects them by the `real_adapter` marker, so one added later is included rather than left out of a list. Sets `KIROCREW_E2E_REQUIRE=1` — the repository's existing "this job declared its preconditions must hold" switch, shared with the E2E suites — which turns an absent adapter into a failure, and then asserts on the junit report that at least the known contracts ran and none was skipped, so a broken install cannot report a green lane that measured nothing. The codex inner-sandbox tests decide which result to require from an up-front host probe, never from the step's output: codex's own bubblewrap preflight (`bwrap --unshare-user --unshare-net --ro-bind / / /bin/true`), run with the bubblewrap codex picks (the first `bwrap` on PATH, else the one it bundles). Crew's own userns probe answers only when that preflight gives no verdict, because AppArmor judges each binary by its own profile: on an `ubuntu-26.04` image Crew's probe is refused while codex's sandbox runs every step. A runner whose preflight is refused loopback or uid-map setup must show codex's fail-closed `bwrap:` refusal; any other runner must run the step. It also runs the harness probe (`test/test_real_adapter_harness_probe.py`): claude, codex, opencode, goose, pi, DeepSeek Harness and Strands, each through Crew's own session code against a loopback model, checked against `test/real_adapters/harness_probe/expectations.json` for literal-env mounts, `${VAR}` expansion, the harness's own user/project MCP config leaking in, and the bytes of Crew's tool specs on a request. goose comes from a pinned release checked by sha256 (`goose.json`), Strands' Python project from a hash-locked `strands-requirements.txt`. A probe check that matches its expectation and records a known defect is xfail with its tracking issue; the junit check accepts that xfail from that one module only |
@@ -1470,7 +1470,7 @@ pull requests, and on 26 of the 51 pushes the head also had a deterministic red
 
 `src/kiro_crew/docs/ui-index.generated.json` and
 `website/src/uiLocations/guidePlans.gen.ts` are committed and regenerated by
-`npm run gen:ui`. They are generated from every input, the 12 catalogs
+`npm run gen:ui`. They are generated from every input, every catalog
 included. They carry no digest or count line of their own (the reader
 computes the digest from the file's text), so two PRs that change different
 pages edit different lines and merge without a conflict. Any frontend or i18n
@@ -5886,11 +5886,13 @@ Two subtleties:
   events are subscribed.
 
   So completions are delivered by `pr-readiness-sweep.yml`, every 5 minutes (GitHub's
-  shortest schedule). It scans every open pull request over GraphQL -- a separate pool
-  from the REST budget the lanes share --
-  and dispatches a recompute for exactly the heads on which a monitored check completed
-  after the current verdict was published: 37 heads in a measured 15-minute window,
-  against 282 completion events. A pending is examined once it is at least the publish
+  shortest schedule). It scans every open pull request over GraphQL, a pool separate
+  from the REST budget the lanes share: 12 pull requests a page, and the rollup pages
+  past a commit's first 100 contexts ten commits a request, about 130 requests for 750
+  open pull requests. It dispatches a recompute for exactly the heads on which a
+  monitored check completed after the current verdict was published: 37 heads in a
+  measured 15-minute window, against 282 completion events. A pending is examined once
+  it is at least the publish
   lag old (180 s), and a check counts as evidence when it completed after the verdict's
   publication minus that same lag; binding the two to one value is what makes a rescue
   self-terminating on the next tick whatever the cadence (`test_pr_readiness_sweep.py`
@@ -5918,8 +5920,12 @@ Two subtleties:
   issue comments). The scan carries both on the query it already makes:
   `StatusContext.description`, and the pull request's most recently updated issue
   comment (`comments(first: 1, orderBy: {field: UPDATED_AT, direction: DESC})`). The
-  sweep classifies a pending from the row's description, and makes the REST comment read
-  only when the newest issue comment is newer than the verdict. A disposition record is
+  sweep classifies a pending from the row's description, and looks for a record only
+  when the newest issue comment is newer than the verdict. For exactly those pull
+  requests the scan reads the most recently updated issue comments after its walk, 20
+  pull requests a request, and answers with the newest disposition record changed after
+  the verdict, so the REST comment read runs only for a row without that answer
+  (`dispositions_read` not true). A disposition record is
   an issue comment and an edit moves its `updatedAt` as creation does, so a record
   created or edited after the verdict always opens that gate; a label, a review or a
   push, which also move the pull request's `updatedAt`, do not. The scan is read
@@ -5935,9 +5941,10 @@ Two subtleties:
   the two fields is asked once without them (`PR_PAGE_QUERY_PLAIN`), and the rest of
   that sweep then scans without them and reads over REST. The job counts its `gh` calls
   and ends with a `rest-calls:` line, like `pr-readiness.yml`.
-  `test_pr_readiness_sweep_scan_reads.py` runs the sweep with and without the scan's
-  answers over the same states and pins that the dispatches are identical and that a
-  record newer than the verdict is always read.
+  `test_pr_readiness_sweep_scan_reads.py` runs the sweep with the scan's answers, with
+  all but the disposition answer, and with none of them, over the same states, and pins
+  that the dispatches are identical and that a record newer than the verdict always
+  re-fires.
 
   One pending is re-fired without check evidence: a re-check hold (`readiness check(s)
   changed since evaluation; re-checking <lane>`, from the hold step followed by

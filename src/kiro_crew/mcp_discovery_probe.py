@@ -532,6 +532,10 @@ async def probe_server(
         return await _probe_on_private_loop(server, client_info)
 
     server.status = "probing"
+    # ``list_servers`` hands in the row with the cached result's error, so a
+    # probe that succeeds would otherwise answer ``ok`` beside an earlier
+    # failure's text. Every failing path below writes its own error.
+    server.error = ""
     # The PATH the spawn will actually search, bound before the try so the
     # FileNotFoundError handler can name the searched directories regardless of
     # how far the attempt got.

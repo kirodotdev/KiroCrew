@@ -4719,8 +4719,18 @@ me, native crew) steps aside and the call reaches the approval card. Decision:
   standing-grant offers are stripped. A deny-rule override card carries no soft
   fields and keeps its own actions. On the owner's own
   chat (`deny_override.slot_is_owners` and `turn_is_owners`) it also carries
-  `soft_confirm_always`, and the dashboard offers Always allow, which sends the
-  Settings PATCH first and approves the call once only after it lands. A channel,
+  `soft_confirm_always`, and the dashboard offers Always allow: one trigger with
+  three tiers (decision
+  `docs/decisions/2026-12-12-always-allow-on-an-irreversible-cloud-command-card-has-three-tiers.md`).
+  "This exact command" and "this command with any arguments" are drawn from
+  `soft_confirm_exact` and `soft_confirm_root` (`soft_confirm.tier_labels`: the held
+  hit's exact words as `shlex.join` reads them, and its program, service and verb
+  plus ` *`). The root label names catalog words only, so it is always carried; the
+  exact label only when the command pins one (`_pinnable`), is not redacted and the
+  exfil refusal passes, as for a command-scoped Trust grant. That tier ("All of these commands") lists every command
+  of the row from `soft_confirm_rule` (`soft_confirm.rule_label`, the catalog's own
+  words as Settings shows them, in a scrolling list). Each tier sends its Settings write first and approves
+  the call once only after it lands. A channel,
   a remote crew window, a teammate or an app page answers with Allow once and
   Reject.
 - **Unattended runs** (a headless sub-agent, a background relay source such as
@@ -4738,6 +4748,40 @@ me, native crew) steps aside and the call reaches the approval card. Decision:
   /api/security/soft-confirm[/{id}]` (`dashboard/handlers/soft_confirm_rows.py`,
   owner-only, through the deny routes' own writer). The deny routes ignore the key
   and keep it as they found it. A read that fails asks again.
+- **Narrower allows.** `soft_confirm_allows` in the same file holds
+  `{"scope": "exact" | "root", "rule", "words"}` entries (`soft_confirm.ALLOWS_KEY`).
+  A matched command is a `soft_confirm.Hit`: its `root` is the program, service and
+  verb words, its `exact` the program and every argument less each global option
+  in the short per-CLI list `_EXACT_IGNORED` (the account, project, location and
+  output options such as `--region`, `--profile`, `--project`) and its value, so
+  those never change either. Every other word stays, an options file
+  (`--flags-file`, `--defaults-file`, `--cli-input-json`) or `--endpoint-url`
+  included. `gsutil` and `bq` (`_NO_EXACT`) get no exact tier at all: they read
+  flags from places their words do not show (`--flagfile`, `--bigqueryrc`, `-I` on
+  stdin) wherever the flag stands. Turn all on also empties `soft_confirm_allows`. `exact` is pinned only by an
+  allowlist (`_pinnable`), not a model of the shell: the line is this one command,
+  typed directly (no wrapper, assignment, `bash -c`, pipe, list, redirect or nested
+  command), and every word is plain text (`_PLAIN_WORD`: no quotes, `$`, backtick,
+  `~`, glob or brace character, backslash or shell operator) that names no input
+  the words do not hold (`_names_input`: `-`, `/dev/`, `/proc/`, any `@`, a URL
+  other than an `s3://` or `gs://` resource, or an option whose name holds `file`,
+  `json`, `yaml`, `url`, `input` or `config`, such as `--flagfile`, outside the
+  ignored global options), since an allow would pin the name, not what it holds. Any other line gets an empty `exact`: its words may not
+  be what runs, so no exact allow is offered or matched, and the card offers the
+  root and whole-rule tiers. A hit runs with no card when its row is off or an entry
+  names its row with equal words (`OffState.lets_run`); a later command of the line
+  still asks. The machine owner's `PATCH /api/security/soft-confirm-allows` (a
+  Shared Crew teammate, who passes the dashboard owner gate, and a relayed instance
+  pane get 403 `owner_only`; the pane relay also denies the route, and the card
+  shows the two narrower tiers only when `/api/auth/me`'s `owner_ok` does not say
+  the viewer is someone else, as display only) takes
+  `{"add": {"scope", "rule", "command"}}`: for `exact` it parses `command` as a held
+  call is parsed (`soft_confirm.allow_for`) and stores the parser's words; for `root`
+  `command` is the root itself (`aws s3 rb`), checked against the row's own program,
+  service and verbs (`_root_allow`); either refuses one that does not run that row, or `{"remove": {"scope", "rule", "words"}}`, which drops the
+  equal entry; each writes a `security.soft_confirm.allow` audit line naming the row
+  and the scope only, never the arguments. The `GET` lists them as `allows` with a
+  `label`, and Settings shows each with Remove. Junk entries are dropped on read.
 - **Turn all off.** Settings' Turn all off (after a confirm step) sends `PATCH
   /api/security/soft-confirm-all` `{"enabled": false}`, which sets the one flag
   `soft_confirm_off_all`: every row is off except those in `soft_confirm_on_ids`,

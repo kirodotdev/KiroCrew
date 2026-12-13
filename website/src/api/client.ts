@@ -140,6 +140,8 @@ export type {
   CredentialRedactionState,
   McpBodyFieldRow,
   McpBodyFieldsData,
+  SoftConfirmAllow,
+  SoftConfirmAllowScope,
   SoftConfirmData,
   SoftConfirmRow,
   SafetySwitchKey,

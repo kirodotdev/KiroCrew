@@ -20,7 +20,7 @@ export function ApprovalActions({ approval, slotId }: { approval: ReturnType<typ
     approvalIsReadOnly, approvalAlwaysAllowRef, approvalAlwaysAllowRefusal,
     approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTrustBaseGrantable,
     approvalTakesReason, handleApprovalAction, approvalActionsRef, approvalBrowserTrustClass,
-    approvalSoftConfirm, approvalSoftConfirmAlways, showApprovalError,
+    approvalSoftConfirm, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
   } = approval
   // A browser site grant: the command rows name the site and what is trusted on it.
   const siteKey = approvalBrowserTrustClass ? BROWSER_SITE_KEYS[approvalBrowserTrustClass] : undefined
@@ -29,7 +29,7 @@ export function ApprovalActions({ approval, slotId }: { approval: ReturnType<typ
     <div ref={approvalActionsRef} data-approval-actions className="flex gap-1.5 flex-wrap items-center">
       {/* A deny-rule override keeps its own actions. Otherwise a cloud command that
           cannot be undone gets Allow once, Always allow and Reject; no Trust. */}
-      {approvalSoftConfirm && !approvalDenyRule ? <SoftConfirmActions rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} disabled={approvalSubmitting} className={approvalBtnClass} onAllowOnce={() => handleApprovalAction('approved')} onError={showApprovalError} /> : approvalDenyRule ? <DenyOverrideDropdown disabled={approvalSubmitting} className={approvalBtnClass} family={approvalDenyFamily} onAction={action => { handleApprovalAction(action) }} /> : <>
+      {approvalSoftConfirm && !approvalDenyRule ? <SoftConfirmActions rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} exact={approvalSoftConfirmExact} root={approvalSoftConfirmRoot} ruleLabel={approvalSoftConfirmRule} disabled={approvalSubmitting} className={approvalBtnClass} onAllowOnce={() => handleApprovalAction('approved')} onError={showApprovalError} /> : approvalDenyRule ? <DenyOverrideDropdown disabled={approvalSubmitting} className={approvalBtnClass} family={approvalDenyFamily} onAction={action => { handleApprovalAction(action) }} /> : <>
         <button disabled={approvalSubmitting} className={approvalBtnClass} onClick={() => handleApprovalAction('approved')}><CheckCircle size={12} className="shrink-0" />{i18nT('components.chatInput.allow_once')}</button>
         {/* All standing grants stay in Trust: Allow once + Trust + Reject, never a fourth button. */}
         {approvalTrustGrantable && (approvalTrustCommandGrantable || approvalTrustAllGrantable || approvalIsReadOnly || !!approvalAlwaysAllowRef || !!approvalAlwaysAllowRefusal) ? (

@@ -807,7 +807,10 @@ Probes run from `POST /api/mcp/probe`. A server is probed as HTTP when
 `mcp_cleanup.mcp_transport_is_remote` reads it as remote (a `url` with a `type`
 of `http` or `sse`, or a `url` with a blank or absent `command`), the same rule
 the sharing rows, the gateway rewriter and the KAS projection use; otherwise it
-is stdio.
+is stdio. Both probes run on the row `list_servers` built from the probe cache,
+so each clears `error` when it starts and only a failing path writes one: a
+probe that succeeds answers, and caches, `ok` with no error, even after a failed
+one (`test/test_mcp_probe_stale_error.py`).
 
 - **stdio** servers are spawned and driven through an MCP `initialize` handshake
   followed by `tools/list`. One of Kiro Crew's own servers that lists its tools
@@ -1498,7 +1501,10 @@ key, else the single raw key whose alias it is (`npm:@playwright/mcp` for the ro
 `playwright-mcp`). A name that is the alias of several raw keys is refused with `409`
 and `"code": "mcp_server_name_ambiguous"` before any write, by `POST /api/mcp/apply`
 (uninstalls included), by `POST /api/mcp/toggle` and by `POST /api/mcp/toggle-tool`.
-The last writes `disabledTools` onto that key in the Kiro global, so a session also
+`POST /api/mcp/probe/{name}` takes the row's name or a raw key some scope file
+holds (`rf-t4/slash` probes the row `rf-t4-slash`), and refuses a raw key whose row
+folds several raw keys and none under the row's name with the same `409`.
+`POST /api/mcp/toggle-tool` writes `disabledTools` onto that key in the Kiro global, so a session also
 reads a raw slash key's list under the alias it mounts as
 (`session_mcp_disabled_tools`), unless the same file holds the alias or a second raw key
 with it, or the Kiro Crew store or a provider global holds the alias as its own key.
@@ -5636,7 +5642,7 @@ Task Runner page's `app_enabled`). The generator refuses a redirecting page with
 no mapping, a mapping whose location is not where the redirect lands, and a
 mapping for a page that no longer redirects.
 
-Labels are the 12 shipped catalogs (no `en-XA`; English is `en.json` under
+Labels are every shipped catalog (no `en-XA`; English is `en.json` under
 `en.manual.json`), referenced keys only, deduplicated per locale; a product name
 such as a channel brand is stored as a `literal:` key. A placeholder other than
 `{{productName}}` in an alias or caution value (the top-bar search button's

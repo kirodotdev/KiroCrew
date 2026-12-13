@@ -135,3 +135,50 @@ async def test_a_monitor_self_wake_keeps_the_chats_trust(tmp_path):
         await chat_runner._run_chat(state, slot, "hello", _directive_self_wake=True)
         await _settle(slot)
     client.approve_tool.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("redacted", [False, True])
+async def test_the_owners_card_names_the_narrower_tiers(tmp_path, redacted):
+    """The owner's card says how "this exact command" and "any arguments" read;
+    a command the transport redacted offers no exact tier."""
+    event = _shell("aws --region us-east-1 s3 rb s3://bucket --force")
+    event.tool_input_redacted = redacted
+    with (
+        patch("kiro_crew.dashboard.deny_override.slot_is_owners", return_value=True),
+        patch("kiro_crew.dashboard.deny_override.turn_is_owners", return_value=True),
+    ):
+        _client, slot = await _turn(tmp_path, "trust", event)
+    cards = [m for m in slot.messages if m.get("role") == "permission"]
+    meta = json.loads(cards[0]["cls"])
+    assert meta.get("soft_confirm_always") == "1"
+    assert meta["soft_confirm_rule"] == "aws s3 rb, rm"
+    # The root tier names catalog words only, so it is offered either way.
+    assert meta["soft_confirm_root"] == "aws s3 rb"
+    if redacted:
+        assert "soft_confirm_exact" not in meta
+    else:
+        assert meta["soft_confirm_exact"] == "aws s3 rb s3://bucket --force"
+
+
+@pytest.mark.asyncio
+async def test_the_tiers_never_name_another_row_than_the_card(tmp_path):
+    """The owner's choices can move between the card's two reads; the tiers are
+    then left out instead of naming a row the card does not hold."""
+    event = _shell("aws s3 rb s3://old; aws ec2 terminate-instances --instance-ids i-1")
+    moved = {
+        "soft_confirm": "aws-ec2-irreversible",
+        "soft_confirm_rule": "aws ec2 terminate-instances",
+        "soft_confirm_exact": "aws ec2 terminate-instances --instance-ids i-1",
+        "soft_confirm_root": "aws ec2 terminate-instances",
+    }
+    with (
+        patch.object(soft_confirm, "tier_labels", new=AsyncMock(return_value=moved)),
+        patch("kiro_crew.dashboard.deny_override.slot_is_owners", return_value=True),
+        patch("kiro_crew.dashboard.deny_override.turn_is_owners", return_value=True),
+    ):
+        _client, slot = await _turn(tmp_path, "trust", event)
+    meta = json.loads([m for m in slot.messages if m.get("role") == "permission"][0]["cls"])
+    assert meta["soft_confirm"] == "aws-s3-rm-rb"
+    tiers = ("soft_confirm_exact", "soft_confirm_root", "soft_confirm_rule")
+    assert not any(k in meta for k in tiers)

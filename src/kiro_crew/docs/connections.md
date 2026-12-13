@@ -316,6 +316,13 @@ containers and CI. Only the gateway reads that environment secret: agent process
 and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
 every operator who followed the runbook registered that exact string.
 
+The GitHub card asks for `repo`, `read:org` and `read:user`. GitHub's MCP server
+answers HTTP 403 to most repository tools, `list_issues` included, without `repo`,
+and `repo` also grants read and write on private repositories. A GitHub connection
+made before the card asked for `repo` keeps its old grant: press **Disconnect**,
+then **Connect**, so GitHub asks for the new access. **Reconnect** alone can ask
+for the old access again, because it keeps the scopes stored with the entry.
+
 Do not hand-write a client secret into a server entry instead. A secret there sits in
 plaintext in a file the agent can read. For a remote server you added yourself whose
 `oauth` block names a `clientId`, enter the secret on its row on the **MCP Servers**

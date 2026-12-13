@@ -8287,8 +8287,11 @@
       "high_risk": "높은 위험: 이 클라우드 명령은 되돌릴 수 없습니다. 한 번 허용은 이 호출만 실행합니다.",
       "manage_link": "설정에서 먼저 확인할 클라우드 명령 선택",
       "always_allow": "항상 허용",
-      "always_hint": "모든 채팅에서 이 명령에 대해 더 이상 묻지 않습니다. 설정에서 다시 켤 수 있습니다.",
-      "always_failed": "이 명령을 끌 수 없습니다. 아무것도 승인되지 않았습니다."
+      "always_failed": "이 허용을 저장하지 못했습니다. 아무것도 승인되지 않았습니다.",
+      "always_exact": "지금 실행하고 이 명령 그대로를 항상 허용",
+      "always_root": "지금 실행하고 이 명령을 인수와 상관없이 항상 허용",
+      "always_rule": "지금 실행하고 이 모든 명령을 항상 허용",
+      "always_hint": "허용은 나중에 설정에서 제거할 수 있습니다."
     }
   },
   "hooks": {
@@ -12153,7 +12156,7 @@
       "testing": "테스트 중…",
       "unknown_error": "알 수 없는 오류",
       "value_prop_atlassian": "Jira 이슈를 검색하고 Confluence 페이지를 읽습니다.",
-      "value_prop_github": "저장소, 풀 리퀘스트, 이슈를 읽습니다.",
+      "value_prop_github": "저장소, 풀 리퀘스트, 이슈를 읽습니다 — 이 권한은 쓰기도 가능합니다.",
       "value_prop_gitlab": "GitLab 이슈, 머지 리퀘스트, 파이프라인을 읽습니다 — 이 권한은 쓰기도 가능합니다.",
       "value_prop_linear": "Linear 이슈, 프로젝트, 사이클을 읽습니다 — 읽기 전용입니다.",
       "value_prop_notion": "Notion 워크스페이스를 검색하고 페이지와 데이터베이스를 읽습니다.",
@@ -18104,7 +18107,12 @@
           "all_off_body": "이후 이 {{number}}개 명령은 일반 및 신뢰 모드를 포함한 모든 채팅에서 카드 없이 실행됩니다. 여기에서 행을 하나씩, 또는 모두 켜기로 한 번에 다시 켤 수 있습니다.",
           "cancel": "취소",
           "all_off_notice": "모두 꺼짐: 이 명령은 카드 없이 실행됩니다. 아래에서 행을 다시 켜거나 모두 켜기를 사용하세요.",
-          "switch_label": "먼저 확인"
+          "switch_label": "먼저 확인",
+          "allows_title": "내가 허용한 항목",
+          "allow_exact": "이 명령 그대로만",
+          "allow_root": "모든 인수",
+          "remove_allow": "제거",
+          "remove_allow_label": "‘{{command}}’ 허용 제거"
         }
       },
       "shortcutsPanel": {

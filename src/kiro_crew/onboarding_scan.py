@@ -518,6 +518,9 @@ def _count_secret_fields(value: Any) -> int:
         count = 0
         for key, child in value.items():
             if _SECRET_KEY_RE.search(str(key)):
+                # An empty map or list under a secret-named key (`"env": {}`) holds no value.
+                if isinstance(child, (dict, list)) and not child:
+                    continue
                 count += max(1, _leaf_count(child))
             else:
                 count += _count_secret_fields(child)
