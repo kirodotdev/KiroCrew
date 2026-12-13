@@ -611,11 +611,12 @@ def _adopt_stale_alias_rendering(
     spec: dict,
     *,
     stale: set[str],
-    unclaimed: Collection[str],
+    unclaimed: set[str],
     store_keys: list[str] | None,
     config: dict,
     declared: tuple[Mapping[str, Any], ...],
     store_names: Collection[str] = (),
+    edits: bool = False,
 ) -> None:
     """Move the previous rebuild's rendering of a raw store key back under that key.
 
@@ -671,11 +672,15 @@ def _adopt_stale_alias_rendering(
     if alias == name or name in mcps or store_keys != [name]:
         return
     previous = mcps.get(alias)
-    if (
-        alias in unclaimed
-        and isinstance(previous, dict)
-        and _same_launch(previous, spec, server=alias)
-    ):
+    same = isinstance(previous, dict) and _same_launch(previous, spec, server=alias)
+    # An edited launch: the mount is Kiro Crew's copy (stamped), and the only one in
+    # the alias family, so no other raw key, sibling or user entry can be its owner.
+    family = [k for k in mcps if mcp_aliases._is_alias_family(mcp_server_alias(k), alias)]
+    edited = edits and not same and _declares_server(spec) and family == [alias]
+    if alias in unclaimed and (same or (edited and mcp_aliases._is_copy(previous))):
+        if edited:
+            # Projected by the store loop like a name only the store declares.
+            unclaimed.add(name)
         modifiers = (*_SOURCE_OWNED_MCP_KEYS, *_DECLARATION_OWNED_MCP_KEYS)
 
         def _core(entry: dict) -> dict:
@@ -896,6 +901,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 unclaimed=_unclaimed,
                 store_keys=_store_keys_by_alias.get(mcp_server_alias(name)),
                 store_names=kirocrew_mcp,
+                edits=answered and name not in edition_names,
                 config=config,
                 declared=(kirocrew_mcp, shared_mcp, extra_shared_mcp),
             )
