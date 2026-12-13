@@ -2014,7 +2014,9 @@ summary are byte-identical to one built without the Bot work.
   overlay's own lock, which it holds until `config.json` is renamed into place; the
   overlay is never written. Inside that mutation, per Bot and once every
   check for it passed, `publish_member_workspace` makes its workspace directory (a
-  Bot whose workspace directory already exists here is skipped `workspace_taken`),
+  Bot whose workspace directory already exists here, or is found by that function
+  among the directories the workspaces of either config file name, is skipped
+  `workspace_taken`),
   then `crew_teams.release_for_create(name)` runs immediately before the Bot's
   entries are written. A `TeamsUnavailable` skips that Bot with `write_failed` and
   withdraws its workspace entry. `release_for_create` does not run when this import

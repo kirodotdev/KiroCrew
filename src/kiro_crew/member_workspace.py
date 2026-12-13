@@ -25,7 +25,7 @@ clean for a retry.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import asdict
 from pathlib import Path
 
@@ -156,14 +156,19 @@ def provision_member_workspace(config, member: str) -> str:
     return name
 
 
-def publish_member_workspace(doc: dict, workspace: str, entry: WorkspaceConfig) -> None:
+def publish_member_workspace(
+    doc: dict, workspace: str, entry: WorkspaceConfig, *, also_declared: Iterable[object] = ()
+) -> None:
     """Write *workspace* into the raw config document and make its directory.
 
     For use inside a locked ``update_config_locked`` mutation only: the name and
     directory are re-checked against *doc* as read under the lock, because the
     snapshot :func:`provision_member_workspace` chose them against can be stale by
     the time the write lands. A collision refuses the whole write rather than
-    picking another name behind the caller's back.
+    picking another name behind the caller's back. The directory is also refused
+    when an item of *also_declared* names it: a string is a ``dir`` and a mapping
+    gives its ``dir``, the two shapes the loader reads a workspace from; anything
+    else is skipped. Nothing of *also_declared* is written.
 
     The directory is made through :func:`materialize_workspace_dir` and, by that
     function's rule, is not removed when the config write that follows fails: a
@@ -191,6 +196,11 @@ def publish_member_workspace(doc: dict, workspace: str, entry: WorkspaceConfig) 
         for raw in workspaces.values()
         if isinstance(raw, dict)
     ]
+    for item in also_declared:
+        if isinstance(item, str):
+            declared.append(WorkspaceConfig(dir=item))
+        elif isinstance(item, Mapping):
+            declared.append(WorkspaceConfig(dir=str(item.get("dir", ""))))
     # Another spelling of a folder in use (a case variant on a case-insensitive
     # disk) is refused too: disk identity decides when both folders exist.
     if _ws_dir_in_use(

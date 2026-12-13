@@ -18,7 +18,8 @@ from test_portability_bot_roster import _archive, _bot, _carry, _read, _reasons,
 from conftest import requires_symlinks
 from kiro_crew import portability_bot_roster as roster
 from kiro_crew.config import loader
-from kiro_crew.config.loader import _config_write_lock
+from kiro_crew.config.loader import WorkspaceConfig, _config_write_lock
+from kiro_crew.member_workspace import MemberWorkspaceUnavailable, publish_member_workspace
 
 #: The import home those tests use, registered here under the same name.
 home = test_portability_bot_roster.home
@@ -139,6 +140,64 @@ def test_nothing_only_the_overlay_holds_reaches_config_json(home):
     assert "Local" not in after["agents"]
     assert "local-mem" not in after["memory_stores"]
     assert "member-local" not in after["workspaces"]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"dir": "workspace-member-nova"},
+        {"dir": "./workspace-member-nova"},
+        "absolute",
+        "workspace-member-nova",
+    ],
+    ids=["relative", "dot-relative", "absolute", "flat-string"],
+)
+def test_a_folder_an_overlay_workspace_names_is_taken(home, entry):
+    folder = home / "workspace-member-nova"
+    if entry == "absolute":
+        entry = {"dir": str(folder)}
+    _overlay(home, {"workspaces": {"other": entry}})
+    before = (home / "config.json").read_bytes()
+
+    result = _merge_nova(home)
+
+    assert _reasons(result) == {"Nova": "workspace_taken"}
+    assert (home / "config.json").read_bytes() == before
+    assert not folder.exists()
+
+
+def test_an_overlay_workspace_on_another_folder_leaves_the_bot_addable(home):
+    _overlay(home, {"workspaces": {"other": {"dir": "workspace-other"}}})
+
+    assert _merge_nova(home).added == ["Nova"]
+    assert (home / "workspace-member-nova").is_dir()
+
+
+@pytest.mark.parametrize(
+    "extra", [{"dir": "workspace-member-zed"}, "workspace-member-zed"], ids=["mapping", "string"]
+)
+def test_publish_refuses_a_folder_an_extra_entry_names(home, extra):
+    entry = WorkspaceConfig(dir="workspace-member-zed")
+
+    with pytest.raises(MemberWorkspaceUnavailable) as caught:
+        publish_member_workspace({}, "member-zed", entry, also_declared=[extra])
+
+    assert caught.value.code == "workspace_dir_in_use"
+    assert not (home / "workspace-member-zed").exists()
+
+
+def test_publish_skips_an_extra_entry_that_names_another_folder_or_none(home):
+    doc: dict = {}
+
+    publish_member_workspace(
+        doc,
+        "member-zed",
+        WorkspaceConfig(dir="workspace-member-zed"),
+        also_declared=[3, None, "elsewhere", {"dir": "elsewhere-2"}, {}],
+    )
+
+    assert doc["workspaces"] == {"member-zed": {"dir": "workspace-member-zed"}}
+    assert (home / "workspace-member-zed").is_dir()
 
 
 def _overlay_lock_free(mc: Path) -> bool:
