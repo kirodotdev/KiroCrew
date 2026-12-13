@@ -143,7 +143,7 @@
     "workers_search_clear": "Limpar pesquisa",
     "workers_search_empty": "Nenhum membro da equipe corresponde a “{{query}}”.",
     "workers_sort_label": "Ordenar membros",
-    "workers_sort_default": "Padrão",
+    "workers_sort_default": "Pendentes primeiro",
     "workers_sort_newest": "Mais recentes",
     "workers_sort_oldest": "Mais antigos",
     "worker_started_at": "Iniciado {{time}}",

@@ -134,7 +134,7 @@
     "workers_search_clear": "खोज साफ़ करो",
     "workers_search_empty": "“{{query}}” से मेल खाता कोई टीम सदस्य नहीं।",
     "workers_sort_label": "सदस्यों को क्रमबद्ध करो",
-    "workers_sort_default": "डिफ़ॉल्ट",
+    "workers_sort_default": "अधूरे पहले",
     "workers_sort_newest": "नवीनतम",
     "workers_sort_oldest": "सबसे पुराना",
     "worker_started_at": "{{time}} पर शुरू हुआ",
