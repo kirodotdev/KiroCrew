@@ -3001,6 +3001,49 @@ answer's status, or `pod.token` with the pod and the token's lifetime, never the
 credential. There is no MCP tool for it; an agent reaches a pod through your app's own
 tools or `kirocrew pod`.
 
+### Pull requests (`ctx.source`)
+
+Level 96. A pull request, and its checks, read through the dashboard's own provider
+cache, so your app never runs `gh` or `glab` for it and never holds a code site
+credential.
+Declare [`permissions.pullRequests`](manifest-reference.md) as `true`; the trust prompt
+and the CLI's install summary show it, an update that adds it waits for the owner's
+approval on your app's page, and `ctx.source` is `None` without it. Every call checks the
+declaration, the owner's approval and the owner's enable again. It is the Gateway's only:
+your backend SDK has no pull request name. Await it on the Gateway's event loop.
+
+```python
+async def pr_state(ctx, url):
+    source = getattr(ctx, "source", None)
+    if source is None:
+        return None  # an older host, or not declared
+    try:
+        pr = await source.pull_request(url)
+    except source.Refused as exc:
+        return {"refused": exc.code}  # e.g. "invalid_request": not a pull request URL
+    except source.Failed as exc:
+        return {"failed": exc.code}  # e.g. "source_busy": try again shortly
+    return pr.get("state")
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await pull_request(url, *, refresh=False)` | `dict` | The pull request at *url*, normalized as the dashboard's pull request card reads it: its state, draft flag, mergeability, branches, size, checks and review comments. The dashboard's cache may answer, up to 30 seconds old for an open pull request and longer for a closed or merged one; `refresh=True` reads it again. *refresh* must be a `bool` |
+| `await pull_request_checks(url)` | `list[dict]` | The checks of the pull request at *url*, read live from the lighter checks endpoint |
+
+*url* is an `https` pull request or merge request URL on GitHub, gitlab.com, or a GitHub
+Enterprise, GitLab, Bitbucket Server or Gerrit host the owner added. A refused call
+raises `ctx.source.Refused` (a `PermissionError`), with `code` `"invalid_request"` (not
+such a URL, an issue URL, a *url* that is not a `str` or a *refresh* that is not a
+`bool`), `"not_declared"`, `"not_approved"` or `"not_enabled"`. A read that was made but
+did not complete raises `ctx.source.Failed` (a `RuntimeError`) with `code`
+`"provider_error"` (the code site refused or failed; the message says why, redacted and
+at most 300 characters), `"source_busy"` (the Gateway is at its fetch ceiling: retry
+later) or `"redaction_unavailable"`. What you get back passes the Gateway's credential
+redaction first and is your own copy: changing it changes nothing the dashboard shows.
+Every call writes one Security Event Log row under your app, without the URL. There is
+no MCP tool for it.
+
 ### GitHub CLI (`ctx.github_cli`)
 
 Level 32. The Gateway runs `gh` for your app with the person's `gh` login, so your app
@@ -4580,6 +4623,8 @@ and level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend S
 names, which hides kiro-cli's own folders from a sandboxed child as well;
 and level 95 adds the page SDK's [`useDraftReport`](#drafts), and `ChatEmbed` reports
 its composer's draft;
+and level 96 adds [`ctx.source`](#pull-requests-ctxsource) and `permissions.pullRequests`,
+a pull request and its checks read through the dashboard's own provider cache;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

@@ -1597,6 +1597,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     """
     # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
+    from kiro_crew.apps import pull_requests_grant  # noqa: PLC0415
     from kiro_crew.apps import unattended_grant  # noqa: PLC0415
     from kiro_crew.apps import members_grant, pods_grant, slack_grant  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
@@ -1604,7 +1605,12 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
     permissions = dict(manifest.get("permissions") or {})
-    flags = (unattended_grant.GRANT_FAMILY, slack_grant.GRANT_FAMILY, pods_grant.GRANT_FAMILY)
+    flags = (
+        unattended_grant.GRANT_FAMILY,
+        slack_grant.GRANT_FAMILY,
+        pods_grant.GRANT_FAMILY,
+        pull_requests_grant.GRANT_FAMILY,
+    )
     for family in STAGED_GRANT_FAMILIES:
         if (
             family not in permissions
@@ -1613,13 +1619,13 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family in flags
             or family == HOST_DATA_KEY
         ):
-            # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack`` and
-            # ``pods`` are flags, not entry lists, and ``permissions.hostData`` builds its
-            # seams from what is declared: each stays as declared, because every use
-            # re-reads the owner's approval (``app_holds_worker_auto_approve``,
-            # ``app_members_sdk.grant_refusal``, ``FlagGrant.refusal``,
-            # ``host_data_grants.grant_refusal``), so an entry the owner approves after an
-            # update works with no restart.
+            # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
+            # ``pods`` and ``pullRequests`` are flags, not entry lists, and
+            # ``permissions.hostData`` builds its seams from what is declared: each stays
+            # as declared, because every use re-reads the owner's approval
+            # (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # owner approves after an update works with no restart.
             continue
 
         if family == browser_recipes.GRANT_FAMILY:

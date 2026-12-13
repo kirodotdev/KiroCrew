@@ -61,6 +61,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
     from kiro_crew.apps.pods_sdk import AppPodsSDK
     from kiro_crew.apps.slack_sdk import AppSlackSDK
+    from kiro_crew.apps.source_sdk import AppSourceSDK
     from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
 
@@ -232,6 +233,11 @@ class AppContext:
     # the manifest declares ``permissions.pods``; every call re-reads that declaration,
     # the owner's approval and the owner's enable.
     pods: AppPodsSDK | None = None
+    # A pull request, and its checks, read through core's own provider cache for a URL
+    # the app names (seam level 96, ``source_sdk``). None unless the manifest declares
+    # ``permissions.pullRequests``; every call re-reads that declaration, the owner's
+    # approval and the owner's enable.
+    source: AppSourceSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -767,6 +773,13 @@ def build_app_context(
 
         pods = AppPodsSDK(app_name)
 
+    source = None
+    if perms.get("pullRequests") is True:
+        # Deferred: only an app that declares the grant imports the pull request seam.
+        from kiro_crew.apps.source_sdk import AppSourceSDK
+
+        source = AppSourceSDK(app_name)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -799,4 +812,5 @@ def build_app_context(
         host_exports=host_exports,
         slack=slack,
         pods=pods,
+        source=source,
     )

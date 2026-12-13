@@ -681,6 +681,13 @@ it is not showing, over the dashboard socket's content-free ``shared_crew.kept_d
 frame, so an app send with ``hold_for_draft`` waits until the page clears it or the
 socket closes. ``ChatEmbed`` also reports its composer's draft as the chat page does.
 It adds no backend SDK name and no permission.
+
+Level 96 adds ``permissions.pullRequests`` (shown at install, held on an update that adds
+it) and ``ctx.source``, gateway-only (``apps/source_sdk.py``): ``pull_request(url, *,
+refresh=False)`` and ``pull_request_checks(url)``, a pull request and its checks read
+through core's own provider cache for a URL the app names, with the owner's sign-in kept
+in core. Each call is checked against the grant, answers a redacted copy and writes one
+audit row without the URL. It adds no backend SDK name.
 """
 
-APP_SDK_LEVEL = 95
+APP_SDK_LEVEL = 96
