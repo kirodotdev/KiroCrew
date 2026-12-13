@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib
 import json
 import os
@@ -15,7 +16,13 @@ from kiro_crew.computer_use.driver_runtime import backend as upstream_backend
 from kiro_crew.computer_use.driver_runtime import install as install_mod
 from kiro_crew.computer_use.driver_runtime import pin
 from kiro_crew.computer_use.driver_runtime import session as session_mod
-from kiro_crew.computer_use.types import PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS
+from kiro_crew.computer_use.types import (
+    PLATFORM_LINUX,
+    PLATFORM_MACOS,
+    PLATFORM_WINDOWS,
+    DriverResult,
+)
+from kiro_crew.testing.wait import default_timeout
 
 SHA = "ab" * 32
 INSTALLED = install_mod.InstallState(installed=True, version="0.47.8", binary_sha256=SHA)
@@ -287,12 +294,13 @@ _NATIVE_HOSTS = [
     pytest.param(
         PLATFORM_WINDOWS, "native", desktop_session.detect_windows(1), id="windows-native"
     ),
-    pytest.param(PLATFORM_LINUX, "native", X11, id="linux-native"),
 ]
 
 
 class TestNativeRunsNoCheckYet:
-    """The native driver has no desktop check, so setup never says one passed."""
+    """The built-in macOS and Windows drivers have no desktop check, so setup never
+    says one passed. The built-in Linux driver's check is
+    ``test_computer_use_setup_native_linux``'s."""
 
     @pytest.mark.parametrize(("platform", "choice", "session"), _NATIVE_HOSTS)
     @pytest.mark.parametrize(
@@ -357,7 +365,9 @@ class TestNativeRunsNoCheckYet:
     def test_a_failure_marks_ready_failed(self, kw: dict, state: str) -> None:
         doc = _status(**kw)
         assert doc["driver"]["kind"] == "native" and doc["state"] == state
-        assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
+        # Linux's check never ran on a session its driver cannot use.
+        verify = setup.STEP_PENDING if kw.get("platform") == PLATFORM_LINUX else setup.STEP_NA
+        assert _steps(doc) == {"verify": verify, "ready": setup.STEP_FAILED}
         assert doc["driver"]["healthy"] is False
 
     def test_the_upstream_driver_still_needs_its_check(self) -> None:
@@ -647,8 +657,17 @@ class TestActions:
 
         built: list[Path] = []
         resets: list[int] = []
+        listed: list[str] = []
+
+        def no_windows() -> DriverResult:
+            listed.append("list_apps")
+            return DriverResult(ok=True, apps=())
+
         monkeypatch.setattr(setup, "_supervisor", lambda root: built.append(root) or fake)
         monkeypatch.setattr(backend_mod, "reset_shared_backend", lambda: resets.append(1))
+        # The built-in Linux check reads the shared backend: never this machine's own.
+        stub = type("NoWindows", (), {"list_apps": staticmethod(no_windows)})()
+        monkeypatch.setattr(backend_mod, "get_shared_backend", lambda: stub)
         monkeypatch.setattr(setup, "_platform", lambda: platform)
         monkeypatch.setattr(setup, "_keystone", lambda: keystone)
         monkeypatch.setattr(enable_state, "locked_by_policy", lambda **_kw: False)
@@ -661,7 +680,16 @@ class TestActions:
         assert built == [] and fake.calls == [] and fake.restarted == 0 and resets == []
         assert setup.load_progress(installed_home) == {}
         assert doc["driver"]["kind"] == "native"
-        assert _steps(doc)["verify"] == setup.STEP_NA
+        if platform == PLATFORM_LINUX and action == "verify":
+            # Linux's own check runs on the shared backend, and finds no window here.
+            assert listed == ["list_apps"]
+            assert _steps(doc)["verify"] == setup.STEP_FAILED
+            assert doc["problem"]["code"] == setup.PROBLEM_VERIFY_FAILED
+            return
+        assert listed == []
+        # Linux's own check is still to run on the desktop this session names.
+        verify = setup.STEP_CURRENT if platform == PLATFORM_LINUX else setup.STEP_NA
+        assert _steps(doc)["verify"] == verify
         assert doc["problem"] is None
 
     def test_restart_driver_restarts_it(self, installed) -> None:  # type: ignore[no-untyped-def]
@@ -737,7 +765,7 @@ class TestActions:
 
         def fake_install(root, **_kw):  # type: ignore[no-untyped-def]
             seen.append(root)
-            gate.wait(5)
+            gate.wait(default_timeout())
             raise install_mod.InstallError("verifying", "the download's sha256 does not match")
 
         monkeypatch.setattr(install_mod, "_install_locked", fake_install)
@@ -746,9 +774,11 @@ class TestActions:
         monkeypatch.setattr(setup, "asset_for", lambda os_id: object())
         progress = install_mod.InstallProgress()
         monkeypatch.setattr(install_mod, "PROGRESS", progress)
-        doc = setup.run_setup_action("install", tmp_path)
-        assert doc["state"] == setup.INSTALLING
-        gate.set()
+        try:
+            doc = setup.run_setup_action("install", tmp_path)
+            assert doc["state"] == setup.INSTALLING
+        finally:
+            gate.set()
         setup._install_thread.join(5)  # type: ignore[union-attr]
         assert seen == [tmp_path]
         assert "sha256" in progress.snapshot()["error"]
@@ -818,14 +848,21 @@ class TestProgressReadForUpdate:
 
 
 _WIN_SESSION = desktop_session.detect_windows(1)
-_SESSION_FOR = {PLATFORM_LINUX: X11, PLATFORM_MACOS: AQUA, PLATFORM_WINDOWS: _WIN_SESSION}
+#: The built-in Linux driver's session names the desktop its check is kept for; the
+#: open-source driver reads none of it.
+_LINUX_SESSION = dataclasses.replace(X11, check_identity=(("route", "x"), ("display", ":1")))
+_SESSION_FOR = {
+    PLATFORM_LINUX: _LINUX_SESSION,
+    PLATFORM_MACOS: AQUA,
+    PLATFORM_WINDOWS: _WIN_SESSION,
+}
 
 
 @pytest.mark.parametrize(
     ("platform", "choice", "kind", "state"),
     [
-        # Linux native reports its own session.
-        (PLATFORM_LINUX, "native", "native", setup.READY),
+        # Linux native reports its own session, and waits for its desktop check.
+        (PLATFORM_LINUX, "native", "native", setup.NOT_CONFIGURED),
         (PLATFORM_LINUX, "auto", "upstream", setup.READY),
         (PLATFORM_LINUX, "upstream", "upstream", setup.READY),
         (PLATFORM_MACOS, "native", "native", setup.READY),
@@ -846,8 +883,8 @@ def test_every_platform_and_driver_pair_reports_what_the_backend_can_do(
     doc = _status(platform=platform, choice=choice, session=session)
     assert doc["driver"]["kind"] == kind
     assert doc["state"] == state
-    if kind == "native":
-        # No native desktop check runs yet, so no outcome reports one.
+    if kind == "native" and platform != PLATFORM_LINUX:
+        # No desktop check runs on the other built-in drivers, so no outcome reports one.
         assert _steps(doc)["verify"] == setup.STEP_NA
     if state == setup.UNSUPPORTED:
         # Nothing claims a usable driver or capability on a refused pair.
@@ -891,7 +928,7 @@ def test_linux_native_reports_its_session() -> None:
     assert doc["state"] == setup.UNSUPPORTED
     assert doc["problem"]["code"] == setup.PROBLEM_UNSUPPORTED_SESSION
     assert doc["user_action"] == "this is a Wayland session"
-    assert _steps(doc) == {"verify": setup.STEP_NA, "ready": setup.STEP_FAILED}
+    assert _steps(doc) == {"verify": setup.STEP_PENDING, "ready": setup.STEP_FAILED}
 
 
 # ── the problem field: failure reasons travel there, never in ``limitations`` ──
