@@ -12466,7 +12466,7 @@
       "testing": "Test läuft…",
       "unknown_error": "Unbekannter Fehler",
       "value_prop_atlassian": "Jira-Issues durchsuchen und Confluence-Seiten lesen.",
-      "value_prop_github": "Deine Repositories, Pull Requests und Issues lesen.",
+      "value_prop_github": "Deine Repositories, Pull Requests und Issues lesen — diese Berechtigung kann auch schreiben.",
       "value_prop_gitlab": "Deine GitLab-Issues, Merge Requests und Pipelines lesen — diese Berechtigung kann auch schreiben.",
       "value_prop_linear": "Deine Linear-Issues, -Projekte und -Zyklen lesen — nur Lesezugriff.",
       "value_prop_notion": "Deinen Notion-Workspace durchsuchen und Seiten und Datenbanken lesen.",
