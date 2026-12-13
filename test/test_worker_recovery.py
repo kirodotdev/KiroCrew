@@ -893,3 +893,34 @@ def test_a_workers_own_text_like_the_give_up_still_resumes(monkeypatch) -> None:
     rec, resumed, filed = _counting_harness(monkeypatch)
     asyncio.run(rec._resume("w", "runtime_died", ""))
     assert resumed == [WORKER.split(":")[-1]] and filed == []
+
+
+@pytest.mark.parametrize("closed", ["removed", "replaced"])
+def test_a_chat_closed_while_the_resume_waits_starts_no_turn(monkeypatch, closed) -> None:
+    """The chat is closed (or its name registers a new chat) during the resume's
+    awaits: the dispatch finds a slot that is not the registered one, and no
+    turn starts outside the registry."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    worker = _Slot(WORKER.split(":")[-1])
+    slots = {"w": worker, "c": _Slot(CONDUCTOR.split(":")[-1])}
+    resumed, filed = _resume_harness(monkeypatch, slots)
+    rec = wr._Recovery(SimpleNamespace(_slots=slots))
+    picked = (float("inf"), "restart", "")
+    rec.due["w"] = picked
+
+    async def dispatch(state, slot, *, prepare_dispatch=None, before_dispatch=None, **_kw):
+        await prepare_dispatch()
+        if closed == "removed":
+            del slots["w"]
+        else:
+            slots["w"] = _Slot(worker.key)
+        before_dispatch()
+        resumed.append(slot.key)
+
+    monkeypatch.setattr(ch, "continue_slot_turn", dispatch)
+    monkeypatch.setattr(ch, "_is_interrupted", lambda _slot: True)
+    monkeypatch.setattr(ch, "_has_conversation", lambda _slot: True)
+    asyncio.run(rec._resume("w", "restart", "", picked))
+    assert resumed == [] and filed == [] and "w" not in rec.due

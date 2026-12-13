@@ -457,14 +457,15 @@ class _Recovery:
         self.due[name] = picked = (math.inf, "signed_out", "")
         return self._send_due(name, picked)
 
-    def _claim(self, name: str, picked: tuple[float, str, str] | None) -> bool:
-        """At the dispatch: whether the resume is still wanted (no Stop dropped it)."""
+    def _claim(self, name: str, picked: tuple[float, str, str] | None, slot: Any = None) -> bool:
+        """At the dispatch: whether the resume is still wanted (no Stop dropped it, and
+        *slot* is still the chat registered under *name*, not one closed meanwhile)."""
         if picked is None:
             return True
         if self.due.get(name) is not picked:
             return False
         del self.due[name]
-        return True
+        return slot is None or self.state._slots.get(name) is slot
 
     async def _paced(self, coro: Any, *, paced: bool = True) -> None:
         """Start *coro* as its own task, at most ``RESUMES_PER_SEC`` a second (unless not *paced*)."""
@@ -581,7 +582,7 @@ class _Recovery:
 
             def claim() -> bool:  # in the drain, after its await: a Stop before it drops it
                 nonlocal claimed
-                if claimed := self._claim(name, picked):
+                if claimed := self._claim(name, picked, slot):
                     slot._last_turn_auth_required = False
                 return claimed
 
@@ -608,7 +609,7 @@ class _Recovery:
             return True
 
         def claim_then_dispatch() -> None:  # no await between it and the insert
-            if not self._claim(name, picked):  # a Stop dropped it during any await before
+            if not self._claim(name, picked, slot):  # a Stop or a close during any await before
                 raise SlotContinueRefusal("a Stop came before the resume", "stopped_before_resume")
             slot._last_turn_auth_required = False
             self.held_stops.setdefault(name, stand_in)
