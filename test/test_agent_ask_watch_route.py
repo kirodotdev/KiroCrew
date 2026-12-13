@@ -143,3 +143,19 @@ def test_a_watch_cancelled_while_waiting_leaves_no_shield_behind(_floor_monkeypa
     before, waiting, after = asyncio.run(go())
     assert waiting != before  # the request did wait on them
     assert after == before
+
+
+def test_a_watch_that_times_out_leaves_no_shield_behind():
+    """No card ends inside the (shortened) slice: the request answers empty and
+    every shield it made is gone."""
+
+    async def go():
+        st = await _opened(SK, SK, SK)
+        before = _callbacks(st, "a0", "a1", "a2")
+        body = await _watch(st, [_ticket(f"a{i}", SK) for i in range(3)])
+        await asyncio.sleep(0)  # one turn: a cancelled shield detaches on the next one
+        return body, before, _callbacks(st, "a0", "a1", "a2")
+
+    body, before, after = asyncio.run(go())
+    assert body == (200, {"ready": [], "missing": []})
+    assert after == before
