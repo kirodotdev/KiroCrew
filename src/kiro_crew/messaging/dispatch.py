@@ -51,15 +51,13 @@ from kiro_crew.executors import (
     EmbedAdmissionTimeout,
     run_in_embed_pool,
 )
-from kiro_crew.hooks import (
-    HOOK_REPLY,
-)
 from kiro_crew.llm_helpers import record_interaction_event
 from kiro_crew.memory_stores import UnknownMemoryStore
 from kiro_crew.messaging import turn_ceiling
 from kiro_crew.messaging.dispatch_admission import (
     conversation_is_muted,
     delivery_is_muted,
+    hook_auto_reply,
     inbound_permitted,
 )
 from kiro_crew.messaging.dispatch_contract import (
@@ -257,41 +255,6 @@ def build_directive_consumer(
 
     setattr(_consume, "claim_parked", _claim_parked)
     return _consume
-
-
-def hook_auto_reply(ctx_builder: Any, text: str) -> str | None:
-    """The canned answer a user-defined ``on_message`` hook gives *text*, else None.
-
-    ``None`` means no hook claimed the message (passthrough, modify, context
-    injection, or no hooks at all), so the caller runs a normal turn. A string --
-    including an empty one -- means a hook ANSWERED it and the turn must not run:
-    that is the whole point of an auto-reply, and running the model anyway would
-    both contradict the operator's rule and bill them for it.
-
-    The text is redacted here because this path skips :class:`TurnDriver`, which
-    is what redacts everything else on its way to a channel. The pair applied is
-    the driver's own (exfiltration URLs, then credentials); mention syntax is
-    deliberately NOT defanged, because a hook reply is operator-authored config
-    rather than model or remote output, so an ``@name`` in it is intended.
-
-    Every lookup is defensive: the hook manager is optional on this seam, and a
-    channel that supplies a context builder without one must fall through to a
-    normal turn rather than fail the message.
-
-    Asking the hooks here means ``build_message`` asks them again on the turn
-    path, which is what Slack does too and is safe because ``on_message`` is a
-    pure pattern match over the text. The alternative -- reading the hook result
-    ``build_message`` already returns -- is too late: by then the session has been
-    cold-started, which is the cost an auto-reply exists to avoid.
-    """
-    hooks = getattr(ctx_builder, "hooks", None)
-    on_message = getattr(hooks, "on_message", None)
-    if not callable(on_message):
-        return None
-    result = on_message(text)
-    if getattr(result, "action", "") != HOOK_REPLY:
-        return None
-    return redact(str(getattr(result, "text", "") or ""))
 
 
 # Retries granted to a turn abandoned after a TRANSIENT compaction failure (a
@@ -1936,6 +1899,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         transcript_stem,
     )
     from kiro_crew.hooks import (  # noqa: F401
+        HOOK_REPLY,
         TOOL_AUTO_APPROVE,
         TOOL_DENY,
         event_is_spawn_run,
@@ -1975,8 +1939,8 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
 # through it as ``kiro_crew.messaging.dispatch.<name>``: a read is served by the module that
 # binds the name, and a write -- ``monkeypatch.setattr``, ``mock.patch`` -- reaches every
 # module holding it (:mod:`kiro_crew._facade_mirror`). Owners never import this module. The
-# turn loop (``ChannelTurns``, ``drive_turn``), its compaction retry guard, the hook
-# auto-reply and the directive consumer stay here. New work goes to the owner of its
+# turn loop (``ChannelTurns``, ``drive_turn``), its compaction retry guard and the
+# directive consumer stay here. New work goes to the owner of its
 # responsibility:
 #
 #   ``dispatch_contract`` -- what a dispatcher hands the pipeline and what it gets back

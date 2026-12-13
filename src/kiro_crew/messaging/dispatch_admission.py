@@ -15,6 +15,7 @@ import logging
 from typing import Any, Awaitable, Callable
 
 from kiro_crew.embeddings_shared import warm_embedder_for_person_soon
+from kiro_crew.hooks import HOOK_REPLY
 from kiro_crew.messaging.dispatch_contract import ChannelTurn
 from kiro_crew.messaging.identity import channel_inbound_permitted
 from kiro_crew.messaging.inbound_spool import (
@@ -24,6 +25,7 @@ from kiro_crew.messaging.inbound_spool import (
 )
 from kiro_crew.messaging.link import channel_namespace_of, is_channel_session_key
 from kiro_crew.quiescence import note_user_input
+from kiro_crew.security import redact
 
 logger = logging.getLogger("kiro_crew.messaging.dispatch")
 
@@ -255,3 +257,38 @@ def delivery_is_muted(sessions: Any, session_key: str, channel_type: str) -> boo
 def conversation_is_muted(sessions: Any, turn: ChannelTurn) -> bool:
     """:func:`delivery_is_muted` for a turn on the shared pipeline."""
     return delivery_is_muted(sessions, turn.session_key, turn.channel_type)
+
+
+def hook_auto_reply(ctx_builder: Any, text: str) -> str | None:
+    """The canned answer a user-defined ``on_message`` hook gives *text*, else None.
+
+    ``None`` means no hook claimed the message (passthrough, modify, context
+    injection, or no hooks at all), so the caller runs a normal turn. A string --
+    including an empty one -- means a hook ANSWERED it and the turn must not run:
+    that is the whole point of an auto-reply, and running the model anyway would
+    both contradict the operator's rule and bill them for it.
+
+    The text is redacted here because this path skips :class:`TurnDriver`, which
+    is what redacts everything else on its way to a channel. The pair applied is
+    the driver's own (exfiltration URLs, then credentials); mention syntax is
+    deliberately NOT defanged, because a hook reply is operator-authored config
+    rather than model or remote output, so an ``@name`` in it is intended.
+
+    Every lookup is defensive: the hook manager is optional on this seam, and a
+    channel that supplies a context builder without one must fall through to a
+    normal turn rather than fail the message.
+
+    Asking the hooks here means ``build_message`` asks them again on the turn
+    path, which is what Slack does too and is safe because ``on_message`` is a
+    pure pattern match over the text. The alternative -- reading the hook result
+    ``build_message`` already returns -- is too late: by then the session has been
+    cold-started, which is the cost an auto-reply exists to avoid.
+    """
+    hooks = getattr(ctx_builder, "hooks", None)
+    on_message = getattr(hooks, "on_message", None)
+    if not callable(on_message):
+        return None
+    result = on_message(text)
+    if getattr(result, "action", "") != HOOK_REPLY:
+        return None
+    return redact(str(getattr(result, "text", "") or ""))
