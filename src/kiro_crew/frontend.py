@@ -749,7 +749,7 @@ def _reap_build_tree(proc: subprocess.Popen, log: Callable[[str], None], why: st
         try:
             platform_compat.kill_process_tree(child, platform_compat.SIGKILL)
         except (ProcessLookupError, OSError, ValueError):
-            # Already reaped by the group kill, or no longer signalable.
+            # Already reaped by the group kill, or unsignalable.
             continue
     # Reap the direct child so it is not left a zombie. Bounded, so a
     # survivor cannot hold the staging lock open indefinitely.
