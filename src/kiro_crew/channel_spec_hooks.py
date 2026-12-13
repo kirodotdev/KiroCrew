@@ -152,7 +152,7 @@ async def open_prompt(
 
     *saved* is the Hooks page's turn on the same message, when its hooks run too:
     one ``userPromptSubmit`` fire runs both sets, so a script that is a saved hook and
-    a spec hook puts its output in once (the 2026-11-28 decision in ``docs/decisions``).
+    a spec hook puts its output in once, as ``docs/decisions`` records.
     """
     from kiro_crew.messaging.script_hooks import with_hook_context
     from kiro_crew.prompt_segments import SOURCE_USER, PromptSegment, SegmentedPrompt

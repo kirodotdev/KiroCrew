@@ -478,8 +478,8 @@ def test_an_owner_dm_with_context_building_hands_the_spec_hook_the_senders_text(
 def test_a_script_that_is_a_saved_hook_and_a_spec_hook_runs_once_on_the_owners_dm(
     tmp_path, runs, monkeypatch
 ):
-    """docs/decisions/2026-11-28: one userPromptSubmit fire runs the Hooks page's hooks and
-    the spec's, so the same command registered both ways runs, and is injected, once."""
+    """One userPromptSubmit fire runs the Hooks page's hooks and the spec's, so the same
+    command registered both ways runs, and is injected, once."""
     import kiro_crew.messaging.script_hooks as messaging_hooks
     from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT, ScriptHook, ScriptHookStore
 
