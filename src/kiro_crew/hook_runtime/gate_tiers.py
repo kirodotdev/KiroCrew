@@ -66,6 +66,7 @@ if TYPE_CHECKING:
         mcp_identity_ref,
         policy_alias_split,
         policy_aliases,
+        raw_shell_commands,
         security,
         sensitive_path_refusal,
         sensitive_write_path_refusal,
@@ -208,18 +209,9 @@ class GateFacts:
         ``command`` argument is checked too.
         """
 
-        def compute() -> list[str]:
-            call = self.call
-            raw_params = call.raw_params
-            commands: list[str] = []
-            if not call.command and not call.mcp_server and isinstance(raw_params, dict):
-                for key in ("command", "cmd"):
-                    raw_command = raw_params.get(key)
-                    if isinstance(raw_command, str) and raw_command and raw_command not in commands:
-                        commands.append(raw_command)
-            return commands
-
-        return self._once("raw_shell_commands", compute)  # type: ignore[no-any-return]
+        return self._once(  # type: ignore[no-any-return]
+            "raw_shell_commands", lambda: raw_shell_commands(self.call)
+        )
 
     def snapshot(self) -> None:
         """Take the gate's ONE context snapshot and the enabled rule ids it yields.
@@ -243,9 +235,10 @@ class GateFacts:
     @property
     def enabled_ids(self) -> Any:
         """The always-on gates are keyed by rule id, so the effective regex set is
-        resolved to ids ONCE and threaded in. ``None`` means all enabled, which is
-        what the callers outside this gate (cron command vetting, computer-use
-        input vetting) keep passing."""
+        resolved to ids ONCE and threaded in. ``None`` would mean all enabled, but
+        no enforcing gate passes it: this gate and the callers outside it (cron
+        command vetting, computer-use input vetting) each pass the set resolved
+        from the owner's effective deny list."""
         return self._once(
             "enabled_ids",
             lambda: security.enabled_rule_ids(self.denied_regexes),
@@ -903,8 +896,8 @@ def _tier_search_target(facts: GateFacts, tier: GateTier) -> ToolHookResult | No
     (ratcheted in the tests), so a built-in's only possible hit is the incidental
     one this tier exists to drop.
     """
-    search_target = _search_deny_target(facts.call.raw_params)
-    if search_target:
+    targets = (_search_deny_target(facts.call.raw_params, trim=t) for t in (True, False))
+    for search_target in filter(None, dict.fromkeys(targets)):
         reason = facts.authority.is_denied_synthesized_target(
             search_target,
             facts.manager.operator_denied_regexes(),
@@ -1235,7 +1228,9 @@ def _tier_operator_grants(facts: GateFacts, tier: GateTier) -> ToolHookResult | 
             if identity_grant:
                 observe_granted_call(facts.call, facts.agent, "pattern")
             return ToolHookResult.auto_approve(identity_grant=identity_grant)
-    if identity_ref and identity_grant_approves(facts.config, call, facts.agent, identity_ref):
+    if identity_ref and identity_grant_approves(
+        facts.config, call, facts.agent, identity_ref, facts.session_key
+    ):
         return ToolHookResult.auto_approve(identity_grant=True)
     if identity_ref:
         # Runtime breadcrumb for the deliberate title-match exclusion: a pattern
@@ -1436,20 +1431,13 @@ def _write_target_uncovered(target: str, patterns: Sequence[str], cwd: str) -> s
     target uncovered. On Windows a local-drive alias (``\\?\C:\...``) is judged as its plain
     spelling only when Win32 reads that spelling as written, so both open one file; UNC never."""
     from kiro_crew.platform import allowed_paths
-    from kiro_crew.platform_compat_links import names_a_verbatim_only_file
-    from kiro_crew.security import paths_resolver
-    from kiro_crew.security.paths_resolver import PathResolutionStalled, _resolved_forms_bounded
+    from kiro_crew.security.paths_resolver import (
+        PathResolutionStalled,
+        _fold_same_file_alias,
+        _resolved_forms_bounded,
+    )
 
-    raw = os.path.expanduser(target)
-    expanded = paths_resolver._fold_windows_alias(raw)
-    plain = os.path.normcase(expanded)
-    if expanded != raw and (  # kept raw where Win32 opens another file than the plain spelling
-        os.path.normcase(os.path.abspath(expanded)) != plain
-        or (raw.startswith(("\\\\?\\", "\\??")) and "/" in raw)  # verbatim "/", or rooted \??/
-        or plain.endswith(":\\")  # the volume, not the folder
-        or names_a_verbatim_only_file("\\\\?\\" + expanded)
-    ):
-        expanded = raw
+    expanded = _fold_same_file_alias(os.path.expanduser(target))
     if not os.path.isabs(expanded):
         if not os.path.isabs(cwd):
             return "it is a relative path and the session directory is unknown"

@@ -484,7 +484,12 @@ export default function RegistryManager({ bare = false }: { bare?: boolean } = {
                 className="w-full"
                 placeholder={i18nT('components.registryManager.https_github_com_org_app_registry')}
                 value={editRepo}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEditRepo(e.target.value)}
+                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                  setEditRepo(e.target.value)
+                  // A repo answers only the "required" message; any other one
+                  // stays until the next submit, Cancel or dismiss.
+                  if (e.target.value.trim() && error === i18nT('components.registryManager.repo_name_is_required')) setError('')
+                }}
                 {...ime.bindComposition()}
                 onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
                   if (e.key !== 'Enter') return

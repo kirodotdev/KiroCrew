@@ -90,13 +90,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_INGEST_ARCHIVE_UNCOMPRESSED,
         _UPLOAD_ROW_LOCKS,
     )
+    from kiro_crew.dashboard.handlers.knowledge_library import _ADDED_MICROS  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _ADDED_SECOND  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _DATE_ORDER  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _HAS_FRACTION  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _HELD_BY_SOURCE  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _NO_SOURCE  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _SCOPED_SEARCH_MAX  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _SCOPED_SEARCH_START  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _SOURCE_ORDER  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _SQLITE_VARIABLE_CHUNK  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_library import _added_instant  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _added_within  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _attach_file_paths  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_library import _entity_items_rows  # noqa: F401
@@ -151,11 +155,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.knowledge_sources import _create_source_audited  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _file_path_restricted  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _folder_file_rows  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _folder_source_row  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _folder_spellings  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _insert_bedrock_source  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _LocalUriProbe  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _pause_source_row  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _probe_local_uri  # noqa: F401
+    from kiro_crew.dashboard.handlers.knowledge_sources import _resolved_filter  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _run_folder_dialog  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _set_file_state  # noqa: F401
     from kiro_crew.dashboard.handlers.knowledge_sources import _source_exists_response  # noqa: F401

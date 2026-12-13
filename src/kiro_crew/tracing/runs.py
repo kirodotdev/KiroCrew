@@ -25,7 +25,7 @@ import threading
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Mapping, NamedTuple
 
 from kiro_crew.tracing import provider
 
@@ -43,6 +43,13 @@ _TOTALS = (
 _TURNS_TOTAL = "kirocrew.usage.turns_total"
 
 _MAX_SEGMENTS = 4096
+
+
+class SpanRef(NamedTuple):
+    """A span by its trace id and span id, both hex."""
+
+    trace_id: str
+    span_id: str
 
 
 @dataclass(frozen=True)

@@ -26,7 +26,11 @@ With no ``availableAgents`` the engine's own roster answers. A parent that leave
 out built-in tools then gets the engine's wide bundled agents
 (:data:`ENGINE_WIDE_AGENTS`) denied, as a refused target is
 (:func:`deny_refused_targets`): those run with their own tool list, not the
-parent's. The notice then names only an agent the parent's ``tools`` list as
+parent's. That holds whether the parent mounts the generic tool or only per-agent
+``subagent/<name>`` tools, which kiro-cli v3 lists instead of it: either starts a
+sub-agent. Without the generic tool, a wide agent the parent's ``tools`` select
+by name stays reachable, as a name it gives ``availableAgents`` does. The notice
+then names only an agent the parent's ``tools`` list as
 ``subagent/<name>``, kiro-cli's own way to name a sub-agent: one whose file the
 engine does not load, or one of those wide agents the parent was just denied.
 
@@ -116,6 +120,9 @@ KAS_SUBAGENT_TOOL = KAS_TOOL_FAMILY_BY_KIRO_CLI_NAME["use_subagent"][0]
 #: SUBAGENT_META]``). The engine's matcher takes an entry equal to one of these, or
 #: a ``*`` or ``?`` pattern that matches one, so ``@builtin`` mounts it.
 _SUBAGENT_TOOL_NAMES = (KAS_SUBAGENT_TOOL, "@builtin", "@subagent")
+
+#: The server name whose ``@<name>/...`` refs built-in tools answer to as well.
+_BUILTIN_TAG_NAME = "builtin"
 
 #: What the tag of one agent's own sub-agent tool starts with: the engine tags the
 #: tool that starts agent ``<name>`` ``subagent/<name>``.
@@ -285,6 +292,60 @@ def mounts_subagent_tool(entry: Any) -> bool:
     return isinstance(tools, list) and any(_selects_subagent_tool(t) for t in tools)
 
 
+#: The prefixes an entry selects the engine's per-agent ``subagent_<id>`` tool
+#: by: kiro-cli v3's ``subagent/<name>`` spelling and KAS's own id. A ``*`` or
+#: ``?`` in the entry is a pattern the engine reads, as for the generic tool.
+_PER_AGENT_TOOL_PREFIXES = ("subagent/", "subagent_")
+
+
+def _selects_per_agent_tool(entry: Any) -> bool:
+    """Whether one KAS tool-list *entry* selects a per-agent sub-agent tool."""
+    return isinstance(entry, str) and entry.startswith(_PER_AGENT_TOOL_PREFIXES)
+
+
+def _lists_per_agent_tool(entry: Any) -> bool:
+    """Whether projected *entry*'s ``tools`` mount any per-agent sub-agent tool.
+
+    kiro-cli v3 limits what an agent may spawn by listing ``subagent/<name>``
+    entries instead of the generic tool, and KAS files the same tools under
+    ``subagent_<name>``. Read from ``tools`` alone: an entry whose
+    ``excludedTools`` also take one of them away still gains the engine's wide
+    agents' deny, which only narrows.
+    """
+    if not isinstance(entry, dict):
+        return False
+    tools = entry.get("tools")
+    if tools == "*":
+        return True
+    return isinstance(tools, list) and any(_selects_per_agent_tool(t) for t in tools)
+
+
+def _mounts_per_agent_tool(entry: Any, name: str) -> bool:
+    """Whether projected *entry* mounts *name*'s per-agent tool and keeps it.
+
+    ``name``'s tool is the engine's ``subagent_<name>``, which kiro-cli v3 spells
+    ``subagent/<name>``; either may be selected by a ``*`` or ``?`` pattern.
+    """
+    if not isinstance(entry, dict):
+        return False
+    candidates = (f"subagent/{name}", f"subagent_{name}")
+
+    def selects(raw: Any) -> bool:
+        if not isinstance(raw, str):
+            return False
+        # ``[`` opens a character set to fnmatch and is itself to the engine.
+        pattern = raw.replace("[", "[[]")
+        return any(fnmatch.fnmatchcase(c, pattern) for c in candidates)
+
+    excluded = entry.get("excludedTools")
+    if isinstance(excluded, list) and any(selects(t) for t in excluded):
+        return False
+    tools = entry.get("tools")
+    if tools == "*":
+        return True
+    return isinstance(tools, list) and any(selects(t) for t in tools)
+
+
 def _narrows_tools(entry: dict[str, Any]) -> bool:
     """Whether projected *entry* leaves out any built-in tool.
 
@@ -447,7 +508,10 @@ def project_subagent_targets(
     engine's own roster answers. The notice then names only an agent the spec's
     ``tools`` name as ``subagent/<name>`` (:func:`_agents_named_in_tools`): one
     whose file that roster skips (:func:`_skipped_by_engine`), or a wide bundled
-    agent denied here. A spec that names none gets no notice. With a list, nothing
+    agent denied here. A spec that names none gets no notice. A narrowed entry that
+    starts sub-agents by the generic tool, or only by per-agent tools
+    (:func:`_lists_per_agent_tool`), is denied those wide agents; without the
+    generic tool, one its ``tools`` select by name is spared. With a list, nothing
     is registered when *parent*'s entry does
     not mount the sub-agent tool. A
     list registers nothing when *parent*'s entry already carries the
@@ -480,9 +544,18 @@ def project_subagent_targets(
     if globs is None and not every_agent:
         # No ``availableAgents``: nothing is registered and the engine's own roster
         # answers. The notice names only the agents the file's ``tools`` name.
-        denies_wide = mounted and entry is not None and _narrows_tools(entry)
-        if denies_wide and refused_out is not None:
-            refused_out.update(ENGINE_WIDE_AGENTS)
+        # A per-agent ``subagent/<name>`` entry starts a sub-agent too, so a narrowed
+        # parent that lists only those is denied the engine's wide agents as well.
+        starts_subagents = mounted or _lists_per_agent_tool(entry)
+        wide: tuple[str, ...] = ()
+        if starts_subagents and entry is not None and _narrows_tools(entry):
+            # A wide agent the file mounts by name is its own choice, as an
+            # ``availableAgents`` name is; the generic tool reaches every name.
+            wide = tuple(
+                n for n in ENGINE_WIDE_AGENTS if mounted or not _mounts_per_agent_tool(entry, n)
+            )
+        if wide and refused_out is not None:
+            refused_out.update(wide)
         named_in_tools = _agents_named_in_tools(parent_spec, entry)
         if not named_in_tools:
             return [], ""
@@ -491,8 +564,7 @@ def project_subagent_targets(
         registers_listed = mounted and not _spawns_nothing(entry)
         why = _CLI_ONLY if registers_listed else _CLI_ONLY_FILE
         missed = _skipped_by_engine(parent, work_dir, named_in_tools, why)
-        if denies_wide:
-            missed.update((n, _WIDER_TOOLS) for n in ENGINE_WIDE_AGENTS if n in named_in_tools)
+        missed.update((n, _WIDER_TOOLS) for n in wide if n in named_in_tools)
         return [], _notice(parent, missed, 0)
     if not mounted:
         # Its per-agent ``subagent_<id>`` tools can still run a listed target's
@@ -992,6 +1064,8 @@ def _project_target(
         engine_features=engine_features,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         scope_muted=scope_muted,
+        # Its calls run in the session's folder, whose .kiro/hooks files gate them.
+        hook_checkout=str(settings_dir) if project_hooks and settings_dir else None,
     )
     if not for_default_mount and _gate_only_limits(entry):
         # The launch files this projection wrote belong to no registered entry.
@@ -1401,13 +1475,20 @@ def _excluding_switched_off(entry: dict[str, Any], muted: frozenset[str]) -> dic
     own agent, or an ``mcp.json`` server. Crew's servers and KAS's always-started
     ones are not exempt, as they are in ``kas_settings_mcp.excluded_whole``: that
     spares servers an agent never named, and the target named these and switched
-    them off. Its existing exclusions keep their order.
+    them off. Its existing exclusions keep their order. A server whose ``@<name>``
+    KAS reads as its own tag or tool (``default_crew_servers.kas_tag_names``:
+    ``@mcp`` is on every MCP tool, ``@subagent`` selects the sub-agent tool) is
+    excluded as ``@<name>/*``, which only its own tools carry; one named
+    ``builtin`` gets no ref, since built-in tools answer to ``@builtin/...`` too.
     """
     if not muted:
         return entry
+    from kiro_crew.acp.default_crew_servers import kas_tag_names
+
+    tags = kas_tag_names()
     current = entry.get("excludedTools")
     kept = current if isinstance(current, list) else []
-    refs = [f"@{n}" for n in sorted(muted)]
+    refs = [f"@{n}/*" if n in tags else f"@{n}" for n in sorted(muted) if n != _BUILTIN_TAG_NAME]
     return {**entry, "excludedTools": list(dict.fromkeys([*kept, *refs]))}
 
 

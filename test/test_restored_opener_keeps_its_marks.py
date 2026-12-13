@@ -26,14 +26,17 @@ from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history, _save_slot_to_history
 from kiro_crew.dashboard.chat_runner import _begin_local_turn_marker
-from kiro_crew.shared_crew import admission_entry, host_hooks
+from kiro_crew.shared_crew import admission_entry, attribution, host_hooks
 from kiro_crew.shared_crew.admission import OperationKind, OperationState
 from kiro_crew.shared_crew.contracts import Principal
 
 BOUND = 30.0
 SLOT = "chat-1"
 SEND_ID = "send-448"
-AUTHOR = Principal.system("writer-r448").to_public_dict()
+_WRITER = Principal.system("writer-r448")
+#: The writer's stored stamp (``attribution.author_stamp``), spelled out so the
+#: tree prove.py builds without the fix, which has no ``author_stamp``, still collects.
+AUTHOR = {**_WRITER.to_public_dict(), "provider": _WRITER.provider}
 #: The row meta keys, spelled out so a revert of the fix cannot hide behind an import.
 _CARD = "cardOrigin"
 _MARK = "textInjected"
@@ -140,8 +143,9 @@ async def test_a_send_the_restart_note_calls_not_started_keeps_its_own_note(tmp_
         {_CARD: True, _MARK: True, "author": AUTHOR, "sendId": SEND_ID},
         {"turnActor": "app", "appLabel": "Status page", _MARK: True},
         {"turnActor": "cron", "slackText": True},
+        {"slackText": True, "personAuthorityWithheld": True, "channelOrigin": True},
     ],
-    ids=["dashboard-card", "app-send", "slack-copy"],
+    ids=["dashboard-card", "app-send", "slack-copy", "channel-row"],
 )
 async def test_a_marked_opener_comes_back_with_its_marks(tmp_path, monkeypatch, marks):
     live, (_after, restored) = await _cut_mid_turn(tmp_path, monkeypatch, marks)
@@ -186,6 +190,7 @@ def test_a_planted_copy_keeps_only_well_formed_marks(tmp_path, monkeypatch):
                     _CARD: "yes",
                     _MARK: 1,
                     "slackText": True,
+                    "channelOrigin": "yes",
                     "turnActor": 3,
                     "appLabel": "",
                     "sendId": "not a send id",
@@ -201,12 +206,12 @@ def test_a_planted_copy_keeps_only_well_formed_marks(tmp_path, monkeypatch):
     assert restored is not None
     row = [m for m in restored.messages if m.get("role") == "user"][-1]
     assert row["meta"]["mid"] == "m-planted"
-    for dropped in ("human", _CARD, _MARK, "turnActor", "appLabel", "sendId"):
+    for dropped in ("human", _CARD, _MARK, "channelOrigin", "turnActor", "appLabel", "sendId"):
         assert dropped not in row["meta"]
     # An unreadable author comes back as Unknown, if at all: it loses its label,
     # never gains one.
-    assert row["meta"].get("author", Principal.unknown().to_public_dict()) == (
-        Principal.unknown().to_public_dict()
+    assert row["meta"].get("author", attribution.author_stamp(Principal.unknown())) == (
+        attribution.author_stamp(Principal.unknown())
     )
 
 
@@ -217,5 +222,5 @@ async def test_a_typed_opener_comes_back_with_no_mark_it_did_not_have(tmp_path, 
 
     row = _opener(restored)
     assert row["meta"]["mid"] == live["meta"]["mid"]
-    for mark in (_CARD, _MARK, "turnActor", "appLabel", "slackText", "author"):
+    for mark in (_CARD, _MARK, "turnActor", "appLabel", "slackText", "channelOrigin", "author"):
         assert mark not in row["meta"]

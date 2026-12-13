@@ -320,6 +320,7 @@ from kiro_crew.mcp_dashboard_references import (  # noqa: E402, F401
 )
 from kiro_crew.mcp_dashboard_session_runs import (  # noqa: E402, F401
     _PROFILE_COPY_NOTE,
+    _UNCONFIRMED_STEER_GLOSS,
     _WORK_RECORD_ROUTE,
     GENERATE_TITLE_TIMEOUT_SECS,
     SESSION_STATUS_READ_TIMEOUT_SECS,
@@ -511,6 +512,7 @@ if TYPE_CHECKING:  # the project names this module imported that only its owners
     )
     from kiro_crew.mcp_crew_list import crew_list_tool  # noqa: F401
     from kiro_crew.mcp_session_once import (  # noqa: F401
+        CLOSE_MAY_STILL_LAND,
         _post_once,
         lost_reply_error,
         possible_double,

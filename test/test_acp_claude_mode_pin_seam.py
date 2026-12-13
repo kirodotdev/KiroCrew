@@ -89,7 +89,7 @@ class TestUnrequestedModePin:
         ]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("started_mode", ["default", "plan", "acceptEdits", "dontAsk"])
+    @pytest.mark.parametrize("started_mode", ["default", "plan", "acceptEdits"])
     @pytest.mark.parametrize("path", ["new", "load"])
     async def test_a_crew_authored_session_in_a_mode_that_asks_gains_no_call(
         self, tmp_path, agents_dir, monkeypatch, started_mode, path

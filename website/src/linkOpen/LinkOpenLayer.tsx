@@ -72,6 +72,7 @@ import {
   resolveLinkOpeners,
   type ResolvedLinkOpener,
 } from './linkOpenRegistry'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Waiting for the module to activate; a frame that has not said `ready` by then failed. */
 export const READY_TIMEOUT_MS = 10_000
@@ -96,6 +97,7 @@ let mintForFrames: Mint = mintAppFrame
 export function setLinkOpenMintForTest(mint?: Mint): void {
   mintForFrames = mint ?? mintAppFrame
 }
+registerModuleStateReset(() => setLinkOpenMintForTest())
 
 /** A held click: the link, its claimed host, and the entry that claims it. */
 export interface HeldLink {

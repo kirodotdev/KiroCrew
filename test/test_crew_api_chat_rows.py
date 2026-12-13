@@ -209,6 +209,22 @@ def test_a_channel_shaped_key_is_left_out() -> None:
     assert _build([row]) == []
 
 
+@pytest.mark.parametrize(
+    ("key", "shown"),
+    [
+        ("resp-g-" + "0" * 32, False),
+        ("dashboard:resp-g-" + "0" * 32, False),
+        ("resp-" + "0" * 32, True),
+    ],
+)
+def test_a_reopened_session_of_a_grants_turn_is_left_out(key: str, shown: bool) -> None:
+    """History reopens it as an ordinary chat of the owner's: no app, not exempt,
+    persistent. Its key still says a local grant's turn ran on it, so its title,
+    which may be that app's prompt, is listed to no app. The owner's own API
+    session, reopened the same way, is the control."""
+    assert bool(_build([_row(key)])) is shown
+
+
 def test_a_row_without_its_live_slot_is_left_out() -> None:
     assert _build([_row("c")], {}) == []
 

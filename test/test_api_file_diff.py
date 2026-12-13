@@ -24,8 +24,21 @@ from kiro_crew.platform import update_governance
 from kiro_crew.security import redaction_switch
 from kiro_crew.security.redaction import redact_credentials
 from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 requires_git = pytest.mark.skipif(shutil.which("git") is None, reason="git not available")
+
+
+def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> None:
+    """Run one fixture git command; the timeout fails a stalled child's test, not the worker."""
+    subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @pytest.fixture(scope="session")
@@ -42,7 +55,7 @@ def git_seed(tmp_path_factory):
     # templates and hooks are shut out here explicitly.
     env = _fixture_git_env()
     for args in (["init"], ["config", "user.email", "test@test.com"], ["config", "user.name", "Test"]):
-        subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, check=True)
+        _git(root, *args, env=env)
     return root
 
 
@@ -139,8 +152,8 @@ async def test_clean_file_in_git_repo(tmp_path, git_seed):
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "clean.txt"
     f.write_text("original content")
-    subprocess.run(["git", "add", "clean.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "clean.txt")
+    _git(tmp_path, "commit", "-m", "init")
 
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
         req = _req(str(f))
@@ -154,13 +167,80 @@ async def test_clean_file_in_git_repo(tmp_path, git_seed):
 
 @pytest.mark.asyncio
 @requires_git
+async def test_a_name_holding_glob_characters_shows_only_its_own_diff(tmp_path, git_seed):
+    """`te[s]t.txt` names one file, not the pattern that also matches `test.txt`."""
+    _git_repo(tmp_path, git_seed)
+    f = tmp_path / "te[s]t.txt"
+    f.write_text("original content")
+    (tmp_path / "test.txt").write_text("other file")
+    subprocess.run(
+        ["git", "add", "-A"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "init"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    (tmp_path / "test.txt").write_text("other file, edited")
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        resp = await api_file_diff(_req(str(f)))
+    body = json.loads(resp.body)
+    assert body["status"] == "clean"
+    assert body["diff"] == ""
+
+
+@pytest.mark.asyncio
+@requires_git
+@pytest.mark.parametrize(
+    "mode", ["GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"]
+)
+async def test_a_pathspec_mode_in_the_env_does_not_break_the_diff(
+    tmp_path, git_seed, monkeypatch, mode
+):
+    """git refuses `--literal-pathspecs` beside the glob or icase pathspec mode."""
+    _git_repo(tmp_path, git_seed)
+    f = tmp_path / "modified.txt"
+    f.write_text("original content")
+    subprocess.run(
+        ["git", "add", "-A"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "init"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    f.write_text("edited content")
+    monkeypatch.setenv(mode, "1")
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        resp = await api_file_diff(_req(str(f)))
+    body = json.loads(resp.body)
+    assert body["status"] == "modified"
+    assert "edited content" in body["diff"]
+
+
+@pytest.mark.asyncio
+@requires_git
 async def test_modified_file_in_git_repo(tmp_path, git_seed):
     """Modified file returns diff and original content."""
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "modified.txt"
     f.write_text("original")
-    subprocess.run(["git", "add", "modified.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "modified.txt")
+    _git(tmp_path, "commit", "-m", "init")
     # Modify the file
     f.write_text("modified content")
 
@@ -183,8 +263,8 @@ async def test_a_name_ending_in_a_space_shows_its_own_diff(tmp_path, git_seed):
     (tmp_path / "note").write_text("plain\n")
     spaced = tmp_path / "note "
     spaced.write_text("spaced\n")
-    subprocess.run(["git", "add", "-A"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-m", "init")
     spaced.write_text("spaced, edited\n")
 
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
@@ -216,8 +296,8 @@ async def test_untracked_file_in_git_repo(tmp_path, git_seed):
     _git_repo(tmp_path, git_seed)
     # Need at least one commit for HEAD to exist
     (tmp_path / "init.txt").write_text("x")
-    subprocess.run(["git", "add", "init.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "init.txt")
+    _git(tmp_path, "commit", "-m", "init")
     f = tmp_path / "untracked.txt"
     f.write_text("new file content")
 
@@ -233,6 +313,42 @@ async def test_untracked_file_in_git_repo(tmp_path, git_seed):
 
 @pytest.mark.asyncio
 @requires_git
+async def test_an_untracked_file_shows_when_the_repo_hides_untracked_files(tmp_path, git_seed):
+    """``status.showUntrackedFiles=no`` empties the untracked probe's porcelain line."""
+    _git_repo(tmp_path, git_seed)
+    (tmp_path / "init.txt").write_text("x")
+    subprocess.run(
+        ["git", "add", "init.txt"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "init"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    subprocess.run(
+        ["git", "config", "status.showUntrackedFiles", "no"],
+        cwd=tmp_path,
+        capture_output=True,
+        check=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    f = tmp_path / "untracked.txt"
+    f.write_text("new file content")
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        resp = await api_file_diff(_req(str(f)))
+    assert resp.status == 200
+    assert json.loads(resp.body)["status"] == "untracked"
+
+
+@pytest.mark.asyncio
+@requires_git
 async def test_failed_git_diff_reports_error_not_clean(tmp_path, git_seed):
     """A non-zero `git diff` exit must surface as status "error", never "clean".
 
@@ -243,8 +359,8 @@ async def test_failed_git_diff_reports_error_not_clean(tmp_path, git_seed):
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "committed.txt"
     f.write_text("original content")
-    subprocess.run(["git", "add", "committed.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "committed.txt")
+    _git(tmp_path, "commit", "-m", "init")
 
     orig_run = subprocess.run
 
@@ -300,8 +416,8 @@ async def test_timeout_after_preflight_reports_error_not_not_git(tmp_path, git_s
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "slow.txt"
     f.write_text("content")
-    subprocess.run(["git", "add", "slow.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "slow.txt")
+    _git(tmp_path, "commit", "-m", "init")
 
     orig_run = subprocess.run
 
@@ -325,8 +441,8 @@ async def test_git_output_is_decoded_as_utf8(tmp_path, git_seed):
     """Every git text subprocess opts out of the Windows locale code page."""
     _git_repo(tmp_path, git_seed)
     (tmp_path / "init.txt").write_text("x")
-    subprocess.run(["git", "add", "init.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "init.txt")
+    _git(tmp_path, "commit", "-m", "init")
     target = tmp_path / "unicode.txt"
     target.write_text("こんにちは\n", encoding="utf-8")
 
@@ -361,8 +477,8 @@ async def test_textconv_hardening(tmp_path, git_seed):
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "test.txt"
     f.write_text("content")
-    subprocess.run(["git", "add", "test.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "test.txt")
+    _git(tmp_path, "commit", "-m", "init")
     f.write_text("changed")
 
     calls = []
@@ -394,8 +510,8 @@ async def test_git_env_nosystem(tmp_path, git_seed):
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "test.txt"
     f.write_text("content")
-    subprocess.run(["git", "add", "test.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "test.txt")
+    _git(tmp_path, "commit", "-m", "init")
     f.write_text("changed")
 
     envs = []
@@ -476,8 +592,8 @@ async def test_head_content_is_redacted_like_the_panel_buffer(tmp_path, git_seed
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "config.json"
     f.write_text(BEARER_LINE + "\nkeep\n")
-    subprocess.run(["git", "add", "config.json"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "config.json")
+    _git(tmp_path, "commit", "-m", "init")
     # Edit an unrelated line, which is what opens the panel's diff view.
     f.write_text(BEARER_LINE + "\nchanged\n")
 
@@ -498,8 +614,8 @@ async def test_untracked_diff_is_redacted(tmp_path, git_seed):
     """The untracked branch's ``diff`` is the whole file, so it is redacted too."""
     _git_repo(tmp_path, git_seed)
     (tmp_path / "init.txt").write_text("x")
-    subprocess.run(["git", "add", "init.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "init.txt")
+    _git(tmp_path, "commit", "-m", "init")
     f = tmp_path / "new.json"
     f.write_text(BEARER_LINE + "\n")
 
@@ -530,8 +646,8 @@ async def test_a_credential_straddling_the_read_cap_is_still_masked(tmp_path, gi
     secret = github_classic(seed=341)
     padding = "a" * (files_mod._FILE_READ_CAP - 11) + " "
     f.write_text(padding + secret + "\nkeep\n")
-    subprocess.run(["git", "add", "padded.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "padded.txt")
+    _git(tmp_path, "commit", "-m", "init")
     f.write_text(padding + secret + "\nchanged\n")
 
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
@@ -574,8 +690,8 @@ def _commit_then_write(tmp_path, seed, name: str, old: str, new: str):
     _git_repo(tmp_path, seed)
     f = tmp_path / name
     f.write_text(old)
-    subprocess.run(["git", "add", name], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", name)
+    _git(tmp_path, "commit", "-m", "init")
     f.write_text(new)
     return f
 
@@ -647,8 +763,8 @@ async def test_an_untracked_key_is_masked_whole(tmp_path, git_seed):
     rng = random.Random("untracked")
     _git_repo(tmp_path, git_seed)
     (tmp_path / "init.txt").write_text("x")
-    subprocess.run(["git", "add", "init.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "add", "init.txt")
+    _git(tmp_path, "commit", "-m", "init")
     body = [_noise(rng, _B64, 64) for _ in range(10)]
     f = tmp_path / "new.pem"
     f.write_text(_pem("RSA", body))
@@ -709,8 +825,8 @@ async def test_a_crlf_file_diffs_only_the_edited_line(tmp_path, git_seed):
     _git_repo(tmp_path, git_seed)
     f = tmp_path / "win.txt"
     f.write_bytes(b"a\r\nb\r\nc\r\n")
-    subprocess.run(["git", "-c", "core.autocrlf=false", "add", "win.txt"], cwd=tmp_path, capture_output=True, check=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
+    _git(tmp_path, "-c", "core.autocrlf=false", "add", "win.txt")
+    _git(tmp_path, "commit", "-m", "init")
     f.write_bytes(b"a\r\nB\r\nc\r\n")
 
     with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):

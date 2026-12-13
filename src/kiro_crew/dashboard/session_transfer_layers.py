@@ -349,6 +349,7 @@ def _slot_starts_on(session_key: str, backend: str) -> bool:
             cfg.agent.acp_backend,
             backend_override=pick,
             crew_backend=crewmate_backend_pin(cfg, session_key) if pick is None else None,
+            required_pick=None,
         )
     except Exception:
         logger.debug("session_transfer: could not resolve %s's backend", session_key, exc_info=True)

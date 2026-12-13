@@ -173,7 +173,8 @@ def vault_identity(machine: object = engine_sign_in.CONFIGURED) -> str:
     through: :func:`engine_sign_in.engine_sign_in`'s ``identity``. A stored sign-in
     gives the vault identity fingerprint; on a workload-identity host it is the
     workload's own key, and the vault is not read. A pod with no sign-in of its own
-    uses its host socket's key (``pod_host_sign_in.catalog_identity``).
+    uses the host account its last lend named, ``""`` before one
+    (``pod_host_sign_in.catalog_identity``).
 
     In KAS machine mode (``agent_sdk/kas_machine.py``) the rows are keyed by the token
     file, first, as the spawn gives machine mode precedence on any host. The
@@ -215,6 +216,12 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
     not wipe a catalog a ``session/new`` recorded a moment ago, and neither must
     one whose select names only the session's current model (a KAS
     ``session/load`` from kiro-cli 3.4; ``select_lists_only_its_current_model``).
+    Nor does a select that names ``auto`` alone replace rows recorded for the
+    same account that name a concrete model: an engine whose model list has not
+    landed yet answers ``session/load`` with that one entry (measured on the
+    bundled 0.66.117 behind a slow list call) and sends the full list only in a
+    later ``config_option_update``. On a cold recording, or one for another
+    account, it records as before.
 
     *identity* is the vault fingerprint read as the producing session's request
     went out (``AcpSessionHandle.request_vault_identity``), kept with the rows.
@@ -244,13 +251,31 @@ def record_catalog(resp: dict[str, Any], backend: str, *, identity: object) -> b
                 )
                 return False
             with _LOCK:
-                _recorded = rows
-                _recorded_identity = identity
+                kept = (
+                    not rows_name_a_model(rows)
+                    and _recorded is not None
+                    and _recorded_identity == identity
+                    and rows_name_a_model(_recorded)
+                )
+                if not kept:
+                    _recorded = rows
+                    _recorded_identity = identity
+            if kept:
+                logger.debug(
+                    "KAS model catalog not recorded: an auto-only select does not replace "
+                    "the models recorded for this account"
+                )
+                return False
             logger.debug(
                 "KAS model catalog recorded from the session's model select (%d rows)", len(rows)
             )
             return True
     return False
+
+
+def rows_name_a_model(rows: list[dict[str, Any]]) -> bool:
+    """Whether catalog *rows* name a model besides ``auto`` (see :func:`record_catalog`)."""
+    return any(row.get("model_name") != "auto" for row in rows)
 
 
 def config_options_refuse_auto(config_options: Any) -> bool:

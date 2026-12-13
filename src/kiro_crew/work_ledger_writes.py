@@ -49,6 +49,7 @@ from kiro_crew.work_ledger_records import (
     _as_str,
     _now_iso,
     _settle_goal_base,
+    coerce_guidance,
     logger,
 )
 from kiro_crew.work_ledger_rules import (
@@ -116,7 +117,7 @@ def read_binding(worker_slot_key: str, *, strict: bool = False) -> tuple[str, st
         return None
     conductor = _as_str(raw.get("conductor_slot_key"))
     item_id = _as_str(raw.get("item_id"))
-    if not conductor or not _ITEM_ID_RE.match(item_id):
+    if not conductor or not _ITEM_ID_RE.fullmatch(item_id):
         return None
     return conductor, item_id
 
@@ -240,6 +241,19 @@ def ensure_conductor(
         return record
 
 
+def set_worker_guidance(slot_key: str, settings: dict[str, Any]) -> ConductorRecord:
+    """Replace the header's :attr:`ConductorRecord.worker_guidance` under the lock.
+
+    The dashboard owner's write, never the conductor's: *settings* is the validated
+    ``{"allowed": [...], "default": ...}`` choice. The header must exist.
+    """
+    with _existing_conductor_lock(slot_key):
+        current = _header_under_lock(slot_key, "its worker guidance cannot be set")
+        current.worker_guidance = dict(settings)
+        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, current.to_dict())
+        return current
+
+
 def apply_conductor_action(
     slot_key: str,
     action: str,
@@ -257,6 +271,7 @@ def apply_conductor_action(
     concurrency_cap: Any = None,
     new_goal: Any = None,
     pending_wake_at: Any = None,
+    guidance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Write the fields the CONDUCTOR owns, and append the one event that explains it.
 
@@ -266,7 +281,9 @@ def apply_conductor_action(
 
     Actions and their fields:
 
-    ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id.
+    ``create``  ``title``, ``acceptance``, optional ``round_number`` — mints an id;
+                ``guidance`` is the server's own ``{name, path, hash}`` record of a
+                ``work_dispatch``'s worker guidance, never a model's value.
     ``bind``    ``item_id``, ``worker_session_key`` — writes the binding file.
     ``decide``  ``item_id``, ``decision``, optional ``round_number``.
     ``verdict`` ``item_id``, ``verdict``, optional ``fails`` and, on ``pending``,
@@ -305,7 +322,7 @@ def apply_conductor_action(
             "event": None,
         }
     if action == "create":
-        return _create_item(slot_key, record, title, acceptance, round_number)
+        return _create_item(slot_key, record, title, acceptance, round_number, guidance)
     return _write_item_action(
         slot_key,
         record,
@@ -428,6 +445,7 @@ def _create_item(
     title: Any,
     acceptance: Any,
     round_number: Any,
+    guidance: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Mint one item under the conductor lock.
 
@@ -470,6 +488,7 @@ def _create_item(
             state="open",
             round=checked_round,
             created_at=_now_iso(),
+            guidance=coerce_guidance(guidance),
         )
         # The last refusal, before the first write: ``_commit_item_locked`` measures
         # the item again, but by then the header below is on disk.
@@ -508,10 +527,18 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
     open_items = [
         item for item in list_work_items(slot_key) if item.state not in TERMINAL_ITEM_STATES
     ]
+    # The conductor's next move on either refusal. Both caps bound parallel work
+    # only, so the answer is a seat, never a smaller plan.
+    wait_for_a_seat = (
+        "Queue this work and wait for a seat: each item that closes frees one, then "
+        "create it again. If two open lines of work have stopped being two, merge "
+        "them: close one line's items and reseed the surviving worker with the rest."
+    )
     if len(open_items) >= MAX_ITEMS_PER_CONDUCTOR:
         raise WorkLedgerError(
             f"conductor holds {len(open_items)} open items; the cap is "
-            f"{MAX_ITEMS_PER_CONDUCTOR}",
+            f"{MAX_ITEMS_PER_CONDUCTOR}, so nothing was created. {wait_for_a_seat} "
+            "This cap is fixed",
             code=CODE_ITEM_CAP_EXCEEDED,
             field="items",
         )
@@ -520,8 +547,8 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
     if live.goal_version > 0 and len(open_items) >= live.concurrency_cap:
         raise WorkLedgerError(
             f"this goal holds {len(open_items)} open items and its concurrency cap "
-            f"is {live.concurrency_cap}. Dispatch nothing new until one lands: wait "
-            "for a seat, do not ask to raise it. Only a bound the user sets changes "
+            f"is {live.concurrency_cap}, so nothing was created. {wait_for_a_seat} "
+            "Do not ask to raise it. Only a bound the user sets changes "
             "it, with work_ledger_record action=goal concurrency_cap=<new cap> "
             f"(at most {MAX_GOAL_CONCURRENCY_CAP})",
             code=CODE_GOAL_CONCURRENCY_CAP_REACHED,
@@ -708,6 +735,9 @@ def _write_item_action(
                 _write_binding(checked_worker, slot_key, checked_id)
                 try:
                     item.worker_session_key = checked_worker
+                    # The new worker has not reported; a wake_at here was left by a
+                    # released worker (apply_local_release keeps it).
+                    item.wake_at = None
                     event = _commit_item_locked(slot_key, item, "bind", _store_name(checked_worker))
                 except BaseException:
                     _restore_binding_text(checked_worker, prior_binding)

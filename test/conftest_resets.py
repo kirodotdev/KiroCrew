@@ -128,19 +128,6 @@ def _fresh_reexec_environment(_floor_monkeypatch):
 
 
 @per_test_guard
-def _fresh_released_sessions_warning(_floor_monkeypatch):
-    """Start every test with the stranded-records warning not yet given.
-
-    ``released_sessions.sweep`` warns once per process about records that wait on a
-    backend that is not selected, so a test that drives that warning would
-    otherwise silence it for every later test on the same worker.
-    """
-    from kiro_crew import released_sessions
-
-    _floor_monkeypatch.setattr(released_sessions, "_stranded_warned", False)
-
-
-@per_test_guard
 def _fresh_orphan_scan_skip_warning(_floor_monkeypatch):
     """Start every test with the skipped-orphan-scan line not yet given.
 
@@ -152,6 +139,14 @@ def _fresh_orphan_scan_skip_warning(_floor_monkeypatch):
     session_pid = sys.modules.get("kiro_crew.session_pid")
     if session_pid is not None:
         _floor_monkeypatch.setattr(session_pid, "_orphan_scan_skip_logged", False)
+
+
+@per_test_guard
+def _forget_hook_tool_regex_answers():
+    """No regex tool-matcher answer an earlier test kept (``kiro_crew.hooks._tool_regex_cache``)."""
+    cache = getattr(sys.modules.get("kiro_crew.hooks"), "_tool_regex_cache", None)
+    if cache is not None:
+        cache.clear()
 
 
 @per_test_guard
@@ -916,18 +911,17 @@ def _fresh_hardlink_spec_warnings():
 def _fresh_unhashable_agents_dir_warnings():
     """Start each test with no agents folder already warned about for an unhashable entry.
 
-    ``agent_discovery_parts.dir_revision._AGENTS_DIR_UNHASHABLE_LOGGED`` holds the
-    folders whose WARNING this process wrote; one an earlier test on the same worker
-    left there would silence this test's record. Cleared in place before and after,
-    only when already imported, and read with ``getattr`` so a tree without the set
-    (``prove.py``'s revert of the fix) still runs its tests.
+    ``dir_revision._AGENTS_DIR_UNHASHABLE_LOGGED`` holds the folders whose WARNING this
+    process wrote, which would silence this test's record; ``_RECENT_REVISIONS`` the
+    latest walk per folder. Cleared in place before and after, when imported, read
+    with ``getattr`` so a tree without them (``prove.py``'s revert) runs its tests.
     """
 
     def clear():
         dir_revision = sys.modules.get("kiro_crew.agent_discovery_parts.dir_revision")
-        warned = getattr(dir_revision, "_AGENTS_DIR_UNHASHABLE_LOGGED", None)
-        if warned is not None:
-            warned.clear()
+        for name in ("_AGENTS_DIR_UNHASHABLE_LOGGED", "_RECENT_REVISIONS"):
+            if (held := getattr(dir_revision, name, None)) is not None:
+                held.clear()
 
     clear()
     try:
@@ -1315,7 +1309,8 @@ def _reset_builtin_discovery_scan():
 
 @per_test_guard
 def _reset_subagent_not_due_memo():
-    """Start each test with no remembered not-yet-due runs from the tombstone sweep.
+    """Start each test with no remembered not-yet-due runs from the tombstone sweep,
+    and no run whose kept-folder warning was already given.
 
     The memo is keyed by agent id and a tombstone's inode, size and mtime. Tests
     reuse agent ids and temporary paths, so a verdict one test left could let the
@@ -1326,6 +1321,9 @@ def _reset_subagent_not_due_memo():
         module = sys.modules.get("kiro_crew.subagent_persistence")
         if module is not None:
             module._NOT_DUE_MEMO.clear()
+            held = getattr(module, "_BACKFILL_HELD", None)
+            if held is not None:
+                held.clear()
 
     clear()
     try:
@@ -1420,17 +1418,19 @@ def _reset_persisted_truncation_reports():
 
 @per_test_guard
 def _reset_chromium_opt_in_record():
-    """Start each test with no browser pid already opted in to page content.
+    """Start each test with no process already opted in or told to skip a wait.
 
     Tests reuse fake pids, so a record one test left would make the next test's
-    snapshot of a Chromium browser skip the opt-in it should run.
+    snapshot of a Chromium browser, or of a small window, skip the opt-in it should
+    run.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.computer_use.snapshot_macos")
-        record = getattr(module, "_CHROMIUM_OPT_IN_RETRY_AT", None)
-        if record is not None:
-            record.clear()
+        for name in ("_CHROMIUM_OPT_IN_RETRY_AT", "_ELECTRON_STUB_RETRY_AT"):
+            record = getattr(module, name, None)
+            if record is not None:
+                record.clear()
 
     clear()
     try:
@@ -1906,21 +1906,16 @@ def _reset_create_rate_limit_buckets():
 
 
 @per_test_guard
-def _crewmate_dynamic_capabilities_on():
-    """Run every test with every crewmate's Dynamic capabilities ON unless it says otherwise.
+def _forget_shared_crew_capability_sources():
+    """Drop the Shared Crew capability sources a test registered (``shared_crew.capabilities``).
 
-    The per-crewmate preview (``KiroCrewAgentConfig.dynamic_capabilities``) ships
-    off, but the suite pins the crewmate-driven capability path it holds
-    (find_capabilities, the card, the hand-off summary, the nudge). A test of the
-    per-crewmate read sets ``crewmate_dynamic_capabilities._override = None``
-    itself (``test/test_crewmate_dynamic_capabilities.py``).
+    A source registers once per name, so one left by a test would make the next
+    registration of that name raise.
     """
-    from kiro_crew import crewmate_dynamic_capabilities
+    from kiro_crew.shared_crew import capabilities
 
-    prior = crewmate_dynamic_capabilities._override
-    crewmate_dynamic_capabilities._override = True
     yield
-    crewmate_dynamic_capabilities._override = prior
+    capabilities._reset_capability_sources_for_tests()
 
 
 @per_test_guard

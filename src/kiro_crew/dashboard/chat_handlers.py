@@ -167,6 +167,7 @@ from kiro_crew.dashboard.chat_api.conductor_close import (  # noqa: F401
     _conductor_line,
     _managed_layer,
     api_chat_slot_close_preview,
+    close_as_person,
 )
 from kiro_crew.dashboard.chat_api.continue_turn import (  # noqa: F401
     SlotContinueRefusal,
@@ -309,6 +310,7 @@ from kiro_crew.dashboard.chat_api.slot_approval import (  # noqa: F401
     apply_approval_mode,
     bare_approval_decide_allowed,
     deny_session_approval_caller,
+    finish_approval_change,
 )
 from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
     PreviousChatCarry,
@@ -360,6 +362,7 @@ from kiro_crew.dashboard.chat_api.slot_effort import (  # noqa: F401
     _effort_unapplied_fields,
     _inherited_effort,
     _own_models_field,
+    _pin_row_field,
     _push_live_effort,
     _restart_for_approve_for_me,
     _write_session_switch,
@@ -491,6 +494,7 @@ from kiro_crew.dashboard.chat_api.turn_stop import (  # noqa: F401
 from kiro_crew.dashboard.chat_auto_tag import maybe_auto_tag  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import (  # noqa: F401
     CHAT_BANNER_META_KEY,
+    MIRROR_REPLY_ONLY_META_KEY,
     SOUND_AUTOMATION_META_KEY,
     STEER_REQUEUED,
     STEER_STEERED,
@@ -625,7 +629,10 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     transcripts_share_file,
 )
-from kiro_crew.dashboard.chat_utils_injected_rows import MENTION_TYPED_WORDS_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    CARRIED_USER_SEGMENT_META_KEY,
+    MENTION_TYPED_WORDS_META_KEY,
+)
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     resolve_default_session_folder,
 )
@@ -634,10 +641,14 @@ from kiro_crew.dashboard.deny_override import (  # noqa: F401
     is_deny_override_card,
 )
 from kiro_crew.dashboard.effort_overlay_mark import set_effort_overlay_clear_mark  # noqa: F401
+from kiro_crew.dashboard.full_chat_waits import (  # noqa: F401 -- read by chat_api.slot_detail
+    waits_on_question_only,
+)
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _SLOT_SCOPED_TRUST_MODES,
     _owner_denial_response,
     cron_creator_admission,
+    cron_creator_stamp,
     cron_mode_refusal,
     cron_slot_creator,
     message_required_error,
@@ -822,8 +833,10 @@ from kiro_crew.session_agent_selection import (  # noqa: F401
     restore_agent_selection,
     session_agent_selection_name,
 )
+from kiro_crew.session_directive import default_row_cls  # noqa: F401
 from kiro_crew.session_lifecycle import compaction_in_flight  # noqa: F401
 from kiro_crew.session_summary import count_user_turns_in_records  # noqa: F401
+from kiro_crew.slack.sender_label import SENDER_META_KEY
 from kiro_crew.start_priority import person_priority  # noqa: F401
 from kiro_crew.trust_patterns import (  # noqa: F401
     GrantDeadline,
@@ -882,6 +895,9 @@ _SESSION_RELOAD_NOTICE = (
 #: ``slack_sender`` names the Slack person a code channel's row came from
 #: (``slack.code_channels.creation.slack_sender``); only the Slack routing writes
 #: it, so a dashboard send cannot pass a row off as a Slack user's.
+#: ``SENDER_META_KEY`` is the Slack route's stamp of who sent a row, which the turn
+#: tells the agent (``slack.sender_label``); a caller-supplied one would have a
+#: dashboard send read to the agent as the Slack owner's or another person's.
 #: ``slack_request`` names the Slack message a code channel's first turn delivered
 #: (``slack.code_channels.routing.REQUEST_META_KEY``); a caller-supplied one would
 #: mark a request delivered that never reached the session.
@@ -900,6 +916,8 @@ _SESSION_RELOAD_NOTICE = (
 #: over session directives (``chat_regenerate``), so only the API route writes it.
 #: ``MENTION_TYPED_WORDS_META_KEY`` is the gateway's record, on a retry's queue
 #: entry, of where the person's words start in an @mention's expansion.
+#: ``CARRIED_USER_SEGMENT_META_KEY`` is the gateway's record, on a retry's queue
+#: entry, of an API request's last user message, which its skill expansion reads.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -913,7 +931,10 @@ RESERVED_ROW_META_KEYS = frozenset(
         TURN_ACTOR_META_KEY,
         # Server-only sound provenance: a client must not mark its own send quiet.
         SOUND_AUTOMATION_META_KEY,
+        # Nor mark it as one that may go unanswered: its turn could then end quietly.
+        MIRROR_REPLY_ONLY_META_KEY,
         "slack_sender",
+        SENDER_META_KEY,
         "slack_request",
         CHAT_BANNER_META_KEY,
         "relay",
@@ -925,6 +946,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,
         MENTION_TYPED_WORDS_META_KEY,
+        CARRIED_USER_SEGMENT_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).

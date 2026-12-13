@@ -680,6 +680,100 @@ class TestSubagentUsageRow:
 
         assert info.cost_usd == pytest.approx(0.75)
 
+    def test_two_settled_turns_put_the_token_sums_on_the_record(self) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-tokens", task="report tokens")
+        accounting = _RunCreditAccounting(info)
+        for usage in (
+            TurnUsage(
+                input_tokens=100, output_tokens=20, cache_read_tokens=3000, cache_creation_tokens=40
+            ),
+            TurnUsage(input_tokens=11, output_tokens=7, cache_read_tokens=500),
+        ):
+            accounting.begin(MagicMock())
+            accounting.settle(AcpEvent(kind=EVENT_COMPLETE, usage=usage))
+
+        assert (
+            info.input_tokens,
+            info.output_tokens,
+            info.cache_read_tokens,
+            info.cache_creation_tokens,
+        ) == (111, 27, 3500, 40)
+
+    def test_a_credit_billed_settle_leaves_the_token_fields_at_zero(self) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-credits-only", task="bill in credits")
+        accounting = _RunCreditAccounting(info)
+        accounting.begin(MagicMock())
+        accounting.settle(AcpEvent(kind=EVENT_COMPLETE, usage=TurnUsage(credits=0.5)))
+
+        assert info.credits == pytest.approx(0.5)
+        assert (
+            info.input_tokens,
+            info.output_tokens,
+            info.cache_read_tokens,
+            info.cache_creation_tokens,
+        ) == (0, 0, 0, 0)
+
+    def test_a_run_settled_again_starts_from_its_recorded_tokens(self) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-tokens-again", task="continue")
+        info.input_tokens = 50
+        info.cache_creation_tokens = 8
+        accounting = _RunCreditAccounting(info)
+
+        accounting.begin(MagicMock())
+        accounting.settle(
+            AcpEvent(kind=EVENT_COMPLETE, usage=TurnUsage(input_tokens=5, output_tokens=2))
+        )
+
+        assert (info.input_tokens, info.output_tokens, info.cache_creation_tokens) == (55, 2, 8)
+
+    @pytest.mark.parametrize("bad", [-5, None, True, 2.5, "7"])
+    def test_a_recorded_token_count_that_is_not_a_whole_number_counts_as_zero(
+        self, bad: object
+    ) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-tokens-bad", task="bad record")
+        info.input_tokens = bad  # type: ignore[assignment]
+        accounting = _RunCreditAccounting(info)
+        accounting.begin(MagicMock())
+        accounting.settle(AcpEvent(kind=EVENT_COMPLETE, usage=TurnUsage(input_tokens=4)))
+
+        assert info.input_tokens == 4
+
+    def test_a_negative_provider_token_count_never_reaches_the_record(self) -> None:
+        from kiro_crew.acp.types import AcpEvent, TurnUsage
+        from kiro_crew.providers.base import EVENT_COMPLETE
+        from kiro_crew.subagent import SubagentInfo, _RunCreditAccounting
+
+        info = SubagentInfo(id="usage-tokens-negative", task="negative usage")
+        accounting = _RunCreditAccounting(info)
+        seen = []
+        for usage in (
+            TurnUsage(input_tokens=-9, output_tokens=3),
+            TurnUsage(input_tokens=10),
+            TurnUsage(input_tokens=-4, output_tokens=2),
+            TurnUsage(input_tokens=5),
+        ):
+            accounting.begin(MagicMock())
+            accounting.settle(AcpEvent(kind=EVENT_COMPLETE, usage=usage))
+            seen.append((info.input_tokens, info.output_tokens))
+
+        assert seen == [(0, 3), (10, 3), (10, 5), (15, 5)]
+
     @pytest.mark.asyncio
     async def test_the_done_frame_carries_a_dollar_billed_runs_cost(self) -> None:
         from kiro_crew.acp.types import AcpEvent, TurnUsage

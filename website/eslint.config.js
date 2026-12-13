@@ -20,7 +20,7 @@ const REACT_COMPILER_RULES = Object.fromEntries([
 
 const HLJS_IMPORT_RULE = {
   name: 'highlight.js',
-  message: "Import the core build instead: `import hljs from '<relative>/utils/hljs'`. The full barrel pulls every bundled grammar into the eager bundle.",
+  message: "Highlight through the worker instead: `highlightAsync` from '<relative>/utils/highlightClient'. The full barrel pulls every bundled grammar into the eager bundle.",
   allowTypeImports: true,
 }
 
@@ -430,6 +430,11 @@ export default [
           // components/chat/warmBriefWaiting.css (imported by WarmBriefWaiting.tsx,
           // outside index.css's @source graph): the catch-up's waiting cards.
           'wb-wait-*',
+          // pages/settings/approvalFlow/approvalFlow.css (imported by
+          // SecurityPanelApprovalFlow.tsx, outside index.css's @source graph): the
+          // "How approvals work" figure's scope. Its drawing is sanitized SVG
+          // markup, so the classes inside it never pass through className.
+          'pa-figure',
         ],
       }],
       'shadcn/require-static-classes': 'error',

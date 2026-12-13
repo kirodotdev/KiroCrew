@@ -62,6 +62,7 @@ if TYPE_CHECKING:
         chat_message_frame,
         crew_steer_discarded,
         cron_creator_admission,
+        cron_creator_stamp,
         cron_slot_creator,
         decided_message_handling,
         deny_app_session_control,
@@ -576,7 +577,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # Attribute the slot to the cron that opened it, inside the synchronous
         # window after the mint, as session_control.create_session does for an
         # agent cron's child. Never re-stamped on an existing slot a cron names.
-        slot._created_by = cron_creator
+        slot._created_by = cron_creator_stamp(state, cron_creator)
 
     # App ownership (App Kit §5.2): deny-by-default for app tokens, which keep their own slots; the
     # sessionApproval grant (verdict already read) sends one turn, a response option click too, into
@@ -1106,6 +1107,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 # the teardown's requeue moves onto the entry (or the turn's read
                 # records, or a Stop drops); the RPC can return before either ran.
                 crew_steer_discarded(slot, message)
+            if outcome in (STEER_STEERED, STEER_REQUEUED):
+                # A person's text reached the session: end the loop's approval hold.
+                responsive_chat.note_person_steer(request, slot, person=_person_send)
             if outcome == STEER_STEERED:
                 _send_race.commit_request(request, message_id=_send_id_of(user_meta))
                 return web.json_response({"ok": True, "steered": True})

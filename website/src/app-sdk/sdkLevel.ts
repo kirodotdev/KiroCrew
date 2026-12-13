@@ -221,5 +221,95 @@
  * that level.
  * Level 63 adds `agent` on the backend's `ctx.members.create`, a Bot made on one of the
  * app's own agents; a page gains nothing at that level.
+ * Level 64 adds the backend's `require=` on `ctx.spawn.run` and `ctx.spawn.can_require`,
+ * which start a run only on a harness that enforces the guarantees it names; a page
+ * gains nothing at that level.
+ * Level 65 adds `thinking` to the slot-detail read, the running turn's reasoning so far,
+ * which `ChatMessageList` draws as its `liveThinking` and `ChatEmbed` passes on
+ * unless its `hide` names `thinking`.
+ * Level 66 adds the backend's `ctx.seams.register`, which fills a seam core declares from
+ * the app's own context; a page gains nothing at that level.
+ * Level 67 adds the `permissions.hostData` entry `export.sessions.attachments` and
+ * `attachments=True` on the backend's `ctx.host_exports.sessions`, which adds the chat's
+ * pictures to the sessions copy: a raster image's bytes as they are, a picture that is
+ * text redacted, and anything else left out; a page gains nothing at that level.
+ * Level 68 adds the backend SDK's `blocking_pool`, a thread pool of the app's own whose
+ * `submit` never waits on a thread start; a page gains nothing at that level.
+ * Level 69 adds the backend SDK's `INSTALL_SANDBOX_MODE`, a spawn mode the gateway
+ * resolves to the install's own sandbox tier; a page gains nothing at that level.
+ * Level 70 adds `git=` to the backend SDK's `git_hook_disable_args`, the absolute path of
+ * the git the hook listing runs; a page gains nothing at that level.
+ * Level 71 adds the backend SDK's `hide_data_home` on its spawn names, which hides the
+ * whole data home from a sandboxed child but the governance ceilings and a working
+ * directory inside the app's own data directory; a page gains nothing at that level.
+ * Level 72 adds the backend SDK's `frontend_build_argv` and `running_package_dir`, and
+ * `refresh=` on its `node_bin_dirs`, for a backend that drives the install it runs under;
+ * a page gains nothing at that level.
+ * Level 73 adds `backend_present` to `pod status --json`, the orphaned pod homes to
+ * `pod ls --json --orphans` and `--checkout` on `pod up`, which pins the checkout's real
+ * path under the pod's lock; a page gains nothing at that level.
+ * Level 74 adds `ctx.lifecycle.request_host_exec_grant`, one person-only card per app on
+ * which only the owner's own yes writes an older install's missing host-exec grant; a
+ * page gains nothing at that level.
+ * Level 75 adds the backend SDK's `spawn_limited`, which starts a plan only
+ * `sandboxed_argv_async` issued under a resource-limit profile, and `tree=` on its
+ * `kill_and_reap`, which also ends a descendant that left the child's process group; a
+ * page gains nothing at that level.
+ * Level 76 adds `--json` and `--expect-missing` on `pod down`, and `provisioned` and
+ * `--usage` on `pod ls --json`; a page gains nothing at that level.
+ * Level 77 adds the backend SDK's `run_git_isolated`, git in a repository the app does
+ * not trust at the strict tier only, refused where it cannot run strictly sandboxed; a
+ * page gains nothing at that level.
+ * Level 78 adds `service` to the live-target pointer read, the gateway's service
+ * manager, whether a restart is automatic, its start identity, why a restart is manual
+ * and the command to run instead; a page gains no SDK export at that level.
+ * Level 79 adds `permissions.pods` and the gateway's `ctx.pods`, reads of a pinned pod's
+ * API and the owner's sign-in token for it; a page gains nothing at that level.
+ * Level 80 adds `useGuideTarget`: the page marks a control its manifest declares in
+ * `contributes.guideTargets`, so an `app.show` guide can point at it.
+ * Level 81 adds the backend SDK's `nested_repo_driver_reason`, which names a driver a
+ * nested repository's config declares, with every probe git sandboxed at the caller's
+ * tier; a page gains nothing at that level.
+ * Level 82 adds `reap_group=True` on the backend SDK's `run_sandboxed_async`, which kills
+ * the child's process group once the child exits; a page gains nothing at that level.
+ * Level 83 sets `KIROCREW_APP_NAME` and `KIROCREW_APP_DATA_DIR`, the app's name and its
+ * own data folder, on every stdio MCP server an app's manifest declares; a page gains
+ * nothing at that level.
+ * Level 84 adds the `chat.turn.completed` WebSocket frame, `{slot, turn, result}`, once for
+ * each turn that started in a chat the app sees, after the turn's reply is in the chat.
+ * Level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
+ * the gateway takes, so a pick from it is not refused as stale; it no longer throws on a
+ * row whose `content` is not a string or whose `variants` is not an array.
+ * Level 86 adds `useClaimChatLinks`: the routed page on screen takes a hover card's
+ * `/chat?sid=<key>` link as a session key and shows that chat itself.
+ * Level 87 adds the backend SDK's `spawn_python`, the backend's own interpreter on a file
+ * whose SHA-256 it pinned, at the calling process's own confinement; a page gains nothing
+ * at that level.
+ * Level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permission_leaves`,
+ * the gateway's write-only tier and the harness permission files a mask of it leaves out;
+ * a page gains nothing at that level.
+ * Level 91 adds `permissions.crewApi` and the backend's `ctx.crew_api_token()`: the App's
+ * installed Crew API grant, made when the owner turns it on; a page gains nothing at that
+ * level.
+ * Level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of
+ * an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the tool
+ * row for a call to the app's own MCP server; a page gains nothing at that level.
+ * Level 93 adds `keep_session_services=True` on the backend SDK's `sandboxed_argv` and
+ * `sandboxed_argv_async`, for a call that starts, stops or reads pods as user units; a
+ * page gains nothing at that level.
+ * Level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
+ * names, which hides kiro-cli's own folders from the child as well; a page gains nothing
+ * at that level.
+ * Level 95 adds `useDraftReport`: the page reports drafts it keeps for other sessions,
+ * with no idle lapse, so an app send with `hold_for_draft` waits; and `ChatEmbed`
+ * reports its own composer's draft the way the chat page does.
+ * Level 96 adds `redact_log_line` to the backend SDK, the gateway's own pass for an
+ * app's log line; a page gains nothing at that level.
+ * Level 97 adds `permissions.pullRequests` and the gateway's `ctx.source`, reads of a pull
+ * request and its checks through the gateway's own provider cache; a page gains nothing at
+ * that level.
+ * Level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
+ * `nested_repo_driver_reason_unsandboxed`, the hook overrides and the nested-repository
+ * check for a git the backend runs outside the sandbox; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 63
+export const APP_SDK_LEVEL = 98

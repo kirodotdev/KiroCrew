@@ -31,6 +31,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_MCP_RELAUNCH_RELOAD,
     ACP_BACKENDS_MCP_WIRE_REINJECT,
 )
+from kiro_crew.llm_helpers import acp_error_is_session_not_found
 from kiro_crew.mcp_hot_reload import (
     live_sessions_apply_mcp_live,
     live_sessions_hot_reload,
@@ -297,6 +298,8 @@ class TestApplyAtTheTurnBoundary:
             await relaunch_reload.apply_pending_mcp_relaunch(client)
 
         assert str(raised.value) == relaunch_reload.RELAUNCH_FAILED_TEXT
+        # Every surface's lost-session recovery starts the chat on a fresh client.
+        assert acp_error_is_session_not_found(raised.value)
         assert raised.value.transient is False
         assert client._resume_session_id == _SESSION
         assert client._stdin_stalled is True
@@ -317,6 +320,8 @@ class TestApplyAtTheTurnBoundary:
             await relaunch_reload.apply_pending_mcp_relaunch(client)
 
         assert str(raised.value) == relaunch_reload.RELAUNCH_FAILED_TEXT
+        # Every surface's lost-session recovery starts the chat on a fresh client.
+        assert acp_error_is_session_not_found(raised.value)
         # The next ensure_ready replaces the fresh process and loads the chat.
         assert client._stdin_stalled is True
         assert client._resume_session_id == _SESSION
@@ -338,6 +343,8 @@ class TestApplyAtTheTurnBoundary:
             await relaunch_reload.apply_pending_mcp_relaunch(client)
 
         assert str(raised.value) == relaunch_reload.RELAUNCH_FAILED_TEXT
+        # Every surface's lost-session recovery starts the chat on a fresh client.
+        assert acp_error_is_session_not_found(raised.value)
         assert client._stdin_stalled is True
         assert client._resume_session_id == _SESSION
         assert client._relaunch_owed_session == _SESSION

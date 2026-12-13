@@ -27,6 +27,8 @@ if TYPE_CHECKING:
         link_pattern_url_ok,
         logger,
         read_bounded_json,
+        relayed_by_pane,
+        ring_for_refused_save,
         validate_session_folder_root,
     )
 
@@ -258,6 +260,25 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 )
             updates["default_memory_mode"] = val
         if "default_approval_mode" in body:
+            from kiro_crew.dashboard.handlers.source_providers import (
+                is_host_owner_dashboard_request,
+            )
+
+            # The start mode of the machine owner's own new chats, Trust included,
+            # is theirs to set: a Shared Crew teammate passes the owner gate above
+            # but may not choose it for them, and a relayed pane (which the relay
+            # already refuses this route) gives no standing grant.
+            if not is_host_owner_dashboard_request(request) or relayed_by_pane(request):
+                _sel().log_tool_invocation(
+                    session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
+                )
+                return web.json_response(
+                    {
+                        "error": "Only the machine owner can set the approval mode for new chats",
+                        "code": "default_approval_mode_owner_only",
+                    },
+                    status=403,
+                )
             val = body["default_approval_mode"]
             if not isinstance(val, str) or val not in DEFAULT_APPROVAL_MODES:
                 _sel().log_tool_invocation(
@@ -265,7 +286,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 )
                 return web.json_response(
                     {
-                        "error": "default_approval_mode must be 'normal' or 'trust_reads'",
+                        "error": "default_approval_mode must be 'normal', 'trust_reads' or 'trust'",
                         "code": "invalid_default_approval_mode",
                     },
                     status=400,
@@ -689,6 +710,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         # dashboard.<field> keys this request validated are written, leaving every
         # other config section on disk untouched. GET stays lock-free.
         from kiro_crew.config.loader import (  # noqa: F811
+            ConfigReadError,
             PendingEditBlocksSave,
             update_config_locked,
         )
@@ -760,11 +782,26 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
                 error="file_pending_review",
             )
             raise
+        except ConfigReadError:
+            # config.json does not parse: update_config_locked's fail-closed read
+            # refused it and left the bytes alone. Its own code lets the page say
+            # so and point at the bell note that names the line, instead of the
+            # generic failure below.
+            _sel().log_tool_invocation(
+                session_key="dashboard",
+                tool_name="dashboard_config_write",
+                outcome="failure",
+                error="config_unreadable",
+            )
+            logger.warning("dashboard config write refused: config.json is unreadable")
+            await ring_for_refused_save(request.app.get("state"))
+            return web.json_response(
+                {"error": "failed to read config file", "code": "config_unreadable"},
+                status=500,
+            )
         except Exception:
-            # Any other failure to land the write -- e.g. a corrupt on-disk config
-            # makes update_config_locked's fail-closed read raise ConfigReadError
-            # (not an OSError, so nothing else catches it) -- must still leave a
-            # tamper-evident SEL entry rather than escaping as an unlogged 500.
+            # Any other failure to land the write must still leave a tamper-evident
+            # SEL entry rather than escaping as an unlogged 500.
             _sel().log_tool_invocation(
                 session_key="dashboard", tool_name="dashboard_config_write", outcome="failure"
             )

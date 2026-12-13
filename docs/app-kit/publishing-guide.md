@@ -684,6 +684,11 @@ installed one.
 
 - Patch for fixes, minor for features, major for breaking changes (agent config
   schema, MCP tool interface).
+- Set `minKiroCrewVersion` to the lowest stable Kiro Crew release whose App Kit
+  level covers every seam you use, never lower. `src/kiro_crew/apps/app_sdk_level.py`
+  in the Kiro Crew repo says what each level adds, and its `APP_SDK_LEVEL` at a
+  stable release's tag (`vX.Y.Z`) is the level that release provides. The
+  official registry lists a version only once that stable release has shipped.
 - `minKiroCrewVersion` is checked on install and update, by the gateway that serves
   the request; a too-old gateway refuses with its own version and says to update
   Kiro Crew, then restart that gateway. `kirocrew app install` names the version

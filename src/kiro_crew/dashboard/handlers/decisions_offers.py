@@ -64,17 +64,22 @@ def still_sending(cfg: object) -> dict | None:
     endpoint, or to a preset-shaped address the runtime does not serve, or to a
     SageMaker address that names no host (the send path's own answers).
     """
+    from kiro_crew import decision_models
     from kiro_crew.decisions import capability, consent, gate, impl_sagemaker
 
     endpoint = gate.configured_endpoint(cfg)
     model = gate.configured_provider_model(cfg)
-    if not consent.permits(endpoint, consent.load_state()):
+    # An edition's entry the gate does not send to (``decision_models.blocks``)
+    # sends from no surface.
+    if decision_models.blocks(endpoint) or not consent.permits(endpoint, consent.load_state()):
         return None
     local = capability.is_local_preset(endpoint, model)
     if not local and capability.names_local_preset(endpoint, model):
         return None
     target = endpoint
-    if impl_sagemaker.is_sagemaker_endpoint(endpoint):
+    if decision_models.is_entry_endpoint(endpoint):
+        target = decision_models.policy_endpoint(endpoint)
+    elif impl_sagemaker.is_sagemaker_endpoint(endpoint):
         try:
             target = impl_sagemaker.policy_endpoint(endpoint)
         except (impl_sagemaker.SageMakerConfigError, ValueError):

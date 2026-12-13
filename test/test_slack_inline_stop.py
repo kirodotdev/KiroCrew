@@ -247,6 +247,7 @@ class TestHandleInlineStop:
     async def test_idle_outcome_shows_nothing_running(self, setup_interactions, mock_orch):
         """stop_turn returns 'idle' → shows 'Nothing running.'"""
         interactions = setup_interactions
+        mock_orch.sessions.is_busy = MagicMock(return_value=False)
         mock_orch.sessions.stop_turn.return_value = "idle"
         payload = {"user": {"id": "U_OWNER"}}
         action = {"value": "idle-sess"}
@@ -260,6 +261,26 @@ class TestHandleInlineStop:
         calls = mock_orch.slack.update_message.call_args_list
         final_text = calls[-1][1]["text"] if calls[-1][1] else calls[-1][0][2]
         assert "Nothing running" in final_text
+
+    @pytest.mark.asyncio
+    async def test_idle_outcome_on_a_still_held_session_shows_stopped(
+        self, setup_interactions, mock_orch
+    ):
+        """A turn still building its prompt holds the session with no provider turn;
+        the Stop ``stop_turn`` recorded ends it before the prompt goes out."""
+        interactions = setup_interactions
+        mock_orch.sessions.is_busy = MagicMock(return_value=True)
+        mock_orch.sessions.stop_turn.return_value = "idle"
+        payload = {"user": {"id": "U_OWNER"}}
+        action = {"value": "held-sess"}
+
+        with patch("kiro_crew.slack.interactions.sel") as mock_sel:
+            mock_sel.return_value.log_api_access = MagicMock()
+            mock_sel.return_value.log_tool_invocation = MagicMock()
+            await interactions._handle_inline_stop(payload, action, "C1", "ts1", "U_OWNER")
+
+        mock_orch.slack.update_message.assert_awaited_with("C1", "ts1", text="⏹ Execution stopped.")
+        mock_orch.sessions.is_busy.assert_any_call("held-sess")
 
     @pytest.mark.asyncio
     async def test_compacting_decline_arms_and_the_repeat_press_forces(
@@ -364,7 +385,7 @@ class TestHandleSessionEnd:
             await interactions._handle_session_end(payload, action, "C1", "ts1", "U_OWNER")
 
         mock_orch.sessions.find_key_by_sid.assert_called_once_with(value)
-        mock_orch.sessions.remove.assert_called_once_with(removed)
+        mock_orch.sessions.remove.assert_called_once_with(removed, forget_unused_start=True)
         assert _ended(audit) == [("slack.session_end", value)]
 
     @pytest.mark.asyncio
@@ -409,7 +430,7 @@ class TestHandleSessionEnd:
             await interactions._handle_session_end(payload, action, "C1", "ts1", "U_OWNER")
 
         mock_orch.consolidator.consolidate_session.assert_called_once_with("key-1")
-        mock_orch.sessions.remove.assert_called_once_with("key-1")
+        mock_orch.sessions.remove.assert_called_once_with("key-1", forget_unused_start=True)
         # The consolidation is audited against the resolved key, not the raw value.
         assert _ended(audit) == [
             ("slack.session_end", "sid-with-consol"),

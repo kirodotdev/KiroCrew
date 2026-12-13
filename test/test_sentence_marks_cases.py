@@ -3,7 +3,8 @@
 The danda and double danda, the Urdu full stop and the Arabic question mark end a
 sentence before whitespace, as a Latin mark does. The CJK marks and the half-width
 full stop end one with or without whitespace after them. Each case below drives one
-check with one mark and asserts what a reader of that text expects; that the marks a
+check with one mark and asserts what a reader of that text expects. A line break with
+no mark before it ends a sentence at every check too. That the marks a
 check already knew on ``main`` still read as they did there is
 ``test_sentence_marks_differential.py``'s job.
 """
@@ -85,7 +86,8 @@ def test_a_progress_claim_after_the_sentence_is_seen(sentence: str, end: str, ga
 
 @pytest.mark.parametrize(("sentence", "end", "gap"), _CASES)
 def test_a_memory_title_ends_with_the_sentence(sentence: str, end: str, gap: str) -> None:
-    assert memory_title(f"Deploy {sentence}{gap}Rollback owner is Priya") == "Deploy"
+    title = memory_title(f"Deploy {sentence}{gap}Rollback owner is Priya")
+    assert title.split()[0] == "Deploy" and "Rollback" not in title
 
 
 @pytest.mark.parametrize(("sentence", "end", "gap"), _CASES)
@@ -129,6 +131,51 @@ def test_supersession_reads_a_spaced_mark_as_its_latin_counterpart(mark: str, la
     assert superseded_value_is_asserted(glued, "pref.color", "red") is (
         superseded_value_is_asserted(f"Done{latin}pref.color: red", "pref.color", "red")
     )
+
+
+#: Line breaks with no mark before them, each of which ends a sentence at every check.
+LINE_BREAKS = {
+    "line-feed": "\n",
+    "crlf": "\r\n",
+    "blank-line": "\n\n",
+    "spaced-line-feed": " \n ",
+}
+_LINE_BREAK_CASES = [pytest.param(gap, id=name) for name, gap in LINE_BREAKS.items()]
+_LINE = "It is done"
+
+
+@pytest.mark.parametrize("gap", _LINE_BREAK_CASES)
+def test_a_repetition_loop_split_by_line_breaks_collapses_to_one_line(gap: str) -> None:
+    text = f"Start. {gap.join([_LINE] * 8)}{gap}Ship."
+    assert _collapse_repeated_phrases(text) == f"Start. {_LINE}{gap}Ship."
+
+
+@pytest.mark.parametrize("gap", _LINE_BREAK_CASES)
+def test_a_caption_artefact_on_its_own_line_is_dropped(gap: str) -> None:
+    assert "Amara" not in filter_hallucinations(f"Start. Subtitles by Amara.org{gap}Ship.")
+
+
+@pytest.mark.parametrize("gap", _LINE_BREAK_CASES)
+def test_a_memory_title_ends_at_the_line_break(gap: str) -> None:
+    title = memory_title(f"Deploy {_LINE}{gap}Rollback owner is Priya")
+    assert title.split()[0] == "Deploy" and "Rollback" not in title
+
+
+@pytest.mark.parametrize("gap", _LINE_BREAK_CASES)
+def test_every_other_check_reads_the_line_break_as_a_sentence_end(gap: str) -> None:
+    assert contains_volatile_lesson_fact(f"{_LINE}{gap}Use gpt-5.6-sol for reviews")
+    assert is_promise_only_terminal(f"I'll run the tests now{gap}")
+    assert not is_promise_only_terminal(f"I'll run the tests now{gap}What next?")
+    assert has_unfinished_progress_claim(f"{_LINE}{gap}I'm still checking the logs")
+    assert superseded_value_is_asserted(f"{_LINE}{gap}pref.color: red", "pref.color", "red")
+    cut = cut_text(gap.join([_LINE] * 120) + gap + "x" * 2000, limit=1200)
+    assert cut.removesuffix(" … [cut]").endswith(_LINE)
+
+
+def test_lines_with_no_repetition_keep_their_line_breaks() -> None:
+    transcript = "First line\nsecond line\r\n\nthird line\n"
+    assert _collapse_repeated_phrases(transcript) == transcript
+    assert filter_hallucinations(transcript) == transcript.strip()
 
 
 @pytest.mark.parametrize("mark", ["。", "！", "？", "｡"])

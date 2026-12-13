@@ -343,6 +343,34 @@ class TestDecision:
         monkeypatch.setattr(ctx.KiroCrewConfig, "load", classmethod(_broken))
         assert not hook_scope.hook_in_scope(_hook(scope_bot=_BOT_ID), session_key=_WORKER)
 
+    def test_a_failed_bot_lookup_withholds_auto_approval_but_never_fires(
+        self, world, tmp_path, monkeypatch
+    ):
+        from kiro_crew import context as ctx
+
+        def _broken(cls):
+            raise OSError("unreadable")
+
+        monkeypatch.setattr(ctx.KiroCrewConfig, "load", classmethod(_broken))
+        other = Caller("other bot's worker", {"session_key": _OTHER_WORKER})
+        assert hook_scope.gating_scope_of(_OTHER_WORKER) is None
+        # The call asks rather than being auto-approved past a hook nobody could scope.
+        assert asyncio.run(_kas_withhold(tmp_path, monkeypatch, other, {"scope_bot": _BOT_ID}))
+        # Firing keeps the logged miss: one bot's hook never runs in another's chat.
+        assert not hook_scope.hook_in_scope(_hook(scope_bot=_BOT_ID), session_key=_OTHER_WORKER)
+
+    def test_a_failed_project_lookup_withholds_auto_approval_but_never_fires(
+        self, world, tmp_path, monkeypatch
+    ):
+        def _broken(_key):
+            raise OSError("unreadable")
+
+        monkeypatch.setattr(hook_scope, "_project_resolver", _broken)
+        scope = {"scope_folder": str(world.guarded)}
+        plain = Caller("plain chat", {"session_key": _PLAIN})
+        assert asyncio.run(_kas_withhold(tmp_path, monkeypatch, plain, scope))
+        assert not hook_scope.hook_in_scope(_hook(**scope), session_key=_BOT_CHAT)
+
     def test_a_deleted_bot_matches_nothing(self, world):
         del world.cfg.agents["ray"]
         assert not hook_scope.hook_in_scope(_hook(scope_bot=_BOT_ID), session_key=_WORKER)

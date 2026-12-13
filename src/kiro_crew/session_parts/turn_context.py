@@ -54,6 +54,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from kiro_crew import session_compaction_mark
+from kiro_crew.computer_use.index import forget_shown
 from kiro_crew.config.loader import AUTOCOMPACT_PCT_MAX, AUTOCOMPACT_PCT_MIN
 from kiro_crew.session_map import SUPPRESS_REPLAY_FLAG
 from kiro_crew.session_parts.policy import _resolve_compact_wait_secs
@@ -205,6 +206,11 @@ def mark_needs_reinjection(self: SessionManager, key: str) -> None:
 def consume_needs_reinjection(self: SessionManager, key: str) -> bool:
     """Consume a live session's reinjection marker."""
     return self._compaction.consume_needs_reinjection(key)
+
+
+def note_reinjection_landed(self: SessionManager, key: str) -> None:
+    """Clear the persisted reinjection mark once the turn that took it landed."""
+    self._compaction.note_reinjection_landed(key)
 
 
 def remember_agent_spawn_context(self: SessionManager, key: str, texts: list[str]) -> None:
@@ -436,7 +442,14 @@ async def _reset_still_critical(
 async def _fire_compact_callback(
     self: SessionManager, key: str, pct: float, *, success: bool, outcome: str | None = None
 ) -> None:
-    """Delegate compaction callback dispatch."""
+    """Delegate compaction callback dispatch.
+
+    A compaction that gave the session headroom also drops the computer-use tree lines
+    its model was shown, which a compacted conversation may not hold, so the
+    session's next refresh of each window is the whole tree (``refresh_diff``).
+    """
+    if success:
+        forget_shown(key)
     await self._compaction._fire_compact_callback(key, pct, success=success, outcome=outcome)
 
 

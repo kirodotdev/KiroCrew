@@ -422,6 +422,102 @@ def register_logs_parser(sub: _Commands) -> None:
     )
 
 
+def register_grants_parser(sub: _Commands) -> None:
+    """``kirocrew grants``: answer an app's grant request and manage the grants apps
+    hold, from a terminal (``cli_grants``, ``cli_grants_held``)."""
+    from kiro_crew.cli_grants import MEMORY_SETTINGS
+
+    # No flag abbreviations here or on a verb: the deny floor reads these words, and an
+    # accepted ``--po`` for ``--port`` is one more spelling it would have to know.
+    grants = cli_help.add_command(sub, "grants", allow_abbrev=False)
+    grants.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
+    )
+    verbs = grants.add_subparsers(dest="grants_command", metavar="<command>", required=True)
+    listed = verbs.add_parser(
+        "requests", help="List the grant requests that wait for an answer", allow_abbrev=False
+    )
+    listed.add_argument("--json", action="store_true", help="Print JSON instead of a table")
+    shown = verbs.add_parser(
+        "show", help="Show one grant request: who asks, and for what", allow_abbrev=False
+    )
+    shown.add_argument("request_id", help="The request's id (greq_...)")
+    shown.add_argument("--json", action="store_true", help="Print JSON instead of text")
+    approve = verbs.add_parser(
+        "approve",
+        help="Approve one request; asks you to type the code the app shows",
+        description=(
+            "Approve one grant request. It shows the request, then asks you to type the "
+            "code the app shows on its own screen. It needs an interactive terminal and "
+            "does not run from an agent session. With no --scope it gives every scope the "
+            "app asked for except bots:chat; with no --bot it gives no Bot."
+        ),
+        allow_abbrev=False,
+    )
+    approve.add_argument("request_id", help="The request's id (greq_...)")
+    approve.add_argument(
+        "--scope",
+        action="append",
+        metavar="SCOPE",
+        help="Give this scope; repeat it. Named once, only the named scopes are given",
+    )
+    approve.add_argument(
+        "--bot", action="append", metavar="BOT", help="Give this Bot; repeat it (default: none)"
+    )
+    approve.add_argument(
+        "--memory",
+        choices=MEMORY_SETTINGS,
+        help="What a Bot's turn for this app does with the Bot's memory (default: read)",
+    )
+    approve.add_argument(
+        "--no-chat-titles", action="store_true", help="Hide chat titles from the chat list"
+    )
+    approve.add_argument(
+        "--entitlement",
+        action="append",
+        metavar="NAME",
+        help="Give this entitlement; repeat it (default: none)",
+    )
+    deny = verbs.add_parser("deny", help="Deny one request", allow_abbrev=False)
+    deny.add_argument("request_id", help="The request's id (greq_...)")
+    deny.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    held = verbs.add_parser(
+        "list", help="List the grants apps hold: active and paused", allow_abbrev=False
+    )
+    held.add_argument("--status", choices=("active", "paused"), help="List only these grants")
+    held.add_argument("--json", action="store_true", help="Print JSON instead of a table")
+    person = "It needs an interactive terminal and does not run from an agent session."
+    pause = verbs.add_parser(
+        "pause",
+        help="Pause one grant: its credential is refused until you resume it",
+        description=f"Pause one grant. {person}",
+        allow_abbrev=False,
+    )
+    pause.add_argument("grant_id", help="The grant's id (grt_...)")
+    resume = verbs.add_parser(
+        "resume",
+        help="Resume one paused grant; shows it and asks first",
+        description=f"Resume one paused grant. {person} --yes skips only the question.",
+        allow_abbrev=False,
+    )
+    resume.add_argument("grant_id", help="The grant's id (grt_...)")
+    resume.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    revoke = verbs.add_parser(
+        "revoke",
+        help="Revoke one grant for good; shows it and asks first",
+        description=(
+            f"Revoke one grant and every token under it. It cannot be undone. {person} "
+            "--yes skips only the question."
+        ),
+        allow_abbrev=False,
+    )
+    revoke.add_argument("grant_id", help="The grant's id (grt_...)")
+    revoke.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+
+
 def register_token_parser(sub: _Commands) -> None:
     token_parser = cli_help.add_command(sub, "token")
 
@@ -528,8 +624,11 @@ Reads this install's usage store directly; no running gateway is needed.
 Examples:
   kirocrew usage                     # spend per day, last 7 days
   kirocrew usage --by model          # the same window, one row per model
+  kirocrew usage --by effort         # one row per reasoning effort the turns asked for
   kirocrew usage --since 2026-11-01  # from that local day through today
   kirocrew usage --days 1 --json     # today, as one JSON document
+  kirocrew usage --days 30 models    # sub-agent runs per model, credits per clean run
+  kirocrew usage models --by-effort  # the same, one row per model and reasoning effort
 """,
     )
     window = usage_parser.add_mutually_exclusive_group()
@@ -548,12 +647,34 @@ Examples:
     )
     usage_parser.add_argument(
         "--by",
-        choices=("model", "agent", "channel", "session"),
+        choices=("model", "agent", "channel", "session", "effort"),
         default=None,
         help="Group the window's totals by this field instead of by day",
     )
     usage_parser.add_argument(
         "--json", action="store_true", help="Print one JSON document instead of a table"
+    )
+    views = usage_parser.add_subparsers(dest="usage_view", metavar="{models}")
+    models = views.add_parser(
+        "models",
+        help="Sub-agent runs per model: how they ended, credits per clean run, median time",
+        description=(
+            "Sub-agent runs per model over the window: runs, clean, partial and error "
+            "endings, credits, credits per clean run and the median run time."
+        ),
+    )
+    # The window stays on the parent, so --days and --since stay one either-or pair.
+    # SUPPRESS: --json given before the view name keeps its value.
+    models.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print one JSON document instead of a table",
+    )
+    models.add_argument(
+        "--by-effort",
+        action="store_true",
+        help="One row per model and reasoning effort instead of one per model",
     )
 
 

@@ -325,12 +325,22 @@ it as a user alias. A `gh` verb outside gh's list is not refused yet. The repo's
 `is_sensitive_bash_command` does not cover this — it allows `gh pr merge`.
 
 **What that leaves un-confined, stated plainly.** The denylist gates the command a request
-ASKS for, not what that command then does, so it is a first barrier and not a boundary:
+ASKS for, not what that command then does, so it is a first barrier and not a boundary. It
+reads the wrappers it knows, including `script -c` and every unique prefix of `script
+--command` (`--comm=`, `--c`), but a nested interpreter (`python3 -c`, a script file), a
+command name held in a variable (`G=gh; $G …`) or `find -exec` still runs a denied command
+past it. Those are known bypasses, not gaps to close here:
 
-* **Credentials ARE confined.** Under `sandboxed_spawn_argv(mode="strict")` a NESTED process
+* **Credentials are confined only on the subprocess fallback.** Under
+  `sandboxed_spawn_argv(mode="strict")` (the `AgentRunner` fallback) a NESTED process
   sees `~/.aws`, `~/.config/gh` and `~/.docker` as empty on a host where they are populated,
   and `~/.ssh` exposes only `known_hosts` (host-key verification needs it) while `id_rsa` and
   `*.key` stay hidden. A nested `gh auth status` reports "not logged into any GitHub hosts".
+  Nothing selects that fallback. The runner runs through `SessionAgentRunner` and is
+  built only under an effective `strict` sandbox or with `acceptUnsandboxedAgentRisk`
+  (D-137). A watcher also runs through `SessionAgentRunner`, needs `gh` to read PR state,
+  and gets the owner's sandbox tier; on the default `standard` tier `~/.config/gh` is
+  visible to it, which `watcherAcceptEgressRisk` acknowledges.
 * **Network egress is NOT confined.** The sandbox never enters a network namespace —
   `CLONE_NEWNET` appears nowhere in `sandbox.py`, and its own docstring explains that agentic
   commands need reachable networking. `curl`/`wget`/`nc` are denied, but `python helper.py` is
@@ -1449,12 +1459,17 @@ app's.
 
 **Adopted onto its own repository.** The wheel pins the app (`apps/adoption-pins.json`,
 [app-kit-platform.md § 33](app-kit-platform.md#33-former-built-in-adoption)) at
-`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 36, the level of the
-`permissions.members` grant its `app.json` declares, so a host whose record is builtin-owned
+`KiroCrewCaptain/kirocrew-app-auto-improvement` with `minAppSdkLevel` 71, the floor the
+pinned tree itself declares, so a host whose record is builtin-owned
 swaps it in place onto that tree at a restart, keeping `data/`, `.app_secret`, the
 approved grants and `enabled`; the rail keeps `/auto-improvement` and the `Brain` glyph.
-The repository's `app.json` declares the same `permissions`, `agents` and `skills` as the
-wheel copy, and its one MCP server keeps its name and `autoApprove` list, launched by
+The pinned tree's `app.json` declares the same `skills` and `permissions` as the wheel
+copy, `permissions.agentTurns` and `permissions.unattended` included, and the wheel
+copy's four `agents` plus a fifth, the `pr-fixer` agent, which the wheel copy lacks.
+A built-in's start stores the `unattended` grant held: it keeps
+only an entry the owner already approved on the app's page
+(`manager_builtins.builtin_approved_grants`), so declaring it grants nothing by itself.
+The tree's one MCP server keeps its name and `autoApprove` list, launched by
 `python3` from a launcher file in the adopted tree instead of `-m` on the wheel package
 (the stdio shape § 33 carries). A fix to the app lands in that repository first; a change
 to the wheel copy needs its `App repo:` line.

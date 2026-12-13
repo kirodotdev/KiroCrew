@@ -23,7 +23,13 @@ import aiohttp
 from aiohttp import web
 
 from kiro_crew import __version__ as _local_version
-from kiro_crew import platform_compat, release_channel, update_next_start, update_restart_ready
+from kiro_crew import (
+    platform_compat,
+    release_channel,
+    update_next_start,
+    update_overnight,
+    update_restart_ready,
+)
 from kiro_crew.changelog import base_version, release_of_build
 from kiro_crew.config.loader import (  # noqa: F401 - overlay_pins: the updates facade serves it
     KiroCrewConfig,
@@ -343,7 +349,7 @@ async def _update_check_response(*, manual: bool) -> web.Response:
     # Offloaded for the same reason as every other config read in the update
     # handlers: the data home can be network-backed.
     cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    pin = await asyncio.to_thread(overlay_pin, "auto_update")
+    pin = await asyncio.to_thread(overlay_pin, "overnight_update")
     next_start = await asyncio.to_thread(update_next_start.status_fields)
     return web.json_response(
         {
@@ -363,7 +369,9 @@ async def _update_check_response(*, manual: bool) -> web.Response:
                 str(info.get("latest_version") or ""),
                 str(info.get("channel") or ""),
             ),
-            "auto_update": cfg.auto_update,
+            "overnight_update": cfg.overnight_update,
+            # When the next night's update runs, and in which zone, for the switch's line.
+            **(await asyncio.to_thread(update_overnight.status_fields)),
             # Whether config.local.json pins it, and whose entry it is, so the
             # panel can explain a switch that snaps back: this endpoint's writer
             # updates the base file, which the overlay deep-merges over.

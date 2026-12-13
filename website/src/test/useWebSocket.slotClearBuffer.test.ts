@@ -16,6 +16,7 @@ import { store as globalStore } from '../store'
 import { setActiveSlot, clearSlotState, loadOlderMessages } from '../store/chatSlice'
 import { api } from '../api/client'
 import { landResume } from './resumeLanded'
+import { promptHistoryQueryKey } from '../components/useSentPromptHistory'
 
 vi.mock('../api/client', () => ({
   api: {
@@ -185,6 +186,24 @@ describe('useWebSocket slot_clear drops buffered chunks', () => {
 
     expect(globalStore.getState().chat.messages.some(m => m.content?.startsWith('row '))).toBe(false)
     expect(globalStore.getState().chat.slotHasMore).toBe(false)
+  })
+
+  it('a prompt-history read still in flight when slot_clear lands does not refill the emptied cache', async () => {
+    const { ws } = mount()
+    seedStore()
+    let release = () => {}
+    const read = queryClient.fetchQuery({
+      queryKey: promptHistoryQueryKey('slot-1'),
+      queryFn: () => new Promise<{ prompts: { text: string }[] }>(resolve => {
+        release = () => resolve({ prompts: [{ text: 'cleared prompt' }] })
+      }),
+    }).catch(() => undefined)
+
+    act(() => { ws.simulateMessage(slotClear('slot-1')) })
+    release()
+    await read
+
+    expect(queryClient.getQueryData(promptHistoryQueryKey('slot-1'))).toEqual({ prompts: [] })
   })
 
   it('streaming resumes normally after a slot_clear', () => {

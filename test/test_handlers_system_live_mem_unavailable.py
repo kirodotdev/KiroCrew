@@ -284,20 +284,19 @@ class TestOtherPlatformsSameBlock:
         assert records[0].exc_info is not None
         assert records[0].exc_info[1] is exc
 
-    def test_darwin_vm_stat_failure_publishes_no_total_either(
+    def test_darwin_available_probe_failure_publishes_no_total_either(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """sysctl answers, then vm_stat fails: the live total must not land in
-        the payload beside a log line saying the live figures are unavailable,
-        so the darwin branch may assign it only after both reads succeed."""
-        exc = subprocess.CalledProcessError(1, ["vm_stat"])
+        """sysctl answers, then the available probe fails: the live total must
+        not land in the payload beside a log line saying the live figures are
+        unavailable, so the darwin branch may assign it only after both reads
+        succeed."""
+        from kiro_crew import subagent
 
         def _check_output(cmd, *args, **kwargs):  # type: ignore[no-untyped-def]
             if cmd == [handlers_system._SYSCTL, "-n", "hw.memsize"]:
                 return b"68719476736\n"  # 64 GiB
-            if cmd == [handlers_system._VM_STAT]:
-                raise exc
-            raise AssertionError(f"unexpected subprocess in the memory block: {cmd!r}")
+            return b"%CPU\n0.0\n"  # the CPU block's ps, after the memory block
 
         with (
             caplog.at_level(logging.DEBUG, logger=handlers_system.logger.name),
@@ -306,11 +305,12 @@ class TestOtherPlatformsSameBlock:
             patch.object(handlers_system, "_system_cpu_pct_from_proc_stat", return_value=5.0),
             patch.object(handlers_system.subprocess, "check_output", side_effect=_check_output),
             patch.object(handlers_system, "_local_ip", return_value="127.0.0.1"),
+            patch.object(subagent, "_macos_available_memory_gb", return_value=-1.0),
         ):
             data = handlers_system._collect_system_metrics()
         for key in _MEM_KEYS:
             assert key not in data, (key, data.get(key))
         records = _probe_records(caplog)
         assert len(records) == 1
-        assert records[0].exc_info is not None
-        assert records[0].exc_info[1] is exc
+        assert records[0].levelno == logging.WARNING
+        assert "Mach available-memory probe returned nothing" in records[0].getMessage()

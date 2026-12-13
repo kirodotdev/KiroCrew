@@ -87,7 +87,8 @@ export function WarmCapSetting() {
         onDecrement={() => put(shown - 1)}
         decrementDisabled={shown <= WARM_CAP_MIN}
         disabled={save.isPending || unread}
-        configKey={CAP_KEY}
+        // A literal: the settings registry reads only literal props.
+        configKey="instances.warm_set_cap"
       />
       {readError && (
         // No hand-off: this sits in Settings → Remote Crew, whose Add Crew

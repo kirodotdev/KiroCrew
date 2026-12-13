@@ -222,14 +222,52 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``validation_parts.input_bounds``, builds its model-pin pattern at import from the
 #: sentence-end marks in ``kiro_crew.sentence_marks``, so that one small module loads too.
 #: The pattern is compiled at import, so the import cannot move behind the list.
+#: Raised by 1 for ``mcp-core`` (525 to 526): the lesson tier names live in the leaf
+#: ``kiro_crew.lesson_tiers``, which ``validation_parts.input_bounds`` reads so a relayed list
+#: loads none of the lesson-validation chain. ``lesson_validation`` imports the leaf, so the
+#: module count rose by that one file and nothing new loads. The other servers had room.
+#: Raised by 1 for ``mcp-core`` (526 to 527): ``ComputerUseConfig`` and its parse live in
+#: the new owner ``kiro_crew.config.sections_computer_use`` instead of
+#: ``config.integration_sections``, which the config facade imports with the other
+#: sections; the module count rose by that one file and nothing new loads. The other
+#: servers had room.
+#: Raised by 1 for ``mcp-core`` (527 to 528): the ssh floor's nested readings take their
+#: words as written from the new owner ``security.argv_floor_ssh_written``
+#: (``security.argv_floor_ssh`` sits at the line-cap target), which the facade imports with
+#: the rest of its owners; the module count rose by that one file and nothing new loads. The
+#: other servers had room.
+#: Raised by 1 for ``mcp-core`` (528 to 529): ``kiro_crew.apps.manifest_guide_targets``, the
+#: owner of the manifest's ``contributes.guideTargets`` block, which ``manifest_contributes``
+#: imports beside the other block owners; it imports nothing of the package.
+#: Raised by 1 for ``mcp-core`` (529 to 530): the Python inert-body classifier the heredoc
+#: data view asks lives in the new owner ``security.argv_floor_self_python``
+#: (``security.argv_floor_self`` sits at the line cap), which ``argv_floor_self`` imports;
+#: the module count rose by that one file, which imports only ``ast``. The other servers had
+#: room.
+#: Raised by 1 for ``mcp-core`` (530 to 531): the per-verb CLI subcommand floor predicates
+#: live in the new owner ``security.argv_floor_self_subcommand`` (``security.argv_floor_self``
+#: sits at the line cap), which the facade imports with the rest of its owners; the module
+#: count rose by that one file and nothing new loads. ``mcp-dashboard`` loads the same
+#: facade and had no room left, so it rose by the same one file (384 to 385). The other
+#: servers had room.
+#: Raised by 1 for ``mcp-core`` (531 to 532) and ``mcp-dashboard`` (385 to 386): the
+#: credential plan's NFKC and joined readings live in the new owner
+#: ``security.redaction_structured.readings``, which ``redaction_structured.compat`` imports;
+#: the module count rose by that one file, which imports only ``string``, ``unicodedata`` and
+#: ``kiro_crew.default_ignorable``. The other servers had room.
+#: Raised by 2 for every server: ``computer_use.types`` imports its tool vocabulary and its
+#: cursor motion numbers from the new owners ``computer_use.types_tools`` and
+#: ``computer_use.types_cursor_motion`` (``types`` sat at the line-cap target) and re-exports
+#: them; the module count rose by those two files, which import nothing of the package, and
+#: nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 525,
-    "mcp-cron": 387,
-    "mcp-guide": 381,
-    "mcp-mate": 385,
-    "mcp-work": 382,
-    "mcp-panel": 457,
-    "mcp-dashboard": 384,
+    "mcp-core": 534,
+    "mcp-cron": 389,
+    "mcp-guide": 383,
+    "mcp-mate": 387,
+    "mcp-work": 384,
+    "mcp-panel": 459,
+    "mcp-dashboard": 388,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -412,6 +450,7 @@ def test_the_live_hint_readers_are_inside_cores_budget(
 #: Lowered by 180 for ``mcp-cron`` (305 loaded): the cron engine, the script runner, the
 #: trigger client and the hook graph load on a tool's first call, not with the handlers.
 HANDLER_MODULE_CEILING = {
+    "mcp-computer": 320,
     "mcp-cron": 320,
     "mcp-crew-log": 320,
     "mcp-debug": 320,
@@ -437,6 +476,16 @@ FORBIDDEN_IN_A_SMALL_HANDLER["mcp-cron"] = (
     "kiro_crew.cron_script",
     "kiro_crew.cron_trigger",
     "kiro_crew.hooks",
+)
+
+#: ``mcp-computer`` starts only while Computer Use is on, once per session and sub-agent.
+#: It reads the gateway client and the session-key check from the ``mcp_core_parts`` owners,
+#: so the conversation store and the hook graph stay unloaded.
+FORBIDDEN_IN_A_SMALL_HANDLER["mcp-computer"] = (
+    "kiro_crew.history",
+    "kiro_crew.hooks",
+    "pysqlite3",
+    "sqlite3",
 )
 
 _HANDLER_PROBE = f"""

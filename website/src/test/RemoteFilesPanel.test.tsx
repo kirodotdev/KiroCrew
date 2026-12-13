@@ -299,26 +299,6 @@ describe('RemoteFilesPanel', () => {
     expect(screen.getByRole('button', { name: /Ask the agent/ })).toBeInTheDocument()
   })
 
-  it('shows a refused cloud browse as an error with the hand-off, and no refresh, tree, viewer or terminal', async () => {
-    const list = vi.spyOn(api, 'chatSlotEnvironmentList').mockRejectedValue(
-      new ApiError(409, 'cloud', JSON.stringify({ error: 'cloud', code: 'cloud_sandbox' })),
-    )
-    wrap(<RemoteFilesPanel slot="chat-1" name="Kiro Cloud" workdir="" onOpenTerminal={() => {}} />)
-    // A rejected request is an error (errors-use-error-notice); only a recorded
-    // cloud placement is the neutral notice. Placement -> browser -> listing chain.
-    const notice = await screen.findByRole('alert', {}, { timeout: CHAINED_LISTING_TIMEOUT_MS })
-    // Its own sentence says what failed, so it never reads as the neutral notice.
-    expect(notice).toHaveTextContent("Couldn't open this chat's files")
-    expect(notice).not.toHaveTextContent('This chat runs in a Kiro Cloud Sessions sandbox')
-    expect(within(notice).getByRole('button', { name: /Ask the agent/ })).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
-    expect(screen.queryByText(/Select a file to view it/)).toBeNull()
-    expect(screen.queryByRole('tree')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Open a terminal in this workspace' })).toBeNull()
-    // The panel and the root tree share one listing request.
-    expect(list).toHaveBeenCalledTimes(1)
-  })
-
   it('keeps a real listing failure as an error with the hand-off', async () => {
     vi.spyOn(api, 'chatSlotEnvironmentList').mockRejectedValue(new ApiError(500, 'boom', '{}'))
     wrap(<RemoteFilesPanel slot="chat-1" name="Coder MicroVM" workdir="/workspace/w" />)
@@ -1229,52 +1209,15 @@ describe('RemoteGitPanel', () => {
   })
 })
 
-describe('recorded cloud placement', () => {
-  it('shows neutral info and makes no browse requests for files', async () => {
-    vi.mocked(api.chatSlotEnvironment).mockResolvedValue({ profile: 'removed-cloud', provider: 'kiro_cloud', profiles: [] })
-    const list = vi.spyOn(api, 'chatSlotEnvironmentList')
-    const read = vi.spyOn(api, 'chatSlotEnvironmentRead')
-    wrap(<RemoteFilesPanel slot="chat-1" name="Kiro Cloud" workdir="" onOpenTerminal={() => {}} />)
-    const notice = await screen.findByRole('status')
-    expect(notice).toHaveAttribute('data-tone', 'info')
-    expect(notice).toHaveTextContent('This chat runs in a Kiro Cloud Sessions sandbox')
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(screen.queryByRole('tree')).toBeNull()
-    expect(screen.queryByRole('button', { name: /terminal/i })).toBeNull()
-    expect(list).not.toHaveBeenCalled()
-    expect(read).not.toHaveBeenCalled()
-  })
-
+describe('placement', () => {
   it('waits for placement before mounting files browse', async () => {
     let finish!: (v: Awaited<ReturnType<typeof api.chatSlotEnvironment>>) => void
     vi.mocked(api.chatSlotEnvironment).mockReturnValue(new Promise(resolve => { finish = resolve }))
     const list = vi.spyOn(api, 'chatSlotEnvironmentList')
-    wrap(<RemoteFilesPanel slot="chat-1" name="Cloud" workdir="" />)
+    wrap(<RemoteFilesPanel slot="chat-1" name="Coder" workdir="/workspace/w" />)
     expect(await screen.findByText('Loading…')).toHaveAttribute('aria-busy', 'true')
     expect(list).not.toHaveBeenCalled()
-    await act(async () => finish({ profile: 'cloud', provider: 'kiro_cloud', profiles: [] }))
-    await screen.findByRole('status')
-    expect(list).not.toHaveBeenCalled()
-  })
-
-  it('re-reads a stale placement after a cloud refusal and settles on the neutral notice', async () => {
-    const placement = vi.mocked(api.chatSlotEnvironment)
-      .mockResolvedValueOnce({ profile: 'dev', provider: 'coder', profiles: [{ id: 'dev', name: 'Coder', provider: 'coder', workdir: '/workspace/w' }] })
-      .mockResolvedValue({ profile: 'cloud', provider: 'kiro_cloud', profiles: [] })
-    vi.spyOn(api, 'chatSlotEnvironmentList').mockRejectedValue(
-      new ApiError(409, 'cloud', JSON.stringify({ error: 'cloud', code: 'cloud_sandbox' })),
-    )
-    wrap(<RemoteFilesPanel slot="chat-1" name="Coder" workdir="/workspace/w" />)
-    // Placement (coder) -> browser -> listing refused -> placement re-read
-    // (kiro_cloud) -> wrapper swaps to the neutral notice: three awaited requests.
-    const notice = await screen.findByRole('status', {}, { timeout: STALE_PLACEMENT_TIMEOUT_MS })
-    expect(notice).toHaveAttribute('data-tone', 'info')
-    expect(notice).toHaveTextContent('This chat runs in a Kiro Cloud Sessions sandbox')
-    expect(screen.queryByRole('alert')).toBeNull()
-    expect(placement).toHaveBeenCalledTimes(2)
+    await act(async () => finish({ profile: 'dev', provider: 'coder', profiles: [{ id: 'dev', name: 'Coder', provider: 'coder', workdir: '/workspace/w' }] }))
+    await waitFor(() => expect(list).toHaveBeenCalled())
   })
 })
-
-/** Placement read, browser listing refusal, then the placement re-read the
- * refusal triggers: three awaited requests before the neutral notice renders. */
-const STALE_PLACEMENT_TIMEOUT_MS = 5_000

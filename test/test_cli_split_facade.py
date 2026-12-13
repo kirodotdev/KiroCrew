@@ -35,6 +35,7 @@ import pytest
 import source_corpus
 import test_campaign_facades_base_public_names as base_names
 
+from kiro_crew import cli_knowledge  # noqa: F401 -- the lazy owner, read by the family checks
 from kiro_crew import _facade_mirror, cli, cli_parser_admin, cli_parser_agent, cli_parser_gateway
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_cli_split_facade")

@@ -183,7 +183,8 @@ renders all three on every bind reply. A `session_create`
 (`POST /api/session-control/create`, not a dry run) is a dispatch too and runs
 the same `ensure_patrol` on its caller, with the same fields on its reply. A
 caller that holds no work ledger gets nothing armed (`no-ledger`): the watch
-would read nothing and fire on its timer, so the reply says what fits instead. A
+would read nothing and fire on its timer, so the reply says what fits instead;
+over a loop a person stopped it answers `user-stopped` with the kept-stop note. A
 crew caller is still refused: neither route can tell the session's own turn
 from a cron, app or sub-agent turn on the same session key, and the only path
 that can (`session_directive_apply`, through `DIRECTIVE_TOOLS` and
@@ -204,31 +205,51 @@ read included -- a loop watching something else reads no ledger, so it does not
 count. The Crew page board does not show the flag yet.
 
 A `work-ledger` watch has its own quiet floor while no worker has reported.
-Every gated loop is delivered anyway after `_MAX_QUIET_STREAK` (10) quiet
+Every other gated loop is delivered anyway after `_MAX_QUIET_STREAK` (10) quiet
 ticks. For this kind that turn is the goal-conductor skill's active check of
 each open item ("A wake with no news is a check"), so the idle floor equals the
-shipped one. The probe publishes `WorkLedgerProbe.revision`,
+shipped one, and a code check below answers most of it before the turn is
+spent. The probe publishes `WorkLedgerProbe.revision`,
 a digest of each item's worker-owned report fields (`last_report_at`,
 `status`, `summary`; `no-reports` for a board read with none yet). The conductor's own writes -- a verdict, a new item -- do not
 move it, though they still move the kernel epoch. The gate keeps it on the
 monitor as `ledger_revision`, and every delivered turn copies it to
 `ledger_delivered_revision`. While the two match, the floor is
 `_IDLE_LEDGER_QUIET_FLOOR` (10) ticks, about hourly at the 300 s patrol
-interval, and it still delivers there, which also bounds a stall the probe's
-rate limit folded forward without waking. A new worker report keeps the
-shipped floor. Report and stall
+interval. A new worker report keeps the shipped floor.
+At either floor a code check runs before the turn is spent
+(`patrol_floor._floor_check_is_quiet`: `work_ledger.floor_facts` reads the
+facts off the event loop, `ledger_floor_check.decide` judges them). It wakes on
+a worker report since the last delivered turn, an open item that is stale,
+orphaned, pending-overdue, has an undelivered report or is past its
+`budget: <N>m`, a worker that owes the next move and is neither running nor
+looping, a `done` item whose worker holds no loop that can fire, and on any
+doubt: a read error, no open item, no recorded budget. A wake delivers the
+floor turn. Quiet spends no turn and restarts the streak, so the check runs
+again one floor later. A stall the probe's rate limit folded forward is still
+caught there, because the check computes `stale` fresh from the ledger. A hard
+backstop (`patrol_floor._patrol_backstop`, `_PATROL_BACKSTOP_SECS`, 2 h) bounds
+a wrong quiet: on any quiet tick, once 2 h pass since the loop's persisted
+`last_fire_ts` (else its `created_ts`), the tick delivers without consulting the
+check. A missing or future stamp skips the check, so the floor delivers as it
+did without one. Report and stall
 wakes are untouched: they are `WAKE` verdicts and never reach the floor branch.
 One tick charges at most `irq._MAX_LIST` (8) wakes, as many as the kernel names
 in one wake body; the rest stay uncharged, and the next ticks name them in order.
 A deferred report whose event leaves the item's last `_EVENT_TAIL` events before
-then is bounded, like a stall the rate limit folded forward, by the delivered
-quiet-floor turn.
+then has still moved the revision, so the next floor check wakes on it.
 The idle floor never applies while the loop's recent turns failed to start or
 errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
 `_REVIEW_WAIT_QUIET_FLOOR` (40) ticks while its whole reading only waits on a reviewer: open, not a
 draft, `MERGEABLE`, every check finished with none failed, and
-`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). A mergeability GitHub is still
+`REVIEW_REQUIRED`, or an empty review decision with merge state `BLOCKED`, which
+is what a branch rule requiring no approving review count reports while the merge
+waits on a maintainer (`gate._pr_waits_only_on_review`). That reading cannot tell a
+reviewer wait from a `BLOCKED` the owner could clear, and the longer floor is
+accepted for both. A board read whole whose passed list is longer than the
+reading keeps (only the `checks:incomplete` marker in `unknown`) still counts as
+every check finished. A mergeability GitHub is still
 computing (`UNKNOWN`) reads as its last settled value there, as in the reading
 digest, so a recompute does not cut the wait short. An unchanged reading then
 still skips the judge, because `_unchanged_reading_skips_judge` compares the
@@ -242,7 +263,9 @@ the worker's previous report raises no wake even across the conductor's own
 writes (a `decision`, a `verdict`, an `ask`; `ledger_wake.repeats_wait`): the
 same status, the same `reason` as the cause last delivered for the item
 (`ledger_wake.cause_token`, kept in the seen set), and for a `question` the same
-summary. A new reason or a re-worded question is news. A `done` repeat is
+summary. A new reason or a re-worded question is news. The worker's previous report is
+looked for after the item's newest `bind` only, so a new worker's first wait
+wakes the conductor even when the released worker before it said the same. A `done` repeat is
 suppressed only back to back; every `reply` is a new ask and wakes.
 
 The work-ledger probe is the one kernel-path probe that wakes once per token for
@@ -1254,6 +1277,9 @@ otherwise readable subject goes through the same kind gate in
 `_supplemental_provider_error_decision`: only `TRANSIENT` and `RATE_LIMITED` are
 retried, under the same `max_provider_errors` budget, and every other kind stops
 the watch at once rather than spending the budget on a failure that cannot heal.
+Such a stop is filed as `provider_<kind>` (`monitor_supplemental_stop_reason`), the
+code a failed primary read of that kind is filed as, not under the subject's own
+classification such as `checks_incomplete`.
 
 **A skip is a third outcome, and it reaches three places.** A shared `github:api`
 cooldown makes a probe return WITHOUT calling the API, and it borrows the shape of a
@@ -1402,7 +1428,8 @@ would go to the hours-long deadline and lose a conductor's replay, so a loop
 whose replay has not ticked yet is listed in `AutoNudgeService._boot_replays` and
 `_arm_from_deadline` re-arms it at delay zero instead, whichever path re-arms it
 (a turn's end, a settings update, a reconciler rescue); the first tick that
-starts drops it. An overdue loop re-armed after a
+starts drops it, and so do a pause, a removal and the service stopping, so a revive
+starts a fresh countdown. An overdue loop re-armed after a
 turn is overdue again and fires on the overdue beat. A host short of memory
 otherwise starts every woken session and its MCP servers in the same few seconds
 and crash-loops.

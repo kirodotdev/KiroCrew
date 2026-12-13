@@ -2,7 +2,8 @@
 provenance, consume veto, allowances and clocks), the Stop signal it reads live, the session's
 Stop count, the directive provenance a channel steer can narrow and the start priority of its
 cold start (``_turn_start_priority``); and the hand-back of what the turn held on its slot
-when it ends (``_turn_release_handles``: the live handles and the batch latch;
+when it ends (``_turn_release_handles``: the live handles, the batch latch and the state
+of a retry cycle that ends with the turn;
 ``_turn_flush_file_changes``: the file changes)."""
 
 from __future__ import annotations
@@ -14,9 +15,11 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
+from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT, row_mid
+from kiro_crew.history_schema import first_run_provenance_marks
 from kiro_crew.llm_helpers import _NO_PRIOR_STATS
 from kiro_crew.metrics.usage_attrs import set_current_trigger, trigger_for_dashboard_turn
 from kiro_crew.security import StreamRedactor
@@ -41,12 +44,14 @@ if TYPE_CHECKING:
         _retain_terminal_native,
     )
     from kiro_crew.dashboard.chat_turn.queue_cycle import _send_chat_done
+    from kiro_crew.dashboard.chat_turn.queue_drain import _RECOVERY_TURN_META_KEY
     from kiro_crew.dashboard.chat_turn.recovery import (
         _rearm_turn_episode,
         _refresh_genuine_turn_allowances,
         _replay_vetoed_at_consume,
         _session_stop_generation_for,
     )
+    from kiro_crew.dashboard.chat_turn.regenerate_swap import owned_regenerate_target
     from kiro_crew.dashboard.chat_turn.segment_flush import _reset_segment_copy
     from kiro_crew.dashboard.chat_turn.steer_queue import _mark_held_steers_possibly_delivered
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
@@ -75,6 +80,29 @@ def _directive_producer_is_channel(turn) -> bool:
     _directive_channel_origin = turn._directive_channel_origin
     slot = turn.slot
     return _directive_channel_origin or getattr(slot, "_turn_channel_narrowed", False) is True
+
+
+def _directive_reply_optional(turn) -> bool:
+    """Nobody is owed this turn's reply, so ``nothing_to_do`` may end it.
+
+    A turn that mirrors only its reply was opened by a Heartbeat wake or by a Slack
+    thread reply that names the bot nowhere (``route_linked_thread``). A message a
+    person steered into it since is one they may be waiting on, so it owes a reply:
+    a channel message from its admission, a dashboard one once the session took it in.
+    """
+    steered = (
+        getattr(turn.slot, "_turn_channel_narrowed", False) is True or turn._person_steered_turn
+    )
+    return bool(turn._mirror_reply_only) and not steered
+
+
+def _directive_reply_owed(turn) -> bool:
+    """Someone pressed Regenerate for this turn's reply, so it may not end quietly.
+
+    A recovery attempt that took over the Regenerate's target (``carry_regenerate_target``)
+    is the same Regenerate, though it carries no regenerate hint of its own.
+    """
+    return bool(turn.regenerate_hint) or owned_regenerate_target(turn.slot) is not None
 
 
 def _stop_pressed(turn) -> bool:
@@ -109,6 +137,33 @@ def _stop_pressed(turn) -> bool:
     )
 
 
+def _record_withheld_person_authority(turn, row: Any) -> None:
+    """Mark *row* when this, its first run, is not a turn the person sent here.
+
+    Regenerate re-runs the row later from a request that says nothing about who
+    sent it, and the row's other marks do not name every producer whose turn is not
+    the person's (an app's one-message request, a peer session's send, an App SDK
+    send, a queue card a restart handed back, a message typed in a linked channel,
+    which runs narrowed as the channel's turn whoever typed it). So the run records
+    it on the row, and the Regenerate never runs it as the person's own turn. A
+    channel's text also records that it came through the channel, so the
+    Regenerate keeps every limit a channel turn has. A Regenerate's own run never
+    records either: it is not the row's first run.
+    """
+    if not isinstance(row, dict) or turn.regenerate_hint:
+        return
+    marks = first_run_provenance_marks(
+        person_sent=bool(turn._directive_user_origin),
+        channel_origin=bool(turn._directive_channel_origin),
+    )
+    if not marks:
+        return
+    meta = row.setdefault("meta", {})
+    if any(meta.get(mark) is not True for mark in marks):
+        meta.update(marks)
+        turn.slot._dirty = True
+
+
 async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     """Open the turn: its identity, provenance, consume veto, allowances and clocks."""
     from kiro_crew.dashboard import gateway_notice as gn
@@ -130,6 +185,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     state = turn.state
     turn_exit = turn.turn_exit
     turn_exit.depth = _prompt_depth
+    turn_exit.monitor_wake = turn.monitor_completion is not None
     # Who caused this turn, for the session ledger. Bound COMPLETELY here, before
     # anything that can fail: ``_queue_recovery`` stamps this value, and the
     # handlers that call it also serve failures raised during pre-turn setup --
@@ -160,6 +216,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         if turn._sound_automation is not None
         else _crew_log_actor in TURN_SOUND_AUTOMATION_ACTORS
     )
+    turn._turn_is_automation = _turn_is_automation
     slot._run_automation_started = (
         getattr(slot, "_run_automation_started", True) and _turn_is_automation
     )
@@ -349,6 +406,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Who started this turn, for the approvals, questions and lesson writes
         # it raises (``decisions.running_turn_initiator``).
         slot._turn_row = _current_replay_message
+        _record_withheld_person_authority(turn, _current_replay_message)
 
     session_key = effective_session_key(slot)
     turn.session_key = session_key
@@ -508,10 +566,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # construct was open (see open_construct_at_end). While `assistant_text`
     # still starts with it, the pending segment holds text a cut was held back
     # over, even if the construct has closed since, so a compaction reset must
-    # finalize it rather than clear it. Any reset of the accumulator breaks the
-    # prefix, which retires the marker without each reset site clearing it.
-    _deferred_cut_text = ""
-    turn._deferred_cut_text = _deferred_cut_text
+    # finalize it rather than clear it. The tool-call and approval cut that
+    # saves the pending segment (_cut_segment) clears it: left set, it would
+    # make a compaction reset the text streamed after that cut, which does not
+    # start with it.
+    turn._deferred_cut_text = ""
     # Initialized HERE (not with the other turn-state flags below) because
     # _steer_segment_cut writes it from the steer handler's task, and the turn
     # object must hold it before the cut is published on the slot. Nothing touches it
@@ -554,6 +613,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # (thinking is broadcast-only / ephemeral, but still real-time on the WS).
     _thinkred = StreamRedactor()
     turn._thinkred = _thinkred
+    clear_live_thinking(slot)
 
     # Partial-output guard for transient-5xx retry: flipped True once ANY
     # assistant token streams or a tool call fires this turn. A transient
@@ -760,6 +820,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # call time.
     _seen_tool_identity: dict[str, tuple[str, str]] = {}
     turn._seen_tool_identity = _seen_tool_identity
+    turn._grant_approved_calls = set()
     # Identified call key -> digests of the (title, kind) the SEL last recorded
     # for it, so a tool_call_update that changes neither writes no `refined` row.
     # Keyed like `_failed_write_calls`, so the first-source map bounds the count,
@@ -993,6 +1054,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Same un-landed semantics as _recovering_promise.
     _recovering_infra = False
     turn._recovering_infra = _recovering_infra
+    # Set by _queue_recovery: this turn queued its own retry or continuation, whose
+    # reply still belongs to the item a held section marker closes.
+    turn._queued_own_recovery = False
     # Set when the L1 run for this slot ran out of attempts and the turn was
     # given up. Distinct from _recovering_infra, which also marks the turn
     # un-landed and so suppresses turn settlement, budget resets and
@@ -1015,7 +1079,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     _needs_reinjection = False
     turn._needs_reinjection = _needs_reinjection
     # Set ONLY where the turn is recorded as successful. _turn_settle_debts restores
-    # the re-injection flag when this is still False, which covers every
+    # the re-injection flag when this is still False (and when the copy did not
+    # land on a landed turn, _copy_landed), which covers every
     # non-landing exit — the early `return`s (stale-recover, tool-stall, error
     # re-queue), every `except` arm, and a hard CancelledError — not just the
     # graceful-cancel and empty-re-queue paths that reach the success check.
@@ -1091,7 +1156,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
 
 
 async def _turn_release_handles(turn: _ChatTurn) -> None:
-    """Hand back the turn's hold on its slot: the live handles and the batch latch."""
+    """Hand back the turn's hold on its slot: the live handles, the batch latch and
+    the state of a retry cycle that ends with the turn."""
     _native_card_output = turn._native_card_output
     _native_tracker = turn._native_tracker
     slot = turn.slot
@@ -1134,6 +1200,27 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
         slot._native_subagent_output = {}
     slot._batch_rejected = False
     slot._batch_rejected_cause = ""
+    # A top-level turn ends its retry cycle unless a retry still waits to continue it
+    # (an entry ``_queue_recovery`` queued with a kind, on the queue or among the
+    # reports a Stop holds; a kindless one is a person's message put back), or it is a
+    # turn that did not land and queued nothing (a tool call written as text, a
+    # promise-only notice), whose counters the landed reset keeps too. A cancel reaches
+    # none of the exits that reset the cycle's state, so it is reset here.
+    if (
+        turn._prompt_depth == 0
+        and not (turn._noticed_leak or turn._recovering_promise)
+        and not any(
+            item.get("kind")
+            and isinstance(item.get("meta"), dict)
+            and _RECOVERY_TURN_META_KEY in item["meta"]
+            for item in (*slot._queue, *slot._held_reports)
+        )
+    ):
+        slot._transient_5xx_retries = 0
+        slot._infra_retries = 0
+        slot._turn_retries = {}
+        slot._fallback_candidate_idx = 0
+        slot._fallback_walked = []
     # Stash the hang-attribution snapshot BEFORE dropping the client ref:
     # if this turn was cut by the dashboard ceiling (_bounded_turn), the
     # done-callback (finish_turn_task) runs AFTER _run_chat's finally, when
@@ -1157,6 +1244,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     # Same lifecycle for the segment-cut handle: a late steer must not
     # flush into a finished turn's (already-flushed) locals.
     slot._steer_segment_cut = None
+    slot._notice_segment_cut = None
     slot._compact_command_turn = False
     # Same lifecycle for the child-fidelity opt-in latched at turn start:
     # it is THIS consumer's promise to render the low-fidelity downgrade

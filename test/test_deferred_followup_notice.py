@@ -52,6 +52,11 @@ def _armed(*tool_names: str) -> bool:
         "I'll then circle back with a summary.",
         "I'll report back when it's done. It usually takes about 20 minutes.",
         "I'll post an update here when the canary finishes.",
+        # A colon inside a clock time, a port or a URL is not a lead-in.
+        "I'll check back at 15:00.",
+        "I'll report back at 09:45 with the numbers.",
+        "I'll let you know when localhost:8080 answers.",
+        "I'll report back when http://localhost/health turns green.",
     ),
 )
 def test_deferred_followup_promise_is_detected(text: str) -> None:
@@ -87,6 +92,15 @@ def test_deferred_followup_promise_is_detected(text: str) -> None:
         # A colon lead-in delivers the promised update in the same reply.
         "I'll give you a summary: the build passed and all twelve tests passed.",
         "I'll report back: CI is green on the new head.",
+        "I'll give you an update: 3 tests failed and 9 passed.",
+        "I'll check back at 15:00: the build already passed.",
+        "I'll send you a report: https://ci/runs/1",
+        # A lead-in colon with no space still introduces content.
+        "I'll send you a summary:3 passed",
+        "I'll post a report:/tmp/x",
+        "I'll report back in step 2:3 results",
+        "I'll report back in step 2:3.",
+        "I'll report back:// x",
         # Third person: a monitor that really runs on its own.
         "The monitor will report back when CI finishes.",
     ),

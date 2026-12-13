@@ -681,16 +681,7 @@ def test_windows_filter_is_scoped_to_the_test_root(tmp_path, monkeypatch) -> Non
 # NOT skip when all are present, or the suite stops running everywhere.
 
 _CONTAINER_CONFTEST = (
-    _REPO_ROOT
-    / "src"
-    / "kiro_crew"
-    / "apps"
-    / "builtins"
-    / "aws_control"
-    / "crew"
-    / "runtime"
-    / "container_tests"
-    / "conftest.py"
+    _REPO_ROOT / "src" / "kiro_crew" / "crew_image" / "runtime" / "container_tests" / "conftest.py"
 )
 
 

@@ -448,7 +448,9 @@ class SensitiveAgentSpecPathError(ValueError):
 SensitiveAgentSpecPathError.__module__ = "kiro_crew.agent_discovery"
 
 
-def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
+def read_agent_spec_strict(
+    path: Path, *, operation: str, source: str, as_written: bool = False
+) -> Any:
     """Read one spec through the same hardened gate, keeping the failure class.
 
     :func:`_read_agent_spec` folds every refusal into ``None`` because a
@@ -474,7 +476,8 @@ def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
       is a ``ValueError``), or a document that does not parse.
 
     Returns the parsed document; a non-object is the caller's to reject, as
-    the two forms' parsers leave it.
+    the two forms' parsers leave it. *as_written* is passed to the parser
+    (:func:`kiro_crew.agent_spec_format.parse_agent_spec_text`).
     """
     if path.name.startswith("._"):
         raise ValueError(f"{path} is an AppleDouble sidecar, not an agent spec")
@@ -512,7 +515,7 @@ def read_agent_spec_strict(path: Path, *, operation: str, source: str) -> Any:
         raise ValueError(f"{path}: {exc}") from exc
     except _SpecReadRefused as exc:
         raise OSError(errno.EACCES, "agent spec could not be read", str(path)) from exc
-    return parse_agent_spec_bytes(raw, path)
+    return parse_agent_spec_bytes(raw, path, as_written=as_written)
 
 
 # The fence probe's head: a UTF-8 BOM (3 bytes) plus the longest opening fence
@@ -1001,11 +1004,15 @@ def agent_spec_stems(agents_dir: Path, *, operation: str, source: str) -> list[s
     the stem of each ``*.md`` that PARSES as a spec. A markdown file is a spec
     only when it opens with a frontmatter fence, so a ``README.md`` dropped into
     the directory is not listed as an agent; deciding that takes a read, which
-    goes through :func:`_read_agent_spec` under its guards. Propagates
-    ``OSError`` from the directory walk like the glob it replaces.
+    goes through :func:`_read_agent_spec` under its guards. An AppleDouble
+    sidecar (:func:`apple_double_sidecar`, judged by its bytes) is no spec and
+    takes no name, in either form. Propagates ``OSError`` from the directory
+    walk like the glob it replaces.
     """
     stems: dict[str, None] = {}
     for path in iter_agent_spec_files(agents_dir):
+        if apple_double_sidecar(path):
+            continue
         if is_markdown_spec(path) and (
             _read_agent_spec(path, operation=operation, source=source) is None
         ):

@@ -70,6 +70,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew import verdict_log
 from kiro_crew.acp._dispatch_parts.tool_call_provenance import (
     MAX_ACTIVE_TOOL_CALLS,
     TOOL_CALL_CACHE_MAX_PATH_CHARS,
@@ -1534,7 +1535,7 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
         )
     if reason is None:
         return None
-    from kiro_crew.deny_notice import steer_refusal_notice
+    from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 
     try:
         await steer_refusal_notice(
@@ -1542,6 +1543,8 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
             str(getattr(event, "title", "") or ""),
             reason,
             cause=cause_for(reason),
+            # The reject that follows is reject() below, which sends this reason.
+            reason_sent=bool(host_reject_kwargs(event, reason, cause=cause_for(reason))),
         )
     except asyncio.CancelledError:
         # A cancel here skips the caller's reject, and an unanswered permission
@@ -1605,6 +1608,7 @@ async def reject(
     grant minted for the call, log and audit it as the guard's, and reject it.
     Returns ``False``, what ``approve_tool`` returns for a refusal."""
     from kiro_crew import mediated_request_capability, permission_floor
+    from kiro_crew.deny_notice import host_reject_kwargs
 
     mediated_request_capability.invalidate_for_gate_event(session_key, event)
     logger.warning(
@@ -1613,7 +1617,9 @@ async def reject(
         permission_floor.loggable_reason(reason),
     )
     await asyncio.to_thread(audit_refusal, event, reason, request_id=request_id)
-    await transport.reject_tool(request_id)
+    await transport.reject_tool(
+        request_id, **host_reject_kwargs(event, reason, cause=cause_for(reason))
+    )
     return False
 
 
@@ -1793,11 +1799,12 @@ def withhold_write_auto_approval(
     file whose ``allowedTools`` kiro-cli approves itself, so its writes stay unseen;
     withhold them in the skill view when a kiro-cli host turns the guard on.
     """
+    # Every start projects the agent again: say the verdict once, again on a change.
+    verdict = ("batch guard", agent_id)
     enabled, _extra = guard_settings()
-    if not enabled:
-        return policy, []
     rules = policy.get("rules") if isinstance(policy, dict) else None
-    if not isinstance(rules, list):
+    if not enabled or not isinstance(rules, list):
+        verdict_log.end(logger, verdict)
         return policy, []
     resources = sorted(
         f"{server}/{tool}"
@@ -1805,9 +1812,12 @@ def withhold_write_auto_approval(
         if _auto_approved(rules, f"{server}/{tool}")
     )
     if not resources:
+        verdict_log.end(logger, verdict)
         return policy, []
     refs = [f"@{r}" for r in resources]
-    logger.info(
+    verdict_log.say(
+        logger,
+        verdict,
         "agent %r: not auto-approving %s on this backend -- the batch write guard "
         "is on and judges each such call on its permission request",
         agent_id,

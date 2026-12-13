@@ -11,6 +11,7 @@ that records the verbs; the projection is a stub returning a fixed batch.
 from __future__ import annotations
 
 import copy
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -128,6 +129,32 @@ async def test_a_write_that_changes_nothing_closes_and_loads_nothing(monkeypatch
     provider.reclaim.assert_called()  # type: ignore[attr-defined]
 
 
+@pytest.mark.asyncio
+async def test_a_server_dropped_for_a_missing_program_closes_nothing(monkeypatch) -> None:
+    """An add whose program is not installed: the spec rebuild leaves the server out
+    and records the drop (``mcp_dropped_servers``). The batch is unchanged, so the
+    re-inject keeps the session as it runs; the drop record is not part of the set."""
+    from kiro_crew.acp import mcp_prune
+
+    provider, sent, _batch = _session(monkeypatch)
+    await _reinject(provider)
+    loaded = provider._handle
+    sent.clear()
+    reads: list[int] = []
+
+    def dropped() -> dict[str, dict[str, str]]:
+        reads.append(1)
+        return {"nope-mcp": {"command": "nope-mcp", "reason": "command_not_found"}}
+
+    monkeypatch.setattr(mcp_prune, "load_dropped", dropped)
+
+    await _reinject(provider)
+
+    assert reads, "the load composed with the drop record in place"
+    assert sent == []
+    assert provider._handle is loaded
+
+
 def _add_server(agent: dict) -> None:
     agent["mcpServers"]["extra"] = {"command": "/usr/bin/extra", "args": []}
 
@@ -150,6 +177,69 @@ def _switch_off(agent: dict) -> None:
 
 def _change_grants(agent: dict) -> None:
     agent["allowedTools"] = ["@docs"]
+
+
+#: Main's refusal, word for word: the line a turn gets when its reload fails
+#: before anything is closed.
+_NOT_APPLIED = (
+    "The MCP change could not be applied to this chat yet; "
+    "send again, or restart the session to apply it."
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [_add_server, _remove_server, _change_args, _change_env, _switch_off, _change_grants],
+)
+async def test_a_compose_that_fails_before_the_close_refuses_the_turn(monkeypatch, change) -> None:
+    """The new set was never composed, so nothing shows the change only adds: the turn
+    is refused with main's line, the session is not closed, and the change stays owed.
+    The next reload that works sends the changed set."""
+    from kiro_crew.acp.client import AcpError
+
+    provider, sent, batch = _session(monkeypatch)
+    await _reinject(provider)
+    loaded = provider._handle
+    runtime = provider._runtime
+    sent.clear()
+    loads: list[dict] = []
+    real_send = runtime._send_and_await
+
+    async def send(method: str, params: dict, timeout: float | None = None) -> dict:
+        if method == METHOD_SESSION_LOAD:
+            loads.append(copy.deepcopy(params))
+        return await real_send(method, params, timeout)
+
+    monkeypatch.setattr(runtime, "_send_and_await", send)
+    real_agents = runtime._kas_custom_agents
+    failures = [RuntimeError("compose said no")]
+
+    async def agents(agent: str, **kwargs: object):
+        if failures:
+            raise failures.pop()
+        return await real_agents(agent, **kwargs)
+
+    monkeypatch.setattr(runtime, "_kas_custom_agents", agents)
+    before = json.dumps(batch[0][0], sort_keys=True)
+    change(batch[0][0])
+    assert json.dumps(batch[0][0], sort_keys=True) != before
+
+    provider.mark_mcp_config_changed()
+    with pytest.raises(AcpError) as refused:
+        await provider.apply_pending_mcp_reinjection()
+    assert str(refused.value) == _NOT_APPLIED
+    assert getattr(refused.value, "session_unknown", False) is not True
+    assert sent == []
+    assert provider._handle is loaded
+    assert provider._mcp_reinject_pending is True
+
+    await provider.apply_pending_mcp_reinjection()
+    assert sent == [METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD]
+    assert provider._mcp_reinject_pending is False
+    if change is _remove_server:
+        # No server keyed ``docs`` in what the load sent (its ``@docs`` tool refs may stay).
+        assert '"docs":' not in json.dumps(loads[-1])
 
 
 @pytest.mark.asyncio
@@ -282,11 +372,13 @@ async def test_a_failed_load_after_the_close_reloads_even_an_equal_set(monkeypat
 
     with pytest.raises(AcpError):
         await _reinject(provider)
+    # The failure spent the mark; the next write marks the session again.
+    assert provider._mcp_reinject_pending is False
     with pytest.raises(AcpError):
-        await provider.apply_pending_mcp_reinjection()
+        await _reinject(provider)
 
     assert evicted == [_SID, _SID]
-    assert provider._mcp_reinject_pending is True
+    assert provider._mcp_reinject_pending is False
 
 
 @pytest.mark.asyncio

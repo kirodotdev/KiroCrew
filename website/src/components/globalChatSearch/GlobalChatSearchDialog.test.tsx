@@ -91,6 +91,44 @@ describe('GlobalChatSearchDialog', () => {
     )
   })
 
+  it("marks the spans the gateway sent, not the words that were typed", async () => {
+    mocks.sessionsSearchMessages.mockResolvedValue({
+      results: [{
+        key: 'chat-1-abc',
+        title: 'Flags',
+        hit_count: 2,
+        hits: [
+          { index: 1, role: 'user', ts: '2026-11-01T10:00:00Z', snippet: 'git push --force to main', marks: [[9, 16]] },
+          { index: 2, role: 'user', ts: '2026-11-01T10:00:05Z', snippet: 'wir mögen STRASSE, Straße', marks: [[10, 17], [19, 25]] },
+        ],
+      }],
+    })
+    await openAndType('--force strasse')
+
+    const options = await screen.findAllByRole('option')
+    expect([...options[0].querySelectorAll('mark')].map(m => m.textContent)).toEqual(['--force'])
+    expect([...options[1].querySelectorAll('mark')].map(m => m.textContent)).toEqual(['STRASSE', 'Straße'])
+  })
+
+  it('marks the typed words when the gateway sent no spans, and skips a span it cannot slice', async () => {
+    mocks.sessionsSearchMessages.mockResolvedValue({
+      results: [{
+        key: 'chat-1-abc',
+        title: 'Old gateway',
+        hit_count: 2,
+        hits: [
+          { index: 1, role: 'user', ts: '2026-11-01T10:00:00Z', snippet: 'the retry budget' },
+          { index: 2, role: 'user', ts: '2026-11-01T10:00:05Z', snippet: 'the retry budget', marks: [[40, 50], [4, 9]] },
+        ],
+      }],
+    })
+    await openAndType('budget')
+
+    const options = await screen.findAllByRole('option')
+    expect([...options[0].querySelectorAll('mark')].map(m => m.textContent)).toEqual(['budget'])
+    expect([...options[1].querySelectorAll('mark')].map(m => m.textContent)).toEqual(['retry'])
+  })
+
   it('does not search below the minimum length', async () => {
     await openAndType('r')
 

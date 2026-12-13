@@ -18,12 +18,13 @@ import { i18nT } from '../i18n/t'
 import { fmtRelative, fmtUnit, toDate, type FormatUnit } from '../i18n/format'
 import { cardsApi, CARD_FINISHED_STATUSES, HOOKS_QUERY_KEY, WORKFLOW_DEFINITIONS_QUERY_KEY, type Card, type CardChange } from '../api/cards'
 import { CardChanges, reachNames } from './CardChanges'
-import { cardChanges, cardTitle, FALLBACK_ICON, isToolAccessCard, scopeRepeatsTitle, specFor } from './cardRegistry'
+import { cardChanges, cardTitle, FALLBACK_ICON, scopeRepeatsTitle, specFor } from './cardRegistry'
 import { oneShotRunAt } from './oneShot'
 import { CardRow, UserInputs } from './kindBodies'
 import CardResultLine from './CardResultLine'
 import { runCardPlan, userFields } from './runPlan'
 import { isTerminalProblem, problemFrom, problemText, wantsRefresh, type CardProblem } from './refusals'
+import ConnectionNoSignInNotice, { noSignInOutcome, useCrewSignInRead } from './ConnectionNoSignInNotice'
 import { useCardCorners } from './cardCorners'
 import { useCardAuthor } from './cardAuthor'
 import { ImportNameField, isImportNameEditable } from './ImportNameField'
@@ -140,26 +141,39 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
     }
   }, [waiting, runAt, card.expires_at])
   const timePassed = waiting && runAt !== null && runAt <= now
-  // When the time passes under the person's focus on the button, focus moves
-  // to the control that is still there instead of falling to the page.
+  // A Connect the provider never asked to sign in for: the provider's status
+  // row decides the line, the link and whether Try again can lead anywhere.
+  const noSignInSlug = card.status === 'failed' && card.error?.code === 'mint_no_sign_in_request' && typeof card.params.slug === 'string' ? card.params.slug : null
+  const noSignInRead = useCrewSignInRead(noSignInSlug)
+  const retryUseless = noSignInSlug !== null && !noSignInOutcome(noSignInRead).retry
+  // When the time passes, or the status row takes Try again away, under the
+  // person's focus on the button, focus moves to the control that is still
+  // there instead of falling to the page.
   const footerRef = useRef<HTMLDivElement>(null)
   const applyFocused = useRef(false)
+  const applyGone = timePassed || retryUseless
   useEffect(() => {
-    if (!timePassed || !applyFocused.current) return
+    if (!applyGone || !applyFocused.current) return
     applyFocused.current = false
     const active = document.activeElement
     if (active === null || active === document.body) {
       footerRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
     }
-  }, [timePassed])
+  }, [applyGone])
 
   const fields = userFields(card)
   const finished = CARD_FINISHED_STATUSES.has(card.status) && card.status !== 'failed' && card.status !== 'expired'
   const expired = isCardExpired(card, now)
+  // A step the gateway is still running, for this view or another (a reload, a
+  // remount, a second tab): the card shows it running and offers no press. A
+  // sign-in poll runs only for its request between waits, so a card waiting on
+  // one keeps its Continue steady; a press that meets another view's poll waits
+  // its turn (`runCardPlan`).
+  const stepRunning = card.step_running === true && !card.progress?.waiting
   // An apply this tab is not running that stopped between two writes (a reload,
   // a dropped connection) or while waiting on an approval poll: it continues
   // from the step the gateway expects.
-  const stranded = card.status === 'applying' && running === null && !!card.resume
+  const stranded = card.status === 'applying' && running === null && !stepRunning && !!card.resume
     && (card.resume.step > 0 || !!card.progress?.waiting)
   const busy = running !== null || (card.status === 'applying' && !stranded) || previewing
   // The acknowledgement is required whenever the change grants something the
@@ -345,8 +359,8 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
           card={card}
           spec={spec}
           headingId={headingId}
-          undoing={running === 'undo'}
-          statusText={running === 'undo' ? statusText : ''}
+          undoing={running === 'undo' || stepRunning}
+          statusText={running === 'undo' || stepRunning ? statusText : ''}
           problem={problem ?? (card.error && errorKey !== dismissedError ? { code: card.error.code, message: card.error.message } : null)}
           onUndo={() => void run('undo')}
           onRecover={recover}
@@ -382,15 +396,6 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
             </div>
             <h3 id={headingId} className="m-0 mt-1 min-w-0 text-[14px] font-semibold leading-5 text-text break-words">
               {title}
-              {isToolAccessCard(card) && (
-                // A preview opt-in: the same badge the Profile card's switch wears.
-                <span
-                  className="ml-2 inline-block rounded-md bg-accent/15 px-1.5 py-0.5 align-middle text-[10px] font-medium uppercase tracking-wide text-accent"
-                  data-testid="change-card-preview"
-                >
-                  {i18nT('pages.membersPage.profile_preview_tag')}
-                </span>
-              )}
             </h3>
 
             {lead.length > 0 && (
@@ -489,6 +494,14 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 onStage={stageAsk}
                 actionPlacement="below-on-phone"
               />
+            ) : noSignInSlug !== null && shownProblem?.code === 'mint_no_sign_in_request' ? (
+              <ConnectionNoSignInNotice
+                slug={noSignInSlug}
+                read={noSignInRead}
+                recorded={problemText(shownProblem, { botName: askBot || undefined })}
+                onDismiss={() => setClosedProblem(failureKey)}
+                onStage={stageAsk}
+              />
             ) : (
               // No hand-off: a typed secret may be unsaved here.
               <ErrorNotice
@@ -526,9 +539,7 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 disabled={busy}
                 data-testid="change-card-cancel"
               >
-                {isToolAccessCard(card)
-                  ? i18nT('components.changeCards.tool_access_not_now')
-                  : spec?.decline?.() ?? i18nT('components.changeCards.cancel')}
+                {spec?.decline?.() ?? i18nT('components.changeCards.cancel')}
               </Btn>
             )}
             {(card.status === 'failed' || expired) && (
@@ -541,15 +552,14 @@ export default function ChangeCard({ card, store, refresh, remove }: ChangeCardP
                 {i18nT('components.changeCards.dismiss')}
               </Btn>
             )}
-            {!timePassed && <Btn
+            {!timePassed && !retryUseless && <Btn
               onFocus={() => { applyFocused.current = true }}
               onBlur={e => { if (e.relatedTarget) applyFocused.current = false }}
               // A label naming a long server wraps inside the card, like the value chips.
               primary className="min-h-11 max-w-full px-4 [overflow-wrap:anywhere]" onClick={() => void run('apply')} disabled={!canApply} data-testid="change-card-apply">
-              {running === 'apply' && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
+              {(running === 'apply' || stepRunning) && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}
               {stranded ? i18nT('components.changeCards.continue_apply')
                 : card.status === 'failed' ? i18nT('components.changeCards.retry')
-                : isToolAccessCard(card) ? i18nT('components.changeCards.tool_access_turn_on')
                 : spec?.primary(card) ?? i18nT('components.changeCards.apply_fallback')}
             </Btn>}
           </div>}

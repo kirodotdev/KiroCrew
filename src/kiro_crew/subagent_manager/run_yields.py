@@ -9,8 +9,9 @@ input wait, ``ensure_running_marked`` writes the row ``running`` the waits need,
 phase and count an accepted wait, ``_park_cause`` words why a parked run waits,
 ``_release_dead_runtime_waits`` ends the waits of runs whose own runtime died,
 and ``_stop_recovery_wanted_impl``, ``_taskq_note_stop_recovery_impl``,
-``_stop_recovery_note_db`` and ``_stop_error_text_impl`` decide, note and word a stop. New
-work on a wait inside a run goes here.
+``_stop_recovery_note_db`` and ``_stop_error_text_impl`` decide, note and word a stop, and
+``_shared_reap_echo`` tells a session-sharing run's reap echo from a stop of its own.
+New work on a wait inside a run goes here.
 
 A function here whose first parameter is ``self`` is a ``RunEventCoordinator`` member: the
 class binds it under the same name in ``subagent_manager/run.py``. The ``*_impl`` ones are
@@ -748,3 +749,28 @@ def _stop_error_text_impl(
     if not stop.known:
         return f"failed (unexpected stop_reason={stop.stop_reason!r}){partial}"
     return f"failed ({stop.stop_reason}){partial}" + (f" [{evidence}]" if evidence else "")
+
+
+def _shared_reap_echo(self: RunEventCoordinator, info: SubagentInfo, stop: Any) -> bool:
+    """Whether a session-sharing run's cancelled turn is the echo of its own reap.
+
+    Such a reap kills no runtime: its provider shutdown cancels the run's turn on the
+    shared process, so the stream ends ``cancelled`` -- or ``cancel unacked`` when a
+    stalled runtime never answers the cancel -- while the reap is still in flight.
+    ``_run`` records that ending as the reap. A user Stop and a parent end are neutral
+    stops, and a shutdown's drain (whose ``close_all`` may have sent the cancel) is no
+    reap, so none of them is an echo.
+    """
+    from kiro_crew.agent_sdk.drivers.acp_vocab import (
+        STOP_CLASS_CANCELLED,
+        STOP_REASON_CANCEL_UNACKED,
+    )
+
+    manager = self._manager
+    return bool(
+        (stop.name == STOP_CLASS_CANCELLED or stop.stop_reason == STOP_REASON_CANCEL_UNACKED)
+        and info._reap_started
+        and info._session_sharing
+        and not (info.done or info.stop_is_neutral or manager._shutting_down)
+        and getattr(manager._sessions, "final_drain_started", False) is not True
+    )

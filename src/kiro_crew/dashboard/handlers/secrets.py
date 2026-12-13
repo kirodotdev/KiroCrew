@@ -425,6 +425,8 @@ async def _owner_only(request: web.Request, operation: str) -> web.Response | No
     # Guarded because a FAILED warm leaves construction to retry here
     # and possibly raise — the audit must never change the outcome.
     caller = str(request.get("user") or "unknown")
+    # The app claim names a refused app token's app, as the shared owner gate's row does.
+    claim = request.get("app")
     try:
         _sel().log_api_access(
             caller=caller,
@@ -432,6 +434,7 @@ async def _owner_only(request: web.Request, operation: str) -> web.Response | No
             outcome="denied",
             source="dashboard",
             resources="non_owner_block",
+            app=claim if isinstance(claim, str) else "",
         )
     except Exception:  # pragma: no cover — audit must never change the outcome
         logger.debug("SEL audit for non-owner %s failed", operation, exc_info=True)

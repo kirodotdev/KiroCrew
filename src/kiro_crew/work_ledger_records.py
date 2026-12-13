@@ -311,6 +311,11 @@ class ConductorRecord:
     #: changes the round or starts a new goal. The tracer rolls a round's trace over
     #: by its age. Rides no crew-log entry: a rebuild keeps the cache's.
     round_started_at: str = ""
+    #: The person's worker guidance choice for this conductor chat, ``{"allowed":
+    #: [names], "default": name}`` (:mod:`kiro_crew.worker_guidance`). Written only
+    #: by the dashboard owner's route, never by the conductor; ``None`` until set.
+    #: Rides no crew-log entry: a rebuild keeps the cache's.
+    worker_guidance: dict[str, Any] | None = None
 
     @property
     def goal_items_used(self) -> int:
@@ -336,6 +341,7 @@ class ConductorRecord:
             "goal_items_base": self.goal_items_base,
             "goal_id": self.goal_id,
             "round_started_at": self.round_started_at,
+            **({"worker_guidance": dict(self.worker_guidance)} if self.worker_guidance else {}),
         }
 
     @classmethod
@@ -368,6 +374,11 @@ class ConductorRecord:
             ),
             goal_id=_as_str(raw.get("goal_id")),
             round_started_at=_as_str(raw.get("round_started_at")),
+            worker_guidance=(
+                dict(raw["worker_guidance"])
+                if isinstance(raw.get("worker_guidance"), dict)
+                else None
+            ),
         )
 
 
@@ -477,6 +488,10 @@ class WorkItem:
     #: (:func:`~kiro_crew.work_vocab.coerce_discussion`), or ``None``. Every report
     #: replaces it, so one without it clears it. Serialized only when set.
     discussion: dict[str, Any] | None = None
+    #: The worker guidance a dispatch ran with, ``{"name", "path", "hash"}``
+    #: (:mod:`kiro_crew.worker_guidance`). Server-owned, set once at create. Rides
+    #: no crew-log entry: a rebuild keeps the cache's.
+    guidance: dict[str, str] | None = None
     schema: int = SCHEMA_VERSION
     #: When the crew log first held this item whole (its recorded create, or the
     #: baseline its first recorded mutation carried). Empty until then: the write
@@ -503,6 +518,8 @@ class WorkItem:
             out["ask"] = dict(self.ask)
         if self.discussion:
             out["discussion"] = dict(self.discussion)
+        if self.guidance:
+            out["guidance"] = dict(self.guidance)
         return out
 
     def _base_dict(self) -> dict[str, Any]:
@@ -572,9 +589,20 @@ class WorkItem:
             pending_wake_at=_as_opt_str(raw.get("pending_wake_at")) or None,
             ask=coerce_ask(raw.get("ask")),
             discussion=coerce_discussion(raw.get("discussion")),
+            guidance=coerce_guidance(raw.get("guidance")),
             recorded_at=_as_str(raw.get("recorded_at")),
             schema=_as_int(raw.get("schema"), SCHEMA_VERSION),
         )
+
+
+def coerce_guidance(raw: Any) -> dict[str, str] | None:
+    """A stored item's ``guidance`` record, or ``None`` when absent or malformed."""
+    if not isinstance(raw, dict):
+        return None
+    out = {k: raw.get(k) for k in ("name", "path", "hash")}
+    if not all(isinstance(v, str) and v for v in out.values()):
+        return None
+    return {k: str(v) for k, v in out.items()}
 
 
 @dataclass

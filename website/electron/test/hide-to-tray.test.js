@@ -725,10 +725,6 @@ describe("window lifecycle tray-close wiring", () => {
     path.join(__dirname, "..", "ipc-registrar.js"),
     "utf8",
   );
-  const FOUND_NOTICE_JS = fs.readFileSync(
-    path.join(__dirname, "..", "runtime", "update", "found-notice.js"),
-    "utf8",
-  );
 
   it("the owning window boundary requires the helper and main composes that owner", () => {
     assert.match(WINDOW_LIFECYCLE_JS, /require\("\.\/hide-to-tray"\)/);
@@ -847,26 +843,14 @@ describe("window lifecycle tray-close wiring", () => {
 
   // The remaining user-intent shows of a possibly-deferred window: relaunching
   // the app (second-instance), the tray "New Connection Window…" item, opening
-  // settings, and clicking the update notification. Each must disarm before it
-  // shows, or the window it surfaces vanishes when the deferral settles.
+  // settings. Each must disarm before it shows, or the window it surfaces
+  // vanishes when the deferral settles.
   it("cancels the pending hide on every other user-intent show path", () => {
     const composedUserIntents = [
       [
         "second-instance",
         MAIN_JS,
         /app\.on\("second-instance"[\s\S]*?windows\?\.showMainWindow\(\{ focus: true \}\)/,
-      ],
-      // The registrar hands the notice its click action; the notice owner
-      // (runtime/update/found-notice.js) binds that action to the click.
-      [
-        "update-notification click",
-        IPC_REGISTRAR_JS,
-        /createUpdateFoundNotice\(\{[\s\S]*?showMainWindow: \(\) => windows\.showMainWindow\(\{ focus: true \}\)/,
-      ],
-      [
-        "update-notification click handler",
-        FOUND_NOTICE_JS,
-        /notification\.on\("click", showMainWindow\);/,
       ],
     ];
     for (const [name, source, route] of composedUserIntents) {

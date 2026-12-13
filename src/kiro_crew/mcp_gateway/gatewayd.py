@@ -73,7 +73,12 @@ from kiro_crew.config.loader import (  # noqa: F401 - patched as gatewayd.KiroCr
     KiroCrewConfig,
 )
 from kiro_crew.config.loader import config_dir as _config_dir
-from kiro_crew.env import mcp_search_path, spec_path_key
+from kiro_crew.env import (
+    REGISTERED_PATH_DIRS_ENV,
+    adopt_registered_path_dirs,
+    mcp_search_path,
+    spec_path_key,
+)
 from kiro_crew.executors import configure_default_executor  # noqa: F401 - not a seam
 from kiro_crew.executors import subprocess_executor  # noqa: F401 - not a seam
 from kiro_crew.executors import maintenance_executor
@@ -155,6 +160,7 @@ from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_recycle_server,
     _audit_replacement_validated,
     _audit_reserved_stub_prefix_denied,
+    _audit_spawn_capacity,
     _audit_stand_down,
 )
 from kiro_crew.mcp_gateway.daemon.cli import (  # noqa: F401
@@ -195,6 +201,7 @@ from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _apply_recycle_server,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _control_sender_refusal,
     _owner_sender_refusal,
     _pong_payload,
     _serve_control_frame,
@@ -267,6 +274,7 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
 from kiro_crew.mcp_gateway.daemon.launch import (  # noqa: F401
     _LAUNCH_APPROVAL_SNAPSHOT,
     _OWNER_PORT_DECLINES_WARNED,
+    CHAT_IDENTITY_ENV,
     OwnerPortUnproven,
     TargetResolver,
     _approval_env_identity,
@@ -986,6 +994,15 @@ async def run_gatewayd(
             )
         except Exception:  # pragma: no cover — defensive
             logger.debug("spill cleanup failed at startup", exc_info=True)
+        # And the folders a server named in its temp folder, copied there whole.
+        from kiro_crew.mcp_gateway import temp_result_copy  # lazy: no new facade name
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                maintenance_executor(), temp_result_copy.cleanup_spill_copy_folders
+            )
+        except Exception:  # pragma: no cover — defensive
+            logger.debug("copied-folder cleanup failed at startup", exc_info=True)
         logger.info(
             "gatewayd listening socket=%s max_backends=%d idle_timeout=%ds",
             socket_path,
@@ -1821,6 +1838,14 @@ def main() -> None:
     from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV, pin_gateway_path
 
     pin_gateway_path(os.environ.pop(GATEWAY_PATH_ENV, None))
+    # The gateway's registered MCP dirs, for a backend that declares ``env.PATH``:
+    # gatewayd composes no platform, so they arrive only from the manager.
+    adopt_registered_path_dirs(os.environ.pop(REGISTERED_PATH_DIRS_ENV, None))
+    # The gateway's -OO launch decision for its chat servers, so the spawn check
+    # here expects the argv the gateway wrote into the specs.
+    from kiro_crew import opt2_pycache
+
+    opt2_pycache.adopt_launch_decision(os.environ.pop(opt2_pycache.LAUNCH_ENV, None))
     # The in-sandbox marker is the launcher's, for processes it confined. An
     # inherited copy here would make every backend wrap a no-op passthrough
     # (``sandbox_wrap``: "already inside a Kiro Crew sandbox"), so shared

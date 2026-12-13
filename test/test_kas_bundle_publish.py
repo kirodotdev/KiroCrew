@@ -528,6 +528,39 @@ class TestUploadNeverOverwrites:
             assert cmd[cmd.index("--bucket") + 1] == "bucket"
             assert cmd[cmd.index("--if-none-match") + 1] == "*"
 
+    def test_the_manifest_is_put_after_every_file_it_lists(self, release, monkeypatch):
+        # A run stopped part way then leaves no manifest, so a rerun sees the release
+        # as unpublished and finishes it.
+        (release / "node-v22.23.3-win-x64.zip").write_bytes(b"node")
+        (release / "provenance.json").write_text("{}\n", encoding="utf-8")
+        calls = self._aws(monkeypatch, rc=0)
+        self._upload(release)
+        keys = [c[c.index("--key") + 1].rsplit("/", 1)[1] for c in calls]
+        assert keys[-2:] == ["provenance.json", "manifest.json"]
+        assert set(keys[:-1]) == {
+            "kas-linux-x64.tar.xz",
+            "node-v22.23.3-win-x64.zip",
+            "provenance.json",
+        }
+
+    def test_a_rerun_keeps_the_first_provenance_once_every_pinned_file_matched(
+        self, release, monkeypatch, capsys
+    ):
+        # A rerun from a later commit writes another provenance.json; every file
+        # the manifest pins still has to match byte for byte.
+        (release / "provenance.json").write_text('{"publisher": "later"}\n', encoding="utf-8")
+        self._aws(monkeypatch, rc=254, stderr=_412)
+        self._cdn(
+            monkeypatch,
+            {
+                f"{_CDN}/pre/kas/1.2.3/kas-linux-x64.tar.xz": b"engine",
+                f"{_CDN}/pre/kas/1.2.3/provenance.json": b'{"publisher": "first"}\n',
+                f"{_CDN}/pre/kas/1.2.3/manifest.json": b'{"version": "1.2.3"}\n',
+            },
+        )
+        self._upload(release)
+        assert "keeping the first run's provenance" in capsys.readouterr().out
+
     def test_a_412_on_identical_bytes_keeps_the_object_and_succeeds(
         self, release, monkeypatch, capsys
     ):

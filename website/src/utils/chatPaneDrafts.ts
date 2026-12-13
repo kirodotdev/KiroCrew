@@ -40,6 +40,7 @@ import { DRAFT_MAX_ENTRIES } from './draftConstants'
 import { sanitizePasteBlocks } from './chatPasteDrafts'
 import { carryPastes, mergeCarriedDraft, type PasteBlock } from './pasteTokens'
 import { mergeReplyIntoDraft } from './chatDrafts'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export const PANE_DRAFTS_KEY = 'mc-pane-drafts'
 /** The key attachment paths were parked under while text and paths were two
@@ -345,3 +346,4 @@ export function __resetPaneDraftsForTests(): void {
   legacyFolded = false
   writtenSinceLoad.clear()
 }
+registerModuleStateReset(__resetPaneDraftsForTests)

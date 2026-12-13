@@ -42,6 +42,7 @@ import { bottomTerminalPrefsSnapshot } from '../hooks/useBottomTerminal'
 import { adoptBoardFolderCollapse, boardFolderCollapseBackup } from '../utils/boardFolderCollapse'
 import { DURABLE_PREF_KEYS, PRE_ROSTER_KEYS } from './uiPrefsKeys'
 import { apiTransport } from '../api/apiTransport'
+import { registerModuleStateReset } from './moduleStateReset'
 
 export { DURABLE_PREF_KEYS } from './uiPrefsKeys'
 
@@ -1787,3 +1788,4 @@ export function __resetUiPrefsSyncForTests(): void {
   inFlight = null
   dirtyDuringFlush = false
 }
+registerModuleStateReset(__resetUiPrefsSyncForTests)

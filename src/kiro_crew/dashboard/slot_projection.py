@@ -188,6 +188,7 @@ class SlotProjection:
             source_link_path_markers,
             source_ref_label,
         )
+        from kiro_crew.dashboard.source_providers import hosts
         from kiro_crew.dashboard.source_providers.contract import (
             canonical_source_identity_key,
             source_ref_identity_key,
@@ -315,6 +316,11 @@ class SlotProjection:
                     # backend suppresses.
                     "identity": source_ref_identity_key(identity),
                 }
+                # A self-managed GitLab's relative URL root is in ``url`` but not
+                # in the project path, so the chip strip is told which part it is.
+                url_root = hosts._gitlab_url_root(ref.host) if ref.provider == "gitlab" else ""
+                if url_root:
+                    found[identity]["urlRoot"] = url_root.strip("/")
 
         links = list(found.values())
         slot._source_links_cache = (cache_key, links)
@@ -522,6 +528,12 @@ class SlotProjection:
             }
             if record.get("aws_first_use") == "1":
                 pending_approval_info["aws_first_use"] = "1"
+            if record.get("soft_confirm"):
+                # A held irreversible cloud command (``security.soft_confirm``).
+                pending_approval_info["soft_confirm"] = str(record["soft_confirm"])
+                pending_approval_info["soft_confirm_why"] = str(
+                    record.get("soft_confirm_why") or ""
+                )
             if record.get("tool_purpose"):
                 # Import after state initialization: chat_utils itself imports state.
                 from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field

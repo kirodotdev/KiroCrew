@@ -269,6 +269,46 @@ class TestContextNotQueued:
         assert mc.pending_context_count == 0
 
 
+class TestContextSourceCap:
+    """The pending-context route answers 429 ``capacity_reached`` when the entry's
+    source already holds the per-source maximum. Only a turn drains that bucket,
+    so on that route the client fails fast and the flush drops the entry; the
+    same code from another route stays retryable."""
+
+    _SOURCE_FULL = {
+        "error": "too many pending context entries from this source",
+        "code": "capacity_reached",
+    }
+
+    async def test_source_cap_on_the_context_route_is_not_retried(self, gw):
+        gw.statuses = [429]
+        gw.status_bodies = {429: self._SOURCE_FULL}
+        async with _client(gw, max_retries=3, retry_base_delay=0) as mc:
+            with pytest.raises(KiroCrewError) as exc:
+                await mc.inject_context("slot-1", "c", source="s")
+        assert exc.value.code == ErrorCode.RATE_LIMITED
+        assert len(gw.requests) == 1, "a full source bucket must fail fast, not retry"
+
+    async def test_capacity_reached_on_another_route_is_still_retried(self, gw):
+        gw.statuses = [429]
+        gw.status_bodies = {429: self._SOURCE_FULL}
+        async with _client(gw, max_retries=3, retry_base_delay=0) as mc:
+            await mc.spawn("t")
+        assert [r["path"] for r in gw.requests] == ["/api/spawn", "/api/spawn"]
+
+    async def test_full_source_bucket_does_not_block_the_send(self, gw):
+        gw.statuses = [429]  # the one /context flush post is refused
+        gw.status_bodies = {429: self._SOURCE_FULL}
+        async with _client(gw, max_retries=3, retry_base_delay=0) as mc:
+            mc.set_default_slot("slot-1")
+            await mc.inject_context(None, "ctx", source="s")
+            await mc.send_message("slot-1", "hello")  # must not raise
+            assert mc.last_flush_dropped == 1, "the dropped entry is reported to the caller"
+        paths = [r["path"] for r in gw.requests if r["method"] == "POST"]
+        assert paths == ["/api/chat/slots/slot-1/context", "/api/chat"]
+        assert mc.pending_context_count == 0
+
+
 class TestContextSecretShaped:
     """A credential-shaped pending-context payload answers 400
     ``context_secret_shaped``. The same bytes are refused on every attempt, so a

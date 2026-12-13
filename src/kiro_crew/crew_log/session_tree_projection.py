@@ -84,7 +84,7 @@ import sys as _sys
 import threading
 import time
 import weakref
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Optional
 
@@ -123,6 +123,22 @@ logger = logging.getLogger("kiro_crew.crew_log.session_tree_projection")
 #: instance is not the only one that arms a write, so cancelling just that one would
 #: leave a directly-constructed projection's worker sleeping with a write still owed.
 _LIVE_PROJECTIONS: "weakref.WeakSet[SessionTreeProjection]" = weakref.WeakSet()
+
+
+@dataclass(frozen=True)
+class EdgeSnapshot:
+    """One generation of the session tree's persisted edges, for a walk to read."""
+
+    nodes: "dict[str, TreeNode]"
+    complete: bool
+    suspect: "frozenset[str]"
+
+    def edge(self, slot: str) -> "tuple[str, bool]":
+        """``(creator, verified)``: *slot*'s edge and whether that exact edge may certify."""
+        node = self.nodes.get(slot)
+        creator = (node.parent_slot or "") if node is not None and not node.cycle else ""
+        verified = self.complete and slot not in self.suspect and creator not in self.suspect
+        return creator, verified
 
 
 class SessionTreeProjection:
@@ -414,6 +430,47 @@ class SessionTreeProjection:
             return ""
         return creator
 
+    def edge_snapshot(self) -> "EdgeSnapshot":
+        """Every persisted edge and its trust, from ONE locked reading. No I/O.
+
+        A walk over several hops, or over several owners, reads all of them from
+        this one object, so it never combines an edge from one generation with an
+        edge from the next. :meth:`snapshot_is_current` says whether the state has
+        moved since, for a caller that must not commit a decision on a stale one.
+        """
+        with self._lock:
+            if self._nodes is None:
+                self._nodes = self._fold_locked()
+            return EdgeSnapshot(
+                nodes=self._nodes,
+                complete=self._complete_locked(),
+                suspect=self._suspect_slots_locked(),
+            )
+
+    def snapshot_is_current(self, snap: "EdgeSnapshot") -> bool:
+        """Whether nothing has changed since *snap* was taken. No I/O.
+
+        Every change drops the folded nodes (the next fold is a new object), so the
+        same object still held, with the same completeness and suspect set, means
+        the same generation.
+        """
+        with self._lock:
+            return (
+                self._nodes is snap.nodes
+                and self._complete_locked() == snap.complete
+                and self._suspect_slots_locked() == snap.suspect
+            )
+
+    def _complete_locked(self) -> bool:
+        return not (self._incomplete or self._fault_sids or self._unattributed_gap)
+
+    def _suspect_slots_locked(self) -> "frozenset[str]":
+        # Walk the suspect set, not every record: it is bounded by the units whose
+        # decision may be wrong, while the records grow with the store.
+        return frozenset(
+            self._records[sid].slot for sid in self._suspect_sids if sid in self._records
+        )
+
     def spawned_creator(self, slot: str) -> str:
         """*slot*'s creator from a trusted ``session/spawned`` record, or ``""``. No I/O.
 
@@ -458,6 +515,34 @@ class SessionTreeProjection:
         if best is None or not best.parent_slot or best.parent_slot == slot:
             return ""
         return best.parent_slot
+
+    def spawned_by_lineage(self, child: str, creator: str, sids: "frozenset[str]") -> bool:
+        """Whether a held spawn of *creator* making *child* came from a log in *sids*. No I/O."""
+        if not child or not creator or not sids:
+            return False
+        with self._lock:
+            return any(
+                spawn.slot == child and spawn.parent_slot == creator and spawn.sid in sids
+                for spawn in self._spawned.values()
+            )
+
+    def lineage(self, slot: str, head_sid: str) -> "frozenset[str]":
+        """*head_sid* and the earlier held logs of *slot* its ``previous_sid`` chain reaches.
+        No I/O; a log that left the live tree is not reached."""
+        if not slot or not head_sid:
+            return frozenset()
+        found = {head_sid}
+        sid = head_sid
+        with self._lock:
+            for _ in range(TREE_UNIT_CAP):
+                record = self._records.get(sid)
+                if record is None or record.slot != slot or not record.previous_sid:
+                    break
+                sid = record.previous_sid
+                if sid in found:
+                    break
+                found.add(sid)
+        return frozenset(found)
 
     def created(self) -> "dict[str, tuple[str, int]]":
         """Each slot's creator and when, from CREATION records only. No I/O.
@@ -520,9 +605,9 @@ class SessionTreeProjection:
         appends its own ``session/opened``, and that entry need not repeat the creator
         the first one named -- so replacing outright would drop the edge on resume and
         leave the session looking like a root until the process re-seeds from disk. The
-        held ``parent_slot`` therefore survives a parentless update. It is not the
-        reverse of a real change: nothing retracts a creator, because the crew log has no
-        entry that means "this session was not opened by anyone after all".
+        held ``parent_slot`` therefore survives a parentless update, and the held
+        ``previous_sid`` one naming no predecessor (a log's chain never changes). Nothing
+        retracts a creator: no crew log entry means "not opened by anyone after all".
         """
         if not record.sid:
             return
@@ -536,6 +621,10 @@ class SessionTreeProjection:
             held = self._records.get(record.sid)
             if held is not None and record.parent_slot is None and held.parent_slot is not None:
                 record = replace(record, parent_slot=held.parent_slot)
+            if held is not None and record.previous_sid is None and held.previous_sid:
+                record = replace(
+                    record, previous_sid=held.previous_sid, previous_edge=held.previous_edge
+                )
             if held == record:
                 return
             self._records[record.sid] = record
@@ -1159,6 +1248,32 @@ def creator_of(slot: str) -> str:
         log_exception_text(logger, logging.DEBUG, "session tree creator could not be read")
         return ""
     return held[0] if held else ""
+
+
+def slot_lineage(slot: str, head_sid: str) -> "frozenset[str]":
+    """:meth:`SessionTreeProjection.lineage`; *head_sid* alone while not seeded. No I/O."""
+    if not slot or not head_sid:
+        return frozenset()
+    try:
+        proj = projection()
+        if not proj.seeded_for_current_store:
+            return frozenset({head_sid})
+        return proj.lineage(slot, head_sid)
+    except Exception:  # pragma: no cover -- defensive; a read must not fail a call
+        log_exception_text(logger, logging.DEBUG, "session tree lineage could not be read")
+        return frozenset({head_sid})
+
+
+def spawned_by_lineage(child: str, creator: str, sids: "frozenset[str]") -> bool:
+    """:meth:`SessionTreeProjection.spawned_by_lineage`; ``False`` while not seeded. No I/O."""
+    try:
+        proj = projection()
+        if not proj.seeded_for_current_store:
+            return False
+        return proj.spawned_by_lineage(child, creator, sids)
+    except Exception:  # pragma: no cover -- defensive; a read must not fail a call
+        log_exception_text(logger, logging.DEBUG, "session tree spawn could not be read")
+        return False
 
 
 def created_children(creator: str) -> "tuple[str, ...]":

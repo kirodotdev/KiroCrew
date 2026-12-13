@@ -47,6 +47,15 @@ def _api() -> TestClient:
     return TestClient(TestServer(_app()))
 
 
+def _sprite(pid: str, name: str = "Sprite") -> dict:
+    return {"id": pid, "name": name, "token_secret": "SPRITES_TOKEN", "workdir": ""}
+
+
+URL = "https://c.example.com"
+#: A profile list only an older build wrote: Kiro Cloud Sessions, since removed.
+_CLOUD = [{"id": "cloud", "name": "Kiro Cloud", "repositories": ["acme/web"]}]
+
+
 class TestApi:
     pytestmark = pytest.mark.asyncio
 
@@ -165,18 +174,14 @@ class TestApi:
             assert resp.status == 200, await resp.text()
             assert "default_profile" not in _stored(config_file)["session_environments"]
 
-    async def test_the_default_profile_leaf_may_name_a_kiro_cloud_profile(self, config_file):
+    async def test_the_default_profile_leaf_may_name_a_sprites_profile(self, config_file):
         """Every saved profile list counts, not only the Coder one."""
         async with _api() as client:
-            section = {
-                "coder_url": "",
-                "profiles": [],
-                "kiro_cloud_profiles": [{"id": "cloud", "name": "Cloud", "repositories": []}],
-            }
+            section = {"coder_url": "", "profiles": [], "sprites_profiles": [_sprite("s1")]}
             assert (await _patch(client, "session_environments", section)).status == 200
-            resp = await _patch(client, "session_environments.default_profile", "cloud")
+            resp = await _patch(client, "session_environments.default_profile", "s1")
             assert resp.status == 200, await resp.text()
-            assert _stored(config_file)["session_environments"]["default_profile"] == "cloud"
+            assert _stored(config_file)["session_environments"]["default_profile"] == "s1"
             resp = await _patch(client, "session_environments.default_profile", "big-box")
             assert resp.status == 400 and (await resp.json())["code"] == "unknown_profile"
 
@@ -250,58 +255,173 @@ class TestApi:
             assert resp.status == 400
         assert config_file.read_bytes() == before
 
-    @pytest.mark.asyncio
-    async def test_a_kiro_cloud_profile_round_trips_and_survives_an_older_client(self, config_file):
-        cloud = {"id": "cloud", "name": "Kiro Cloud", "repositories": ["acme/web"]}
+    async def test_an_older_tab_sending_the_removed_kiro_cloud_list_saves_without_it(
+        self, config_file
+    ):
+        """Kiro Cloud Sessions was removed. A tab opened before that still sends
+        its list: the save succeeds and the list is dropped, never stored."""
+        _write_section(
+            config_file, {"coder_url": "", "profiles": [], "kiro_cloud_profiles": _CLOUD}
+        )
         async with _api() as client:
-            resp = await _patch(client, "session_environments.kiro_cloud_profiles", [cloud])
-            assert resp.status == 200, await resp.text()
-            # A dashboard that predates Kiro Cloud saves the section without it.
             resp = await _patch(
                 client,
                 "session_environments",
-                {"coder_url": "https://c.example.com", "profiles": []},
+                {"coder_url": "", "profiles": [_profile("dev")], "kiro_cloud_profiles": _CLOUD},
             )
             assert resp.status == 200, await resp.text()
-            got = await _section(client)
-            # The id decides the provider, so a Coder profile may not reuse it.
-            clash = await _patch(
+            assert "kiro_cloud_profiles" not in await _section(client)
+        assert "kiro_cloud_profiles" not in _stored(config_file)["session_environments"]
+
+    @pytest.mark.parametrize(
+        "path,value",
+        [
+            ("session_environments.kiro_cloud_profiles", _CLOUD),
+            ("session_environments.kiro_cloud_profiles", []),
+            # A malformed list is still dropped, not checked.
+            (
+                "session_environments",
+                {"coder_url": "", "profiles": [], "kiro_cloud_profiles": "x"},
+            ),
+        ],
+    )
+    async def test_no_write_can_store_a_kiro_cloud_profile(self, config_file, path, value):
+        async with _api() as client:
+            resp = await _patch(client, path, value)
+            if path == "session_environments":
+                assert resp.status == 200, await resp.text()
+            else:
+                # The leaf path is gone: no card or request can add a profile.
+                assert resp.status == 400
+        assert "kiro_cloud_profiles" not in _stored(config_file).get("session_environments", {})
+
+    async def test_a_default_naming_a_removed_kiro_cloud_profile_falls_back_quietly(
+        self, config_file
+    ):
+        """The saved default names a removed Kiro Cloud Sessions profile. Saving
+        what the Settings tab shows (that default included) and an unrelated list
+        write both succeed and drop it, so new chats run on this machine. Naming
+        it again as the default is refused, like any id with no profile."""
+        seeded = {
+            "coder_url": "",
+            "profiles": [],
+            "sprites_profiles": [_sprite("s1")],
+            "kiro_cloud_profiles": _CLOUD,
+            "default_profile": "cloud",
+        }
+        async with _api() as client:
+            _write_section(config_file, seeded)
+            shown = await _section(client)
+            # Settings shows what new chats do: run on this machine.
+            assert shown["default_profile"] == ""
+            resp = await _patch(client, "session_environments", shown)
+            assert resp.status == 200, await resp.text()
+            saved = _stored(config_file)["session_environments"]
+            assert saved.get("default_profile", "") == "" and "kiro_cloud_profiles" not in saved
+
+            _write_section(config_file, seeded)
+            resp = await _patch(
+                client, "session_environments.sprites_profiles", [_sprite("s1"), _sprite("s2")]
+            )
+            assert resp.status == 200, await resp.text()
+            saved = _stored(config_file)["session_environments"]
+            assert saved.get("default_profile", "") == "" and "kiro_cloud_profiles" not in saved
+
+            _write_section(config_file, seeded)
+            resp = await _patch(client, "session_environments.default_profile", "")
+            assert resp.status == 200, await resp.text()
+            resp = await _patch(client, "session_environments.default_profile", "cloud")
+            assert resp.status == 400 and (await resp.json())["code"] == "unknown_profile"
+
+    async def test_a_stale_tab_echoing_a_removed_default_saves_after_another_save(
+        self, config_file
+    ):
+        """Another client's save already dropped the Kiro Cloud list and its
+        default; a tab opened before that still sends both. The save succeeds
+        and the default means this machine, not an unknown profile."""
+        _write_section(config_file, {"coder_url": "", "profiles": []})
+        async with _api() as client:
+            resp = await _patch(
                 client,
                 "session_environments",
                 {
-                    "coder_url": "https://c.example.com",
-                    "profiles": [_profile("cloud")],
-                    "kiro_cloud_profiles": [cloud],
+                    "coder_url": "",
+                    "profiles": [],
+                    "kiro_cloud_profiles": _CLOUD,
+                    "default_profile": "cloud",
                 },
             )
-            assert clash.status == 400
-        assert got["kiro_cloud_profiles"] == [cloud]
-
-    @pytest.mark.parametrize("default", ["kc1", "dev"])
-    async def test_a_cloud_list_leaf_drops_a_default_whose_profile_it_removes(
-        self, config_file, default
-    ):
-        """A leaf write that removes the default's profile drops the default, as a
-        whole-section save does, so it never names a profile that is gone."""
-        seeded = {
-            "coder_url": "https://c.example.com",
-            "profiles": [_profile("dev")],
-            "kiro_cloud_profiles": [{"id": "kc1", "name": "Cloud", "repositories": []}],
-            "default_profile": default,
-        }
-        async with _api() as client:
-            assert (await _patch(client, "session_environments", seeded)).status == 200
-            resp = await _patch(client, "session_environments.kiro_cloud_profiles", [])
             assert resp.status == 200, await resp.text()
-            saved = _stored(config_file)["session_environments"]
-            assert saved["kiro_cloud_profiles"] == []
-            if default == "kc1":
-                assert "default_profile" not in saved
-            else:
-                # A default naming a profile the write kept is left alone.
-                assert saved["default_profile"] == "dev"
-            # The next whole-section save of what the tab shows still succeeds.
-            assert (await _patch(client, "session_environments", saved)).status == 200
+        saved = _stored(config_file)["session_environments"]
+        assert saved.get("default_profile", "") == "" and "kiro_cloud_profiles" not in saved
+
+    @pytest.mark.parametrize(
+        "path,value",
+        [
+            # A whole save from a tab that predates the removal, adding a Coder
+            # profile that reuses the id and echoing the default it was shown ...
+            (
+                "session_environments",
+                {
+                    "coder_url": URL,
+                    "profiles": [_profile("cloud")],
+                    "kiro_cloud_profiles": _CLOUD,
+                    "default_profile": "cloud",
+                },
+            ),
+            # ... or left out, so the writer would carry the saved one.
+            ("session_environments", {"coder_url": URL, "profiles": [_profile("cloud")]}),
+            # A Sprites list write that adds a profile reusing the id.
+            ("session_environments.sprites_profiles", [_sprite("cloud")]),
+        ],
+    )
+    async def test_a_removed_default_never_comes_to_name_a_profile_reusing_its_id(
+        self, config_file, path, value
+    ):
+        """The saved default named a removed Kiro Cloud Sessions profile. A
+        write that adds an active profile with that id does not make it the
+        default: new chats keep running on this machine until someone picks it."""
+        _write_section(
+            config_file,
+            {
+                "coder_url": URL,
+                "profiles": [],
+                "kiro_cloud_profiles": _CLOUD,
+                "default_profile": "cloud",
+            },
+        )
+        async with _api() as client:
+            resp = await _patch(client, path, value)
+            assert resp.status == 200, await resp.text()
+            assert _stored(config_file)["session_environments"].get("default_profile", "") == ""
+            # Choosing it explicitly is a choice, and is kept, by later writes too:
+            # the first write already removed the old list.
+            resp = await _patch(client, "session_environments.default_profile", "cloud")
+            assert resp.status == 200, await resp.text()
+            resp = await _patch(client, "session_environments.stop_on_shutdown", False)
+            assert resp.status == 200, await resp.text()
+        saved = _stored(config_file)["session_environments"]
+        assert saved["default_profile"] == "cloud" and "kiro_cloud_profiles" not in saved
+
+    async def test_the_migration_keeps_a_default_an_active_profile_names(self, config_file):
+        """The CLI added an active profile reusing the removed id and chose it as
+        the default while the old list was still on disk. The first dashboard
+        write removes the list and keeps that choice."""
+        _write_section(
+            config_file,
+            {
+                "coder_url": URL,
+                "profiles": [_profile("cloud")],
+                "kiro_cloud_profiles": _CLOUD,
+                "default_profile": "cloud",
+            },
+        )
+        async with _api() as client:
+            assert (await _section(client))["default_profile"] == "cloud"
+            resp = await _patch(client, "session_environments.stop_on_shutdown", False)
+            assert resp.status == 200, await resp.text()
+        saved = _stored(config_file)["session_environments"]
+        assert saved["default_profile"] == "cloud" and "kiro_cloud_profiles" not in saved
 
     @pytest.mark.parametrize(
         "bad_entry,default,kept",
@@ -324,7 +444,7 @@ class TestApi:
             {
                 "coder_url": "https://c.example.com",
                 "profiles": [_profile("dev"), bad_entry],
-                "kiro_cloud_profiles": [{"id": "kc1", "name": "Cloud", "repositories": []}],
+                "sprites_profiles": [_sprite("kc1")],
                 "default_profile": default,
             },
         )
@@ -346,16 +466,13 @@ class TestApi:
     @pytest.mark.parametrize(
         "path,value",
         [
-            # A leaf write of the cloud list, checked against the Coder list on disk.
+            # A leaf write of the Sprites list, checked against the Coder list on disk.
             # (Coder profiles have no leaf path; the whole-section case covers them.)
-            (
-                "session_environments.kiro_cloud_profiles",
-                [{"id": "dev", "name": "Dev", "repositories": []}],
-            ),
-            # A whole-section save that omits the cloud list, which the writer preserves.
+            ("session_environments.sprites_profiles", [_sprite("dev")]),
+            # A whole-section save that omits the Sprites list, which the writer preserves.
             (
                 "session_environments",
-                {"coder_url": "https://c.example.com", "profiles": [_profile("cloud")]},
+                {"coder_url": "https://c.example.com", "profiles": [_profile("s1")]},
             ),
         ],
     )
@@ -369,9 +486,7 @@ class TestApi:
                 {
                     "coder_url": "https://c.example.com",
                     "profiles": [_profile("dev")],
-                    "kiro_cloud_profiles": [
-                        {"id": "cloud", "name": "Kiro Cloud", "repositories": []}
-                    ],
+                    "sprites_profiles": [_sprite("s1")],
                 },
             )
             assert seed.status == 200, await seed.text()
@@ -386,9 +501,9 @@ class TestApi:
         "stored",
         [
             {"profiles": [{"name": "no id"}, "not an object", None, _profile("dev")]},
-            {"profiles": None, "kiro_cloud_profiles": None},
-            {"profiles": [], "kiro_cloud_profiles": [{"name": "no id"}, 7, None]},
-            {"profiles": [_profile("dev", id=3)], "kiro_cloud_profiles": [{"id": 3}]},
+            {"profiles": None, "sprites_profiles": None},
+            {"profiles": [], "sprites_profiles": [{"name": "no id"}, 7, None]},
+            {"profiles": [_profile("dev", id=3)], "sprites_profiles": [{"id": 3}]},
         ],
     )
     async def test_a_hand_edited_entry_the_loader_drops_does_not_break_a_write(
@@ -396,16 +511,16 @@ class TestApi:
     ):
         """The id check reads each list the way the loader does, so a dropped entry cannot 500."""
         _write_section(config_file, {"coder_url": "https://c.example.com", **stored})
-        cloud = [{"id": "cloud", "name": "Kiro Cloud", "repositories": []}]
+        sprites = [_sprite("s1")]
         async with _api() as client:
             # A leaf that rewrites neither list: the check reads both as stored.
             resp = await _patch(client, "session_environments.stop_on_shutdown", False)
             assert resp.status == 200, await resp.text()
-            resp = await _patch(client, "session_environments.kiro_cloud_profiles", cloud)
+            resp = await _patch(client, "session_environments.sprites_profiles", sprites)
             assert resp.status == 200, await resp.text()
-            resp = await _patch(client, "session_environments.default_profile", "cloud")
+            resp = await _patch(client, "session_environments.default_profile", "s1")
             assert resp.status == 200, await resp.text()
-        assert _stored(config_file)["session_environments"]["kiro_cloud_profiles"] == cloud
+        assert _stored(config_file)["session_environments"]["sprites_profiles"] == sprites
 
 
 class TestStaleCardSave:
@@ -414,13 +529,13 @@ class TestStaleCardSave:
 
     pytestmark = pytest.mark.asyncio
 
-    async def test_a_save_that_omits_the_cloud_list_keeps_it_and_its_default(self, config_file):
-        cloud = {"id": "cloud", "name": "Kiro Cloud", "repositories": ["acme/web"]}
+    async def test_a_save_that_omits_the_sprites_list_keeps_it_and_its_default(self, config_file):
+        sprite = _sprite("s1")
         seeded = {
             "coder_url": "https://c.example.com",
             "profiles": [_profile("dev")],
-            "kiro_cloud_profiles": [cloud],
-            "default_profile": "cloud",
+            "sprites_profiles": [sprite],
+            "default_profile": "s1",
         }
         # What an older Settings tab or an agent's change card sends: only the keys it knows.
         stale = {"coder_url": "https://c.example.com", "profiles": [_profile("dev")]}
@@ -429,16 +544,16 @@ class TestStaleCardSave:
             resp = await _patch(client, "session_environments", stale)
             assert resp.status == 200, await resp.text()
         saved = _stored(config_file)["session_environments"]
-        assert saved["kiro_cloud_profiles"] == [cloud]
-        assert saved["default_profile"] == "cloud"
+        assert saved["sprites_profiles"] == [sprite]
+        assert saved["default_profile"] == "s1"
 
-    async def test_a_hand_edited_cloud_list_the_loader_refuses_is_not_carried(self, config_file):
+    async def test_a_hand_edited_sprites_list_the_loader_refuses_is_not_carried(self, config_file):
         _write_section(
             config_file,
             {
                 "coder_url": "https://c.example.com",
                 "profiles": [],
-                "kiro_cloud_profiles": [{"id": "Not Valid!", "repositories": "x"}],
+                "sprites_profiles": [{"id": "Not Valid!", "token_secret": "x"}],
                 "default_profile": "Not Valid!",
             },
         )
@@ -446,37 +561,37 @@ class TestStaleCardSave:
         async with _api() as client:
             assert (await _patch(client, "session_environments", stale)).status == 200
         saved = _stored(config_file)["session_environments"]
-        assert "kiro_cloud_profiles" not in saved and "default_profile" not in saved
+        assert "sprites_profiles" not in saved and "default_profile" not in saved
 
     @pytest.mark.parametrize(
         "malformed",
         [
-            {"id": "Not Valid!", "repositories": "x"},
+            {"id": "Not Valid!", "token_secret": "x"},
             "not an object",
-            {"id": "cloud", "name": "Duplicate", "repositories": []},
+            _sprite("s1", name="Duplicate"),
         ],
         ids=["bad-entry", "not-an-object", "duplicate-id"],
     )
-    async def test_one_hand_edited_cloud_entry_does_not_drop_the_valid_ones(
+    async def test_one_hand_edited_sprites_entry_does_not_drop_the_valid_ones(
         self, config_file, malformed
     ):
         """The omitted list is carried as the loader reads it: entry by entry."""
-        cloud = {"id": "cloud", "name": "Kiro Cloud", "repositories": ["acme/web"]}
+        sprite = _sprite("s1")
         _write_section(
             config_file,
             {
                 "coder_url": "https://c.example.com",
                 "profiles": [],
-                "kiro_cloud_profiles": [cloud, malformed],
-                "default_profile": "cloud",
+                "sprites_profiles": [sprite, malformed],
+                "default_profile": "s1",
             },
         )
         stale = {"coder_url": "https://c.example.com", "profiles": []}
         async with _api() as client:
             assert (await _patch(client, "session_environments", stale)).status == 200
         saved = _stored(config_file)["session_environments"]
-        assert saved["kiro_cloud_profiles"] == [cloud]
-        assert saved["default_profile"] == "cloud"
+        assert saved["sprites_profiles"] == [sprite]
+        assert saved["default_profile"] == "s1"
 
 
 def test_every_optional_key_has_the_loaders_validator():

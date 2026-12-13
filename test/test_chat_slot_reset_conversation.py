@@ -29,7 +29,7 @@ its own state.
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
@@ -126,7 +126,7 @@ class TestTheReplayParameter:
         assert resp.status == 200
         assert body["replay"] is False
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-1-foo", replay=False, skip_if_busy=True
+            "dashboard:chat-1-foo", replay=False, skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio
@@ -158,7 +158,7 @@ class TestTheReplayParameter:
         assert resp.status == 200
         assert body["replay"] is read
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-1-foo", replay=read, skip_if_busy=True
+            "dashboard:chat-1-foo", replay=read, skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio
@@ -185,7 +185,7 @@ class TestTheReplayParameter:
         src = inspect.getsource(chat_handlers.api_chat_slot_reset_conversation)
         body_read = src.index("await read_bounded_json(")
         first_guard = src.index("state.sessions.get_provider(key)")
-        discard = src.index("discard_conversation(key, replay=")
+        discard = src.index("sessions.discard_conversation(")
 
         assert body_read < first_guard, (
             "the body is parsed after the first busy guard, so a slow body widens "
@@ -204,7 +204,7 @@ class TestItClearsTheRightThing:
         assert status == 200
         assert body["reset"] is True
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-1-foo", replay=True, skip_if_busy=True
+            "dashboard:chat-1-foo", replay=True, skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio
@@ -222,7 +222,7 @@ class TestItClearsTheRightThing:
 
         assert status == 200
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "slack:123.456", replay=True, skip_if_busy=True
+            "slack:123.456", replay=True, skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio
@@ -290,7 +290,7 @@ class TestItRefusesWhenItCannotBeSafe:
 
         assert status == 200
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-1-foo", replay=True, skip_if_busy=True
+            "dashboard:chat-1-foo", replay=True, skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio
@@ -317,7 +317,7 @@ class TestItRefusesWhenItCannotBeSafe:
 
         assert status == 200
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-1-foo", replay=True, skip_if_busy=True
+            "dashboard:chat-1-foo", replay=True, skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio
@@ -333,7 +333,7 @@ class TestItRefusesWhenItCannotBeSafe:
         # A mutation dropping ``skip_if_busy=True`` then fails on the 409
         # itself, not merely on the call signature.
         state.sessions.discard_conversation = AsyncMock(
-            side_effect=lambda key, *, replay=True, skip_if_busy=False: not skip_if_busy
+            side_effect=lambda key, *, skip_if_busy=False, **_kw: not skip_if_busy
         )
         sel_events: list[dict] = []
 
@@ -346,7 +346,7 @@ class TestItRefusesWhenItCannotBeSafe:
         assert status == 409
         assert body["code"] == "turn_in_flight"
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "slack:123.456", replay=True, skip_if_busy=True
+            "slack:123.456", replay=True, skip_if_busy=True, refuse_if=ANY
         )
         # The refusal is a decline, not a completed teardown: logging
         # ``completed`` here would record a reset that never happened.
@@ -369,7 +369,7 @@ class TestItRefusesWhenItCannotBeSafe:
         assert status == 200
         assert body["reset"] is True
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:chat-1-foo", replay=True, skip_if_busy=True
+            "dashboard:chat-1-foo", replay=True, skip_if_busy=True, refuse_if=ANY
         )
         assert [e["outcome"] for e in sel_events] == ["completed"]
 
@@ -383,7 +383,7 @@ class TestAppScope:
 
         assert status == 200
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:acme-obj-1", replay=True, skip_if_busy=True
+            "dashboard:acme-obj-1", replay=True, skip_if_busy=True, refuse_if=ANY
         )
 
     @pytest.mark.asyncio
@@ -433,5 +433,5 @@ class TestAppScope:
 
         assert status == 200
         state.sessions.discard_conversation.assert_awaited_once_with(
-            "dashboard:acme-obj-1", replay=True, skip_if_busy=True
+            "dashboard:acme-obj-1", replay=True, skip_if_busy=True, refuse_if=ANY
         )

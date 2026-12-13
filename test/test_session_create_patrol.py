@@ -5,6 +5,8 @@ through the same outside-arm authorizer. Pinned here:
 
 * an ordinary caller that runs a work ledger and has no loop gets one armed;
 * a caller with no work ledger gets nothing armed, and any stopped row stays;
+* a caller with no work ledger whose loop a PERSON stopped is told the stop is
+  kept, not asked to arm a loop the stop refuses (real ``AutoNudgeService``);
 * a caller whose loop the system stopped gets it replaced;
 * a caller with an active loop is left alone;
 * a crew/member caller is refused (the outside-arm gate is unchanged), and no
@@ -25,6 +27,7 @@ import pytest
 from chat_test_helpers import _make_state
 
 from kiro_crew import autonudge, autonudge_authz, conductor_patrol, mcp_dashboard
+from kiro_crew.autonudge import AutoNudgeService, MonitorUpdateConflict
 from kiro_crew.dashboard import create_rate_limit
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import slot_history_key
@@ -225,6 +228,69 @@ def test_a_caller_with_no_ledger_and_an_active_loop_is_told_nothing(tmp_path, sv
     assert body["patrol_reason"] == conductor_patrol.REASON_ACTIVE_OTHER
     assert "patrol_note" not in body
     assert svc.loops["chat-1"] is live
+
+
+@pytest.fixture
+def real_svc(tmp_path, monkeypatch):
+    """The real loop service, so a refused arm is the service's own refusal."""
+    store = AutoNudgeService(base_dir=tmp_path / "an")
+    monkeypatch.setattr(autonudge, "get_instance", lambda: store)
+    yield store
+    store.stop()
+
+
+def _arm_the_no_ledger_note_asks_for(store: AutoNudgeService) -> None:
+    """The create-only shape the session's own ``monitor_start`` applies."""
+    asyncio.run(
+        store.add(
+            slot_key="chat-1",
+            message="read the session I opened",
+            idle_secs=300,
+            max_cycles=50,
+            replace_existing=False,
+            replace_stopped=True,
+        )
+    )
+
+
+@pytest.mark.parametrize("paused_reason", [autonudge.MANUAL_STOP_REASON, ""])
+def test_a_caller_with_no_ledger_over_a_person_stopped_loop_is_told_it_is_kept(
+    tmp_path, real_svc, paused_reason
+):
+    """The arm ``NO_LEDGER_NOTE`` asks for is refused over a person's stop, so the
+    reply names the kept stop instead, as a bind does."""
+    kept = asyncio.run(real_svc.add(slot_key="chat-1", message="watch my PR", idle_secs=300))
+    asyncio.run(real_svc.update(kept.id, active=False, stopped_reason=paused_reason))
+    # ``update`` records an empty reason as manual; a row loaded from disk can
+    # still carry an empty one, which is a kept stop too.
+    real_svc.get_by_slot("chat-1").stopped_reason = paused_reason
+
+    status, body, _state = _create(tmp_path)
+
+    assert status == 200, body
+    assert body["patrol"] == conductor_patrol.REFUSED, body
+    assert body["patrol_reason"] == conductor_patrol.REASON_USER_STOPPED, body
+    assert body["patrol_note"] == conductor_patrol.KEPT_STOP_NOTE, body
+    with pytest.raises(MonitorUpdateConflict):
+        _arm_the_no_ledger_note_asks_for(real_svc)
+    assert real_svc.get_by_slot("chat-1").id == kept.id
+
+
+def test_a_caller_with_no_ledger_over_a_system_stopped_loop_keeps_the_no_ledger_note(
+    tmp_path, real_svc
+):
+    """A stop the SYSTEM made is replaceable: the arm the note asks for succeeds."""
+    spent = asyncio.run(real_svc.add(slot_key="chat-1", message="watch my PR", idle_secs=300))
+    asyncio.run(real_svc.update(spent.id, active=False, stopped_reason="cycle_cap"))
+
+    status, body, _state = _create(tmp_path)
+
+    assert status == 200, body
+    assert body["patrol"] == conductor_patrol.UNSUPPORTED
+    assert body["patrol_reason"] == conductor_patrol.REASON_NO_LEDGER
+    assert body["patrol_note"] == conductor_patrol.NO_LEDGER_NOTE
+    _arm_the_no_ledger_note_asks_for(real_svc)
+    assert real_svc.get_by_slot("chat-1").active is True
 
 
 def test_a_dry_run_arms_nothing(tmp_path, svc, ledger):

@@ -59,6 +59,7 @@ import {
   type ResolvedMessageAction,
 } from './messageActionRegistry'
 import { messageTextFor } from './messageText'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** An invocation with no resize and no accepted offer for this long ends. */
 export const INVOCATION_DEADLINE_MS = 120_000
@@ -88,6 +89,7 @@ let mintForActions: Mint = defaultMint
 export function setMessageActionMintForTest(mint?: Mint): void {
   mintForActions = mint ?? defaultMint
 }
+registerModuleStateReset(() => setMessageActionMintForTest())
 
 interface Open extends MessageActionRequest {
   /** Bumped per click, so the same action opened twice gets a fresh popover. */
@@ -216,7 +218,9 @@ export function MessageActionPopover({ req, reasonRef, onClose }: {
     const onDown = (e: PointerEvent) => {
       const t = e.target
       if (t instanceof Node && (popRef.current?.contains(t) || anchor.contains(t))) return
-      if (t instanceof Element && t.closest('[role="menu"], [aria-haspopup="menu"]')) return
+      // The frame's "Open <host>" button is portalled outside the popover; a
+      // press on it must reach its click, not close the popover under it.
+      if (t instanceof Element && t.closest('[role="menu"], [aria-haspopup="menu"], [data-frame-link-chip]')) return
       onCloseRef.current('closed')
     }
     document.addEventListener('pointerdown', onDown, true)

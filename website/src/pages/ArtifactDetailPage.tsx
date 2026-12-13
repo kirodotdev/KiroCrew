@@ -17,6 +17,7 @@
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Trans } from 'react-i18next'
 import { ArrowUp, Camera, GitFork, Globe, RefreshCw, Upload } from 'lucide-react'
 import { fetchSlots } from '../store/dashboardSlice'
 import { safeHttpUrl } from '../lib/safeUrl'
@@ -680,7 +681,7 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate, 
       <span className="flex-1">
         {fm ? (
           <>
-            {i18nT('pages.artifactDetailPage.forked_from')} <strong>{fm.upstream_owner || 'someone'}</strong>{i18nT('pages.artifactDetailPage.s_artifact')}
+            <Trans i18nKey="pages.artifactDetailPage.forked_from_owner" components={{ owner: <strong>{fm.upstream_owner || 'someone'}</strong> }} />
             {fm.forked_at ? ` on ${fm.forked_at.slice(0, 10)}` : ''}
           </>
         ) : (

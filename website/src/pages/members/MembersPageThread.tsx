@@ -69,6 +69,7 @@ import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterRead, type MembersPageRosterSignals } from './useMembersPageRoster'
 import { type MembersPageTeamsRead, type MembersPageTeamView } from './useMembersPageTeams'
 import { slotRowByKey } from '../../store/slotIndex'
+import { showsSubagentWork } from '../chat/sessionLane'
 
 /** The notice for a refused Fresh start, by the route's refusal code: queued
  *  work says to wait, a turn that would not stop says to stop it first. */
@@ -463,7 +464,7 @@ export function useMembersPageThreadView({
   const pillQueued = useAppSelector((s) => (pillSlotKey ? (s.chat.subagentQueued?.[pillSlotKey] ?? 0) > 0 : false))
   const pillTurnAct = useSlotActivity(pillSlotKey, {
     running: !!active && !!isRunning(active),
-    delegatedOnly: (!!pillLiveSlot?.subagents_running || pillQueued) && !pillLiveSlot?.running,
+    delegatedOnly: (showsSubagentWork(pillLiveSlot) || pillQueued) && !pillLiveSlot?.running,
     stopping: !!pillLiveSlot?.stopping,
   })
   // Preparation outside a turn reads as working, never as the last turn's status.

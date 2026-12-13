@@ -443,17 +443,19 @@ def _doctor_speech_to_text(cfg: KiroCrewConfig, issues: list[str]) -> None:
 
 
 def _doctor_saved_prompts() -> None:
-    """Render the ``Saved prompts`` section, only when a built-in command shadows one.
+    """Render the ``Saved prompts`` section, only when a prompt there cannot run.
 
     A ``slash_command`` prompt named after a built-in command never runs: typing
-    the name runs the command. That is a rename for the user, never an issue.
-    The file's stem is a reserved token, so the printed name holds only letters,
-    digits and hyphens.
+    the name runs the command. A prompt saved as UTF-16 or UTF-32 is never read
+    as one. Each is a rename or a re-save for the user, never an issue. Each
+    printed token is token-shaped, so it holds only letters, digits and
+    hyphens; the file name is printed as it is on disk.
     """
     from kiro_crew import quick_prompts
 
     shadowed = quick_prompts.reserved_user_prompts()
-    if not shadowed:
+    wide = quick_prompts.wide_encoded_user_prompts()
+    if not shadowed and not wide:
         return
     print("\nSaved prompts")
     for path in shadowed:
@@ -465,3 +467,6 @@ def _doctor_saved_prompts() -> None:
         # Lowercase: a prompt is read as ``<token>.md``, so ``Fork-prompt.md``
         # would still not load on a case-sensitive filesystem.
         print(f"               Fix: rename the file, for example to {token[1:]}-prompt.md")
+    for path, reason in wide:
+        token = f"/{path.stem.lower()}"
+        print(f"  {token + ':':<13}⚠  ~/.kiro/prompts/{path.name} never runs as {token}: {reason}")

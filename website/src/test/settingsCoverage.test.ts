@@ -66,6 +66,7 @@ function readPanel(file: string): string {
  * an unlisted file fails, so the choice is always conscious.
  */
 const UNMAPPED_PANELS: Record<string, string> = {
+  'SecurityPanelApprovalFlow.tsx': "the Security tab's How approvals work explainer: eight fixed example cases stepped through a drawing; it reads none of the user's rules and holds no setting",
   'MemoryPanel.tsx': 'Settings > Memory, the memory page for Global memory and each bot: records, profile docs and backups, no config setting',
   'remoteCrewTunnelError.tsx': "a Remote Crew row's connect-failure text (one sentence, the raw error folded under it); zero controls, no setting",
   'BrowserEngineSection.tsx': "the Browser tab's Engine row under More (Harness and Chromium versions) with a Redownload action; status and one action, no setting of its own",
@@ -90,7 +91,7 @@ const UNMAPPED_PANELS: Record<string, string> = {
   'McpManagementCwdQuestion.tsx': "McpManagement.tsx's working-folder question dialog, a per-server answer asked before sharing, rendered on the MCP Servers page (`/mcp`), zero settings",
   'McpManagementHero.tsx': "McpManagement.tsx's hero, reload banner and approval card, rendered on the MCP Servers page (`/mcp`), zero settings",
   'McpShareDiagram.tsx': "the MCP sharing hero's non-interactive Off/On picture of what sharing does, rendered on the MCP Servers page (`/mcp`); no controls",
-  'MobileLoginCard.tsx': 'mint-a-sign-in-link action card; the link it returns is a one-time credential, not a persistent setting',
+  'MobileConnectMethodsReadError.tsx': "the Security tab's notice that the phone-connect methods could not be read, with a Try again that reads them again; no setting and no control writes a config path",
   'PhoneAccessSection.tsx': "the Remote Crew tab's phone access card: a wrapper that mounts TailnetMobileCard's guided pairing steps; no Settings* primitive and no control writes a config path",
   'OptionalSdkCard.tsx': 'read-only install-command card the Feishu, Teams and WhatsApp panels mount when their optional SDK is missing; a copy button and, for Feishu on the desktop app, a one-shot Install action, no setting and no control writes a config path',
   'PeoplePanel.tsx': 'read-only list of who has used this Crew and where access is managed; no setting and no control writes a config path',
@@ -281,10 +282,6 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
     counts: { Input: 4 },
     reason: 'add-a-custom-sound forms (tone card: name + per-tone number fields; audio-file card: name + file picker) — they create entries, not persistent settings',
   },
-  'MobileLoginCard.tsx': {
-    counts: { Input: 1 },
-    reason: 'read-only display of the freshly minted sign-in link (select-on-focus for manual copy) — transient, not a persistent setting',
-  },
   'NotificationsBridgeRoute.tsx': {
     counts: { Select: 1, input: 1 },
     reason:
@@ -314,6 +311,16 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'records, not settings; and the consolidation idle-hours and history-retention number ' +
       'fields, saved by the card\'s own Save button through PUT /api/memory/settings and not ' +
       'indexed for search yet',
+  },
+  'KiroCrewCfgTab.tsx': {
+    counts: { Input: 1, SimpleSelect: 1, input: 4 },
+    reason:
+      'Settings > Agent\'s Subagent Settings and Pre-started Sessions cards: the max-turns and ' +
+      'max-concurrent fields and the CfgNumber and CfgSelect rows (manual: agent.max-turns-per-subagent, ' +
+      'agent.max-concurrent-subagents, agent.kept-ready, agent.uses-bot, agent.retire-after; the same ' +
+      'two row components also draw Developer > Config\'s rows, which are not indexed for search yet); the ' +
+      'auto-size ceiling field, drawn only while concurrency is 0 (auto) and not indexed for search ' +
+      'yet; and the workspace row\'s directory edit box, which edits one workspace record, not a setting',
   },
   'RemoteCrewPanelSetupCards.tsx': {
     counts: { input: 8 },
@@ -362,6 +369,10 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'add/edit form for one vault item (name, value, login fields, a website to add, note text, rotate-by date) ' +
       '— transient CRUD, not persistent knobs',
   },
+  'SecurityPanelApprovals.tsx': {
+    counts: { input: 1 },
+    reason: "the YOLO confirmation's Don't show again checkbox -- a one-off acknowledgement of the confirmation, not a persistent setting; the card's duration radiogroup carries the data-setting-label anchor",
+  },
   'SecurityPanelDeniedCommands.tsx': {
     counts: { Toggle: 4, Checkbox: 1, Input: 5 },
     reason:
@@ -369,6 +380,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       '(manual: security.denied-commands); the Checkbox is a confirm-modal ack; ' +
       'Inputs are the rule search filter, the add-custom-deny form, and the ' +
       'edit-custom-deny dialog\'s pattern + note fields (manual: security.your-custom-denies)',
+  },
+  'SecurityPanelSoftConfirm.tsx': {
+    counts: { Toggle: 1, Input: 1 },
+    reason:
+      'one switch per catalog row, a data-driven list (the section title is the indexed anchor), ' +
+      'and the Input is the row filter',
   },
   'SecurityPanelTailnet.tsx': {
     counts: { Toggle: 1 },
@@ -516,8 +533,8 @@ const EXPECTED_DYNAMIC_SKIPS: Record<string, { count: number; reason: string }> 
       'per provider (and one for Google), and that highlight opens the card first',
   },
   'SessionEnvironmentsCard.tsx': {
-    count: 8,
-    reason: 'Coder, Sprites, boxd and Kiro Cloud per-profile CRUD fields, the Coder per-profile template field (picker or free text) and the per-profile stop switch depend on configured rows and cannot be global deep links; the Session Environments page owns them behind its provider choice',
+    count: 6,
+    reason: 'Coder, Sprites and boxd per-profile CRUD fields, the Coder per-profile template field (picker or free text) and the per-profile stop switch depend on configured rows and cannot be global deep links; the Session Environments page owns them behind its provider choice',
   },
   'BotChannelPanel.tsx': {
     count: 17,

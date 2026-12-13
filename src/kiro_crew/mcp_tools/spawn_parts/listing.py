@@ -95,6 +95,13 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
         lines.append("No subagents running.")
     else:
         for a in agents:
+            resumed_as = a.get("resumed_as")
+            resumed = bool(
+                a.get("done")
+                and a.get("error")
+                and isinstance(resumed_as, str)
+                and resumed_as.isalnum()
+            )
             # A run parked on an unanswered spawn-approval prompt has launched
             # no process and produced no turn, so reporting it as "running" is
             # actively misleading to a caller ``spawn_run``'s receipt points here
@@ -107,13 +114,17 @@ def spawn_list(name: str, args: dict[str, Any]) -> str:
                 if a.get("stopped") is True and not a.get("error"):
                     finished = a.get("answer_finished") is True
                     status = "stopped as it finished its answer" if finished else "stopped"
+                elif resumed:
+                    # A restart cut this run off and its work continues under
+                    # another id, as spawn_status says: not a failure to redo.
+                    status = f"continues as {a['resumed_as']}"
                 else:
                     status = "done"
             elif a.get("awaiting_approval"):
                 status = "awaiting-approval"
             else:
                 status = "running"
-            err = f" error: {_redact(a['error'])}" if a.get("error") else ""
+            err = f" error: {_redact(a['error'])}" if a.get("error") and not resumed else ""
             progress = ""
             if not a.get("done"):
                 turns = a.get("turns", 0)
@@ -273,6 +284,9 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         stale = d.get("stale_turn_end")
         if isinstance(stale, str) and stale:
             notes.append(f"This agent {stale}")
+        downgrade = d.get("served_model_downgrade")
+        if isinstance(downgrade, str) and downgrade:
+            notes.append(f"This agent ran on {downgrade}.")
         withheld = d.get("crew_tools_withheld")
         if isinstance(withheld, str) and withheld:
             notes.append(f"This agent {withheld}")
@@ -317,7 +331,14 @@ def spawn_status(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         out = result
     else:
         out = f"[usage: {usage}]\n{result}" if usage else result
-    if ended_with_error:
+    resumed_as = d.get("resumed_as")
+    if ended_with_error and isinstance(resumed_as, str) and resumed_as.isalnum():
+        # A restart cut this run off and its work continues under another id:
+        # say so, as the resume notice did, rather than report a failure.
+        from kiro_crew.subagent_restart_resume import resumed_lines
+
+        out = "\n".join([*resumed_lines(agent_id, resumed_as), out])
+    elif ended_with_error:
         reason, _ = redact_exfiltration_urls(str(d["error"]))
         reason, _ = redact_credentials(reason)
         out = f"[ENDED WITH ERROR · {reason}]\n{out}"

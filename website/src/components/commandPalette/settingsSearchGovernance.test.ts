@@ -34,7 +34,6 @@ import { PREVIEW_CREW_CLIENT, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, s
 import { createSettingsProvider, useSettingsProvider } from './providers/settingsProvider'
 import { SETTINGS_REGISTRY } from './settingsRegistry.gen'
 import {
-  APP_AUTO_DOWNLOAD_SETTING_ID,
   AUTO_CONNECT_CREWS_SETTING_ID,
   DECISIONS_SETTING_ID,
   DECISIONS_SETTING_IDS,
@@ -83,7 +82,7 @@ const CHANNELS_SETTING_ID = 'display.show-channels'
 
 /** Every id some governance answer can withhold. */
 const GOVERNED_IDS = new Set([
-  ...DECISIONS_SETTING_IDS, FEATURE_TIPS_SETTING_ID, GATEWAY_AUTO_UPDATE_SETTING_ID, APP_AUTO_DOWNLOAD_SETTING_ID,
+  ...DECISIONS_SETTING_IDS, FEATURE_TIPS_SETTING_ID, GATEWAY_AUTO_UPDATE_SETTING_ID,
   KIRO_SIGN_IN_SETTING_ID, ENABLE_REMOTE_CREWS_SETTING_ID, AUTO_CONNECT_CREWS_SETTING_ID, CHANNELS_SETTING_ID,
   REOPEN_LAST_PAGE_SETTING_ID,
   TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
@@ -182,14 +181,12 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(otherEntry(), TIPS_OFF)).toBe(true)
   })
 
-  it('offers each About update switch only where About draws it', () => {
-    const app = entryById(APP_AUTO_DOWNLOAD_SETTING_ID)
-    const gateway = entryById(GATEWAY_AUTO_UPDATE_SETTING_ID)
+  it('offers the overnight switch wherever About draws it, under either updater', () => {
+    const overnight = entryById(GATEWAY_AUTO_UPDATE_SETTING_ID)
     const only = (updateSwitches: SettingsSearchGovernance['updateSwitches']) => ({ ...ON, updateSwitches })
-    expect(settingEntryOffered(app, only({ app: true, gateway: false }))).toBe(true)
-    expect(settingEntryOffered(gateway, only({ app: true, gateway: false }))).toBe(false)
-    expect(settingEntryOffered(app, only({ app: false, gateway: true }))).toBe(false)
-    expect(settingEntryOffered(gateway, only({ app: false, gateway: true }))).toBe(true)
+    expect(settingEntryOffered(overnight, only({ app: true, gateway: false }))).toBe(true)
+    expect(settingEntryOffered(overnight, only({ app: false, gateway: true }))).toBe(true)
+    expect(settingEntryOffered(overnight, only({ app: false, gateway: false }))).toBe(false)
     expect(settingEntryOffered(otherEntry(), only({ app: false, gateway: false }))).toBe(true)
   })
 
@@ -334,11 +331,10 @@ describe('a read that did not succeed is not a denial', () => {
 
   // The rule's case table is `utils/updateSwitches.test.ts`; these prove the
   // search feeds it this window's bridge, the cached updater answer and the effect.
-  it("offers the app switch, and not the app's own notify-only gateway, in a desktop window", async () => {
+  it("offers the overnight switch in a desktop window whose app updater owns a notify-only gateway", async () => {
     window.updateAPI = desktopShell()
     const { result } = await renderProvider(ok, undefined, 'notify', { autoDownload: true })
-    expect(offers(result.current, APP_AUTO_DOWNLOAD_SETTING_ID)).toBe(true)
-    expect(offers(result.current, GATEWAY_AUTO_UPDATE_SETTING_ID)).toBe(false)
+    expect(offers(result.current, GATEWAY_AUTO_UPDATE_SETTING_ID)).toBe(true)
   })
 
   it("offers a self-updating gateway's switch, not the app's, where the cached answer says the updater is disabled", async () => {
@@ -347,7 +343,6 @@ describe('a read that did not succeed is not a denial', () => {
     window.updateAPI = desktopShell()
     const { result } = await renderProvider(ok, undefined, 'install', { disabled: 'dev' })
     expect(offers(result.current, GATEWAY_AUTO_UPDATE_SETTING_ID)).toBe(true)
-    expect(offers(result.current, APP_AUTO_DOWNLOAD_SETTING_ID)).toBe(false)
   })
 
   it('costs one getInfo() at startup, shared with the update subscription', async () => {
@@ -762,10 +757,10 @@ describe('Show cursor motion follows what Settings > Computer Use draws', () => 
   })
 
   // ComputerUsePanel draws the row only while the driver is supported, Computer Use
-  // is on and the gateway reports `cursor_motion_supported` (macOS). The search
-  // withholds it only on the two host facts, never on `enabled`. The search reads
-  // the panel's `['computer-use-config']` cache, and before that the gateway platform
-  // the prerequisite gate caches, so each case seeds those instead of serving a fetch.
+  // is on and the gateway reports `cursor_motion_supported` (macOS and Windows). The
+  // search withholds it only on the two host facts, never on `enabled`. The search
+  // reads the panel's `['computer-use-config']` cache, so each case seeds it (and the
+  // gateway platform the prerequisite gate caches) instead of serving a fetch.
   const renderWithComputerUse = async (cached: unknown, gatewayPlatform?: string) => {
     const computerUse = vi.spyOn(api, 'getComputerUseConfig')
     vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
@@ -788,18 +783,15 @@ describe('Show cursor motion follows what Settings > Computer Use draws', () => 
 
   it.each([
     ['a macOS gateway with Computer Use on', config({}), 'macOS', true],
-    ['a gateway without the overlay', config({ cursor_motion_supported: false }), 'Windows', false],
+    ['a Windows gateway with Computer Use on', config({}), 'Windows', true],
+    ['a gateway without the overlay', config({ cursor_motion_supported: false }), 'Linux', false],
     ['the overlay supported but Computer Use off', config({ enabled: false }), 'macOS', true],
     ['a gateway with no driver', config({ supported: false, cursor_motion_supported: false }), 'Linux', false],
   ])('on %s', async (_label, cached, gatewayPlatform, offered) => {
     expect(await renderWithComputerUse(cached, gatewayPlatform)).toBe(offered)
   })
 
-  it('withholds it on a Windows gateway before Computer Use has been read', async () => {
-    expect(await renderWithComputerUse(undefined, 'Windows')).toBe(false)
-  })
-
-  it.each([['macOS'], [undefined]])('offers it while unread on a %s gateway', async gatewayPlatform => {
+  it.each([['macOS'], ['Windows'], [undefined]])('offers it while unread on a %s gateway', async gatewayPlatform => {
     expect(await renderWithComputerUse(undefined, gatewayPlatform)).toBe(true)
   })
 

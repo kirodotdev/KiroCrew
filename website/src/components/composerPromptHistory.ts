@@ -234,12 +234,15 @@ export function promptHistoryFromMessages(messages: readonly ChatMessage[]): Pro
  * returns the prompt that just vanished. Presence is
  * decided by `sendId` alone (the server keeps it on the row it persists), not
  * by text, because the persisted row is often spelled differently.
+ * `rowPrompts` is `promptHistoryFromMessages(messages)`, for a caller that
+ * already has it.
  */
 export function promptHistoryWithAttempts(
   messages: readonly ChatMessage[],
   attempts: readonly { text: string; sendId: string; pastes?: PasteBlock[] }[],
+  rowPrompts: readonly PromptHistoryItem[] = promptHistoryFromMessages(messages),
 ): PromptHistoryItem[] {
-  const out = promptHistoryFromMessages(messages)
+  const out = [...rowPrompts]
   if (!attempts.length) return out
   const onRows = new Set<string>()
   // A merged queued row stands for every send in its `sendIds`.
@@ -258,6 +261,51 @@ export function promptHistoryWithAttempts(
     out.push({ text: a.text, id: a.sendId, ...(a.pastes ? { pastes: a.pastes } : {}) })
   }
   return out
+}
+
+/**
+ * `history`, preceded by the entries of the chat's last prompts read from the
+ * server (`tail`, oldest first) that are older than every loaded prompt.
+ * `rowPrompts` is `promptHistoryFromMessages` of the loaded rows.
+ *
+ * When the tail holds a row prompt by id, the first such row anchors the cut:
+ * the row prompts before it stand for the same number of tail entries before
+ * its tail entry, whatever ids they carry (a row re-stamped with `clientTs`
+ * while the server entry carries its `mid`). When it holds none by id, the
+ * row prompts are newer than the read, re-stamped, or the tail has no ids:
+ * the longest run at the end of the tail that equals, by text, the run the
+ * row prompts start with is dropped. Text matches nowhere else, so a sent
+ * prompt repeating an older one never cuts the tail.
+ *
+ * With no prompt on a loaded row, `tail` comes first and `history` adds only
+ * the entries whose id `tail` lacks.
+ */
+export function withPromptTail(
+  tail: readonly PromptHistoryItem[],
+  rowPrompts: readonly PromptHistoryItem[],
+  history: PromptHistoryItem[],
+): PromptHistoryItem[] {
+  if (!tail.length) return history
+  const tailIds = new Set(tail.map(promptHistoryId).filter(Boolean))
+  if (!rowPrompts.length) {
+    return [...tail, ...history.filter(item => !tailIds.has(promptHistoryId(item)))]
+  }
+  const firstHeld = rowPrompts.findIndex(item => tailIds.has(promptHistoryId(item)))
+  let cut: number
+  if (firstHeld !== -1) {
+    const anchor = tail.findIndex(item => promptHistoryId(item) === promptHistoryId(rowPrompts[firstHeld]))
+    cut = anchor - firstHeld
+  } else {
+    let overlap = Math.min(tail.length, rowPrompts.length)
+    while (overlap > 0 && !sameTexts(tail.slice(tail.length - overlap), rowPrompts.slice(0, overlap))) overlap--
+    cut = tail.length - overlap
+  }
+  if (cut <= 0) return history
+  return [...tail.slice(0, cut), ...history]
+}
+
+function sameTexts(a: readonly PromptHistoryItem[], b: readonly PromptHistoryItem[]): boolean {
+  return a.every((item, i) => promptHistoryText(item) === promptHistoryText(b[i]))
 }
 
 /** Element-wise equality of two prompt-history lists (text and id). The paste

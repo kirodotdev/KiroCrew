@@ -120,6 +120,10 @@ jobs:
 
           The pin and weights files are data, and the replay above is their check. This pull request's CI runs the suite on the new pins.
 
+          ## Real-machine verification
+
+          N/A -- the diff changes test-shard pin and weights data; no product code runs.
+
           ## Related Issues
 
           Part of #16362

@@ -487,11 +487,12 @@ def _normalize_column(
 async def api_chat_tag_columns(request: web.Request) -> web.Response:
     """GET /api/chat/tag-columns — list sidebar column layout."""
     state: DashboardState = request.app["state"]
+    await _reread_failed_tag_boards(state)
     return web.json_response(sorted(state._tag_boards, key=_order_key))
 
 
 async def _reread_failed_tag_boards(state: DashboardState) -> None:
-    """Re-read ``tag_boards.json`` before a column write when its last load failed.
+    """Re-read ``tag_boards.json`` before a column write or list when its last load failed.
 
     A file that was only held at boot is intact, so the write works on its columns
     instead of refusing until a restart. The write lock keeps another column write

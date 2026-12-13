@@ -134,10 +134,11 @@ KAS_SPEC_PERMISSIONS_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 33)
 
 #: First engine release that, for a client declaring ``checksAutoApprovals``, sends
 #: a call it would approve as ``session/request_permission`` with
-#: ``_meta.kiro.autoApproval`` instead of running it. ``None`` while no release
-#: carries it: approve-for-me is then offered on no engine. Set it to that release
-#: when the pin moves to one, after measuring it.
-KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION: tuple[int, int, int] | None = None
+#: ``_meta.kiro.autoApproval`` instead of running it. An older engine ignores the
+#: flag and runs those calls itself, so approve-for-me is offered only at or above
+#: this release. ``None`` would offer it on no engine. The pin test keeps it at or
+#: below ``KAS_PIN_VERSION`` so the stock install offers it.
+KAS_CHECKS_AUTO_APPROVALS_MIN_ENGINE_VERSION: tuple[int, int, int] | None = (0, 66, 127)
 
 
 def engine_checks_auto_approvals(version: str | None) -> bool:

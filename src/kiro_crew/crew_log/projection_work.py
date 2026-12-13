@@ -649,6 +649,10 @@ def _work_apply(item: dict[str, Any], data: Mapping[str, Any], stamp_ms: int) ->
             # unset. So a rebuild's ``_reconcile_bindings`` binds no one to it.
             for name in ("worker_session_key", "worker_instance_id"):
                 item[name] = item.get(name) or None
+        if action == "bind":
+            # The bound worker has not reported, so any wake_at held here was left by
+            # an earlier worker, as the store's bind drops it.
+            item.pop("wake_at", None)
         if action in ("bind", "retire"):
             # Where remote ingest stands belongs to one binding.
             for name in _WORK_PEER_KEYS:
@@ -703,7 +707,7 @@ def _work_apply_event(
     if not kind:
         return
     status = data.get("status") if action == "report" else None
-    text = _as_str(data.get("event"))[:WORK_EVENT_TEXT_LIMIT]
+    text = _work_text("event", data.get("event"))
     # The store's own stamp and id when the entry carries them (every entry the
     # routes write does); the append time and the content address otherwise.
     ts = _work_stamp(data.get("event_ts"), stamp_ms)
@@ -762,6 +766,7 @@ def _work_field(name: str, value: Any) -> Any:
 _WORK_TEXT_LIMITS: Final[dict[str, int]] = {
     "goal": 2000,
     "decision": 2000,
+    "event": WORK_EVENT_TEXT_LIMIT,
     "summary": 500,
     "title": 200,
 }

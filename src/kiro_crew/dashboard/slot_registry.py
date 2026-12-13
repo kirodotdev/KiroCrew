@@ -1342,12 +1342,18 @@ class SlotRegistry:
             return 0
         # Construction reservations carry no creator attribution, so charging
         # them here would assign one caller another caller's in-flight slot.
+        # Only a known ready key is exempt. While its create runs, unlisted()
+        # can also include concurrent creates by the same caller.
+        ready = getattr(owner, "_ready_workers", {}).get(creator_key)
         return sum(
             1
-            for slot in owner._slots.values()
-            if getattr(slot, "_created_by", "") == creator_key
-            or session_managers.holder(slot) == creator_key
-            or getattr(slot, "_revived_by", "") == creator_key
+            for key, slot in owner._slots.items()
+            if not (ready and key == ready.key)
+            and (
+                getattr(slot, "_created_by", "") == creator_key
+                or session_managers.holder(slot) == creator_key
+                or getattr(slot, "_revived_by", "") == creator_key
+            )
         )
 
     @staticmethod
