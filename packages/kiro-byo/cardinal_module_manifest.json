@@ -1,0 +1,47 @@
+{
+  "byom": {
+    "api": 1,
+    "core_version": "0.12.0",
+    "files": {
+      "__init__.py": "0156574617ac8f458eca445b64a7adfc74ef73ac8435ef619f5449d20573e702",
+      "configuration.py": "b1410472f7eb1861df14d9c94a5504c842dca1be85a40da7f489ce047fba1ece"
+    },
+    "format": "kiro-byo-cardinal-module",
+    "id": "byom"
+  },
+  "format_module": {
+    "api": 1,
+    "core_version": "0.12.0",
+    "files": {
+      "__init__.py": "2b7ca042e23f464e690d67dd119225c7e6662b8a96b0783c8a7dcb9266eb7989",
+      "coverage.py": "722bd2c5f1ebe68d156d712b9c175a1cc4081e2aa0d0c7ca27ad58c5ea5b5ca2",
+      "crew_document_read.py": "0e6ecdef78d1ccd7f8e829a5eb1697f6197537c090f92d4647b1236f0c008489",
+      "formats.py": "4519c1e7fc438ef5ce7f54bda30626d80066dd30c6c6f21f1cd42f2013cc919b",
+      "package_read.py": "efc4d1d3448dedc976801580699726b9821d6eeb934b1782ef0c92605d295af0"
+    },
+    "format": "kiro-byo-cardinal-module",
+    "id": "format_module"
+  },
+  "tool_layer": {
+    "api": 1,
+    "core_version": "0.12.0",
+    "files": {
+      "__init__.py": "ec0c5f3043d249278936988f5b9c33851e61b1f71e33809ffc45a1e91bb1fba7",
+      "configuration.py": "0962a608e1a34e9dc4f811b3c6a40bb942c8b4986d9380cdc63dd211dbb410e9",
+      "execution.py": "07194738abee283df1fdd9297d5639d620c95e921d4fbcc2d34d994f1c28dc59",
+      "specialized_audio.py": "4e230db5b3b8662fc156365be29ffd54e6c7e5881803791078a620b79c54af51",
+      "specialized_images.py": "2aa96bbfd571f1181c92e83a6b54eea4e4f7e2ae5f6e235b065066ab0c1df388",
+      "specialized_media.py": "49a2b4e84ec3328fe8c5f8a4d6e0f47e2071a817622f99ee1d0931a7efbab466",
+      "specialized_media_reference.py": "d3565bb3f553152ae19ed51fe468fac2e4f4aaf1003e9faefdd034743c7791dc",
+      "specialized_retrieval.py": "e471a6d427916ed0c5f88168d3c951a13411c4641a5ae0f927c2a229641444e2",
+      "specialized_speech.py": "82194ed123865b6708790427a2df4f943c5ca968ff3ccd76e198d1273c430155",
+      "specialized_structured.py": "b03eab86f568d82a85f28ccc2ad02cdb6cd842060b4877ab0aa13341d9a4b5d3",
+      "specialized_text.py": "779170cbd72641a1e67e9f3b655dd94472e92d65dc5bf375bd38d49180542092",
+      "specialized_video.py": "759a65ef1797370245f62db596a7312490cf21e43b628b3c7ed0e240883de8f4",
+      "specialized_vision.py": "5000eb0e8071d8171da4776900dd13395e3e673844443d0a518e93f9412eb3a7",
+      "specs.py": "0c5bb6f25c6ed60445aea0b6a944a5276f579c8a6f549680a3838204974c2d36"
+    },
+    "format": "kiro-byo-cardinal-module",
+    "id": "tool_layer"
+  }
+}

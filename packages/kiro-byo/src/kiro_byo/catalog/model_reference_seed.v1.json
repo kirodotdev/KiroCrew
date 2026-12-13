@@ -1,0 +1,109 @@
+{
+  "reviewed_at": "2026-12-11",
+  "sources": [
+    "https://mimo.mi.com/models/en-US/mimo-v2.6-flash",
+    "https://mimo.mi.com/models/en-US/mimo-v2.6-pro",
+    "https://github.com/anomalyco/models.dev/blob/dev/providers/alibaba-token-plan-cn/models/qwen4-max.toml",
+    "https://github.com/code-yeongyu/senpi/blob/main/packages/ai/src/providers/data/xiaomi-token-plan-cn.json"
+  ],
+  "providers": {
+    "xiaomi-cn": {
+      "api": "https://token-plan-cn.xiaomimimo.com/v1",
+      "models": {
+        "mimo-v2.6-flash": {
+          "id": "mimo-v2.6-flash",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "reasoning": true
+        },
+        "mimo-v2.6-pro": {
+          "id": "mimo-v2.6-pro",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "reasoning": true
+        }
+      }
+    },
+    "xiaomi-sgp": {
+      "api": "https://token-plan-sgp.xiaomimimo.com/v1",
+      "models": {
+        "mimo-v2.6-flash": {
+          "id": "mimo-v2.6-flash",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "reasoning": true
+        },
+        "mimo-v2.6-pro": {
+          "id": "mimo-v2.6-pro",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "reasoning": true
+        }
+      }
+    },
+    "xiaomi-ams": {
+      "api": "https://token-plan-ams.xiaomimimo.com/v1",
+      "models": {
+        "mimo-v2.6-flash": {
+          "id": "mimo-v2.6-flash",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "reasoning": true
+        },
+        "mimo-v2.6-pro": {
+          "id": "mimo-v2.6-pro",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "reasoning": true
+        }
+      }
+    },
+    "xiaomi": {
+      "api": "https://api.xiaomimimo.com/v1",
+      "models": {
+        "mimo-v2.6-flash": {
+          "id": "mimo-v2.6-flash",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "reasoning": true
+        },
+        "mimo-v2.6-pro": {
+          "id": "mimo-v2.6-pro",
+          "limit": {
+            "context": 1048576,
+            "output": 131072
+          },
+          "reasoning": true
+        }
+      }
+    },
+    "alibaba-token-plan-cn": {
+      "api": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "models": {
+        "qwen4-max": {
+          "id": "qwen4-max",
+          "limit": {
+            "context": 1000000
+          },
+          "reasoning": true,
+          "tool_call": true,
+          "structured_output": true
+        }
+      }
+    }
+  }
+}

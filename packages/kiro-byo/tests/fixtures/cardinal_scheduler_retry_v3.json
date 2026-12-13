@@ -1,0 +1,95 @@
+{
+  "schema_version": 3,
+  "vectors": [
+    {
+      "canonical_request": "{\"generation\":64,\"pending_initial\":1,\"remaining_rounds\":0,\"required_review\":false,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "keep",
+        "reason_code": "use_existing_admission"
+      },
+      "sha256": "fab2cfb7aaf14c9e3f76ac5d985c9d2634da377912e826b5d0978df37e2d7f66"
+    },
+    {
+      "canonical_request": "{\"generation\":63,\"pending_initial\":1,\"remaining_rounds\":1,\"required_review\":false,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "keep",
+        "reason_code": "use_existing_admission"
+      },
+      "sha256": "25a606580f458d8beb7935bde0ba7ed5052beb7a60dde211ad73a7f926d9e5b8"
+    },
+    {
+      "canonical_request": "{\"generation\":62,\"pending_initial\":1,\"remaining_rounds\":2,\"required_review\":false,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "reduce_optional_work",
+        "reason_code": "peer_initial_slot_reserved"
+      },
+      "sha256": "da16259a9da0d1da6865d1257fa6455093f19adcc64ce2d1025ac7d05a537630"
+    },
+    {
+      "canonical_request": "{\"generation\":61,\"pending_initial\":1,\"remaining_rounds\":3,\"required_review\":false,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "keep",
+        "reason_code": "use_existing_admission"
+      },
+      "sha256": "7d9b2ad26e79cce7afb9ff2be9c0d3e525debb6f9a37364cfbf2dfdc53d10ca7"
+    },
+    {
+      "canonical_request": "{\"generation\":61,\"pending_initial\":1,\"remaining_rounds\":3,\"required_review\":true,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "reduce_optional_work",
+        "reason_code": "peer_initial_slot_reserved"
+      },
+      "sha256": "c19c4934e4f3709593fae40d7f5eaa202b82175647a54f23e547aaf50cad3421"
+    },
+    {
+      "canonical_request": "{\"generation\":60,\"pending_initial\":1,\"remaining_rounds\":4,\"required_review\":true,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "keep",
+        "reason_code": "use_existing_admission"
+      },
+      "sha256": "ed8ec9ed20134d669d6926202c4c8a6e362dc47fc0f52b27050a45313e485ce6"
+    },
+    {
+      "canonical_request": "{\"generation\":60,\"pending_initial\":2,\"remaining_rounds\":4,\"required_review\":false,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "keep",
+        "reason_code": "use_existing_admission"
+      },
+      "sha256": "fea2aee9e979eca5fc76e1ea72c1c990b9b92a4f78bfb401c710691872ad7705"
+    },
+    {
+      "canonical_request": "{\"generation\":61,\"pending_initial\":2,\"remaining_rounds\":3,\"required_review\":false,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "reduce_optional_work",
+        "reason_code": "peer_initial_slot_reserved"
+      },
+      "sha256": "238165f8067d0c16ae089b8e8435192a73559477e6d0c04fdbaded3ef7f11ce0"
+    },
+    {
+      "canonical_request": "{\"generation\":62,\"pending_initial\":0,\"remaining_rounds\":2,\"required_review\":false,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "keep",
+        "reason_code": "use_existing_admission"
+      },
+      "sha256": "0bd05fec4b8fc9270d15c99f54737af9850ddb559037f5a0fb2a5cc28b364990"
+    },
+    {
+      "canonical_request": "{\"generation\":0,\"pending_initial\":64,\"remaining_rounds\":64,\"required_review\":true,\"schema_version\":3}",
+      "decision": {
+        "schema_version": 3,
+        "action": "reduce_optional_work",
+        "reason_code": "peer_initial_slot_reserved"
+      },
+      "sha256": "de06f2d24d8aeb9fbc7894032b79646998fa2661ac0e187fdd52086229c575dd"
+    }
+  ]
+}

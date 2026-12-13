@@ -1,0 +1,49 @@
+{
+  "schema_version": 2,
+  "vectors": [
+    {
+      "phase": "initial",
+      "cooling": false,
+      "canonical_request": "{\"cooling\":false,\"phase\":\"initial\",\"schema_version\":2}",
+      "decision": {
+        "schema_version": 2,
+        "action": "keep",
+        "reason_code": "no_active_cooldown"
+      },
+      "sha256": "94413fa4beae3729f068e1974cc8acd05cfc0826319e6838d507f535e19235fa"
+    },
+    {
+      "phase": "initial",
+      "cooling": true,
+      "canonical_request": "{\"cooling\":true,\"phase\":\"initial\",\"schema_version\":2}",
+      "decision": {
+        "schema_version": 2,
+        "action": "reduce_optional_work",
+        "reason_code": "connection_cooling"
+      },
+      "sha256": "9d9f56008cc6dbe6647b4f13971c00a2686d6c5cf781fd8961d587848c94d2a7"
+    },
+    {
+      "phase": "safe_retry",
+      "cooling": false,
+      "canonical_request": "{\"cooling\":false,\"phase\":\"safe_retry\",\"schema_version\":2}",
+      "decision": {
+        "schema_version": 2,
+        "action": "keep",
+        "reason_code": "no_active_cooldown"
+      },
+      "sha256": "8dda2b2fb03f79260b40e3eedcf9d3b421816fdd4d838e912e437f10744848bb"
+    },
+    {
+      "phase": "safe_retry",
+      "cooling": true,
+      "canonical_request": "{\"cooling\":true,\"phase\":\"safe_retry\",\"schema_version\":2}",
+      "decision": {
+        "schema_version": 2,
+        "action": "reduce_optional_work",
+        "reason_code": "connection_cooling"
+      },
+      "sha256": "962a37e397599f8e604b0a9af94d451483ffb033d94bdc60bff1f97b8b621b98"
+    }
+  ]
+}

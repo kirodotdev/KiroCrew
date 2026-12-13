@@ -1,0 +1,121 @@
+{
+  "acp_protocol_version": 1,
+  "background_validation": {
+    "actual_crew_oneliner": "extracted native function, shipped projection and ACP + loopback HTTP; surrounding Crew services stubbed",
+    "crew_source_preflight": "39 seams, 6 JS passed",
+    "form_scope": "eight Crew conversation/collaboration sources only",
+    "full_regression": "not_run",
+    "live_provider": "not_verified",
+    "locales": "5 passed",
+    "node": "233 passed",
+    "python": "242 passed, 7 subtests; final focused recheck 110 passed (overlapping)",
+    "python_before_form_scope": "340 passed, 1 skipped, 7 subtests",
+    "windows": "not_verified"
+  },
+  "baseline": "0.11.9+4f4f794903365a8b",
+  "build_id": "0.12.0+e3436c7468102d01",
+  "cardinal_groups": {
+    "Capability": [
+      "Format",
+      "Tool"
+    ],
+    "Decision": [
+      "Decision Engine",
+      "Tiga",
+      "Dyna",
+      "Gaia"
+    ],
+    "Management": [
+      "BYOM",
+      "Diagnostics"
+    ],
+    "Resource": [
+      "Provider",
+      "Model",
+      "Account"
+    ],
+    "Runtime": [
+      "Agent Harness",
+      "Session",
+      "Task"
+    ]
+  },
+  "cardinal_modules": {
+    "byom": "installed",
+    "format_module": "installed",
+    "tool_layer": "installed"
+  },
+  "cardinal_source_ownership": {
+    "Account": 10,
+    "Agent Harness": 22,
+    "BYOM": 2,
+    "Core": 92,
+    "Decision Engine": 24,
+    "Diagnostics": 21,
+    "Dyna": 1,
+    "Format": 9,
+    "Gaia": 2,
+    "Model": 18,
+    "Provider": 50,
+    "Session": 25,
+    "Task": 8,
+    "Tiga": 1,
+    "Tool": 57
+  },
+  "forms": 11,
+  "gaia_policy_version": "1.0.0",
+  "gaia_validation": {
+    "affected_files_retest": "420 passed, 7 subtests",
+    "crew_source_preflight": true,
+    "final_full_rerun": "not_run",
+    "initial_full": "3764 passed, 30 failed, 68 skipped, 116 subtests; before migration of retired contracts",
+    "live_provider": "not_verified",
+    "locales": "5 passed",
+    "node_final": "222 passed",
+    "three_mode_install": "passed",
+    "windows": "not_verified"
+  },
+  "modes": 3,
+  "native_parity_candidate_validation": {
+    "focused_python": "101 passed; extracted native oneliner and loopback HTTP, host surroundings stubbed",
+    "full_host": "not_verified: croniter unavailable",
+    "full_regression": "not_run",
+    "locales": "5 passed, 0 missing keys each",
+    "previous_validation_fields": "historical, not current build verification",
+    "real_provider": "not_verified",
+    "source_preflight": "41 seams passed, 6 JS bundles passed",
+    "windows": "not_verified"
+  },
+  "plugin_versions": {
+    "Dyna": "1.0.0",
+    "Gaia": "1.0.0",
+    "Tiga": "1.0.0"
+  },
+  "provider_identity_validation": {
+    "full_regression": "not_run",
+    "live_provider": "not_verified",
+    "python_combined": "277 passed, 7 subtests",
+    "scope": "Crew RC1 catalogue normalization reproduced for dot/dash alias; actual ACP and two loopback endpoints; Chromium native option DOM fixture; no real host/session manager integration",
+    "windows": "not_verified"
+  },
+  "provider_usage_validation": {
+    "browser": "60 combinations passed (isolated Crew vendor React; synthetic data)",
+    "locales": "5 passed",
+    "node": "233 passed",
+    "python": "12 passed",
+    "scope": "offline chart, usage projection; Windows/live APIs/full Python not rerun"
+  },
+  "release_approved": false,
+  "runtime_sha256": "e3436c7468102d01d9a9df12c5429a568b19bfa9bfa24c1a2b0cf0898cf888d8",
+  "ui_validation": {
+    "locales": "5 passed; no missing keys",
+    "mode_layout": "660 passed",
+    "node": "227 passed",
+    "plugin_grid": "80 passed",
+    "scope": "offline Chromium layout and UI unit tests; Windows not verified",
+    "sidebar_layout": "150 passed; 1200 selection states"
+  },
+  "validation_status": "development candidate; see delivery report; Windows/live APIs not verified",
+  "version": "0.12.0",
+  "windows_e2e": "not_verified"
+}

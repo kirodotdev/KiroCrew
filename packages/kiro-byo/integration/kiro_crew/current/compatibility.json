@@ -1,0 +1,245 @@
+{
+  "transformer": "adaptive12",
+  "generated_files": [
+    "src/kiro_crew/agent_sdk/backends.py",
+    "src/kiro_crew/agent_sdk/backends_mcp.py",
+    "src/kiro_crew/agent_sdk/backends_members.py",
+    "src/kiro_crew/agent_sdk/backends_sessions.py",
+    "src/kiro_crew/agent_sdk/backends_turns.py",
+    "src/kiro_crew/agent_sdk/backends_models.py",
+    "src/kiro_crew/agent_sdk/backends_routing.py",
+    "src/kiro_crew/agent_sdk/backends_launch.py",
+    "src/kiro_crew/acp/provider_labels.py",
+    "src/kiro_crew/acp/types.py",
+    "src/kiro_crew/agent_sdk/host_auth.py",
+    "src/kiro_crew/acp/harness/__init__.py",
+    "src/kiro_crew/acp/runtime_session_load.py",
+    "src/kiro_crew/acp/runtime_session_create.py",
+    "src/kiro_crew/acp/runtime_session_setup.py",
+    "src/kiro_crew/providers/mirrors/registry.py",
+    "src/kiro_crew/config/loader_builders.py",
+    "src/kiro_crew/dashboard/handlers/agents.py",
+    "src/kiro_crew/dashboard/chat_api/slot_effort.py",
+    "src/kiro_crew/knowledge/llm_pool.py",
+    "src/kiro_crew/knowledge/llm_pool_session.py",
+    "src/kiro_crew/dashboard/agent_admin/crew_records.py",
+    "src/kiro_crew/dashboard/agent_admin/crew_update.py",
+    "src/kiro_crew/config/sections_agent_fields.py",
+    "src/kiro_crew/config/loader_pipeline.py",
+    "src/kiro_crew/config/loader_config.py",
+    "src/kiro_crew/dashboard/session_control_parts/session_create.py",
+    "src/kiro_crew/llm_helpers_parts/background_turns.py",
+    "src/kiro_crew/acp/session_handle_model_selection.py",
+    "src/kiro_crew/acp/session_handle_turn.py",
+    "src/kiro_crew/dashboard/chat_title.py",
+    "src/kiro_crew/history_consolidation_skills.py",
+    "src/kiro_crew/history_consolidation_pass.py",
+    "src/kiro_crew/knowledge/ingestion.py",
+    "src/kiro_crew/dashboard/handlers/member_export.py",
+    "src/kiro_crew/dashboard/dist_file_response.py",
+    "src/kiro_crew/dashboard/chat_title_explicit.py",
+    "src/kiro_crew/decisions/gate.py",
+    "src/kiro_crew/memory_dream.py",
+    "src/kiro_crew/llm_helpers_parts/turn_stream.py",
+    "src/kiro_crew/acp/session_handle_lifecycle.py",
+    "src/kiro_crew/acp/runtime_session_registry.py",
+    "src/kiro_crew/acp/session_handle_runtime_contract.py",
+    "src/kiro_crew/acp/runtime_wire.py"
+  ],
+  "baseline": "KiroCrew 0.15.0-rc.6+ strict semantic-source integration; no exact-version whitelist; Windows E2E not verified",
+  "hash_mode": "normalized_utf8_lf",
+  "mode": "adaptive_semantic",
+  "created_files": [
+    "src/kiro_crew/acp/harness/kiro_byo.py"
+  ],
+  "required_contract_symbols": {
+    "src/kiro_crew/agent.py": [
+      "require_fork_governance",
+      "ensure_agent_materialized",
+      "_MEMBER_DASHBOARD_GRANTS",
+      "_MEMBER_PANEL_GRANTS",
+      "_EXPORTS_BY_OWNER",
+      "__getattr__"
+    ],
+    "src/kiro_crew/acp/kas_agents.py": [
+      "resolve_prompt"
+    ],
+    "src/kiro_crew/acp/kas_permissions.py": [],
+    "src/kiro_crew/acp/launch.py": [
+      "resolve_self_served_launch"
+    ],
+    "src/kiro_crew/acp/harness/_common.py": [
+      "MembershipHarness"
+    ],
+    "src/kiro_crew/acp/harness/base.py": [
+      "NotificationAliases",
+      "SessionExtras",
+      "SpawnContext",
+      "SpawnPlan",
+      "TeardownPolicy"
+    ],
+    "src/kiro_crew/acp/session_handle.py": [
+      "AcpRuntimeError"
+    ],
+    "src/kiro_crew/acp/session_mcp.py": [
+      "IDENTITY_BOUND_SERVERS",
+      "acp_server_element",
+      "session_mcp_projection"
+    ],
+    "src/kiro_crew/config/paths.py": [
+      "kiro_agents_dir"
+    ],
+    "src/kiro_crew/platform/governance.py": [
+      "may_skip_gate_now"
+    ],
+    "src/kiro_crew/providers/mirrors/base.py": [
+      "Concern",
+      "Disposition",
+      "Ruling",
+      "SessionProjection"
+    ],
+    "src/kiro_crew/providers/mirrors/identity.py": [
+      "control_plane_identity_env",
+      "with_env"
+    ],
+    "src/kiro_crew/agent_materialization/worker_agent.py": [
+      "require_fresh_derived_spec",
+      "DerivedSpecStale"
+    ],
+    "src/kiro_crew/agent_materialization/managed_mcp.py": [
+      "managed_mcp_spec_entry"
+    ],
+    "src/kiro_crew/apps/manager_records.py": [
+      "app_data_dir"
+    ],
+    "src/kiro_crew/acp/harness/kas.py": [
+      "resolve_projected_spec",
+      "mate_worker_projection"
+    ],
+    "src/kiro_crew/mate_worker.py": [
+      "MATE_WORKER_AGENT",
+      "WorkerKitUnreadable"
+    ],
+    "src/kiro_crew/config/loader_document.py": [
+      "member_acp_backend_declared"
+    ],
+    "src/kiro_crew/config/loader_builders.py": [
+      "_read_backend_choice"
+    ],
+    "src/kiro_crew/agent_sdk/backends.py": [
+      "ACP_BACKENDS_KNOWN",
+      "register_selectable_backend"
+    ],
+    "src/kiro_crew/agent_sdk/backends_routing.py": [
+      "ACP_BACKEND_ROUTING",
+      "Routing"
+    ],
+    "src/kiro_crew/bot_chat_app_tools.py": [
+      "carries_app_tools",
+      "conductor_session_spec",
+      "check_and_filter_projection",
+      "record_mounted"
+    ]
+  },
+  "required_contract_exports": {},
+  "min_version": "0.15.0-rc.6",
+  "required_contract_markers": {
+    "src/kiro_crew/apps/manager.py": [
+      "from kiro_crew import _facade_mirror",
+      "_facade_mirror.install"
+    ],
+    "src/kiro_crew/dashboard/chat_handlers.py": [
+      "_facade_compose(",
+      "_owner_slot_effort"
+    ],
+    "src/kiro_crew/_facade_compose.py": [
+      "def compose(",
+      "new = FunctionType(fn.__code__, namespace",
+      "for holder in [namespace, *(vars(owner) for owner in owners)]"
+    ],
+    "src/kiro_crew/acp/runtime_session_load.py": [
+      "async def load_session(",
+      "await handle.apply_session_permission_routing()",
+      "self._harness.record_session_projection(",
+      "await self.terminate_session(resume_sid)",
+      "self._start_mount_check("
+    ]
+  },
+  "verified_versions": [
+    "0.15.0-rc.6",
+    "0.15.0-rc.8",
+    "0.16.0-rc.1"
+  ],
+  "candidate_policy": "RC6 is the maintained floor; every later version must pass current source, permission, Dashboard, ownership and rollback contracts. No exact-version whitelist.",
+  "semantic_unpinned_files": [
+    "src/kiro_crew/agent_sdk/backends.py",
+    "src/kiro_crew/agent_sdk/backends_mcp.py",
+    "src/kiro_crew/agent_sdk/backends_members.py",
+    "src/kiro_crew/agent_sdk/backends_sessions.py",
+    "src/kiro_crew/agent_sdk/backends_turns.py",
+    "src/kiro_crew/agent_sdk/backends_models.py",
+    "src/kiro_crew/agent_sdk/backends_routing.py",
+    "src/kiro_crew/agent_sdk/backends_launch.py",
+    "src/kiro_crew/acp/provider_labels.py",
+    "src/kiro_crew/acp/types.py",
+    "src/kiro_crew/agent_sdk/host_auth.py",
+    "src/kiro_crew/acp/harness/__init__.py",
+    "src/kiro_crew/acp/runtime_session_load.py",
+    "src/kiro_crew/acp/runtime_session_create.py",
+    "src/kiro_crew/acp/runtime_session_setup.py",
+    "src/kiro_crew/providers/mirrors/registry.py",
+    "src/kiro_crew/config/loader_builders.py",
+    "src/kiro_crew/dashboard/handlers/agents.py",
+    "src/kiro_crew/dashboard/chat_api/slot_effort.py",
+    "src/kiro_crew/knowledge/llm_pool.py",
+    "src/kiro_crew/knowledge/llm_pool_session.py",
+    "src/kiro_crew/dashboard/agent_admin/crew_records.py",
+    "src/kiro_crew/dashboard/agent_admin/crew_update.py",
+    "src/kiro_crew/config/sections_agent_fields.py",
+    "src/kiro_crew/config/loader_pipeline.py",
+    "src/kiro_crew/config/loader_config.py",
+    "src/kiro_crew/dashboard/session_control_parts/session_create.py",
+    "src/kiro_crew/llm_helpers_parts/background_turns.py",
+    "src/kiro_crew/acp/session_handle_model_selection.py",
+    "src/kiro_crew/acp/session_handle_turn.py",
+    "src/kiro_crew/dashboard/chat_title.py",
+    "src/kiro_crew/history_consolidation_skills.py",
+    "src/kiro_crew/history_consolidation_pass.py",
+    "src/kiro_crew/knowledge/ingestion.py",
+    "src/kiro_crew/dashboard/handlers/member_export.py",
+    "src/kiro_crew/dashboard/dist_file_response.py",
+    "src/kiro_crew/dashboard/chat_title_explicit.py",
+    "src/kiro_crew/decisions/gate.py",
+    "src/kiro_crew/memory_dream.py",
+    "src/kiro_crew/llm_helpers_parts/turn_stream.py",
+    "src/kiro_crew/acp/session_handle_lifecycle.py",
+    "src/kiro_crew/acp/runtime_session_registry.py",
+    "src/kiro_crew/acp/session_handle_runtime_contract.py",
+    "src/kiro_crew/acp/runtime_wire.py"
+  ],
+  "retired_generated_files": [
+    "src/kiro_crew/dashboard/chat_handlers.py",
+    "src/kiro_crew/acp_backends.py",
+    "src/kiro_crew/agent_sdk/tool_gate.py",
+    "src/kiro_crew/members_parts/member_sessions.py"
+  ],
+  "source_evidence": {
+    "version": "0.15.0-rc.6",
+    "archive_sha256": "07498c45139fcbda807f70744973aaf2a9039d8dc2043fc4ef7178a1a5f1922f",
+    "scope": "user-supplied package; source and isolated integration only"
+  },
+  "rc8_source_evidence": {
+    "version": "0.15.0-rc.8",
+    "archive_sha256": "45f614bbec60621282bbcd0b9673e605407d7ff6e342609cc398fec16ceb9c39",
+    "scope": "user-supplied packaged Crew tree; semantic source and Dashboard JS preflight; not Windows E2E or upstream pristine tree attestation; isolated install/reapply, missing-seam rejection and import closure passed",
+    "effective_seams": 36,
+    "dashboard_js_syntax_checked": 6
+  },
+  "crew016_source_evidence": {
+    "version": "0.16.0-rc.1",
+    "archive_sha256": "8e452df605000b4c4126cb40f45823207aec7bdb9ec04fcd022f4ef1188c3686",
+    "scope": "user-supplied source tree; semantic preflight, dashboard JS syntax, isolated install/reapply, missing-seam rejection, import closure; not stable 0.16.0 or Windows E2E",
+    "effective_seams": 36,
+    "dashboard_js_syntax_checked": 6
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "credential_schema_version": 1,
+  "providers": [
+    {
+      "id": "tool-example-embedding",
+      "name": "Example embedding endpoint",
+      "type": "openai-compatible",
+      "base_url": "https://example.invalid/v1",
+      "credential_ref": "env:KIRO_BYO_TOOL_API_KEY",
+      "models": [
+        {
+          "id": "example-embedding-model",
+          "agent_candidate": false,
+          "task_types": ["embedding"],
+          "input_modalities": ["text"],
+          "output_modalities": ["vector"]
+        }
+      ]
+    }
+  ]
+}

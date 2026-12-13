@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "vectors": [
+    {
+      "canonical_request": "{\"cancelled\":false,\"generation\":64,\"remaining_rounds\":0,\"required_review\":false,\"schema_version\":1}",
+      "decision": {
+        "schema_version": 1,
+        "generation": 64,
+        "action": "reduce_optional_work",
+        "reason_code": "lead_slot_or_budget_exhausted",
+        "protected_rounds": 1
+      },
+      "sha256": "d13ae836097ab3808d52b9a46bcfc6a8c9cef918cf92acd5eb3d2f40594b0a27"
+    },
+    {
+      "canonical_request": "{\"cancelled\":false,\"generation\":63,\"remaining_rounds\":1,\"required_review\":true,\"schema_version\":1}",
+      "decision": {
+        "schema_version": 1,
+        "generation": 63,
+        "action": "reduce_optional_work",
+        "reason_code": "lead_slot_or_budget_exhausted",
+        "protected_rounds": 2
+      },
+      "sha256": "f1753f5fb00f6b4cf7e03eb1720c207639831aa0a3ffd4733b79cba424a8b007"
+    },
+    {
+      "canonical_request": "{\"cancelled\":false,\"generation\":62,\"remaining_rounds\":2,\"required_review\":true,\"schema_version\":1}",
+      "decision": {
+        "schema_version": 1,
+        "generation": 62,
+        "action": "reduce_optional_work",
+        "reason_code": "required_review_slot_reserved",
+        "protected_rounds": 2
+      },
+      "sha256": "bdd9517927d61e90ef107c096b46627c5a01bb4c3e5b766925ee6fc34f9ee494"
+    },
+    {
+      "canonical_request": "{\"cancelled\":false,\"generation\":62,\"remaining_rounds\":2,\"required_review\":false,\"schema_version\":1}",
+      "decision": {
+        "schema_version": 1,
+        "generation": 62,
+        "action": "keep",
+        "reason_code": "within_round_budget",
+        "protected_rounds": 1
+      },
+      "sha256": "924f60918316072a05100fd923ccf065d9630c92ad3730ebec8a736c9ea1ebbc"
+    },
+    {
+      "canonical_request": "{\"cancelled\":false,\"generation\":61,\"remaining_rounds\":3,\"required_review\":true,\"schema_version\":1}",
+      "decision": {
+        "schema_version": 1,
+        "generation": 61,
+        "action": "keep",
+        "reason_code": "within_round_budget",
+        "protected_rounds": 2
+      },
+      "sha256": "df7c30fa942c228c7acec56e906641ffc1507a63b58a2d154a9d8d6508078e52"
+    },
+    {
+      "canonical_request": "{\"cancelled\":true,\"generation\":0,\"remaining_rounds\":64,\"required_review\":true,\"schema_version\":1}",
+      "decision": {
+        "schema_version": 1,
+        "generation": 0,
+        "action": "stop",
+        "reason_code": "cancelled",
+        "protected_rounds": 2
+      },
+      "sha256": "fc13e92e0a66713f0c75146b65805d5c08c4548961aafa1977c22f0c6ce1ffae"
+    }
+  ]
+}

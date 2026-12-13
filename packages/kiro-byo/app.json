@@ -1,0 +1,54 @@
+{
+  "author": "Kiro BYO contributors",
+  "backend": {
+    "hooks": {
+      "routes": "backend.routes:register_routes"
+    }
+  },
+  "description": "Provider-neutral ACP Harness for KiroCrew with bring-your-own provider/model support, governed tools, steering, and diagnostics.",
+  "displayName": "Kiro BYO",
+  "iconPath": "assets/icon.png",
+  "license": "MIT",
+  "minKiroCrewVersion": "0.15.0-rc.6",
+  "name": "kiro-byo",
+  "permissions": {
+    "api": [
+      "/api/apps/kiro-byo/*"
+    ],
+    "cron": false,
+    "jobs": false,
+    "network": true,
+    "sessionApproval": false,
+    "spawn": false,
+    "storage": false
+  },
+  "platform": {
+    "os": [
+      "macos",
+      "linux",
+      "windows"
+    ]
+  },
+  "tags": [
+    "backend",
+    "models",
+    "api",
+    "acp",
+    "providers"
+  ],
+  "ui": {
+    "entry": "index.mjs",
+    "pages": [
+      {
+        "iconUrl": "icon.svg",
+        "label": "Kiro BYO",
+        "route": "/kiro-byo"
+      }
+    ],
+    "sidebar": {
+      "order": 5,
+      "section": "Apps"
+    }
+  },
+  "version": "0.12.0"
+}

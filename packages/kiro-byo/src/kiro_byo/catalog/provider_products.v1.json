@@ -1,0 +1,542 @@
+{
+  "schema_version": 1,
+  "platform_groups": {
+    "xiaomi-tokenplan": "xiaomi",
+    "qwen-tokenplan": "qwen"
+  },
+  "product_ids": {
+    "xiaomi": "api",
+    "xiaomi-tokenplan": "token-plan",
+    "qwen": "api",
+    "qwen-tokenplan": "token-plan",
+    "custom": "compatible-endpoint"
+  },
+  "platform_display_names": {
+    "xiaomi": "小米 MiMo / Xiaomi",
+    "qwen": "阿里云百炼 / Qwen"
+  },
+  "account_handlers": {
+    "deepseek": "deepseek-balance",
+    "moonshot": "moonshot-balance"
+  },
+  "credential_rejections": {
+    "xiaomi-tokenplan": [
+      {
+        "prefix": "sk-",
+        "message": "检测到小米按量付费 API Key（sk-）。请使用“小米 MiMo / Xiaomi”统一入口。"
+      }
+    ]
+  },
+  "special_profiles": {
+    "qwen-tokenplan": {
+      "default_profile_id": "cn-beijing",
+      "credential_prefixes": [
+        "sk-sp-"
+      ],
+      "profiles": [
+        {
+          "id": "cn-beijing",
+          "display_name": "Token Plan · 华北2（北京）",
+          "base_url": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+          "entitlement": "subscription",
+          "region": "cn-beijing",
+          "catalog_policy": "live",
+          "static_model_ids": [
+            "auto",
+            "qwen4-max",
+            "qwen3.8-max",
+            "qwen3.8-flash",
+            "qwen3.7-max",
+            "qwen3.7-plus",
+            "qwen3.6-flash",
+            "glm-5.4",
+            "glm-5.3",
+            "deepseek-v4.1-flash",
+            "deepseek-v4-pro",
+            "glm-5.2"
+          ]
+        },
+        {
+          "id": "ap-southeast-1",
+          "display_name": "ap-southeast-1",
+          "base_url": "https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1",
+          "region": "ap-southeast-1",
+          "entitlement": "subscription",
+          "catalog_policy": "live"
+        }
+      ]
+    },
+    "xiaomi": {
+      "default_profile_id": "payg",
+      "profiles": [
+        {
+          "id": "payg",
+          "display_name": "按量 API",
+          "base_url": "https://api.xiaomimimo.com/v1",
+          "entitlement": "usage",
+          "discovery_url": "https://api.xiaomimimo.com/v1/models",
+          "catalog_policy": "live"
+        }
+      ],
+      "credential_prefixes": [
+        "sk-"
+      ]
+    },
+    "xiaomi-tokenplan": {
+      "default_profile_id": "cn",
+      "credential_prefixes": [
+        "tp-",
+        "ttp-"
+      ],
+      "profiles": [
+        {
+          "id": "cn",
+          "display_name": "Token Plan · 中国",
+          "base_url": "https://token-plan-cn.xiaomimimo.com/v1",
+          "entitlement": "subscription",
+          "region": "cn",
+          "catalog_policy": "live",
+          "static_model_ids": [
+            "mimo-v2.6-flash",
+            "mimo-v2.6-pro"
+          ]
+        },
+        {
+          "id": "sgp",
+          "display_name": "Token Plan · 新加坡",
+          "base_url": "https://token-plan-sgp.xiaomimimo.com/v1",
+          "entitlement": "subscription",
+          "region": "sgp",
+          "catalog_policy": "live",
+          "static_model_ids": [
+            "mimo-v2.6-flash",
+            "mimo-v2.6-pro"
+          ]
+        },
+        {
+          "id": "ams",
+          "display_name": "Token Plan · 欧洲",
+          "base_url": "https://token-plan-ams.xiaomimimo.com/v1",
+          "entitlement": "subscription",
+          "region": "ams",
+          "catalog_policy": "live",
+          "static_model_ids": [
+            "mimo-v2.6-flash",
+            "mimo-v2.6-pro"
+          ]
+        }
+      ]
+    },
+    "minimax": {
+      "default_profile_id": "global",
+      "profiles": [
+        {
+          "id": "global",
+          "display_name": "Global",
+          "base_url": "https://api.minimax.io/anthropic/v1",
+          "entitlement": "usage",
+          "region": "global",
+          "discovery_auth": "x-api-key",
+          "catalog_policy": "live"
+        },
+        {
+          "id": "cn",
+          "display_name": "中国大陆",
+          "base_url": "https://api.minimax.cn/anthropic/v1",
+          "entitlement": "usage",
+          "region": "cn",
+          "discovery_auth": "x-api-key",
+          "catalog_policy": "live"
+        }
+      ],
+      "extra_products": [
+        {
+          "id": "token-plan",
+          "display_name": "MiniMax M Plan",
+          "default_profile_id": "global",
+          "entitlement_override": "subscription",
+          "account_capabilities": [
+            "quota"
+          ],
+          "account_handler": "minimax-token-plan",
+          "credential_prefixes": [
+            "sk-cp"
+          ]
+        }
+      ]
+    },
+    "qwen": {
+      "credential_prefixes": [
+        "sk-"
+      ],
+      "extra_products": [
+        {
+          "id": "coding-plan",
+          "display_name": "Coding Plan",
+          "default_profile_id": "cn",
+          "profiles": [
+            {
+              "id": "cn",
+              "display_name": "cn",
+              "base_url": "https://coding.dashscope.aliyuncs.com/v1",
+              "region": "cn",
+              "entitlement": "subscription",
+              "catalog_policy": "live",
+              "static_model_ids": [
+                "qwen3.7-plus",
+                "qwen3.6-plus",
+                "kimi-k2.5",
+                "glm-5",
+                "MiniMax-M2.5",
+                "qwen3.5-plus",
+                "qwen3-max-2026-01-23",
+                "qwen3-coder-next",
+                "qwen3-coder-plus",
+                "glm-4.7"
+              ]
+            },
+            {
+              "id": "intl",
+              "display_name": "intl",
+              "base_url": "https://coding-intl.dashscope.aliyuncs.com/v1",
+              "region": "intl",
+              "entitlement": "subscription",
+              "catalog_policy": "live",
+              "static_model_ids": [
+                "qwen3.7-plus",
+                "qwen3.6-plus",
+                "kimi-k2.5",
+                "glm-5",
+                "MiniMax-M2.5",
+                "qwen3.5-plus",
+                "qwen3-max-2026-01-23",
+                "qwen3-coder-next",
+                "qwen3-coder-plus",
+                "glm-4.7"
+              ]
+            }
+          ],
+          "credential_prefixes": [
+            "sk-sp-"
+          ]
+        }
+      ],
+      "profiles": [
+        {
+          "id": "default",
+          "display_name": "default",
+          "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+          "region": "cn-beijing",
+          "entitlement": "usage",
+          "catalog_policy": "live"
+        },
+        {
+          "id": "us",
+          "display_name": "us",
+          "base_url": "https://dashscope-us.aliyuncs.com/compatible-mode/v1",
+          "region": "us",
+          "entitlement": "usage",
+          "catalog_policy": "live"
+        },
+        {
+          "id": "intl",
+          "display_name": "intl",
+          "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+          "region": "intl",
+          "entitlement": "usage",
+          "catalog_policy": "live"
+        },
+        {
+          "id": "cn-hongkong",
+          "display_name": "中国香港",
+          "base_url": "https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1",
+          "region": "cn-hongkong",
+          "entitlement": "usage",
+          "catalog_policy": "live"
+        }
+      ]
+    },
+    "moonshot": {
+      "profiles": [
+        {
+          "id": "default",
+          "display_name": "default",
+          "base_url": "https://api.moonshot.cn/v1",
+          "region": "cn",
+          "entitlement": "usage",
+          "catalog_policy": "live"
+        },
+        {
+          "id": "intl",
+          "display_name": "intl",
+          "base_url": "https://api.moonshot.ai/v1",
+          "region": "intl",
+          "entitlement": "usage",
+          "catalog_policy": "live"
+        }
+      ],
+      "extra_products": [
+        {
+          "id": "coding-plan",
+          "display_name": "Kimi Code",
+          "default_profile_id": "cn",
+          "profiles": [
+            {
+              "id": "cn",
+              "display_name": "cn",
+              "base_url": "https://api.kimi.com/coding/v1",
+              "region": "cn",
+              "entitlement": "subscription",
+              "catalog_policy": "live"
+            },
+            {
+              "id": "intl",
+              "display_name": "intl",
+              "base_url": "https://api.kimi.ai/coding/v1",
+              "region": "intl",
+              "entitlement": "subscription",
+              "catalog_policy": "live"
+            }
+          ],
+          "credential_prefixes": [
+            "sk-kimi-"
+          ]
+        }
+      ]
+    },
+    "zhipu": {
+      "profiles": [
+        {
+          "id": "default",
+          "display_name": "default",
+          "base_url": "https://open.bigmodel.cn/api/paas/v4",
+          "region": "cn",
+          "entitlement": "usage",
+          "catalog_policy": "live"
+        },
+        {
+          "id": "intl",
+          "display_name": "intl",
+          "base_url": "https://api.z.ai/api/paas/v4",
+          "region": "intl",
+          "entitlement": "usage",
+          "catalog_policy": "live"
+        }
+      ],
+      "extra_products": [
+        {
+          "id": "coding-plan",
+          "display_name": "GLM Coding Plan",
+          "default_profile_id": "cn",
+          "profiles": [
+            {
+              "id": "cn",
+              "display_name": "cn",
+              "base_url": "https://open.bigmodel.cn/api/coding/paas/v4",
+              "region": "cn",
+              "entitlement": "subscription",
+              "catalog_policy": "live"
+            },
+            {
+              "id": "intl",
+              "display_name": "intl",
+              "base_url": "https://api.z.ai/api/coding/paas/v4",
+              "region": "intl",
+              "entitlement": "subscription",
+              "catalog_policy": "live"
+            }
+          ],
+          "credential_prefixes": []
+        }
+      ]
+    },
+    "stepfun": {
+      "profiles": [
+        {
+          "id": "default",
+          "display_name": "China",
+          "base_url": "https://api.stepfun.com/v1",
+          "region": "cn",
+          "entitlement": "usage"
+        },
+        {
+          "id": "intl",
+          "display_name": "Global",
+          "base_url": "https://api.stepfun.ai/v1",
+          "region": "intl",
+          "entitlement": "usage"
+        }
+      ]
+    },
+    "volcengine": {
+      "extra_products": [
+        {
+          "id": "coding-plan",
+          "display_name": "Ark Coding Plan",
+          "default_profile_id": "cn-beijing",
+          "profiles": [
+            {
+              "id": "cn-beijing",
+              "display_name": "cn-beijing",
+              "base_url": "https://ark.cn-beijing.volces.com/api/coding/v3",
+              "entitlement": "subscription",
+              "region": "cn",
+              "catalog_policy": "live"
+            }
+          ],
+          "credential_prefixes": []
+        },
+        {
+          "id": "agent-plan",
+          "display_name": "Ark Agent Plan",
+          "default_profile_id": "cn-beijing",
+          "profiles": [
+            {
+              "id": "cn-beijing",
+              "display_name": "cn-beijing",
+              "base_url": "https://ark.cn-beijing.volces.com/api/plan/v3",
+              "entitlement": "subscription",
+              "region": "cn",
+              "catalog_policy": "live"
+            }
+          ],
+          "credential_prefixes": []
+        }
+      ]
+    },
+    "hunyuan": {
+      "extra_products": [
+        {
+          "id": "token-plan",
+          "display_name": "Tencent TokenHub Token Plan",
+          "default_profile_id": "cn",
+          "profiles": [
+            {
+              "id": "cn",
+              "display_name": "cn",
+              "base_url": "https://tokenhub.tencentmaas.com/plan/v3",
+              "entitlement": "subscription",
+              "region": "cn",
+              "catalog_policy": "live"
+            },
+            {
+              "id": "intl",
+              "display_name": "intl",
+              "base_url": "https://tokenhub-intl.tencentcloudmaas.com/plan/v3",
+              "entitlement": "subscription",
+              "region": "intl",
+              "catalog_policy": "live"
+            }
+          ],
+          "credential_prefixes": [
+            "sk-tp-"
+          ]
+        }
+      ]
+    },
+    "qianfan": {
+      "extra_products": [
+        {
+          "id": "token-plan",
+          "display_name": "Qianfan Token Plan Personal",
+          "default_profile_id": "personal",
+          "profiles": [
+            {
+              "id": "personal",
+              "display_name": "personal",
+              "base_url": "https://qianfan.baidubce.com/v2/tokenplan/personal",
+              "entitlement": "subscription",
+              "region": "cn",
+              "catalog_policy": "live"
+            }
+          ],
+          "credential_prefixes": [],
+          "adapter_transport": "openai-chat-completions"
+        }
+      ]
+    }
+  },
+  "credential_ambiguities": {
+    "qwen": {
+      "sk-sp-": "百炼套餐凭据需经官方端点验证；无法确认时请使用控制台提供的 Base URL。"
+    }
+  },
+  "credential_kinds": {
+    "xiaomi": {
+      "sk-": "usage",
+      "tp-": "personal-subscription",
+      "ttp-": "team-subscription"
+    },
+    "qwen": {
+      "sk-sp-": "subscription-unknown",
+      "sk-": "usage"
+    },
+    "minimax": {
+      "sk-cp": "subscription-unknown"
+    },
+    "moonshot": {
+      "sk-kimi-": "subscription-unknown"
+    },
+    "hunyuan": {
+      "sk-tp-": "subscription-unknown"
+    }
+  },
+  "automatic_discovery": {
+    "moonshot": {
+      "*": [
+        "api",
+        "coding-plan"
+      ]
+    }
+  },
+  "subscription_validation": {
+    "qwen": {
+      "token-plan": {
+        "model": "qwen3.8-flash",
+        "profiles": [
+          "cn-beijing",
+          "ap-southeast-1"
+        ],
+        "extra_body": {
+          "enable_thinking": false
+        }
+      },
+      "coding-plan": {
+        "model": "qwen3.7-plus",
+        "profiles": [
+          "cn",
+          "intl"
+        ],
+        "extra_body": {
+          "enable_thinking": false
+        }
+      }
+    },
+    "hunyuan": {
+      "token-plan": {
+        "model": "tc-code-latest",
+        "profiles": [
+          "cn",
+          "intl"
+        ]
+      }
+    },
+    "xiaomi": {
+      "token-plan": {
+        "model": "mimo-v2.6-flash",
+        "profiles": [
+          "cn",
+          "sgp",
+          "ams"
+        ],
+        "auth": "api-key",
+        "token_field": "max_completion_tokens",
+        "extra_body": {
+          "thinking": {
+            "type": "disabled"
+          }
+        }
+      }
+    }
+  }
+}

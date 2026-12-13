@@ -1,0 +1,21 @@
+{
+  "compiler": "TypeScript 5.8.3",
+  "flags": [
+    "--strict",
+    "--target",
+    "ES2022",
+    "--module",
+    "NodeNext",
+    "--moduleResolution",
+    "NodeNext",
+    "--newLine",
+    "lf",
+    "--noEmitOnError",
+    "--pretty",
+    "false"
+  ],
+  "output": "ui/locale_gate.mjs",
+  "output_sha256": "611945debf12a097a51a55cc275d3950cc01ef33ad900becb2a5781b1eb44f64",
+  "source": "tools/typescript/locale_gate.mts",
+  "source_sha256": "04f3972afb4ec629ba97fe6dbb51bdcfe3af29b1b900f7d93a0f92e8877092b3"
+}

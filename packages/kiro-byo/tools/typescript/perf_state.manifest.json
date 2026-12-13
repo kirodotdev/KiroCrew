@@ -1,0 +1,21 @@
+{
+  "compiler": "TypeScript 5.8.3",
+  "flags": [
+    "--strict",
+    "--target",
+    "ES2022",
+    "--module",
+    "NodeNext",
+    "--moduleResolution",
+    "NodeNext",
+    "--newLine",
+    "lf",
+    "--noEmitOnError",
+    "--pretty",
+    "false"
+  ],
+  "output": "ui/perf_state.mjs",
+  "output_sha256": "daff750b4cbad1998407e03ca78d565c204f6fb9f0ee36eb0642d05c617bb829",
+  "source": "tools/typescript/perf_state.mts",
+  "source_sha256": "a85095a2fce1930e8f4aa4144fc63a711cfb36efb375e96893bd9af8329052b7"
+}

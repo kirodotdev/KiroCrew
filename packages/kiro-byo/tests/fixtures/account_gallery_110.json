@@ -1,0 +1,733 @@
+[
+  {
+    "title": "单币种余额 · 无本地调用",
+    "desc": "截图中的余额结构；没有近期调用记录。",
+    "group": "API 余额",
+    "row": {
+      "provider_id": "1",
+      "provider_name": "DeepSeek",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "3.94",
+          "currency": "CNY",
+          "total_label_id": "current",
+          "components": [
+            {
+              "label_id": "top_up",
+              "value": "3.94"
+            },
+            {
+              "label_id": "granted",
+              "value": "0"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "title": "多币种余额 · 两个环",
+    "desc": "仅在接口真实返回两个币种时展示；不跨币种合计。",
+    "group": "API 余额",
+    "row": {
+      "provider_id": "2",
+      "provider_name": "DeepSeek",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "80",
+          "currency": "CNY",
+          "total_label_id": "current",
+          "components": [
+            {
+              "label_id": "top_up",
+              "value": "60"
+            },
+            {
+              "label_id": "granted",
+              "value": "20"
+            }
+          ]
+        },
+        {
+          "total": "12",
+          "currency": "USD",
+          "total_label_id": "current",
+          "components": [
+            {
+              "label_id": "top_up",
+              "value": "10"
+            },
+            {
+              "label_id": "granted",
+              "value": "2"
+            }
+          ]
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "充值、赠金及现金账单",
+    "desc": "余额与折后消耗、实付现金为独立事实。",
+    "group": "API 余额",
+    "row": {
+      "provider_id": "3",
+      "provider_name": "小米 MiMo / Xiaomi",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "35",
+          "currency": "CNY",
+          "total_label_id": "current",
+          "components": [
+            {
+              "label_id": "cash",
+              "value": "25"
+            },
+            {
+              "label_id": "granted",
+              "value": "10"
+            },
+            {
+              "label_id": "frozen",
+              "value": "2"
+            }
+          ]
+        }
+      ],
+      "official_reports": [
+        {
+          "metric": "discounted_consumption",
+          "scope": "account",
+          "period_start": "2026-12-01",
+          "period_end": "2026-12-08",
+          "amounts": [
+            {
+              "currency": "CNY",
+              "amount": "12.80"
+            }
+          ],
+          "counts": {
+            "input_tokens": 29825,
+            "output_tokens": 1967
+          }
+        },
+        {
+          "metric": "cash_paid",
+          "scope": "account",
+          "period_start": "2026-12-01",
+          "period_end": "2026-12-08",
+          "amounts": [
+            {
+              "currency": "CNY",
+              "amount": "8.30"
+            }
+          ],
+          "counts": {}
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "单币种 · 余额成分",
+    "desc": "余额组成可核对才画环。",
+    "group": "API 余额",
+    "row": {
+      "provider_id": "4",
+      "provider_name": "Kimi / Moonshot",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "42",
+          "currency": "CNY",
+          "total_label_id": "current",
+          "components": [
+            {
+              "label_id": "cash",
+              "value": "30"
+            },
+            {
+              "label_id": "voucher",
+              "value": "12"
+            }
+          ]
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "仅总额 · 无构成",
+    "desc": "只有总余额时显示数字，不画假环；兼容候选。",
+    "group": "API 余额",
+    "row": {
+      "provider_id": "5",
+      "provider_name": "GLM / 智谱",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "community",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "18.2",
+          "currency": "CNY",
+          "total_label_id": "current",
+          "components": []
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "现金与代金券",
+    "desc": "兼容候选；组成不相符则不画环。",
+    "group": "API 余额",
+    "row": {
+      "provider_id": "6",
+      "provider_name": "StepFun / 阶跃星辰",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "community",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "20",
+          "currency": "CNY",
+          "total_label_id": "current",
+          "components": [
+            {
+              "label_id": "cash",
+              "value": "15"
+            },
+            {
+              "label_id": "voucher",
+              "value": "5"
+            }
+          ]
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "个人 · 单计费周期",
+    "desc": "截图中的个人 lite 套餐结构。",
+    "group": "个人套餐",
+    "row": {
+      "provider_id": "11",
+      "provider_name": "小米 MiMo / Xiaomi",
+      "billing_type": "personal_plan",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "plan_name": "lite",
+      "quotas": [
+        {
+          "label_id": "cycle",
+          "remaining_percent": 45.105,
+          "used_count": 2250687081,
+          "total_count": 4100000000,
+          "unit": "Credits",
+          "reset_at": "2026-12-13T07:59:59+08:00"
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "个人 · 单套餐总额度",
+    "desc": "套餐总额度不是当前周期独立余额。",
+    "group": "个人套餐",
+    "row": {
+      "provider_id": "12",
+      "provider_name": "腾讯 TokenHub",
+      "billing_type": "personal_plan",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "plan_name": "personal",
+      "quotas": [
+        {
+          "label_id": "plan_total",
+          "remaining_percent": 62,
+          "total_count": 1000000,
+          "used_count": 380000,
+          "unit": "Credits"
+        }
+      ],
+      "subscription_cycle_end": "2027-01-01T00:00:00+08:00",
+      "subscription_status": "active",
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "两个环 · 5 小时 + 每周",
+    "desc": "兼容候选；套餐归属未确认时不称个人。",
+    "group": "个人套餐",
+    "row": {
+      "provider_id": "13",
+      "provider_name": "GLM Coding Plan",
+      "billing_type": "subscription_unknown",
+      "state": "ok",
+      "source": "community",
+      "updated_at": "2026-12-08 23:41:33",
+      "quotas": [
+        {
+          "label_id": "five_hour",
+          "remaining_percent": 72,
+          "total_count": 100000,
+          "used_count": 28000,
+          "unit": "Tokens",
+          "reset_at": "2026-12-09T04:00:00+08:00"
+        },
+        {
+          "label_id": "weekly",
+          "remaining_percent": 35,
+          "total_count": 500000,
+          "used_count": 325000,
+          "unit": "Tokens",
+          "reset_at": "2026-12-14T00:00:00+08:00"
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "两个环 · 分模型额度",
+    "desc": "每个模型按实际返回窗口显示；不推断套餐归属。",
+    "group": "个人套餐",
+    "row": {
+      "provider_id": "14",
+      "provider_name": "MiniMax M Plan",
+      "billing_type": "subscription_unknown",
+      "state": "ok",
+      "source": "community",
+      "updated_at": "2026-12-08 23:41:33",
+      "quota_models": [
+        {
+          "model_name": "模型 A",
+          "interval": {
+            "label_id": "five_hour",
+            "remaining_percent": 65,
+            "total_count": 1000,
+            "used_count": 350,
+            "unit": "Requests",
+            "reset_at": "2026-12-09T04:00:00+08:00"
+          },
+          "weekly": {
+            "label_id": "weekly",
+            "remaining_percent": 38,
+            "total_count": 5000,
+            "used_count": 3100,
+            "unit": "Requests",
+            "reset_at": "2026-12-14T00:00:00+08:00"
+          }
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "三个环 · 5 小时 + 周 + 月",
+    "desc": "兼容候选；三个独立周期不能相加。",
+    "group": "个人套餐",
+    "row": {
+      "provider_id": "15",
+      "provider_name": "OpenCode Go",
+      "billing_type": "subscription_unknown",
+      "state": "ok",
+      "source": "community",
+      "updated_at": "2026-12-08 23:41:33",
+      "plan_name": "OpenCode Go",
+      "quotas": [
+        {
+          "label_id": "five_hour",
+          "remaining_percent": 80,
+          "reset_at": "2026-12-09T04:00:00+08:00"
+        },
+        {
+          "label_id": "weekly",
+          "remaining_percent": 47,
+          "reset_at": "2026-12-14T00:00:00+08:00"
+        },
+        {
+          "label_id": "month_total",
+          "remaining_percent": 22,
+          "reset_at": "2027-01-01T00:00:00+08:00"
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "单 Key 预算 + 账户余额",
+    "desc": "Key 预算、账户 Credits、累计用量是三个不同概念。",
+    "group": "国际 API / 账单",
+    "row": {
+      "provider_id": "25",
+      "provider_name": "OpenRouter",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "32",
+          "currency": "USD",
+          "total_label_id": "current",
+          "components": [],
+          "scope": "account"
+        }
+      ],
+      "quotas": [
+        {
+          "label_id": "key_budget",
+          "remaining_percent": 60,
+          "total_count": 20,
+          "used_count": 8,
+          "unit": "USD",
+          "scope": "configured_key"
+        }
+      ],
+      "key_usage": {
+        "usage": 8
+      },
+      "official_reports": [
+        {
+          "metric": "lifetime_usage",
+          "scope": "account",
+          "period_start": "2026-12-01",
+          "period_end": "2026-12-08",
+          "amounts": [
+            {
+              "currency": "USD",
+              "amount": "18.00"
+            }
+          ],
+          "counts": {}
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "无限额 Key · 仅用量费用",
+    "desc": "没有预算上限时不画预算环。",
+    "group": "国际 API / 账单",
+    "row": {
+      "provider_id": "26",
+      "provider_name": "OpenRouter",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "key_usage": {
+        "usage": 8
+      },
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "未支持官方接口",
+    "desc": "无已确认官方账户查询时，依然展示本地用量。",
+    "group": "异常 / 边界",
+    "row": {
+      "provider_id": "33",
+      "provider_name": "Cohere / Groq / 自定义",
+      "billing_type": "unknown",
+      "state": "unsupported",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "凭据缺失",
+    "desc": "凭据缺失与余额为零不同。",
+    "group": "异常 / 边界",
+    "row": {
+      "provider_id": "35",
+      "provider_name": "DeepSeek",
+      "billing_type": "pay_as_you_go",
+      "state": "credential_missing",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33"
+    }
+  },
+  {
+    "title": "查询失败",
+    "desc": "示例错误；失败不代表余额耗尽。",
+    "group": "异常 / 边界",
+    "row": {
+      "provider_id": "36",
+      "provider_name": "Kimi / Moonshot",
+      "billing_type": "pay_as_you_go",
+      "state": "error",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "note": "模拟 HTTP 429：查询暂时受限。",
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "部分查询失败",
+    "desc": "余额仍然有效，但账单未取得；不能填零。",
+    "group": "异常 / 边界",
+    "row": {
+      "provider_id": "37",
+      "provider_name": "阿里百炼",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "50",
+          "currency": "CNY",
+          "total_label_id": "current",
+          "components": [
+            {
+              "label_id": "cash",
+              "value": "50"
+            }
+          ],
+          "scope": "cloud_account"
+        }
+      ],
+      "report_errors": [
+        "monthly-bill"
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "额度耗尽 · 0%",
+    "desc": "真实剩余为零时，显示灰色空环。",
+    "group": "异常 / 边界",
+    "row": {
+      "provider_id": "38",
+      "provider_name": "腾讯 TokenHub",
+      "billing_type": "personal_plan",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "quotas": [
+        {
+          "label_id": "plan_total",
+          "remaining_percent": 0,
+          "total_count": 100000,
+          "used_count": 100000,
+          "unit": "Credits"
+        }
+      ],
+      "subscription_status": "used_up",
+      "available": false,
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "负余额 / 欠费",
+    "desc": "负余额不是有效的构成图，不画环。",
+    "group": "异常 / 边界",
+    "row": {
+      "provider_id": "39",
+      "provider_name": "云账户",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "-2.4",
+          "currency": "CNY",
+          "total_label_id": "current",
+          "components": [
+            {
+              "label_id": "debt",
+              "value": "2.4"
+            }
+          ],
+          "scope": "cloud_account"
+        }
+      ],
+      "available": false,
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "未知总额 · 只有剩余数",
+    "desc": "边界示例：没有可靠分母时显示剩余数量，不画环。",
+    "group": "异常 / 边界",
+    "row": {
+      "provider_id": "40",
+      "provider_name": "通用额度响应",
+      "billing_type": "personal_plan",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "quotas": [
+        {
+          "label_id": "cycle",
+          "remaining_count": 2400,
+          "unit": "Credits",
+          "remaining_percent": null
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 8,
+        "input_tokens": 29825,
+        "output_tokens": 1967,
+        "cached_tokens": 2816,
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  {
+    "title": "本地 Token 部分缺失",
+    "desc": "仅确知调用次数与输入 Token，其余显示未知。",
+    "group": "异常 / 边界",
+    "row": {
+      "provider_id": "42",
+      "provider_name": "通用 API",
+      "billing_type": "pay_as_you_go",
+      "state": "ok",
+      "source": "official",
+      "updated_at": "2026-12-08 23:41:33",
+      "balances": [
+        {
+          "total": "10",
+          "currency": "CNY",
+          "total_label_id": "current",
+          "components": [
+            {
+              "label_id": "cash",
+              "value": "10"
+            }
+          ]
+        }
+      ],
+      "local_usage": {
+        "completed_rounds": 2,
+        "input_tokens": 1000
+      }
+    }
+  }
+]

@@ -1,0 +1,311 @@
+{
+  "schema": 1,
+  "baseline": "0.11.1 supplied source",
+  "allowed_owner_edges": [
+    [
+      "Account",
+      "Core"
+    ],
+    [
+      "Account",
+      "Diagnostics"
+    ],
+    [
+      "Account",
+      "Provider"
+    ],
+    [
+      "Agent Harness",
+      "Core"
+    ],
+    [
+      "Agent Harness",
+      "Decision Engine"
+    ],
+    [
+      "Agent Harness",
+      "Diagnostics"
+    ],
+    [
+      "Agent Harness",
+      "Gaia"
+    ],
+    [
+      "Agent Harness",
+      "Model"
+    ],
+    [
+      "Agent Harness",
+      "Provider"
+    ],
+    [
+      "Agent Harness",
+      "Session"
+    ],
+    [
+      "Agent Harness",
+      "Task"
+    ],
+    [
+      "Agent Harness",
+      "Tool"
+    ],
+    [
+      "BYOM",
+      "Provider"
+    ],
+    [
+      "Core",
+      "Account"
+    ],
+    [
+      "Core",
+      "Agent Harness"
+    ],
+    [
+      "Core",
+      "BYOM"
+    ],
+    [
+      "Core",
+      "Decision Engine"
+    ],
+    [
+      "Core",
+      "Diagnostics"
+    ],
+    [
+      "Core",
+      "Gaia"
+    ],
+    [
+      "Core",
+      "Model"
+    ],
+    [
+      "Core",
+      "Provider"
+    ],
+    [
+      "Core",
+      "Session"
+    ],
+    [
+      "Core",
+      "Task"
+    ],
+    [
+      "Core",
+      "Tool"
+    ],
+    [
+      "Decision Engine",
+      "Core"
+    ],
+    [
+      "Decision Engine",
+      "Diagnostics"
+    ],
+    [
+      "Decision Engine",
+      "Dyna"
+    ],
+    [
+      "Decision Engine",
+      "Gaia"
+    ],
+    [
+      "Decision Engine",
+      "Model"
+    ],
+    [
+      "Decision Engine",
+      "Provider"
+    ],
+    [
+      "Decision Engine",
+      "Session"
+    ],
+    [
+      "Decision Engine",
+      "Tiga"
+    ],
+    [
+      "Diagnostics",
+      "Core"
+    ],
+    [
+      "Diagnostics",
+      "Decision Engine"
+    ],
+    [
+      "Diagnostics",
+      "Gaia"
+    ],
+    [
+      "Diagnostics",
+      "Model"
+    ],
+    [
+      "Diagnostics",
+      "Provider"
+    ],
+    [
+      "Diagnostics",
+      "Session"
+    ],
+    [
+      "Dyna",
+      "Core"
+    ],
+    [
+      "Format",
+      "Core"
+    ],
+    [
+      "Gaia",
+      "Agent Harness"
+    ],
+    [
+      "Gaia",
+      "Core"
+    ],
+    [
+      "Gaia",
+      "Decision Engine"
+    ],
+    [
+      "Gaia",
+      "Diagnostics"
+    ],
+    [
+      "Gaia",
+      "Model"
+    ],
+    [
+      "Model",
+      "Core"
+    ],
+    [
+      "Model",
+      "Decision Engine"
+    ],
+    [
+      "Model",
+      "Provider"
+    ],
+    [
+      "Model",
+      "Tool"
+    ],
+    [
+      "Provider",
+      "Core"
+    ],
+    [
+      "Provider",
+      "Decision Engine"
+    ],
+    [
+      "Provider",
+      "Model"
+    ],
+    [
+      "Provider",
+      "Session"
+    ],
+    [
+      "Provider",
+      "Tool"
+    ],
+    [
+      "Session",
+      "Core"
+    ],
+    [
+      "Session",
+      "Diagnostics"
+    ],
+    [
+      "Session",
+      "Model"
+    ],
+    [
+      "Session",
+      "Provider"
+    ],
+    [
+      "Session",
+      "Tool"
+    ],
+    [
+      "Task",
+      "Core"
+    ],
+    [
+      "Task",
+      "Provider"
+    ],
+    [
+      "Task",
+      "Session"
+    ],
+    [
+      "Task",
+      "Tool"
+    ],
+    [
+      "Tiga",
+      "Core"
+    ],
+    [
+      "Tool",
+      "Core"
+    ],
+    [
+      "Tool",
+      "Decision Engine"
+    ],
+    [
+      "Tool",
+      "Format"
+    ],
+    [
+      "Tool",
+      "Gaia"
+    ],
+    [
+      "Tool",
+      "Model"
+    ],
+    [
+      "Tool",
+      "Provider"
+    ],
+    [
+      "Tool",
+      "Session"
+    ]
+  ],
+  "reviewed_new_edges": [
+    {
+      "edge": [
+        "Task",
+        "Decision Engine"
+      ],
+      "reason": "Existing helper responsibilities moved to their registered functional owner; imports unchanged in behavior",
+      "imports": [
+        "runtime/turn_relay.py -> cardinal/mode_router.py"
+      ]
+    }
+  ],
+  "retired_owner_edges": [
+    {
+      "edge": [
+        "Format",
+        "Tool"
+      ],
+      "reason": "Phase 5 placed Tool-facing format projection under Tool ownership; phase 6 retires obsolete authorization to prevent reintroduction."
+    }
+  ]
+}

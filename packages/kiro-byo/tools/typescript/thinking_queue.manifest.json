@@ -1,0 +1,21 @@
+{
+  "compiler": "TypeScript 5.8.3",
+  "flags": [
+    "--strict",
+    "--target",
+    "ES2022",
+    "--module",
+    "NodeNext",
+    "--moduleResolution",
+    "NodeNext",
+    "--newLine",
+    "lf",
+    "--noEmitOnError",
+    "--pretty",
+    "false"
+  ],
+  "output": "ui/thinking_queue.mjs",
+  "output_sha256": "ee947054348637cd723b96c0e32caa4f17013b0afe5fb6c39051d4c7eb47cf69",
+  "source": "tools/typescript/thinking_queue.mts",
+  "source_sha256": "bad5809fdc5542be342fe51963d75a9c163b5af017d496c6acfbcadebf3ca598"
+}
