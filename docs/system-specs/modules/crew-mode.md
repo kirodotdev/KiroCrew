@@ -7136,8 +7136,10 @@ tool appends to its reply. `work_dispatch` makes both calls and appends the note
 once, the seed's (the newer), or the create's when the seed carried none. A server of the worker's
 that the worker spec withholds from every session on its harness, decided from the
 spec before any session starts (`mate_capability_catalog.spec_unusable`, the
-start's own rule: `kas_spec_projection.spec_withheld` on KAS,
-`session_mcp_withheld.spec_withheld` on claude and codex), or that the target
+start's own rule: on KAS, `kas_spec_projection.spec_withheld` and each entry the
+spec itself switches off, which KAS is never handed, named "switched off" as the
+session's report names it; on claude and codex, `session_mcp_withheld.spec_withheld`),
+or that the target
 worker slot's MCP report says its session cannot use, is left off the worker's
 list and named in a sentence of its own instead (`dispatch.worker_unusable`).
 The spec answers on `session_create`, on a send that starts a new session and
