@@ -1820,6 +1820,10 @@ async def test_refused_subscribe_does_not_change_state_after_its_answer(
     assert first.uris == answered_holder_uris
     assert list(service.sink.events) == answered_events == []  # type: ignore[attr-defined]
 
+    # The short budget is for the held lock only. The last retry runs under the
+    # production subscribe budget, so its commit is judged on what the refusals
+    # left behind, not on how fast this runner reaches the file lock.
+    service._subscribe_budget = rs.SUBSCRIBE_BUDGET_SECS
     reply = await finished(
         service.subscribe(previous.session_key, previous.server, retry_uri),
         "the retry after the write lock was released answered",
