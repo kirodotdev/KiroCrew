@@ -84,7 +84,6 @@
  2 dashboard/tailnet.py
  1 dashboard/terminal_commands.py
  1 dashboard/theme_validate.py
- 1 dashboard/token_auth.py
  1 dashboard/urls.py
  1 dashboard/warm_task_brief_inputs.py
  1 decisions/log.py
