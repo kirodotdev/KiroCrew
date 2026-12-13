@@ -33,7 +33,7 @@ from kiro_crew.dashboard.chat_utils import (
     variant_from_row,
 )
 from kiro_crew.dashboard.crew_api_app_turn import app_row_replay_refusal
-from kiro_crew.dashboard.hidden_reply import is_hidden_reply_at
+from kiro_crew.dashboard.hidden_reply import is_hidden_reply_at, reply_turn_stats
 from kiro_crew.dashboard.kiro_readiness import (
     refuse_rerun_after_signed_out_turn,
     reject_if_kiro_unverified,
@@ -359,7 +359,9 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
         ai_msg = msgs[ai_idx]
         _rv = ai_msg.get("variants")
         variants: list[dict] = list(_rv) if isinstance(_rv, list) else []  # type: ignore[arg-type]
-        current_entry = variant_from_row(ai_msg)
+        # The kept version carries the stats the page showed under it: its own, or
+        # those of the hidden steering note after it, which the swap removes.
+        current_entry = variant_from_row(ai_msg, shown_turn_stats=reply_turn_stats(wire, ai_idx))
         # The placeholder is not a reply, so it is not kept as a variant.
         if not is_stored_echo_row(ai_msg) and not any(
             v.get("content") == current_entry["content"] for v in variants

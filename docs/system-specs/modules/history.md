@@ -2437,11 +2437,17 @@ no longer destroy older turns.
   reply when a tool-blocked inject, or a row carrying a host decline's cause,
   sits between it and the nearest user row (which may be several turn-opening
   injects back) and that user row is not a steer. It judges the rows as
-  `_prepare_messages` sends them (`wire_rows.WireRows`), with the dashboard's
-  own whitespace set, note grammar and truthiness, and
+  `_prepare_messages` sends them (`wire_rows.WireRows`). The text rules are the
+  shared ones the dashboard's gateway-text helpers mirror
+  (`preview_text.hidden_invisible_assistant_row`, `messaging/steer_ack`); only
+  JavaScript truthiness for the metadata flags is local, and
   `test/fixtures/hidden_reply_rows.json` holds both twins to one verdict per
   row. So Regenerate re-runs the reply the button sits on and keeps it as a
-  version. A stored alternation placeholder keeps its own rule, checked first:
+  version. That version carries the turn stats the page drew under it: its own,
+  or those of a steering-note-only row hidden after it in the same turn, where
+  the runner stamped them (`hidden_reply.reply_turn_stats`, the twin of
+  `replyTurnStats`, passed to `variant_from_row` as `shown_turn_stats`); the
+  same fixture pins that twin. A stored alternation placeholder keeps its own rule, checked first:
   it is the target only when its turn has no other reply. A turn whose replies
   are otherwise all hidden is refused `no_assistant_message`, after the
   refusals that answer first.

@@ -111,7 +111,7 @@ def with_blocked_links(out: dict, text: object) -> dict:
     return shown
 
 
-def variant_from_row(row: dict) -> dict:
+def variant_from_row(row: dict, *, shown_turn_stats: object = None) -> dict:
     """Stash a row as a variant, taking its redaction records and turn stats with it.
 
     The mirror of ``adopt_variant_text``: that one moves a variant onto the row,
@@ -126,6 +126,11 @@ def variant_from_row(row: dict) -> dict:
     wherever the list moves it, and a discussion card keys its sends on it. A
     row that has a list shows one of its versions, and its ``mid`` names only
     the newest, so a stash of it takes no id.
+
+    *shown_turn_stats* are the stats the page drew under the row when it has none
+    of its own (``hidden_reply.reply_turn_stats``): a policy-block turn's stats sit
+    on the hidden steering note after it, which the Regenerate swap removes. The
+    row's own stats win; a row whose ``meta`` is not a dict carries none.
     """
     entry = {"content": row.get("content", ""), "ts": row.get("ts", "")}
     meta = row.get("meta")
@@ -140,6 +145,8 @@ def variant_from_row(row: dict) -> dict:
             if records:
                 entry[key] = records
         stats = meta.get("turn_stats")
+        if not isinstance(stats, dict):
+            stats = shown_turn_stats
         if isinstance(stats, dict):
             # Redacted as the row's meta is when it is saved: the list is saved too.
             entry["turn_stats"] = _redact_value(stats)

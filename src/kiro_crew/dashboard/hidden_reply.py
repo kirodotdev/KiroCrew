@@ -1,9 +1,11 @@
 """Which assistant rows the chat page draws as nothing.
 
 The backend twin of ``isHiddenReplyAt`` and ``turnHadPolicyBlock`` in
-``website/src/app-sdk/turnPolicyBlock.ts``. Regenerate's target scan
+``website/src/app-sdk/turnPolicyBlock.ts``, and of ``replyTurnStats`` in
+``website/src/pages/chat/replyFooter.ts``. Regenerate's target scan
 (``chat_regenerate``) asks it so the server regenerates the reply the dashboard
-put the Regenerate button on, not a hidden row after it.
+put the Regenerate button on, not a hidden row after it, and keeps that reply with
+the turn stats the dashboard showed under it.
 
 The two sides judge the same rows: the dashboard judges the rows
 ``_prepare_messages`` sends, and the handler hands this module the same
@@ -83,3 +85,56 @@ def is_hidden_reply_at(messages: Sequence[Mapping[str, object]], index: int) -> 
     return hidden_invisible_assistant_row(row, steer_chip=True) or turn_had_policy_block(
         messages, index
     )
+
+
+def _opens_turn(row: Mapping[str, object]) -> bool:
+    """``opensTurn`` (``RecoveryCard.tsx``) for a row that is not ``user``: an opener
+    role (``TURN_OPENER_ROLES``: a monitor or AutoNudge wake, a drained sub-agent
+    result), or an inject whose stamped kind dispatched a turn of its own. An opener
+    role opens a turn whether or not it carries ``meta.steer``, unlike Regenerate's
+    own refusal (``chat_regenerate._opens_wake_turn``)."""
+    from kiro_crew.dashboard.chat_handlers import _TURN_OPENER_ROLES
+    from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS
+
+    role = row.get("role")
+    if role in _TURN_OPENER_ROLES:
+        return True
+    meta = row.get("meta")
+    kind = meta.get("injectKind") if isinstance(meta, Mapping) else None
+    return role == "inject" and isinstance(kind, str) and kind in TURN_OPENING_INJECT_KINDS
+
+
+def reply_turn_stats(messages: Sequence[Mapping[str, object]], index: int) -> object:
+    """``replyTurnStats`` (``website/src/pages/chat/replyFooter.ts``): the turn stats
+    the dashboard draws under row *index*.
+
+    The row's own when it carries them. Otherwise those of a steering-note-only reply
+    hidden right after it in the same turn: the runner stamps a turn's last reply, and
+    when that row draws nothing its stats show under the reply above it. An
+    invisible-only row keeps its stats to itself. ``None`` when neither holds. The
+    walk stops at a ``user`` row (a steer too), a row that opens a turn, or a reply the
+    dashboard draws; it passes system notices and every other row.
+    """
+    from kiro_crew.dashboard.system_notices import is_system_notice
+
+    row = messages[index]
+    meta = row.get("meta")
+    own = meta.get("turn_stats") if isinstance(meta, Mapping) else None
+    if _js_truthy(own) or row.get("role") == "streaming":
+        return own
+    for j in range(index + 1, len(messages)):
+        later = messages[j]
+        role = later.get("role")
+        if role == "user" or _opens_turn(later):
+            return None
+        later_meta = later.get("meta")
+        if is_system_notice(role, dict(later_meta) if isinstance(later_meta, Mapping) else None):
+            continue
+        if role == "assistant" and is_hidden_reply_at(messages, j):
+            stats = later_meta.get("turn_stats") if isinstance(later_meta, Mapping) else None
+            if _js_truthy(stats) and not hidden_invisible_assistant_row(dict(later)):
+                return stats
+            continue
+        if role in ("assistant", "streaming"):
+            return None
+    return None

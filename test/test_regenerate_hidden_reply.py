@@ -86,6 +86,49 @@ async def test_a_steering_note_after_a_policy_block_is_not_the_target(state):
     assert _transcript(slot) == before
 
 
+_NOTE_STATS = {"elapsed_ms": 1200, "ttft_ms": 400}
+_OWN_STATS = {"elapsed_ms": 900, "ttft_ms": 300}
+
+
+def _s1_stamped(slot, *, own: dict | None = None) -> dict:
+    """``_s1`` with the turn's stats on the note, where the runner stamps a
+    policy-block turn's last reply. Returns the shown reply's stored row."""
+    slot.append("user", _PROMPT)
+    shown = slot.append("assistant", _REPLY, meta={"turn_stats": dict(own)} if own else None)
+    slot.append("inject", _BLOCK, "msg msg-inject")
+    slot.append("assistant", _NOTE, meta={"turn_stats": dict(_NOTE_STATS)})
+    return shown
+
+
+@pytest.mark.asyncio
+async def test_the_kept_reply_carries_the_stats_the_page_showed_under_it(state):
+    # The dashboard draws the note's stats under the reply above it
+    # (``replyTurnStats``); the swap removes the note, so the kept version takes them.
+    slot = state.get_or_create_slot("s1")
+    shown = _s1_stamped(slot)
+    slot.drain()
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert [v["content"] for v in variants] == [_REPLY]
+    assert variants[0]["turn_stats"] == _NOTE_STATS
+    # The stored row is not stamped: the stats travel only with the kept version.
+    assert "turn_stats" not in (shown.get("meta") or {})
+
+
+@pytest.mark.asyncio
+async def test_a_reply_with_its_own_stats_keeps_them(state):
+    slot = state.get_or_create_slot("s1")
+    _s1_stamped(slot, own=_OWN_STATS)
+    slot.drain()
+
+    status, body, _run_chat, variants, _armed = await _regenerate(state, slot)
+
+    assert status == 200, body
+    assert variants[0]["turn_stats"] == _OWN_STATS
+
+
 @pytest.mark.asyncio
 async def test_a_zero_width_reply_is_not_the_target(state):
     slot = state.get_or_create_slot("s1")
@@ -263,3 +306,48 @@ async def test_the_shown_reply_survives_the_swap_as_a_variant(state):
     assert slot.messages[-1]["variant_idx"] == 1
     persisted = state.conversation_log.read_messages(_history_key_for(slot.key))
     assert [m.get("content") for m in persisted] == [_PROMPT, new]
+
+
+@pytest.mark.asyncio
+async def test_switching_back_shows_the_kept_replys_stats(state):
+    slot = state.get_or_create_slot("s1")
+    _s1_stamped(slot)
+    slot.drain()
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.chat import _history_key_for, _save_slot_to_history
+
+    _save_slot_to_history(state, slot)
+    new = "Stage one ships to beta on Tuesday."
+    new_stats = {"elapsed_ms": 1500, "ttft_ms": 500}
+
+    async def _turn(*a, **kw):
+        chat_runner._append_command_reply(slot, new)
+        # The runner's attach stamps the new turn's reply before the swap settles.
+        slot.messages[-1].setdefault("meta", {})["turn_stats"] = dict(new_stats)
+        _save_slot_to_history(state, slot)
+        await chat_runner.settle_regenerate(state, slot)
+
+    with patch("kiro_crew.dashboard.chat_regenerate._run_chat", new=_turn):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(f"/api/chat/slots/{slot.key}/regenerate")
+            assert resp.status == 200
+            await slot.task
+            persisted = state.conversation_log.read_messages(_history_key_for(slot.key))
+            assert [v.get("turn_stats") for v in persisted[-1]["variants"]] == [
+                _NOTE_STATS,
+                new_stats,
+            ]
+
+            resp = await client.post(
+                f"/api/chat/slots/{slot.key}/switch-variant", json={"index": 0}
+            )
+            assert resp.status == 200, await resp.text()
+            assert slot.messages[-1]["content"] == _REPLY
+            assert slot.messages[-1]["meta"]["turn_stats"] == _NOTE_STATS
+
+            resp = await client.post(
+                f"/api/chat/slots/{slot.key}/switch-variant", json={"index": 1}
+            )
+            assert resp.status == 200, await resp.text()
+            assert slot.messages[-1]["content"] == new
+            assert slot.messages[-1]["meta"]["turn_stats"] == new_stats

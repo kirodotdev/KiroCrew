@@ -13,10 +13,15 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.dashboard.hidden_reply import is_hidden_reply_at, turn_had_policy_block
+from kiro_crew.dashboard.hidden_reply import (
+    is_hidden_reply_at,
+    reply_turn_stats,
+    turn_had_policy_block,
+)
 
 FIXTURE = Path(__file__).parent / "fixtures" / "hidden_reply_rows.json"
 CASES = json.loads(FIXTURE.read_text(encoding="utf-8"))["cases"]
+STATS_CASES = [c for c in CASES if "stats" in c]
 
 
 def test_the_fixture_has_enough_cases_to_mean_something() -> None:
@@ -24,12 +29,31 @@ def test_the_fixture_has_enough_cases_to_mean_something() -> None:
     assert all(len(c["rows"]) == len(c["hidden"]) for c in CASES)
     # Both verdicts occur on the indexed rows, so an all-false predicate fails.
     assert {c["hidden"][-1] for c in CASES} == {True, False}
+    assert len(STATS_CASES) >= 10
+    assert all(len(c["rows"]) == len(c["stats"]) for c in STATS_CASES)
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
 def test_every_row_matches_the_fixture_verdict(case: dict) -> None:
     rows = case["rows"]
     assert [is_hidden_reply_at(rows, i) for i in range(len(rows))] == case["hidden"]
+
+
+@pytest.mark.parametrize("case", STATS_CASES, ids=[c["name"] for c in STATS_CASES])
+def test_every_row_shows_the_fixture_turn_stats(case: dict) -> None:
+    # Named by the row whose own ``meta.turn_stats`` object is returned, as the
+    # TypeScript half names what ``replyTurnStats`` returns.
+    rows = case["rows"]
+
+    def carrier(stats: object) -> int | None:
+        if stats is None:
+            return None
+        return next(
+            (k for k, row in enumerate(rows) if (row.get("meta") or {}).get("turn_stats") is stats),
+            -1,
+        )
+
+    assert [carrier(reply_turn_stats(rows, i)) for i in range(len(rows))] == case["stats"]
 
 
 def test_a_row_without_content_is_hidden_like_the_dashboard() -> None:

@@ -1,5 +1,5 @@
 {
-  "_comment": "Wire-shaped rows (as _prepare_messages sends them) and one verdict per row for isHiddenReplyAt (website/src/app-sdk/turnPolicyBlock.ts) and its backend twin kiro_crew.dashboard.hidden_reply.is_hidden_reply_at. Both sides check every row; a change to either rule needs a row here.",
+  "_comment": "Wire-shaped rows (as _prepare_messages sends them) and one verdict per row for isHiddenReplyAt (website/src/app-sdk/turnPolicyBlock.ts) and its backend twin kiro_crew.dashboard.hidden_reply.is_hidden_reply_at. Both sides check every row; a change to either rule needs a row here. A case with a stats array also pins replyTurnStats (website/src/pages/chat/replyFooter.ts) and its twin kiro_crew.dashboard.hidden_reply.reply_turn_stats: per row, the index of the row whose meta.turn_stats the dashboard draws under it, or null.",
   "cases": [
     {
       "name": "plain visible reply",
@@ -671,6 +671,427 @@
         false,
         false,
         false
+      ]
+    },
+    {
+      "name": "turn stats: the note's stats show under the reply above it",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        3,
+        3,
+        3
+      ]
+    },
+    {
+      "name": "turn stats: a reply's own stats win over the note's",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday.",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 900
+            }
+          }
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        1,
+        3,
+        3
+      ]
+    },
+    {
+      "name": "turn stats: a drawn note keeps its stats to itself",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false
+      ],
+      "stats": [
+        null,
+        null,
+        2
+      ]
+    },
+    {
+      "name": "turn stats: an invisible-only row keeps its stats to itself",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "assistant",
+          "content": "\u200b",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 700
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        null,
+        2
+      ]
+    },
+    {
+      "name": "turn stats: the walk passes a system notice",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "assistant",
+          "content": "Compacted the conversation.",
+          "meta": {
+            "kind": "compaction"
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        4,
+        4,
+        4,
+        4
+      ]
+    },
+    {
+      "name": "turn stats: a person steer ends the walk",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "user",
+          "content": "only cover the EU stage",
+          "meta": {
+            "steer": true
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        false,
+        false
+      ],
+      "stats": [
+        null,
+        null,
+        null,
+        null,
+        4
+      ]
+    },
+    {
+      "name": "turn stats: a new request ends the walk",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "user",
+          "content": "Now the EU stage."
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        null,
+        4,
+        4,
+        4
+      ]
+    },
+    {
+      "name": "turn stats: an inject that opens a turn ends the walk",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "inject",
+          "content": "An automation notice.",
+          "meta": {
+            "injectKind": "automation_notice"
+          }
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        null,
+        null,
+        4,
+        4
+      ]
+    },
+    {
+      "name": "turn stats: a steered wake row ends the walk",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "nudge",
+          "content": "Monitor wake.",
+          "meta": {
+            "steer": true
+          }
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        null,
+        4,
+        4,
+        4
+      ]
+    },
+    {
+      "name": "turn stats: a sub-agent result row ends the walk",
+      "rows": [
+        {
+          "role": "user",
+          "content": "Draft the rollout plan."
+        },
+        {
+          "role": "assistant",
+          "content": "Stage one ships to beta on Monday."
+        },
+        {
+          "role": "subagent",
+          "content": "Sub-agent result."
+        },
+        {
+          "role": "inject",
+          "content": "[Tool blocked \u2014 reason sent to the agent] The command was denied by policy."
+        },
+        {
+          "role": "assistant",
+          "content": "[STEERING steer-0a1b2c3d: Stopped retrying the blocked command.]",
+          "meta": {
+            "turn_stats": {
+              "elapsed_ms": 1200
+            }
+          }
+        }
+      ],
+      "hidden": [
+        false,
+        false,
+        false,
+        false,
+        true
+      ],
+      "stats": [
+        null,
+        null,
+        4,
+        4,
+        4
       ]
     }
   ]
