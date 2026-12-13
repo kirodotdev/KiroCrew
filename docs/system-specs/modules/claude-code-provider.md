@@ -1972,8 +1972,17 @@ own chat (its conductor agent, `kirocrew-mate-conductor`) is started with
 So is a chat on a conductor whose spec Crew rebuilds to its own servers
 (`template_mcp_additions.INSTALLER_MERGED_TEMPLATES`: the conductor, the pipeline and
 security conductors and the ledger alias). Both key on the agent alone, so a
-warm-pool child of such an agent is strict from its start. Ordinary chats, the team
-lead's, and member chats on another agent keep the adapter's default.
+warm-pool child of such an agent is strict from its start. With the Runtime Fabric
+on, a worker whose execution record carries an MCP selection
+(`worker_mcp_selection`, a dispatched `kirocrew-worker` with or without
+`mcp_servers`, and after a grant) is strict as well. The envelope reads the selection
+the array was composed under: `_mcp_ref_scope`, written by the per-session client's
+compose and, on a shared process, by the mirror's projection hop on the session's own
+state. Without it a lean worker also started every server in Claude Code's own user
+scope (`$CLAUDE_CONFIG_DIR/.claude.json`), which the conductor's `[WORKER MCP]` never
+lists. A workflow step's bare selection, and every session with the switch off, keep
+the adapter's default. Ordinary chats, the team lead's, and member chats on another
+agent keep the adapter's default.
 
 ### An incognito or temporary chat
 

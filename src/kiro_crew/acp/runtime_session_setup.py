@@ -997,6 +997,9 @@ async def _mirrored_session_mcp(
         return projection, snapshot, withdrawn, dropped, guard_scope(session_key)
 
     projection, ref_spec, withdrawn, spec_dropped, scope = await asyncio.to_thread(_project_all)
+    if harness_state is not None:
+        # Its envelope reads it as the per-session client's compose writes it (claude).
+        harness_state._mcp_ref_scope = scope
     servers = projection.params.get("mcpServers") or []
     servers = _drop_withdrawn_stubs(list(servers) if isinstance(servers, list) else [], withdrawn)
     # Before the app-tools and seed-lag steps below, which withhold for reasons of
