@@ -327,7 +327,13 @@ async def test_a_late_session_the_collector_adopts_keeps_its_grant(start_grants)
     from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
     runtime = SimpleNamespace(
-        _mcp_gateway_socket=_SOCK, _pending_requests={}, _dead=False, _start_collectors={}
+        _mcp_gateway_socket=_SOCK,
+        _pending_requests={},
+        _dead=False,
+        _start_collectors={},
+        # The real runtime's: the collector marks the id unclaimed while it adopts.
+        _unclaimed_new_sessions=set(),
+        _session_queues={},
     )
     late: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
     collector = StartCollector(
