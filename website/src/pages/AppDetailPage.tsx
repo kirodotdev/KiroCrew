@@ -1254,9 +1254,11 @@ export default function AppDetailPage() {
                   if (stagedBrowserSites.length) void queryClient.invalidateQueries({ queryKey: ['apps', app.name, 'browser-sites'] })
                   window.dispatchEvent(new Event('mc:apps-changed'))
                 } catch (e) {
-                  setError(e instanceof Error ? e.message : String(e))
+                  const msg = e instanceof Error ? e.message : String(e)
                   // A sign-in that changed since the page loaded: show the current one to approve.
-                  if (stagedConnectionCalls.length) void load({ keepView: true })
+                  // The refresh clears the error first, so the refusal is set after it.
+                  if (stagedConnectionCalls.length) await load({ keepView: true })
+                  setError(msg)
                 } finally {
                   finishAction('approve_grants')
                 }
