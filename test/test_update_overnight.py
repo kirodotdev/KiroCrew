@@ -1056,8 +1056,10 @@ def test_an_unreadable_subagent_count_waits():
 def test_the_subagent_restart_count_leaves_out_only_the_running_runs():
     from kiro_crew.subagent import SubagentManager
 
-    def _run(*, done=False, started=None):
-        return SimpleNamespace(done=done, _exec_started=started)
+    def _run(*, done=False, started=None, parent="dashboard:chat", memory="persistent"):
+        return SimpleNamespace(
+            done=done, _exec_started=started, parent_session_key=parent, memory_mode=memory
+        )
 
     def _mgr(agents, tasks, *, running=0, queue=(), reports=(), watchers=None, writers=None):
         return SimpleNamespace(
@@ -1097,6 +1099,14 @@ def test_the_subagent_restart_count_leaves_out_only_the_running_runs():
         writers={"w": object()},
     )
     assert SubagentManager.restart_unresumable_count.fget(held) == 1 + 3 + 1 + 1 + 1
+    # Executing, but with no record the next start reads (incognito) or no parent
+    # to tell: neither resumed nor announced, so each waits.
+    unannounced = _mgr(
+        {"inc": _run(started=1.0, memory="incognito"), "orphan": _run(started=1.0, parent="")},
+        {"inc": _task(False), "orphan": _task(False)},
+        running=2,
+    )
+    assert SubagentManager.restart_unresumable_count.fget(unannounced) == 2
 
 
 def test_a_cron_run_waiting_out_its_jitter_waits():
