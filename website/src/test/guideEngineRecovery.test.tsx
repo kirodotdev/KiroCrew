@@ -4,7 +4,10 @@ import { i18nT } from '../i18n/t'
 
 vi.mock('../guide/GuideContext', () => ({
   useGuide: () => ({
-    guides: [{ guide_id: 'g1', slot_key: 'slot-A', status: 'offered', actions: [], action_index: 0 }],
+    guides: [
+      { guide_id: 'g1', slot_key: 'slot-A', status: 'offered', actions: [], action_index: 0 },
+      { guide_id: 'g2', slot_key: 'slot-A', status: 'completed', actions: [], action_index: 0 },
+    ],
     guidesLoaded: true,
     busy: false,
   }),
@@ -43,6 +46,10 @@ it('shows an engine failure beside the live guide and retries without handing of
   // The shared load error must not create a notice for an unrelated card.
   rerender(<><GuideOfferCard guideId="other" slotKey="slot-A" /><ErrorProbe /></>)
   expect(screen.queryByTestId('guide-engine-error')).toBeNull()
+  // An ended guide needs no engine: it still reads how it ended.
+  rerender(<><GuideOfferCard guideId="g2" slotKey="slot-A" /><ErrorProbe /></>)
+  expect(screen.queryByTestId('guide-engine-error')).toBeNull()
+  expect(document.querySelector('[data-guide-status="completed"]')).not.toBeNull()
   rerender(<><GuideOfferCard guideId="g1" slotKey="slot-A" /><ErrorProbe /></>)
 
   const retryLoad = vi.fn(() => { throw new Error('guide chunk still unavailable') })

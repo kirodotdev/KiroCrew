@@ -148,7 +148,7 @@ export default function GuideOfferCard({ guideId, slotKey, recordedStatus = null
 
   const live = (slotKey && ctx?.guides.find(g => g.guide_id === guideId && g.slot_key === slotKey)) || null
   // The engine that resolves a guide's actions loads with the first guide
-  // (guideEngineLoader.ts). A live guide waits for it, as a record waits for
+  // (guideEngineLoader.ts). An offered guide waits for it, as a record waits for
   // the first read of the store below.
   const engine = useGuideEngine(!!live)
   const engineError = useGuideEngineError()
@@ -184,7 +184,8 @@ export default function GuideOfferCard({ guideId, slotKey, recordedStatus = null
   }, [showLine])
 
   if (!ctx) return null
-  if (live && !engine) {
+  // Only an offer needs the engine to draw; an ended line waits for nothing.
+  if (offered && !engine) {
     // No hand-off: this card sits beside the composer's unsent chat draft.
     // The line names the fix; the import error (a chunk URL) is not for the reader.
     // Reload page is the person's own choice: the automatic load skips main.tsx's
