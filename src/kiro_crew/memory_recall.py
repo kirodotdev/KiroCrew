@@ -50,12 +50,13 @@ def context_line_head(row: dict, *, episodic: bool) -> str:
     return f"[memory:{row['id']}] "
 
 
-def recall_terms(text: str) -> frozenset[str]:
-    """Reuse memory's CJK/identifier tokenizer without question filler."""
-    return memory_v2.terms(_without_filler(text))
+def recall_terms(text: str, *, marked_words: bool = True) -> frozenset[str]:
+    """Reuse memory's CJK/identifier tokenizer without question filler; *marked_words*
+    is :func:`memory_v2.terms`'s."""
+    return memory_v2.terms(_without_filler(text), marked_words=marked_words)
 
 
-def recall_spellings(text: str) -> dict[str, set[str]]:
+def recall_spellings(text: str, *, marked_words: bool = True) -> dict[str, set[str]]:
     """Each recall term of *text* that ``str.lower()`` spells apart from a word of
     *text*, with the words that spell it (:func:`memory_v2.spellings`): "Straße" for
     ``strasse``, "λόγος" for ``λόγοσ``, "ＡＰＩ" for ``api``, "ｶﾀ" for ``カタ``.
@@ -64,9 +65,9 @@ def recall_spellings(text: str) -> dict[str, set[str]]:
     (``str.lower()``, SQLite ``LIKE`` and ``lower()``, FTS5's unicode61) never meets
     such a word's term, only the word as typed. The question loses the same filler
     first, so a word next to it ("ｱ什么") spells the term it is left as. An
-    ASCII word's ``lower()`` is its term.
+    ASCII word's ``lower()`` is its term. *marked_words* is :func:`memory_v2.spellings`'s.
     """
-    return memory_v2.spellings(_without_filler(text))
+    return memory_v2.spellings(_without_filler(text), marked_words=marked_words)
 
 
 def _without_filler(text: str) -> str:

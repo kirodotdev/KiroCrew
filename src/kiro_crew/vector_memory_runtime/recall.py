@@ -239,10 +239,14 @@ def recall_once(
     # shortcut: once a question has five or more terms that window holds no
     # spelling, so there V1's keyword episode search still misses such a word;
     # upgrade if that search reads more words or folds case itself.
-    spellings = memory_recall.recall_spellings(query_text)
+    # Those three start from the alphanumeric split and its spellings: V1's fact scan
+    # and the lesson ranking cut the terms again with ``\w``, which leaves a whole
+    # Indic word as single letters.
+    spellings = memory_recall.recall_spellings(query_text, marked_words=False)
+    split_terms = memory_recall.recall_terms(query_text, marked_words=False)
     query_text = " ".join(sorted(terms))
     spelled_text = " ".join(
-        [query_text, *sorted(word for words in spellings.values() for word in words)]
+        [*sorted(split_terms), *sorted(word for words in spellings.values() for word in words)]
     )
     with recall_filters.as_of_scope(filters):
         if filters is not None and not filters.wants("fact"):

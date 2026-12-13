@@ -61,9 +61,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 INDEX_MODES: Final = ("off", "shadow", "on")
-#: Names the text a doc's words are cut from (:func:`fact_search_text`). A build
-#: records it, so one whose words were cut from another text rebuilds.
-DOC_WORDS: Final = "w2"
+#: Names the text a doc's words are cut from (:func:`fact_search_text`) and how
+#: ``memory_v2.terms`` cuts it. A build records it, so one whose words were cut
+#: another way rebuilds. ``w3``: an Indic word is kept whole across its vowel signs
+#: and counts from three code points.
+DOC_WORDS: Final = "w3"
 #: Changes applied in line before a search; more than this rebuilds instead.
 CATCH_UP_MAX: Final = 2000
 #: Applied log rows a catch-up lets pile up before it trims them, so one write
