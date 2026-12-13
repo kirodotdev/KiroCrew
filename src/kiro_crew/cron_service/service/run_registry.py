@@ -18,7 +18,7 @@ Instance fields read: ``_active_session_lock``, ``_history``, ``_runs``.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Coroutine
+from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 from kiro_crew.cron_history import CronHistoryStore
 from kiro_crew.cron_service.claims import _manual_run_refused, _RunClaim
@@ -256,8 +256,17 @@ def set_interrupt_alert(self: CronService, cb: Any) -> None:
     self._interrupt_alert = cb
 
 
-def trigger_run(self: CronService, job_id: str, *, expected_owner: str | None = None) -> bool:
+def trigger_run(
+    self: CronService,
+    job_id: str,
+    *,
+    expected_owner: str | None = None,
+    on_done: Callable[[], None] | None = None,
+) -> bool:
     """Start a manual run of ``job_id`` now; False when one is already in flight.
+
+    *on_done*, when given, is called once that run's task ends, however it ends
+    (finished, refused before dispatch, cancelled).
 
     The check-and-claim the manual-run route and ``CronSDK.run_job_async`` share.
     Loop-only and await-free, so nothing interleaves between the guard and the
@@ -269,6 +278,8 @@ def trigger_run(self: CronService, job_id: str, *, expected_owner: str | None = 
         return False
     task = asyncio.create_task(self.run_job(job_id, expected_owner=expected_owner))
     self.attach_run_task(job_id, task)
+    if on_done is not None:
+        task.add_done_callback(lambda _task: on_done())
     return True
 
 

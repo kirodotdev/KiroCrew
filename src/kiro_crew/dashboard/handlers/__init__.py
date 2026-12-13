@@ -228,6 +228,9 @@ from kiro_crew.dashboard.handlers.files import (  # noqa: E402, F401
     api_workspaces_delete,
     api_workspaces_update,
 )
+from kiro_crew.dashboard.handlers.job_deny_rules import (  # noqa: E402, F401
+    api_cron_deny_rules,
+)
 from kiro_crew.dashboard.handlers.kiro_prerequisite import (  # noqa: E402, F401
     api_kiro_prerequisite_repair_specs,
     api_kiro_prerequisite_status,

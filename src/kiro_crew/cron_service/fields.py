@@ -193,6 +193,8 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
     ("secret_env_pin", MAX_SHORT_STRING),
     ("secret_env_pending_pin", MAX_SHORT_STRING),
     ("secret_env_resurfaced_pin", MAX_SHORT_STRING),
+    # The owner's deny-rule allow route mints this digest; validity is the pin check.
+    ("deny_rule_allows_pin", MAX_SHORT_STRING),
 )
 
 #: A character a job's ``name`` may not carry: every ``Cc`` control character but
@@ -906,6 +908,10 @@ def apply_job_update(
             job.secret_env_pending_ts = 0.0
     if "secret_env_resurfaced_pin" in kwargs and kwargs["secret_env_resurfaced_pin"] is not None:
         job.secret_env_resurfaced_pin = str(kwargs["secret_env_resurfaced_pin"])
+    if "deny_rule_allows" in kwargs and kwargs["deny_rule_allows"] is not None:
+        # Only the owner's allow route writes these; the pin is minted there.
+        job.deny_rule_allows = [str(r) for r in kwargs["deny_rule_allows"]]
+        job.deny_rule_allows_pin = str(kwargs.get("deny_rule_allows_pin") or "")
     # Per-wake budget (the asyncio.wait_for deadline in
     # _execute_with_timeout). Distinct from ``timeout``, which
     # bounds only script/command subprocesses. This is the only

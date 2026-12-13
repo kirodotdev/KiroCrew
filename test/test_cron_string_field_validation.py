@@ -276,6 +276,9 @@ class TestCapAlignment:
         # Written only by the scheduler when it resurfaces a stale grant's
         # re-approval request; never via CRON_ADD_SCHEMA.
         "secret_env_resurfaced_pin",
+        # The pin over a job's allowed deny rules: minted only by the owner's
+        # deny-rules route, never via CRON_ADD_SCHEMA.
+        "deny_rule_allows_pin",
         # The app bridge's stamp of the manifest entry an app job was built
         # from: written by register_app_crons_with_service alone, never via
         # CRON_ADD_SCHEMA or any operator update. General ID cap applies.
