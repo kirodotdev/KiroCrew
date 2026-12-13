@@ -694,10 +694,12 @@ operator without buying any security.
 
 The duration is the one limit on a live grant's reach. On an owner-sent dashboard
 turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
-confirm-only MCP asks with no card and no count limit, except for the maintainer's
-held set; a new limit beyond what the decision names (a held rule id in a
-category it already holds, or a scope check that closes a leak to a caller it
-does not name, is within it) needs a decision entry that supersedes
+confirm-only MCP asks with no card and no count limit, except that Trust leaves
+the maintainer's held set to a person (a live YOLO answers it too,
+[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md));
+a new limit beyond what the decisions name (a held rule id, held under Trust
+only, in a category they already hold, or a scope check that closes a leak to a
+caller they do not name, is within them) needs a decision entry that supersedes
 [2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
 ([security](../system-specs/modules/security.md), "What YOLO and Trust may not
 gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).

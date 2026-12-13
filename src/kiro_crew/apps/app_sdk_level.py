@@ -664,6 +664,17 @@ that child's plan leaves the user service manager and the session buses reachabl
 which Kiro Crew's sandbox keeps from every other sandboxed child. It adds no reach to a
 caller already inside a sandbox (a spawned backend, an MCP server), whose child passes
 through that sandbox, and gateway-side hook code already runs unconfined.
+
+Level 94 adds the keyword ``hide_kiro_home`` on the backend SDK's ``sandboxed_argv``,
+``sandboxed_argv_async``, ``run_sandboxed``, ``run_sandboxed_async`` and
+``start_sandboxed_child`` (and ``ctx.start_sandboxed_child``), valid only beside
+``hide_data_home``: ``True`` adds kiro-cli's own folders, ``~/.kiro`` and the folder
+``KIRO_HOME`` names, to the roots that mask hides, each when it is a directory, and the
+four governance ceilings stay readable at every data home inside them, never writable. A
+working directory in one of those folders must sit strictly inside the app's own
+``data_dir``, a folder that is or holds the home directory refuses the spawn, and a value
+that is not a bool, or ``True`` without ``hide_data_home``, is refused before anything is
+prepared. It adds no reach: it only hides more.
 """
 
-APP_SDK_LEVEL = 93
+APP_SDK_LEVEL = 94

@@ -215,7 +215,16 @@ later appear in the roster under a name the slug does not equal, the comparison 
 not read the placeholder as a second member -- a slug is a lossy fold, so it differs
 from almost every real name, and blanking the member's own state over a value that
 was never a name is the wrong answer. `logged_name` reports what the header holds,
-and the roster read is where the placeholder is recognised.
+and the roster read is where the placeholder is recognised. The same holds for the
+activity view, which keeps only the owner's records: for a placeholder header the
+roster and drawer reads hand the service the slug's only member name
+(`adopt_roster_name`), and an `ensure` with an exact name the config holds as the
+slug's sole member does the same, so the member's own records are not scoped out. A
+nameless writer keeps the name already adopted unless the config's sole member is now
+the slug itself, and a header holding any name other than the slug is never replaced.
+Until an owner is known, a pushed `activity` frame that would drop records is
+withheld, because the client keeps one view per sequence and an empty one would
+outrank the full view a later read serves at that sequence.
 
 ## 6. Transport
 

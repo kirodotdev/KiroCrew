@@ -125,10 +125,11 @@ entry, which names the grant, and a line in the chat says which rule stepped
 aside. Nothing is kept for the session, so turning the grant off stops it at
 once. Only a Trust you turned on yourself counts here: one an app, a cron or a
 teammate turned on, or one restored after a restart, still auto-approves
-ordinary calls but leaves these cards for you until you pick Trust again. A per-command trust rule and the `auto` default never do this. Under every grant
-a few rules the maintainer chose still wait for your click: wiping the disk or your home folder (`rm -rf /`, `rm -rf ~`,
+ordinary calls but leaves these cards for you until you pick Trust again. A per-command trust rule and the `auto` default never do this. Under
+**Trust all tools** a few rules the maintainer chose still wait for your click: wiping the disk or your home folder (`rm -rf /`, `rm -rf ~`,
 `mkfs`, `dd` onto a device), any push the protected-branch rules refuse, and a
-reverse shell. A chat started by an app, a cron job or a messaging channel gets
+reverse shell. A live YOLO answers those too, the same way as every other rule
+with a card. A refusal that never offers a card stays refused under YOLO as well. A chat started by an app, a cron job or a messaging channel gets
 no card; neither does a chat on any other harness.
 
 The same two grants also answer an MCP server's confirm-only question (one that
@@ -432,9 +433,10 @@ that should drive the host-versus-container decision at the end.
 - **A denied-command rule can be waived by its owner.** Where the override card
   is offered, it lets you allow one refused call, or that rule for the rest of a
   chat, with your own dashboard click. The refusals listed above as never
-  offered keep their refusal. YOLO and "Trust all tools" answer the card for
-  every rule except the few held for your click, so with either grant on, those
-  other rules no longer stop a command the agent decides to run.
+  offered keep their refusal. YOLO answers the card for every rule that offers
+  one, and "Trust all tools" for every rule except the few held for your click,
+  so with either grant on, those rules no longer stop a command the agent
+  decides to run.
 
 - **On Windows and on macOS's delegated path, Kiro Crew's own credential masks
   do not apply.** When isolation is delegated to kiro-cli's built-in sandbox,
