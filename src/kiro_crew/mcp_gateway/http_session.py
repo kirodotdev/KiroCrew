@@ -27,6 +27,7 @@ import json
 import logging
 import secrets
 from typing import Any, Awaitable, Callable, Optional, TypeVar
+from urllib.parse import quote
 
 from kiro_crew.call_origin import ORIGIN_ENV
 from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
@@ -96,7 +97,9 @@ def http_element(element: dict[str, Any], port: int, token: str) -> dict[str, An
     out: dict[str, Any] = {
         "type": "http",
         "name": name,
-        "url": f"http://127.0.0.1:{port}/mcp/{name}",
+        # One path segment whatever the name holds (``@org/server``); the front's
+        # router hands its handlers the name decoded.
+        "url": f"http://127.0.0.1:{port}/mcp/{quote(name, safe='')}",
         "headers": [{"name": "Authorization", "value": f"Bearer {token}"}],
     }
     for key in ("timeout", "timeoutMs", "waitForReady"):

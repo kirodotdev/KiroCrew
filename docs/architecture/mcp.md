@@ -2823,6 +2823,9 @@ answer's `served` list names with
 `{"type": "http", "url": "http://127.0.0.1:<port>/mcp/<server>", "headers":
 [Authorization: Bearer <token>], "_meta": {"kiro": {"oauth": {"redirectUri":
 "http://127.0.0.1:<port>/kiro-mcp/oauth/callback"}}}}` (`http_session.http_element`).
+`<server>` is the name percent-encoded as one path segment: a key a person wrote into
+their own agent spec reaches the stubs as written (`@org/server`), and the front's
+one-segment route hands its handlers the name decoded.
 The pin is there because KAS binds a loopback OAuth callback listener on port 0 for
 every http element it connects and holds it for the connection's life, unless
 `oauth.redirectUri` pins it; then it binds only when a browser sign-in starts. While
