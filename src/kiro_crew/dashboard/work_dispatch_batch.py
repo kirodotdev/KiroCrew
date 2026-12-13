@@ -643,7 +643,9 @@ async def _tool_gate_refusal(
     try:
         if await asyncio.to_thread(mate_held_rules.held_for, event, session_key=sk, agent=agent):
             return "held"
-        if await person_ask.needs_person(event):
+        # Every person-only source a person's turn asks, the irreversible cloud
+        # command one included: the pass is never looser than that turn.
+        if await person_ask.needs_person(event, soft_confirm=True):
             return "needs a person"
         app = str(getattr(slot, "_app", "") or "")
         gate = state.context_builder.hooks.on_tool_call

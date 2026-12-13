@@ -646,7 +646,7 @@ land is a miss (below): it is tried again, and the bell rings from the
   Before it starts anything it asks the conductor's own tool gate the question its
   `work_dispatch` `retry_unbound` call would be asked unattended
   (`_tool_gate_refusal`, one synthetic permission event): the held Bot rules, the
-  person rule, the PreToolUse gate under `unattended_turn`, then Trust
+  person rule (every source a person's turn asks, `soft_confirm` included), the PreToolUse gate under `unattended_turn`, then Trust
   (`tool_approval._slot_is_trusted`, the decider's private check, pinned by
   `test_batch_restart_tool_gate.py`) or a YOLO grant that reaches the slot. Anything
   else, or a raise, leaves the board's items unstarted with one log line and one

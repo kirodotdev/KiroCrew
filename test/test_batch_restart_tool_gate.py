@@ -77,6 +77,8 @@ def _slot(*, trusted: bool = False, app: str = "") -> MagicMock:
     slot._trust_reads = False
     slot._trust_scope = ""
     slot.linked_session_key = ""
+    # The conductor's chat is a person's, not an app's unattended slot.
+    slot.unattended = False
     return slot
 
 
@@ -174,10 +176,20 @@ def _blocking_hook(matcher: str, **kw):
 
 
 def _needs_person(monkeypatch) -> None:
-    async def term(event) -> str:
+    async def term(event, *, soft_confirm: bool = False) -> str:
         return "aws"
 
     monkeypatch.setattr(person_ask, "needs_person", term)
+
+
+def _soft_confirm_holds(monkeypatch) -> None:
+    """A person-only term only a caller that asks ``soft_confirm`` hears."""
+    from kiro_crew.security import soft_confirm
+
+    async def held(event) -> str:
+        return soft_confirm.TERM
+
+    monkeypatch.setattr(soft_confirm, "held", held)
 
 
 CASES = {
@@ -193,6 +205,8 @@ CASES = {
     "governance error": ({}, {"trusted": True}, _governance_error, True, False),
     "a held rule": ({}, {"trusted": True}, _held, False, False),
     "needs a person": ({}, {"trusted": True}, _needs_person, False, False),
+    # The person's turn asks the irreversible-command source too; so must the pass.
+    "a soft-confirm hold": ({}, {"trusted": True}, _soft_confirm_holds, False, False),
     # Main's own PreToolUse step, run for real by the decider; the pass never runs one.
     "a hook that matches every tool": ({}, {"trusted": True}, "hook:*", False, False),
     "a hook that names the call": (
