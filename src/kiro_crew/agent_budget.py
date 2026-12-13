@@ -1028,10 +1028,10 @@ class AgentBudget:
         # Lean prices one slot: a person's claim and a reserve of more weigh whole slots.
         lean = lean and priority != PRIORITY_PERSON and slots == 1
         own_engine = own_engine if priority != PRIORITY_PERSON and slots == 1 else False
+        if priority == PRIORITY_PERSON:  # also on a key background work holds
+            self._person_keys.add(key)
         if self._claim_again(key):
             return
-        if priority == PRIORITY_PERSON:
-            self._person_keys.add(key)
         if priority == PRIORITY_PERSON_CHILD:
             self._person_children.add(key)
         if share:

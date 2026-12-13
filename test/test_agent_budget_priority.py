@@ -214,3 +214,17 @@ def test_a_persons_retry_arm_asks_the_budget_under_the_session_key(monkeypatch):
     )
     asyncio.run(chat_runner._on_acp_transient_retry(turn, RuntimeError("429")))
     assert len(delays) == 1 and delays[0] <= agent_budget.PERSON_THROTTLE_DELAY_SECS
+
+
+@pytest.mark.asyncio
+async def test_a_persons_claim_on_a_key_background_work_holds_is_a_persons():
+    """A person's turn on a key a background prewarm already holds counts as a
+    person's: its throttle retry is a person's (``is_person``), until the key ends."""
+    budget = AgentBudget(read_free=lambda: 4, floor=0)
+    await finished(budget.acquire("chat-1", priority=PRIORITY_BACKGROUND), "prewarm")
+    assert not budget.is_person("chat-1")
+    await finished(budget.acquire("chat-1", priority=PRIORITY_PERSON), "person")
+    assert budget.is_person("chat-1")
+    budget.release("chat-1")
+    budget.release("chat-1")
+    assert not budget.holds("chat-1") and not budget.is_person("chat-1")
