@@ -479,7 +479,9 @@ def ensure_kirocrew_on_path(
     terminal command. This mirrors that symlink step in Python so it runs from
     ``kirocrew setup``. Best-effort and idempotent:
 
-    * No-op if ``kirocrew`` already resolves on PATH to the same binary.
+    * No-op if ``kirocrew`` already resolves on PATH to the same binary. Unless
+      ``claim_existing`` is set, both PATH checks leave out the crew home's own
+      ``kirocrew-bin`` directory.
     * No-op if no concrete binary can be resolved (nothing to point at).
     * No-op if a launcher for a DIFFERENT install is there and still works,
       unless ``claim_existing`` says the user asked for this one by name.
@@ -554,6 +556,32 @@ def ensure_kirocrew_on_path(
 
     # Already reachable on PATH as the same binary? Then there's nothing to do.
     existing = shutil.which("kirocrew")
+    # A gateway start judges the user's PATH, without the crew home's own
+    # `kirocrew-bin` directory: `env.augmented_path` puts it first on every agent
+    # PATH, so a gateway a Bot restarts inherits it, yet no terminal PATH holds
+    # it. Its one entry is this install's own launcher, so counting it would read
+    # "already on PATH" (or "another install owns it") while ~/.local/bin/kirocrew
+    # is missing or dangling. `kirocrew setup` (`claim_existing`) keeps the plain
+    # lookup, so a setup run from a Bot's shell never takes the name from another
+    # install's working launcher.
+    # shortcut: such a setup does not repair a dangling shim either; a setup run
+    # from a terminal does.
+    if existing and not claim_existing:
+        from kiro_crew.env import _own_kirocrew_dirs  # noqa: PLC0415  import cycle
+
+        # Real paths on both sides: the PATH entry was spelled by the process that
+        # built the agent PATH, which may reach the home through another link.
+        own_dirs = {os.path.normcase(os.path.realpath(d)) for d in _own_kirocrew_dirs()}
+        if (
+            os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(existing))))
+            in own_dirs
+        ):
+            user_path = os.pathsep.join(
+                entry
+                for entry in (os.environ.get("PATH") or os.defpath).split(os.pathsep)
+                if not entry or os.path.normcase(os.path.realpath(entry)) not in own_dirs
+            )
+            existing = shutil.which("kirocrew", path=user_path)
     if existing and os.path.realpath(existing) == os.path.realpath(target):
         return None
 

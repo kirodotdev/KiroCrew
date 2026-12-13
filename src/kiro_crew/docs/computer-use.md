@@ -82,6 +82,13 @@ blocks Computer Use on its own. When a permission reads as missing, the card has
 an **Open … Settings** button for it that opens the right pane once per click.
 Kiro Crew never changes these settings for you.
 
+A picture is kept only when its window stayed put while it was taken. When the
+window moves, changes size or closes in that moment, for example while you drag
+it or while the app opens, Kiro Crew takes the picture once more. If the window
+changed again, the agent gets the controls it read and is told the picture was
+left out. A picture that shows nothing, all one colour or fully transparent, is
+left out too, and the agent is told so.
+
 macOS delivers a click to the target application alone, so your own pointer does
 not move and you can keep working while the agent drives another window. One
 route deliberately warps the real cursor, for a click that has to be physically
@@ -91,6 +98,26 @@ you have in front, your keyboard focus moves to the field it typed into. In both
 cases the cursor or focus stays where the action left it, and the tool result
 says so. When macOS cannot tell whether that app is the one in front, the result
 says your focus may have moved.
+
+A shortcut such as Command-S goes to the app in the background as a key press
+whose release carries no Command, because an iPad-style app that is not in front
+would otherwise keep repeating the shortcut.
+
+A single click on a row or cell of a list, such as a file in a Finder window,
+selects it, as your own click would, and does not open it; a double click opens it.
+When the app does not take the selection, the row reports that it is disabled, or the
+agent cannot tell whether a click would select it, the click is refused and nothing
+is opened in its place. When other items stay selected with it, the result says so
+and does not report the selection as confirmed.
+
+While an app in front shows an alert or a dialog that waits for an answer, such as
+"Do you want to save the changes", that dialog is the window the agent reads and
+works in: it presses the dialog's buttons and fills its fields. A click that moves
+your real pointer onto the dialog is still refused. With the app in the background,
+macOS shows such a dialog as an ordinary untitled window, and the agent keeps
+reading the app's main window, which takes no input while the dialog is open. A file
+panel that a sandboxed app shows is drawn by macOS for it, so the agent cannot reach
+that one.
 
 ## Windows
 
@@ -135,6 +162,11 @@ does not see an app bringing itself forward, and the audit log records each
 cursor move. Because a key press takes your keyboard focus, the Setup card's
 Diagnostics list shows clicking and typing without taking focus as No on the
 built-in driver.
+
+The built-in driver never takes a picture of a layered window, such as a
+see-through overlay or a floating widget, because asking one to draw itself for a
+picture can crash its app. The agent still reads the window's controls, and the
+result says why there is no picture.
 
 ## Linux
 
@@ -229,15 +261,27 @@ driver to **auto** or **native**.
 Setup card. If it keeps happening, include the **Diagnostics** list when you
 report it.
 
-**An app stopped responding while the agent used it.** A computer-use action
-into that app can wait for it, and on Windows for as long as the app does not
-answer. At most four actions run at once. With four stuck, the agent's next
-actions wait behind them, and after 90 seconds each one reports that the gateway
-is not reachable. Closing chats is not held up. When Kiro Crew stops, an action
-still waiting its turn is not started: the agent is told that Kiro Crew is stopping
-and nothing was sent. Stopping waits only for the actions already running, and for
-at most ten seconds. Close the app, or force it to quit, and computer use answers
-again.
+**An app stopped responding while the agent used it.** On Windows, Kiro Crew
+checks that the app's window answers before each action into it. When it does
+not, or when an earlier action is still stuck in it, the agent is told the app
+is not responding and that nothing was sent, and it waits a few seconds or tells
+you instead of trying another way. Where the system's UI Automation client
+supports it, an action the app takes but never confirms ends within about 5
+seconds, and the agent is told it may have landed, so it checks the window
+before it repeats it; where it does not, that action waits until the app
+answers. A picture of a window that stops answering while it is taken
+is given up after 5 seconds, and the agent still gets the controls it read. An
+action still waiting on a stuck app holds one of the four places where actions
+run. With four stuck, the agent's next actions wait behind them, and after 90
+seconds each one reports that the gateway is not reachable. Closing chats is not
+held up. When Kiro Crew stops, an action still waiting its turn is not started:
+the agent is told that Kiro Crew is stopping and nothing was sent. Stopping
+waits only for the actions already running, and for at most ten seconds. Close
+the app, or force it to quit, and computer use answers again. On macOS, a click
+the app takes but does not answer within about 2 seconds, such as one that opens
+an alert, ends there: the agent is told it may have landed and checks the window
+before it clicks again, and it does not try another way to click the same
+control.
 
 **The driver download failed.** Nothing was installed. A network that blocks
 GitHub downloads stops the install: allow `github.com` and
@@ -331,6 +375,24 @@ in that outline rather than by pixel coordinates. That is what makes the
 protections above enforceable: a password field is refused by its identity in the
 tree, which pixels cannot express. Coordinates remain available for canvases,
 sliders, and custom-drawn interfaces that expose no usable control.
+
+After every action that worked, the agent gets one `Effect:` line saying what the
+action did, then the window as it is now. It says `confirmed` only when the control
+read back the state the action wrote, which today is a value change in a native
+macOS control, a macOS row or cell a click selected, a macOS scroll whose scroll bar
+moved, or a Windows scroll whose scroll position moved. A scroll whose position stayed says `no change seen`: on
+macOS that is one already at the end, and on Windows one at the end or one the app
+ignored. Everything else says `could not confirm`
+with the reason, so the agent checks the window for the change instead of assuming
+it. Web content and document windows never confirm: a web page can show a value it
+did not take, and an app may not save an edit made this way. When a macOS value
+change provably did not apply, because the control still holds its old value, the
+action is refused and the agent is told to click the field and type instead.
+
+Text the agent types goes in as characters. A line break in it is a newline
+character, and each app handles that its own way: one starts a new line, another
+ignores it, a chat box may send the message. So the agent presses Return as its own
+key when it means Enter.
 
 ## Related docs
 

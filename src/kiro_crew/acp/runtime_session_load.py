@@ -42,6 +42,7 @@ from kiro_crew.acp import (
 )
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
+from kiro_crew.acp.kas_client_secret import client_credentials_names
 from kiro_crew.acp.kas_host_auth import sign_in_refused
 from kiro_crew.acp.kas_mcp_list_ask import scoped_current
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
@@ -859,6 +860,7 @@ async def load_session(
         withheld,
         wait_for_host=mirrored is None or registry_record_waits(self.acp_backend, session_key),
     )
+    report.record_client_credentials(client_credentials_names(kas_agents, active_agent))
     # A host with per-session state (claude) can start a turn on its own, and on
     # KAS a request routed while no turn reads opens one; such a queue tells the
     # handle (``session_handle_agent_turns``).

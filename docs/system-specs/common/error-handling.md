@@ -461,13 +461,27 @@ for Kiro/Bedrock, "try your request again" for the claude-agent-acp seam's
 generic upstream 500, whose frame has no named exception and no HTTP status, so
 the hint is its only transient marker). Onboarding a backend means auditing that
 alternation. The status and named-token patterns carry provider spellings too:
-`_RE_5XX_STATUS` reads a status after `HTTP`, `status` or the claude-agent-acp
+`_RE_5XX_STATUS` reads a status after `HTTP`, `status` (with or without Codex's
+colon, as in `exceeded retry limit, last status: 502 Bad Gateway`, whose reason
+phrase is no named token; the colon spelling counts only in a frame with no
+standalone 4xx number other than 429) or the claude-agent-acp
 seam's `API Error:` prefix, so Anthropic's overload answer (`API Error: 529
 {...overloaded_error...}`) is a retryable `http_5xx`, and `_RE_5XX_NAMED`'s
 `overloaded error` token covers Claude Code's summary once its own retries are
 spent (`API Error: Repeated 529 Overloaded errors`). A bare `529` without a prefix
 stays prose, and the adapter's `API Error: NNN Input is too long` size verdict is
-checked ahead of the 5xx family, so it stays terminal. The kiro-cli mid-stream envelope ("Encountered an error in the
+checked ahead of the 5xx family, so it stays terminal. `_throttle_match` is the one
+throttle test both readers and the formatter apply: a named exception or
+`_RE_THROTTLE_GENERIC` ("rate limit", "throttle") anywhere, or a 429 a harness relays
+in plain words (`acp/plain_throttle_errors.py`): "too many requests", "rate limits", "been /
+being rate-limited", and "too many tokens" only after a 429 or before "please wait" or
+"per second / minute". A plain-word 429 is no throttle in a frame the auth or
+session-expiry branch claims, beside any standalone 4xx number other than 429 (a
+status set off by a space or punctuation, or a stray number such as "limit: 400"), or beside a
+window of a day or longer or a spent or blocked allowance ("today", "7 days", "weeks",
+"months", "years",
+"quota exceeded", "used all of", "suspended"): that frame keeps the class and the
+wording it has without those words. The kiro-cli mid-stream envelope ("Encountered an error in the
 response stream: …") is deliberately NOT a hint — matching it would make the
 branch a catch-all that discards the real cause.
 

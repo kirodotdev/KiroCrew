@@ -236,6 +236,16 @@ OPERATIONS: dict[str, Operation] = {
         "available",
         "Event",
     ),
+    "run_github_command": Operation(
+        "runGithubCommand",
+        "post_v1_crew_github_commands_command_id",
+        "POST",
+        "/v1/crew/github/commands/{command_id}",
+        "public",
+        "1b",
+        "available",
+        None,
+    ),
     "get_grant": Operation(
         "getGrant", "get_v1_crew_grant", "GET", "/v1/crew/grant", "public", "1a", "available", None
     ),
@@ -1151,6 +1161,33 @@ def list_events(
             500: m.Error,
             503: m.Error,
         },
+    )
+    return result
+
+
+def run_github_command(
+    t: Transport,
+    command_id: str,
+    body: None | dict[str, Any],
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+) -> httpx.Response:
+    """Run an approved gh command for an installed App
+
+    Installed Apps amendment. Accepted by a maintainer on 2026-12-10, as recorded in #50485, is this sentence only: POST /v1/crew/github/commands/{command_id} runs one command from the gateway's fixed catalog that the grant holds, with the scope github:run, issued only to a grant of kind installed. The answer carries the exit code and the redacted output, never a token. Proposed, 2026-12-12: what follows. (1) Only the credential of a grant of kind installed may call it: the scope github:run and the entitlement github.run are held only by such a grant, and only while the App's manifest lists github:run in permissions.crewApi and the owner approved it. A credential of another kind is 403 entitlement_required, and a first-party session, which has no App, is 404 not_found. Behind the installed_app_crew_api feature preview: while it is off the operation is 404 not_found. (2) It runs the command the path names, for the App the grant belongs to, with the checks the App's ctx.github_cli makes on every call: the App's live manifest lists the command in permissions.githubCli, the owner approved it, the App is on, the argv is exactly that command's shape, the host is github.com or one the operator listed in dashboard.github_hosts, and a pull request write is on a branch under the App's approved branch prefix. A command this App may not run now is 403 command_refused, and the body's reason says which check refused it (not_declared, not_enabled, command_not_allowed, command_not_approved, host_not_allowed, branch_prefix_missing, branch_not_owned, ownership_unverified). An argv that is not the command's shape, or a body that is not the one below, is 400 invalid_request (unsupported_parameter for a field it does not name). (3) The body is a JSON object: args (required, the argv after gh), input (stdin, only for a command that reads --input -, at most 1 MiB), host (a GitHub host to pin) and timeout_seconds (default 45, cut to 600). A body over 5 MiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (4) When nothing ran because the gateway cannot run gh now (no trusted gh on its machine, or its audit log refused the row it writes first), it is 503 instance_unavailable. (5) The App never gets the person's GitHub token: gh runs on the gateway's machine with the person's gh login, and the answer carries only the exit code and the redacted output. (6) Every body field is checked for type and range before use, and a body that cannot be parsed, nests too deep or holds a lone surrogate is 400 invalid_request, never a 5xx. (7) After the body is read the credential is judged again as a fresh request would be (pause, expiry, App off, preview off, scope, entitlement, grant kind and App), and the answer is what that fresh request gets. (8) Idempotency-Key is not read.
+    """
+    result: httpx.Response = t.call(
+        "POST",
+        "/v1/crew/github/commands/{command_id}",
+        path_params={"command_id": command_id},
+        query={},
+        headers={"Crew-API-Version": crew_api_version, "X-Request-Id": x_request_id},
+        body=body,
+        body_kind="json",
+        auth=["bearer"],
+        ok={200: None},
+        errors={400: m.Error, 401: m.Error, 403: m.Error, 404: m.Error, 413: m.Error, 503: m.Error},
     )
     return result
 

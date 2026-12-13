@@ -1655,35 +1655,40 @@ async def _consolidate(
             await self._note_environment_failure(key, "memory setup failed before the LLM call")
         raise
     finally:
-        self._running.discard(key)
         # First, so a cancellation landing in the awaits below cannot strand
         # the gate and stop every later pass in this process.
         if gate is not None:
             gate.release()
-        if lease_heartbeat is not None:
-            # The heartbeat stops before the release, so a renewal cannot
-            # land after the lease is cleared and race a peer's fresh
-            # acquisition into looking older than it is.
-            lease_heartbeat.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await lease_heartbeat
-        if lease is not None:
-            # Best effort, and deliberately still attempted while the task is
-            # unwinding under cancellation: an unreleased lease excludes this
-            # session's peers until the ceiling expires, which is the one
-            # outcome worse than a slow release. asyncio.shield keeps the
-            # to_thread call from being cancelled out from under us; if the
-            # loop is already gone the lease is left to the liveness test,
-            # which frees it as soon as this process is.
-            try:
-                await asyncio.shield(
-                    asyncio.to_thread(self._release_consolidation_lease, key, lease)
-                )
-            except Exception:
-                self._logger.debug(
-                    "Consolidation lease release did not complete for %s", key, exc_info=True
-                )
-        await end_member_consolidation_pass(self._sessions, member_pass)
+        try:
+            if lease_heartbeat is not None:
+                # The heartbeat stops before the release, so a renewal cannot
+                # land after the lease is cleared and race a peer's fresh
+                # acquisition into looking older than it is.
+                lease_heartbeat.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await lease_heartbeat
+            if lease is not None:
+                # Best effort, and deliberately still attempted while the task is
+                # unwinding under cancellation: an unreleased lease excludes this
+                # session's peers until the ceiling expires, which is the one
+                # outcome worse than a slow release. asyncio.shield keeps the
+                # to_thread call from being cancelled out from under us; if the
+                # loop is already gone the lease is left to the liveness test,
+                # which frees it as soon as this process is.
+                try:
+                    await asyncio.shield(
+                        asyncio.to_thread(self._release_consolidation_lease, key, lease)
+                    )
+                except Exception:
+                    self._logger.debug(
+                        "Consolidation lease release did not complete for %s", key, exc_info=True
+                    )
+            await end_member_consolidation_pass(self._sessions, member_pass)
+        finally:
+            # Last, in its own finally so a cancellation cannot strand it: the
+            # caller advances ``_prefs_offset`` only after the return, so a key
+            # dropped earlier lets a turn in the gap prompt the same window again.
+            self._running.discard(key)
     return None
 
 

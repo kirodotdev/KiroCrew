@@ -709,10 +709,11 @@ already shut down without `wait` and dropped (the default executor after
 `loop.close()`, the per-pass memory-preparation pool) still has its running work
 joined. A pool first built while the hook runs takes no work, so its idle daemon
 threads end with the interpreter. A pool built with `join_at_exit=False` is left out
-of the join: computer use's dispatch pool (`computer_use/dispatch_pool.py`), whose
-calls wait on another program that may never answer. It refuses new work from then on
-like every other pool, and its daemon workers end with the interpreter, so a call
-still stuck there cannot hold the exit. Those hooks run in reverse order of registration and
+of the join: computer use's dispatch pool (`computer_use/dispatch_pool.py`) and its
+capture pool (`computer_use/capture_bound.py`), whose calls wait on another program
+that may never answer. Each refuses new work from then on like every other pool, and
+its daemon workers end with the interpreter, so a call still stuck there cannot hold
+the exit. Those hooks run in reverse order of registration and
 this module registers after `concurrent.futures.thread`, so this hook runs just before
 the stdlib's, while stdlib pools still accept work, and both run before the non-daemon
 threads are joined and before `atexit`. `shutdown_maintenance_executor()`, the

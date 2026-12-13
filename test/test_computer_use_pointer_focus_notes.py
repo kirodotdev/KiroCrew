@@ -42,6 +42,7 @@ from test_computer_use_ffi import _H_ELEMENT, _Fakes
 from kiro_crew.computer_use import (
     apps_macos,
     apps_windows,
+    effect,
     macos_driver,
     macos_ffi,
     macos_skylight,
@@ -88,6 +89,18 @@ def _service(backend: object) -> ComputerUseService:
     return ComputerUseService(backend=backend, idx=SnapshotIndex())  # type: ignore[arg-type]
 
 
+def _detail(text: str) -> str:
+    """An ok result's line and notes, without the one Effect line that ends it.
+
+    The notes sit on the action's own line, and the Effect line follows on its own, so
+    a note never lands after it.
+    """
+    detail, _, last = text.rpartition("\n")
+    assert last.startswith(effect.EFFECT_PREFIX), text
+    assert effect.EFFECT_PREFIX not in detail, "one Effect line, and it comes last"
+    return detail
+
+
 class _FocusTaking(FakeComputerUseBackend):
     """The shipped fake, reporting a focus take on both keyboard verbs."""
 
@@ -104,12 +117,12 @@ class TestTheServiceWritesBothNotes:
     def test_a_global_click_says_the_pointer_moved(self) -> None:
         req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(10.0, 20.0))
         text = _service(FakeComputerUseBackend()).click(FAKE_FILES_APP, None, req)
-        assert text.endswith(cu_types.NOTE_POINTER_MOVED)
+        assert _detail(text).endswith(cu_types.NOTE_POINTER_MOVED)
 
     def test_a_global_drag_says_the_pointer_moved(self) -> None:
         req = DragRequest(start=(1.0, 2.0), end=(30.0, 40.0), method=CLICK_METHOD_GLOBAL)
         text = _service(FakeComputerUseBackend()).drag(FAKE_FILES_APP, req)
-        assert text.endswith(cu_types.NOTE_POINTER_MOVED)
+        assert _detail(text).endswith(cu_types.NOTE_POINTER_MOVED)
 
     def test_an_app_scoped_click_and_drag_say_nothing(self) -> None:
         svc = _service(FakeComputerUseBackend())
@@ -137,13 +150,14 @@ class TestTheServiceWritesBothNotes:
         rec = ElementRec(index=3, role="AXTextField")
         typed = svc.type_text(FAKE_FILES_APP, rec, "hi")
         sent = svc.press_key(FAKE_FILES_APP, rec, "return")
-        assert typed == f"typed 2 character(s) into element 3; {cu_types.NOTE_FOCUS_TAKEN}"
-        assert sent == f"sent return; {cu_types.NOTE_FOCUS_TAKEN}"
+        assert _detail(typed) == f"typed 2 character(s) into element 3; {cu_types.NOTE_FOCUS_TAKEN}"
+        assert _detail(sent) == f"sent return; {cu_types.NOTE_FOCUS_TAKEN}"
 
     def test_no_focus_note_without_the_flag(self) -> None:
         svc = _service(FakeComputerUseBackend())
         rec = ElementRec(index=3, role="AXTextField")
-        assert svc.type_text(FAKE_FILES_APP, rec, "hi") == "typed 2 character(s) into element 3"
+        typed = svc.type_text(FAKE_FILES_APP, rec, "hi")
+        assert typed == f"typed 2 character(s) into element 3\n{effect.line(None)}"
 
     def test_a_refusal_after_the_focus_moved_says_so(self) -> None:
         """The keystrokes that were not sent did not give the focus back."""
@@ -180,7 +194,9 @@ class TestTheServiceWritesBothNotes:
             typed(app, rec, text, budget=budget), took_focus=None
         )
         text = _service(backend).type_text(FAKE_FILES_APP, ElementRec(index=3, role="x"), "hi")
-        assert text == f"typed 2 character(s) into element 3; {cu_types.NOTE_FOCUS_MAY_HAVE_MOVED}"
+        assert _detail(text) == (
+            f"typed 2 character(s) into element 3; {cu_types.NOTE_FOCUS_MAY_HAVE_MOVED}"
+        )
         assert cu_types.NOTE_FOCUS_TAKEN not in text
 
     def test_the_focus_notes_name_no_element(self) -> None:
@@ -229,14 +245,14 @@ class TestMacOS:
         svc = _service(macos_driver.MacOSBackend())
         text = svc.click(_APP, None, ClickRequest(method=CLICK_METHOD_GLOBAL, point=(70.0, 50.0)))
         assert "pointer" in text
-        assert text.endswith(cu_types.NOTE_POINTER_MOVED)
+        assert _detail(text).endswith(cu_types.NOTE_POINTER_MOVED)
 
     def test_a_global_drag_says_the_pointer_moved(self, fakes: _Fakes, owns_the_point) -> None:
         svc = _service(macos_driver.MacOSBackend())
         req = DragRequest(start=(0.0, 0.0), end=(50.0, 50.0), method=CLICK_METHOD_GLOBAL)
         text = svc.drag(_APP, req)
         assert "pointer" in text
-        assert text.endswith(cu_types.NOTE_POINTER_MOVED)
+        assert _detail(text).endswith(cu_types.NOTE_POINTER_MOVED)
 
     def test_typing_into_the_frontmost_app_takes_focus(self, fakes: _Fakes) -> None:
         rec = self._staged(fakes)
@@ -270,9 +286,9 @@ class TestMacOS:
             fakes.ax.attrs[(_H_ELEMENT, "AXFrontmost")] = staged
         assert apps_macos.is_frontmost(_APP.pid) is None
         svc = _service(macos_driver.MacOSBackend())
-        assert svc.type_text(_APP, rec, "hi").endswith(cu_types.NOTE_FOCUS_MAY_HAVE_MOVED)
+        assert _detail(svc.type_text(_APP, rec, "hi")).endswith(cu_types.NOTE_FOCUS_MAY_HAVE_MOVED)
         sent = svc.press_key(_APP, rec, "cmd+a")
-        assert sent.endswith(cu_types.NOTE_FOCUS_MAY_HAVE_MOVED)
+        assert _detail(sent).endswith(cu_types.NOTE_FOCUS_MAY_HAVE_MOVED)
         assert "may not be the frontmost app" in sent, "the caveat is a possibility too"
         assert "is not the frontmost app" not in sent
 
@@ -613,8 +629,8 @@ class TestWindows:
         app = FAKE_FILES_APP
         rec = ElementRec(index=3, role="Edit")
         svc = _service(WindowsBackend())
-        assert svc.type_text(app, rec, "hi").endswith(cu_types.NOTE_FOCUS_TAKEN)
-        assert svc.press_key(app, rec, "return").endswith(cu_types.NOTE_FOCUS_TAKEN)
+        assert _detail(svc.type_text(app, rec, "hi")).endswith(cu_types.NOTE_FOCUS_TAKEN)
+        assert _detail(svc.press_key(app, rec, "return")).endswith(cu_types.NOTE_FOCUS_TAKEN)
 
     def test_an_indexless_keystroke_focuses_nothing(self, focusable) -> None:
         result = WindowsBackend().type_text(FAKE_FILES_APP, None, "hi")
@@ -725,7 +741,7 @@ class TestWindows:
     def test_a_tab_into_an_element_says_nothing_of_where_focus_is(self, focusable) -> None:
         """Tab moved focus off element 3, so the note must not place it there."""
         rec = ElementRec(index=3, role="Edit")
-        text = _service(WindowsBackend()).press_key(FAKE_FILES_APP, rec, "tab")
+        text = _detail(_service(WindowsBackend()).press_key(FAKE_FILES_APP, rec, "tab"))
         assert text == f"sent tab; {cu_types.NOTE_FOCUS_TAKEN}"
         assert "element" not in text.split("; ", 1)[1]
 
@@ -911,7 +927,7 @@ class TestAFailedRefreshKeepsTheResult:
         out = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, x=10, y=10, click_method="global")
         assert not out.startswith(ERROR_PREFIX), "the click landed; it must not read as failed"
         detail, body = out.split("\n\nRefreshed state:\n", 1)
-        assert detail.endswith(cu_types.NOTE_POINTER_MOVED)
+        assert _detail(detail).endswith(cu_types.NOTE_POINTER_MOVED)
         assert body == cu_tools.REFRESH_UNAVAILABLE.format(reason=self._GONE)
 
     def test_a_focus_take_keeps_its_focus_note(self, keystone: Path, fake_backend) -> None:
@@ -928,8 +944,8 @@ class TestAFailedRefreshKeepsTheResult:
         out = _dispatch(TOOL_TYPE_TEXT, app=FAKE_FILES_APP.name, element_index=field, text="hi")
         assert not out.startswith(ERROR_PREFIX)
         detail, body = out.split("\n\nRefreshed state:\n", 1)
-        assert detail.endswith(cu_types.NOTE_FOCUS_TAKEN)
-        assert body.startswith("unavailable. The line above did happen")
+        assert _detail(detail).endswith(cu_types.NOTE_FOCUS_TAKEN)
+        assert body.startswith("unavailable. The action above did happen")
 
     def test_the_pre_action_tree_is_dropped(self, keystone: Path, fake_backend) -> None:
         """Its indices predate the action, so the next indexed call needs a fresh walk."""
@@ -950,6 +966,7 @@ class TestAFailedRefreshKeepsTheResult:
         assert not out.startswith(ERROR_PREFIX)
         detail, body = out.split("\n\nRefreshed state:\n", 1)
         assert detail.startswith(f"launched {FAKE_DRAW_APP.name}")
+        assert effect.EFFECT_PREFIX not in out, "a launch is not a mutation result"
         assert body == cu_tools.REFRESH_UNAVAILABLE.format(reason=reason)
 
     def test_the_reason_is_redacted(self, keystone: Path, fake_backend) -> None:

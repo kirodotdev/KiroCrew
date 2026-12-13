@@ -164,17 +164,56 @@ describe('WorkerGuidanceChip', () => {
     expect(screen.getByText('/h/conductor.md')).toBeInTheDocument()
   })
 
-  it('names what the chip controls and hides the Default row while nothing is allowed', async () => {
+  it('names what the chip controls and keeps the fallback row in place, off while nothing is allowed', async () => {
     flags.add(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
     workerGuidance.mockResolvedValue({ ...STATE, rules: [] })
     mount(<WorkerGuidanceChip conductor="chat-1" />)
     const chip = await screen.findByTestId('worker-guidance-chip')
-    expect(chip).toHaveAccessibleName('Worker guidance: 0')
-    expect(chip).toHaveTextContent('Worker guidance: 0')
+    expect(chip).toHaveAccessibleName('Worker guidance · 0')
+    expect(chip).toHaveTextContent('Worker guidance · 0')
     fireEvent.click(chip)
     await screen.findByRole('checkbox', { name: 'test-writer' })
-    expect(screen.queryByRole('combobox')).toBeNull()
+    const fallback = screen.getByRole('combobox', { name: 'When the conductor names none, use' })
+    expect(fallback).toBeDisabled()
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('Worker guidance for this chat only')
     expect(screen.getByText("None yet. Add conductor.md under ~/.kiro/crew/ or the workspace's .kiro/crew/.")).toBeInTheDocument()
+  })
+
+  it('opens with no tooltip over the options, so one click on the chip and one on a file ticks it', async () => {
+    flags.add(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
+    mount(<WorkerGuidanceChip conductor="chat-1" />)
+    const chip = await screen.findByTestId('worker-guidance-chip')
+    // A native title on the trigger (or inside it) opens under the pointer that just clicked.
+    expect(chip).not.toHaveAttribute('title')
+    expect(chip.querySelector('[title]')).toBeNull()
+    fireEvent.click(chip)
+    const box = await screen.findByRole('checkbox', { name: 'test-writer' })
+    await waitFor(() => expect(box).toBeEnabled())
+    // Opening focuses the panel; no tip may be open over the options.
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(screen.getByTestId('worker-guidance-popover').querySelector('[title]')).toBeNull()
+    expect(screen.getByText('Files only add notes; they cannot give a worker new tools or access.')).toBeVisible()
+    fireEvent.click(box)
+    await waitFor(() => expect(setWorkerGuidance).toHaveBeenCalledWith('chat-1', ['test-writer'], ''))
+  })
+
+  it('says workspace steering applies too and opens this chat\'s steering list', async () => {
+    flags.add(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
+    const onOpenSteering = vi.fn()
+    mount(<WorkerGuidanceChip conductor="chat-1" onOpenSteering={onOpenSteering} />)
+    fireEvent.click(await screen.findByTestId('worker-guidance-chip'))
+    expect(await screen.findByTestId('worker-guidance-steering')).toHaveTextContent('Workspace steering also applies to this chat.')
+    fireEvent.click(screen.getByRole('button', { name: 'See steering in this chat' }))
+    expect(onOpenSteering).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.queryByTestId('worker-guidance-popover')).toBeNull())
+  })
+
+  it('keeps the steering line without a link when nothing can open the list', async () => {
+    flags.add(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
+    mount(<WorkerGuidanceChip conductor="chat-1" />)
+    fireEvent.click(await screen.findByTestId('worker-guidance-chip'))
+    expect(await screen.findByTestId('worker-guidance-steering')).toHaveTextContent('Workspace steering also applies to this chat.')
+    expect(screen.queryByTestId('worker-guidance-open-steering')).toBeNull()
   })
 })
 

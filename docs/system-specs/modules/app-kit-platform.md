@@ -16004,6 +16004,27 @@ row before the spawn and its outcome row after, both with that source and with t
 id and the pinned host as the resource (`audit_source`, `audit_target`):
 never an argument value, a path, a query or the input.
 
+**From the Crew API** (behind the `installed_app_crew_api` preview).
+`POST /v1/crew/github/commands/{command_id}` (`dashboard/crew_api_github_commands.py`) runs
+the same `GithubCliSDK.run` for an installed App's Crew API credential, held to the one
+command the path names (`command_id`: one the App does not declare is
+`command_not_allowed`, an argv that is not that command's shape `invalid_arguments`), with
+`audit_source="crew_api"` on every row. The App is `LocalCredential.app`, which
+`LocalAuthorization.verify` reads from the grant record of kind `installed`, never from the
+token or the `client_id`. Token auth admits only a credential holding `github:run` and
+`github.run`; the handler checks the kind itself, calls `require_scope`, reads the body
+(at most 5 MiB), and reuses token auth's judgement once after the body read
+(`recheck_app_credential`), checking grant state, pause, expiry, App availability,
+preview, scope and entitlement from one verified credential, then checking its installed
+kind and App identity on that same credential before the call. A first-party session, and every caller while the preview is off, is 404. The answer
+is the exit code and the redacted output, each stream cut to 1 MiB after redaction; once
+`gh` may have started it is 200 even when it did not finish (`error`), and a call that ran
+nothing because no trusted `gh` is installed or the audit log refused its first row is
+`503 instance_unavailable`. A refusal of the SDK is `403 command_refused` with the SDK's
+code as `reason`. `ctx.github_cli` is unchanged. Not built: a repository limit (as for
+`ctx.github_cli`), a per-grant concurrency cap, stopping a `gh` that already started when
+the App is turned off, and a bound on `gh`'s output before the cut (`run_gh` holds it whole).
+
 **The app's own pull requests.** `POST repos/{owner}/{repo}/pulls`, `GRAPHQL mutation
 markPullRequestReadyForReview` and `POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers`
 write a pull request with the person's login, which reaches every repository it can write,
@@ -17860,8 +17881,11 @@ existed. Later Crew API slices for installed Apps sit behind the same preview.
 
 **The declaration and the grant.** `permissions.crewApi` is a list of Crew API scopes. A
 scope an installed App's grant may not hold is dropped, so a malformed value grants less:
-today the seven that need no entitlement and whose routes serve an app credential
-(`apps/crew_api_grant.py` `INSTALLED_SCOPES`). The chat list scope is not among them: it
+today the seven that need no entitlement and whose routes serve an app credential, and
+`github:run` (`apps/crew_api_grant.py` `INSTALLED_SCOPES`). `github:run` is installed-only
+(`INSTALLED_ONLY_SCOPES`): local authorization offers neither it nor its entitlement
+`github.run`, and `local_authorization_installed` gives the grant `github.run` exactly while
+the grant holds `github:run`, on an enable and when a record write narrows the scopes. The chat list scope is not among them: it
 lists the owner's own chats, which the install does not show. Each scope is an entry of the `crewApi`
 grant family, staged and explicit-only: an install approves what is declared, an update
 that adds a scope holds it for the owner on the App's page, and a set stored before this

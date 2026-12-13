@@ -392,6 +392,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/v1/crew/artifacts/{artifact_id}/comments"): RouteAccess(
         "crew_api.artifacts.comments.create", PREVIEW
     ),
+    # An installed App's credential that holds github:run and github.run, and nothing
+    # else; a first-party session is 404 (crew_api_github_commands). Contract test:
+    # test_crew_api_github_commands.py.
+    ("POST", "/v1/crew/github/commands/{command_id}"): RouteAccess(
+        "crew_api.github.commands.run", PREVIEW
+    ),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
@@ -444,6 +450,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(
         "mcp.project_servers.approve", UNSTABLE
     ),
+    # Owner dashboard only (handlers/mcp_client_secret.py): store or remove an MCP
+    # server's OAuth client secret in the MCP sign-in vault. The secret is in the
+    # body only and is never echoed.
+    ("POST", "/api/mcp/client-secret"): RouteAccess("mcp.client_secret.set", UNSTABLE),
+    ("POST", "/api/mcp/client-secret/clear"): RouteAccess("mcp.client_secret.clear", UNSTABLE),
     # The owner or a teammate, as the Discord config read
     # (messaging_api/discord_settings.py); one read-only call to Discord, writes nothing.
     ("GET", "/api/discord/intents"): RouteAccess("discord.intents.read", UNSTABLE),

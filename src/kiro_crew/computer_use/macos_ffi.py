@@ -54,9 +54,9 @@ abort**, not a Python exception, so none of them can be handled by a caller.
    doubles mis-marshals the call under the AArch64 convention, and posting a
    right-click as ``kCGEventLeftMouseDown`` with ``button=1`` is delivered as a
    LEFT click. Both are handled by :data:`MOUSE_EVENT_TYPES` +
-   :func:`_mouse_event`. A multi-click is also NOT repeated pairs: it is a pair
-   carrying ``kCGMouseEventClickState``, which is where AppKit reads
-   ``NSEvent.clickCount`` from.
+   :func:`_mouse_event`. A multi-click is one down/up pair per click, and the
+   Nth pair carries ``kCGMouseEventClickState`` N (:func:`_click_plan`), which is
+   where AppKit reads ``NSEvent.clickCount`` from.
 
 **One deliberate exception to the "``CGEventPostToPid`` only" rule.**
 ``CGEventPost`` (the global HID tap) and ``CGWarpMouseCursorPosition`` are bound
@@ -83,6 +83,7 @@ from typing import TYPE_CHECKING, Callable, Iterator, Sequence, TypeVar
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
+from kiro_crew.computer_use import keymap as _keymap
 from kiro_crew.computer_use.macos_ffi_bind import (
     CLICK_PAIR_DELAY_SECS,
     DRAG_STEP_DELAY_SECS,
@@ -113,6 +114,10 @@ from kiro_crew.computer_use.types import (  # noqa: F401
 )
 
 _S = TypeVar("_S")
+
+#: The flags a key-up leaves off: Command matters only on the key-down, where an app
+#: matches its key commands (see :func:`post_key`).
+_KEY_UP_CLEARED_FLAGS = _keymap.FLAG_COMMAND
 
 #: Every event of a gesture is built before the first one is posted, so this refusal
 #: means no input event reached the app and the pointer did not move.
@@ -350,6 +355,13 @@ def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
        to the global event tap, i.e. to whatever window the user is actually
        typing in — a keystroke aimed at a background app would land in their
        editor.
+    4. the key-up carries the key-down's flags WITHOUT Command
+       (:data:`_KEY_UP_CLEARED_FLAGS`). A Mac Catalyst app that is not in front
+       ignores a key-up sent to its pid with Command still set, so UIKit treats
+       the key as held and repeats the shortcut until some other key event
+       arrives. The down keeps every flag: that is where the shortcut matches.
+       The up's flags are still set explicitly, so a Command-only chord's up
+       carries an explicit zero, as rule 2 requires.
 
     Both events are built before the down is posted (:func:`_built`), so a key-up
     that cannot be built refuses the call instead of leaving the key held. *name* is
@@ -359,7 +371,9 @@ def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
     libs = _frameworks()
 
     def build(is_down: bool) -> "c_void_p | None":
-        return _key_event(libs, keycode, is_down, flags)
+        return _key_event(
+            libs, keycode, is_down, flags if is_down else flags & ~_KEY_UP_CLEARED_FLAGS
+        )
 
     with _built(libs, (True, False), build, _ERR_NOT_BUILT.format(gesture="key press")) as built:
         _post_built(
@@ -523,9 +537,9 @@ def _mouse_event(
     the modifier hygiene is about the SOURCE of the event, not about whether it is
     a keystroke.
 
-    ``click_state`` is written only when non-zero; a double click is a pair whose
-    ``kCGMouseEventClickState`` is 2, NOT two separate pairs (AppKit reads
-    ``NSEvent.clickCount`` from that field). An event whose setter raises is
+    ``click_state`` is written only when non-zero: the Nth pair of a multi-click
+    carries ``kCGMouseEventClickState`` N (:func:`_click_plan`), because AppKit
+    reads ``NSEvent.clickCount`` from that field. An event whose setter raises is
     released here, because no caller holds it yet.
     """
     event = c_void_p(
@@ -568,10 +582,9 @@ def post_mouse_click(
     default for a coordinate click; :func:`post_mouse_global` is the opt-in
     alternative that does move it.
 
-    ``count`` is expressed as the events' CLICK STATE, not as repeated pairs — see
-    :func:`_mouse_event`. Each pair is still posted so an app that tracks
-    down/up transitions sees them, with a sub-double-click-interval pause between
-    them so the OS recognizes the repetition.
+    ``count`` is *count* down/up pairs whose CLICK STATE counts up from 1 (see
+    :func:`_click_plan`), with a sub-double-click-interval pause between them so
+    the OS recognizes the repetition.
 
     Every pair is built before the first down is posted (:func:`_built`), so an up
     that cannot be built refuses the call instead of leaving the button held.
@@ -887,9 +900,11 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.computer_use.macos_ffi_ax import (  # noqa: F401
+        AX_TIMED_OUT_AFTER_SECS,
         MAX_ACTION_NAME_LEN,
         _ax_value_point,
         _ax_value_size,
+        _bounded,
         _sanitize_action,
         _unbox_ax_value,
         ax_actions,
@@ -906,10 +921,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_owned_attr,
         ax_parent,
         ax_perform,
+        ax_perform_bounded,
         ax_retained_elements,
         ax_set_str,
         ax_set_true,
+        ax_set_true_bounded,
+        ax_settable_opt,
         ax_str,
+        ax_timed_out,
         ax_window_id,
         release_all,
         retain,
@@ -935,8 +954,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CG_BOUNDS_X,
         CG_BOUNDS_Y,
         CG_SCROLL_LINES_PER_PAGE,
+        CG_WINDOW_ALPHA,
         CG_WINDOW_BOUNDS,
         CG_WINDOW_LAYER,
+        CG_WINDOW_LAYER_MODAL_PANEL,
         CG_WINDOW_LAYER_NORMAL,
         CG_WINDOW_NAME,
         CG_WINDOW_NUMBER,
@@ -1005,6 +1026,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         cf_true,
     )
     from kiro_crew.computer_use.macos_ffi_window import (  # noqa: F401
+        _CG_ALPHA_FIRST,
+        _CG_ALPHA_INFO_MASK,
+        _CG_ALPHA_LAST,
+        _CG_ALPHA_SKIPPED,
+        _CG_BITS_PER_COMPONENT,
+        _CG_BITS_PER_PIXEL,
+        _CG_BYTE_ORDER_32_BIG,
+        _CG_BYTE_ORDER_32_LITTLE,
+        _CG_BYTE_ORDER_MASK,
+        _CG_FLOAT_COMPONENTS,
+        _CG_PIXEL_FORMAT_MASK,
         _JPEG_EOI,
         _JPEG_MARKER,
         _JPEG_RST_FIRST,
@@ -1016,10 +1048,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _dict_float,
         _dict_int,
         _dict_str,
+        _image_has_content,
+        _pixel_layout,
+        _window_info,
         capture_window_jpeg,
         executable_path,
         jpeg_dimensions,
         preflight_screen_capture,
         shots_dir_default,
+        window_identity,
         window_list,
     )

@@ -44,7 +44,12 @@ from kiro_crew.mcp_discovery_probe_state import (
     _sanitize_probe_error,
 )
 from kiro_crew.mcp_discovery_server_info import _CC_SIDECAR_SURFACE, SCOPE_KIROCREW, McpServerInfo
-from kiro_crew.mcp_oauth_projection import oauth_withheld
+from kiro_crew.mcp_oauth_projection import (
+    names_client_secret,
+    oauth_issuer,
+    oauth_withheld,
+    uses_client_credentials,
+)
 from kiro_crew.mcp_provenance import ABSENT, resolve_write
 from kiro_crew.user_json import has_json_comments, loads_user_json
 
@@ -573,6 +578,9 @@ def discover_servers_to_sync() -> list[McpServerInfo]:
             scopes=_spec_scopes(spec),
             client_id=_spec_client_id(spec),
             oauth_withheld=oauth_withheld(spec.get("oauth")),
+            config_client_secret=names_client_secret(spec.get("oauth")),
+            oauth_issuer=oauth_issuer(spec.get("oauth")),
+            oauth_client_credentials=uses_client_credentials(spec.get("oauth")),
             source="discovered",
             source_owned=_declared_source_owned(spec),
         )

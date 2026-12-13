@@ -16,7 +16,7 @@ a matched-term set read from here equals the set intersection it replaces.
 from __future__ import annotations
 
 from array import array
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
 from kiro_crew.vector_memory_runtime import text_scoring as _text_scoring
@@ -184,19 +184,23 @@ class QueryHits:
         return self._hits.get(text_index, _NO_TERMS)
 
 
-def seed_from(scoring: Any) -> tuple[RowTermIndex, Iterator[str]] | None:
+def seed_from(
+    scoring: Any, value_text: Callable[[object], str]
+) -> tuple[RowTermIndex, Iterator[str]] | None:
     """A scoring set's term index with the texts it indexed, for a rebuild to reuse.
 
     Another connection's commit makes the resident semantic set rebuild from the
     table; :meth:`RowTermIndex.build` then copies the ids of every text this index
-    holds. Texts ``2r`` and ``2r + 1`` are row ``r``'s key text and lowercased
-    value, as ``semantic._scoring_term_index`` indexes them. ``None`` when the set
-    has no built index.
+    holds. Texts ``2r`` and ``2r + 1`` are row ``r``'s key text and its value read
+    through *value_text*, the reader ``semantic._scoring_term_index`` indexes the
+    value with. ``None`` when the set has no built index.
     """
     held = None if scoring is None else scoring.derived.get("term_index")
     if held is None:
         return None
     index, key_texts = held
-    values = tuple(str(row["value_json"]) for row in scoring.rows)
-    # Lowercased only while the build reads them, so the seed holds no copies.
-    return index, (text for key, value in zip(key_texts, values) for text in (key, value.lower()))
+    values = tuple(row["value_json"] for row in scoring.rows)
+    # Read only while the build reads them, so the seed holds no copies.
+    return index, (
+        text for key, value in zip(key_texts, values) for text in (key, value_text(value))
+    )
