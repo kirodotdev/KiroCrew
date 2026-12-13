@@ -739,6 +739,7 @@ def _write_item_action(
     judged_bar: dict[str, Any] | None = None
     if acceptance is not None and action in ("verdict", "close"):
         from kiro_crew.edition_locks import runtime_fabric_on
+        from kiro_crew.user_json import strict_json_equal
 
         # Off, the field is ignored here, as main does: only settle sends it.
         judged_bar = _require_acceptance(acceptance) if runtime_fabric_on() else None
@@ -786,7 +787,7 @@ def _write_item_action(
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
-        if judged_bar is not None and judged_bar != item.acceptance:
+        if judged_bar is not None and not strict_json_equal(judged_bar, item.acceptance):
             raise WorkLedgerError(
                 f"item {checked_id!r}'s acceptance is not the one this {action} was "
                 "judged against; evaluate it again",

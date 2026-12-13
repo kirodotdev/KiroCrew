@@ -1144,6 +1144,21 @@ async def test_a_bar_replaced_by_an_equal_one_still_settles(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("retyped", [True, 1.0])
+async def test_a_bar_retyped_during_the_check_is_not_settled(tmp_path, monkeypatch, retyped):
+    """``1``, ``true`` and ``1.0`` are one value to Python and three to JSON."""
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+    bar = dict(wl.read_work_item(CONDUCTOR_A, item_id).acceptance)
+    wl.apply_acceptance_update(CONDUCTOR_A, item_id, acceptance={**bar, "min_bytes": 1})
+    _replacing_the_bar(monkeypatch, CONDUCTOR_A, item_id, {**bar, "min_bytes": retyped})
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    item = wl.read_work_item(CONDUCTOR_A, item_id)
+    assert (item.state, item.verdict) == ("open", None), doc
+    assert [(f["id"], f["action"]) for f in doc["write_failed"]] == [(item_id, "verdict")]
+
+
+@pytest.mark.asyncio
 async def test_a_bar_replaced_between_the_verdict_and_the_close_is_not_closed(
     tmp_path, monkeypatch
 ):
