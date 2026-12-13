@@ -82,7 +82,7 @@ test("realpathSync.native follows a real directory junction to the versioned tre
 // launcher's stop-path budget: a probe that overruns them returns "" so the
 // caller treats the process as foreign. This test proves the spelling
 // contract, not that budget, and a hosted Windows runner's first
-// Get-CimInstance call can take longer than 8 s while wmic.exe is absent on
+// Win32_Process query can take longer than 8 s while wmic.exe is absent on
 // current runner images. The asserted probe therefore gets a CI-sized budget,
 // and the CIM cold start is paid once beforehand against our own pid.
 const CI_PROBE_BUDGET = { powershellTimeoutMs: 30000, wmicTimeoutMs: 15000 };

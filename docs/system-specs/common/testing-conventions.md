@@ -793,6 +793,23 @@ on macOS every binary read as text and four tests in
 locale with a stand-in that fails like the BSD tool, so Linux CI catches the
 missing `LC_ALL=C` too.
 
+### A child `powershell.exe` pays for every module on `PSModulePath`
+
+A `powershell.exe` (5.1) child loads and analyses modules from `PSModulePath`
+before its first cmdlet runs. A Windows CI step runs under `pwsh`, so the child
+inherits PowerShell 7's and the user's module folders. On the CodeBuild Windows
+image from 2026-12-12 that cost about 13 s per call while a bare `'x'` took
+0.2 s, so each `Get-CimInstance` probe in
+`website/electron/test/windows-port-real-junction.test.js` took 11 s and the
+step went from 7 s to 75 s. On a stock EC2 Windows Server 2022 box, narrowing
+`PSModulePath` to `$PSHOME\Modules` made it WORSE (15.6 s: 5.1 then adds
+`Program Files\WindowsPowerShell\Modules`, which holds the AWS modules), so
+setting the variable is not a fix. A short PowerShell script the product runs
+uses no cmdlet: .NET calls and type accelerators such as `[wmisearcher]` load
+no module and took 0.2 s under every module path tried. A test never hides this
+cost by raising the probe's timeout. Look for it first when a PowerShell call is
+fast in a terminal and slow on CI.
+
 ### Shell stand-ins that trap a group signal
 
 A shell stand-in that must run a TERM/INT trap when the test signals its
