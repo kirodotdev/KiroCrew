@@ -1038,13 +1038,15 @@ async def _run_turn(turn: _SlackTurn) -> bool:
             return False
         if capabilities_of(client).crew_fires_spec_observer_hooks:
             # The agent spec's own hooks, as a channel bot's turn fires them: agentSpawn
-            # on a new session, then userPromptSubmit with the prompt the backend
-            # receives, once per message (a replay carries the first attempt's turn).
+            # on a new session, then userPromptSubmit once per message (a replay
+            # carries the first attempt's turn). A turn that runs the Hooks page's
+            # hooks (the owner's DM) hands it the sender's own text, as those hooks
+            # and the transport path get; any other turn, the prompt the backend gets.
             _spec_hooks = channel_spec_hooks.observer_hooks(
                 client,
                 await spec_turn(client, _context_agent or ""),
                 session_key,
-                full_message,
+                _user_text if _hook_turn is not None else full_message,
                 turn=_compaction_replay.spec_hook_turn if _compaction_replay is not None else None,
             )
             full_message = await channel_spec_hooks.open_prompt(
