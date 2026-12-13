@@ -306,8 +306,7 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
     restore_config: Callable[[], Awaitable[None]] | None = None
     # Hoisted above the try: the catch-all handler below calls _restore_dim(), so
     # it must be defined even when the failure lands before the retarget.
-    stores = tuple(dict.fromkeys((store, *validated_cached_vector_stores())))
-    previous_dims = {target: target._embedding_dim for target in stores}  # type: ignore[attr-defined]
+    previous_dims: dict[object, int] = {}
     retargeted: set[object] = set()
 
     def _restore_dim() -> None:
@@ -323,6 +322,12 @@ def _apply_embedding_model(store: object, raw: str, loop: "asyncio.AbstractEvent
             target.set_embedding_dim(previous_dims[target])  # type: ignore[attr-defined]
 
     try:
+        # Revalidating the cached stores can raise, so this runs inside the try.
+        # A store that fails revalidation then ends the run as failed, before
+        # the unopened stores are opened.
+        stores = tuple(dict.fromkeys((store, *validated_cached_vector_stores())))
+        for target in stores:
+            previous_dims.setdefault(target, target._embedding_dim)  # type: ignore[attr-defined]
         # Before the candidate is installed, while the outgoing model still
         # serves: the stores opened here record their prior width for a rollback.
         _open_unopened_stores(loop)
