@@ -10,9 +10,10 @@ the app started), so it covers everything the product runs on the host, in
 * ``warm_pool``: runtimes started ahead of a chat (``session.pool_size``).
 * ``other_agents``: runtimes still spawning, companion runtimes and task runtimes.
 * ``mcp_gateway``: the MCP gateway daemon and the shared servers under it.
-* ``gateway``: this process, and, when it runs from a desktop bundle, that
-  bundle's app executable when it launched this process as Node (``-e``, the
-  launchd service launcher). The local embedding model is loaded here.
+* ``gateway``: this process, and the app executable that launched it as Node
+  (``-e``, the launchd service launcher), whether that app is this gateway's
+  desktop bundle or the installed app a Toolbox or venv gateway starts through.
+  The local embedding model is loaded here.
 * ``gateway_helpers``: everything else this process started (app backends, Dev
   Fleet tunnels, worker interpreters).
 * ``desktop``: the desktop shell, when this gateway runs from a desktop bundle.
@@ -53,6 +54,7 @@ from kiro_crew.platform_compat import (
     process_argv,
     process_executable_path,
 )
+from kiro_crew.service import macos as service_macos
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +194,16 @@ def _known_pids(children: Mapping[int, Sequence[int]]) -> set[int]:
     return known
 
 
+def _is_service_app(exe: str) -> bool:
+    candidate = _posix_path(exe).casefold()
+    return any(
+        candidate.startswith(
+            _dir_prefix((*PurePosixPath(_posix_path(str(bundle))).parts, "Contents", "MacOS"))
+        )
+        for bundle in service_macos.APP_BUNDLES
+    )
+
+
 def _app_launcher(
     children: Mapping[int, Sequence[int]],
     gateway_pid: int,
@@ -199,12 +211,10 @@ def _app_launcher(
     desktop: Optional[Callable[[str], bool]],
     argv: Callable[[int], Optional[list[str]]],
 ) -> tuple[int, ...]:
-    if desktop is None:
-        return ()
     for pid, kids in children.items():
         if gateway_pid in kids:
             exe = executable(pid)
-            if exe and desktop(exe):
+            if exe and (_is_service_app(exe) or (desktop is not None and desktop(exe))):
                 args = argv(pid)
                 if args is not None and args[1:2] == ["-e"]:
                     return (pid,)
