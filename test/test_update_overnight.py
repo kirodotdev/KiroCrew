@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from zoneinfo import ZoneInfo
@@ -472,6 +473,125 @@ class TestRelaunchFirst:
         from kiro_crew.dashboard.handlers import updates_verdict
 
         monkeypatch.setitem(updates_verdict._update_info, "update_available", False)
+        assert update_overnight.relaunch_first("1.0.0") == ""
+
+
+class TestHeadlessWindowsDesktop:
+    """The Windows desktop bundle with no desktop app hosting its gateway."""
+
+    @pytest.fixture
+    def desktop(self, monkeypatch):
+        from kiro_crew.dashboard.handlers import updates_verdict
+        from kiro_crew.platform import desktop_installer_update, update_capability
+
+        knobs = SimpleNamespace(
+            headless=True, provider=False, overridden=False, unattended=True, app=False
+        )
+        for key, value in {
+            "check_status": "succeeded",
+            "update_available": True,
+            "channel_move_pending": False,
+            "latest_version": "9.9.9",
+        }.items():
+            monkeypatch.setitem(updates_verdict._update_info, key, value)
+        # What this install derives: a person's Update only, on no route.
+        monkeypatch.setattr(
+            update_capability,
+            "auto_update_effect",
+            lambda: SimpleNamespace(effect=update_capability.AUTO_EFFECT_NOTIFY, route=None),
+        )
+        monkeypatch.setattr(
+            desktop_installer_update, "headless_desktop_install", lambda: knobs.headless
+        )
+        monkeypatch.setattr(
+            desktop_installer_update, "provider_owns_updates", lambda: knobs.provider
+        )
+        monkeypatch.setattr(desktop_installer_update, "source_overridden", lambda: knobs.overridden)
+        monkeypatch.setattr(desktop_installer_update, "desktop_app_running", lambda: knobs.app)
+        knobs.local_refusal = None
+
+        def local_checks(running):
+            if knobs.local_refusal:
+                raise desktop_installer_update.DesktopUpdateError(knobs.local_refusal, "refused")
+            return None
+
+        monkeypatch.setattr(desktop_installer_update, "local_checks", local_checks)
+        monkeypatch.setattr(
+            "kiro_crew.platform.update_governance.unattended_apply_allowed",
+            lambda: knobs.unattended,
+        )
+        monkeypatch.setattr(
+            "kiro_crew.platform.context.current_context",
+            lambda: SimpleNamespace(
+                gateway_lifecycle=SimpleNamespace(overnight_supported=lambda: False)
+            ),
+        )
+        return knobs
+
+    def test_the_night_arms_the_offered_installer_and_the_switch_applies(self, desktop):
+        assert update_overnight.relaunch_first("1.0.0") == "9.9.9"
+        assert update_overnight.applies() is True
+
+    @pytest.mark.parametrize(
+        "knob",
+        [
+            "provider",  # a policy provider owns this host's updates
+            "overridden",  # KIROCREW_CDN_BASE: the host's own `kirocrew update` approves it
+        ],
+    )
+    def test_an_install_the_night_may_not_update_arms_nothing(self, desktop, knob):
+        setattr(desktop, knob, True)
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_a_policy_that_turned_unattended_applies_off_arms_nothing(self, desktop):
+        desktop.unattended = False
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_an_install_its_next_start_would_refuse_arms_nothing(self, desktop):
+        # An all-users install under an account that is not an administrator: the
+        # boot hand-off's own checks refuse it, so the night must not restart for it.
+        from kiro_crew.platform import desktop_installer_update
+
+        desktop.local_refusal = desktop_installer_update.ERR_ELEVATION
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_the_local_checks_refuse_an_all_users_install_without_admin_rights(self, monkeypatch):
+        from kiro_crew.platform import desktop_installer_update as desktop
+
+        root = Path("C:/Programs/KiroCrew")
+        monkeypatch.setattr(desktop, "_on_windows", lambda: True)
+        monkeypatch.setattr(desktop, "install_dir", lambda: root)
+        monkeypatch.setattr(desktop, "externally_managed", lambda r: False)
+        monkeypatch.setattr(desktop, "source_refusal", lambda: None)
+        monkeypatch.setattr(desktop, "desktop_channel", lambda v: "insider")
+        monkeypatch.setattr(desktop, "pinned_publishers", lambda r: ("Signer",))
+        monkeypatch.setattr(desktop, "install_scope", lambda r, entries: desktop.SCOPE_ALL_USERS)
+        with pytest.raises(desktop.DesktopUpdateError) as caught:
+            desktop.local_checks("1.0.0", is_admin=lambda: False)
+        assert caught.value.code == desktop.ERR_ELEVATION
+        assert desktop.local_checks("1.0.0", is_admin=lambda: True) == (
+            root,
+            "insider",
+            ("Signer",),
+            desktop.SCOPE_ALL_USERS,
+        )
+
+    def test_a_bundle_the_desktop_app_hosts_is_not_this_path(self, desktop):
+        desktop.headless = False
+        assert update_overnight.relaunch_first("1.0.0") == ""
+        assert update_overnight.applies() is False
+
+    def test_while_the_desktop_app_runs_the_night_arms_nothing(self, desktop):
+        desktop.app = True
+        assert update_overnight.relaunch_first("1.0.0") == ""
+
+    def test_an_update_the_last_check_does_not_offer_arms_nothing(self, desktop, monkeypatch):
+        from kiro_crew.dashboard.handlers import updates_verdict
+
+        monkeypatch.setitem(updates_verdict._update_info, "channel_move_pending", True)
         assert update_overnight.relaunch_first("1.0.0") == ""
 
 
