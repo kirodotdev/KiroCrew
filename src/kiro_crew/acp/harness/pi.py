@@ -30,7 +30,7 @@ import stat
 import subprocess as subprocess_mod
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
@@ -55,6 +55,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_PROCESS_NAMES,
     NODE_ADAPTER_ENTRY_SEGMENTS,
 )
+from kiro_crew.agent_sdk.tool_search import ToolSearchSettings, tool_search_threshold_crossed
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.paths import config_dir
 from kiro_crew.env import describe_search_path
@@ -689,21 +690,31 @@ def _pi_acp_pairs(pairs: object) -> dict[str, str] | None:
     return out
 
 
-def _pi_mcp_server_config(element: dict) -> dict | None:
+def _pi_mcp_server_config(
+    element: dict, *, deferred: bool = False, direct_tools: Collection[str] = ()
+) -> dict | None:
     """One ACP ``mcpServers`` element as a pi ``mcpServers`` entry, or ``None``.
 
     ``exposure: "direct"`` declares the server's tools to the model the way every
     other harness's array does; pi's default would reach them only from codemode.
-    An ``sse`` element is left out: pi rejects that transport.
+    *deferred* (``agent.tool_search``, see :func:`pi_mcp_deferred_servers`) gives
+    ``exposure: "deferred"`` instead: the tools stay undeclared until pi's own
+    ``tool_search`` loads them, and stay callable from codemode. *direct_tools*
+    (``agent.tool_search_direct_tools``) are set back to direct on a deferred
+    server through ``toolExposure``. An ``sse`` element is left out: pi rejects
+    that transport.
     """
     if element.get("type") == "sse":
         return None
+    exposure: dict[str, Any] = {"exposure": "deferred" if deferred else "direct"}
+    if deferred and direct_tools:
+        exposure["toolExposure"] = {tool: "direct" for tool in direct_tools}
     url = element.get("url")
     if isinstance(url, str) and url:
         headers = _pi_acp_pairs(element.get("headers"))
         if headers is None:
             return None
-        return {"url": url, "headers": headers, "exposure": "direct"}
+        return {"url": url, "headers": headers, **exposure}
     command = element.get("command")
     if not isinstance(command, str) or not command:
         return None
@@ -715,8 +726,97 @@ def _pi_mcp_server_config(element: dict) -> dict | None:
         "command": command,
         "args": [a for a in args if isinstance(a, str)] if isinstance(args, list) else [],
         "env": env,
-        "exposure": "direct",
+        **exposure,
     }
+
+
+#: Kiro Crew's own control-plane servers. Their tools are the turn-end contract,
+#: the work brief and report, the session and cron tools a turn reaches for
+#: first, so a pi session keeps them declared whatever Tool Search says, as
+#: kiro-cli and KAS do (``agent_sdk.tool_search.JOB_TOOLS``).
+PI_NEVER_DEFER_SERVERS: frozenset[str] = frozenset(
+    {
+        "kirocrew-core",
+        "kirocrew-cron",
+        "kirocrew-dashboard",
+        "kirocrew-guide",
+        "kirocrew-mate",
+        "kirocrew-work",
+    }
+)
+
+#: Assumed size of one tool spec, in tokens. Crew's probe cache holds a server's
+#: tool NAMES only (``mcp_discovery``), so the threshold is judged on a count.
+#: ~2,000 characters a spec at ~4 characters a token; an estimate, not a measure.
+PI_TOOL_SPEC_TOKENS = 500
+
+
+def pi_mcp_deferred_servers(
+    names: Iterable[str],
+    settings: ToolSearchSettings | None,
+    *,
+    tool_names: Callable[[str], Iterable[str] | None],
+    never_defer: Collection[str] = (),
+    context_tokens: int | None = None,
+) -> frozenset[str]:
+    """The servers among *names* whose tools a pi session defers.
+
+    None when Tool Search is off or unset. Otherwise every server outside
+    :data:`PI_NEVER_DEFER_SERVERS` and *never_defer* (the operator's
+    ``ASBX_KIRO_MANDATORY_MCPS``), once the whole set's specs cross the same floor
+    kiro-cli applies (:func:`tool_search_threshold_crossed`): a small set stays
+    direct and never pays a ``tool_search`` round trip. The size is the tool
+    count *tool_names* answers per server times :data:`PI_TOOL_SPEC_TOKENS`; a
+    server it holds no list for counts as none, so a cold cache keeps today's
+    all-direct behaviour rather than guessing.
+    """
+    names = tuple(names)
+    if settings is None or not settings.enabled:
+        return frozenset()
+    count = sum(len(list(tool_names(name) or ())) for name in names)
+    if not tool_search_threshold_crossed(
+        count * PI_TOOL_SPEC_TOKENS, settings, context_tokens=context_tokens
+    ):
+        return frozenset()
+    keep = PI_NEVER_DEFER_SERVERS | set(never_defer)
+    return frozenset(name for name in names if name not in keep)
+
+
+def _pi_tool_search_plan(
+    names: Iterable[object], model: str | None
+) -> tuple[frozenset[str], dict[str, list[str]]]:
+    """This spawn's deferred servers and hot-tool map, read from the config.
+
+    Blocking (reads the config file), so the launch runs it off the loop. Any
+    failure to read keeps every server direct: deferral is an optimisation, and
+    a session must never lose a tool to it. The operator's
+    ``ASBX_KIRO_MANDATORY_MCPS`` joins the never-defer set.
+    """
+    try:
+        from kiro_crew import model_registry
+        from kiro_crew.acp.harness._common import operator_mandatory_mcps
+        from kiro_crew.acp.kas_hook_mcp import cached_mcp_tool_names
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        agent = KiroCrewConfig.load().agent
+        settings = ToolSearchSettings.from_config(
+            agent.tool_search, agent.tool_search_min_pct, agent.tool_search_min_tokens
+        )
+        mandatory = {s.strip() for s in (operator_mandatory_mcps() or "").split(",") if s.strip()}
+        window = model_registry.model_window(model) if model else None
+        deferred = pi_mcp_deferred_servers(
+            [n for n in names if isinstance(n, str) and n],
+            settings,
+            tool_names=cached_mcp_tool_names,
+            never_defer=mandatory,
+            context_tokens=window,
+        )
+        return deferred, dict(agent.tool_search_direct_tools)
+    except Exception:  # noqa: BLE001 - fall back to all-direct, never fail the spawn
+        logger.warning(
+            "pi: Tool Search plan unavailable; every MCP server stays direct", exc_info=True
+        )
+        return frozenset(), {}
 
 
 def new_pi_mcp_handoff_key() -> bytes:
@@ -724,7 +824,14 @@ def new_pi_mcp_handoff_key() -> bytes:
     return os.urandom(32)
 
 
-def pi_mcp_handoff_payload(elements: list, nonce: str, key: bytes) -> tuple[bytes, tuple[str, ...]]:
+def pi_mcp_handoff_payload(
+    elements: list,
+    nonce: str,
+    key: bytes,
+    *,
+    deferred: Collection[str] = (),
+    direct_tools: Mapping[str, Collection[str]] | None = None,
+) -> tuple[bytes, tuple[str, ...]]:
     """The handoff file's bytes for *elements*, and the names it carries.
 
     *elements* is the array Crew composes for this session's ``session/new``, the
@@ -739,6 +846,9 @@ def pi_mcp_handoff_payload(elements: list, nonce: str, key: bytes) -> tuple[byte
     (``KIROCREW_PI_MCP_KEY``), so a sibling session that reads the file reads
     ciphertext. The extension accepts only a file whose nonce is the one in its own
     environment and whose seal opens under its own key.
+
+    A server named in *deferred* is handed over deferred, with its
+    *direct_tools* entry as ``toolExposure`` (:func:`_pi_mcp_server_config`).
     """
     servers: dict[str, dict] = {}
     for element in elements:
@@ -748,7 +858,11 @@ def pi_mcp_handoff_payload(elements: list, nonce: str, key: bytes) -> tuple[byte
         if not isinstance(name, str) or not _PI_MCP_SERVER_NAME_RE.fullmatch(name):
             logger.warning("pi: MCP server %r has a name pi refuses; it is not mounted", name)
             continue
-        config = _pi_mcp_server_config(element)
+        config = _pi_mcp_server_config(
+            element,
+            deferred=name in deferred,
+            direct_tools=(direct_tools or {}).get(name, ()),
+        )
         if config is None:
             logger.warning(
                 "pi: MCP server %r has a transport or an env/header value pi would "
@@ -1093,7 +1207,14 @@ class PiLaunch(ProcessAdapter):
             *(await asyncio.to_thread(session._pooled_mcp_servers)),
         ]
         self._mcp_key = new_pi_mcp_handoff_key()
-        payload, names = pi_mcp_handoff_payload(elements, self._nonce, self._mcp_key)
+        deferred, direct_tools = await asyncio.to_thread(
+            _pi_tool_search_plan,
+            [e.get("name") for e in elements if isinstance(e, dict)],
+            ctx.model,
+        )
+        payload, names = pi_mcp_handoff_payload(
+            elements, self._nonce, self._mcp_key, deferred=deferred, direct_tools=direct_tools
+        )
         self._mcp_handoff = await asyncio.to_thread(publish_pi_mcp_handoff, self._nonce, payload)
         session._pi_mcp_handoff = (self._mcp_handoff, payload)
         # The names pi will spell its tools after: the permission path maps a pi

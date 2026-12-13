@@ -84,6 +84,7 @@ __all__ = [
     "kas_never_defer_ids",
     "resume_takes_tool_search_replay",
     "spec_grants_tool_search",
+    "tool_search_threshold_crossed",
     "with_client_meta_settings",
 ]
 
@@ -133,6 +134,25 @@ class ToolSearchSettings:
             min_pct=clamp_min_pct(min_pct),
             min_tokens=clamp_min_tokens(min_tokens),
         )
+
+
+def tool_search_threshold_crossed(
+    spec_tokens: int, settings: ToolSearchSettings, *, context_tokens: int | None = None
+) -> bool:
+    """Whether *spec_tokens* of MCP tool specs cross kiro-cli's activation floor.
+
+    Deferral starts once the specs EXCEED ``min_tokens`` or ``min_pct`` of the
+    context window, whichever comes first; ``0``/``0`` defers always. The
+    percentage is judged only when *context_tokens* is known. For a harness that
+    applies the setting itself (pi), where kiro-cli would do it in its engine.
+    """
+    if settings.min_pct == 0 and settings.min_tokens == 0:
+        return True
+    if spec_tokens > settings.min_tokens:
+        return True
+    if not context_tokens:
+        return False
+    return spec_tokens * 100 > settings.min_pct * context_tokens
 
 
 def spec_grants_tool_search(spec: dict[str, Any] | None) -> bool:
