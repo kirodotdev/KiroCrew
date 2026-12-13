@@ -147,9 +147,8 @@ class PreImport:
 
     ``claims`` is :func:`collect_claims`. ``destination`` holds each Bot this install
     had before the import, name -> ``(member_id, memory_store)``, from its own
-    config document. ``archive_config`` is the archive's roster document
-    (:func:`archive_config_to_install`; with no vetted archive ``config.json``,
-    :func:`archive_effective_config`): every Bot either archive config file names.
+    config document. ``archive_config`` is the archive's roster document: every
+    Bot either archive config file names.
     ``had_config`` says the destination had a config file, a ``config.json`` or a
     ``config.local.json`` entry (unread is had).
     ``sessions`` is the archive's ``sessions/`` listing
@@ -394,10 +393,10 @@ def archive_config_to_install(vetted_settings: Mapping[str, object]) -> object:
     :func:`archive_effective_config` that it does not hold as the same Bot
     (``portability_bot_roster.same_bot``): that Bot's ``agents`` entry, and the
     ``memory_stores`` and ``workspaces`` entries it names, are set to the effective
-    document's, so a Bot the archive's overlay adds or re-identifies is installed as
-    the export named its files. Nothing else of the overlay is taken. A section that
-    is not an object counts as empty when an entry is set in it. ``None`` with no
-    vetted ``config.json``. Neither input is written.
+    document's where it holds them, so a Bot the archive's overlay adds or
+    re-identifies is installed as the export named its files. Nothing else of the
+    overlay is taken. A section that is not an object counts as empty when an entry
+    is set in it. ``None`` with no vetted ``config.json``. Neither input is written.
     """
     from kiro_crew.portability_bot_roster import same_bot
 
