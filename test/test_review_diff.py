@@ -989,6 +989,10 @@ RENAMED_TO_MEDIA = {
     "assets/check.webp": ".github/scripts/guard_check.py",
     "assets/notes.png": "docs/notes.txt",
 }
+#: Added at the head as text with a NUL byte past git's 8,000-byte binary probe, so git
+#: renders text hunks and the section keeps its body.
+LATE_NUL = "assets/late.png"
+LATE_NUL_BODY = "".join(f"echo late_{i}\n" for i in range(1200)) + "\x00\n"
 SVG = "assets/logo.svg"
 APP = "src/app.py"
 CLIP_BODY = "".join(f"clip_payload_{i}\n" for i in range(400))
@@ -1025,6 +1029,7 @@ def media_world(tmp_path_factory: pytest.TempPathFactory, mod) -> dict:
         PACKED: b"RIFF" + bytes(range(0x80, 0x100)),
         LATIN1: b"# -*- coding: latin-1 -*-\n# caf\xe9\nguard = True\n",
         SVG: '<svg onload="run()"></svg>\n',
+        LATE_NUL: LATE_NUL_BODY,
     }
     head_files.update({path: b"\x89PNG\x00badge" for path in KEPT_MEDIA})
     for dest, (_, after) in renamed.items():
@@ -1061,6 +1066,12 @@ class TestMediaFiles:
         quoted = mod.quote_path(QUOTED_SHOT.encode("utf-8")).decode("ascii")
         assert section.rstrip("\n").endswith(_MEDIA_STUB.format(path=quoted)), section
         assert "pixels" not in section
+
+    def test_a_nul_byte_past_gits_binary_probe_keeps_the_source(self, media_world: dict) -> None:
+        """Git renders text hunks for it, so a stub would hide code behind a media name."""
+        built = _section(media_world["built"], LATE_NUL)
+        assert built == _section(media_world["raw_text"], LATE_NUL)
+        assert "\n+echo late_0\n" in built and "Binary files" not in built, built
 
     @pytest.mark.parametrize("path", (CLIP, PACKED, LATIN1))
     def test_a_media_name_with_no_nul_byte_keeps_its_full_body(

@@ -4240,15 +4240,17 @@ as a rename is never a deletion. With nothing to omit, the output is exactly git
 git lists as added or modified in place (`--diff-filter=AM`, so its two sides name one
 path), whose path has one of the builder's `MEDIA_EXTENSIONS` (`png`, `jpg`, `gif`,
 `webp`, `mp4`, `mov`, `mp3` and the like, matched without regard to case) and whose new
-bytes hold a NUL byte keeps its git header and gets one stub line in place of its body:
+bytes hold a NUL byte in their first 8,000 bytes keeps its git header and gets one stub
+line in place of its body:
 
     [review-diff] body omitted: <path> is an image, video or audio file
 
 The NUL byte is read from the blob the section's `index` line names as its new side,
-anywhere in it, so the rule covers both a binary file and the bytes of a clip that git
-rendered as text. Every real image, clip and sound holds a NUL byte, and no source file
-does, so any other file under a media name keeps its full body, UTF-8 or not: a name
-alone never hides a line. A rename, a copy or a type change onto a media name is never
+in the first 8,000 bytes, where git's own binary probe stops, so the rule covers both a
+binary file and the bytes of a clip that git rendered as text. Every real image, clip and
+sound holds a NUL byte there, and no source file does. A NUL past those bytes leaves git
+rendering text hunks, so that file keeps its full body, as does any other file under a
+media name, UTF-8 or not: a name alone never hides a line. A rename, a copy or a type change onto a media name is never
 media and keeps its full section, so a guard moved to `x.webp` and edited on the way is
 read. A section with no new blob to read or a blob git cannot read keeps its body too,
 and a deletion is left to the deletion rule above. Like the other two rules, this one

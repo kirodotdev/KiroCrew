@@ -22,8 +22,9 @@ no behaviour left to judge line by line, so this prints
   as added or modified in place (``--diff-filter=AM``, so its two sides name one
   path and it is never a rename, a copy or a type change), its path has a
   ``MEDIA_EXTENSIONS`` extension, and the blob its ``index`` line names as the new
-  side holds a NUL byte: every real image, clip and sound holds one, and no source
-  file does. Any other file under a media name keeps its body, and so does a
+  side holds a NUL byte in its first 8,000 bytes, where git's own binary probe
+  stops: every real image, clip and sound holds one there, and no source file does,
+  while a NUL past that point leaves git rendering text hunks, which stay. Any other file under a media name keeps its body, and so does a
   section with no new blob to read or one git cannot read. The file is still
   listed as changed. An SVG is not in the set: it is XML that can carry script.
 
@@ -122,9 +123,10 @@ KEPT_BEYOND_THE_GATE_LISTS: tuple[str, ...] = (
 #: Image, video and audio file extensions, matched without regard to case. A code
 #: review reads no media, so a file with one keeps its header and a stub line, but
 #: only when git lists it as added or modified on one path, its new bytes hold a NUL
-#: byte, its path is not security-relevant and the gate lists could be read: the
-#: name alone never hides a line. SVG is left out on purpose: it is text that can
-#: run script, so a reviewer reads it. Fonts and archives are not media.
+#: byte in the first ``BINARY_PROBE_BYTES``, its path is not security-relevant and the
+#: gate lists could be read: the name alone never hides a line. SVG is left out on
+#: purpose: it is text that can run script, so a reviewer reads it. Fonts and archives
+#: are not media.
 MEDIA_EXTENSIONS: tuple[str, ...] = (
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff",
     "avif", "heic", "psd",
@@ -641,14 +643,21 @@ def _blob_before(section: bytes, cwd: Optional[str], env: Optional[Mapping[str, 
     return _git(["cat-file", "blob", index[1].decode("ascii")], cwd, env)
 
 
+#: How far git looks for a NUL byte before it calls a file binary. A NUL past this
+#: point leaves git rendering text hunks, and a section with text hunks is code to read.
+BINARY_PROBE_BYTES = 8000
+
+
 def _new_side_has_nul(section: bytes, cwd: Optional[str], env: Optional[Mapping[str, str]]) -> bool:
-    """Whether the blob a section's ``index`` line names as its new side holds a NUL byte."""
+    """Whether the blob a section's ``index`` line names as its new side holds a NUL byte
+    within the first ``BINARY_PROBE_BYTES``, as git's own binary probe reads it."""
     index = _INDEX_LINE.search(_HUNK_START.split(section, maxsplit=1)[0])
     # The all-zero id, a deleted file's new side, names no blob.
     if index is None or not index[2].strip(b"0"):
         return False
     try:
-        return b"\0" in _git(["cat-file", "blob", index[2].decode("ascii")], cwd, env)
+        blob = _git(["cat-file", "blob", index[2].decode("ascii")], cwd, env)
+        return b"\0" in blob[:BINARY_PROBE_BYTES]
     except GitError as exc:
         _warn(f"a media file's new side could not be read ({exc}); its body is kept")
         return False
