@@ -960,6 +960,7 @@ class ChatRuntimeKey:
     trust_scope: tuple[str, str, str] = ("", "", "")
     tool_surface_pinned: bool = False
     project_seal: tuple[str, ...] = ()
+    kas_code_intelligence: bool = True
 
     @classmethod
     def build(
@@ -987,6 +988,7 @@ class ChatRuntimeKey:
         tool_surface_pinned: bool = False,
         spawn_sandbox_mode: str | None = None,
         project_seal: tuple[str, ...] = (),
+        kas_code_intelligence: bool = True,
     ) -> "ChatRuntimeKey":
         """Build the key from the values a caller is about to spawn with.
 
@@ -1032,6 +1034,7 @@ class ChatRuntimeKey:
             kas_telemetry=bool(kas_telemetry),
             trust_scope=trust_scope or ("", "", ""),
             tool_surface_pinned=bool(tool_surface_pinned),
+            kas_code_intelligence=bool(kas_code_intelligence),
         )
 
 

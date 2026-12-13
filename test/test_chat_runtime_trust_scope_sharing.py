@@ -572,7 +572,7 @@ class _Provider(_PlacementProvider):
         return self._key
 
 
-def _resolve(provider, *, on=True, people=None, scopes=None):
+def _resolve(provider, *, on=True, people=None, scopes=None, work_dir="/w"):
     people = people or {}
     scopes = scopes or {}
 
@@ -589,7 +589,7 @@ def _resolve(provider, *, on=True, people=None, scopes=None):
             ):
                 return await resolve_chat_share(
                     provider,
-                    work_dir="/w",
+                    work_dir=work_dir,
                     agent="kirocrew-worker",
                     sandbox_mode="auto",
                     extra_env={},
@@ -603,6 +603,27 @@ def _resolve(provider, *, on=True, people=None, scopes=None):
             sharing.set_share_principal_reader(None)
 
     return asyncio.run(scenario())
+
+
+def test_folders_with_opposite_code_intelligence_never_share_a_kas_process(tmp_path, monkeypatch):
+    """KAS takes ``codeIntelligence`` once, at ``initialize``, from the founder's
+    folder: a session whose own folder says otherwise must found its own process."""
+    import kiro_crew.acp.kas_cli_settings as kas_cli_settings
+
+    monkeypatch.setattr(kas_cli_settings, "kiro_home", lambda: tmp_path / "home")
+    on, also_on, off = (tmp_path / name for name in ("on", "also-on", "off"))
+    for folder in (on, also_on, off):
+        (folder / ".kiro" / "settings").mkdir(parents=True)
+    (off / ".kiro" / "settings" / "cli.json").write_text(
+        '{"chat.enableCodeIntelligence": false}', encoding="utf-8"
+    )
+    keys = [
+        _resolve(_Provider(WORKER_A, member=False), work_dir=str(folder)).key
+        for folder in (on, also_on, off)
+    ]
+    if sys.platform != "darwin":  # macOS keys the folder itself
+        assert keys[0] == keys[1]
+    assert keys[0] != keys[2]
 
 
 BOT = ("kirocrew-team-lead", "bot-store")

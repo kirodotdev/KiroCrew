@@ -238,7 +238,10 @@ OS sandbox hides the same credential paths whatever the folder, so one person's
 sessions in different folders share one process; the one per-folder OS rule, the
 read-only seal on the folder's existing project MCP files, is made once at spawn, so the
 key carries those files as `project_seal` and a folder holding one shares only with
-folders whose sealed files are the same. macOS keys the folder: a delegated runtime is
+folders whose sealed files are the same. KAS also takes kiro-cli's
+`chat.enableCodeIntelligence` once, at `initialize`, from the founder's folder, so the
+key carries the session's own folder's value as `kas_code_intelligence` and a folder
+that turns it off shares only with folders that do too. macOS keys the folder: a delegated runtime is
 bound to one folder by descriptor, and Seatbelt seals absent names too. On claude it
 leaves out the same fields (`CLAUDE_PER_SESSION_FIELDS`): the spawn reads none of them,
 and each session writes its own settings seed and envelope from its own agent and

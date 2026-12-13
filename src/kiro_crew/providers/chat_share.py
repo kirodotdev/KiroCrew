@@ -588,8 +588,11 @@ class ChatSharePlacement:
         tool_surface_pinned: bool = False,
         harness_era: str | None = None,
         project_seal: tuple[str, ...] = (),
+        kas_code_intelligence: bool = True,
     ) -> None:
         self._provider = provider
+        # KAS takes ``codeIntelligence`` once, at ``initialize``, from the founder's folder.
+        self._kas_code_intelligence = kas_code_intelligence
         #: The provider's start-queue callbacks, pinned by a test: a lease-table wait is queue time.
         names = ("_on_gate_queued", "_on_gate_acquired")
         self._clock = tuple(getattr(provider, name, None) for name in names)
@@ -682,6 +685,7 @@ class ChatSharePlacement:
             trust_scope=trust_scope_for(p._client.backend, self._principal, self._member_scope),
             tool_surface_pinned=self._tool_surface_pinned,
             project_seal=self._project_seal,
+            kas_code_intelligence=self._kas_code_intelligence,
         )
 
     @property
@@ -1305,12 +1309,13 @@ async def resolve_chat_share(
         record_refused(refusal, backend=backend)
         return None
     from kiro_crew.acp.agent_env import agent_env_overlay
+    from kiro_crew.acp.kas_cli_settings import kiro_cli_code_intelligence_enabled
     from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
     per_session = per_session_fields(backend)
 
     def _read_placement_inputs() -> (
-        tuple[str, str, bool, dict[str, str], bool, bool, str | None, tuple[str, ...]]
+        tuple[str, str, bool, dict[str, str], bool, bool, str | None, tuple[str, ...], bool]
     ):
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
@@ -1330,6 +1335,7 @@ async def resolve_chat_share(
             pinned,
             _self_signed_era(backend, extra_env),
             project_seal_of(work_dir) if "work_dir" in per_session else (),
+            backend != ACP_BACKEND_KAS or kiro_cli_code_intelligence_enabled(work_dir),
         )
 
     (
@@ -1341,6 +1347,7 @@ async def resolve_chat_share(
         pinned,
         harness_era,
         project_seal,
+        code_intelligence,
     ) = await asyncio.to_thread(_read_placement_inputs)
     from kiro_crew.limits_off import arriving
 
@@ -1368,6 +1375,7 @@ async def resolve_chat_share(
         tool_surface_pinned=pinned,
         harness_era=harness_era,
         project_seal=project_seal,
+        kas_code_intelligence=code_intelligence,
     )
 
 
