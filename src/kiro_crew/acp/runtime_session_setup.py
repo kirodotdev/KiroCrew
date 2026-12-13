@@ -330,7 +330,9 @@ def registry_record_waits(backend: str, session_key: str | None) -> bool:
     No wait only where nothing but the session array can start the server: codex,
     whose own config's servers are switched off (``acp.harness.codex``), and a Bot's
     worker, which runs with ``strictMcpConfig`` on claude (``client_claude_session``).
-    Any other claude session may still load a same-named server from its own settings.
+    A Runtime Fabric worker narrowed to a selection is strict on claude too, but still
+    waits here, which can only hide a row, never add a false one. Any other claude
+    session may still load a same-named server from its own settings.
     """
     from kiro_crew.members import is_crewmate_worker_session
 
