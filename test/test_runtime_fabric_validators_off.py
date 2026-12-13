@@ -145,7 +145,10 @@ def test_accept_eval_refuses_settle_off_at_the_work_servers_entry(fabric):
     else:
         with pytest.raises(v.ValidationError) as refused:
             mcp_work._validate_args("accept_eval", args)
-        assert str(refused.value) == MAINS_ANSWERS[("MCP_WORK_SCHEMAS.accept_eval", "settle")]
+        # Main names a call's other unknown fields too.
+        assert str(refused.value) == MAINS_ANSWERS[
+            ("MCP_WORK_SCHEMAS.accept_eval", "settle")
+        ].replace("; accepted fields", "; also unknown: close_workers; accepted fields")
 
 
 def test_work_grant_mcp_is_an_unknown_tool_off(fabric):

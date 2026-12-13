@@ -454,7 +454,11 @@ def test_g_a_failed_memory_high_restore_warns_once_and_disarms(monkeypatch, tmp_
         assert _tick(manager) == [[*_SET, "MemoryHigh=infinity"]]
         assert _tick(manager) == []
         assert _tick(manager) == []
-    security = [r for r in caplog.records if r.getMessage().startswith("SECURITY: could not apply")]
+    security = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.sandbox" and r.getMessage().startswith("SECURITY: could not apply")
+    ]
     assert len(security) == 1
     manager.rc = 0
     monkeypatch.setattr(sandbox_cgroup, "_CGROUP_SCOPE_EPOCH", 8)
@@ -472,7 +476,11 @@ def test_g_a_failed_max_restore_warns_once_and_disarms(monkeypatch, tmp_path, ca
     with caplog.at_level(logging.WARNING, logger="kiro_crew.sandbox"):
         assert _tick(manager) == [_max_call("5120M")]
         assert _tick(manager) == []
-    failed = [r for r in caplog.records if "could not apply the aggregate" in r.getMessage()]
+    failed = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.sandbox" and "could not apply the aggregate" in r.getMessage()
+    ]
     assert len(failed) == 1
     manager.fails = ""
     monkeypatch.setattr(sandbox_cgroup, "_CGROUP_SCOPE_EPOCH", 8)

@@ -188,7 +188,11 @@ def test_a_refused_bind_is_logged_and_leaves_the_item_unstarted(monkeypatch, cap
         _restart(gateway)
     assert all(not wl.read_work_item(CONDUCTOR, i).worker_session_key for i in ids)
     assert gateway.sent == [] and len(gateway.closed) == 2
-    refused = [r for r in caplog.records if "was refused" in r.getMessage()]
+    refused = [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.dashboard.work_dispatch_batch" and "was refused" in r.getMessage()
+    ]
     assert len(refused) == 4  # each item's bind, then its decide
     assert all("crew log unit is not known" in r.getMessage() for r in refused)
 

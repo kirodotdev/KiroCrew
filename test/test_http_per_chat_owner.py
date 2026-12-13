@@ -166,7 +166,13 @@ async def test_two_live_sessions_and_no_way_to_tell_refuse_the_server(
     (refusal,) = _refusals(sent)
     assert refusal["jsonrpc"] == "2.0" and refusal["error"]["code"] == -32601
     assert refusal["error"]["message"].startswith("not delivered: ")
-    assert sum("refused" in r.getMessage() for r in caplog.records) == 1
+    assert (
+        sum(
+            r.name == "kiro_crew.mcp_gateway.http_per_chat" and "refused" in r.getMessage()
+            for r in caplog.records
+        )
+        == 1
+    )
     # A related id while both sessions have calls in flight cannot be told either.
     held_x = await _hold(x, virtual)
     held_y = await _hold(y, virtual)

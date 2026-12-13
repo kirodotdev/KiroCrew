@@ -156,7 +156,11 @@ def test_at_the_hard_ceiling_a_table_stops_growing_and_keeps_the_newest(
             gw._bind_token(f"tok-{n}", CallerContext(session_key=f"s{n}"), ME, START)
     assert list(folder_scope._FOLDERS) == ["k3", "k4", "k5", "k6"]
     assert len(gw._TOKEN_BINDINGS) == 4 and "tok-6" in gw._TOKEN_BINDINGS
-    ceiling = [r.getMessage() for r in caplog.records if "hard ceiling" in r.getMessage()]
+    ceiling = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.mcp_gateway.live_bound" and "hard ceiling" in r.getMessage()
+    ]
     assert len(ceiling) == 2, "one warning per table"
     assert not any("tok-" in m or "k6" in m for m in ceiling), "no key or token is logged"
 
@@ -204,7 +208,7 @@ def test_with_the_fabric_off_no_table_holds_more_than_its_bound(
     assert list(folder_scope._FOLDERS) == kept
     assert list(gw._TOKEN_BINDINGS) == [f"tok-{k}" for k in kept]
     assert list(gw._AGENT_BINDINGS) == [f"tok-{k}" for k in kept]
-    said = [r.getMessage() for r in caplog.records]
+    said = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.mcp_gateway.live_bound"]
     assert len(said) == (3 if fabric else 0), said
     assert not any("tok-" in m for m in said), "no bearer token is logged"
     gw._AGENT_BINDINGS.clear()
