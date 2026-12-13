@@ -286,14 +286,15 @@ function layoutTop(el: HTMLElement): number {
  * the row down after the first scroll took its aim, leaving it below the fold.
  * The poll re-centers only when the row's layout position moves, stops once it
  * holds still (or at the poll's backstop), and gives way at once to the
- * reader's own scrolling. Returns a cancel.
+ * reader's own scrolling. Returns a cancel. `smooth: false` makes the first
+ * scroll a jump too, for a person who asked for reduced motion.
  */
 export function centerWhileSettling(
   el: HTMLElement,
-  clock: { raf?: (cb: () => void) => number; caf?: (id: number) => void; now?: () => number } = {},
+  clock: { raf?: (cb: () => void) => number; caf?: (id: number) => void; now?: () => number; smooth?: boolean } = {},
 ): () => void {
-  const { raf = nextFrame, caf = dropFrame, now } = clock
-  el.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  const { raf = nextFrame, caf = dropFrame, now, smooth = true } = clock
+  el.scrollIntoView({ block: 'center', behavior: smooth ? 'smooth' : 'auto' })
   let aimed = layoutTop(el)
   let detach: () => void = () => {}
   // The poll does not cancel its own next frame, so an ended settle drops it

@@ -84,7 +84,6 @@ if TYPE_CHECKING:
         COMPACT_FRESH_SESSION_NOTICE,
         COMPACT_REPLAY_PENDING_NOTICE,
     )
-    from kiro_crew.dashboard.chat_turn.regenerate_swap import note_regenerate_reply
     from kiro_crew.dashboard.chat_turn.segment_flush import (
         _append_command_reply,
         _cleared_segment_text,
@@ -560,14 +559,7 @@ def _refuse_blocked_slash(turn) -> None:
     )
     # Recorded like every command answer: a Regenerate of this command
     # replaces its previous reply with this row (``regenerate_swap``).
-    note_regenerate_reply(
-        slot,
-        slot.append(
-            "assistant",
-            f"Warning: `{first_word}` is not available in the dashboard.",
-            "msg msg-a",
-        ),
-    )
+    _append_command_reply(slot, f"Warning: `{first_word}` is not available in the dashboard.")
     state.push_slots_update()
 
 
@@ -875,14 +867,10 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
         except Exception:
             prompts = []
         if not prompts:
-            note_regenerate_reply(
+            _append_command_reply(
                 slot,
-                slot.append(
-                    "assistant",
-                    "No prompts found. Create prompts in `~/.kiro/prompts/` "
-                    "(or `~/.kiro/crew/prompts/`).",
-                    "msg msg-a",
-                ),
+                "No prompts found. Create prompts in `~/.kiro/prompts/` "
+                "(or `~/.kiro/crew/prompts/`).",
             )
             sel().log_tool_invocation(
                 session_key="",
@@ -1006,14 +994,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
             # ``ACP_BACKENDS_COMPACT``, and this is the dashboard, where a wrong
             # claim is most visible. The markdown register matches what that
             # helper emits.
-            note_regenerate_reply(
-                slot,
-                slot.append(
-                    "assistant",
-                    compact_unsupported_reply(_compact_unsupported),
-                    "msg msg-a",
-                ),
-            )
+            _append_command_reply(slot, compact_unsupported_reply(_compact_unsupported))
             state.push_slots_update()
             return _Flow.END
 

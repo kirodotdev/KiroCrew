@@ -48,9 +48,11 @@ import logging
 import threading
 import time
 from collections import OrderedDict
+from datetime import datetime
 from typing import Callable
 
 from kiro_crew import irq, ledger_wake, work_ledger, work_preview
+from kiro_crew.probes import ledger_floor_check
 from kiro_crew.session_ledger_layout import ledger_key
 from kiro_crew.work_vocab import (
     WORK_BLOCKED_REASONS,
@@ -1057,3 +1059,104 @@ def person_wait_asked(conductor_key: str) -> bool:
     except Exception:  # noqa: BLE001 - a read fault must not hold the patrol
         logger.debug("work-ledger probe: ask read failed for %s", conductor_key)
         return False
+
+
+def floor_facts(
+    conductor_key: str,
+    *,
+    ledger_idle: bool,
+    running: Callable[[str], bool],
+    closed: Callable[[str], bool],
+    looping: Callable[[str], bool],
+    held: Callable[[str], bool],
+    failing: Callable[[str], bool],
+    now: datetime | None = None,
+) -> ledger_floor_check.FloorFacts:
+    """*conductor_key*'s open items as quiet-floor check facts. BLOCKING; never raises.
+
+    The input of :func:`kiro_crew.probes.ledger_floor_check.decide`. A read it cannot
+    complete answers ``FloorFacts(error=...)``, so the floor turn is spent.
+    """
+    try:
+        return _floor_facts(
+            conductor_key,
+            ledger_idle=ledger_idle,
+            running=running,
+            closed=closed,
+            looping=looping,
+            held=held,
+            failing=failing,
+            now=now or datetime.now().astimezone(),
+        )
+    except Exception as exc:  # noqa: BLE001 - a read fault must spend the turn
+        logger.debug("work-ledger probe: floor facts failed for %s", conductor_key, exc_info=True)
+        return ledger_floor_check.FloorFacts(
+            conductor_key, ledger_idle, error=f"read failed: {type(exc).__name__}"
+        )
+
+
+def _floor_facts(
+    conductor_key: str,
+    *,
+    ledger_idle: bool,
+    running: Callable[[str], bool],
+    closed: Callable[[str], bool],
+    looping: Callable[[str], bool],
+    held: Callable[[str], bool],
+    failing: Callable[[str], bool],
+    now: datetime,
+) -> ledger_floor_check.FloorFacts:
+    if not conductor_key or work_ledger.read_conductor(conductor_key) is None:
+        return ledger_floor_check.FloorFacts(conductor_key, ledger_idle, error="no readable ledger")
+    items = work_ledger.list_work_items(conductor_key)
+    stored = sum(1 for _ in work_ledger.items_dir(conductor_key).glob("it_*.json"))
+    if stored > len(items):
+        # ``list_work_items`` skips a torn file; the item it hid may be the stalled one.
+        return ledger_floor_check.FloorFacts(
+            conductor_key, ledger_idle, error="an item file is unreadable"
+        )
+    conductor_alive = not closed(conductor_key)
+    facts: list[ledger_floor_check.ItemFacts] = []
+    for item in items:
+        if item.is_terminal:
+            continue
+        is_running, is_closed, is_looping, is_held = work_ledger.item_liveness(
+            conductor_key, item, running=running, closed=closed, looping=looping, held=held
+        )
+        # Same exemption as the probe's stall wake: an open ``ask`` waits on a person.
+        waits_on_person = bool(item.ask) and not is_closed
+        created = work_ledger.parse_stamp(item.created_at) if item.created_at else None
+        facts.append(
+            ledger_floor_check.ItemFacts(
+                item_id=item.item_id,
+                status=item.status,
+                verdict=item.verdict,
+                worker_owns_move=work_ledger._worker_owns_next_move(item),
+                stale=not waits_on_person
+                and work_ledger.is_stale(
+                    item,
+                    worker_running=is_running,
+                    worker_closed=is_closed,
+                    worker_looping=is_looping,
+                    worker_loop_held=is_held,
+                    now=now,
+                ),
+                orphaned=work_ledger.is_orphaned(item, conductor_slot_exists=conductor_alive),
+                pending_overdue=work_ledger.is_pending_overdue(item, now=now),
+                report_undelivered=work_ledger.read_undelivered(conductor_key, item) is not None,
+                budget_secs=ledger_floor_check.budget_secs(item.decision),
+                elapsed_secs=(now - created).total_seconds() if created is not None else None,
+                worker_running=is_running,
+                worker_closed=is_closed,
+                worker_looping=is_looping,
+                worker_loop_held=is_held,
+                # A remote worker's loops live on its peer; ``item_liveness`` already
+                # answers it as not looping, so this cannot make it quieter.
+                worker_loop_failing=(
+                    False
+                    if item.worker_instance_id
+                    else bool(failing(item.worker_session_key or ""))
+                ),
+            )
+        )
+    return ledger_floor_check.FloorFacts(conductor_key, ledger_idle, tuple(facts))

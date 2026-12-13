@@ -1316,6 +1316,12 @@ The `claude_code` seam's `cc_model` (`_BACKGROUND_CC_MODEL` in `agent_parts/spec
 allowed concrete fallback, because that backend cannot resolve `"auto"`. Keep it off
 the default path.
 
+`EVAL_CREW_MODEL` / `EVAL_CLAUDE_MODEL` in `model_registry.py` are benchmark pins,
+not fallbacks: `kirocrew eval run --suite tasks` measures every arm on one stated
+model on purpose, so it pins that model unless `--crew-model` / `--claude-model` name
+another, and refuses `auto` (a run on an alias says nothing about which model ran).
+No product path reads them.
+
 ## The gate
 
 `code-review.yml` fails on a newly added hardcoded model literal assigned as a value

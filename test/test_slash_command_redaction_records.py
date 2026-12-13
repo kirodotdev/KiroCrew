@@ -17,11 +17,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from chat_test_helpers import _make_state
 from prompts_helpers import _isolate_home  # noqa: F401
 from prompts_helpers import _ss
 from redaction_structured_cases import github_classic
 
 import kiro_crew.dashboard.chat_runner as chat_runner
+from kiro_crew.dashboard.state import _ChatSlot
 
 # Built at runtime so no literal token shape sits in the source; its checksum is
 # valid, so the credential pass redacts it.
@@ -193,9 +195,27 @@ def test_prompts_get_failure_redacts_and_records_the_echoed_name(
     _assert_credential_explained(row)
 
 
-def test_a_clean_command_reply_carries_no_meta() -> None:
+def test_a_clean_command_reply_carries_only_the_local_command_mark() -> None:
     slot = _Slot()
 
     chat_runner._append_command_reply(slot, "No saved workflows yet.")
 
-    assert _reply(slot)["meta"] is None
+    assert _reply(slot)["meta"] == {"localCommand": True}
+
+
+def test_a_command_reply_is_marked_local_and_a_model_reply_is_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    listing = [{"source": "local", "fullName": "deploy", "description": "ships it"}]
+    monkeypatch.setattr(chat_runner, "_list_aim_prompts", lambda _p: listing)
+    command = _run_prompts(monkeypatch, "/prompts")
+    state = _make_state(tmp_path)
+    slot = _ChatSlot(key="dashboard:chat-1")
+    state._slots[slot.key] = slot
+
+    chat_runner._flush_segment(state, slot, "The answer is 42.", broadcast=False)
+
+    assert command["meta"]["localCommand"] is True
+    model = [m for m in slot.messages if m.get("role") == "assistant"]
+    assert len(model) == 1
+    assert "localCommand" not in (model[0].get("meta") or {})

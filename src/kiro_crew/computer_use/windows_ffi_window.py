@@ -4,8 +4,8 @@
 runs under; the per-window reads (title, class, pid, root, bounds, liveness, on-screen and
 minimized state, the layered style, :func:`window_render_scale`); the responsiveness
 probe :func:`window_responds`; :func:`quantize_point`,
-the one rounding the hit test and the click share; :func:`root_window_at_point`; and
-:func:`window_list`.
+the one rounding the hit test and the click share; :func:`root_window_at_point` and
+:func:`root_window_beneath`; and :func:`window_list`.
 
 :mod:`kiro_crew.computer_use.windows_ffi` stays the import path and the patch surface for
 every name defined here.
@@ -481,6 +481,43 @@ def root_window_at_point(x: float, y: float) -> int:
         if not hwnd:
             return 0
         return int(libs["user32"].GetAncestor(ctypes.c_void_p(hwnd), GA_ROOT) or hwnd)
+
+
+#: ``GetWindow``'s step to the next window down the z-order.
+GW_HWNDNEXT = 2
+#: How many windows :func:`root_window_beneath` steps past before it gives up. The
+#: cursor sits directly above the window it is drawn for, so the walk is one step in
+#: practice; the bound only keeps a z-order that churns under it from looping.
+_WINDOW_BENEATH_MAX_STEPS = 4096
+
+
+def root_window_beneath(hwnd: int, x: float, y: float) -> int:
+    """The window directly below *hwnd* at the screen point, or 0.
+
+    For the one case where :func:`root_window_at_point` names the agent cursor's own
+    window: the answer is then what the point would name without it. Steps down the
+    z-order from *hwnd* and returns the first live, on-screen top-level window whose
+    rect holds the point. 0 when none does within :data:`_WINDOW_BENEATH_MAX_STEPS`,
+    which every caller treats as "not the target". Inside :func:`dpi_awareness_scope`,
+    like the hit test it stands in for.
+    """
+    libs = _libraries()
+    with dpi_awareness_scope():
+        px, py = quantize_point(x, y)
+        current = int(hwnd)
+        for _ in range(_WINDOW_BENEATH_MAX_STEPS):
+            current = int(libs["user32"].GetWindow(ctypes.c_void_p(current), GW_HWNDNEXT) or 0)
+            if not current:
+                return 0
+            if not window_is_live(current) or not window_is_on_screen(current):
+                continue
+            bounds = window_bounds(current)
+            if bounds is None:
+                continue
+            left, top, width, height = bounds
+            if left <= px < left + width and top <= py < top + height:
+                return current
+        return 0
 
 
 def window_list() -> list[WindowInfo]:

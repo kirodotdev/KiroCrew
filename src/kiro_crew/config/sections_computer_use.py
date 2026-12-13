@@ -81,8 +81,8 @@ class ComputerUseConfig:
         metadata=_meta(
             "Cursor Motion",
             "Draw a visible cursor gliding to each target before a real-pointer "
-            "click, so the operator can see what the agent is doing. macOS only; "
-            "purely visual and never a permit — the drawn cursor is not the pointer, "
-            "and turning this on grants no new capability.",
+            "click, so the operator can see what the agent is doing. macOS and "
+            "Windows; purely visual and never a permit: the drawn cursor is not the "
+            "pointer, and turning this on grants no new capability.",
         ),
     )

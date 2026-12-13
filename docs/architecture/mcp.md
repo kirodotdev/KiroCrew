@@ -119,9 +119,32 @@ Onto that base:
    already runs (the discovery module's `_commands_diverged`, which reads the
    entry's resolved `/…/bin/npx` as the source's bare `npx`) keeps the resolved
    command and hands over its `args` and `env`, so a variable added later reaches
-   the server. A source that switched programs has its command written too, and
-   the unit it replaced becomes the LAST resolution candidate: a new command that
-   does not resolve on this host keeps the old command with its own `args`/`env`
+   the server. A bare command whose source declares another `env.PATH` than the
+   one the entry was resolved on, or no longer declares a string one
+   (`_search_path_moved`, which reads the PATH as `_envs_agree` does), is
+   resolved again, because that PATH chose the file. The compared PATH is the one
+   the rebuild emits (`env.spec_env_path`): the declared entries followed by the
+   gateway part (`env.gateway_spec_path`, this process's PATH plus the well-known
+   directories, fixed for a running gateway's life). Install's search path
+   (`env.mcp_search_path`) ends with that same gateway part, so a change to the
+   gateway's PATH alone is followed at the next rebuild. A change to the
+   contributed directories (`mcp.extra_path_dirs`) alone is not, since the
+   emitted PATH does not carry them (a known limit). An entry on the PATH another
+   scope's declaration of the server writes is not moved, because it came from
+   that scope's fallback, unless the source's own search path finds another file
+   for the name. A resolved-again entry's candidate straight after
+   the merged winner, ahead of the other scopes' declarations, is the old command
+   with the NEW `args`/`env`, so a PATH that lacks the program keeps the server
+   running with the edit applied and logs the warning below once. A crew-store
+   entry with no `command` (not an edition-supplied name) lays its `args` over that
+   candidate; one with an `env` replaces the declared PATH, so the entry keeps its
+   command and the candidate is dropped (`mcp_pin.overlay_store`), as on main. Once that
+   fallback is written, a program installed into the new PATH later keeps the old
+   command (a known limit), as does an edit away from a PATH a lower scope also
+   declares. A server that never declared a string `env.PATH` in any scope is
+   not affected. A source that switched programs has its command written too,
+   and the unit it replaced becomes the LAST resolution candidate: a new command
+   that does not resolve on this host keeps the old command with its own `args`/`env`
    and logs a warning, instead of dropping the server. Two kinds of entry are not
    switched: one carrying a provenance record (an agent-only declaration), and one
    whose command the `~/.kiro/crew/mcp.json` store declares, which step 4 writes as

@@ -128,15 +128,19 @@ def _stop_pressed(turn) -> bool:
 
 
 def _record_withheld_person_authority(turn, row: Any) -> None:
-    """Mark *row* when this, its first run, has no person's authority over directives.
+    """Mark *row* when this, its first run, is not a turn the person sent here.
 
     Regenerate re-runs the row later from a request that says nothing about who
-    sent it, and the row's other marks do not name every producer that has no such
-    authority (an app's one-message request, a peer session's send, an App SDK send,
-    a queue card a restart handed back). So the run records it on the row. A
-    Regenerate's own run never does: it is not the row's first run.
+    sent it, and the row's other marks do not name every producer whose turn is not
+    the person's (an app's one-message request, a peer session's send, an App SDK
+    send, a queue card a restart handed back, a message typed in a linked channel,
+    which runs narrowed as the channel's turn whoever typed it). So the run records
+    it on the row, and the Regenerate never runs it as the person's own turn. A
+    Regenerate's own run never records it: it is not the row's first run.
     """
-    if not isinstance(row, dict) or turn.regenerate_hint or turn._directive_user_origin:
+    if not isinstance(row, dict) or turn.regenerate_hint:
+        return
+    if turn._directive_user_origin and not turn._directive_channel_origin:
         return
     meta = row.setdefault("meta", {})
     if meta.get(PERSON_AUTHORITY_WITHHELD_META_KEY) is not True:

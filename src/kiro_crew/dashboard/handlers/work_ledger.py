@@ -279,6 +279,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         unit_for_session_key,
     )
     from kiro_crew.dashboard import (  # noqa: F401
+        ready_worker,
         session_control,
         session_control_replay,
         session_managers,

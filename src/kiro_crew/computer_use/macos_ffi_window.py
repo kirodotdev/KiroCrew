@@ -2,10 +2,10 @@
 
 The on-screen window list (the package's one app and pid resolution), one window's
 identity read by id, whether this process has a GUI session at all and whether that
-session's screen is locked, a pid's executable path through ``proc_pidpath``, and the
-in-process capture of one window: the CoreGraphics image, the blank-frame check over
-its pixels, the ImageIO JPEG encode, the JPEG size check and the default spool
-directory.
+session's screen is locked, a pid's executable path through ``proc_pidpath``, the
+bounds of the display under a point, and the in-process capture of one window: the
+CoreGraphics image, the blank-frame check over its pixels, the ImageIO JPEG encode, the
+JPEG size check and the default spool directory.
 
 :mod:`kiro_crew.computer_use.macos_ffi` stays the import path and the patch surface for
 every name defined here.
@@ -29,6 +29,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CG_BOUNDS_W,
     CG_BOUNDS_X,
     CG_BOUNDS_Y,
+    CG_DISPLAYS_PER_POINT,
     CG_WINDOW_ALPHA,
     CG_WINDOW_BOUNDS,
     CG_WINDOW_LAYER,
@@ -40,6 +41,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     IO_KEY_MAX_PIXEL_SIZE,
     K_CF_NUMBER_DOUBLE,
     K_CF_NUMBER_SINT32,
+    K_CG_ERROR_SUCCESS,
     K_CG_NULL_WINDOW_ID,
     K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
     K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
@@ -228,6 +230,35 @@ def executable_path(pid: int) -> str:
     if written <= 0:
         return ""
     return buf.value.decode("utf-8", "replace")
+
+
+def display_bounds_at(x: float, y: float) -> "tuple[float, float, float, float] | None":
+    """``(left, top, width, height)`` of the display holding ``(x, y)``, or ``None``.
+
+    ``CGGetDisplaysWithPoint`` for the display id, then ``CGDisplayBounds`` for its rect,
+    in the same top-left global coordinates as the window list's bounds. ``None`` when
+    the call fails, when no display holds the point, or when the rect is empty. The
+    real-pointer guard refuses on ``None``: it needs this rect to identify the Dock's
+    backing window and to keep a click out of a display corner.
+    """
+    libs = _frameworks()
+    display = c_uint32(0)
+    count = c_uint32(0)
+    err = int(
+        libs.cg.CGGetDisplaysWithPoint(
+            CGPoint(float(x), float(y)),
+            CG_DISPLAYS_PER_POINT,
+            ctypes.byref(display),
+            ctypes.byref(count),
+        )
+    )
+    if err != K_CG_ERROR_SUCCESS or int(count.value) < 1:
+        return None
+    rect = libs.cg.CGDisplayBounds(int(display.value))
+    width, height = float(rect.size.width), float(rect.size.height)
+    if width <= 0.0 or height <= 0.0:
+        return None
+    return (float(rect.origin.x), float(rect.origin.y), width, height)
 
 
 # ── CoreGraphics + ImageIO: in-process window capture ──

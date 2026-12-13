@@ -4,8 +4,9 @@ The application element and its messaging timeout; attribute reads that check th
 ``CFTypeID`` before use and discharge the Create Rule (:func:`ax_owned_attr`); frames,
 parents, children and actions; the one timeout classifier (:func:`ax_timed_out`) and the
 action or write sent under its element's own timeout (:func:`ax_perform_bounded`,
-:func:`ax_set_true_bounded`); settable writes; process trust; and the AX-to-CoreGraphics
-window id.
+:func:`ax_set_true_bounded`); settable writes; process trust; the AX-to-CoreGraphics
+window id; and the system-wide hit test the real-pointer guard asks
+(:func:`ax_system_wide`, :func:`ax_element_at`).
 
 :mod:`kiro_crew.computer_use.macos_ffi` stays the import path and the patch surface for
 every name defined here. :func:`ax_perform_bounded` times its action on this module's
@@ -18,7 +19,8 @@ from __future__ import annotations
 import ctypes
 import time
 from contextlib import contextmanager
-from ctypes import c_bool, c_float, c_uint32, c_void_p
+from ctypes import c_bool, c_float, c_int32, c_uint32, c_void_p
+from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Sequence
 
 from kiro_crew.computer_use.macos_ffi_bind import (
@@ -42,7 +44,7 @@ from kiro_crew.computer_use.macos_ffi_cf import (
     cf_string_value,
     cf_true,
 )
-from kiro_crew.computer_use.types import AX_PARENT, AX_POSITION, AX_SIZE
+from kiro_crew.computer_use.types import AX_PARENT, AX_POSITION, AX_SIZE, AX_WINDOW
 
 # ── Accessibility helpers ──
 
@@ -606,3 +608,93 @@ def ax_window_id(window: Any) -> int:
     if int(getter(window, ctypes.byref(out))) != AX_ERR_SUCCESS:
         return 0
     return int(out.value)
+
+
+# ── The system-wide hit test, for the real-pointer guard ──
+
+
+@dataclass(frozen=True)
+class AXHit:
+    """What accessibility names at a screen point: the element's pid and its window.
+
+    ``window_id`` is the CoreGraphics id of the element's window. It is ``0`` when the
+    element belongs to a pid other than the one asked about (its window is not read),
+    when no window can be resolved for it, or when ``_AXUIElementGetWindow`` is
+    unavailable, and the guard refuses a grant on ``0``.
+    """
+
+    pid: int
+    window_id: int = 0
+
+
+@contextmanager
+def ax_system_wide() -> Iterator[c_void_p]:
+    """The system-wide ``AXUIElement``, released on exit. **Never given a timeout.**
+
+    ``AXUIElementCreateSystemWide`` is a Create-Rule call (+1), so the element is
+    released in ``finally``. No messaging timeout is set on it, deliberately:
+    ``AXUIElement.h`` makes a timeout set on the system-wide element the default for
+    every element in the process, so setting one here would change the timeout of
+    every snapshot read the gateway makes. A hit test therefore runs under the process
+    default, while each application element keeps the :data:`AX_MESSAGING_TIMEOUT_SECS`
+    that :func:`ax_app_element` sets on it.
+    """
+    libs = _frameworks()
+    elem = c_void_p(libs.ax.AXUIElementCreateSystemWide())
+    try:
+        yield elem
+    finally:
+        if elem:
+            libs.cf.CFRelease(elem)
+
+
+def ax_element_at(system_wide: Any, x: float, y: float, pid: int) -> "AXHit | None":
+    """What accessibility names at screen point ``(x, y)``, or ``None``.
+
+    ``AXUIElementCopyElementAtPosition`` on *system_wide* (from :func:`ax_system_wide`),
+    then ``AXUIElementGetPid`` on the element it copies out. ``None`` on any AX error
+    or a NULL element: the Dock's edge band answers ``kAXErrorNoValue``, and the guard
+    refuses on ``None``. The copied element is Create-Rule (+1) and is released here.
+
+    The element's window is read only when the element belongs to *pid*, so a point over
+    another app costs no further call into that app: its ``AXWindow`` attribute, which
+    must be an element, then :func:`ax_window_id`. An element without an ``AXWindow``
+    is asked for its own window id, which is what a window element answers.
+    """
+    if not system_wide:
+        return None
+    libs = _frameworks()
+    out = c_void_p()
+    err = int(
+        libs.ax.AXUIElementCopyElementAtPosition(
+            system_wide, c_float(float(x)), c_float(float(y)), ctypes.byref(out)
+        )
+    )
+    if err != AX_ERR_SUCCESS or not out.value:
+        return None
+    element = out.value
+    try:
+        owner = c_int32(0)
+        if int(libs.ax.AXUIElementGetPid(element, ctypes.byref(owner))) != AX_ERR_SUCCESS:
+            return None
+        hit_pid = int(owner.value)
+        if hit_pid != int(pid):
+            return AXHit(pid=hit_pid)
+        return AXHit(pid=hit_pid, window_id=_hit_window_id(element))
+    finally:
+        libs.cf.CFRelease(element)
+
+
+def _hit_window_id(element: Any) -> int:
+    """The CoreGraphics window id of a hit-tested *element*, or ``0``.
+
+    Its ``AXWindow`` when it has one, type-checked as an element before it is used; a
+    value of any other type answers ``0`` rather than being handed to
+    ``_AXUIElementGetWindow``. Without an ``AXWindow``, the element's own id.
+    """
+    with ax_owned_attr(element, AX_WINDOW) as (window, err):
+        if err == AX_ERR_SUCCESS and window:
+            if not cf_is(window, type_ids().ax_element):
+                return 0
+            return ax_window_id(window)
+    return ax_window_id(element)

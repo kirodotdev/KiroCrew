@@ -438,6 +438,7 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `grant_paused` | The grant is paused by the user, by the gateway's monitor, or because the app lost an entitlement. It is 403 and not 429: waiting does not help, and SDKs retry 429 by themselves |
 | 403 | `permission_error` | `use_responses_api` | A delegated credential called `/v1/chat/completions` |
 | 403 | `permission_error` | `comment_limit_reached` | The artifact holds the most comments it can, and none of the app's own comments can make room. Not 409 or 429: waiting does not help |
+| 403 | `permission_error` | `artifact_limit_reached` | Proposed, 2026-12-13: on `POST /v1/crew/artifacts`, the app's grant keeps 1,000 artifacts. A delete makes room. Not 429: waiting does not help |
 | 403 | `permission_error` | `conversation_limit_reached` | On `POST /v1/conversations`: the app's grant keeps 1,000 conversations with no turn in them. A turn in one or a delete makes room. Not 429: waiting does not help |
 | 404 | `not_found_error` | `not_found`, `model_not_found` | Missing, or the caller may not know it exists |
 | 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again |

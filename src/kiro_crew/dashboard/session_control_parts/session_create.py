@@ -40,6 +40,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
 )
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create, has_create_budget
+from kiro_crew.dashboard.ready_worker import edge_waits_for_take
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
     SessionControlError,
@@ -1507,7 +1508,8 @@ async def create_session(
         async def _edge_then_birth(metadata: dict[str, Any]) -> bool:
             async def _both() -> bool:
                 await drained_to_thread(_check_birth)
-                landed = await _record_spawn(caller_key, slot)
+                # A ready worker's edge is written when a create takes it (``ready_worker.take``).
+                landed = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
                 edge_landed.append(landed)
                 await drained_to_thread(_persist_birth, metadata)
                 return landed

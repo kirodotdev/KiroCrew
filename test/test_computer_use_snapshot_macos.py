@@ -53,6 +53,7 @@ import sys
 # Reuse the harness rather than forking a second set of fakes: a divergent copy
 # would drift from the real symbol table and quietly stop proving anything.
 import pytest
+from computer_use_point_guard_helpers import point_facts_fixture  # noqa: F401 -- by name
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
     _req,
@@ -1121,11 +1122,23 @@ class TestMacOSPointerPaths:
         window (that is what stops an allowed app plus coordinates over a denied one
         from clicking the denied one). These cases are about the DELIVERY mechanics —
         warp-before-post, which post symbol is reached — so ownership is granted
-        here; the refusal itself is pinned in ``TestReviewerFoundRegressions``.
+        here; the refusal itself is pinned in ``TestReviewerFoundRegressions``. The
+        app-scoped routes are held to the window's rect, which is staged around every
+        point used here with no other window above it, and to a toolkit that takes a
+        background point (this one does); those refusals are pinned in their own modules.
         """
-        from kiro_crew.computer_use import apps_macos
+        from kiro_crew.computer_use import apps_macos, pointer_toolkit_macos
 
-        _floor_monkeypatch.setattr(apps_macos, "pid_owns_point", lambda pid, x, y: True)
+        _floor_monkeypatch.setattr(
+            apps_macos, "point_verdict", lambda *_: apps_macos.PointVerdict(True)
+        )
+        _floor_monkeypatch.setattr(
+            apps_macos, "window_bounds", lambda *_: (0.0, 0.0, 4000.0, 4000.0)
+        )
+        _floor_monkeypatch.setattr(
+            apps_macos, "window_above_target", lambda *_: apps_macos.PointVerdict(True)
+        )
+        _floor_monkeypatch.setattr(pointer_toolkit_macos, "pointer_toolkit", lambda *_: None)
 
     def _events(self, fakes: _Fakes) -> list[tuple]:
         return [a for (n, a) in fakes.cg.calls if n == "CGEventCreateMouseEvent"]
@@ -1600,17 +1613,18 @@ class TestReviewerFoundRegressions:
         from kiro_crew.computer_use import apps_macos, macos_driver
         from kiro_crew.computer_use.types import ClickRequest
 
-        monkeypatch.setattr(apps_macos, "pid_owns_point", lambda pid, x, y: False)
+        refused = apps_macos.PointVerdict(False, "a mouse button is held", (10.0, 10.0))
+        monkeypatch.setattr(apps_macos, "point_verdict", lambda pid, points, window_id: refused)
         result = macos_driver.MacOSBackend().click(
             _APP,
             None,
             ClickRequest(point=(10.0, 10.0), method="global", button="left", count=1),
         )
         assert result.ok is False
-        assert "not inside" in result.text
+        assert "not confirmed to reach the 'Fixture' window; a mouse button is held," in result.text
         assert "app_post" in result.text  # names the recovery
 
-    def test_point_ownership_takes_the_TOPMOST_window(self, fakes: _Fakes, monkeypatch):
+    def test_point_ownership_takes_the_TOPMOST_window(self, fakes, monkeypatch, point_facts):
         """ "Any window of mine contains it" would permit a click on an overlapper."""
         from kiro_crew.computer_use import apps_macos
 
@@ -1634,11 +1648,11 @@ class TestReviewerFoundRegressions:
         # Window-list order IS front-to-back z-order.
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [front, behind])
         # The point is inside BOTH rects; the front window belongs to someone else.
-        assert apps_macos.pid_owns_point(mine, 50.0, 50.0) is False
-        assert apps_macos.pid_owns_point(theirs, 50.0, 50.0) is True
+        assert apps_macos.point_verdict(mine, [(50.0, 50.0)]).granted is False
+        assert apps_macos.point_verdict(theirs, [(50.0, 50.0)]).granted is True
 
     def test_point_ownership_fails_closed_when_bounds_are_unreadable(
-        self, fakes: _Fakes, monkeypatch
+        self, fakes: _Fakes, monkeypatch, point_facts
     ):
         from kiro_crew.computer_use import apps_macos
 
@@ -1651,13 +1665,14 @@ class TestReviewerFoundRegressions:
             bounds=None,
         )
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [unreadable])
-        assert apps_macos.pid_owns_point(4242, 10.0, 10.0) is False
+        assert apps_macos.point_verdict(4242, [(10.0, 10.0)]).granted is False
 
 
+@pytest.mark.usefixtures("point_facts")
 class TestOverlayWindowsBlockPointerClicks:
     """A non-normal window over the target must REFUSE, not be skipped.
 
-    If ``pid_owns_point`` skipped non-layer-0 entries, a notification banner or an
+    If ``point_verdict`` skipped non-layer-0 entries, a notification banner or an
     open menu sitting on top of the authorized app would be ignored and the app
     UNDERNEATH would grant permission — for a click the overlay actually swallows.
 
@@ -1685,7 +1700,7 @@ class TestOverlayWindowsBlockPointerClicks:
             bounds=(0.0, 0.0, 100.0, 100.0),
         )
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [banner, mine])
-        assert apps_macos.pid_owns_point(4242, 50.0, 50.0) is False
+        assert apps_macos.point_verdict(4242, [(50.0, 50.0)]).granted is False
 
     def test_the_same_app_still_owns_an_uncovered_point(self, fakes: _Fakes, monkeypatch):
         """The inverse, so the rule cannot refuse everything."""
@@ -1709,7 +1724,7 @@ class TestOverlayWindowsBlockPointerClicks:
         )
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [banner, mine])
         # Outside the banner, inside my window.
-        assert apps_macos.pid_owns_point(4242, 120.0, 120.0) is True
+        assert apps_macos.point_verdict(4242, [(120.0, 120.0)]).granted is True
 
     def test_an_unplaceable_window_refuses_rather_than_looking_past_it(
         self, fakes: _Fakes, monkeypatch
@@ -1734,4 +1749,4 @@ class TestOverlayWindowsBlockPointerClicks:
             bounds=(0.0, 0.0, 200.0, 200.0),
         )
         monkeypatch.setattr(macos_ffi, "window_list", lambda: [unknown, mine])
-        assert apps_macos.pid_owns_point(4242, 50.0, 50.0) is False
+        assert apps_macos.point_verdict(4242, [(50.0, 50.0)]).granted is False

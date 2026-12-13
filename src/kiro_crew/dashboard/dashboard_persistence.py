@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.dashboard import slot_window_release
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.slot_registry import SlotRegistry, TakeoverBasis
 
 AtomicWriter = Callable[..., None]
@@ -425,6 +426,7 @@ class DashboardPersistenceCoordinator:
         """The body of :meth:`_persist_open_slots`, with its lock already held."""
         try:
             path = self._config_dir_provider() / "open_slots.json"
+            ready = unlisted_ready_workers(owner)
             # Incognito, temporary, and future non-persistent modes must never
             # be resurrected by a later gateway process.
             keys = [
@@ -436,6 +438,8 @@ class DashboardPersistenceCoordinator:
                 # resurrect a half-hydrated slot. Its constructor adds it on the
                 # normal flush once construction ends.
                 and name not in getattr(owner, "_slots_under_construction", ())
+                # An untaken ready worker is no tab yet: a restart does not reopen it.
+                and name not in ready
             ]
             # A transient read failure during restore must not let the next
             # live-slot snapshot erase the unread key permanently. The restore

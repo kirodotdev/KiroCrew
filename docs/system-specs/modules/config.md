@@ -4217,7 +4217,7 @@ class ComputerUseConfig:          # config/sections_computer_use.py
     attach_screenshot: bool = True      # default for the `screenshot` tool param
     screenshot_max_px: int = 1280       # longest-edge downscale (NOT browse's 1920 — the tree is the primary channel)
     screenshot_jpeg_quality: int = 55   # JPEG quality (NOT browse's 70); 1280/q55 measured at ~8.3K tokens vs 41K for a raw PNG
-    cursor_motion: bool = False         # macOS-only cosmetic overlay; draws a fake cursor and grants no capability
+    cursor_motion: bool = False         # macOS and Windows cosmetic overlay; draws a fake cursor and grants no capability
 
 @dataclass
 class AwsConfig:

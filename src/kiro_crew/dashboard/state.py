@@ -247,6 +247,7 @@ from kiro_crew.dashboard.state_parts.session_events import (  # noqa: E402,F401 
     _RESTART_MEMORY_TAIL,
     _SESSION_RECYCLED_NOTICE,
     _STUCK_TURN_NOTICE,
+    _displaying_slot,
     _record_crew_log_class,
     note_crew_log_class,
     stuck_turn_notice,

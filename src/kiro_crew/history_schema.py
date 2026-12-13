@@ -294,8 +294,8 @@ HUMAN_TURN_META_KEY = "human"
 
 #: ``meta`` key marking a row whose turn first ran WITHOUT the person's authority
 #: over session directives (an app's, a peer session's or a restored queue card's
-#: turn). Regenerate reads it instead of guessing that authority from the row's
-#: other marks. Only the literal ``True`` counts, and the mark is never written as
+#: turn), or narrowed as a linked channel's turn. Regenerate reads it instead of
+#: guessing that authority from the row's other marks. Only the literal ``True`` counts, and the mark is never written as
 #: ``False``: a planted one can only take that authority away from a row.
 PERSON_AUTHORITY_WITHHELD_META_KEY = "personAuthorityWithheld"
 

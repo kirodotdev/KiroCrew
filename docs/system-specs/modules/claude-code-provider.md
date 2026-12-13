@@ -1010,6 +1010,20 @@ seed a sharer or a user edit kept included), or a link in its place stays. A sib
 session whose seed create finds the folder removed in that window makes it again, as
 its own, and retries the create.
 
+A folder the seed write creates also gets a `.gitignore` holding
+`/settings.local.json` and `/.gitignore` (`client_claude_seed.SEED_FOLDER_IGNORE_BYTES`),
+written exclusively and never through a link, so a session run in a checkout leaves
+`git status` as it was while its seed is there. A test run's checkout-change guard,
+which fails on a path that appears or goes during the run, therefore does not trip
+when a Claude Code session in that checkout starts, resumes or ends. Anything a
+person adds to the folder stays listed. A folder that was already there gets no
+ignore file. Teardown removes the ignore file only when it is the folder's last entry
+and still holds those bytes, then removes the folder; if something lands in the
+folder in between, the ignore file is written again. The seed stays in the work dir
+because claude-agent-acp picks a session's starting permission mode and model from
+the settings files it reads there (user, project, local, managed), and the SDK's
+`settings` option, the flag tier, is not among them.
+
 That transaction runs from `shutdown`, and not every provider is torn down through
 `shutdown`. A provider the session layer abandons — a start that was cancelled or
 refused after the spawn, a warm-pool claim that failed, a `shutdown` that hung past

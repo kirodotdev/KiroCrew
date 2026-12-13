@@ -26,7 +26,8 @@ on this module's globals from the ``kiro_crew.agent_parts`` owners (see that pac
 what stays here). The rest is forwarded to owners in ``kiro_crew.agent_materialization``:
 hook normalization (``kiro_hooks``), the managed-server policy (``managed_mcp``),
 server keys and tool aliases (``mcp_aliases``), the governance ceiling
-(``auto_approve``), MCP source projection (``mcp_sources``), the locked
+(``auto_approve``), MCP source projection (``mcp_sources``, with a moved PATH's
+fallback in ``mcp_pin``), the locked
 default-spec write (``default_spec_commit``), fork refresh (``fork_refresh``) and
 the derived agents (``service_agents``, ``conductor_agents``, ``worker_agent``,
 ``guide_platform``) and the first crewmate (``first_crewmate``).
@@ -478,6 +479,12 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _set_tool_aliases,
         mcp_server_alias,
         purge_deleted_proxy_from_config,
+    )
+    from kiro_crew.agent_materialization.mcp_pin import (  # noqa: F401
+        UNIT_KEYS,
+        Pin,
+        overlay_store,
+        pin_unit,
     )
     from kiro_crew.agent_materialization.mcp_sources import (  # noqa: F401
         _SOURCE_OWNED_MCP_KEYS,
@@ -1099,6 +1106,12 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
     "kiro_crew.agent_materialization.skill_resources": (
         "prompt_skill_uris",
         "map_prompt_skills",
+    ),
+    "kiro_crew.agent_materialization.mcp_pin": (
+        "UNIT_KEYS",
+        "Pin",
+        "pin_unit",
+        "overlay_store",
     ),
     "kiro_crew.agent_materialization.mcp_sources": (
         "_extra_mcp_scope_globals",
@@ -1726,6 +1739,7 @@ from kiro_crew.agent_materialization import (  # noqa: E402, F401 -- the owners 
     kiro_hooks,
     managed_mcp,
     mcp_aliases,
+    mcp_pin,
     mcp_sources,
     service_agents,
     shared_template_view,

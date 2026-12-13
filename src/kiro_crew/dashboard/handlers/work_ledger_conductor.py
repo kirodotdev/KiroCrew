@@ -28,6 +28,7 @@ from kiro_crew.constants import env_file_display
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log.errors import CrewLogError
 from kiro_crew.dashboard import (
+    ready_worker,
     session_control,
     session_control_replay,
     session_managers,
@@ -689,6 +690,9 @@ async def _work_ledger_record(request: web.Request) -> web.Response:
         await _close_remote_item(state, key, str(cleaned["item_id"]), request)
         if close_worker and action == "close":
             resp = await _close_worker_chat(state, key, str(cleaned["item_id"]), resp)
+    if action == "goal" and resp.status == 200 and not _code_channel_caller(request):
+        # A dispatch follows a goal: its worker's session starts now, in the background.
+        await ready_worker.open_after_goal(request, state)
     return resp
 
 

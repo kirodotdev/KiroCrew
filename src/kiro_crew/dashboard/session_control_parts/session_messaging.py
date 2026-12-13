@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
 from kiro_crew.dashboard import deferred_steer, session_managers
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound, start_queue_persist
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.relay_archive import (
     RELAY_ARCHIVE_CODE,
     RELAY_ARCHIVE_ERROR,
@@ -1096,6 +1097,8 @@ def broadcast_audience(state: "DashboardState", caller_key: str) -> list[str]:
         key
         for key, slot in list(state._slots.items())
         if key != caller_key and session_managers.holder(slot) == caller_key
+        # An untaken ready worker is no worker yet: a broadcast must not start it.
+        and key not in unlisted_ready_workers(state)
     ]
     return sorted(out)
 
