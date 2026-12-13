@@ -11395,7 +11395,13 @@ the per-hook `name`, `description` and `timeout`. Crew's own conversion
 (`agent_sdk/spec_hooks._from_documents`) gives a `PreCompact`, `PostCompact` or
 `SubagentStop` document no number and leaves it out of `with_stable_names`, so the other
 documents' `<agent>/<Event>/<n>` and `<agent>/<Event>/<name>` policy names are the ones they
-would have without it. A document's own `name` rides on the
+would have without it. A standalone hook file's conversion (`hook_file=True`, from
+`hook_file_conversion.convert_hook_file`) also admits a `PreToolUse`/`PostToolUse` matcher
+`_regex_matcher_ok` reads as a regex; `hook_file_conversion.numbered_documents` numbers and
+names every other document first, exactly as without it, and a regex-only document keeps its
+own name only when no numbered document has it. `capped_in_file_order` fills both directory
+readers' `_MAX_SPEC_HOOKS` with every file's other hooks first and keeps file order, each
+file's regex hooks last within it. A document's own `name` rides on the
 in-memory `ScriptHook.spec_name` (never saved, like `spec_origin`) when
 `hook_event_governance.with_stable_names` lets it name the hook in a policy's
 `hooks` list too (governance.md). `enabled: false` and

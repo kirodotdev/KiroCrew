@@ -142,6 +142,14 @@ def _fresh_orphan_scan_skip_warning(_floor_monkeypatch):
 
 
 @per_test_guard
+def _forget_hook_tool_regex_answers():
+    """No regex tool-matcher answer an earlier test kept (``kiro_crew.hooks._tool_regex_cache``)."""
+    cache = getattr(sys.modules.get("kiro_crew.hooks"), "_tool_regex_cache", None)
+    if cache is not None:
+        cache.clear()
+
+
+@per_test_guard
 def _fresh_harness_floor_warnings():
     """Clear the bad ``agent.harness_sandbox`` warn-once set before and after each test.
 

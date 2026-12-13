@@ -1189,6 +1189,7 @@ async def _fire(
             extra_hooks=turn._spec_hooks,
             extra_hooks_cwd=turn._spec_hooks_cwd,
             extra_hooks_tool_names=_spec_tool_names,
+            extra_hooks_tool_id=tool_id or None,
             tool_match_names=_match_names,
             acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
             session_model=_model,
