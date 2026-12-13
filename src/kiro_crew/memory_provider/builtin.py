@@ -820,7 +820,12 @@ class BuiltinMemoryProvider(BlockingProvider):
         return WriteResult("deduped")
 
     def blocking_revisions(self, scope: ProviderScope, item_id: str) -> list[Revision]:
-        """The row's history from ``memory_revisions``, newest first (at most 200)."""
+        """The row's history from ``memory_revisions``, newest first (at most 200).
+
+        Accepted changes only: a ``conflict`` row is a proposal awaiting review (an
+        inferred forget, or an automated update the store did not apply), not a change
+        the row took.
+        """
         if item_id.startswith((_LESSON_PREFIX, _FACT_PREFIX)) and not item_id.startswith(
             _JSONL_PREFIX
         ):
@@ -834,7 +839,7 @@ class BuiltinMemoryProvider(BlockingProvider):
             with vectors._db_lock:
                 rows = vectors.db.execute(
                     "SELECT revision, operation, source, created_at FROM memory_revisions "
-                    "WHERE record_id = ? ORDER BY id DESC LIMIT 200",
+                    "WHERE record_id = ? AND status = 'accepted' ORDER BY id DESC LIMIT 200",
                     (record_id,),
                 ).fetchall()
         except sqlite3.Error:

@@ -7792,8 +7792,9 @@ contract onto today's functions (lessons via `write_lesson` / `delete_lesson`, f
 with ids `lesson:<key>`, `lesson:jsonl.<n>` (Global V1's lessons file), `fact:<key>`,
 `episode:<id>`, `doc:preferences` / `doc:projects` (one `document` item per Global V1
 file) and `doc:history.<date>` (one `summary` per history day, `created_at` that day).
-`list` returns timestamps and provenance in reserved meta; `revisions` reads
-`memory_revisions`. A move writes a document into an empty file and refuses a different
+`list` returns timestamps and provenance in reserved meta; `revisions` reads the
+accepted rows of `memory_revisions` (a `conflict` row is a proposal awaiting review,
+not a change the item took). A move writes a document into an empty file and refuses a different
 one with `document_differs`; an explicit edit replaces it. A Memory V2 store lists no
 documents (its anchors are member documents). It does not keep timestamps or origins on
 write (`preserves_timestamps` and `keeps_origin` are false), and it refuses an item that
@@ -7902,7 +7903,7 @@ SQLite connection into `evalsets/<id>/source/` (a private V2 store through its m
 admission), reads it with Crew's own item converters and then deletes the copy (a
 build that fails deletes the whole `evalsets/<id>/`), drops (never masks) every item
 either redactor would change, and builds
-probes: P1 rare key terms, P3 knowledge update from `memory_revisions` (the old value timed by its own snapshot, the current one by its last update), P4 date windows
+probes: P1 rare key terms, P3 knowledge update from the accepted rows of `memory_revisions` (the old value timed by its own snapshot, the current one by its last update; a `conflict` proposal replaced nothing), P4 date windows
 with `as_of`, P5 lesson triggers from the lesson's session, P6 abstention, P7 forget,
 P8 precision, and P2 paraphrases only with `llm_probes`. The set is
 `kirocrew-evalset/1`, owner-only. Runs and eval sets live in
