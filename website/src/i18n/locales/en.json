@@ -120,7 +120,7 @@
     "chatEmbed": {
       "chat_message": "Chat message",
       "connection_lost": "Lost connection to this chat. Showing its last update.",
-      "draft_hold_refused": "Too many drafts are open. App messages may arrive in this chat while you type.",
+      "draft_hold_refused": "Send or clear a draft in another chat to keep app messages out of this one. Too many drafts are open.",
       "reconnect": "Reconnect",
       "send": "Send",
       "send_message": "Send message",

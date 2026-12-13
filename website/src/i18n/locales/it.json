@@ -449,7 +449,7 @@
       "server_refused_with_status": "Il server lo ha rifiutato (HTTP {{status}}): riprova tra un momento.",
       "chat_message": "Messaggio di chat",
       "connection_lost": "Connessione a questa chat persa. Viene mostrato l'ultimo aggiornamento.",
-      "draft_hold_refused": "Ci sono troppe bozze aperte. I messaggi delle app possono arrivare in questa chat mentre scrivi.",
+      "draft_hold_refused": "Invia o cancella una bozza in un'altra chat per tenere i messaggi delle app fuori da questa. Ci sono troppe bozze aperte.",
       "message": "Messaggio...",
       "reconnect": "Riconnetti",
       "send": "Invia",
