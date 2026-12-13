@@ -178,7 +178,7 @@ def test_an_entry_is_the_tool_name_and_a_stable_digest():
     (entry,) = _entries()
     name, digest = entry.split("@")
     assert name == "fake_app_note"
-    assert len(digest) == 12 and all(c in "0123456789abcdef" for c in digest)
+    assert len(digest) == 64 and all(c in "0123456789abcdef" for c in digest)
     # The same declaration written another way (key order, an explicit default)
     # is the same entry, so a reformatted manifest asks nothing again.
     reordered = dict(reversed(list(_tool().items())))
@@ -440,7 +440,7 @@ def test_a_lone_surrogate_in_a_declaration_still_gives_an_entry():
         "maxResultChars": decl.max_result_chars,
     }
     text = json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    assert plain == "fake_app_note@" + hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    assert plain == "fake_app_note@" + hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @pytest.fixture

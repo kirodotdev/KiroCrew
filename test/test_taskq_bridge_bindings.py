@@ -135,6 +135,7 @@ _MEMBERS: dict[str, tuple[str, str | None, str]] = {
     "taskq_chip_overflow_async": ("coroutine", "d92f11a663b3", "taskq_bridge_reads"),
     "taskq_clear_owed_report_if_delivered": ("function", "2726da679e64", "taskq_bridge_expiry"),
     "taskq_clear_owed_reports": ("function", "c71df92fa7a2", "taskq_bridge_expiry"),
+    "taskq_conversation_pending_id_async": ("coroutine", "1e15acad73d1", "taskq_bridge_reads"),
     "taskq_defer": ("function", "97438f14bf56", "taskq_bridge_accept"),
     "taskq_defer_posted": ("function", "49f1fc64f591", "taskq_bridge_accept"),
     "taskq_dispatch_excluded_ids": ("function", "e74d1fb976c9", "taskq_bridge"),
@@ -801,13 +802,15 @@ def test_the_facade_binds_a_moved_name_only_by_importing_it_from_its_owner() -> 
 
 
 def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/`` and the builtin apps' test modules and conftests."""
+    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
+    and the crew image."""
     files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    builtins_root = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-    for path in sorted(builtins_root.rglob("*.py")):
-        rel = path.relative_to(builtins_root).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            files.append(path)
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
+        for path in sorted(tree_root.rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                files.append(path)
     return files
 
 

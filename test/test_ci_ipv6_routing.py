@@ -243,7 +243,9 @@ def test_workflow_routes_every_scope_without_changing_local_defaults(jobs):
     assert "real_venv:" in markers
     assert "ipv6_required" not in config["tool:pytest"]["addopts"]
     assert "real_venv" not in config["tool:pytest"]["addopts"]
-    assert config["tool:pytest"]["testpaths"] == "test src/kiro_crew/apps/builtins"
+    assert config["tool:pytest"]["testpaths"] == (
+        "test src/kiro_crew/apps/builtins src/kiro_crew/crew_image"
+    )
     for name, expected_count in (("backend-test", 4), ("backend-test-windows", 4)):
         body = _step(jobs, name, "Run tests")["run"].replace("\\\n", " ")
         commands = re.findall(r"^\s*(?:python -m )?pytest .+$", body, re.MULTILINE)

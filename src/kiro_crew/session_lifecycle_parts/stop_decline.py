@@ -71,6 +71,11 @@ _logger = logging.getLogger("kiro_crew.session_lifecycle")
 _stop_declined_markers: OrderedDict[tuple[str, str], float] = OrderedDict()
 #: Markers refused or evicted since import, so the overflow is said out loud.
 _stop_declined_dropped = 0
+#: Declines whose warning is still being sent: one token per send in flight -> its
+#: session key. ``clear_stop_declined`` drops them with the markers, so a send that
+#: lands after the compaction it declined has ended arms nothing. Each entry lives
+#: only for its own send, so the map holds no more than the sends in flight.
+_stop_declines_sending: dict[object, str] = {}
 
 
 def _stop_declined_key(key: str, presser: str) -> tuple[str, str] | None:
@@ -95,8 +100,10 @@ def _count_stop_declined_drop(reason: str, key: str, presser: str) -> None:
     )
 
 
-def note_stop_declined(key: str, presser: str, *, now: float | None = None) -> None:
+def note_stop_declined(key: str, presser: str, *, now: float | None = None) -> bool:
     """Record that *presser*'s stop on *key* was just declined for compaction.
+
+    Returns whether a marker was armed: a key past the string bound is refused.
 
     *presser* is REQUIRED, with no default, for the reason ``stop_running_turn``'s
     ``owner`` is: a channel wired up later cannot inherit a session-wide marker by
@@ -107,7 +114,7 @@ def note_stop_declined(key: str, presser: str, *, now: float | None = None) -> N
     marker = _stop_declined_key(key, presser)
     if marker is None:
         _count_stop_declined_drop("refused: key past the string bound", key, presser)
-        return
+        return False
     for stale in [
         m
         for m, at in _stop_declined_markers.items()
@@ -119,6 +126,7 @@ def note_stop_declined(key: str, presser: str, *, now: float | None = None) -> N
     while len(_stop_declined_markers) > STOP_DECLINED_MARKERS_MAX:
         evicted, _ = _stop_declined_markers.popitem(last=False)
         _count_stop_declined_drop("evicted: past the count bound", *evicted)
+    return True
 
 
 async def decline_stop(
@@ -141,15 +149,26 @@ async def decline_stop(
     reading an unknown value as success is the one mistake here that costs the
     user their conversation. A send that raises propagates exactly as the bare
     send did. Returns whether the escalation is armed.
+
+    The send can outlive the compaction it declined: ``clear_stop_declined`` then
+    runs while it is in flight, before there is a marker to drop. It drops the
+    in-flight send too, and a send it dropped arms nothing when it lands, so the
+    next compaction still owes this presser a first refusal.
     """
-    if await deliver() is not True:
+    token = object()
+    _stop_declines_sending[token] = key
+    try:
+        delivered = await deliver()
+    finally:
+        live = _stop_declines_sending.pop(token, None) is not None
+    if delivered is not True or not live:
         return False
-    note_stop_declined(key, presser, now=now)
-    return True
+    return note_stop_declined(key, presser, now=now)
 
 
 def clear_stop_declined(key: str, *, fold: Callable[[str], str] | None = None) -> int:
-    """Drop every decline marker on *key*; returns how many.
+    """Drop every decline marker on *key*, and every decline still being sent there;
+    returns how many markers.
 
     Called when the compaction that declined them ENDS (``_set_compacting`` off):
     a marker is a memory of one refusal, and the next compaction on the key,
@@ -160,6 +179,8 @@ def clear_stop_declined(key: str, *, fold: Callable[[str], str] | None = None) -
     the live one, so a marker is this compaction's when its key folds to *key*.
     """
     same = (lambda k: k == key) if fold is None else (lambda k: k == key or fold(k) == key)
+    for token in [t for t, k in _stop_declines_sending.items() if same(k)]:
+        del _stop_declines_sending[token]
     stale = [m for m in _stop_declined_markers if same(m[0])]
     for m in stale:
         del _stop_declined_markers[m]

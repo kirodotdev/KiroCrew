@@ -131,15 +131,15 @@ from kiro_crew.computer_use.types import (
 )
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_caller import current_tenant_nonce
-from kiro_crew.mcp_core import (
+from kiro_crew.mcp_core_parts.gateway import (
     _http_error_body,
     _internal_secret,
     _replay_target,
     _resolve_api_target,
     _session_key_header_error,
     _session_token_header,
-    require_strict_session_key,
 )
+from kiro_crew.mcp_core_parts.identity import require_strict_session_key
 from kiro_crew.mcp_instructions import COMPUTER as _INSTRUCTIONS
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.validation import MCP_COMPUTER_SCHEMAS, ValidationError, validate_tool_args
@@ -352,7 +352,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 f"separate {TOOL_GET_STATE} call. If the app already has a window "
                 f"this is refused: call {TOOL_GET_STATE} instead of opening a "
                 "second copy. A cold start can take ten seconds; the result says "
-                "how long it took, so do NOT call this twice for one app."
+                "how long it took, so do NOT call this twice for one app. The app "
+                "can still come forward as it opens, so it may cover the user's own "
+                "window."
             ),
             "inputSchema": {
                 "type": "object",
@@ -464,9 +466,15 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             f"'{CLICK_METHOD_APP_POST}' sends a click at x/y to the "
                             "target app WITHOUT moving the pointer — correct for a "
                             "background window, and macOS-only: WINDOWS HAS NO "
-                            "PER-PROCESS MOUSE ROUTE, so it is refused there (as is "
-                            f"'{CLICK_METHOD_AUTO}' with x/y). On Windows, pass an "
-                            "element_index for a pointer-free click, or name "
+                            "PER-PROCESS MOUSE ROUTE, so it is refused there. On "
+                            f"Windows, '{CLICK_METHOD_AUTO}' with x/y presses the "
+                            "control Windows reports at the point, matched to your "
+                            f"last {TOOL_GET_STATE} (a button, check box, radio "
+                            "button, list or tree item, menu item, tab or link), "
+                            "without moving the pointer, or refuses; in a browser "
+                            "page that can be a "
+                            "control under another element, so check the control "
+                            "the result names. Name "
                             f"'{CLICK_METHOD_GLOBAL}' to accept the cursor move. "
                             f"'{CLICK_METHOD_GLOBAL}' MOVES THE USER'S REAL MOUSE "
                             "POINTER and clicks there, so only ask for it when a "
@@ -565,7 +573,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "text": {
                         "type": "string",
                         "maxLength": MAX_TYPE_TEXT_LEN,
-                        "description": "The literal text to type.",
+                        "description": (
+                            "The literal text to type. A newline is typed as the "
+                            "character U+000A, which each app handles its own way; "
+                            f"to press Enter, use {TOOL_PRESS_KEY} with key 'return'."
+                        ),
                     },
                     # REQUIRED, matching ``MCP_COMPUTER_SCHEMAS``. Keystrokes go
                     # only to an element KiroCrew can inspect: with no index there
@@ -641,8 +653,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": TOOL_SCROLL,
             "description": (
-                "Scroll a scrollable element by whole pages. Address the "
-                "scroll area (or a list/table) by its index."
+                "Scroll a scrollable element by pages. Address the "
+                "scroll area (or a list/table) by its index. On Windows a page "
+                "is what the app itself treats as one (as Page Down does), and "
+                "the result gives the scroll position before and after, so "
+                "read how far the view moved from it."
             ),
             "inputSchema": {
                 "type": "object",
@@ -658,7 +673,10 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "type": "number",
                         "minimum": MIN_SCROLL_PAGES,
                         "maximum": MAX_SCROLL_PAGES,
-                        "description": "Pages to scroll (default 1).",
+                        "description": (
+                            "Pages to scroll (default 1). On Windows only whole "
+                            "pages are sent, and at least one."
+                        ),
                     },
                 },
                 "required": ["app", "element_index", "direction"],
@@ -695,7 +713,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "Release every cached window state when you are finished driving "
                 "the desktop. Optional housekeeping — cached state also expires "
                 "on its own — but calling it makes the next turn start from a "
-                "fresh read instead of a refusal."
+                "fresh read instead of a refusal, and ends this session's hold "
+                "on the screen when Keep the screen awake is on."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },

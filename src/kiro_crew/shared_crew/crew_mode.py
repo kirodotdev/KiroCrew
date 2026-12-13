@@ -279,9 +279,10 @@ def mode_view(
         "mode": mode,
         "crew_id": crew_id,
         "viewer": viewer.to_public_dict(),
-        # Every principal id that names the viewer: the owner is one person under
-        # each id in ``owner.owner_principal_ids``, anyone else has only their own.
-        "viewer_ids": sorted({viewer.id} | owner_viewer_ids(viewer, owner_id)),
+        # Every principal id the viewer writes as (``owner.viewer_ids``): the
+        # owner is one person under each id in ``owner.owner_principal_ids``,
+        # anyone else has only their own.
+        "viewer_ids": sorted(owner_viewer_ids(viewer, owner_id)),
         "team_config": team,
         "console": {"state": "not_offered", "url": ""},
         "adapters": {k: dict(v) for k, v in setup_paths.items() if isinstance(v, Mapping)},

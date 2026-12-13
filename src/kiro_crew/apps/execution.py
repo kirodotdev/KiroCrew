@@ -749,9 +749,19 @@ def _repository_grant_denied_for_binding(
     try:
         # Deferred with the resolver above to avoid execution -> registry import
         # recursion during module initialisation.
-        from kiro_crew.apps.registry import _same_git_target
+        from kiro_crew.apps.registry import _has_git_suffix, _same_git_target
 
         matches = bool(actual) and _same_git_target(binding, actual)
+        if (
+            matches
+            and repository is not None
+            and _has_git_suffix(binding) != _has_git_suffix(actual)
+        ):
+            # A clone target about to be used must carry the spelling the grant
+            # recorded. The one exception is the installed app's own recorded
+            # source: the update pin already holds it to that exact URL, so a
+            # grant stored without the suffix keeps covering its updates.
+            matches = _is_installed_source(app_name, actual)
     except Exception:  # noqa: BLE001 - comparison failure must not widen trust
         logger.warning("app trust repository comparison failed")
         matches = False
@@ -765,6 +775,16 @@ def _repository_grant_denied_for_binding(
         "execution trust does not match the current code source; revoke the grant "
         "and review this source before granting it again"
     )
+
+
+def _is_installed_source(app_name: str, repository: str) -> bool:
+    """Whether *repository* is, as text apart from credentials, *app_name*'s install URL."""
+    from kiro_crew.apps.manager import get_app
+    from kiro_crew.apps.registry import _same_git_url_text
+
+    installed = get_app(app_name)
+    source_url = installed.get("sourceUrl") if installed is not None else None
+    return isinstance(source_url, str) and _same_git_url_text(source_url, repository)
 
 
 def repository_bound_grant_denied(app_name: str, *, repository: str | None = None) -> str | None:

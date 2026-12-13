@@ -680,17 +680,17 @@ class EvalRunner:
             await provider.shutdown()
             raise ModelNotOffered(self.requested_model)
 
-        # Build memory context once for the first turn of non-first sessions
-        memory_context = ""
-        if ctx_builder is not None:
-            memory_context = await asyncio.to_thread(
-                ctx_builder.build_session_context,
-                session_key=session_key,
-                memory_store=DEFAULT_MEMORY_STORE,
-            )
-
         session_result = SessionResult(name=session_def.name)
         try:
+            # Build memory context once for the first turn of non-first sessions
+            memory_context = ""
+            if ctx_builder is not None:
+                memory_context = await asyncio.to_thread(
+                    ctx_builder.build_session_context,
+                    session_key=session_key,
+                    memory_store=DEFAULT_MEMORY_STORE,
+                )
+
             for i, turn_def in enumerate(session_def.turns):
                 # Prepend memory context to the first turn of non-first sessions
                 effective_turn = turn_def

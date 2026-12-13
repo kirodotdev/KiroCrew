@@ -64,7 +64,7 @@ def sel_calls(monkeypatch) -> list[tuple[str, str, str]]:
     monkeypatch.setattr(
         agent_mod,
         "_sel_hook_rejected",
-        lambda event, command, reason: calls.append((event, command, reason)),
+        lambda event, command, reason, **_: calls.append((event, command, reason)),
     )
     return calls
 

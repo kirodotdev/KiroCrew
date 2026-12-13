@@ -105,6 +105,6 @@ async def test_chat_cron_remove_still_reports_removed_when_the_cancel_raises(
             reply = await cron_command_reply(f"cron remove {target}", svc, source="slack")
         assert reply is not None and "Removed" in reply
         assert svc.get_job(job.id) is None
-        cancel.assert_awaited_once_with(job.id)
+        cancel.assert_awaited_once_with(job.id, job_removed=True)
     finally:
         await finished(svc.stop(), "the cron service stop")

@@ -293,7 +293,6 @@ async def test_warned_ids_pruned_on_completion() -> None:
     await backend._heartbeat_once(now=now)
     assert "gw-9999-1" in backend._warned_slow_ids
 
-    # Simulate request completion
     backend._pending_requests.clear()
     await backend._heartbeat_once(now=now + 60)
     assert "gw-9999-1" not in backend._warned_slow_ids

@@ -278,8 +278,8 @@ def build_prompt_blocks(
     block, marked both places with the first name. Past ``max_prompt_image_blocks``
     blocks or ``max_prompt_image_b64_bytes`` of base64 in one prompt, a further
     picture stays a path in the text. A path written as literal text -- in
-    fenced or inline code, on a 4-space-indented line, or inside escaped
-    ``\\![x](...)`` markup -- is not a reference: it stays as written and attaches
+    fenced or inline code, on a 4-space-indented line that is not a list
+    item's content, or inside escaped ``\\![x](...)`` markup -- is not a reference: it stays as written and attaches
     nothing (:func:`~kiro_crew.image_refs.mask_literal_spans`). Each user segment
     is judged on its own, so a fence that injected text in front of it leaves
     open cannot pair with the user's next fence line.

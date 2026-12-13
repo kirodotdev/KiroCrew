@@ -299,7 +299,7 @@ function GlobalChatSearchBody() {
                     {hit.role === 'user'
                       ? <User className="lucide-inline mt-0.5 shrink-0 text-muted" aria-label={i18nT('components.globalChatSearch.role_you')} />
                       : <Bot className="lucide-inline mt-0.5 shrink-0 text-muted" aria-label={i18nT('components.globalChatSearch.role_bot')} />}
-                    <span className="min-w-0 break-words">{highlightRanges(hit.snippet, query)}</span>
+                    <span className="min-w-0 break-words">{highlightRanges(hit.snippet, query, hit.marks)}</span>
                   </button>
                   {/* A hit with no `ts` has nothing the link could resolve, so it gets no action. */}
                   {hit.ts && (

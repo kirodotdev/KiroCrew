@@ -45,6 +45,11 @@ if TYPE_CHECKING:
 #: The map's own logger: this code logs under ``kiro_crew.session_map``.
 logger = logging.getLogger("kiro_crew.session_map")
 
+#: The gateway's owner-DM mark on a Slack link (``owner_dm_mark``). Stored with the
+#: coordinates it was minted for, in the same write, and dropped by every write that
+#: changes or clears them.
+_SLACK_MARK = "slack_owner_dm_mark"
+
 
 class ConversationOwnershipConflict(RuntimeError):
     """Raised when a second session tries to bind a conversation already held.
@@ -179,6 +184,7 @@ def _evict_rival_claimants(self: SessionMap, key: str, thread_ts: str) -> list[s
     evicted: list[str] = []
     for other_key, other_entry in self._data.items():
         if other_key != key and other_entry.get("slack_thread_ts") == thread_ts:
+            other_entry.pop(_SLACK_MARK, None)
             other_entry.pop("slack_thread_ts", None)
             other_entry.pop("slack_channel_id", None)
             evicted.append(other_key)
@@ -193,7 +199,14 @@ def _evict_rival_claimants(self: SessionMap, key: str, thread_ts: str) -> list[s
 
 
 @_guarded
-def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str | None) -> None:
+def set_slack_link(
+    self: SessionMap,
+    key: str,
+    thread_ts: str,
+    channel_id: str | None,
+    *,
+    owner_dm_mark: str = "",
+) -> None:
     """Link a session to a Slack thread. Creates entry if needed.
 
     A thread has at most one owner: a non-derived claim evicts every other
@@ -219,6 +232,8 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
     """
     key = canonical_key(key)
     entry = self._data.get(key)
+    # *owner_dm_mark* is the gateway's mark for the new link, minted only by
+    # ``dashboard.chat_slack.link_slot_to_slack``; it lands in the same write.
     evicted = self._evict_rival_claimants(key, thread_ts) if thread_ts else []
     if entry:
         if (
@@ -240,6 +255,10 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
         # REBIND: the mute belonged to the binding being replaced, so it goes
         # with it rather than carrying onto a thread the user never muted.
         entry.pop("slack_paused", None)
+        # A changed link never keeps the mark of the one it replaces.
+        entry.pop(_SLACK_MARK, None)
+        if thread_ts and owner_dm_mark:
+            entry[_SLACK_MARK] = owner_dm_mark
         old_ts = entry.get("slack_thread_ts")
         if old_ts and old_ts != thread_ts:
             self._thread_to_session.pop(old_ts, None)
@@ -252,6 +271,8 @@ def set_slack_link(self: SessionMap, key: str, thread_ts: str, channel_id: str |
             "slack_channel_id": channel_id,
         }
         entry = self._data[key]
+        if thread_ts and owner_dm_mark:
+            entry[_SLACK_MARK] = owner_dm_mark
     # A NEW binding (this branch is only reached when the coordinates changed
     # or the entry is new) gets its own identity; the clear sentinel carries
     # none. See ``_new_binding_nonce``.
@@ -425,12 +446,23 @@ def clear_slack_link(self: SessionMap, key: str) -> bool:
     entry.pop("slack_thread_ts", None)
     entry.pop("slack_channel_id", None)
     entry.pop("slack_link_nonce", None)
+    entry.pop(_SLACK_MARK, None)
     # The mute dies with the binding it muted. A marker left behind would
     # silently re-mute whatever link the user establishes next.
     was_paused = entry.pop("slack_paused", None) is not None
     if had_link or was_paused:
         self._save()
     return had_link
+
+
+@_guarded
+def slack_owner_dm_mark(self: SessionMap, key: str) -> str:
+    """The gateway's owner-DM mark on *key*'s Slack link, ``""`` when it carries none."""
+    entry = self._data.get(canonical_key(key))
+    if not entry or not entry.get("slack_thread_ts"):
+        return ""
+    mark = entry.get(_SLACK_MARK)
+    return mark if isinstance(mark, str) else ""
 
 
 @_guarded

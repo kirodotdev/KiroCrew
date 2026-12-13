@@ -9,7 +9,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { QueryClient } from '@tanstack/react-query'
 import { applyCardUpdate, HOOKS_QUERY_KEY, type Card, type CardChange } from '../api/cards'
 import { HookScopeOptions } from './kindBodies'
-import { cardChanges, cardTitle } from './cardRegistry'
+import { cardChanges, cardTitle, specFor } from './cardRegistry'
 import { CardChanges } from './CardChanges'
 import { CardAuthorContext } from './cardAuthor'
 import { toolMeta } from '../components/crew/toolMeta'
@@ -88,6 +88,18 @@ describe('hook.create card', () => {
     expect(does.compareDocumentPosition(command) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.getByText('Stops git checkout in /work/repo')).toBeTruthy()
     expect(screen.getByTestId('change-card-line-text').textContent).toBe('exit 0')
+  })
+
+  it('shows the line the agent reads under its own label, right after what the hook does', () => {
+    const line = 'No git checkout here: read files with git show instead.'
+    render(<MemoryRouter><CardChanges changes={[{ field: 'hook_block_message', label: 'The agent reads', after: line }]} /></MemoryRouter>)
+    expect(screen.getByText(i18nT('components.changeCards.field_hook_block_message'))).toBeTruthy()
+    expect(screen.getByText(line)).toBeTruthy()
+    const leadFields = specFor('hook.create')?.leadFields ?? []
+    expect(leadFields).toContain('hook_effect')
+    expect(leadFields[leadFields.indexOf('hook_effect') + 1]).toBe('hook_block_message')
+    // The effect line no longer says what the new row shows.
+    expect(i18nT('components.changeCards.hook_effect_can_stop', { runs_before: 'x' })).not.toMatch(/told why/)
   })
 
   it('labels the Does row as the bot\'s own words, by name when the card knows it', () => {

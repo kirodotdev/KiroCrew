@@ -14,7 +14,6 @@ Instance fields read: ``_consolidator``, ``_conversation_log``, ``_ctx``, ``_les
 from __future__ import annotations
 
 import asyncio
-import logging
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,15 +30,14 @@ from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.session import BACKGROUND_KEY
 from kiro_crew.task_models import Project, Task
 from kiro_crew.task_reporter import notify
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
 from kiro_crew.terminal_safe import safe_terminal_line
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
+    from kiro_crew.vector_memory import LessonWriteResult
 
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 #: ``(task_id, run.error, refusal text)`` of the last planning sandbox refusal in the
 #: running task's context. A context value, not a module cache: a task starts from a copy
@@ -145,6 +143,16 @@ def _log_refused_lesson(task_index: int, reason: str | None) -> None:
     logger.info("Lesson from task %d refused: %s", task_index, reason or "refused")
 
 
+def _log_declined_lesson(task_index: int, result: LessonWriteResult) -> None:
+    """One line naming why the store kept a task's lesson out; never the rule text.
+
+    A write that did not store the lesson (``deduped``: a stored lesson covers the
+    rule or outranks it) is neither listed as learned nor announced.
+    """
+    reason = result.reason or result.outcome.value
+    logger.info("Lesson from task %d not stored: %s", task_index, reason)
+
+
 async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = None) -> None:
     # Global persistence switch (memory.persistence_enabled), plus
     # memory.writes_enabled and memory.lesson_extraction_enabled:
@@ -230,6 +238,9 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
             if write_result.outcome.value == "refused":
                 _log_refused_lesson(task.index, write_result.reason)
                 return
+            if not write_result.stored:
+                _log_declined_lesson(task.index, write_result)
+                return
         elif self._consolidator and self._consolidator._vector_store:
             # write_lesson embeds via blocking urllib (Ollama); offload to
             # keep the gateway event loop responsive (same pattern as
@@ -243,6 +254,9 @@ async def _extract_lesson(self: TaskRunner, task: Task, run: Project | None = No
             )
             if write_result.outcome.value == "refused":
                 _log_refused_lesson(task.index, write_result.reason)
+                return
+            if not write_result.stored:
+                _log_declined_lesson(task.index, write_result)
                 return
         else:
             if lesson_store is None:

@@ -335,6 +335,45 @@ async def test_an_ending_made_elsewhere_is_read_from_the_request_itself(client):
     assert late.status == 409
 
 
+GRANT_CLAIM = "local-grant:grt_0123456789abcdef"
+#: A local grant as a caller: its app credential, and a tool call from its own session,
+#: which token auth names by the same claim whoever the session's person is.
+AS_GRANT = [
+    {"X-Test-User": "app:grt_0123456789abcdef", "X-Test-App": GRANT_CLAIM},
+    {"X-Test-User": OWNER, "X-Test-App": GRANT_CLAIM},
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", AS_GRANT)
+async def test_a_grants_approval_from_before_a_restart_is_the_owners_alone(
+    client, tmp_path, monkeypatch, caller
+):
+    """The record on disk does not say which app raised it, so after a restart it
+    names none: the owner reads it, and the grant that raised it reaches nothing."""
+    slot = client.state.get_or_create_slot("resp-g-0123abcd", origin=SlotOrigin.USER)
+    slot._app = GRANT_CLAIM
+    _native(client.state, "rid", slot_key="resp-g-0123abcd")
+    (before,) = await _listed(client)
+    assert before["client_id"] == GRANT_CLAIM
+    assert GRANT_CLAIM not in _record_file(tmp_path).read_text(encoding="utf-8")
+
+    restarted = _state(tmp_path / "restarted", monkeypatch)
+    async with _serve(restarted) as second:
+        (old,) = await _listed(second, state="expired")
+        assert (old["id"], old["client_id"]) == (before["id"], None)
+        assert await _listed(second, state="expired", client_id=GRANT_CLAIM) == []
+        refusals = [
+            await second.get(LIST, params={"state": "expired"}, headers=caller),
+            await second.get(f"{LIST}/{old['id']}", headers=caller),
+            await second.post(_decision(old["id"]), json={"decision": "allow"}, headers=caller),
+        ]
+        for refused in refusals:
+            assert refused.status == 403
+            assert (await refused.json())["error"]["code"] == "owner_only"
+        assert await _listed(second, state="expired") == [old]
+
+
 @pytest.mark.asyncio
 async def test_after_a_restart_old_ids_read_expired_and_waiting_requests_get_new_ids(
     client, tmp_path, monkeypatch

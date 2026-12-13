@@ -82,6 +82,47 @@ class TestServerAppliers:
         assert state.push_refresh.call_count == 2, "an unrelated key pushes nothing"
 
     @pytest.mark.asyncio
+    async def test_new_local_preview_hostnames_restart_kiros_chromium(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Kiro's Chromium maps listed hostnames to loopback by launch flag, so only a new
+        browser sees a changed set: the applier stops the running one when the listed
+        names differ, and leaves it alone when only a port or a loopback entry changed,
+        or when it is the person's Chrome."""
+        from kiro_crew.browser_harness import supervisor as harness_supervisor
+
+        sup = SimpleNamespace(
+            runs_kiro_chromium=True, kiro_chromium_starting=False, stop_soon=MagicMock()
+        )
+        monkeypatch.setattr(harness_supervisor, "get_supervisor", lambda _home: sup)
+        state = SimpleNamespace(
+            workflow_service=None, channel_manager=None, push_refresh=MagicMock()
+        )
+        apply = self._register(state)["browser.settings"].callback()
+        assert apply is not None
+        old = KiroCrewConfig()
+        new = KiroCrewConfig()
+        new.dashboard.browser_local_origins = ["new.example:3000", "localhost:5173"]
+        changed = frozenset({"dashboard.browser_local_origins"})
+
+        await apply(ConfigChange(old=old, new=new, changed=changed))
+        assert sup.stop_soon.call_count == 1
+
+        ported = KiroCrewConfig()
+        ported.dashboard.browser_local_origins = ["new.example:4000", "127.0.0.1:8080"]
+        await apply(ConfigChange(old=new, new=ported, changed=changed))
+        assert sup.stop_soon.call_count == 1, "same names: no restart"
+
+        sup.runs_kiro_chromium = False  # a start a helper call runs itself, mid-start
+        sup.kiro_chromium_starting = True
+        await apply(ConfigChange(old=old, new=new, changed=changed))
+        assert sup.stop_soon.call_count == 2, "a start under way is restarted too"
+
+        sup.kiro_chromium_starting = False  # the person's own browser carries no mapping
+        await apply(ConfigChange(old=old, new=new, changed=changed))
+        assert sup.stop_soon.call_count == 2, "no Kiro Chromium: nothing to restart"
+
+    @pytest.mark.asyncio
     async def test_an_auto_update_switch_written_outside_the_dashboard_pushes_a_refresh(
         self, cfg_file: Path
     ) -> None:
@@ -99,13 +140,16 @@ class TestServerAppliers:
         subs = self._register(state)
         w = live.watch()
         w.prime(KiroCrewConfig.load())
-        assert KiroCrewConfig.load().auto_update is True
-        _write(cfg_file, {"agent": {"model": "model-a", "log_level": "INFO"}, "auto_update": False})
+        assert KiroCrewConfig.load().overnight_update is True
+        _write(
+            cfg_file,
+            {"agent": {"model": "model-a", "log_level": "INFO"}, "overnight_update": False},
+        )
         change = await w.refresh_now()
-        assert change is not None and change.changed == frozenset({"auto_update"})
+        assert change is not None and change.changed == frozenset({"overnight_update"})
         assert [c.args for c in state.push_refresh.call_args_list] == [("config",)]
-        sub = subs["auto_update"]
-        assert sub.prefixes == ("auto_update",)
+        sub = subs["overnight_update"]
+        assert sub.prefixes == ("overnight_update",)
         cfg = KiroCrewConfig()
         sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"dashboard.folder_sort"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
@@ -144,7 +188,7 @@ class TestServerAppliers:
         sub = subs["dashboard.update_reminders"]
         assert sub.prefixes == ("dashboard.update_reminders",)
         cfg = KiroCrewConfig()
-        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"auto_update"})))
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
 
     @pytest.mark.asyncio
@@ -189,7 +233,7 @@ class TestServerAppliers:
         sub = subs["dashboard.sidebar_view"]
         assert f"dashboard.{key}" in sub.prefixes
         cfg = KiroCrewConfig()
-        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"auto_update"})))
+        sub.callback()(ConfigChange(old=cfg, new=cfg, changed=frozenset({"overnight_update"})))
         assert state.push_refresh.call_count == 1, "an unrelated key pushes nothing"
 
     def test_the_chat_default_model_has_an_applier(self) -> None:

@@ -67,9 +67,34 @@ def _fake_config(setting: bool, *, degraded: bool = False) -> SimpleNamespace:
     )
 
 
+def _host_folders_owned_by_root(monkeypatch, tmp_path_factory) -> None:
+    """State the host's folders above the pytest base temp as root's, keeping their mode.
+
+    The walk judges every folder up to ``/``, the host's ``TMPDIR`` and ``/``
+    among them. Inside a user namespace that does not map root (a container, or
+    a Kiro Crew agent sandbox) those read as the overflow uid, so a user-owned
+    case would be refused on a folder the test never planted. A CI runner's are
+    root's already. Everything the test plants, the base temp included, keeps its
+    real owner and mode.
+    """
+    host_folders = set(tmp_path_factory.getbasetemp().resolve().parents)
+    real_stat = Path.stat
+
+    def _stat(self, *args, **kwargs):
+        info = real_stat(self, *args, **kwargs)
+        if self not in host_folders:
+            return info
+        fields = list(info)
+        fields[stat.ST_UID] = 0
+        return os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", _stat)
+
+
 @pytest.fixture
-def rule(monkeypatch):
+def rule(monkeypatch, tmp_path_factory):
     """Set the saved setting and the environment variable for one case."""
+    _host_folders_owned_by_root(monkeypatch, tmp_path_factory)
     monkeypatch.setattr(github_runner, "_RESOLVE_CACHE", {})
     monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
     monkeypatch.setattr(provider_cli_module, "agent_writable_roots", lambda: ())

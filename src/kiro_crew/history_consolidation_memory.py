@@ -116,6 +116,9 @@ def _semantic_snapshot_in_pages(
 
     A page whose rows do not move the cursor ends the walk, so a store that
     ignores ``after_key`` returns its rows once rather than looping.
+
+    Each row carries only the columns the pass reads (``consolidation_columns``),
+    so the walk does not copy every stored embedding just to drop it.
     """
     rows: list[dict] = []
     # ``""`` rather than no cursor, so the FIRST page takes the key-index plan too
@@ -123,7 +126,9 @@ def _semantic_snapshot_in_pages(
     # validates it, so ``key > ''`` leaves no row out.
     cursor = ""
     while True:
-        batch = vector_store.get_all_semantic(limit=page, after_key=cursor)
+        batch = vector_store.get_all_semantic(
+            limit=page, after_key=cursor, consolidation_columns=True
+        )
         fresh = [r for r in batch if str(r.get("key", "")) > cursor]
         rows.extend(fresh)
         if len(batch) < page or not fresh:
@@ -958,8 +963,9 @@ def _lesson_delete_decision(
     this read and the delete. Passing the checked body as ``expect_value_json``
     makes the delete a no-op when the row moved, closing that race without a
     lock this call site cannot hold. It is ``None`` for a protected decision
-    (no delete follows) and for a non-lesson key (which the caller deletes
-    unconditionally, its existing contract).
+    (no delete follows) and for a non-lesson key, which the caller compares
+    against the value its prompt showed (the pass snapshot) when it holds one
+    and deletes unconditionally when it does not.
     """
     if not isinstance(del_key, str) or not del_key.startswith("lesson."):
         return _LessonDeleteDecision(protected=False, checked_value_json=None, reason="allow")
@@ -1310,14 +1316,22 @@ def _write_structured_memory(
                         # this key between the read and here. expect_value_json
                         # makes the delete a no-op when the row moved, so a
                         # guess cannot tombstone a replacement it never checked.
-                        # A non-lesson key carries None and deletes as before.
+                        # A non-lesson key compares against the body the prompt
+                        # showed (the snapshot), so a different body stored while
+                        # the model thought is kept; a same-body re-save still
+                        # deletes, and with no snapshot it deletes unconditionally.
                         # A lesson key also re-checks its writer in that UPDATE,
                         # as the sweep does: a person's same-body re-save after
                         # the read makes the row theirs.
+                        expect_value_json = decision.checked_value_json
+                        if expect_value_json is None and not item["key"].startswith("lesson."):
+                            shown = snapshot.get(item["key"]) if snapshot else None
+                            if isinstance(shown, dict) and isinstance(shown.get("value_json"), str):
+                                expect_value_json = shown["value_json"]
                         published = vector_store.delete_semantic(
                             item["key"],
                             source,
-                            expect_value_json=decision.checked_value_json,
+                            expect_value_json=expect_value_json,
                             refuse_source=(
                                 LESSON_SOURCE_USER if item["key"].startswith("lesson.") else None
                             ),
@@ -1337,6 +1351,19 @@ def _write_structured_memory(
                                 "Semantic consolidation skipped delete of %r: "
                                 "the row's body changed or a person re-saved it "
                                 "after the check (compare-and-delete no-op)",
+                                item["key"],
+                            )
+                        elif (
+                            expect_value_json is not None
+                            and vector_store.get_semantic(item["key"]) is not None
+                        ):
+                            # A shown key whose body changed; one already gone is
+                            # what the delete wanted, so it is not a skip.
+                            stale_skipped += 1
+                            self._logger.info(
+                                "Semantic consolidation skipped delete of %r: "
+                                "its value changed or was re-added after the pass read it "
+                                "(compare-and-delete no-op)",
                                 item["key"],
                             )
                     if published:

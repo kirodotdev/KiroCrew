@@ -277,6 +277,13 @@ _EXPECTED_GATE_CALL_SITES: dict[str, int] = {
     # root and cache key checks, stay on ``is_sensitive_path``: none of those
     # values is canonicalised first.
     "kiro_crew/security/paths.py": 1,
+    # ``project_config_gate._open_vouchable``: the opencode / MiMo project-config digest
+    # and notice reader screens a leaf's RESOLVED target before opening it, handing the
+    # ``os.path.realpath`` it computed on the line above. Its callers run off the event
+    # loop -- ``folder_hold`` and the ``project_config_held`` / ``project_config_consented``
+    # launcher checks are reached through ``asyncio.to_thread`` -- so the inline anchor
+    # resolution never blocks the loop; the no-reparse open then refuses a raced leaf link.
+    "kiro_crew/agent_sdk/project_config_gate.py": 1,
 }
 
 # path relative to ``src`` -> number of ``pre_resolved=True`` containment claims.

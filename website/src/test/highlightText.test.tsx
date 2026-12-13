@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import React from 'react'
 import { render } from '@testing-library/react'
-import { escapeRegex, highlightText } from '../utils/highlightText'
+import { escapeRegex, highlightText, queryWords, searchPattern } from '../utils/highlightText'
 
 describe('escapeRegex', () => {
   it('escapes all regex special characters', () => {
@@ -114,5 +114,38 @@ describe('highlightText', () => {
     expect(marks).toHaveLength(2)
     expect(marks[0].className).toBe('search-match')
     expect(marks[1].className).toBe('search-match')
+  })
+})
+
+describe('a query of several words', () => {
+  it('marks each word where the words match apart', () => {
+    const { container } = render(<>{highlightText('we can retry the failed deploy once the budget is raised', 'retry budget', false, -1, true)}</>)
+    expect([...container.querySelectorAll('mark')].map(m => m.textContent)).toEqual(['retry', 'budget'])
+  })
+
+  it('still marks the query as one literal span unless asked to mark by word', () => {
+    const { container } = render(<>{highlightText('Notes / Work notes', 'work notes', false, -1)}</>)
+    expect([...container.querySelectorAll('mark')].map(m => m.textContent)).toEqual(['Work notes'])
+  })
+
+  it('reads a plain query as its words of two characters or more', () => {
+    expect(queryWords('retry  budget a')).toEqual(['retry', 'budget'])
+  })
+
+  it('drops quotes and an excluded word, as the result list does', () => {
+    expect(queryWords('retry -skip "budget"')).toEqual(['retry', 'budget'])
+  })
+
+  it('marks the words of an operator query, never an excluded one', () => {
+    const { container } = render(<>{highlightText('retry the skip budget', 'retry -skip', false, -1, true)}</>)
+    expect([...container.querySelectorAll('mark')].map(m => m.textContent)).toEqual(['retry'])
+  })
+
+  it('tries the longest word first, so a word inside another does not cut it short', () => {
+    expect(searchPattern('ret retry')).toBe('retry|ret')
+  })
+
+  it('marks a one-letter term as it is', () => {
+    expect(searchPattern('a')).toBe('a')
   })
 })

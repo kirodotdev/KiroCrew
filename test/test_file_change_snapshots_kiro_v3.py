@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from file_change_snapshots_helpers import short_tmp_dir_fixture  # noqa: F401
 from file_change_snapshots_helpers import _LANDS, _persisted_meta, _snapshot_turn
-from turn_harness import APPROVED, SlotSpec, TurnScript, run_turn
+from turn_harness import APPROVED, Do, SlotSpec, TurnScript, run_turn
 
 from kiro_crew.acp._dispatch_parts.session_update_parser import parse_session_update
 from kiro_crew.acp.types import (
@@ -26,7 +26,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
-from kiro_crew.dashboard.chat_runner import _snapshot_write_target
+from kiro_crew.dashboard.chat_runner import _MAX_SNAPSHOT, _snapshot_write_target
 from kiro_crew.tool_row_prefix import tool_row_kind
 
 BEFORE = "one\ntwo\nthree\n"
@@ -145,11 +145,13 @@ class TestCommandlessWriteSnapshot:
         self, short_tmp_dir: Path, frames, before
     ):
         # The file already holds the finished write: a disk read on any frame
-        # would record it as the before. Only the content block may.
+        # would record it as the before. Only the content block may, except a
+        # replace's strReplace reconstruction, marked for its block to replace.
         f = short_tmp_dir / "a.txt"
         f.write_text(AFTER)
         *earlier, last = _snapshots(frames(f))
-        assert earlier == [None] * len(earlier)
+        assert all(snap is None or snap["args_before"] for snap in earlier)
+        assert "args_before" not in last
         assert last is not None
         assert last["path"] == str(f)
         assert last["content"] == before
@@ -270,6 +272,16 @@ class TestCommandlessWriteTurn:
         assert entry["before"] == ""
         assert entry["after"] == AFTER
 
+    @pytest.mark.asyncio
+    async def test_a_replace_block_outranks_its_reconstruction(self, short_tmp_dir: Path):
+        # The disk holds a later append too, so reversing the replace gives a
+        # before the file never held. The call's own block names the real one.
+        f = short_tmp_dir / "a.txt"
+        f.write_text(AFTER)
+        record = await _snapshot_turn(*_events(_replace_frames(f)), *_LANDS)
+        [entry] = _persisted_meta(record, "done")["file_changes"]
+        assert entry["before"] == BEFORE
+
 
 def _read_frames(path: Path) -> list[dict[str, Any]]:
     args = {"path": str(path)}
@@ -344,18 +356,19 @@ class TestRecordedWriteStamp:
         assert stamps.get("call-append") is True
         assert "call-read" in stamps
         assert stamps["call-read"] is None
-        # The open tab learns the stamp from a patch keyed on the call row.
-        [replace_row] = [
+        # An append's first frame names no text, so the open tab learns its
+        # stamp from a patch keyed on the call row.
+        [append_row] = [
             row
             for row in record.rows("tool")
-            if (row.get("meta") or {}).get("tool_call_id") == "call-replace"
+            if (row.get("meta") or {}).get("tool_call_id") == "call-append"
         ]
         patched = [
             frame.payload.get("ts")
             for frame in record.frames("chat_message_update")
             if (frame.payload.get("meta") or {}).get("file_change_recorded") is True
         ]
-        assert replace_row["ts"] in patched
+        assert append_row["ts"] in patched
 
     @pytest.mark.asyncio
     async def test_a_write_snapshotted_on_its_call_stamps_the_row_it_appends(
@@ -384,12 +397,12 @@ class TestRecordedWriteStamp:
         # open tab must be told about that row, not the newest one.
         f = short_tmp_dir / "a.txt"
         f.write_text(AFTER)
-        first, *rest = _events(_replace_frames(f))
+        first, *rest = _events(_append_frames(f))
         prompt = AcpEvent(
             kind=EVENT_PERMISSION_REQUEST,
             request_id="req-1",
-            tool_call_id="call-replace",
-            title="Replace in File",
+            tool_call_id="call-append",
+            title="Append to File",
             tool_kind="edit",
         )
         record = await run_turn(
@@ -399,7 +412,7 @@ class TestRecordedWriteStamp:
         rows = [
             row
             for row in record.rows("tool")
-            if (row.get("meta") or {}).get("tool_call_id") == "call-replace"
+            if (row.get("meta") or {}).get("tool_call_id") == "call-append"
         ]
         calls = [row for row in rows if tool_row_kind(row.get("content", "")) == "call"]
         others = [row for row in rows if tool_row_kind(row.get("content", "")) != "call"]
@@ -413,3 +426,139 @@ class TestRecordedWriteStamp:
             if (frame.payload.get("meta") or {}).get("file_change_recorded") is True
         }
         assert stamped_ts == {calls[0]["ts"]}
+
+
+@pytest.fixture
+def large() -> tuple[str, str, str]:
+    """A file past the size at which kiro-cli v3 stops sending a successful
+    str_replace's diff block, but within the per-file snapshot cap, so both
+    sides of its card are stored whole; then the file after each of two edits."""
+    text = "".join(f"row {i:05d}\n" for i in range(13_000)) + "alpha\nbeta\n"
+    assert len(text) < _MAX_SNAPSHOT
+    one = text.replace("alpha", "ALPHA")
+    return text, one, one.replace("beta", "BETA")
+
+
+def _large_replace_frames(
+    call_id: str,
+    path: Path,
+    old: str,
+    new: str,
+    *,
+    fails_on: str | None = None,
+    status: str = "",
+) -> list[dict[str, Any]]:
+    """A v3 str_replace of a large file: no diff block when it succeeds.
+
+    *fails_on* is the file's text when the call fails, as the whole-file block
+    (empty ``newText``) a failed call sends. *status* overrides the terminal one.
+    """
+    args = {"path": str(path), "oldStr": old, "newStr": new, "replace_all": False}
+    last: dict[str, Any] = {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": call_id,
+        "title": "Replace in File",
+        "status": status or ("completed" if fails_on is None else "failed"),
+        "rawInput": args,
+    }
+    if fails_on is not None:
+        last["content"] = [
+            {"type": "diff", "path": path.as_uri(), "oldText": fails_on, "newText": ""}
+        ]
+    return [
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": call_id,
+            "title": "Replace in File",
+            "kind": "edit",
+            "status": "pending",
+            "rawInput": {"path": str(path), "oldStr": old, "newStr": new},
+            "locations": [{"path": str(path)}],
+        },
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call_id,
+            "rawInput": args,
+            "content": [{"type": "diff", "path": "", "oldText": "", "newText": ""}],
+        },
+        last,
+    ]
+
+
+def _lands_before_last(frames: list[dict[str, Any]], write: Do) -> list[Any]:
+    """The call's events with *write* run before its terminal frame, as the tool writes."""
+    *calls, last = frames
+    return [*_events(calls), write, *_events([last])]
+
+
+class TestLargeFileReplace:
+    @pytest.mark.asyncio
+    async def test_a_failed_replace_that_left_the_file_alone_is_dropped(self, short_tmp_dir, large):
+        LARGE, _, _ = large
+        f = short_tmp_dir / "big.ts"
+        f.write_text(LARGE)
+        record = await _snapshot_turn(
+            *_events(_large_replace_frames("call-miss", f, "gamma", "GAMMA", fails_on=LARGE)),
+            *_LANDS,
+        )
+        assert "file_changes" not in _persisted_meta(record, "done")
+
+    @pytest.mark.asyncio
+    async def test_a_failed_replace_that_changed_the_file_shows_that_change(
+        self, short_tmp_dir, large
+    ):
+        LARGE, LARGE_ONE, _ = large
+        f = short_tmp_dir / "big.ts"
+        f.write_text(LARGE)
+        frames = _large_replace_frames("call-miss", f, "gamma", "GAMMA", fails_on=LARGE)
+        record = await _snapshot_turn(
+            *_lands_before_last(frames, Do(lambda ctx: f.write_text(LARGE_ONE))), *_LANDS
+        )
+        (entry,) = _persisted_meta(record, "done")["file_changes"]
+        assert (entry["before"], entry["after"]) == (LARGE, LARGE_ONE)
+        assert "omitted_reason" not in entry
+
+    @pytest.mark.asyncio
+    async def test_success_failure_success_shows_both_edits(self, short_tmp_dir, large):
+        LARGE, LARGE_ONE, LARGE_TWO = large
+        f = short_tmp_dir / "big.ts"
+        f.write_text(LARGE)
+        first = _large_replace_frames("call-1", f, "alpha", "ALPHA")
+        missed = _large_replace_frames("call-2", f, "gamma", "GAMMA", fails_on=LARGE_ONE)
+        second = _large_replace_frames("call-3", f, "beta", "BETA")
+        record = await _snapshot_turn(
+            *_lands_before_last(first, Do(lambda ctx: f.write_text(LARGE_ONE))),
+            *_events(missed),
+            *_lands_before_last(second, Do(lambda ctx: f.write_text(LARGE_TWO))),
+            *_LANDS,
+        )
+        (entry,) = _persisted_meta(record, "done")["file_changes"]
+        assert entry["path"] == str(f)
+        assert (entry["before"], entry["after"]) == (LARGE, LARGE_TWO)
+        assert "omitted_reason" not in entry
+
+    @pytest.mark.asyncio
+    async def test_a_failed_reissue_is_judged_by_its_own_block(self, short_tmp_dir):
+        # An earlier turn applied this edit, so its frames reconstruct a before
+        # by reversing it. The call's own whole-file block replaces that guess
+        # and proves the failure left the file alone.
+        f = short_tmp_dir / "cfg"
+        disk = "head\nvalue = 2\ntail\n"
+        f.write_text(disk)
+        frames = _large_replace_frames("call-again", f, "value = 1", "value = 2", fails_on=disk)
+        record = await _snapshot_turn(*_events(frames), *_LANDS)
+        assert "file_changes" not in _persisted_meta(record, "done")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["failed", "refused"])
+    async def test_a_blockless_failure_read_before_the_write_is_dropped(
+        self, short_tmp_dir, large, status
+    ):
+        # No whole-file block, but the frames read the file before any write,
+        # so that read proves the call left the file as it found it.
+        text, _, _ = large
+        f = short_tmp_dir / "big.ts"
+        f.write_text(text)
+        frames = _large_replace_frames("call-no", f, "alpha", "ALPHA", status=status)
+        record = await _snapshot_turn(*_events(frames), *_LANDS)
+        assert "file_changes" not in _persisted_meta(record, "done")

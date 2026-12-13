@@ -20,6 +20,7 @@ import {
   GUIDE_CAUTION_IDS,
   GUIDE_DENY_IDS,
   OPENER_FACT_PREDICATES,
+  serializeGuideIndex,
   serializeGuidePlans,
   collectKeyMap,
   collectObjectList,
@@ -291,6 +292,10 @@ const FORWARDING_PROVEN = [
   // ContextMenuItem, which spreads its props onto the Radix item the same way
   // (src/components/ui/context-menu.tsx); the row menu draws the dropdown one.
   'Item',
+  // SessionActionsMenu's `SubTrigger` (the Title row) is DropdownMenuSubTrigger
+  // (proven below) or ContextMenuSubTrigger, which spreads its props onto the
+  // Radix sub-trigger the same way (src/components/ui/context-menu.tsx).
+  'SubTrigger',
   // Proven in src/test/NotificationFeed.senderStacks.test.tsx: the feed's
   // two-press clear forwards its ref to its <button>, and both clear-all
   // call sites register their location.
@@ -1064,6 +1069,7 @@ describe('ui.show guide plans', () => {
   it('the committed browser module carries exactly the committed plans', () => {
     const file = path.join(__dirname, 'guidePlans.gen.ts')
     expect(fs.readFileSync(file, 'utf-8')).toBe(serializeGuidePlans(committed))
+    expect(fs.readFileSync(path.join(__dirname, 'guideIndex.gen.ts'), 'utf-8')).toBe(serializeGuideIndex(committed))
   })
 })
 

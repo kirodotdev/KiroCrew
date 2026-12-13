@@ -8,8 +8,7 @@ The agent half of two ``kirocrew-mate`` tools, under the strict
   what this gateway has loaded that the worker lacks, and -- given a ``query`` --
   what the MCP registry offers, through the same search the MCP page runs
   (:func:`handlers.mcp_discover.search_registry`). Data only; a read, so any
-  turn in the crewmate's own thread may ask. With the crewmate's Dynamic
-  capabilities off it answers only :func:`mate_capability_catalog.lookup`.
+  turn in the crewmate's own thread may ask.
 * :func:`additions_to_draft` turns the ``additions`` a ``request_capabilities``
   draft names into the operations of a ``crewmate.capabilities`` card
   (:mod:`handlers.member_self`). The card applies them to the crewmate's own
@@ -235,7 +234,6 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
     or more characters, ``registry`` (MCP registry results, redacted), plus
     ``next`` saying how to ask for one.
     """
-    from kiro_crew import crewmate_dynamic_capabilities
     from kiro_crew.dashboard.handlers.mcp_discover import search_registry
     from kiro_crew.dashboard.handlers.member_self import _caller_member
     from kiro_crew.mate_worker import WorkerKitUnreadable
@@ -253,25 +251,6 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
     query = body.get("query", "")
     if not isinstance(query, str) or len(query) > _QUERY_MAX:
         return _deny(400, "invalid_query", f"'query' is text of at most {_QUERY_MAX} characters")
-    if not await asyncio.to_thread(crewmate_dynamic_capabilities.enabled_for, member):
-        # The crewmate-driven capability path, this crewmate's own preview
-        # (``kiro_crew.crewmate_dynamic_capabilities``), read on every call, so a
-        # Turn on takes effect at once even in a running session. Off, only the
-        # read every conductor has stays: the worker's server names, or a yes/no
-        # for a query. Nothing here leads to a card.
-        if len(query) > catalog_mod.LOOKUP_QUERY_MAX:
-            return _deny(
-                400,
-                "invalid_query",
-                f"'query' is text of at most {catalog_mod.LOOKUP_QUERY_MAX} characters",
-            )
-        try:
-            spec = await asyncio.to_thread(catalog_mod.worker_spec, member)
-        except WorkerKitUnreadable as exc:
-            logger.warning("worker kit of %s unreadable: %s", member, exc)
-            return _deny(409, "worker_kit_unreadable", "your worker's settings cannot be read now")
-        _audit(sk, OP_FIND_CAPABILITIES, "ok")
-        return web.json_response(await asyncio.to_thread(catalog_mod.lookup, spec, query))
     if not await asyncio.to_thread(_is_mate, member):
         return _no_file()
     service = _service(request.app)
@@ -285,6 +264,14 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
         "worker": catalog_mod.worker_has(spec, catalog),
         "gateway": await asyncio.to_thread(catalog_mod.gateway_lacks, spec, catalog),
     }
+    unusable, omitted = await _unusable(request.app, member, spec)
+    if unusable:
+        rows = await asyncio.to_thread(_unusable_rows, unusable)
+        for row in answer["worker"]["servers"]:
+            if row["name"] in rows:
+                row.update(rows[row["name"]])
+    if omitted:
+        answer["unusable_omitted"] = omitted
     query = query.strip()
     if query:
         found = await search_registry(query, limit=_REGISTRY_LIMIT)
@@ -303,6 +290,39 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
     )
     _audit(sk, OP_FIND_CAPABILITIES, "ok")
     return web.json_response(answer)
+
+
+async def _unusable(
+    app: Any, member: str, spec: dict[str, Any]
+) -> tuple[dict[str, dict[str, str]], dict[str, int]]:
+    """``{server: {key: how}}`` for *spec*'s servers a worker of *member* cannot use, and
+    ``{worker key: N}`` for each worker whose report cut N more it knows of.
+
+    Read from *spec* itself, then from *member*'s open worker sessions' MCP reports
+    (``mate_capability_catalog.worker_unusable``, ``unusable_omitted``), so a worker
+    that has not started or has closed is still answered. The live reports are read
+    on the loop, where the slots live; the spec's answer reads config, off it.
+    """
+    from kiro_crew.dashboard.crewmate_dispatch_capabilities import live_worker_reports
+
+    state = app.get("state") if hasattr(app, "get") else None
+    # With no gateway state the spec's own answer still holds.
+    reports = live_worker_reports(state, member) if state is not None else {}
+    unusable = await asyncio.to_thread(catalog_mod.worker_unusable, spec, reports, member)
+    return unusable, catalog_mod.unusable_omitted(reports)
+
+
+def _unusable_rows(unusable: dict[str, dict[str, str]]) -> dict[str, dict[str, Any]]:
+    """Per server: ``unusable_in`` (worker key -> how) and, where one exists, ``fix``,
+    the link where the person fixes it (``mate_capability_catalog.fix_link``). Blocking."""
+    rows: dict[str, dict[str, Any]] = {}
+    for name, sessions in unusable.items():
+        row: dict[str, Any] = {"unusable_in": sessions}
+        fix = catalog_mod.fix_links(sessions, name)
+        if fix:
+            row["fix"] = fix
+        rows[name] = row
+    return rows
 
 
 async def _resolve(request: web.Request) -> tuple[str, str]:
@@ -491,6 +511,20 @@ async def additions_to_draft(
         ) from None
     has = catalog_mod.worker_has(spec, catalog)
     have_servers = {s["name"] for s in has["servers"]}
+    unusable, _omitted = await _unusable(app, member, spec)
+
+    async def _has_server(server: str) -> catalog_mod.AdditionError:
+        # The spec has it. A live worker whose session cannot use it is told apart,
+        # because asking for it again cannot help (``worker_unusable``).
+        if server not in unusable:
+            return catalog_mod.AdditionError("already_has", f"the worker already has {server}")
+        # Every worker's reason and every place to fix it, not only the first worker's.
+        how = catalog_mod.joined_how(unusable[server])
+        fix = await asyncio.to_thread(catalog_mod.fix_links, unusable[server], server)
+        return catalog_mod.AdditionError(
+            "not_loaded", catalog_mod.already_has_not_loaded(server, how), fix=fix
+        )
+
     have_skills = set(has["skills"])
     ops: list[dict[str, Any]] = []
     origins: dict[str, dict[str, str]] = {}
@@ -512,13 +546,13 @@ async def additions_to_draft(
         name, source = addition.get("server"), addition.get("source")
         tools = _auto_approve(addition)
         if source == catalog_mod.SOURCE_GATEWAY and isinstance(name, str) and name in have_servers:
-            raise catalog_mod.AdditionError("already_has", f"the worker already has {name}")
+            raise await _has_server(name)
         hint = "tell the user to add it in your advanced settings"
         name, transport, origin = await resolve_server(
             name, source, addition.get("registry_id"), settings_hint=hint
         )
         if name in have_servers:
-            raise catalog_mod.AdditionError("already_has", f"the worker already has {name}")
+            raise await _has_server(name)
         ops.extend(catalog_mod.addition_operations(name, transport, tools))
         origins[name] = origin
     out: dict[str, Any] = {"operations": ops}

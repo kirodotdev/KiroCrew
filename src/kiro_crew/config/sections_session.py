@@ -479,17 +479,6 @@ class KiroCrewAgentConfig:
             "The model and worker_model pins are judged against this harness.",
         ),
     )
-    dynamic_capabilities: bool = field(
-        default=False,
-        metadata=_meta(
-            "Dynamic capabilities",
-            "Preview, per Bot: this Bot can find "
-            "new skills or tools for its worker and ask for them on a card in its "
-            "chat. Off (the default): only you add them, in this Bot's "
-            "advanced settings, and it tells you when its worker lacks one. "
-            "Read per request, so a change reaches the Bot's next session.",
-        ),
-    )
     worker_conducts: bool = field(
         default=False,
         metadata=_meta(
@@ -811,17 +800,6 @@ class SessionEnvironmentsConfig:
             "credential is stored.",
         ),
     )
-    kiro_cloud_profiles: list[dict[str, Any]] = field(
-        default_factory=list,
-        metadata=_meta(
-            "Kiro Cloud Sessions Profiles",
-            "Named Kiro Cloud Sessions profiles (at most 20), each {id, name, "
-            "repositories}. The session runs in a Kiro Cloud Sessions sandbox through "
-            "Kiro Agent, without Kiro Crew's tools, MCP servers or governance gate; the "
-            "gateway's Kiro sign-in authenticates.",
-        ),
-    )
-
     default_profile: str = field(
         default="",
         metadata=_meta(
@@ -850,7 +828,6 @@ class SessionEnvironmentsConfig:
         from kiro_crew.config.session_environments import (
             load_boxd_profiles,
             load_default_profile,
-            load_kiro_cloud_profiles,
             load_session_environments,
             load_sprites_profiles,
             load_stop_on_shutdown,
@@ -864,7 +841,6 @@ class SessionEnvironmentsConfig:
             profiles=[SessionEnvironmentProfileConfig(**p) for p in profiles],
             sprites_profiles=load_sprites_profiles(section),
             boxd_profiles=load_boxd_profiles(section),
-            kiro_cloud_profiles=load_kiro_cloud_profiles(section),
             default_profile=load_default_profile(section),
             stop_on_shutdown=load_stop_on_shutdown(section),
         )

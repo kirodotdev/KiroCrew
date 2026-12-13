@@ -216,8 +216,10 @@ def test_each_hooks_list_decision_is_audited(monkeypatch) -> None:
     listed, unlisted = _spec_hooks("guarded", "user", "a", "b")
     assert hook_refusal("cron:job", listed) is None
     assert hook_refusal("cron:job", unlisted)
+    # The admitted hook's command is asked too, recorded by the hook's name.
     assert [(r["item"], r["outcome"], r["session_key"]) for r in rows] == [
         ("hooks:guarded/PreToolUse/1", "allowed", "cron:job"),
+        ("commands:guarded/PreToolUse/1", "allowed", "cron:job"),
         ("hooks:guarded/PreToolUse/2", "denied", "cron:job"),
     ]
 
@@ -300,6 +302,7 @@ def test_a_deny_of_either_name_refuses_and_each_name_is_audited(monkeypatch) -> 
         (*by_name, "allowed"),
         (*by_number, "allowed"),
         (*by_name, "denied"),
+        ("commands:pkg/PreToolUse/1", "run_script_hook:pkg/PreToolUse/1", "allowed"),
     ]
 
 

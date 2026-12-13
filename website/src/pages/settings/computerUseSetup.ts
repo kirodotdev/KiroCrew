@@ -109,13 +109,21 @@ export function viewFor(doc: ComputerUseSetupDoc): SetupView {
 
 /** The step list the progress rail shows. The document's own steps win; a
  *  document that carries none (an early error, a backend that has not run yet)
- *  gets the platform's standard walk, all pending. macOS walks the built-in
- *  driver's check only: no install, and its grants are advisory rows on the card. */
+ *  gets the platform's standard walk, all pending. macOS has the built-in driver
+ *  only, which has no install and runs no desktop check yet, so its walk is Ready
+ *  alone; its grants are advisory rows on the card. */
 export function stepsFor(doc: ComputerUseSetupDoc): ComputerUseSetupStep[] {
   if (doc.steps.length > 0) return doc.steps
   const ids: ComputerUseSetupStep['id'][] =
-    doc.platform === 'macos' ? ['verify', 'ready'] : ['install', 'session', 'verify', 'ready']
+    doc.platform === 'macos' ? ['ready'] : ['install', 'session', 'verify', 'ready']
   return ids.map(id => ({ id, status: 'pending' }))
+}
+
+/** Whether the document's driver runs a desktop check (Run check): the
+ *  open-source driver, and the built-in driver on Linux. The built-in macOS and
+ *  Windows drivers run none yet, so their verify step does not apply. */
+export function runsDesktopCheck(doc: ComputerUseSetupDoc): boolean {
+  return doc.driver.kind === 'upstream' || (doc.driver.kind === 'native' && doc.platform === 'linux')
 }
 
 /** Catalog key for a step's label. A flat record of literal keys so the i18n

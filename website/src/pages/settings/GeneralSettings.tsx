@@ -15,6 +15,7 @@ import { STANDALONE_REOPEN_KEY, isStandaloneDisplay } from '../../lib/standalone
 import { REVERSE_TRACKPAD_SWIPE_KEY, shellNaturalScrolling } from '../../lib/scrollTouch'
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { TouchLayoutSetting } from './TouchLayoutSetting'
+import { saveFailureText } from '../../api/apiError'
 
 /** Why the tray icon switch is locked on, which the switch's description points at. */
 const TRAY_ICON_LOCKED_NOTE_ID = 'tray-icon-locked-note'
@@ -76,7 +77,7 @@ export function GeneralSettings() {
     path: () => 'dashboard.command_bar_enabled',
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as GeneralCfg, 'dashboard.command_bar_enabled', value),
-    onFailure: () => setCommandBarError(i18nT('pages.settings.displayPanel.command_bar_save_failed')),
+    onFailure: (err: unknown) => setCommandBarError(saveFailureText(err, i18nT('pages.settings.displayPanel.command_bar_save_failed'))),
     onSupersede: () => setCommandBarError(null),
   }))
 
@@ -94,7 +95,7 @@ export function GeneralSettings() {
     path: () => 'dashboard.milestones_enabled',
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as GeneralCfg, 'dashboard.milestones_enabled', value),
-    onFailure: () => setMilestonesError(i18nT('pages.settings.displayPanel.milestones_save_failed')),
+    onFailure: (err: unknown) => setMilestonesError(saveFailureText(err, i18nT('pages.settings.displayPanel.milestones_save_failed'))),
     onSupersede: () => setMilestonesError(null),
   })
   const milestonesMut = useMutation({
@@ -146,6 +147,7 @@ export function GeneralSettings() {
               bar. Off, the box's centre track goes to the controls on either
               side (`.topbar-no-search`). The search shortcut does not read it. */}
           <SettingsToggle
+            /* no-config-key: browser-local preference */
             label={i18nT('pages.settings.displayPanel.show_topbar_search')}
             hint={i18nT('pages.settings.displayPanel.show_topbar_search_desc')}
             checked={topbarSearch}
@@ -155,6 +157,7 @@ export function GeneralSettings() {
               typed, so the row shows only in the installed app. */}
           {standaloneApp && (
             <SettingsToggle
+              /* no-config-key: browser-local preference */
               label={i18nT('pages.settings.displayPanel.reopen_last_page')}
               hint={i18nT('pages.settings.displayPanel.reopen_last_page_desc')}
               checked={reopenLastPage}
@@ -166,6 +169,7 @@ export function GeneralSettings() {
               on macOS, whose shell reports the setting. */}
           {!shellKnowsNaturalScrolling && (
             <SettingsToggle
+              /* no-config-key: browser-local preference */
               label={i18nT('pages.settings.displayPanel.reverse_trackpad_swipe')}
               hint={i18nT('pages.settings.displayPanel.reverse_trackpad_swipe_desc')}
               checked={reverseTrackpadSwipe}
@@ -186,7 +190,7 @@ export function GeneralSettings() {
           <SettingsToggle
             configKey="dashboard.command_bar_enabled"
             label={i18nT('pages.settings.displayPanel.command_bar')}
-            description={i18nT('pages.settings.displayPanel.command_bar_desc')}
+            hint={i18nT('pages.settings.displayPanel.command_bar_desc')}
             checked={shownCommandBar}
             onChange={v => commandBarMut.mutate(v)}
             disabled={commandBarMut.isPending || !mcQ.isSuccess}
@@ -216,6 +220,7 @@ export function GeneralSettings() {
         <SettingsSection title={i18nT('pages.settings.displayPanel.desktop_app')}>
           <SettingsCard>
             <SettingsToggle
+              /* no-config-key: desktop app store, not config.json */
               settingId="display.keep-running-in-the-background-after-closing-the-window"
               label={i18nT('pages.settings.displayPanel.keep_running_when_window_closed')}
               hint={i18nT('pages.settings.displayPanel.keep_running_when_window_closed_desc')}
@@ -234,6 +239,7 @@ export function GeneralSettings() {
             )}
             {trayIconSupported && (
               <SettingsToggle
+                /* no-config-key: desktop app store, not config.json */
                 settingId="display.show-tray-icon"
                 label={i18nT('pages.settings.displayPanel.show_tray_icon')}
                 hint={i18nT('pages.settings.displayPanel.show_tray_icon_desc')}
@@ -258,6 +264,7 @@ export function GeneralSettings() {
             )}
             {minimizeToTrayOffered && (
               <SettingsToggle
+                /* no-config-key: desktop app store, not config.json */
                 settingId="display.minimize-to-tray"
                 label={i18nT('pages.settings.displayPanel.minimize_to_tray')}
                 hint={i18nT('pages.settings.displayPanel.minimize_to_tray_desc')}

@@ -54,7 +54,7 @@ function LockedAgentValue({ name, member, hint: hostHint }: { name: string; memb
     : 'components.jobForm.agent_pinned_hint')
   return (
     <span className="flex flex-col items-start gap-1">
-      <span className="text-[11px] text-muted/70">{hint}</span>
+      <span className="text-[11px] text-muted">{hint}</span>
       <span
         className="inline-flex max-w-full break-all items-center rounded-full border border-border bg-bg-hover px-2.5 py-0.5 font-mono text-[12px] text-text-strong"
         title={hint}
@@ -737,7 +737,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       />
       <span className="text-muted text-[13px]">{i18nT('components.jobForm.minutes')}</span>
       {unroundedLimit && (
-        <span id="jobform-time-limit-unrounded" className="text-[11px] text-muted/70">
+        <span id="jobform-time-limit-unrounded" className="text-[11px] text-muted">
           {i18nT('components.jobForm.time_limit_unrounded', { limit: unroundedLimit })}
         </span>
       )}
@@ -863,15 +863,15 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         collapse={false}
         wrap="hug"
       />
-      <span className="text-[11px] text-muted/70">
+      <span className="text-[11px] text-muted">
         {runsAs === 'member'
           ? i18nT('components.jobForm.runs_as_crewmate_hint', { name: pickedCrewmate ? crewDisplayName(pickedCrewmate) : agent })
           : i18nT('components.jobForm.runs_as_custom_agent_hint')}
       </span>
       {/* Why an option is greyed out, said as text rather than a hover tooltip. */}
       {job
-        ? <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.runs_as_fixed')}</span>
-        : crewmates.length === 0 && <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.runs_as_no_crewmates')}</span>}
+        ? <span className="text-[11px] text-muted">{i18nT('components.jobForm.runs_as_fixed')}</span>
+        : crewmates.length === 0 && <span className="text-[11px] text-muted">{i18nT('components.jobForm.runs_as_no_crewmates')}</span>}
       <AgentSelector
         agents={runsAs === 'member' ? crewmates : templatesWithStored}
         defaultAgent={runsAs === 'member' ? '' : defaultAgent}
@@ -923,7 +923,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
       {vertical ? (<>
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.name')}</span>
-          <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.a_short_label_for_this_job')}</span>
+          <span className="text-[11px] text-muted">{i18nT('components.jobForm.a_short_label_for_this_job')}</span>
           <Input id="jobform-name" aria-label={i18nT('components.jobForm.name')} value={name} onChange={e => editName(e.target.value)} />
         </div>
         <div className="flex flex-col gap-1">
@@ -936,7 +936,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           </>) : (
           <div className="flex flex-col gap-1">
             <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.message')}</span>
-            <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.the_prompt_or_task_sent_to_the_agent_when_this_j')}</span>
+            <span className="text-[11px] text-muted">{i18nT('components.jobForm.the_prompt_or_task_sent_to_the_agent_when_this_j')}</span>
             <textarea id="jobform-message" aria-label={i18nT('components.jobForm.message')} className="bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden resize-y min-h-[60px] focus-ring" value={msg} onChange={e => editMsg(e.target.value)} />
           </div>)}
         </div>
@@ -1000,14 +1000,14 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
                 messagePlacement="below"
                 testId="job-folder-order-unavailable"
               />
-              <span className="text-[11px] text-muted/70">{i18nT('pages.chatSidebar.folder_order_unavailable_detail_picker_ask')}</span>
+              <span className="text-[11px] text-muted">{i18nT('pages.chatSidebar.folder_order_unavailable_detail_picker_ask')}</span>
             </div>
           )}
         </div>
       )}
 
       {/* Schedule */}
-      {vertical && <div className="flex flex-col gap-0.5"><span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.schedule')}</span><span className="text-[11px] text-muted/70">{i18nT('components.jobForm.how_often_this_job_runs')}</span></div>}
+      {vertical && <div className="flex flex-col gap-0.5"><span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.schedule')}</span><span className="text-[11px] text-muted">{i18nT('components.jobForm.how_often_this_job_runs')}</span></div>}
       <div className={`flex gap-2 items-center flex-wrap ${vertical ? '' : ''}`}>
         {schedMode === 'once' && job ? (
           <span className="text-[13px] text-text" data-testid="jobform-one-shot-schedule">{job.schedule}</span>
@@ -1031,7 +1031,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
             onChange={v => setIntUnit(v as 'minutes' | 'hours' | 'days')}
           />
           {unroundedEvery && (
-            <span id="jobform-interval-unrounded" className="text-[11px] text-muted/70">
+            <span id="jobform-interval-unrounded" className="text-[11px] text-muted">
               {i18nT('components.jobForm.interval_unrounded', { interval: unroundedEvery })}
             </span>
           )}
@@ -1085,7 +1085,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           {locked
             ? <LockedAgentValue name={locked} member={memberNoun} hint={lockedAgentHint} />
             : runsAsField ?? (<>
-              <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.which_agent_handles_this_job_leave_default_for_t')}</span>
+              <span className="text-[11px] text-muted">{i18nT('components.jobForm.which_agent_handles_this_job_leave_default_for_t')}</span>
               <AgentSelector agents={agents} defaultAgent={defaultAgent} value={agent} onChange={(name) => setAgent(name)} rosterFailure={rosterFailure} modal />
             </>)}
         </div>
@@ -1096,7 +1096,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
               a <label> cannot associate with — the accessible name rides on
               aria-label instead. Matches every sibling field in this form. */}
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.model')}</span>
-          <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.override_the_model_for_this_job_leave_on_inherit')}</span>
+          <span className="text-[11px] text-muted">{i18nT('components.jobForm.override_the_model_for_this_job_leave_on_inherit')}</span>
           <SimpleSelect
             options={modelOptions.values}
             optionLabels={modelOptions.labels}
@@ -1109,19 +1109,19 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         )}
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.channel_id')}</span>
-          <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.slack_channel_to_post_results_to_leave_empty_for')}</span>
+          <span className="text-[11px] text-muted">{i18nT('components.jobForm.slack_channel_to_post_results_to_leave_empty_for')}</span>
           <Input id="jobform-channel" aria-label={i18nT('components.jobForm.channel_id')} value={channel} onChange={e => pickChannel(e.target.value)} placeholder={i18nT('components.jobForm.optional')} />
         </div>
         <TelegramDestinationSelect value={telegramTarget} onChange={pickTelegram} labelled />
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.time_limit')}</span>
-          <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.time_limit_description')}</span>
+          <span className="text-[11px] text-muted">{i18nT('components.jobForm.time_limit_description')}</span>
           {timeLimitInput(90)}
         </div>
         {!isLlmless && (
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.approval')}</span>
-          <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.how_tool_calls_are_approved_during_execution')}</span>
+          <span className="text-[11px] text-muted">{i18nT('components.jobForm.how_tool_calls_are_approved_during_execution')}</span>
           <SimpleSelect
             options={['auto']}
             optionLabels={[i18nT('components.jobForm.auto_approve')]}
@@ -1171,7 +1171,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         {!isLlmless && (
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.chat_folder')}</span>
-          <span className="text-[11px] text-muted/70">{chatFolderHint}</span>
+          <span className="text-[11px] text-muted">{chatFolderHint}</span>
           <SimpleSelect
             options={folderOptions.values}
             optionLabels={folderOptions.labels}
@@ -1231,14 +1231,14 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
                 messagePlacement="below"
                 testId="job-folder-order-unavailable"
               />
-              <span className="text-[11px] text-muted/70">{i18nT('pages.chatSidebar.folder_order_unavailable_detail_picker_ask')}</span>
+              <span className="text-[11px] text-muted">{i18nT('pages.chatSidebar.folder_order_unavailable_detail_picker_ask')}</span>
             </div>
           )}
           {/* A genuinely empty tree is not an error, but it IS a dead end without
               this: the picker offers nothing and says nothing about where folders
               come from. */}
           {chatFoldersLoaded && folderOptions.values.length === 0 && !chatFolderUnavailable && (
-            <span className="text-[11px] text-muted/70">
+            <span className="text-[11px] text-muted">
               {i18nT('components.jobForm.chat_folder_none_yet')}
             </span>
           )}
@@ -1288,7 +1288,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         {showAutoPause && (
           <div className="flex flex-col gap-1">
             <label htmlFor="jobform-auto-pause" className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.auto_pause_after_failures')}</label>
-            <span id="jobform-auto-pause-help" className="text-[11px] text-muted/70">{i18nT('components.jobForm.auto_pause_after_failures_description')}</span>
+            <span id="jobform-auto-pause-help" className="text-[11px] text-muted">{i18nT('components.jobForm.auto_pause_after_failures_description')}</span>
             <Input
               id="jobform-auto-pause"
               type="number"
@@ -1311,7 +1311,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         {showAlertAfter && (
           <div className="flex flex-col gap-1">
             <label htmlFor="jobform-alert-after" className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.alert_after_failures')}</label>
-            <span id="jobform-alert-after-help" className="text-[11px] text-muted/70">{i18nT('components.jobForm.alert_after_failures_description')}</span>
+            <span id="jobform-alert-after-help" className="text-[11px] text-muted">{i18nT('components.jobForm.alert_after_failures_description')}</span>
             <Input
               id="jobform-alert-after"
               type="number"

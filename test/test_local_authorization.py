@@ -10,7 +10,7 @@ import json
 import threading
 from pathlib import Path
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
@@ -329,7 +329,13 @@ def test_a_grant_record_does_not_grow_with_rotations(store, clock, tmp_path):
     assert grant["refresh_n"] == 200
     # Only the counter's own digits grow: "1" became "200".
     assert _grant_bytes(path, tokens["grant_id"]) == after_one + 2
-    assert not any(isinstance(value, list) and value != grant["scopes"] for value in grant.values())
+    # The only lists are the ones the owner gave, which no rotation changes.
+    assert grant["entitlements"] == []
+    assert not any(
+        isinstance(value, list) and value != grant["scopes"]
+        for key, value in grant.items()
+        if key != "entitlements"
+    )
 
 
 def test_a_revoked_grant_keeps_only_what_refuses_it(store, clock, tmp_path):
@@ -508,11 +514,13 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
     assert [g["grant_id"] for g in listed] == [first["grant_id"], second["grant_id"]]
     assert listed[0] == {
         "grant_id": first["grant_id"],
+        "kind": "local",
         "namespace": "default",
         "client_id": "notely-desktop",
         "client_name": listed[1]["client_name"],
         "scopes": ["conversations:read"],
         "bots": {"mode": "selected", "ids": []},
+        "entitlements": [],
         "memory": None,
         "chat_titles": None,
         "status": "active",
@@ -988,7 +996,7 @@ async def test_an_app_goes_from_request_to_token_over_http(client, store, clock)
     metadata = await (await client.get("/.well-known/oauth-authorization-server")).json()
     assert metadata["code_challenge_methods_supported"] == ["S256"]
     assert metadata["token_endpoint"].endswith("/oauth/token")
-    assert metadata["scopes_supported"] == list(la.SCOPES)
+    assert metadata["scopes_supported"] == [*la.SCOPES, *la.ENTITLED_SCOPES]
 
     json_only = {"Accept": "application/json"}
     asked = await client.get("/oauth/authorize", params=ASK, headers=json_only)
@@ -1359,3 +1367,96 @@ def test_the_bot_count_bound_accepts_the_cap_and_refuses_one_more():
     la.validate_bots(bots)
     with pytest.raises(la.AuthError, match="bots is malformed"):
         la.validate_bots([*bots, str(la.MAX_REQUESTED_BOTS)])
+
+
+@pytest.fixture
+def sweep(monkeypatch) -> AsyncMock:
+    """What stops the running turns of a grant that ended (``crew_api_response_cancel``)."""
+    sweep = AsyncMock(return_value=0)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.crew_api_response_cancel.stop_turns_of_ended_grants", sweep
+    )
+    return sweep
+
+
+@pytest.mark.asyncio
+async def test_a_grant_the_app_gives_up_has_its_running_turns_stopped(client, store, clock, sweep):
+    tokens = _tokens(store, clock)
+
+    assert (await client.post("/oauth/revoke", data={"token": "lr_unknown"})).status == 200
+    sweep.assert_not_awaited()
+    assert (
+        await client.post("/oauth/revoke", data={"token": tokens["refresh_token"]})
+    ).status == 200
+    sweep.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_token_call_that_is_refused_has_the_turns_of_an_ended_grant_stopped(
+    client, store, clock, sweep
+):
+    """A refresh token that was rotated out and came back revokes its grant."""
+    tokens = _tokens(store, clock)
+    form = {"grant_type": "refresh_token", "client_id": "notely-desktop"}
+    fresh = await client.post(
+        "/oauth/token", data={**form, "refresh_token": tokens["refresh_token"]}
+    )
+    assert fresh.status == 200
+    sweep.assert_not_awaited()
+
+    replayed = await client.post(
+        "/oauth/token", data={**form, "refresh_token": tokens["refresh_token"]}
+    )
+
+    assert replayed.status == 400
+    assert store.verify(tokens["access_token"]) is None
+    sweep.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_sweep_that_raises_does_not_change_the_revokes_answer(client, store, clock, sweep):
+    sweep.side_effect = RuntimeError("the stop failed")
+    tokens = _tokens(store, clock)
+
+    assert (
+        await client.post("/oauth/revoke", data={"token": tokens["refresh_token"]})
+    ).status == 200
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("client_id", "notely-desktop\n"),
+        ("client_name", "Notely\n"),
+        ("code_challenge", CHALLENGE + "\n"),
+    ],
+)
+def test_authorize_rejects_trailing_newline_in_client_or_challenge(
+    store: la.LocalAuthorization, field: str, value: str
+) -> None:
+    with pytest.raises(la.AuthError) as exc_info:
+        store.authorize({**ASK, field: value})
+    assert exc_info.value.error == "invalid_request"
+
+
+def test_exchange_code_rejects_trailing_newline_in_code_verifier(
+    store: la.LocalAuthorization, clock: Clock
+) -> None:
+    verifier_with_nl = VERIFIER + "\n"
+    challenge_for_nl = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier_with_nl.encode("utf-8")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    request_id = _pending(store, code_challenge=challenge_for_nl)
+    store.decide(request_id, True, caller=SUBJECT)
+    clock.now += la.POLL_INTERVAL_SECS
+    kind, location = store.authorize(
+        {**ASK, "code_challenge": challenge_for_nl, "request_id": request_id}
+    )
+    assert kind == "redirect"
+    code = parse_qs(urlsplit(location).query)["code"][0]
+
+    with pytest.raises(la.AuthError) as exc_info:
+        store.exchange_code("notely-desktop", code, REDIRECT, verifier_with_nl, ISSUER)
+    assert exc_info.value.error == "invalid_grant"

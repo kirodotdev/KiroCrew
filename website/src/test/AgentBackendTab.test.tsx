@@ -135,7 +135,7 @@ describe('AgentBackendTab list', () => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
     wrap()
     await waitFor(() => expect(row('Claude Code')).toHaveAttribute('aria-current', 'true'))
-    expect(row('Kiro CLI')).not.toHaveAttribute('aria-current')
+    expect(row('Kiro Agent')).not.toHaveAttribute('aria-current')
   })
 
   it('treats a missing acp_backend as the KAS default', async () => {
@@ -149,7 +149,7 @@ describe('AgentBackendTab list', () => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'kas' } })
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toBeChecked())
-    expect(row('Kiro CLI')).not.toBeChecked()
+    expect(row('Claude Code')).not.toBeChecked()
   })
 
   it('hides a backend the deployment may not select, rather than dimming it', async () => {
@@ -386,8 +386,10 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     // The two facts are independent and an operator needs them at once. One mark with
     // a precedence can only ever show the winner, which is why they are two things on
     // the row: a harness that is the one running AND missing its binary has to read
-    // as "in use, and broken" rather than as one or the other.
+    // as "in use, and broken" rather than as one or the other. Kiro Agent is not
+    // offered, so the healthy Kiro CLI row is listed beside it.
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
     acpBackendsMock.mockResolvedValue({
       backends: [
         probeRow('kiro', card()),
@@ -420,6 +422,9 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
     await act(async () => { await i18next.changeLanguage('ja') })
     try {
       kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
+      // Kiro Agent is not offered, so Kiro CLI keeps its row and its sentence, which
+      // is the one here that already names its agent.
+      schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
       acpBackendsMock.mockResolvedValue({
         backends: [
           probeRow('kiro', { installed: 'installed', ...card() }),
@@ -437,7 +442,6 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
         ?.closest('.sr-only') as HTMLElement
       // A sentence that already names its agent is not led by the name again.
       expect([...block.children].map(p => `${p.tagName} ${p.textContent}`)).toEqual([
-        'P Kiro Agent：推奨。新しくインストールすると、このエージェントで始まります。',
         'P Kiro CLI はインストール済みで、すぐに使用できます。',
         'P Claude Code：使用中。このマシンにありません: claude-agent-acp',
       ])
@@ -448,8 +452,10 @@ describe('AgentBackendTab checking a row is not selecting an agent', () => {
 
   it('marks in-use independently of readiness, so a broken active row keeps its word', async () => {
     // The regression this guards: an earlier single-glyph row let a readiness problem
-    // hide which backend was running.
+    // hide which backend was running. Kiro Agent is not offered, so Kiro CLI is
+    // the non-current row listed beside it.
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
     acpBackendsMock.mockResolvedValue({
       backends: [
         probeRow('kiro', card()),
@@ -749,10 +755,26 @@ describe('AgentBackendTab switching', () => {
     await waitFor(() => expect(patchConfigMock).toHaveBeenCalledWith('agent.acp_backend', 'claude'))
   })
 
-  it('stores an explicit Kiro CLI choice even though KAS is the default', async () => {
+  it('offers no Kiro CLI row to switch to while the KAS default runs and Kiro Agent is offered', async () => {
+    // Kiro Agent's Engine control already runs on kiro-cli, and a stored Kiro CLI
+    // pick runs on Kiro Agent, so a Kiro CLI row here would be a switch to nothing.
     kirocrewConfigMock.mockResolvedValue({})
+    acpBackendsMock.mockResolvedValue({
+      backends: ['kas', 'kiro', 'claude', 'codex', 'opencode'].map(id => probeRow(id)),
+      kiro_cli_runs_on_kas: true,
+    })
     wrap()
     await waitFor(() => expect(row('Kiro Agent')).toHaveAttribute('aria-current', 'true'))
+    expect(screen.queryByRole('radio', { name: 'Kiro CLI' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Use Kiro CLI' })).toBeNull()
+    expect(patchConfigMock).not.toHaveBeenCalled()
+  })
+
+  it('stores an explicit Kiro CLI choice as "kiro" when Kiro Agent is not offered', async () => {
+    kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
+    wrap()
+    await waitFor(() => expect(row('Claude Code')).toHaveAttribute('aria-current', 'true'))
     highlight('Kiro CLI')
     fireEvent.click(useButton('Kiro CLI'))
     // "kiro", never "": on disk an empty value means "no choice", which is KAS.
@@ -794,22 +816,24 @@ describe('AgentBackendTab switching', () => {
   it('says what Use does, from the running agent to the checked one, above the button', async () => {
     // Checked is not current: the radio says "chosen" and the button says "Use", and
     // nothing else on the detail said that no switch has happened yet or what one
-    // would do. One sentence names both ends, and it sits directly above the button.
+    // would do. One sentence names both ends, in the tip right after the button.
     wrap()
     await waitFor(() => expect(row('Claude Code')).toBeInTheDocument())
     highlight('Claude Code')
-    const line = panel().getByText('New sessions switch from Kiro CLI to Claude Code.')
-    expect(line).toBeInTheDocument()
-    expect(line.compareDocumentPosition(useButton('Claude Code')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const tip = panel().getByTitle('New sessions switch from Kiro CLI to Claude Code.')
+    expect(tip).toBeInTheDocument()
+    expect(useButton('Claude Code').compareDocumentPosition(tip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('names the agent actually running as the switch-from, not the default', async () => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: 'claude' } })
+    // Kiro Agent is not offered, so Kiro CLI keeps a row to switch to.
+    schemaMock.mockReturnValue(schemaWith(['kiro', 'claude']))
     wrap()
     await waitFor(() => expect(row('Kiro CLI')).toBeInTheDocument())
     highlight('Kiro CLI')
-    expect(panel().getByText('New sessions switch from Claude Code to Kiro CLI.')).toBeInTheDocument()
-    expect(panel().queryByText(/from Kiro CLI to/)).toBeNull()
+    expect(panel().getByTitle('New sessions switch from Claude Code to Kiro CLI.')).toBeInTheDocument()
+    expect(panel().queryByTitle(/from Kiro CLI to/)).toBeNull()
   })
 
   it('says nothing about switching on the row that is already in use', async () => {
@@ -918,11 +942,13 @@ describe('AgentBackendTab switching', () => {
   })
 
   it.each([
-    ['Kiro CLI', 'kiro', 'kas'],
-    ['Kiro Agent', 'kas', 'kiro'],
-    ['Claude Code', 'claude', 'kiro'],
-  ])('says in words that the switch to %s was saved, on the row now in use', async (name, id, from) => {
+    // Kiro CLI has a row to switch to only while Kiro Agent is not offered.
+    ['Kiro CLI', 'kiro', 'claude', ['kiro', 'claude']],
+    ['Kiro Agent', 'kas', 'kiro', ['kiro', 'claude', 'kas']],
+    ['Claude Code', 'claude', 'kiro', ['kiro', 'claude', 'kas']],
+  ])('says in words that the switch to %s was saved, on the row now in use', async (name, id, from, enumValues) => {
     kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: from } })
+    schemaMock.mockReturnValue(schemaWith(enumValues))
     // The save lands: the next config read answers the new harness.
     patchConfigMock.mockImplementation(() => {
       kirocrewConfigMock.mockResolvedValue({ agent: { acp_backend: id } })

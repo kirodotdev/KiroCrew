@@ -17,6 +17,11 @@ already pins the target, means nothing is left to do; a pushed branch without a
 PR gets its PR; anything else builds the branch afresh from the base. The PR only
 proposes: CI proves the pin and a person merges it.
 
+With the workflow token: when the repository does not let workflows open pull
+requests, the branch stays pushed and the tracking issue gets one comment per
+branch with a link that opens the PR as the person who clicks it. A PR the token
+does open gets a comment saying its CI starts on a person's first push.
+
 Example::
 
     python3 scripts/kas_pin_bump.py --cdn-base https://kas.crew.kiro.dev \\
@@ -31,6 +36,7 @@ import json
 import re
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -200,6 +206,71 @@ def branch_for(new: dict[str, str]) -> str:
     return f"chore/kas-pin-{new['version']}{new['al2_suffix']}"
 
 
+#: What GitHub answers when this repository does not let Actions open pull requests.
+REFUSED = "not permitted to create or approve pull requests"
+#: Comment on a PR the workflow token opened: such a PR starts no CI run.
+BOT_PR_NOTE = (
+    "This PR was opened by the workflow token, so no CI workflow started for it. "
+    "CI starts on the first push by a person (the fixture re-capture this bump needs), "
+    "or when a person closes and reopens it."
+)
+#: The identity the workflow token posts as. Only its comments count as "already
+#: asked": anyone can write the marker in a comment on a public issue.
+HAND_OFF_AUTHOR = "github-actions[bot]"
+#: A compare link longer than this goes out without the body in its query.
+MAX_LINK = 7000
+
+
+def _gh(*args: str, check: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["gh", *args],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=check,
+        timeout=300,
+    )
+
+
+def hand_off_marker(branch: str) -> str:
+    return f"<!-- kas-pin-bump branch={branch} -->"
+
+
+def hand_off(branch: str, base: str, title: str, body: str) -> None:
+    """Ask a person, once per branch, to open the PR the workflow token may not.
+
+    The comment on the tracking issue carries a compare link that opens the PR as
+    whoever clicks it, and a PR a person opens runs every CI lane."""
+    marker = hand_off_marker(branch)
+    seen = _gh(
+        "api",
+        f"repos/{{owner}}/{{repo}}/issues/{TRACKING_ISSUE}/comments",
+        "--paginate",
+        "--jq",
+        f'.[] | select(.user.login == "{HAND_OFF_AUTHOR}") | .body',
+        check=True,
+    ).stdout
+    if marker in seen:
+        print(f"#{TRACKING_ISSUE} already links {branch}; nothing to do")
+        return
+    slug = _gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner", check=True)
+    url = f"https://github.com/{slug.stdout.strip()}/compare/{base}...{branch}?expand=1"
+    link = url + "&" + urllib.parse.urlencode({"title": title, "body": body})
+    folded = ""
+    if len(link) > MAX_LINK:
+        link = url + "&" + urllib.parse.urlencode({"title": title})
+        folded = f"\n\n<details><summary>PR description</summary>\n\n{body}\n\n</details>"
+    note = (
+        f"{marker}\nThe scheduled KAS publish pushed `{branch}`, but this repository does not "
+        f"let workflows open pull requests. [Open the bump PR]({link}) as yourself: a PR a "
+        "person opens runs every CI lane. It then needs the bundle-route fixture re-capture "
+        "its description names before it can merge." + folded
+    )
+    _gh("issue", "comment", str(TRACKING_ISSUE), "--body", note, check=True)
+    print(f"Branch {branch} pushed; asked for the PR on #{TRACKING_ISSUE}")
+
+
 def open_pr(new: dict[str, str], base: str) -> None:
     """Propose the bump once, deciding every step from the remote, never this checkout.
 
@@ -235,13 +306,17 @@ def open_pr(new: dict[str, str], base: str) -> None:
             "commit", "--only", "-m", title, "-m", f"Part of #{TRACKING_ISSUE}", "--", str(PIN_FILE)
         )
         _git("push", "origin", f"HEAD:refs/heads/{branch}")
-    subprocess.run(
-        ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title]
-        + ["--body", pr_body(old, new)],
-        cwd=REPO,
-        check=True,
-        timeout=300,
-    )
+    body = pr_body(old, new)
+    made = _gh("pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body)
+    if made.returncode == 0:
+        # A PR the workflow token opens starts no workflow, so CI waits for a person.
+        _gh("pr", "comment", branch, "--body", BOT_PR_NOTE, check=True)
+        print(made.stdout.strip())
+        return
+    if REFUSED not in made.stderr:
+        sys.stderr.write(made.stderr)
+        sys.exit(f"gh pr create failed (exit {made.returncode})")
+    hand_off(branch, base, title, body)
 
 
 def main() -> None:

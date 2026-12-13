@@ -9,6 +9,7 @@ import {
   SETUP_POLL_MS,
   SETUP_STATES,
   readinessFor,
+  runsDesktopCheck,
   setupPollInterval,
   stepsFor,
   viewFor,
@@ -53,6 +54,15 @@ describe('computerUseSetup', () => {
     expect(viewFor(setupDoc('unsupported', { platform: 'linux', session: { kind: 'none' }, driver: { kind: 'native' } }))).toBe('unsupported')
   })
 
+  it('runs a desktop check on the open-source driver and the built-in Linux driver only', () => {
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'windows' }))).toBe(true)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'linux' }))).toBe(true)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'linux', driver: { kind: 'native' } }))).toBe(true)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'macos', driver: { kind: 'native' } }))).toBe(false)
+    expect(runsDesktopCheck(setupDoc('ready', { platform: 'windows', driver: { kind: 'native' } }))).toBe(false)
+    expect(runsDesktopCheck(setupDoc('error', { platform: 'linux', driver: { kind: 'none' } }))).toBe(false)
+  })
+
   it('only the ready state maps to the ready view', () => {
     for (const state of SETUP_STATES) {
       expect(viewFor(setupDoc(state)) === 'ready').toBe(state === 'ready')
@@ -91,8 +101,9 @@ describe('computerUseSetup', () => {
   it('falls back to the platform walk when the document carries no steps', () => {
     expect(stepsFor(setupDoc('error', { platform: 'linux' })).map(s => s.id)).toEqual(['install', 'session', 'verify', 'ready'])
     expect(stepsFor(setupDoc('error')).map(s => s.id)).toEqual(['install', 'session', 'verify', 'ready'])
-    // macOS walks the built-in driver's check only: no install step.
-    expect(stepsFor(setupDoc('error', { platform: 'macos', driver: { kind: 'native' } })).map(s => s.id)).toEqual(['verify', 'ready'])
+    // macOS has the built-in driver only, which has no install step and runs no
+    // desktop check yet: its walk is Ready alone.
+    expect(stepsFor(setupDoc('error', { platform: 'macos', driver: { kind: 'native' } })).map(s => s.id)).toEqual(['ready'])
   })
 
   it.each([

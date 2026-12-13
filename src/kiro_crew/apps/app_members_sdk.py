@@ -212,11 +212,14 @@ def _own_rows(cfg: Any, app_name: str) -> list[tuple[str, Any]]:
 
 
 def _as_member(name: str, agent: Any) -> AppMember:
+    """*agent* as the app reads it: free text masked as the roster and ``/v1/crew/bots`` mask it."""
+    from kiro_crew.dashboard.handlers.agents import _roster_mask
+
     return AppMember(
         member_id=agent.member_id,
         name=name,
-        display_name=getattr(agent, "display_name", "") or "",
-        description=getattr(agent, "description", "") or "",
+        display_name=_roster_mask(getattr(agent, "display_name", "") or ""),
+        description=_roster_mask(getattr(agent, "description", "") or ""),
     )
 
 

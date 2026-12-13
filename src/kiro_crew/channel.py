@@ -104,7 +104,7 @@ _INBOX_POLL_SECS = 1.0
 #
 # The observe-and-tear-down verbs are deliberately ABSENT, and their absence is
 # the qualifier this invariant needs rather than an omission: ``spawn_list``,
-# ``spawn_status``, ``spawn_release``, ``workflow_status``, ``workflow_result``,
+# ``spawn_status``, ``spawn_release``, ``spawn_stop``, ``workflow_status``, ``workflow_result``,
 # ``workflow_list``, ``workflow_cancel``, ``workflow_library_list``,
 # ``pod_ls``, ``pod_status``, ``pod_provision_status`` and ``pod_down`` read or
 # end a context that already exists and start no turn.  ``spawn_status`` returns
@@ -1539,7 +1539,7 @@ async def _stream_task(
                 # (``mate_held_rules``), or a call only a person may approve
                 # (``person_ask``): neither YOLO, channel trust nor a trusted
                 # command answers a call it covers; it reaches the card.
-                _web_held = bool(await person_ask.held_phrases(event))
+                _web_held = bool(await person_ask.held_phrases(event, soft_confirm=not _yolo))
                 _held = (
                     bool(
                         await asyncio.to_thread(

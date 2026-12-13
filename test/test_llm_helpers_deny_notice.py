@@ -33,12 +33,14 @@ import re
 from unittest.mock import MagicMock
 
 import pytest
-from redaction_structured_cases import github_classic
 
 # Imported before any test here patches ``kiro_crew.sel.sel``. The gateway binds
 # ``sel`` by name at import, and ``_resolve_permission`` reaches it lazily
 # (``hook_runtime.gate_tiers``); a first import under the broken-factory patch
 # would keep that factory for every later test in the same worker.
+from denied_builtins_on import keystone_with_builtins_on, manager_with_builtins_on
+from redaction_structured_cases import github_classic
+
 import kiro_crew.slack.gateway  # noqa: F401
 from kiro_crew import llm_helpers
 from kiro_crew.hooks import ToolHookResult
@@ -158,7 +160,10 @@ async def test_always_deny_pattern_steers_before_rejecting():
     # is likeliest to hit.
     provider = _Provider()
     ok = await _resolve_permission(
-        provider, _event(title="rm -rf /"), ToolApprovalPolicy.AUTO_APPROVE, None
+        provider,
+        _event(title="rm -rf /"),
+        ToolApprovalPolicy.AUTO_APPROVE,
+        manager_with_builtins_on(),
     )
     assert ok is False
     notice = _assert_steered_then_rejected(provider, "rm -rf /", "safety policy")
@@ -168,6 +173,33 @@ async def test_always_deny_pattern_steers_before_rejecting():
     # The scan's reason is forwarded VERBATIM, lead included: its fixed prefix is
     # what classify_deny reads structurally, so the notice may repeat "Blocked".
     assert "rm -rf /: Blocked" in notice or "Blocked: rm -rf /:" in notice
+
+
+@pytest.mark.asyncio
+async def test_no_hook_manager_still_applies_a_rule_the_owner_turned_on(monkeypatch):
+    # A workflow step or a self-review turn reaches the gate with no HookManager.
+    # The always-enforced scan reads the keystone there, so a built-in rule the
+    # owner turned on refuses on its own, whatever the permission floor answers.
+    from kiro_crew import permission_floor
+
+    keystone_with_builtins_on(monkeypatch)
+    monkeypatch.setattr(permission_floor, "refusal_for", lambda *_a, **_k: None)
+    provider = _Provider()
+    ok = await _resolve_permission(
+        provider, _event(title="rm -rf /"), ToolApprovalPolicy.AUTO_APPROVE, None
+    )
+    assert ok is False
+    _assert_steered_then_rejected(provider, "rm -rf /", "safety policy")
+
+
+@pytest.mark.asyncio
+async def test_no_hook_manager_leaves_a_rule_the_owner_never_turned_on(monkeypatch):
+    monkeypatch.setattr("kiro_crew.hooks.load_denied_commands_state", lambda: {})
+    provider = _Provider()
+    ok = await _resolve_permission(
+        provider, _event(title="rm -rf /"), ToolApprovalPolicy.AUTO_APPROVE, None
+    )
+    assert ok is True
 
 
 @pytest.mark.asyncio

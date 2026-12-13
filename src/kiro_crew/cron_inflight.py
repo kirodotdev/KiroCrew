@@ -242,9 +242,11 @@ class RunningMarker:
         process cannot probe (the crash dump's own identity settles that case).
 
         A marker this process's previous image wrote is ``False``: no run
-        survives the exec of an in-app restart, which kept the pid."""
+        survives the exec of an in-app restart, which kept the pid. That holds
+        for one with no image id too: this image stamps every marker it writes,
+        so such a marker comes from an older build that ran before the exec."""
         alive = pid_identity_alive(self.pid, self.pid_domain, self.pid_start)
-        if alive and self.pid == os.getpid() and self.image not in (None, _IMAGE):
+        if alive and self.pid == os.getpid() and self.image != _IMAGE:
             return False
         return alive
 

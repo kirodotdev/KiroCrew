@@ -137,6 +137,9 @@ async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = 
 
 async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     """Run one admitted post-sleep callback through durable bookkeeping."""
+    # Reset first: a held tick is never a pushed one (pushes are exempt from the hold),
+    # and a mark left by an earlier tick would make a cancel of this one owe a push.
+    self._pushed_running.discard(loop.id)
     # Ahead of everything else: a held tick re-arms itself and must leave the push
     # marks and the owed boot replay below for the tick that does run.
     if await holds_for_critical_memory(self, loop):
@@ -148,8 +151,6 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if loop.id in self._pushed_ticks:
         self._pushed_ticks.discard(loop.id)
         self._pushed_running.add(loop.id)
-    else:
-        self._pushed_running.discard(loop.id)
     # A tick has started: it settles any boot replay this loop owed.
     self._boot_replays.discard(loop.id)
     # Reached before either dispatch: a fire settles through the same refused writer,
@@ -800,9 +801,12 @@ async def _finish_fire_cycle(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if loop.id in self._loops:
         self._emit("fired", loop)
     # POST-DELIVERY budget check: the budget gates when turns START, so a
-    # slow in-flight turn can overshoot it (bounded by the transport's
-    # per-turn ceiling, constants.CHAT_TURN_TIMEOUT — this service must
-    # not cancel a running turn; see the mid-fire contracts above). But
+    # slow in-flight turn can overshoot it (bounded by the turn's time
+    # limit, which counts from its background-turn permit, so a fire that
+    # queued for one can run for the queue wait (at most
+    # DashboardState._BACKGROUND_QUEUE_WAIT_SECS) plus that limit — this
+    # service must not cancel a running turn; see the mid-fire contracts
+    # above). But
     # once the turn HAS finished, a spent budget must take effect NOW —
     # deactivating here instead of on the next idle timer closes the
     # window where notify_turn_complete arms another full idle cycle for
@@ -913,8 +917,9 @@ async def _holds_for_person_wait(self: AutoNudgeService, loop: NudgeLoop) -> boo
     """Whether this tick of a work-ledger watch holds because everyone waits on a person.
 
     Holds when every open item is ``blocked`` / ``question`` with reason ``approval``
-    or ``needs_human`` AND the ledger's fingerprint equals the one recorded at the
-    loop's last delivered turn (``ledger_seen_fp``) AND each item carries a current
+    or ``needs_human``, or a ``human_approval`` bar awaiting the person's answer
+    (``probes.work_ledger._awaits_approval_answer``), AND the ledger's fingerprint
+    equals the one recorded at the loop's last delivered turn (``ledger_seen_fp``) AND each item carries a current
     ``ask`` record (``person_wait_asked``, read only once the fingerprint matches). The fingerprint covers only
     worker-owned fields, so a worker's report releases the hold on the next tick with
     no re-arm (its push also pulls that tick forward). A conductor ``decide`` or

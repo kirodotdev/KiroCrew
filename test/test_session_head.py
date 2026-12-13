@@ -194,6 +194,11 @@ def test_a_resume_that_lost_the_head_gets_the_agent_prompt_back(tmp_path, fixed_
     contract = dict(session_head.head_blocks("kirocrew", STUB_SPEC, KEY, PROVIDER_LABEL_KAS))
     block = session_head.agent_prompt_block(contract[session_head.AGENT_PROMPT_KEY])
     assert str(resent).count(session_head.fold(block)) == 1
+    # The re-sent block precedes the resume marker, which names no place for it.
+    start = resent.index("[SESSION RESUMED")
+    marker = resent[start : resent.index("]\n", start)]
+    assert resent.index(AGENT_BLOCK) < start
+    assert "above" not in marker and "below" not in marker
     # The resume message re-anchors the critical rules on every slim resume, so a
     # head-started chat keeps them too.
     assert RULES_BLOCK in resent

@@ -1,10 +1,10 @@
-"""The user's standalone ``~/.kiro/hooks/*.json`` files run on KAS; project ones do not.
+"""The user's standalone ``~/.kiro/hooks/*.json`` files run on KAS.
 
 ``kiro-cli chat --agent-engine v3`` runs the user's standalone v1 hook files. Crew
 fires the USER files on KAS through the same turn-loop ``extra_hooks`` path the
-agent spec's hooks ride, so they meet the same gates. Project
-``<project>/.kiro/hooks/*.json`` stay off -- Crew cannot read a checkout's
-workspace-trust verdict -- and the session says so.
+agent spec's hooks ride, so they meet the same gates. A project's own
+``.kiro/hooks/*.json`` run only after the folder's Turn on
+(``test_kas_project_hook_files.py``).
 
 These are behaviour tests: they drive the real loader and the real
 ``ScriptHookStore.fire`` path and assert what runs, not that a symbol exists.
@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 import sys
 from pathlib import Path
 
@@ -100,9 +99,9 @@ def test_a_user_prompt_submit_user_file_hook_fires(tmp_path, monkeypatch):
     assert marker.exists(), "the user file's UserPromptSubmit hook did not fire"
 
 
-# (b) a project .kiro/hooks file does not fire and the notice is emitted.
-def test_b_project_hook_files_are_not_loaded_and_notice_is_emitted(tmp_path, monkeypatch):
-    # The loader reads only the USER directory; a project file is never returned.
+# (b) the user loader never returns a project .kiro/hooks file: those run only
+#     through the folder's Turn on (test_kas_project_hook_files.py).
+def test_b_the_user_loader_never_reads_project_hook_files(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".kiro" / "hooks").mkdir(parents=True)  # empty user dir
     project = tmp_path / "proj"
@@ -123,10 +122,8 @@ def test_b_project_hook_files_are_not_loaded_and_notice_is_emitted(tmp_path, mon
         encoding="utf-8",
     )
     _point_hooks_dir(monkeypatch, home)
+    monkeypatch.chdir(project)
     assert spec_hooks.user_hook_files() == []
-    # The detector that drives the session notice sees the project files.
-    assert spec_hooks.project_hook_file_names(str(project)) == ["p.json"]
-    assert spec_hooks.project_hook_file_names(None) == []
 
 
 # (c) an unknown action type or trigger is skipped, not guessed.
@@ -309,8 +306,8 @@ def test_g_kas_session_does_load_user_files(tmp_path, monkeypatch):
 def test_g2_the_fold_and_its_notice_follow_the_capability_not_the_backend_name(
     tmp_path, monkeypatch, merges
 ):
-    """``crew_merges_user_hook_files``, not KAS's name, folds the user's files in
-    and shows the withheld project hook-files notice."""
+    """``crew_merges_user_hook_files``, not KAS's name, folds the user's files in,
+    and no session says the folder's hook files do not run."""
     import dataclasses
 
     home = tmp_path / "home"
@@ -351,7 +348,7 @@ def test_g2_the_fold_and_its_notice_follow_the_capability_not_the_backend_name(
     assert unreadable is False
     user_file = [h.command for h in hooks if h.spec_origin == "user_file"]
     assert user_file == (["echo hi"] if merges else [])
-    assert any("hook files in .kiro/hooks" in n for n in notices) is merges
+    assert not any("hook files in .kiro/hooks" in n for n in notices)
 
 
 # (h) F-A: a KAS sub-agent / task-runner turn fires a user-file PreToolUse hook,
@@ -645,87 +642,6 @@ def test_n_under_cap_skipped_doc_does_not_audit_as_a_cap_drop(tmp_path, monkeypa
     assert not any(
         a and a[0] == "user_hook_files" for a in reasons
     ), "a disabled/confirm/unknown-trigger doc under the cap must not audit as a cap drop"
-
-
-# (o) A chat shows the project hook-files notice once, however many backend
-#     sessions it starts (a reconnect, a reload, a restart), and again only when
-#     the project folder or the set of withheld files changes.
-def test_o_project_hook_files_notice_shows_once_per_chat(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    _point_hooks_dir(monkeypatch, home)
-    _agents_dir(tmp_path, monkeypatch)
-    project = tmp_path / "proj"
-    hooks_dir = project / ".kiro" / "hooks"
-    hooks_dir.mkdir(parents=True)
-    (hooks_dir / "a.kiro.hook.json").write_text("{}", encoding="utf-8")
-    notices: list = []
-    monkeypatch.setattr(
-        chat_runner,
-        "append_and_surface",
-        lambda state, slot, role, text, cls, **kw: notices.append(text),
-    )
-    slot = _NS(_project_hook_files_notice_shown="")
-
-    def new_session(cwd: Path) -> int:
-        notices.clear()
-        client = _NS(capabilities=capabilities_for(ACP_BACKEND_KAS), cwd=str(cwd))
-        _asyncio.run(chat_runner._prepare_spec_hooks(_NS(), slot, client, "a1", is_new=True))
-        return sum("hook files in .kiro/hooks" in n for n in notices)
-
-    assert new_session(project) == 1
-    assert new_session(project) == 0, "a second session of the same chat repeats it"
-    (hooks_dir / "b.kiro.hook.json").write_text("{}", encoding="utf-8")
-    assert new_session(project) == 1, "a changed file set shows it again"
-    assert new_session(project) == 0
-    other = tmp_path / "other"
-    shutil.copytree(project, other)
-    assert new_session(other) == 1, "another project folder shows it again"
-    # A different chat has its own mark.
-    slot = _NS(_project_hook_files_notice_shown="")
-    assert new_session(other) == 1
-
-
-# (o2) The hook-files row carries the tag and the per-folder mark its Dismiss hides by.
-def test_o2_project_hook_files_notice_carries_a_per_folder_mark(tmp_path, monkeypatch):
-    from kiro_crew.dashboard.chat_utils import SPEC_HOOKS_NOTICE_KIND
-    from kiro_crew.dashboard.chat_utils_injected_rows import SPEC_HOOKS_PROJECT_HOOK_FILES_NOTICE
-
-    _point_hooks_dir(monkeypatch, tmp_path / "home")
-    _agents_dir(tmp_path, monkeypatch)
-    project = tmp_path / "proj"
-    hooks_dir = project / ".kiro" / "hooks"
-    hooks_dir.mkdir(parents=True)
-    (hooks_dir / "a.kiro.hook.json").write_text("{}", encoding="utf-8")
-    other = tmp_path / "other"
-    shutil.copytree(project, other)
-    rows: list = []
-    monkeypatch.setattr(
-        chat_runner,
-        "append_and_surface",
-        lambda state, slot, role, text, cls, **kw: rows.append((text, kw.get("meta"))),
-    )
-
-    def mark_in_a_new_chat(cwd: Path) -> str:
-        rows.clear()
-        slot = _NS(_project_hook_files_notice_shown="")
-        client = _NS(capabilities=capabilities_for(ACP_BACKEND_KAS), cwd=str(cwd))
-        _asyncio.run(chat_runner._prepare_spec_hooks(_NS(), slot, client, "a1", is_new=True))
-        (meta,) = [m for text, m in rows if "hook files in .kiro/hooks" in text]
-        mark = meta["project_hook_files_mark"]
-        assert meta == {
-            "kind": SPEC_HOOKS_NOTICE_KIND,
-            "spec_hooks_notice": SPEC_HOOKS_PROJECT_HOOK_FILES_NOTICE,
-            "project_hook_files_mark": mark,
-        }
-        assert len(mark) == 16 and set(mark) <= set("0123456789abcdef")
-        assert slot._project_hook_files_notice_shown == mark, "the chat's mark is the row's"
-        return mark
-
-    first = mark_in_a_new_chat(project)
-    assert mark_in_a_new_chat(project) == first, "the same folder and names, in a second chat"
-    assert mark_in_a_new_chat(other) != first, "another folder"
-    (hooks_dir / "a.kiro.hook.json").rename(hooks_dir / "b.kiro.hook.json")
-    assert mark_in_a_new_chat(project) != first, "a renamed file"
 
 
 # (p) User hook files saved with a UTF-8 BOM or encoded in UTF-16LE load successfully.

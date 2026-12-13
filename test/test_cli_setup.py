@@ -1116,7 +1116,10 @@ class TestSetupAbortNamesUnfinishedSteps:
         monkeypatch.setattr("builtins.input", _raise_eof)
         if step is not None:
             monkeypatch.setattr(cs, step, lambda *a, **k: cs._input_or_skip("? "))
-        cs._setup(**kwargs)
+        with pytest.raises(SystemExit) as exc:
+            cs._setup(**kwargs)
+        # A script reading the exit code must not see success for a setup that stopped.
+        assert exc.value.code == 1
 
     def test_an_abort_at_the_timezone_names_the_steps_after_it(self, tmp_path, monkeypatch, capsys):
         self._abort_at(monkeypatch, tmp_path, "_setup_timezone")

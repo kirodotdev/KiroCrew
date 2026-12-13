@@ -187,7 +187,14 @@ export interface SkillBudgetResponse {
   index_budget_chars?: number
   index_listed?: number | null
   index_total?: number | null
+  /** Where the index allowance and the project always-on budget come from:
+   *  the security policy, the config, or the built-in default. Absent from an
+   *  older gateway. */
+  index_budget_source?: SkillAllowanceSource
+  project_always_budget_chars?: number
+  project_always_budget_source?: SkillAllowanceSource
 }
+export type SkillAllowanceSource = 'default' | 'config' | 'policy'
 
 /** A single entry in a skill folder's tree listing. */
 export interface SkillTreeEntry {
@@ -452,6 +459,21 @@ export interface McpServer {
   /** The entry's own `oauth` block reaches no KAS engine: it names a client
    *  secret, or keeps nothing Crew sends. Absent means false. */
   oauthWithheld?: boolean
+  /** Where a remote server with a `clientId` gets its OAuth client secret: its own
+   *  config (`config`), the MCP sign-in vault (`vault`) or nowhere (`none`);
+   *  `unavailable` when no session would read a saved one, with the reason in
+   *  `clientSecretUnavailable`. Absent on rows with no client id. Never the value. */
+  clientSecret?: 'config' | 'vault' | 'none' | 'unavailable'
+  /** Why a `clientSecret: 'unavailable'` row offers no field: MCP sign-in saving
+   *  is off (`storage_off`). */
+  clientSecretUnavailable?: 'storage_off'
+  /** The server signs in with `client-credentials`, so it cannot connect without
+   *  a client secret. Absent means the client may be a public one that needs none. */
+  clientSecretRequired?: boolean
+  /** Which OAuth client (url, client id and issuer) a save or removal from the row
+   *  is for, a digest that is not secret; a request for a client the config has
+   *  since changed is refused. Present with `clientSecret`. */
+  clientSecretTarget?: string
   status: string; error?: string; tools?: string[]
   source: string; enabled: boolean; disabledTools?: string[]
   /** How status/tools were established: "handshake" (real spawn + tools/list)
@@ -540,6 +562,12 @@ export interface McpServer {
    *  mounted into new sessions. Distinct from `enabled`, which is the user's own
    *  choice and is never overwritten by this. */
   probeFailing?: boolean
+  /** The error and time of this server's latest failed probe, from the same
+   *  record as `probeFailures`; absent once a probe passes. `lastErrorHint` is a
+   *  hint key when that error has a known shape (see `mcp_error_hint`). */
+  lastError?: string
+  lastFailedAt?: number
+  lastErrorHint?: 'command_not_found' | 'auth_rejected' | 'env_missing' | 'timeout' | ''
   /** Set when the latest default-agent rebuild left this server out of the
    *  agent, so its tools never reach a chat. `command` is the declared command
    *  that was not found. Absent when the server was mounted. */

@@ -50,6 +50,30 @@ too.
 
 ## Common Issues
 
+### Codex replies in chat, but shell commands fail under WSL
+
+Codex can reply in chat even when shell commands fail. Look for this notice:
+
+> Shell commands, git included, cannot run inside Codex's own sandbox in this codex chat: this codex-acp does not offer the external-sandbox mode Kiro Crew's sandbox needs.
+
+A command may report `bwrap: Failed to make / …: Operation not permitted`
+when Codex tries to start its own sandbox inside Crew's Linux sandbox. Codex
+may then ask to run the command outside its own sandbox; Crew asks you first,
+and the command still runs inside Crew's sandbox.
+
+Run `kirocrew doctor` in the Ubuntu environment where the gateway runs. Check
+the `codex-acp:` row for the adapter Crew actually finds. Crew checks
+`CODEX_ACP_BIN`, project-local `node_modules`, mise, then `PATH`.
+`command -v codex-acp` checks only `PATH` and can report a different copy.
+
+If the row points under `/mnt/c/`, Crew may be picking up the Windows npm
+installation. Run `npm i -g @agentclientprotocol/codex-acp` in Ubuntu, then
+run `kirocrew doctor` again and verify that the row shows a Linux path.
+
+If the Linux adapter still shows the notice, keep Crew's sandbox enabled
+and use another backend for tasks that need shell commands. Track
+[external sandbox support in codex-acp](https://github.com/agentclientprotocol/codex-acp/pull/732).
+
 ### Claude models missing on Windows when using a proxy
 
 On Windows, Kiro Crew may show fewer models than Kiro IDE or
@@ -677,12 +701,14 @@ can prove the work in it is saved. It is moved into the `.quarantine`
 directory beside the others instead, named `<UTC time of the move>-<its own
 name>`, and deleted from there 14 days after the move (later, if something was
 written into it in the last hour). The gateway log names every move in one
-INFO line: `agent-scratch: moved <name> to <path in .quarantine> instead of
-deleting it`, with the date it will be deleted.
+WARNING line, so it is written at the default log level: `agent-scratch: moved
+<name> to <path in .quarantine> instead of deleting it`, with the date it will
+be deleted. The delete at that date logs a WARNING line too: `agent-scratch:
+deleted <path>, whose quarantine expired`.
 
 A directory with no `.owner` file has no process to check, so it is never
 deleted in place either: once nothing in it has been written for 7 days it is
-moved into `.quarantine` the same way, and its INFO line says it has no owner
+moved into `.quarantine` the same way, and its WARNING line says it has no owner
 record. This happens only in the default scratch directory, and only to a
 directory named the way Kiro Crew names one: eight hex characters, such as
 `0123abcd`, or, from older versions, a label, a dash and eight hex characters
@@ -707,7 +733,10 @@ every hourly sweep. It also loses native build output: SwiftPM `.build`
 beside a `Package.swift`, Gradle `.gradle` and `build` beside a
 `build.gradle(.kts)` or `settings.gradle(.kts)`, Cargo `target` beside a
 `Cargo.toml`, and Xcode DerivedData (a folder named `DerivedData`, or directly inside one,
-holding only `info.plist` and Xcode's own folders, at least one `Build`, `Index.noindex`, `Logs` or `SourcePackages` folder). So edits under
+holding only `info.plist` and Xcode's own folders, at least one `Build`, `Index.noindex`, `Logs` or `SourcePackages` folder). And it loses tool caches: npm's
+`_cacache` (holding `content-v2` or `index-v5`), Node's `node-compile-cache`,
+and any directory holding a valid `CACHEDIR.TAG` file (one that starts with
+`Signature: 8a477f597d28d172789f06886806bc55`). So edits under
 `node_modules` are not kept and a
 dependency installed inside `.quarantine` is removed again. Nothing inside a
 `.git` directory is touched. A repository that sits only inside one of those, such as
@@ -718,7 +747,19 @@ directory out of `.quarantine` before that date (copying files out of it does
 not delay the delete), or commit and push it from there; to restore it for its
 session, move it back beside the others under its original name.
 
-One directory does not: the background runtime's tree is shared by every
+Git records a linked worktree (one made with `git worktree add`) and its
+repository by their full paths, so moving the directory breaks that link. Git
+fails with `fatal: not a git repository` in a worktree whose repository moved
+with it, and in a worktree elsewhere whose repository is in it; a worktree in
+it whose repository is elsewhere still works, but that repository lists it as
+`prunable`, and a `git worktree prune` there drops it. Before you commit or
+push from such a worktree, in `.quarantine` or after you move the directory
+out, run `git -C <repository> worktree repair <worktree>` with the paths they
+have now, once for each worktree; the move line in the gateway log names this
+command. A directory moved back under its original name needs no repair,
+unless you already ran the repair in `.quarantine`: then run it again.
+
+One directory is never reclaimed this way: the background runtime's tree is shared by every
 dashboard session and is handed on from one runtime to its replacement, so it
 lives as long as the gateway does and is never pruned while a session might
 still need it. It is usually the oldest and largest directory there, and its
@@ -830,6 +871,45 @@ the directory you launched from, for example). The message names the module,
 where it resolved and which `sys.path` entry provided it. Move or rename that
 module, or launch from another directory. The `import path:` row of
 `kirocrew doctor` reports the same check.
+
+### Kiro's Chromium exits at once on Linux
+
+A browser step fails with `Kiro's Chromium exited with code <n>` followed by
+the browser's own last stderr lines (redacted). When the cause scrolled past
+those lines, the first `FATAL:` line is quoted ahead of them, after a `...`.
+The common cause on Linux is a sandbox the kernel refuses:
+
+**`No usable sandbox!`** -- the kernel refuses Chromium an unprivileged user
+namespace. Ubuntu 23.10 and newer ship
+`kernel.apparmor_restrict_unprivileged_userns=1`, which blocks Chromium's own
+sandbox unless an AppArmor profile grants `userns` to that executable. Do not
+reach for `--no-sandbox`: it runs the browser without its sandbox. On such a
+host, follow Chromium's own instructions instead and attach a profile to the
+exact path of Kiro's Chromium executable, which lives under Kiro Crew's data
+home at `browser-harness/chromium/<version>/` (`~/.kiro/crew` by default;
+`KIROCREW_HOME` overrides it):
+<https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md>.
+The grant covers whatever file is at that path, and a browser update installs
+a new `<version>` directory, so re-point the profile after one. The agent
+sandbox's own profile
+(`kirocrew service install`, `kirocrew sandbox install-profile`) covers the
+gateway's launcher, not the browser; see
+[the sandbox section of the install guide](../../../docs/guides/install.md#linux-the-agent-sandbox-and-unprivileged-user-namespaces).
+
+**Exit 21, the profile in use on another computer** -- Chromium refuses a profile
+whose `SingletonLock` symlink (under the profile directory, next to its
+`SingletonSocket` and `SingletonCookie` siblings) names another host, without
+checking that the process named is alive. A host whose name changes on restart
+(a cloud VM, a container) leaves such a lock behind. Before every Linux and
+macOS launch Kiro Crew reads that lock and removes it, with the two siblings,
+when it names another host or a process on this host that is gone, and logs one
+line naming the lock and the reason. A lock a live process on this host holds
+stays, as does one whose target is not Chromium's `<host>-<pid>`: those are
+Chromium's own to judge. So an exit 21 that remains means a browser on this
+host still holds the profile: close it, then retry. (Windows uses a different
+lock, `lockfile`, which only a running process can hold; there a start first
+asks a Kiro's Chromium that an earlier gateway run left on the profile to close,
+and fails naming it when it does not.)
 
 ### Voice input stays off after a crash
 

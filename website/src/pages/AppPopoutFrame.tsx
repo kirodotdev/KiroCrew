@@ -21,6 +21,7 @@ import BuiltinAppRoute from '../apps/BuiltinAppRoute'
 import AppPage from './AppPage'
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /**
  * The session an app in this window activated and no exit has carried yet.
@@ -38,6 +39,7 @@ let uncarriedSlotSwitch: string | null = null
 
 /** Test-only: forget a recorded switch between cases. */
 export function __resetForTests(): void { uncarriedSlotSwitch = null }
+registerModuleStateReset(__resetForTests)
 
 /**
  * Forwards one exit — an app-space `pathname` plus `search` — to the main

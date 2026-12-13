@@ -95,7 +95,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, rename_with_retry
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.outbound_files import (
     LocalRef,
@@ -159,8 +159,10 @@ _FULL_REPORTED_CAP = 1024
 
 #: Extensions we preserve, matching the set ``/api/file-raw`` will actually serve
 #: (``files._ALLOWED_IMAGE_EXT``). Copying bytes the viewer would then refuse
-#: would spend the disk and still show a broken image.
-_IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
+#: would spend the disk and still show a broken image. Public because an app's
+#: sessions export carries only files of these types out of a session's directory
+#: (``apps/host_exports_sdk.py``).
+IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
 
 #: Bytes of the digest kept in the filename. 16 hex chars is 64 bits -- ample for
 #: naming files inside one session, and short enough that the stored name still
@@ -449,7 +451,7 @@ def stage_attachments_removal(sessions_dir: Path, stem: str) -> Path | None:
     if not stat.S_ISDIR(info.st_mode):
         raise NotADirectoryError(f"{target} is not a directory")
     staged = target.with_name(f"{target.name}.{_STAGED_SUFFIX}-{secrets.token_hex(4)}")
-    os.rename(target, staged)
+    rename_with_retry(target, staged)
     return staged
 
 
@@ -511,7 +513,7 @@ def _store_one(raw_dest: str, target_dir: Path, budget: ImageBudget) -> tuple[st
     source = local_destination(raw_dest)
     if source is None:
         return None
-    if source.suffix.lower() not in _IMAGE_EXTENSIONS:
+    if source.suffix.lower() not in IMAGE_EXTENSIONS:
         return None
     # Already ours: the row is being re-persisted (a slot re-flush, or the second
     # of the two writers). Re-copying would content-address the same bytes to the
@@ -622,7 +624,7 @@ def _safe_name(name: str) -> str:
     """
     safe = _UNSAFE_NAME_RE.sub("_", name).lstrip(".")
     stem, ext = os.path.splitext(safe)
-    if len(safe) > _MAX_NAME_CHARS and ext.lower() in _IMAGE_EXTENSIONS:
+    if len(safe) > _MAX_NAME_CHARS and ext.lower() in IMAGE_EXTENSIONS:
         stem = stem[: _MAX_NAME_CHARS - len(ext)].strip("._")
         return f"{stem or 'image'}{ext}"
     safe = safe[:_MAX_NAME_CHARS].strip("._")

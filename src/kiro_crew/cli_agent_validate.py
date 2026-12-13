@@ -57,7 +57,12 @@ def _load_spec(path: Path) -> tuple[Any, str]:
     from kiro_crew.agent_discovery import SensitiveAgentSpecPathError, read_agent_spec_strict
 
     try:
-        return read_agent_spec_strict(path, operation="agent_validate", source="cli"), ""
+        # As written: the readers read a string ``excludedTools`` as a list, but the
+        # file still holds the wrong shape, and kiro-cli reads the file itself.
+        spec = read_agent_spec_strict(
+            path, operation="agent_validate", source="cli", as_written=True
+        )
+        return spec, ""
     except OSError as exc:
         return None, f"cannot be read ({exc.strerror or type(exc).__name__})"
     except RecursionError:

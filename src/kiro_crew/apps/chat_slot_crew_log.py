@@ -377,19 +377,27 @@ async def append_entry(
 
 
 def _json_object(data: object) -> tuple[dict[str, Any], int]:
-    """*data* as a fresh JSON object and its encoded size, or ``ValueError``.
+    """*data* as a fresh, redacted JSON object and its encoded size, or ``ValueError``.
 
     A JSON round trip, so the entry the writer serializes later is not the caller's own
     object (a container changed after the call cannot change what lands). A non-finite
-    number is refused: it is not valid JSON for a reader of the log.
+    number is refused: it is not valid JSON for a reader of the log. Every string key and
+    value then goes through the emitter's own redaction (``emit._safe_work_value``), as
+    the work ledger's entries do, so no credential an app passes rests in the log; the
+    size is the redacted entry's. A mapping that cannot be redacted safely is refused.
     """
+    emit = importlib.import_module("kiro_crew.crew_log.emit")
     if not isinstance(data, Mapping):
         raise ValueError("data must be a JSON object")
     try:
         text = json.dumps(dict(data), ensure_ascii=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
         raise ValueError(f"data must be JSON-serializable: {exc}") from exc
-    return json.loads(text), len(text)
+    try:
+        payload = emit._safe_work_value(json.loads(text))
+    except emit.WorkFieldError as exc:
+        raise ValueError(f"data cannot be redacted safely: {exc}") from exc
+    return payload, len(json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
 
 
 def _append_blocking(

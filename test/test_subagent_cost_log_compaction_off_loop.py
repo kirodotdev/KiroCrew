@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import tempfile
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -153,3 +154,167 @@ def test_an_absent_cost_log_is_tried_on_every_call_and_a_failed_trim_is_not_reme
         compact_cost_log_when_changed(seen)
 
     assert compact.call_count == 4
+
+
+def _write_samples(path, agent: str, count: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = (
+        f'{{"agent": "{agent}", "mem_gb": 0.5, "cpu_cores": 0.1, "ts": {i}}}\n'
+        for i in range(count)
+    )
+    path.write_text("".join(rows), encoding="utf-8")
+
+
+def _line_count(path) -> int:
+    return len(path.read_bytes().splitlines())
+
+
+def _append(path, record: bytes) -> None:
+    with path.open("ab") as fh:
+        fh.write(record)
+
+
+def _trims_while_unchanged_then_after_an_append(path) -> tuple[int, int]:
+    """How often the real trim ran over three calls on one log, then once it grew."""
+    from kiro_crew import subagent_cost
+    from kiro_crew.subagent_manager.monitoring import compact_cost_log_when_changed
+
+    compact = MagicMock(wraps=subagent_cost.compact_cost_log)
+    seen: list = [None]
+    with patch.object(sa, "compact_cost_log", compact):
+        for _ in range(3):
+            compact_cost_log_when_changed(seen)
+        unchanged = compact.call_count
+        _append(path, b'{"agent": "c", "mem_gb": 0.5, "cpu_cores": 0.1, "ts": 99}\n')
+        compact_cost_log_when_changed(seen)
+    return unchanged, compact.call_count
+
+
+def test_a_trim_that_fails_to_write_is_tried_again_on_the_next_call():
+    from kiro_crew.subagent_manager.monitoring import compact_cost_log_when_changed
+
+    path = _cost_log_path()
+    _write_samples(path, "a", 60)
+    seen: list = [None]
+    real_mkstemp = tempfile.mkstemp
+    failures = [OSError("no space left on device")]
+
+    def flaky_mkstemp(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        return real_mkstemp(*args, **kwargs)
+
+    with patch("kiro_crew.subagent_cost.tempfile.mkstemp", flaky_mkstemp):
+        compact_cost_log_when_changed(seen)
+        assert seen == [None], "a trim that could not write was remembered as done"
+        assert _line_count(path) == 60
+        compact_cost_log_when_changed(seen)
+
+    assert _line_count(path) == 50
+    assert seen[0] is not None
+
+
+def test_a_trim_that_could_not_read_the_log_is_tried_again_on_the_next_call():
+    from kiro_crew import subagent_cost
+    from kiro_crew.subagent_manager.monitoring import compact_cost_log_when_changed
+
+    path = _cost_log_path()
+    _write_samples(path, "a", 60)
+    seen: list = [None]
+    real_records = subagent_cost.strict_records
+    failures = [OSError("input/output error")]
+
+    def flaky_records(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        return real_records(*args, **kwargs)
+
+    with patch.object(subagent_cost, "strict_records", flaky_records):
+        compact_cost_log_when_changed(seen)
+        assert seen == [None], "a trim that could not read the log was remembered as done"
+        assert _line_count(path) == 60
+        compact_cost_log_when_changed(seen)
+
+    assert _line_count(path) == 50
+    assert seen[0] is not None
+
+
+def test_a_trim_that_reports_false_is_attempted_again_with_the_file_unchanged():
+    from kiro_crew.subagent_manager.monitoring import compact_cost_log_when_changed
+
+    path = _cost_log_path()
+    _write_samples(path, "a", 3)
+    compact = MagicMock(side_effect=[False, True, True])
+    seen: list = [None]
+
+    with patch.object(sa, "compact_cost_log", compact):
+        compact_cost_log_when_changed(seen)
+        assert seen == [None]
+        compact_cost_log_when_changed(seen)
+        assert seen[0] is not None
+        compact_cost_log_when_changed(seen)
+
+    assert compact.call_count == 2, "a finished trim was repeated or a failed one was skipped"
+
+
+def test_a_log_over_the_bucket_ceiling_is_not_read_again_until_it_changes():
+    from kiro_crew import subagent_cost
+
+    path = _cost_log_path()
+    _write_samples(path, "a", 3)
+    _append(path, b'{"agent": "b", "mem_gb": 0.5, "cpu_cores": 0.1, "ts": 9}\n')
+
+    with patch.object(subagent_cost, "_PARSE_BUCKET_CEILING", 1):
+        unchanged, after_append = _trims_while_unchanged_then_after_an_append(path)
+
+    assert unchanged == 1, f"a log over the ceiling was read {unchanged} times unchanged"
+    assert after_append == 2, "a log over the ceiling was not tried again once it changed"
+    assert _line_count(path) == 5, "a log over the ceiling was rewritten"
+
+
+def test_a_log_with_a_refused_record_is_not_read_again_until_it_changes():
+    path = _cost_log_path()
+    _write_samples(path, "a", 60)
+    _append(path, b"\xff\n")
+
+    unchanged, after_append = _trims_while_unchanged_then_after_an_append(path)
+
+    assert unchanged == 1, f"a log with a refused record was read {unchanged} times unchanged"
+    assert after_append == 2, "a log with a refused record was not tried again once it changed"
+    assert _line_count(path) == 62, "a log with a refused record was rewritten"
+
+
+def test_compact_cost_log_reports_whether_the_same_log_is_worth_another_try():
+    from kiro_crew import subagent_cost
+
+    path = _cost_log_path()
+    assert subagent_cost.compact_cost_log() is True, "an absent log needs no trim"
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("", encoding="utf-8")
+    assert subagent_cost.compact_cost_log() is True, "an empty log needs no trim"
+
+    _write_samples(path, "a", 5)
+    assert subagent_cost.compact_cost_log() is True, "a log within the window needs no trim"
+    assert _line_count(path) == 5
+
+    _write_samples(path, "a", 60)
+    assert subagent_cost.compact_cost_log() is True
+    assert _line_count(path) == 50
+
+    _write_samples(path, "a", 60)
+    with patch("kiro_crew.subagent_cost.tempfile.mkstemp", side_effect=OSError("full")):
+        assert subagent_cost.compact_cost_log() is False, "a failed write is worth another try"
+    assert _line_count(path) == 60
+
+    with patch.object(subagent_cost, "strict_records", side_effect=OSError("input/output error")):
+        assert subagent_cost.compact_cost_log() is False, "a failed read is worth another try"
+    assert _line_count(path) == 60
+
+    with patch.object(subagent_cost, "_PARSE_BUCKET_CEILING", 0):
+        assert subagent_cost.compact_cost_log() is True, "the same log stays over the ceiling"
+    assert _line_count(path) == 60
+
+    _append(path, b"\xff\n")
+    assert subagent_cost.compact_cost_log() is True, "the same record is refused again"
+    assert _line_count(path) == 61

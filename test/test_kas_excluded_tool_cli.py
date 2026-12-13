@@ -272,8 +272,13 @@ def _shipped(name: str, **more) -> dict:
     return {"description": "d", "allowedTools": shipped["allowedTools"], **more}
 
 
+#: ``kirocrew-lite`` is left out: on KAS it is sent Kiro Crew's own template, which
+#: mounts no tool, so no sub-agent tool is left for a file's rule to withhold. What it
+#: is sent instead is pinned by the test below.
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", sorted(OWNED_KIRO_AGENT_NAMES - {"kirocrew-mate-worker"}))
+@pytest.mark.parametrize(
+    "name", sorted(OWNED_KIRO_AGENT_NAMES - {"kirocrew-mate-worker", "kirocrew-lite"})
+)
 @pytest.mark.parametrize("excluded", [_IDS, ["subagent"]], ids=["both-names", "tag"])
 async def test_an_agent_kiro_crew_writes_keeps_the_rule(agents_dir, preview, name, excluded):
     _write(agents_dir, name, **_shipped(name, excludedTools=excluded))
@@ -286,6 +291,28 @@ async def test_an_agent_kiro_crew_writes_keeps_the_rule(agents_dir, preview, nam
     assert _held(after.custom_agents[0])
     assert after.custom_agents == before.custom_agents
     assert after.withheld_credentials_notice == before.withheld_credentials_notice
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on", [None, True], ids=["preview-unset", "preview-on"])
+@pytest.mark.parametrize("excluded", [_IDS, ["subagent"]], ids=["both-names", "tag"])
+async def test_kirocrew_lite_on_kas_is_sent_the_template_whatever_its_file_excludes(
+    agents_dir, preview, on, excluded
+):
+    from kiro_crew.session import BACKGROUND_KEY
+
+    lite = "kirocrew-lite"
+    _write(agents_dir, lite, **_shipped(lite, excludedTools=excluded))
+    preview(on)
+
+    entry = await _entry(lite, BACKGROUND_KEY)
+
+    assert entry["tools"] == []
+    assert "excludedTools" not in entry
+    assert not entry.get("mcpServers")
+    assert not entry.get("allowedTools")
+    # The file's own prompt is ``"p"`` (``_write``); what is sent is Crew's.
+    assert entry.get("prompt") != "p"
 
 
 @pytest.mark.asyncio

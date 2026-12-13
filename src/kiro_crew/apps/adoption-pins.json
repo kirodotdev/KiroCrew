@@ -312,9 +312,9 @@
             "GRAPHQL mutation disablePullRequestAutoMerge"
           ],
           "agentTools": [
-            "issue_radar_record_investigation@81390e307611",
-            "issue_radar_crew_read@2f3f1cfbcf3c",
-            "issue_radar_crew_record@aaec88986d42"
+            "issue_radar_record_investigation@81390e3076114b1fa64a49de85fc58a927cf1af0d1e6eacea5016f8dfbbf8c70",
+            "issue_radar_crew_read@2f3f1cfbcf3cdae9567725668c62268f6334c8212f51b66fe4b8e0bfcbf852dc",
+            "issue_radar_crew_record@aaec88986d429fe83e7762e5e1d054b26ddbc07c76db59954881a57a6245619f"
           ]
         },
         "agentTools": {
@@ -609,11 +609,11 @@
     {
       "name": "auto-improvement",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-      "commit": "7078677df2b6958fbb81064087ad50ad88fa6f31",
-      "version": "1.0.12",
-      "treeSha256": "4030f516fcf2b2693942156dd123f6d20a28cc53c27a694c03b3a0f3ffca02ee",
-      "archiveSha256": "2ff998b1ba043f41edeb6266365efcf2df5b24f62a412e27495048a3b8f35674",
-      "minAppSdkLevel": 36,
+      "commit": "834855c597b9571a081e1907ff30ce685cf8cf59",
+      "version": "1.0.16",
+      "treeSha256": "20ba1efa50eb9df5182dfd6f3dc6bac5ac82c6f535e95a2f157fc8a36c51f49f",
+      "archiveSha256": "036bc389393bc70cae1bf3a5ebe544417b0226b6f72adef31ebb384896773648",
+      "minAppSdkLevel": 94,
       "legacyNav": {
         "route": "/auto-improvement",
         "icon": "Brain"
@@ -649,7 +649,7 @@
             "/api/chat/slots"
           ],
           "agentTools": [
-            "design_tweak_update_thread@5a64bf635d64"
+            "design_tweak_update_thread@5a64bf635d64aaf9be38dfdc57baa31afc36ccdc21f5adbd613291a7bfd28b3e"
           ]
         },
         "agentTools": {
@@ -782,11 +782,11 @@
     {
       "name": "aws-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-      "commit": "8382917ef0eac04d349fed4f4ad5d90329226ae7",
-      "version": "0.1.2",
-      "treeSha256": "4c51069de5b7b08b66d1ad86ff3556e05ca5ffae6a0b38fc65da453b72845c68",
-      "archiveSha256": "7218e3482b0af62ed170ed13e51a289e21a6ddbeaaec84aa696956bc4f3ebda6",
-      "minAppSdkLevel": 2,
+      "commit": "0ff30308e7f3ab1fe82e39c9e001f914e945d4f4",
+      "version": "0.1.10",
+      "treeSha256": "f7df323cfee28d5799ab5746345078ca3b18bfefafae942a93774b89404b86e3",
+      "archiveSha256": "90902764eaf3f6d5953b0e8f93993e13b61025ad341b4c868df055b81877bd01",
+      "minAppSdkLevel": 68,
       "legacyNav": {
         "route": "/aws-control",
         "icon": "Cloud"
@@ -795,11 +795,11 @@
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "8078e6d0918e2d6b94247793803193b7681eff14",
-      "version": "1.0.2",
-      "treeSha256": "09481d96db85e65060448419f8ca2cc6ae5a3a49326b88d6f75538e720a1b5e9",
-      "archiveSha256": "b6031e02b89cbb414b6c45643b7861545283871362f87c828dca90b8778a36ad",
-      "minAppSdkLevel": 34,
+      "commit": "60089150982e081a578378b2d37eed8395a441cc",
+      "version": "1.1.0",
+      "treeSha256": "a897d650dd2dc0868819aef1602a1e47e3dcd6d01494465a51c25485e106b612",
+      "archiveSha256": "e75d38e8189ff1566bf9a79f89305b95fcbeeded6e269905a1c0181caa4047d5",
+      "minAppSdkLevel": 79,
       "legacyNav": {
         "route": "/dev-fleet",
         "icon": "Server"
@@ -874,10 +874,10 @@
     {
       "name": "md-notebook",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-      "commit": "c9bbf17202a15311111a68c6052e3852667d1246",
-      "version": "1.0.3",
-      "treeSha256": "58e9eaee3d25b7f07e5e3b679466c0632de05de9437c4eb4d2258aa3506a85c1",
-      "archiveSha256": "74bfe28fe9e44c1b10c4fa003d469670e25cdf8744caca87cc0d44827ee4acf2",
+      "commit": "2125c49f867db2902c2e15a52aa1c0f901aa4c65",
+      "version": "1.0.5",
+      "treeSha256": "6988022483f2836336f88cd6c703d6a03b24a891b08b81892d6bdb4bbc22c029",
+      "archiveSha256": "10494185c45ffe2b76c1b610a4ccaebbe8d1132d6e5c44c8a909879654a322da",
       "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/md-notebook",
@@ -1016,10 +1016,10 @@
     {
       "name": "ops-mission-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-ops-mission-control",
-      "commit": "25fc635db029cfde73da364e747c6431296cd24e",
-      "version": "0.2.5",
-      "treeSha256": "6a842900d943c9aa9a22c30e090e3cb7ead20add06895ba71880e0f36dc37b31",
-      "archiveSha256": "7b2a49019d2f575eb0312103fe3c7a5f6cfa7cf7ddeec02d54663c5dc7708818",
+      "commit": "53f3c161225c88412d224ec29800036ce6acee24",
+      "version": "0.2.7",
+      "treeSha256": "a5b4623293b4809a85a2df738b30d792dc9faa8cd1284e4d29251e3d2eab6dcb",
+      "archiveSha256": "e02cc8418df1b52389ec5e2960b4f7965add1b01787ed3d21f129f5c92e39474",
       "minAppSdkLevel": 59,
       "legacyNav": {
         "route": "/ops-mission-control",
@@ -1070,7 +1070,7 @@
             "configuredChannels"
           ],
           "agentTools": [
-            "ops_mission_control_api@f9ca1fe71886"
+            "ops_mission_control_api@f9ca1fe718864cb1c9edc263002b47823add681f2c819b806eff25b82380ab8c"
           ]
         },
         "agentNames": [

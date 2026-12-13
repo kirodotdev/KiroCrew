@@ -7,7 +7,7 @@ import type { ChatMessage } from '../../types'
 import { mergePreservedPastes } from '../../utils/pasteTokens'
 import type { ChatState } from './state'
 import { fetchSlotDetail, isUnsafeKey, safeKey, type SlotQueueItem } from './wire'
-import { deduplicateByMid, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch, withoutFinalizedFold } from './transcript'
+import { deduplicateByMid, endsInRunningCall, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch, withoutFinalizedFold } from './transcript'
 import { PANE_HYDRATE_LIMIT, REFRESH_LIMIT_CEILING, SLOT_DETAIL_MAX_LIMIT, countMatchedFetchLimit, pagingCursorAfterKeptHead, slotCoverageShortfall } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans } from './thinking'
 import {
@@ -577,6 +577,12 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       if (!reportedRunning) recordEndedTurn(state, key, action.payload)
       // The rows on screen before this refresh, as plain store objects, so the
       // rebuilt transcript can hand back the ones the page repeats unchanged.
+      // Every pass below that only READS the prior view reads these rather than
+      // `state.messages`: each row read through the Immer draft becomes a draft
+      // of its own, so walking a view of thousands of rows drafted every one,
+      // and the kept head above the page then reached `reuseUnchangedRows` as
+      // drafts that compare to their originals field by field instead of by
+      // identity. Nothing before this point writes `state.messages`.
       const rowsBeforeRefresh = plainRows(state.messages)
       // A persisted row carrying a send's id proves that send was delivered.
       pruneDeliveredAttempts(state, key, persistedSendIds(messages))
@@ -584,7 +590,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       // Merge permission messages: prefer state perms (have frontend resolved flags)
       // but include API perms for any we don't have locally (e.g. arrived while disconnected)
       const statePerms = new Map<string, typeof state.messages[0]>()
-      for (const m of state.messages) {
+      for (const m of rowsBeforeRefresh) {
         const k = isDecidedRow(m) ? decidedRowKey(m) : undefined
         if (k) statePerms.set(k, m)
       }
@@ -647,7 +653,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
        * unidentified page declines the cut rather than guessing -- the same
        * boundary the two existing head-keeping reducers already stand on.
        */
-      const priorServerRows = state.messages.filter(m => m.role !== 'thinking' && !isDecidedRow(m))
+      const priorServerRows = rowsBeforeRefresh.filter(m => m.role !== 'thinking' && !isDecidedRow(m))
       const { olderHead } = olderHeadAbovePage(priorServerRows, messages)
       /* The cursor is a row OFFSET, so a kept head shifts it down by its own
        * server-row count. Both boundary cases (head proves completeness / the two
@@ -655,7 +661,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       const keptCursor = pagingCursorAfterKeptHead(
         hasMore, nextBefore, serverRowCount(olderHead))
       const merged = [...olderHead, ...messages.filter(m => !isDecidedRow(m)), ...statePerms.values()]
-      const mergedWithPastes = mergePreservedPastes(state.messages, merged)
+      const mergedWithPastes = mergePreservedPastes(rowsBeforeRefresh, merged)
       // Only sort if permissions were re-injected (they need positional merge).
       // Backend messages arrive in order; sorting with mixed ts formats reorders them.
       const sorted = statePerms.size > 0
@@ -673,7 +679,7 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
        * Same value as the `reinsertThinkingOrphans` call below and as
        * `switchSlot.fulfilled` -- the retained head is part of the loaded window,
        * so raw `hasMore` would park reasoning whose anchor is already on screen. */
-      state.messages = preserveSettledStopState(state.messages, deduplicateByMid(preserveSettledUpsertRows(state.messages, preserveSettledMcpOauth(state.messages, mergePreservedThinking(state.messages, mergePreservedClientTs(state.messages, sorted), messages, !keptCursor.hasMore)))))
+      state.messages = preserveSettledStopState(rowsBeforeRefresh, deduplicateByMid(preserveSettledUpsertRows(rowsBeforeRefresh, preserveSettledMcpOauth(rowsBeforeRefresh, mergePreservedThinking(rowsBeforeRefresh, mergePreservedClientTs(rowsBeforeRefresh, sorted), messages, !keptCursor.hasMore)))))
       // A refresh rebuilds `messages` wholesale, so parked reasoning has to be re-seated
       // here too — otherwise it stays invisible until the next slot switch.
       // (Re-seating only ADDS client-only thinking rows, which by contract
@@ -841,6 +847,10 @@ export function addSlotRefreshCases(builder: ActionReducerMapBuilder<ChatState>)
       setPagingCursor(state, keptCursor.hasMore, keptCursor.nextBefore)
       seedContextUsage(state, key, action.payload.context)
       settleToolLogFromRows(state.toolLog, messages, action.payload.readStartedAt)
+      // A view that opened mid-call read `tool_running` from its page and has no tool-log entry. A snapshot
+      // whose rows show no call still running hands the quiet back to the model, as the call's own result does.
+      if (state.slotState === 'tool_running' && !state.toolLog.some(e => e.type === 'tool')
+        && !endsInRunningCall(state.messages)) state.slotState = 'streaming'
     })
     .addCase(warmSlotCache.fulfilled, (state, action) => {
       if (!action.payload) return

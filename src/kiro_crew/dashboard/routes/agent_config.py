@@ -18,6 +18,10 @@ from kiro_crew.dashboard.handlers.acp_backend_status import (
 )
 from kiro_crew.dashboard.handlers.agent_spec_pins import api_agent_spec_pin_write
 from kiro_crew.dashboard.handlers.gateway_footprint import api_mcp_gateway_footprint
+from kiro_crew.dashboard.handlers.mcp_client_secret import (
+    api_mcp_client_secret_clear,
+    api_mcp_client_secret_set,
+)
 from kiro_crew.dashboard.handlers.mcp_custom import (
     api_mcp_custom_add,
     api_mcp_custom_get,
@@ -95,6 +99,8 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/mcp/project-file", api_mcp_project_file)
     # The mcp.project_server card's Apply: approve one server of a folder's MCP file.
     app.router.add_post("/api/mcp/project-servers/approve", api_mcp_project_server_approve)
+    app.router.add_post("/api/mcp/client-secret", api_mcp_client_secret_set)
+    app.router.add_post("/api/mcp/client-secret/clear", api_mcp_client_secret_clear)
     app.router.add_post("/api/mcp/probe", handlers.api_mcp_probe)
     app.router.add_get("/api/mcp/probe", handlers.api_mcp_probe_cached)
     app.router.add_post("/api/mcp/probe/{name}", handlers.api_mcp_probe_one)

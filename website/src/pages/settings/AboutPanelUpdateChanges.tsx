@@ -4,6 +4,7 @@ import { ExternalLink, RefreshCw } from 'lucide-react'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import { i18nT } from '../../i18n/t'
 import { api } from '../../api/client'
+import { baseRelease } from '../../utils/releaseVersion'
 import { archiveNotes, changeEntries, notesSince, type ArchiveRelease } from './updateChanges'
 
 /** How many changes the list names before it folds the rest into a count. */
@@ -67,15 +68,17 @@ export function AboutPanelUpdateChanges({ notes: carried, version, runningVersio
   const entries = useMemo(() => changeEntries(notes), [notes])
   const titleId = useId()
   const hasNotes = notes.trim() !== ''
-  // Only a bare release has a tag of that exact name; a nightly stamp has none.
+  // Only a bare release has a tag; a nightly stamp has none. A fourth number is
+  // a repackaged build of that release (`0.14.1.1` ships 0.14.1), and the tag
+  // names the release alone.
   // An LTS version is tagged `lts-v<version>` with no GitHub release, and the
   // `v<version>` of the same number is an open-source release, not this update.
-  const bare = /^[0-9]+(\.[0-9]+)*$/.test(version)
+  const release = /^[0-9]+(\.[0-9]+)*$/.test(version) ? baseRelease(version) : null
   // A gateway update is on the gateway's line, which its release list names.
   const ltsLine = runningVersion === undefined ? archive?.edition === 'lts' : desktopLts
   const releaseUrl = ltsLine
-    ? bare ? `${REPO_URL}/commits/lts-v${version}` : `${REPO_URL}/tags`
-    : bare ? `${RELEASES_URL}/tag/v${version}` : RELEASES_URL
+    ? release ? `${REPO_URL}/commits/lts-v${release}` : `${REPO_URL}/tags`
+    : release ? `${RELEASES_URL}/tag/v${release}` : RELEASES_URL
   if (!hasNotes && onLoad) {
     return (
       <button

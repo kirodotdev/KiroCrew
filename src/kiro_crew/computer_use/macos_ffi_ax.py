@@ -2,21 +2,29 @@
 
 The application element and its messaging timeout; attribute reads that check the
 ``CFTypeID`` before use and discharge the Create Rule (:func:`ax_owned_attr`); frames,
-parents, children and actions; settable writes; process trust; and the AX-to-CoreGraphics
-window id.
+parents, children and actions; the one timeout classifier (:func:`ax_timed_out`) and the
+action or write sent under its element's own timeout (:func:`ax_perform_bounded`,
+:func:`ax_set_true_bounded`); settable writes; process trust; the AX-to-CoreGraphics
+window id; and the system-wide hit test the real-pointer guard asks
+(:func:`ax_system_wide`, :func:`ax_element_at`).
 
 :mod:`kiro_crew.computer_use.macos_ffi` stays the import path and the patch surface for
-every name defined here.
+every name defined here. :func:`ax_perform_bounded` times its action on this module's
+``time`` binding, a name the facade binds too, so a test installs its clock through
+``macos_ffi``.
 """
 
 from __future__ import annotations
 
 import ctypes
+import time
 from contextlib import contextmanager
-from ctypes import c_bool, c_float, c_uint32, c_void_p
-from typing import Any, Iterator, Sequence
+from ctypes import c_bool, c_float, c_int32, c_uint32, c_void_p
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator, Sequence
 
 from kiro_crew.computer_use.macos_ffi_bind import (
+    AX_ERR_ATTRIBUTE_UNSUPPORTED,
     AX_ERR_CANNOT_COMPLETE,
     AX_ERR_SUCCESS,
     AX_MESSAGING_TIMEOUT_SECS,
@@ -25,6 +33,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CGPoint,
     CGSize,
     _frameworks,
+    ax_get_window_function,
     type_ids,
 )
 from kiro_crew.computer_use.macos_ffi_cf import (
@@ -35,7 +44,7 @@ from kiro_crew.computer_use.macos_ffi_cf import (
     cf_string_value,
     cf_true,
 )
-from kiro_crew.computer_use.types import AX_PARENT, AX_POSITION, AX_SIZE
+from kiro_crew.computer_use.types import AX_PARENT, AX_POSITION, AX_SIZE, AX_WINDOW
 
 # ── Accessibility helpers ──
 
@@ -49,9 +58,11 @@ def ax_app_element(pid: int) -> c_void_p:
 
     The messaging timeout is set here — immediately after creation and before any
     attribute read — because that is the ONLY place it can be guaranteed. Every
-    subsequent AX call inherits it, and without it a hung target app parks the
-    calling thread with no interruption path (ctypes releases the GIL for the
-    duration of the C call, so not even a signal handler runs).
+    later call on this element inherits it (an element read out of the tree does not:
+    it waits the process default unless its own is set, as :func:`ax_perform_bounded`
+    does before an action), and without it a hung target app parks the calling thread
+    with no interruption path (ctypes releases the GIL for the duration of the C call,
+    so not even a signal handler runs).
     """
     libs = _frameworks()
     elem = c_void_p(libs.ax.AXUIElementCreateApplication(int(pid)))
@@ -197,15 +208,27 @@ def ax_is_settable(elem: Any, name: str) -> bool:
     Fails CLOSED (``False``) on any error: an unknowable attribute is treated as
     not settable, so the trait is never advertised on speculation.
     """
+    return ax_settable_opt(elem, name) is True
+
+
+def ax_settable_opt(elem: Any, name: str) -> "bool | None":
+    """Whether *name* can be written on *elem*, or ``None`` when accessibility did not say.
+
+    An element that does not carry *name* (``AX_ERR_ATTRIBUTE_UNSUPPORTED``) answers
+    False, since that is an answer; any other error is ``None``, so a caller that acts
+    differently on a settable attribute can tell a failed read from a refusal.
+    """
     if not elem:
-        return False
+        return None
     libs = _frameworks()
     out = c_bool(False)
     with cf_string(name) as cf_name:
         if not cf_name:
-            return False
+            return None
         err = int(libs.ax.AXUIElementIsAttributeSettable(elem, cf_name, ctypes.byref(out)))
-    return err == AX_ERR_SUCCESS and bool(out.value)
+    if err == AX_ERR_SUCCESS:
+        return bool(out.value)
+    return False if err == AX_ERR_ATTRIBUTE_UNSUPPORTED else None
 
 
 def ax_parent(elem: Any) -> Any:
@@ -476,6 +499,60 @@ def ax_perform(elem: Any, action: str) -> int:
         return int(_frameworks().ax.AXUIElementPerformAction(elem, name))
 
 
+#: How long a ``-25204`` must have taken to be the messaging timeout firing: half of
+#: :data:`AX_MESSAGING_TIMEOUT_SECS`. The code alone cannot tell. An app that refuses
+#: the request, a destroyed element and an Electron app before its opt-in all answer
+#: ``-25204`` at once, while a call that ran out its timeout answers the same code only
+#: once that timeout has passed. Half of it leaves room for a timer that fires early.
+AX_TIMED_OUT_AFTER_SECS = AX_MESSAGING_TIMEOUT_SECS / 2
+
+
+def ax_timed_out(err: int, elapsed_secs: float) -> bool:
+    """True when *err*, answered after *elapsed_secs*, is the messaging timeout firing.
+
+    The one classifier of an AX timeout: ``-25204`` (``kAXErrorCannotComplete``) that took
+    at least :data:`AX_TIMED_OUT_AFTER_SECS`. Every other code, and a ``-25204`` that came
+    back sooner, is the app's own answer.
+    """
+    return err == AX_ERR_CANNOT_COMPLETE and elapsed_secs >= AX_TIMED_OUT_AFTER_SECS
+
+
+def ax_perform_bounded(elem: Any, action: str) -> "tuple[int, bool]":
+    """Perform *action* under *elem*'s own messaging timeout: ``(ax_error, timed_out)``.
+
+    The messaging timeout belongs to the element object it is set on. An element read
+    out of the tree does not carry the one :func:`ax_app_element` set, so an action sent
+    to it waits out the process default before an app that does not answer gives the
+    worker back. This sets :data:`AX_MESSAGING_TIMEOUT_SECS` on *elem* first, times the
+    action on this module's monotonic clock, and classifies the answer with
+    :func:`ax_timed_out`. A set that fails leaves *elem* on whatever timeout it had, and
+    the classifier still reads the answer by the time the action took.
+
+    ``timed_out`` means the action was sent and got no answer: the app may still have
+    done it, so a caller must not send another one in its place.
+    """
+    return _bounded(elem, lambda: ax_perform(elem, action))
+
+
+def ax_set_true_bounded(elem: Any, name: str) -> "tuple[int, bool]":
+    """:func:`ax_set_true` under *elem*'s own messaging timeout: ``(ax_error, timed_out)``.
+
+    The write counterpart of :func:`ax_perform_bounded`, with the same meaning of
+    ``timed_out``: the write was sent and got no answer, so the app may still apply it.
+    """
+    return _bounded(elem, lambda: ax_set_true(elem, name))
+
+
+def _bounded(elem: Any, send: "Callable[[], int]") -> "tuple[int, bool]":
+    """Run *send* under *elem*'s own messaging timeout, timed on this module's clock."""
+    if not elem:
+        return AX_ERR_CANNOT_COMPLETE, False
+    _frameworks().ax.AXUIElementSetMessagingTimeout(elem, c_float(AX_MESSAGING_TIMEOUT_SECS))
+    started = time.monotonic()
+    err = send()
+    return err, ax_timed_out(err, time.monotonic() - started)
+
+
 def ax_set_str(elem: Any, name: str, value: str) -> int:
     """Set a string-valued AX attribute (the ``set_value`` primitive)."""
     if not elem:
@@ -524,11 +601,100 @@ def ax_window_id(window: Any) -> int:
     window (AX answers ``-25201`` for the application element, verified). Callers
     fall back to matching on title/``AXMain``.
     """
-    libs = _frameworks()
-    getter = getattr(libs.ax, "_AXUIElementGetWindow", None)
+    getter = ax_get_window_function()
     if getter is None or not window:
         return 0
     out = c_uint32(0)
     if int(getter(window, ctypes.byref(out))) != AX_ERR_SUCCESS:
         return 0
     return int(out.value)
+
+
+# ── The system-wide hit test, for the real-pointer guard ──
+
+
+@dataclass(frozen=True)
+class AXHit:
+    """What accessibility names at a screen point: the element's pid and its window.
+
+    ``window_id`` is the CoreGraphics id of the element's window. It is ``0`` when the
+    element belongs to a pid other than the one asked about (its window is not read),
+    when no window can be resolved for it, or when ``_AXUIElementGetWindow`` is
+    unavailable, and the guard refuses a grant on ``0``.
+    """
+
+    pid: int
+    window_id: int = 0
+
+
+@contextmanager
+def ax_system_wide() -> Iterator[c_void_p]:
+    """The system-wide ``AXUIElement``, released on exit. **Never given a timeout.**
+
+    ``AXUIElementCreateSystemWide`` is a Create-Rule call (+1), so the element is
+    released in ``finally``. No messaging timeout is set on it, deliberately:
+    ``AXUIElement.h`` makes a timeout set on the system-wide element the default for
+    every element in the process, so setting one here would change the timeout of
+    every snapshot read the gateway makes. A hit test therefore runs under the process
+    default, while each application element keeps the :data:`AX_MESSAGING_TIMEOUT_SECS`
+    that :func:`ax_app_element` sets on it.
+    """
+    libs = _frameworks()
+    elem = c_void_p(libs.ax.AXUIElementCreateSystemWide())
+    try:
+        yield elem
+    finally:
+        if elem:
+            libs.cf.CFRelease(elem)
+
+
+def ax_element_at(system_wide: Any, x: float, y: float, pid: int) -> "AXHit | None":
+    """What accessibility names at screen point ``(x, y)``, or ``None``.
+
+    ``AXUIElementCopyElementAtPosition`` on *system_wide* (from :func:`ax_system_wide`),
+    then ``AXUIElementGetPid`` on the element it copies out. ``None`` on any AX error
+    or a NULL element: the Dock's edge band answers ``kAXErrorNoValue``, and the guard
+    refuses on ``None``. The copied element is Create-Rule (+1) and is released here.
+
+    The element's window is read only when the element belongs to *pid*, so a point over
+    another app costs no further call into that app: its ``AXWindow`` attribute, which
+    must be an element, then :func:`ax_window_id`. An element without an ``AXWindow``
+    is asked for its own window id, which is what a window element answers.
+    """
+    if not system_wide:
+        return None
+    libs = _frameworks()
+    out = c_void_p()
+    err = int(
+        libs.ax.AXUIElementCopyElementAtPosition(
+            system_wide, c_float(float(x)), c_float(float(y)), ctypes.byref(out)
+        )
+    )
+    if err != AX_ERR_SUCCESS or not out.value:
+        return None
+    element = out.value
+    try:
+        owner = c_int32(0)
+        if int(libs.ax.AXUIElementGetPid(element, ctypes.byref(owner))) != AX_ERR_SUCCESS:
+            return None
+        hit_pid = int(owner.value)
+        if hit_pid != int(pid):
+            return AXHit(pid=hit_pid)
+        return AXHit(pid=hit_pid, window_id=_hit_window_id(element))
+    finally:
+        libs.cf.CFRelease(element)
+
+
+def _hit_window_id(element: Any) -> int:
+    """The CoreGraphics window id of a hit-tested *element*, or ``0``.
+
+    Its ``AXWindow`` when it has one, type-checked as an element before it is used; a
+    value of any other type answers ``0`` rather than being handed to
+    ``_AXUIElementGetWindow``. Without an ``AXWindow``, the element's own id.
+    """
+    with ax_owned_attr(element, AX_WINDOW) as (window, err):
+        if err == AX_ERR_SUCCESS and window:
+            if not cf_is(window, type_ids().ax_element):
+                return 0
+            return ax_window_id(window)
+    return ax_window_id(element)

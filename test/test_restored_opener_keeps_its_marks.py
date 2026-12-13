@@ -26,14 +26,17 @@ from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history, _save_slot_to_history
 from kiro_crew.dashboard.chat_runner import _begin_local_turn_marker
-from kiro_crew.shared_crew import admission_entry, host_hooks
+from kiro_crew.shared_crew import admission_entry, attribution, host_hooks
 from kiro_crew.shared_crew.admission import OperationKind, OperationState
 from kiro_crew.shared_crew.contracts import Principal
 
 BOUND = 30.0
 SLOT = "chat-1"
 SEND_ID = "send-448"
-AUTHOR = Principal.system("writer-r448").to_public_dict()
+_WRITER = Principal.system("writer-r448")
+#: The writer's stored stamp (``attribution.author_stamp``), spelled out so the
+#: tree prove.py builds without the fix, which has no ``author_stamp``, still collects.
+AUTHOR = {**_WRITER.to_public_dict(), "provider": _WRITER.provider}
 #: The row meta keys, spelled out so a revert of the fix cannot hide behind an import.
 _CARD = "cardOrigin"
 _MARK = "textInjected"
@@ -205,8 +208,8 @@ def test_a_planted_copy_keeps_only_well_formed_marks(tmp_path, monkeypatch):
         assert dropped not in row["meta"]
     # An unreadable author comes back as Unknown, if at all: it loses its label,
     # never gains one.
-    assert row["meta"].get("author", Principal.unknown().to_public_dict()) == (
-        Principal.unknown().to_public_dict()
+    assert row["meta"].get("author", attribution.author_stamp(Principal.unknown())) == (
+        attribution.author_stamp(Principal.unknown())
     )
 
 

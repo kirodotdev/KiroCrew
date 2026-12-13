@@ -30,8 +30,8 @@ from kiro_crew.dashboard.approval_inheritance import inherit_posture
 from kiro_crew.dashboard.chat_delivery import sanitize_outbound
 from kiro_crew.dashboard.chat_folders import (
     _folder_declared_project,
+    _resolve_project_dir,
     _unhide_folder,
-    _validate_project_dir,
 )
 from kiro_crew.dashboard.chat_utils import (
     _normalize_model,
@@ -40,6 +40,7 @@ from kiro_crew.dashboard.chat_utils import (
     slot_history_key,
 )
 from kiro_crew.dashboard.create_rate_limit import SESSION_CREATE, allow_create, has_create_budget
+from kiro_crew.dashboard.ready_worker import edge_waits_for_take
 from kiro_crew.dashboard.session_control_parts.caller_access import (
     UNATTENDED_SLOT_PREFIXES,
     SessionControlError,
@@ -1517,7 +1518,9 @@ async def create_session(
                         "workspace": slot.workspace,
                         "agent": slot.agent or "",
                         "project": slot.project or "",
-                        "title": slot.title or "",
+                        # Only the caller's title: an untitled slot holds its key as
+                        # `title`, and a restore reads any title on this line as set.
+                        "title": slot.title if slot._titled else "",
                         "memory_mode": getattr(slot, "memory_mode", "persistent"),
                         # The committed selection namespace, only when the caller
                         # stated one -- the metadata codec writes `agent_kind` the same
@@ -1530,11 +1533,11 @@ async def create_session(
                         # the filing would not survive a restart: for an idle newborn
                         # THIS dict is the only record of the placement on disk.
                         **({"folder_id": slot.folder_id} if slot.folder_id else {}),
-                        # The pinned model, only when one was asked for -- the normal
-                        # save path writes `model` too, but for an idle newborn this
-                        # dict is the only record, and without it a restart would
-                        # bring the session back on the default model.
-                        **({"model": slot.model} if model_name else {}),
+                        # The pinned model, "" when none was asked for, as every save
+                        # writes it: for an idle newborn this dict is the only record,
+                        # and a restore reads a line with no `model` key as a legacy
+                        # line and pins the agent spec's model (`_read_model`).
+                        "model": slot.model or "",
                         # The picked harness, on the same grounds: restore reads it
                         # back, so an idle worker still starts on it after a restart.
                         **({"backend": backend_stored} if backend_stored else {}),
@@ -1641,7 +1644,7 @@ async def create_session(
     from kiro_crew.dashboard.chat_runner import schedule_eager_spawn
 
     schedule_eager_spawn(state, slot)
-    lineage_recorded = await _record_spawn(caller_key, slot)
+    lineage_recorded = not edge_waits_for_take() and await _record_spawn(caller_key, slot)
     _audit(
         caller_session_key=caller_key,
         operation="create",
@@ -1762,10 +1765,10 @@ def _inherited_project_dir(raw: str, workspace: str) -> str:
     *raw* is the caller's stored project, read once by the caller of this helper so
     the late gate compares against exactly the value validated here. Blocking
     (realpath, stat, sensitive-path screen): run it off the loop. An empty or no
-    longer valid project gives the workspace default.
+    longer valid project gives the workspace default. A share is kept: the caller works in it.
     """
     if raw:
-        resolved, error = _validate_project_dir(raw)
+        resolved, error = _resolve_project_dir(raw)
         if resolved and error is None:
             return resolved
     return default_project_dir(workspace)

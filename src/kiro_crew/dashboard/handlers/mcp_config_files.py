@@ -56,7 +56,7 @@ def _is_valid_mcp_name(name: str) -> bool:
         return False
     if ".." in name:  # reject path traversal even if it matches the charset
         return False
-    return bool(_VALID_MCP_NAME_RE.match(name))
+    return bool(_VALID_MCP_NAME_RE.fullmatch(name))
 
 
 # The file the agent spec builder copies from (``agent._kiro_mcp_json``), so a

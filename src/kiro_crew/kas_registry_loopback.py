@@ -226,6 +226,7 @@ def register(
     start that did not finish. Any other record stays, and the engine then
     hosts two sessions and is refused (:func:`resolve`).
     """
+    global _NO_START_ID
     if not pid:
         return 0
     launches: dict[str, Launch] = {}
@@ -253,6 +254,19 @@ def register(
         )
     if not launches:
         return 0
+    if started is None:
+        # In-process and non-blocking on every platform, so safe on the loop.
+        started = platform_compat.get_process_start_id(pid)
+    if started is None:
+        # Without a start id a later process given the same pid (Windows reuses
+        # them quickly) would inherit this record, so nothing is recorded.
+        logger.warning(
+            "registry loopback: no start id for runtime pid %s; its Crew servers are not served",
+            pid,
+        )
+        _NO_START_ID = True
+        return 0
+    _NO_START_ID = False
     with _LOCK:
         runtime = _TABLE.get(pid)
         if runtime is None or runtime.started != started:
@@ -316,11 +330,15 @@ def forget(token: str = "", *, pid: int | None = None, session_id: str = "") -> 
 
 
 def _is_process(pid: int, started: str | None) -> bool:
-    """Whether *pid* is alive and is still the process that had start id *started*."""
-    if not platform_compat.pid_exists(pid):
+    """Whether *pid* is alive and is still the process that had start id *started*.
+
+    An unknown start id on either side answers False: a reused pid must never
+    pass for the process that was recorded.
+    """
+    if started is None or not platform_compat.pid_exists(pid):
         return False
     now = platform_compat.get_process_start_id(pid)
-    return started is None or now is None or started == now
+    return now is not None and started == now
 
 
 def candidate_pids() -> frozenset[int]:
@@ -348,6 +366,12 @@ def candidate_pids() -> frozenset[int]:
                 runtime.engine_started = platform_compat.get_process_start_id(engine)
         engines.add(runtime.engine or pid)
     return frozenset(engines)
+
+
+def recorded_engines() -> frozenset[int]:
+    """The engine pids the table holds now, read in memory with no process lookup."""
+    with _LOCK:
+        return frozenset(runtime.engine or pid for pid, runtime in _TABLE.items())
 
 
 def _sessions_of(pid: int) -> dict[str, _Session]:
@@ -399,8 +423,30 @@ def resolve_token(pid: int, token: str, server: str) -> Launch | None:
         return session.launches.get(server) if session else None
 
 
-def set_listening(held: bool) -> None:
-    """Record whether this gateway holds the loopback listener."""
+#: Why the declared listener is not held, ``""`` while it is held or not declared.
+_REFUSAL = ""
+
+
+#: Whether the latest record was skipped because its runtime gave no start id.
+#: shortcut: one flag for the gateway, as with ``_REFUSAL``; key it by pid if a host
+#: is seen where only some engines lack a start id.
+_NO_START_ID = False
+
+
+def no_start_id() -> bool:
+    """Whether the latest session's Crew servers went unrecorded for want of a start id."""
+    return _NO_START_ID
+
+
+def listener_refusal() -> str:
+    """Why registry mode is declared but this gateway does not hold the listener."""
+    return _REFUSAL
+
+
+def set_listening(held: bool, refusal: str = "") -> None:
+    """Record whether this gateway holds the loopback listener, and why not when it failed."""
+    global _REFUSAL
+    _REFUSAL = "" if held else refusal
     if held and not _LISTENING.is_set():
         logger.info(
             "registry mode is declared and the loopback site is up; KAS sessions now "
@@ -531,7 +577,10 @@ def web_entries(
 
 
 def _reset_for_tests() -> None:
+    global _REFUSAL, _NO_START_ID
     with _LOCK:
         _TABLE.clear()
         _RULE_SEEN.clear()
     _LISTENING.clear()
+    _REFUSAL = ""
+    _NO_START_ID = False

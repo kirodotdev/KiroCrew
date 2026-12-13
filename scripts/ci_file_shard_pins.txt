@@ -2816,7 +2816,6 @@
 8 test/test_crew_workers_mate_root.py
 7 test/test_crewmate_bundle_export.py
 3 test/test_crewmate_dispatch_capabilities.py
-1 test/test_crewmate_dynamic_capabilities.py
 3 test/test_crewmate_feed.py
 2 test/test_crewmate_feed_cold_store.py
 1 test/test_crewmate_guidance_copies.py
@@ -4807,12 +4806,7 @@
 6 test/test_kiro_cli_probe_sandbox.py
 6 test/test_kiro_cli_tested_version_notice.py
 3 test/test_kiro_cli_too_old_auth_method.py
-4 test/test_kiro_cloud_early_pin.py
-2 test/test_kiro_cloud_profile_rules.py
-8 test/test_kiro_cloud_sandbox_notice.py
-3 test/test_kiro_cloud_session.py
 2 test/test_kiro_cloud_skills.py
-1 test/test_kiro_cloud_turn_governance.py
 2 test/test_kiro_crew.py
 4 test/test_kiro_hooks_header_linear.py
 6 test/test_kiro_hooks_mcp_matcher.py
@@ -5195,7 +5189,6 @@
 4 test/test_mate_spec_policy.py
 2 test/test_mate_spec_unsafe_keys.py
 7 test/test_mate_thread_wakes.py
-6 test/test_mate_tool_access.py
 3 test/test_mate_update_self.py
 5 test/test_mate_upgrade_notice.py
 7 test/test_mate_upgrade_notice_by_name_sites.py

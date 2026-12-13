@@ -84,8 +84,15 @@ export interface LiveCrewWorkerRow extends CrewWorkerRowLike {
  *  ledger item, the one-line summary and the server's own group. A peer's rows
  *  describe another gateway's crew and are left out. */
 export function liveCrewWorkers(slots: readonly LiveCrewWorkerRow[], root: string): CrewWorker[] {
-  if (!root) return []
-  return slots.filter(s => s.crew_root === root && !s.peer_id).map(s => liveWorkerRow(s, root))
+  return liveCrewWorkerRows(slots, root).map(s => liveWorkerRow(s, root))
+}
+
+const NO_LIVE_ROWS: readonly never[] = []
+
+/** The slot rows `liveCrewWorkers` shapes: a root's own open, local rows, as
+ *  the store holds them (same references), so a caller can compare them. */
+export function liveCrewWorkerRows<R extends LiveCrewWorkerRow>(slots: readonly R[], root: string): readonly R[] {
+  return root ? slots.filter(s => s.crew_root === root && !s.peer_id) : NO_LIVE_ROWS
 }
 
 /** One open slot row shaped as a worker-list row: the one mapping both the Crew

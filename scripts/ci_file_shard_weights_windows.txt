@@ -2608,7 +2608,6 @@
 0.393 test/test_crew_workers_mate_root.py
 9.325 test/test_crewmate_bundle_export.py
 2.498 test/test_crewmate_dispatch_capabilities.py
-1.251 test/test_crewmate_dynamic_capabilities.py
 2.060 test/test_crewmate_feed.py
 0.109 test/test_crewmate_feed_cold_store.py
 0.025 test/test_crewmate_guidance_copies.py
@@ -4454,12 +4453,7 @@
 0.344 test/test_kiro_cli_probe_sandbox.py
 0.703 test/test_kiro_cli_tested_version_notice.py
 1.868 test/test_kiro_cli_too_old_auth_method.py
-0.135 test/test_kiro_cloud_early_pin.py
-0.628 test/test_kiro_cloud_profile_rules.py
-19.071 test/test_kiro_cloud_sandbox_notice.py
-3.196 test/test_kiro_cloud_session.py
 0.664 test/test_kiro_cloud_skills.py
-3.998 test/test_kiro_cloud_turn_governance.py
 0.016 test/test_kiro_crew.py
 0.188 test/test_kiro_hooks_header_linear.py
 1.529 test/test_kiro_hooks_mcp_matcher.py
@@ -4811,7 +4805,6 @@
 4.372 test/test_mate_spec_policy.py
 0.421 test/test_mate_spec_unsafe_keys.py
 29.763 test/test_mate_thread_wakes.py
-1.451 test/test_mate_tool_access.py
 5.683 test/test_mate_update_self.py
 1.674 test/test_mate_upgrade_notice.py
 0.004 test/test_mate_upgrade_notice_by_name_sites.py

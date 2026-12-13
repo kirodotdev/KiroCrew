@@ -193,6 +193,45 @@ class TestTheHostLendsOnlyAnAccessToken:
             assert secret not in repr(answer)
 
     @pytest.mark.asyncio
+    async def test_the_catalog_key_is_the_lent_account_and_moves_with_it(
+        self, data_home, host_on, in_pod
+    ):
+        """No key before a lend; each lend names the host account, kept from the engine."""
+        from kiro_crew.auth.bridge import vault_identity_fingerprint
+
+        assert phs.catalog_identity() == ""
+        TokenStore(data_home).save(_token())
+        answer = await _fetch()
+        assert set(answer) <= FIVE_KEYS
+        first = phs.catalog_identity()
+        assert first == "pod-host-sign-in:" + vault_identity_fingerprint()
+        TokenStore(data_home).save(
+            _token(profile_arn="arn:aws:codewhisperer:us-east-1:2:profile/y")
+        )
+        await _fetch()
+        assert phs.catalog_identity() not in ("", first)
+
+    @pytest.mark.asyncio
+    async def test_a_switch_while_the_vault_answers_names_no_account(
+        self, data_home, host_on, in_pod
+    ):
+        """The token may be either account's, so the lend names neither."""
+        from kiro_crew.agent_sdk import kas_vault_answer
+
+        TokenStore(data_home).save(_token())
+        real = kas_vault_answer.answer_from_vault
+
+        async def switching():
+            answer = await real()
+            TokenStore(data_home).save(_token(profile_arn="arn:aws:codewhisperer:us-east-1:2:p/y"))
+            return answer
+
+        with patch("kiro_crew.agent_sdk.kas_vault_answer.answer_from_vault", switching):
+            status, body = await asyncio.to_thread(phs._post, phs.TOKEN_ROUTE, {"pod": POD})
+        assert status == 200 and body["accessToken"] == "host-access-token"
+        assert phs.IDENTITY_KEY not in body
+
+    @pytest.mark.asyncio
     async def test_the_host_body_carries_only_the_five_keys(self, data_home, host_on, in_pod):
         """Even an answer builder that offered more is cut to the five keys on the host."""
         offered = {
@@ -577,9 +616,10 @@ class TestBundleOnly:
             monkeypatch.delenv(phs.SOCKET_ENV)
         if signed_in:
             TokenStore(data_home).save(_token())
+        assert phs.catalog_identity() == ""
+        monkeypatch.setattr(phs, "_lent_identity", "a" * 64)
         borrowed = phs.catalog_identity()
         assert bool(borrowed) is active
-        assert borrowed == phs.catalog_identity()
         assert catalog.vault_identity() == (vault_identity_fingerprint() if signed_in else borrowed)
 
     @pytest.mark.asyncio
@@ -594,10 +634,12 @@ class TestBundleOnly:
 
         monkeypatch.setattr(catalog, "_recorded", None)
         monkeypatch.setattr(catalog, "_recorded_identity", "")
+        monkeypatch.setattr(phs, "_lent_identity", "a" * 64)
         identity = catalog.vault_identity()
         assert identity.startswith("pod-host-sign-in:")
+        options = [{"value": "auto"}, {"value": "model-x"}]
         assert catalog.record_catalog(
-            {"configOptions": [{"id": "model", "type": "select", "options": [{"value": "auto"}]}]},
+            {"configOptions": [{"id": "model", "type": "select", "options": options}]},
             "kas",
             identity=identity,
         )
@@ -608,9 +650,10 @@ class TestBundleOnly:
         ):
             response = await models.api_models_kas_bundle(SimpleNamespace(app={}))
         assert response.status == 200
-        assert [row["model_name"] for row in json.loads(response.body)] == ["auto"]
+        assert [row["model_name"] for row in json.loads(response.body)] == ["auto", "model-x"]
         probe.assert_not_called()
-        monkeypatch.setenv(phs.SOCKET_ENV, str(data_home / "dashboard-5477.sock"))
+        # A lend naming another host account moves the key off those rows.
+        monkeypatch.setattr(phs, "_lent_identity", "b" * 64)
         assert catalog.vault_identity() != identity
         assert catalog.recorded_catalog_snapshot(catalog.vault_identity()) is None
 

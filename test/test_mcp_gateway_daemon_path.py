@@ -401,6 +401,129 @@ async def test_emitted_declared_path_is_forwarded_verbatim_and_only_gains_dirs(
     assert actual.count(pin) == 1
 
 
+def test_the_manager_hands_gatewayd_only_a_nonempty_registry(monkeypatch, tmp_path) -> None:
+    """No registered dir hands nothing, and a stale inherited value is not passed on."""
+    monkeypatch.setattr(env_mod, "_config_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
+    monkeypatch.setenv(env_mod.REGISTERED_PATH_DIRS_ENV, str(tmp_path / "stale-bin"))
+    minimal = os.pathsep.join(["/usr/bin", "/bin"])
+
+    assert env_mod.REGISTERED_PATH_DIRS_ENV not in _captured_daemon_env(
+        monkeypatch, tmp_path, minimal
+    )
+
+
+@pytest.mark.parametrize("configured", [False, True], ids=["no-configured-dir", "configured-dir"])
+def test_handed_dirs_are_validated_and_append_after_every_entry(
+    monkeypatch, tmp_path, configured
+) -> None:
+    """Only a missing dir is appended; every composed entry keeps its place.
+
+    Both branches of ``mcp_search_path``: with nothing contributed, and with an
+    ``mcp.extra_path_dirs`` dir that sends it through the composed branch.
+    """
+    present, handed = str(tmp_path / "present-bin"), str(tmp_path / "handed-bin")
+    config_dir = str(tmp_path / "configured-bin")
+    monkeypatch.setattr(env_mod, "_config_path_dirs", (config_dir,) if configured else ())
+    monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_handed_path_dirs", ())
+    monkeypatch.setenv("PATH", os.pathsep.join(["/usr/bin", "/bin"]))
+    composed = mcp_search_path(present)
+    assert (config_dir in composed.split(os.pathsep)) is configured
+
+    env_mod.adopt_registered_path_dirs(None)
+    env_mod.adopt_registered_path_dirs("")
+    assert env_mod._handed_path_dirs == ()
+    env_mod.adopt_registered_path_dirs(os.pathsep.join([handed, present, handed, "relative-bin"]))
+
+    assert env_mod._handed_path_dirs == (handed, present)
+    assert mcp_search_path(present) == os.pathsep.join([composed, handed])
+    assert mcp_search_path(present).split(os.pathsep)[-1] == handed
+
+
+def test_gatewayd_main_adopts_the_handed_dirs_and_drops_the_key(tmp_path) -> None:
+    """``gatewayd.main`` keeps the handed dirs and removes the key before any backend.
+
+    The key is spelled out and the adopted dirs read with a default, so a daemon
+    that never adopts them fails on the assertion rather than on a missing name.
+    """
+    handed = str(tmp_path / "handed-bin")
+    key = "KIROCREW_MCP_REGISTERED_PATH_DIRS"
+    code = (
+        "import os, asyncio\n"
+        "import kiro_crew.env\n"
+        "from kiro_crew.mcp_gateway import gatewayd\n"
+        "gatewayd.ensure_data_home = lambda: None\n"
+        "gatewayd._prepare_telemetry = lambda: None\n"
+        "async def _amain():\n"
+        f"    print({key!r} in os.environ)\n"
+        "    print(os.pathsep.join(getattr(kiro_crew.env, '_handed_path_dirs', ())))\n"
+        "    return 0\n"
+        "gatewayd._amain = _amain\n"
+        "gatewayd.main()\n"
+    )
+    env = {
+        **os.environ,
+        "KIROCREW_HOME": str(tmp_path / "crew"),
+        key: handed,
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=120,  # flake-ok: bounds a child that only imports, not a wait
+    )
+
+    assert out.stdout.splitlines()[:2] == ["False", handed], out.stderr[-800:]
+    assert key == env_mod.REGISTERED_PATH_DIRS_ENV
+
+
+def test_a_registered_dir_reaches_a_declared_path_backend_in_the_daemon(
+    monkeypatch, tmp_path
+) -> None:
+    """gatewayd's own registry is empty: the dirs arrive only through the handoff.
+
+    The gateway registers a dir and spawns the daemon; the daemon starts with an
+    empty registry, pins the handed gateway part, adopts the handed dirs, and
+    composes a declared PATH: declared entries, the gateway part, then the dir.
+    """
+    from kiro_crew.mcp_gateway.hashing import GATEWAY_PATH_ENV
+
+    declared_dir = tmp_path / "spec-bin"
+    registered = str(tmp_path / "registered-bin")
+    host_path = os.pathsep.join(["/usr/bin", "/bin"])
+    monkeypatch.setattr(env_mod, "_config_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_handed_path_dirs", ())
+    monkeypatch.setattr(env_mod, "_PINNED_GATEWAY_SPEC_PATH", None)
+    env_mod.register_mcp_path_dirs(registered)
+    daemon_env = _captured_daemon_env(monkeypatch, tmp_path, host_path)
+    assert daemon_env[env_mod.REGISTERED_PATH_DIRS_ENV] == registered
+
+    # gatewayd: a fresh process with no registration and another PATH of its own.
+    monkeypatch.setattr(env_mod, "_registered_path_dirs", ())
+    monkeypatch.setenv("PATH", str(tmp_path / "daemon-only-bin"))
+    env_mod.pin_gateway_spec_path(daemon_env[GATEWAY_PATH_ENV])
+    env_mod.adopt_registered_path_dirs(daemon_env[env_mod.REGISTERED_PATH_DIRS_ENV])
+    expected = [
+        *env_mod.dedup_path(
+            os.pathsep.join([str(declared_dir), daemon_env[GATEWAY_PATH_ENV]])
+        ).split(os.pathsep),
+        registered,
+    ]
+    captured = asyncio.run(
+        _captured_backend_env(
+            monkeypatch,
+            tmp_path,
+            {"PATH": host_path},
+            {"PATH": str(declared_dir)},
+        )
+    )
+    assert captured["PATH"].split(os.pathsep) == expected
+
+
 @pytest.mark.asyncio
 async def test_windows_authored_path_lands_on_the_inherited_path_key(monkeypatch, tmp_path) -> None:
     """A ``Path`` declaration is applied to the key the child's loader reads.

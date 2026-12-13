@@ -104,9 +104,6 @@ def test_a_key_with_its_own_control_elsewhere_links_there(path: str, page: dict)
 
 #: Keys a Settings panel saves through PATCH /api/config/kirocrew, with that panel's tab.
 _PANEL_WRITTEN_LINKS = {
-    # Settings -> Agent Harness, the Strands setup card (StrandsSetupCard.tsx).
-    "agent.strands_provider": {"tab": "agent"},
-    "agent.strands_model": {"tab": "agent"},
     # Settings -> Remote Crew, the default-destination picker.
     "instances.default_destination": {"tab": "instances"},
 }
@@ -134,6 +131,25 @@ def test_the_repeated_failures_note_switch_links_to_its_row() -> None:
     assert all_settings.descriptor(_BY_PATH["memory.repeated_failures_notice"]) == {
         "mode": "control",
         "settingId": "memory.weekly-note-in-the-bell",
+    }
+
+
+#: Keys whose Settings control now names its configKey, with that control's search id.
+_CONTROL_ROW_LINKS = {
+    "agent.strands_provider": "agent.provider-strands",
+    "agent.strands_model": "agent.model-strands",
+    "decisions.nudge_wake.provider": "developer.which-judge-answers",
+    "decisions.nudge_wake.llm_model": "developer.model-for-the-small-model-judge",
+    "instances.warm_set_cap": "instances.crews-kept-loaded",
+    "dashboard.crewmate_threads": "developer.reply-threads-on-bot-chat-messages",
+}
+
+
+@pytest.mark.parametrize("path", sorted(_CONTROL_ROW_LINKS))
+def test_a_key_whose_control_names_it_links_to_that_row(path: str) -> None:
+    assert all_settings.descriptor(_BY_PATH[path]) == {
+        "mode": "control",
+        "settingId": _CONTROL_ROW_LINKS[path],
     }
 
 
@@ -288,6 +304,9 @@ _REVIEWED_EDITABLE = frozenset(
         # A threshold for one local bell notice about the user's own credit use. It
         # sends nothing out and reads no credential.
         "telemetry.day_spike_factor",
+        # Whether a scheduled run held for the host's own sign-in tells anyone. It
+        # changes no sign-in, credential or hold, only whether a notice is sent.
+        "cron.sign_in_notice",
     }
 )
 
@@ -570,6 +589,7 @@ async def test_patch_stores_a_loadable_timezone(tmp_config, value) -> None:
         ("agent.kas_sso_start_url", "http://example-org.awsapps.com/start"),
         ("agent.kas_sso_start_url", "https://example-org.awsapps.com/start?x=1"),
         ("agent.kas_sso_region", "evil.com/"),
+        ("agent.kas_sso_region", "us-east-1\n"),
     ],
 )
 async def test_patch_refuses_a_company_sign_in_value_sign_in_would_refuse(

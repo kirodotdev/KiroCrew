@@ -32,9 +32,9 @@ describe('default styles', () => {
 
   it('a new object starts from its group default; a section and an unset group from the built-in look', () => {
     const d = withDefault(undefined, 'shape', { color: 'red', border: 'dashed' })
-    expect(newShapeStyle(d, 'ellipse')).toEqual({ color: 'red', border: 'dashed' })
-    expect(newShapeStyle(d, 'diamond')).toEqual({ color: 'red', border: 'dashed' })
-    expect(newShapeStyle(d, 'sticky')).toEqual({ color: 'yellow' })
+    expect(newShapeStyle(d, 'ellipse')).toEqual({ shadow: false, color: 'red', border: 'dashed' })
+    expect(newShapeStyle(d, 'diamond')).toEqual({ shadow: false, color: 'red', border: 'dashed' })
+    expect(newShapeStyle(d, 'sticky')).toEqual({ shadow: false, color: 'yellow' })
     expect(newShapeStyle(d, 'section')).toEqual({ color: 'smoke' })
     expect(withDefault(d, 'shape', null)).toBeUndefined()
     // Groups keep one order whichever was set first.
@@ -44,14 +44,14 @@ describe('default styles', () => {
   it('a custom colour hides the swatch under it, so shapes that look the same share a default', () => {
     const red = shape('a', 'rect', 0, 0, { color: 'red', hex: '#123456', borderColor: 'red', borderHex: '#654321' })
     const blue = shape('b', 'rect', 0, 0, { color: 'blue', hex: '#123456', borderColor: 'blue', borderHex: '#654321' })
-    expect(sharedStyle([red, blue])).toEqual({ group: 'shape', style: { hex: '#123456', borderHex: '#654321' } })
+    expect(sharedStyle([red, blue])).toEqual({ group: 'shape', style: { hex: '#123456', borderHex: '#654321', shadow: true } })
     const inked = (id: string, ink: 'red' | 'blue') => shape(id, 'text', 0, 0, { ink, inkHex: '#222222' })
     expect(sharedStyle([inked('t1', 'red'), inked('t2', 'blue')])).toEqual({ group: 'text', style: { inkHex: '#222222' } })
   })
 
   it('several objects set a default together only when they share one look', () => {
     const a = shape('a', 'rect', 0, 0, { color: 'red' })
-    expect(sharedStyle([a, shape('b', 'ellipse', 0, 0, { color: 'red' })])).toEqual({ group: 'shape', style: { color: 'red' } })
+    expect(sharedStyle([a, shape('b', 'ellipse', 0, 0, { color: 'red' })])).toEqual({ group: 'shape', style: { color: 'red', shadow: true } })
     expect(sharedStyle([a, shape('b', 'rect', 0, 0, { color: 'blue' })])).toBeNull()
     expect(sharedStyle([a, shape('b', 'sticky', 0, 0)])).toBeNull()
     expect(sharedStyle([shape('s', 'section', 0, 0)])).toBeNull()

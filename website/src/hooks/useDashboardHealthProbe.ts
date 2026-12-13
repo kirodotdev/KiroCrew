@@ -85,18 +85,14 @@ export function useDashboardHealthProbe(forceReconnect: () => void): void {
         // whether the backoff stands). The 200 response also auto-dismisses
         // any stale auth banner via the j wrapper in api/client.ts.
         //
-        // Set `cancelled = true` BEFORE forceReconnect so the interval fires
-        // at most once per disconnect cycle. Without this, if the WS handshake
-        // takes longer than INTERVAL_MS (e.g. over an SSH tunnel), the next
-        // tick would call api.status() → succeed → call forceReconnect()
-        // again, tearing down the in-progress WS and starting a new one in a
-        // loop. The cleanup runs when `connected` flips back to true; if it
-        // later flips to false again the effect re-runs and the probe restarts
-        // cleanly with cancelled=false.
-        if (!cancelled) {
-          cancelled = true
-          forceReconnect()
-        }
+        // Every tick that succeeds forces again, and the polling goes on until
+        // the socket opens. A stopping gateway answers 200 here while it
+        // refuses new sockets, so one forced reconnect against it would
+        // otherwise be the last until the backoff's next try, up to 10s after
+        // the new gateway is up. A handshake slower than INTERVAL_MS (an SSH
+        // tunnel) is not torn down: forceReconnect leaves a socket that began
+        // its handshake less than 10s ago alone.
+        if (!cancelled) forceReconnect()
       } catch {
         // Failure path:
         //   - 403 with X-Auth-Required: api/client.ts checkSessionExpired

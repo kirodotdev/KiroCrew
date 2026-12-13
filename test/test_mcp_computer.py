@@ -14,10 +14,10 @@ stubbed) and the gateway dispatcher (``dispatch_tool`` against
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import inspect
 import json
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -29,6 +29,7 @@ from mcp_computer_helpers import keystone_fixture  # noqa: F401
 from mcp_computer_helpers import _SESSION, _dispatch, _enable, _get_state
 
 from kiro_crew import mcp_computer, mcp_core
+from kiro_crew.computer_use import effect
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use.types import (
@@ -223,6 +224,16 @@ def test_every_REQUIRED_validated_field_is_advertised_as_required(keystone: Path
             f"{tool['name']} does not advertise required field(s) {sorted(missing)} that "
             "validation always demands — every conforming call would be refused"
         )
+
+
+def test_the_typed_text_says_what_a_newline_is_and_how_to_press_enter(keystone: Path):
+    """A newline is typed as U+000A, which an app may treat as a line break, ignore,
+    or take as a send, so the advertised field points Enter at the key verb."""
+    _enable(keystone)
+    (typed,) = [t for t in mcp_computer._list_tools() if t["name"] == TOOL_TYPE_TEXT]
+    text = typed["inputSchema"]["properties"]["text"]["description"]
+    assert "U+000A" in text
+    assert f"{TOOL_PRESS_KEY} with key 'return'" in text
 
 
 @pytest.mark.parametrize("tool", sorted(cu_tools._ELEMENT_REQUIRED_TOOLS))
@@ -477,36 +488,33 @@ def test_empty_gateway_body_is_an_error_not_a_silent_success(
 
 
 @pytest.mark.asyncio
-async def test_gateway_dispatch_runs_on_the_bounded_subprocess_pool(
+async def test_gateway_dispatch_runs_on_the_computer_use_pool(
     monkeypatch: pytest.MonkeyPatch, home: Path
 ):
-    """The gateway's dispatch leg uses ``subprocess_executor``, NOT the default pool.
+    """The gateway's dispatch leg uses computer use's own pool, not a shared one.
 
-    A hung target app parks the worker for the driver's whole timeout; on the default
-    pool a few of those starve the gateway and the loop's ``getaddrinfo``. Pinned by
-    recording the executor, since both pools return the same answer.
+    A hung target app holds its worker until it answers. On the default pool a few of
+    those starve the gateway and the loop's ``getaddrinfo``; on ``subprocess_executor``
+    they starve the gateway's teardown. Pinned by the thread the dispatch ran on, since
+    every pool returns the same answer.
     """
+    from kiro_crew.computer_use.dispatch_pool import THREAD_NAME_PREFIX
     from kiro_crew.dashboard.handlers import computer_use as cu_api
-    from kiro_crew.executors import subprocess_executor
 
-    loop = asyncio.get_running_loop()
-    seen: list[object] = []
+    seen: list[str] = []
 
-    class _RecordingLoop:
-        """Delegates to the real loop, recording each executor it is handed."""
+    def record(*_args, **_kwargs) -> str:
+        seen.append(threading.current_thread().name)
+        return "ok"
 
-        def run_in_executor(self, executor, fn, *args):
-            seen.append(executor)
-            return loop.run_in_executor(executor, fn, *args)
-
-    monkeypatch.setattr("kiro_crew.computer_use.tools.dispatch_tool", lambda *a, **k: "ok")
-    monkeypatch.setattr(cu_api.asyncio, "get_running_loop", _RecordingLoop)
+    monkeypatch.setattr("kiro_crew.computer_use.tools.dispatch_tool", record)
 
     request = _InvokeRequest({"tool": TOOL_LIST_APPS, "args": {}, "session_key": _SESSION})
     resp = await cu_api.api_computer_use_invoke(request)
 
     assert json.loads(resp.body)["text"] == "ok"
-    assert seen == [subprocess_executor()], "the dispatch must not land on the default pool"
+    assert len(seen) == 1, seen
+    assert seen[0].startswith(f"{THREAD_NAME_PREFIX}_"), "the dispatch must run on its own pool"
 
 
 class _InvokeRequest(dict):
@@ -836,6 +844,8 @@ def test_action_result_includes_the_refreshed_tree(
     assert not result.startswith(ERROR_PREFIX)
     assert "Refreshed state:" in result
     assert f"App={FAKE_FILES_APP.label}" in result
+    # The click read nothing back, and says so on the line right before the tree.
+    assert f"{effect.line(None)}\n\nRefreshed state:\n" in result
 
 
 def test_mutator_result_carries_no_screenshot(keystone: Path, fake_backend: FakeComputerUseBackend):

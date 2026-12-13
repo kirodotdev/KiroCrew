@@ -14,12 +14,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from off_loop_helpers import off_loop
 from test_kas_parent_limits import _judge, _rules, _shell, _stamped, _write
 
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
 import kiro_crew.subagent as subagent_mod
-from kiro_crew import mate_held_rules, mate_worker
+from kiro_crew import atomic_write, mate_held_rules, mate_worker
 from kiro_crew.acp import kas_agents, kas_engine_subagents, kas_parent_grants, kas_parent_limits
 from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.acp.kas_permissions import (
@@ -96,6 +97,28 @@ def sessions(monkeypatch) -> dict[str, Any]:
     return known
 
 
+def _publish_config_json(path: Path, body: dict[str, Any]) -> None:
+    """Publish *body* as ``config.json`` at *path*, off the event loop.
+
+    ``atomic_write``'s Windows sharing-violation retry applies only off the loop:
+    inline, the rename is one attempt, and a scanner holding the destination for
+    a few milliseconds fails it with WinError 5."""
+    off_loop(atomic_write.atomic_write, path, json.dumps(body))
+
+
+def _store_feature_preview(path: Path, value: Any) -> None:
+    """Set (or, for ``None``, remove) the preview in *path*, keeping every other key.
+
+    Off the loop too, so the read that precedes the write retries as well."""
+    raw = atomic_write.read_bytes_with_retry(path) if path.exists() else b""
+    body = json.loads(raw) if raw else {}
+    previews = body.setdefault("dashboard", {}).setdefault("feature_previews", {})
+    previews.pop(kas_engine_subagents.KAS_SUBAGENTS_PREVIEW, None)
+    if value is not None:
+        previews[kas_engine_subagents.KAS_SUBAGENTS_PREVIEW] = value
+    atomic_write.atomic_write(path, json.dumps(body))
+
+
 @pytest.fixture
 def stored():
     """Store the "KAS sub-agents" Feature Preview in the real ``config.json`` of the
@@ -104,15 +127,7 @@ def stored():
     from kiro_crew.config.loader import config_path
 
     def store(value: Any) -> None:
-        path = Path(config_path())
-        body = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        previews = body.setdefault("dashboard", {}).setdefault("feature_previews", {})
-        previews.pop(kas_engine_subagents.KAS_SUBAGENTS_PREVIEW, None)
-        if value is not None:
-            previews[kas_engine_subagents.KAS_SUBAGENTS_PREVIEW] = value
-        fresh = path.with_name("config.json.new")
-        fresh.write_text(json.dumps(body), encoding="utf-8")
-        fresh.replace(path)
+        off_loop(_store_feature_preview, Path(config_path()), value)
 
     return store
 
@@ -158,6 +173,28 @@ def _allows(batch: list[dict], agent: str) -> set[str]:
 
 
 # ── the rule ─────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_storing_the_preview_survives_a_windows_sharing_violation(stored, monkeypatch):
+    """The fixture's own write must survive a Windows sharing violation: a scanner
+    or indexer holding ``config.json`` for a moment fails a loop-thread rename with
+    WinError 5, so the publish runs off the loop where the retry applies."""
+    from windows_sim import replace_sharing_violation
+
+    from kiro_crew import platform_compat
+    from kiro_crew.config.loader import config_path
+
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    with replace_sharing_violation(match="config.json", times=2) as sim:
+        stored(True)
+
+    assert sim["n"] == 3
+    raw = off_loop(atomic_write.read_bytes_with_retry, Path(config_path()))
+    body = json.loads(raw)
+    previews = body["dashboard"]["feature_previews"]
+    assert previews[kas_engine_subagents.KAS_SUBAGENTS_PREVIEW] is True
 
 
 @pytest.mark.asyncio
@@ -1551,9 +1588,9 @@ async def test_another_harness_keeps_its_pool_decision_with_the_preview_on(
 ):
     from test_kas_parent_limits import _pool_decision
 
-    from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
+    from kiro_crew.acp_backends import ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 
     sessions["dashboard:p"] = "broad"
     kas_parent_limits.note_parent("subagent:c1", "dashboard:p")
-    assert await _pool_decision("subagent:c1", "plain", ACP_BACKEND_CLAUDE) == ["miss_empty"]
+    assert await _pool_decision("subagent:c1", "plain", ACP_BACKEND_CODEX) == ["miss_empty"]
     assert await _pool_decision("subagent:c1", "plain", ACP_BACKEND_KAS) == ["bypass_parent_denies"]

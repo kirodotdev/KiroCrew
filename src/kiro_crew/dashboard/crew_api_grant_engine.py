@@ -20,7 +20,7 @@ So such a session starts only where Kiro Crew can keep the engine from doing tha
 
 Which sessions these apply to is a process-local set of session keys, bound by the turn
 before it claims its session (``chat_turn.turn_admission``), as an app-owned agent's
-binding is (``apps.agent_launch``). No route creates such a session yet.
+binding is (``apps.agent_launch``).
 """
 
 from __future__ import annotations

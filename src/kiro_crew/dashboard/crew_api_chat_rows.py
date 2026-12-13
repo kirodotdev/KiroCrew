@@ -40,6 +40,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime
 from typing import Any, Final
 
+from kiro_crew.dashboard.crew_api_app_turn import gone_grant_claim
 from kiro_crew.dashboard.crew_api_chat_names import ID_PREFIX, OBJECT
 from kiro_crew.dashboard.state import NEW_SESSION_TITLE
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -146,6 +147,10 @@ def listed(
         return False
     if row.get("app") or getattr(slot, "_dashboard_card_exempt", False) is True:
         return False
+    if gone_grant_claim(row["key"]):
+        # The session of a local grant's turn stays that grant's when the owner
+        # reopens it from History: its key says so where the reopened slot does not.
+        return False
     if (
         getattr(slot, "channel_origin", False) is True
         or _is_channel_key(row["key"])
@@ -216,7 +221,7 @@ def build(
             # caller may not see.
             "parent_id": ids.get(parent_key) if isinstance(parent_key, str) else None,
             "conductor": row.get("crew_mode_root") is True,
-            "created_at": unix_seconds(row.get("created")),
+            "created_at": unix_seconds(transcript_created(row, slots.get(row["key"]))),
             "last_turn_at": unix_seconds(row.get("last_turn_ts")),
             "last_activity_at": unix_seconds(row.get("last_activity_ts")),
             "status": _status(row),
@@ -225,6 +230,15 @@ def build(
         out.append({name: built[name] for name in FIELDS})
     out.sort(key=sort_key)
     return out
+
+
+def transcript_created(row: Mapping[str, Any], slot: Any) -> object:
+    """When the chat's transcript was created: the time the slot read from or wrote to
+    its file, else the slot's own time, which its first save writes. For a line saved
+    before creation times were stored, that is its transcript's first row's time
+    (``metadata_values.first_row_created_at``), so it holds across reopens and restarts."""
+    on_disk = getattr(slot, "_disk_meta_created_at", "")
+    return on_disk if isinstance(on_disk, str) and on_disk else row.get("created")
 
 
 def sort_key(row: Mapping[str, Any]) -> tuple[int, str]:

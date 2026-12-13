@@ -172,14 +172,36 @@ def test_deploy_blocks_sensitive_local_dir(monkeypatch, tmp_path):
     assert "sensitive credential path" in payload["error"]
 
 
-def test_deploy_rejects_invalid_local_dir_chars(monkeypatch):
-    """validation.py schema rejects shell-metacharacter / control chars in
-    local_dir before any filesystem or subprocess use — see review-bot f-* (126)."""
+def test_deploy_reads_shell_syntax_in_local_dir_as_a_folder_name(monkeypatch):
+    """local_dir reaches no shell, so `;rm -rf /` is part of a folder name: even on
+    confirm the deploy only looks for that folder and refuses it as missing. Control
+    characters are refused before any filesystem use (test_invalid_local_dir_charset)."""
     _set_profile(monkeypatch)
     status, payload = _run(handlers._do_deploy(
         {"site_id": "s", "local_dir": "/tmp/foo;rm -rf /", "confirm": True}))
     assert status == 400
-    assert "invalid local_dir" in payload["error"]
+    assert payload["error"] == "local_dir not found: /tmp/foo;rm -rf /"
+
+
+@pytest.mark.parametrize("local_dir", ["\\\\host\\share\\site", "//host/share/site"])
+def test_deploy_refuses_a_unc_local_dir_before_resolving_it(monkeypatch, local_dir):
+    """A UNC-shaped local_dir is refused on the string: resolving it would reach a
+    remote host (SMB) before the containment check, so Path.resolve never sees it."""
+    _set_profile(monkeypatch)
+    resolved: list[str] = []
+    real_resolve = Path.resolve
+
+    def _spy_resolve(self, *args, **kwargs):
+        resolved.append(str(self))
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", _spy_resolve)
+
+    status, payload = _run(handlers._do_deploy({"site_id": "s", "local_dir": local_dir}))
+
+    assert status == 400
+    assert payload["error"] == "invalid local_dir: network paths are not deployable"
+    assert not any("host" in p for p in resolved)
 
 
 def test_deploy_rejects_local_dir_outside_allowed_roots(monkeypatch, tmp_path):

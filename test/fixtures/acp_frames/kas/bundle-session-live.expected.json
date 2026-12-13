@@ -14,6 +14,7 @@
           },
           "autoMoveToBackground": true,
           "checkpoints": true,
+          "codeReview": false,
           "executionTargets": [
             "local"
           ],
@@ -25,6 +26,7 @@
             "_kiro/memory/update",
             "_kiro/memory/delete",
             "_kiro/memory/import",
+            "_kiro/memory/previewImport",
             "_kiro/memory/export",
             "_kiro/memory/getImportPrompt",
             "_kiro/memory/getSyncStatus",
@@ -50,6 +52,8 @@
             "_kiro/permissions/presets/remove",
             "_kiro/configuration/getState",
             "_kiro/configuration/set",
+            "_kiro/gateway/setKey",
+            "_kiro/gateway/removeKey",
             "_kiro/workflow/new",
             "_kiro/workflow/invoke",
             "_kiro/workflow/load",
@@ -68,19 +72,19 @@
           "logging": {
             "channels": [
               {
-                "filePath": "~/.kiro/logs/20261205T032558598-2894715/kiro.log",
+                "filePath": "~/.kiro/logs/20261207T184657848-1111500/kiro.log",
                 "name": "kiro"
               },
               {
-                "filePath": "~/.kiro/logs/20261205T032558598-2894715/mcp.log",
+                "filePath": "~/.kiro/logs/20261207T184657848-1111500/mcp.log",
                 "name": "mcp"
               },
               {
-                "filePath": "~/.kiro/logs/20261205T032558598-2894715/powers.log",
+                "filePath": "~/.kiro/logs/20261207T184657848-1111500/powers.log",
                 "name": "powers"
               }
             ],
-            "logDir": "~/.kiro/logs/20261205T032558598-2894715"
+            "logDir": "~/.kiro/logs/20261207T184657848-1111500"
           },
           "modelFallbackReporting": true,
           "policyNotifications": true,
@@ -92,6 +96,7 @@
           "sessionSources": [
             "local"
           ],
+          "sharedModelPicker": true,
           "sourceProviders": false,
           "strictSessionLoad": true
         }
@@ -121,6 +126,12 @@
     "frame": "response",
     "id": 1,
     "protocol_version": 1
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "config_option_update"
   },
   {
     "config_options": [
@@ -247,6 +258,28 @@
         "type": "select"
       },
       {
+        "category": "model",
+        "currentValue": "auto",
+        "id": "model",
+        "name": "Model",
+        "options": [
+          {
+            "_meta": {
+              "kiro": {
+                "hasEffort": false,
+                "rateMultiplier": 1,
+                "rateUnit": "Credit",
+                "thinkingToggleable": false
+              }
+            },
+            "description": "Models chosen by task for optimal usage and consistent quality",
+            "name": "Auto",
+            "value": "auto"
+          }
+        ],
+        "type": "select"
+      },
+      {
         "currentValue": "off",
         "description": "Allow this session to reflect on new memory",
         "id": "memoryReflection",
@@ -333,12 +366,6 @@
       ]
     },
     "session_id": "kas-bundle-session-1"
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "config_option_update"
   },
   {
     "frame": "response",

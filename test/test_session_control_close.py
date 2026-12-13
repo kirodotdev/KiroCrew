@@ -170,7 +170,7 @@ def test_close_maps_a_close_failure_to_its_code(tmp_path, monkeypatch):
 
     from kiro_crew.dashboard import chat_handlers
 
-    async def _boom(_state, _slot, _name, *, pre_pop_check=None):
+    async def _boom(_state, _slot, _name, *, pre_pop_check=None, **_kw):
         raise chat_handlers.SlotCloseError("failed to notify the app", code="app_close_hook_failed")
 
     audited: list[tuple[str, str]] = []
@@ -220,7 +220,7 @@ def test_close_authorizes_then_acts_with_nothing_in_between(tmp_path, monkeypatc
         order.append("authorize")
         return real_authorize(*a, **kw)
 
-    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None):
+    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None, **_kw):
         order.append("close")
 
     monkeypatch.setattr(sc, "sel", _sel)
@@ -247,7 +247,7 @@ def test_close_reauthorizes_at_the_point_of_no_return(tmp_path, monkeypatch):
     caller = _slot(state, "chat-1")
     target = _peer_target(state, "chat-2", caller)
 
-    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None):
+    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None, **_kw):
         # Simulate the race: the target gains an outbound channel mirror while
         # close_slot is mid-await, then the point-of-no-return check runs.
         state.sessions.set_mirror_link(slot_history_key(target), "C123", "T1")
@@ -299,7 +299,7 @@ def test_close_aborts_if_the_key_was_reminted_during_the_close(tmp_path, monkeyp
     target = _peer_target(state, "chat-2", caller)
     original_key = target.key
 
-    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None):
+    async def _fake_close(_state, _slot, _name, *, pre_pop_check=None, **_kw):
         # Simulate the re-mint: drop the original and put a fresh slot object
         # under the SAME key, then run the point-of-no-return check.
         state._slots.pop(original_key, None)

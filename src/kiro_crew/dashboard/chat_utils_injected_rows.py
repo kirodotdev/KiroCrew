@@ -176,6 +176,22 @@ _ACTIVITY_NO_REPLY_CONTINUE_MSG = (
     "answer now from what is there. Do NOT restart the request, and do NOT "
     "re-run any tool or step that already completed."
 )
+#: The same continuation for a turn whose ``nothing_to_do`` was REFUSED because
+#: a person opened it. The refusal does not end the turn, so it reaches this
+#: rung like any reply-less turn, and the generic body above does not say why
+#: the turn looks unanswered: a model told only "answer now" calls the refused
+#: quiet end again, the recovery turn ends silent too, and the slot settles as
+#: interrupted. The body names the refusal and asks for the one line of text it
+#: was owed. Same marker, same card, for the reason given below.
+_QUIET_END_REFUSED_CONTINUE_MSG = (
+    f"{EMPTY_RESPONSE_RECOVERY_PREFIX}\n"
+    "Your previous turn ended without a closing reply. Its nothing_to_do call "
+    "was not applied: a person opened this turn, so it owes them a reply in "
+    "text. Everything above already happened and its results are in the "
+    "conversation: answer now in text, even one line, from what is there. Do "
+    "NOT call nothing_to_do again, do NOT restart the request, and do NOT "
+    "re-run any tool or step that already completed."
+)
 #: Shares :data:`EMPTY_RESPONSE_RECOVERY_PREFIX` with
 #: :data:`_EMPTY_AUTO_CONTINUE_MSG` rather than minting a marker of its own. The
 #: marker is what ``RecoveryCard.tsx`` classifies a transcript row by, and both
@@ -213,6 +229,7 @@ _SYNTHETIC_RECOVERY_MSGS = (
     _POSTTOKEN_RECOVER_MSG,
     _EMPTY_AUTO_CONTINUE_MSG,
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
+    _QUIET_END_REFUSED_CONTINUE_MSG,
     _PROMISE_ONLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
 )
@@ -388,7 +405,8 @@ SESSION_START_FAILED_KIND = "session_start_failed"
 #: the fix that ends it: a fresh native conversation on the same slot
 #: (``reset-conversation``), which Crew seeds from the transcript's TEXT -- the
 #: replay strips image references, so the pictures that usually fill the
-#: window are not carried over.
+#: window are not carried over. A request the model service could not parse
+#: (the ``malformed_request`` tag) takes this kind too: its fix is the same.
 CONTEXT_OVERFLOW_KIND = "context_overflow"
 
 #: Row-level kind for the terminal `error` row the provider's MANY-IMAGE PIXEL
@@ -803,8 +821,9 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
     mark changes (``channel_prompt``), so a typed message keeps its echo, and
     where the expansions-off mark changes, so a typed message keeps its
     expansions, and where the injected-text mark (:data:`TEXT_INJECTED_META_KEY`)
-    changes, so a typed message keeps its pictures; an entry that starts no run
-    pops alone.
+    changes, so a typed message keeps its pictures, and where the Slack sender
+    (``slack.sender_label``) changes, so each person's words run under their own
+    name; an entry that starts no run pops alone.
     """
     group = not selected and slot._queue and slot._queue[0].get(PUT_BACK_KEY)
     if len(slot._queue) > 1 and (merge_enabled or group):
@@ -813,6 +832,7 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
 
         # circular import: chat_delivery imports chat_utils, which loads this module.
         from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
+        from kiro_crew.slack.sender_label import label_of
 
         to_merge: list[dict] = []
         for item in list(slot._queue):
@@ -845,6 +865,10 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             if to_merge and ((item.get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True) != (
                 (to_merge[0].get("meta") or {}).get(EXPANSIONS_OFF_META_KEY) is True
             ):
+                break
+            # A turn tells the agent one Slack sender, so another person's words
+            # start their own turn.
+            if to_merge and label_of(item) != label_of(to_merge[0]):
                 break
             # Text the person did not type goes out as context; typed words keep
             # the pictures they name, so the two never share a turn.

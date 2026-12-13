@@ -329,14 +329,14 @@ def _merge_crons(src_path: Path, dst_path: Path) -> bool:
                     os.path.realpath(dst_path.parent), what="live cron store", refusal=OSError
                 )
             in_place = dst_dir_fd is not None and _cron_rewrite_in_place()
-            dst_text, dst_seen, dst_fd = _read_cron_store_once(
+            dst_raw, dst_seen, dst_fd = _read_cron_store_once(
                 dst_path,
                 what="live cron store",
                 dir_fd=dst_dir_fd,
                 keep_open=dst_dir_fd is not None,
                 writable=in_place,
             )
-            dst = json.loads(dst_text)
+            dst = json.loads(dst_raw)
         except (OSError, ValueError) as exc:
             print(f"  ⚠️  Could not read {dst_path}: {exc} — skipping cron merge")
             return False
@@ -376,10 +376,12 @@ def _read_cron_store_once(
     dir_fd: int | None = None,
     keep_open: bool = False,
     writable: bool = False,
-) -> tuple[str, os.stat_result, int | None]:
-    """Open *path* once, judge the descriptor, and read the text through it.
+) -> tuple[bytes, os.stat_result, int | None]:
+    """Open *path* once, judge the descriptor, and read the bytes through it.
 
-    Returns the text, the descriptor's ``fstat`` (the identity the caller re-checks
+    Returns the bytes, for ``json.loads`` to parse as the scheduler does
+    (``decode_store``: UTF-8 with or without a byte-order mark, UTF-16 or UTF-32,
+    never the locale codepage), the descriptor's ``fstat`` (the identity the caller re-checks
     before replacing the name) and, with *keep_open*, the descriptor, which the caller
     then owns. Keeping it open makes the re-check sound: an open inode cannot be freed,
     so its number cannot be reused by a file planted at the name. The rewrite also
@@ -425,16 +427,14 @@ def _read_cron_store_once(
         chunks = []
         while chunk := os.read(fd, 1024 * 1024):
             chunks.append(chunk)
-        # Cron job names are operator-authored text and routinely non-ASCII, so the
-        # locale codepage is the wrong decoder for this file on any host.
-        text = b"".join(chunks).decode("utf-8")
+        raw = b"".join(chunks)
     except BaseException:
         os.close(fd)
         raise
     if not keep_open:
         os.close(fd)
-        return text, seen, None
-    return text, seen, fd
+        return raw, seen, None
+    return raw, seen, fd
 
 
 def _write_merged_crons(

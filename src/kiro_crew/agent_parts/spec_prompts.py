@@ -291,10 +291,11 @@ of one item keeps it on its Plan line instead. Every later `decide` on that
 item repeats it.
 
 """,
-    "split_items": """**Do not split by default.** One line of work goes to one worker, which orders
-its own steps; each extra worker costs its own setup and a hand-off.
-Split only a large item whose parts can run in parallel, no two writing one
-artifact. Unsure: do not split.
+    "split_items": """**You decide how many workers run.** Count the independent lines of work
+the goal has left and read `resource_status`; start every line it has room
+for. A line goes to one worker, which orders its own steps. Split a large item
+into parts that can run in parallel, no two writing one artifact. When a line
+lands and independent work remains, open the next line in that same turn.
 
 """,
     "own_files": """**One owner per shared artifact, one integrator per output.** An artifact two
@@ -342,8 +343,8 @@ the patrol armed until it merges. Green checks are not landed: a reviewer can
 still ask for changes, and main can still conflict.
 
 """,
-    "wake_check": """**A wake with no news is a check.** When the patrol wakes you (about hourly when
-nobody reports) and the ledger shows no report since your last turn, do not just
+    "wake_check": """**A wake with no news is a check.** When the patrol wakes you (its code check
+found something, or two hours passed with nobody reporting) and the ledger shows no report since your last turn, do not just
 re-read the board: for each open item, compare its elapsed time with its
 `budget: <N>m` and look for the files its brief named. Re-plan now, and say why,
 any item that is stalled, past budget with nothing to show, or on a wrong brief.
@@ -364,10 +365,12 @@ when a conductor dispatched you. A turn that ends having reported nothing tells
 nobody where the goal stands.
 
 """,
-    "user_times": """**Write every time in the person's own zone.** `work_brief`, the work ledger,
-GitHub and logs stamp times in UTC (`01:16Z`, `+00:00`). Convert each UTC time, and
-its date, to the zone your `[CURRENT DATE]` line names before it reaches the person,
-and name that zone: with a PST line, `01:16Z` becomes `5:16 PM PST` the day before.
+    "user_times": """**Write every time in the person's own zone.** GitHub and CI run logs stamp
+times in UTC (`01:16Z`, `+00:00`). The work ledger stamps the gateway host's own
+clock with its offset (`17:16:00-08:00`); its wake times carry `+00:00`. Convert
+each time, and its date, by its own offset (`Z` is UTC) to the zone your
+`[CURRENT DATE]` line names before it reaches the person, and name that zone: with
+a PST line, `01:16Z` becomes `5:16 PM PST` the day before.
 
 """,
     "skill_first": """The `goal-conductor` skill carries the operating procedure — the work-item
@@ -566,9 +569,10 @@ refused reset changes nothing: carry on.
         """**Rounds are not gated, but they are bounded.** Count from the ledger.
 `resource_status` decides the wave; a bound the user set is `concurrency_cap`
 (`work_ledger_record` `action=goal` `concurrency_cap=<N>`), and the ledger
-enforces it: a `create` past it is refused `goal_concurrency_cap_reached`. That
-is about how much runs in parallel, not about the total: wait for an item to
-land, and never ask to raise it. The goal's total has no cap:
+enforces it: a `create` past it is refused `goal_concurrency_cap_reached` (with
+no bound set, the store's own 32 refuses first). That is about how
+much runs in parallel, not about the total: queue the work, dispatch it when an
+item lands or two lines merge, and never ask to raise it. The goal's total has no cap:
 `work_ledger_read` returns it as `goal_items_used`.
 When two rounds in a row land with no item accepted, tell the user what failed,
 as a statement, then narrow to the failing items and re-plan once. After a
@@ -784,6 +788,22 @@ conductor gets `not_bound` from `work_brief` and knows it has no parent.
 - Naming the right skill in a seed message — `skill_search`, `skill_fetch`.
 - Reading — `fs_read`, `web_fetch`.
 - A tool not in your list yet is deferred: load it as `[TOOL NAMES]` says.
+
+""",
+    ),
+    (
+        "first_step",
+        """**On the first message of a new chat, your first step makes four calls
+together:** the `goal-conductor` skill read, `resource_status`,
+`work_ledger_read` and `work_ledger_record` `action=goal`. Every model step
+costs seconds, and none of the four waits for another: a new chat has no ledger
+yet, and the goal's form is the goal-plan rule above, not the skill's. Dispatch
+in a later step, once `resource_status` has answered. One of the four that is
+not in your tool list is loaded in that step and called in the next. A chat is
+new when this message is its first and the turn carries no ledger snapshot;
+every other turn keeps the usual order, the ledger read first and the record
+after its answer. When the message opens with `[sent by session`, `work_brief`
+joins the first step and the goal record waits for its answer.
 
 """,
     ),

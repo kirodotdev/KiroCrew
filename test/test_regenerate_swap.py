@@ -76,8 +76,9 @@ async def test_a_partial_reply_replaces_the_previous_one_and_keeps_it_as_a_varia
 
 @pytest.mark.asyncio
 async def test_a_flushed_reply_gets_the_variants_only_from_the_committed_swap(state) -> None:
-    """The segment flush of a Regenerate turn attaches no variants: the first
-    reply gets them from the swap, and a later segment gets none."""
+    """The segment flush of a Regenerate turn attaches no variants: the turn's
+    last reply gets them from the swap (the row the next Regenerate, the
+    version switch and the footer read), and an earlier segment gets none."""
     slot = await asyncio.to_thread(_arm, state)
     first = chat_runner._flush_segment(state, slot, "first", broadcast=False)
     # A second segment of the same turn.
@@ -86,8 +87,8 @@ async def test_a_flushed_reply_gets_the_variants_only_from_the_committed_swap(st
     assert [v["content"] for v in slot._pending_variants] == ["old"]
     await chat_runner.settle_regenerate(state, slot)
     assert [m["content"] for m in slot.messages] == ["hi", "first", "second"]
-    assert [v["content"] for v in slot.messages[1]["variants"]] == ["old", "first"]
-    assert "variants" not in slot.messages[2]
+    assert [v["content"] for v in slot.messages[2]["variants"]] == ["old", "second"]
+    assert "variants" not in slot.messages[1]
 
 
 @pytest.mark.asyncio
@@ -442,13 +443,14 @@ async def test_the_write_names_the_rows_it_retires(state) -> None:
 
 
 def test_the_reply_record_holds_bounded_ids(state) -> None:
+    """A full record drops its oldest id: the swap uses the turn's last reply."""
     slot = _arm(state)
     with patch.object(chat_runner, "_MAX_SLOT_MESSAGES", 3):
-        for i in range(5):
-            chat_runner.note_regenerate_reply(slot, slot.append("assistant", f"seg {i}"))
+        rows = [slot.append("assistant", f"seg {i}") for i in range(5)]
+        for row in rows:
+            chat_runner.note_regenerate_reply(slot, row)
     mids = slot._regenerate_target.reply_mids
-    assert len(mids) == 3
-    assert all(isinstance(m, str) for m in mids)
+    assert mids == [chat_runner.row_mid(r) for r in rows[-3:]]
 
 
 @pytest.mark.asyncio

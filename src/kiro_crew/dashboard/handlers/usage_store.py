@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from kiro_crew.agent_sdk.backends import ACP_BACKENDS_KNOWN
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKENDS_KNOWN
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_CLAUDE_CODE
 from kiro_crew.config.paths import data_home, kiro_sessions_dir
@@ -68,16 +68,28 @@ _SHARD_COUNTED_PROVIDERS = frozenset({PROVIDER_CLAUDE_CODE})
 #: :func:`kiro_crew.metrics.harness.harness_of`), which tells a Codex turn from a
 #: kiro-cli one where ``provider`` cannot: both record ``acp``. Every known backend
 #: whose capability record says it writes no transcript the parse reads
-#: (``SessionCapabilities.writes_crew_readable_transcript``); kiro-cli and KAS are
-#: not members. A row with no ``harness`` (written before the field) or one that
+#: (``SessionCapabilities.writes_crew_readable_transcript``); kiro-cli is not a
+#: member. A row with no ``harness`` (written before the field) or one that
 #: names no known backend counts as before.
+#:
+#: KAS (:data:`_RECORD_KEEPING_HARNESSES`) is a member too: its engine deletes a
+#: session's record (an incognito chat, a sub-agent, a cron run), so its sessions
+#: are counted from the rows, and a record still on disk adds only the tool calls
+#: it holds beyond the rows' ``tool_calls`` (turns written before that field).
 def _shard_counted_harnesses() -> frozenset[str]:
     """The known backends whose sessions are counted from the usage rows."""
     return frozenset(
         backend
         for backend in ACP_BACKENDS_KNOWN
-        if not capabilities_for(backend).writes_crew_readable_transcript
+        if backend in _RECORD_KEEPING_HARNESSES
+        or not capabilities_for(backend).writes_crew_readable_transcript
     )
+
+
+#: The harnesses whose per-session record the Session Activity parse reads but whose
+#: sessions are counted from the rows. A row of one is keyed on its
+#: ``acp_session_id``, the name of the record's directory.
+_RECORD_KEEPING_HARNESSES = frozenset({ACP_BACKEND_KAS})
 
 
 _SHARD_COUNTED_HARNESSES = _shard_counted_harnesses()

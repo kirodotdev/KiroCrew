@@ -35,6 +35,7 @@ from kiro_crew.cli_log_files import (
     older_boot_logs,
 )
 from kiro_crew.config import KiroCrewConfig, config_dir
+from kiro_crew.config.migration import GATEWAY_LOG_ONLY
 from kiro_crew.log_redaction import install_log_redaction
 
 
@@ -571,6 +572,16 @@ def _kept_on_console(record: logging.LogRecord, own: str) -> bool:
     return not internal or str(record.msg).startswith("SECURITY")
 
 
+def _not_a_terminal_notice(record: logging.LogRecord) -> bool:
+    """False for a record marked ``GATEWAY_LOG_ONLY``.
+
+    Such a notice describes the install, not the command, so a short-lived
+    command's terminal would repeat it on every run. The gateway's own log still
+    carries it, and ``-v`` still echoes it.
+    """
+    return not getattr(record, GATEWAY_LOG_ONLY, False)
+
+
 def _chat_console_filter(record: logging.LogRecord) -> bool:
     """The ``kirocrew chat`` terminal without ``-v``: chat's own warnings explain a
     refusal its on-screen notice tells the user to fix."""
@@ -705,6 +716,11 @@ def _setup_cli_logging(command: str | None, verbose: int) -> None:
             for handler in logging.getLogger().handlers:
                 if type(handler) is logging.StreamHandler:
                     handler.setLevel(logging.WARNING)
+        if command != "gateway" and verbose == 0:
+            # Before the config load below, which is where the notice is said.
+            for handler in logging.getLogger().handlers:
+                if type(handler) is logging.StreamHandler:
+                    handler.addFilter(_not_a_terminal_notice)
     # Kiro Crew loggers: --verbose CLI flag takes precedence, otherwise
     # fall back to the persistent log_level from config.
     if verbose == 0:

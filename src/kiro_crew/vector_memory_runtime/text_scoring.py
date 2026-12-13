@@ -199,29 +199,25 @@ def _stem_words(words: set[str]) -> set[str]:
 _ROW_STEM_CACHE_SIZE = 4_096
 
 
-def _row_stem_tokens_uncached(text: str) -> frozenset[str]:
-    """Word + stem tokens of a stored row's *text*.
-
-    The caller still owns case folding, because the key and value sides fold
-    differently.
-    """
-    return frozenset(_stem_words(set(re.findall(r"\w+", text))))
-
-
 class _RowTokens(frozenset):
-    """A memoized row's word + stem tokens, plus its number of distinct words.
+    """A row's word + stem tokens, plus its number of distinct words.
 
     Lesson ranking divides by that count for every row on every query; carrying
-    it here means it is derived from the same ``re.findall`` once per text instead
-    of once per row per query. Everything else reads it as the frozenset it is.
+    it here means it is derived from the same ``re.findall`` as the tokens, once
+    per text through the memo and once per row on a scan too wide for it.
+    Everything else reads it as the frozenset it is.
     """
 
     __slots__ = ("distinct_words",)
     distinct_words: int
 
 
-def _row_stem_tokens_counted(text: str) -> _RowTokens:
-    """:func:`_row_stem_tokens_uncached` of *text*, carrying its distinct-word count."""
+def _row_stem_tokens_uncached(text: str) -> _RowTokens:
+    """Word + stem tokens of a stored row's *text*, carrying its distinct-word count.
+
+    The caller still owns case folding, because the key and value sides fold
+    differently.
+    """
     words = set(re.findall(r"\w+", text))
     tokens = _RowTokens(_stem_words(words))
     tokens.distinct_words = len(words)
@@ -230,11 +226,11 @@ def _row_stem_tokens_counted(text: str) -> _RowTokens:
 
 #: Memoized on the text itself, so a row whose value changes hashes to a different
 #: entry and no write path owns an invalidation step.
-_row_stem_tokens = functools.lru_cache(maxsize=_ROW_STEM_CACHE_SIZE)(_row_stem_tokens_counted)
+_row_stem_tokens = functools.lru_cache(maxsize=_ROW_STEM_CACHE_SIZE)(_row_stem_tokens_uncached)
 
 
 def _row_distinct_words(tokens: frozenset[str], text: str) -> int:
-    """Distinct ``\\w+`` words of *text*, read from *tokens* when the memo built them."""
+    """Distinct ``\\w+`` words of *text*, read from *tokens* when the row tokenizer built them."""
     if type(tokens) is _RowTokens:
         return tokens.distinct_words
     return len(set(re.findall(r"\w+", text)))

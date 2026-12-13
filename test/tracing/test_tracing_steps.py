@@ -443,7 +443,15 @@ async def test_a_peer_delivery_carries_its_sender_on_both_arms(spans):
         running = False
 
         def enqueue_or_run_prompt(
-            self, text, run, state, *, extra_meta=None, relay_meta=None, at_head=False
+            self,
+            text,
+            run,
+            state,
+            *,
+            extra_meta=None,
+            relay_meta=None,
+            author=None,
+            at_head=False,
         ):
             calls.append(extra_meta)
             # The run arm: the turn's task copies the delivery's context.

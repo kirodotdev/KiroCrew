@@ -305,6 +305,11 @@ async def _wake_one(
     fields = due_fields(book.get(slug), stale, now)
     if not fields or not line:
         return False
+    # A held Bot starts no turn, so its thread is not loaded for one, as for a
+    # check-in: a thread the person closed stays closed for the whole pause.
+    await crew_pause.ensure_loaded()
+    if crew_pause.holds_turn(slot_key):
+        return False
     if await goal_reminder._load_thread(state, slot_key):
         return False
     slot = state.get_slot(slot_key)
@@ -323,7 +328,9 @@ async def _wake_one(
         return False
     if goal_reminder._monitor_loop_drives(slot_key):
         return False
-    language = await asyncio.to_thread(hidden_turn_language)
+    language = await asyncio.to_thread(
+        hidden_turn_language, "", getattr(slot, "reply_language", "")
+    )
     if goal_reminder.gateway_stopping():
         return False
     again, skip = goal_reminder._idle_thread(state, slot_key, member)

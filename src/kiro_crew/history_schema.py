@@ -59,6 +59,9 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         # and an unowned key would carry the stale "template" forward forever.
         "agent_kind",
         "crew_mode_agent",
+        # Slot-owned so a fixed setting's clear (``reply_language.turn_language``)
+        # reaches disk and a later Auto judges the chat again.
+        "reply_language",
         # The app-owned agent binding (see _ChatSlot.app_agent_owner). Slot-owned so a
         # session that carries none clears it instead of inheriting a stale one.
         "app_agent_owner",
@@ -288,6 +291,13 @@ def carry_provenance(dest: dict, src: dict) -> None:
 #: than exclude the machine callers it happens to know about: an unmarked row
 #: simply does not count, which keeps the next machine caller harmless by default.
 HUMAN_TURN_META_KEY = "human"
+
+#: ``meta`` key marking a row whose turn first ran WITHOUT the person's authority
+#: over session directives (an app's, a peer session's or a restored queue card's
+#: turn), or narrowed as a linked channel's turn. Regenerate reads it instead of
+#: guessing that authority from the row's other marks. Only the literal ``True`` counts, and the mark is never written as
+#: ``False``: a planted one can only take that authority away from a row.
+PERSON_AUTHORITY_WITHHELD_META_KEY = "personAuthorityWithheld"
 
 #: ``meta.steerState`` of a steer the person took back before the turn read it
 #: (``dashboard/steer_retract.py``).

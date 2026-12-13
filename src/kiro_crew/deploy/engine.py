@@ -103,9 +103,10 @@ def random_bucket_name() -> str:
 _AWS_BIN_DIRS = (
     "/opt/homebrew/bin",  # Apple Silicon Homebrew
     "/usr/local/bin",     # Intel Homebrew + official AWS CLI v2 pkg symlink
-    # The plugin's Windows installer adds this to the registry PATH only, which a
-    # running gateway never re-reads.
+    # The plugin's and the CLI v2's Windows installers add these to the registry
+    # PATH only, which a running gateway never re-reads.
     os.path.join("Amazon", "SessionManagerPlugin", "bin"),
+    os.path.join("Amazon", "AWSCLIV2"),
 )
 # The tools in those dirs that a child runs by name: ``aws ssm start-session``
 # runs the plugin, and an ssh ``ProxyCommand`` can run either.
@@ -246,7 +247,9 @@ class AwsToolRefusal(NamedTuple):
     reason: str
 
 
-def resolve_aws_tool_bin_with_refusals(name: str) -> tuple[str, tuple[AwsToolRefusal, ...]]:
+def resolve_aws_tool_bin_with_refusals(
+    name: str, path: str | None = None
+) -> tuple[str, tuple[AwsToolRefusal, ...]]:
     """:func:`resolve_aws_tool_bin`, plus the candidates THIS walk refused.
 
     Same search, same validation and same :data:`_REFUSED_AWS_BIN_DIRS` updates;
@@ -254,11 +257,11 @@ def resolve_aws_tool_bin_with_refusals(name: str) -> tuple[str, tuple[AwsToolRef
     that has to explain a bare-name result can tell "nothing installed" from
     "installed but refused" and name the refusal reason. The refusals come from
     this call alone, never from the shared set, so a candidate removed since an
-    earlier walk is not reported.
+    earlier walk is not reported. ``path`` stands in for this process's PATH.
     """
     refusals: list[AwsToolRefusal] = []
     _refresh_aws_bin_dir_trust()
-    env_path = os.environ.get("PATH", "")
+    env_path = os.environ.get("PATH", "") if path is None else path
     found = shutil.which(name, path=env_path) if env_path else None
     if found:
         # Same trust class as the pre-existing behaviour: execvp against the
@@ -346,6 +349,71 @@ def refused_aws_tool(name: str) -> AwsToolRefusal | None:
     return next((recorded[d] for d in _aws_bin_dirs() if d in recorded), None)
 
 
+class AwsToolLeftOff(NamedTuple):
+    """An accepted install-dir tool that a child given :func:`tool_spawn_env` cannot find.
+
+    ``path`` is the candidate as found in ``directory`` (a link stays the link),
+    ``directory`` the fallback dir it was found in, ``reason`` why that dir is not on
+    the child's PATH. ``folder_refused`` is True when the directory check itself refuses
+    ``directory``, False when another tool refused in it keeps it off.
+    """
+
+    path: str
+    directory: str
+    reason: str
+    folder_refused: bool
+
+
+def aws_tool_left_off(name: str, path: str | None = None) -> AwsToolLeftOff | None:
+    """Why the accepted ``name`` is out of reach of the children that run it by name, or None.
+
+    None when the resolver finds no accepted ``name``, or when a child spawned with
+    :func:`tool_spawn_env` finds a ``name`` on its PATH. The directory is the fallback
+    dir the resolver walk this call runs accepted the candidate in, not the folder of
+    the file a link resolves to. Why it is left off is read from that walk and from
+    the refusals earlier walks and sweeps recorded; this runs no
+    :func:`refresh_aws_tool_trust` sweep. ``path`` stands in for this process's PATH
+    (:func:`path_without_aws_bin_dirs` asks for a gateway started without those dirs).
+    Scans the filesystem: call it off the event loop.
+    """
+    from kiro_crew.github_runner import validate_provider_directory
+
+    resolved, refusals = resolve_aws_tool_bin_with_refusals(name, path)
+    if not os.path.isabs(resolved):
+        return None
+    if shutil.which(name, path=tool_spawn_env(resolved, path).get("PATH", "")):
+        return None
+    walk_refused = {refusal.path for refusal in refusals}
+    with _AWS_BIN_DIR_TRUST_LOCK:
+        warned = set(_WARNED_AWS_TOOL_REFUSALS)
+        trusted = {original for original, _canonical in _TRUSTED_AWS_BIN_DIRS}
+    for directory in _aws_bin_dirs():
+        found = shutil.which(name, path=directory) if directory else None
+        if not found or found in walk_refused:
+            continue
+        if directory not in trusted:
+            try:
+                validate_provider_directory(directory)
+            except ValueError as exc:
+                return AwsToolLeftOff(found, directory, str(exc), True)
+            return None
+        for tool, tool_dir, tool_path, tool_reason in sorted(warned):
+            if tool_dir == directory and tool != name:
+                reason = f"the {tool} at {tool_path} in it was refused: {tool_reason}"
+                return AwsToolLeftOff(found, directory, reason, False)
+        return None
+    return None
+
+
+def path_without_aws_bin_dirs() -> str:
+    """This process's PATH without the :func:`_aws_bin_dirs` entries: the PATH of a
+    gateway started without them."""
+    drop = {os.path.normcase(os.path.normpath(d)) for d in _aws_bin_dirs()}
+    entries = os.environ.get("PATH", "").split(os.pathsep)
+    kept = (e for e in entries if not e or os.path.normcase(os.path.normpath(e)) not in drop)
+    return os.pathsep.join(kept)
+
+
 def refresh_aws_tool_trust() -> None:
     """Validate every tool in :data:`_AWS_BIN_DIR_TOOLS` in every fallback dir.
 
@@ -410,8 +478,11 @@ def aws_spawn_env(aws_bin: str) -> dict[str, str]:
     return tool_spawn_env(aws_bin)
 
 
-def tool_spawn_env(argv_head: str) -> dict[str, str]:
+def tool_spawn_env(argv_head: str, path: str | None = None) -> dict[str, str]:
     """This process's env with trusted :data:`_AWS_BIN_DIRS` appended to ``PATH``.
+
+    ``path``, when given, stands in for this process's ``PATH``, for a caller asking
+    what a child of a process with that ``PATH`` would get.
 
     ``argv_head`` is the argv head the caller is about to spawn, already resolved
     by the caller (:func:`resolve_aws_bin` for ``aws``,
@@ -487,6 +558,8 @@ def tool_spawn_env(argv_head: str) -> dict[str, str]:
     gateway event loop, where a PATH scan would not be.
     """
     env = dict(os.environ)
+    if path is not None:
+        env["PATH"] = path
     if not os.path.isabs(argv_head):
         # Unresolved head: the bare name IS the provenance refusal. Leave PATH
         # alone so it keeps failing execvp, as it did before this env existed.

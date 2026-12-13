@@ -9,8 +9,9 @@ thread for the whole timeout.
 
 That is why this module is deliberately **sync with no asyncio anywhere**: it runs
 in the gateway, and the gateway's rule is that no blocking syscall touches the
-event loop. :mod:`kiro_crew.computer_use.tools` is the async half — it offloads
-every call here onto ``run_in_executor(subprocess_executor(), ...)``. Keeping the
+event loop. :mod:`kiro_crew.computer_use.tools` is the async half. It offloads
+every call here onto computer use's own pool
+(:mod:`kiro_crew.computer_use.dispatch_pool`). Keeping the
 split at the module boundary means a future caller cannot accidentally await a
 blocking body, and this module stays trivially unit-testable against the fake
 backend with no event loop at all.
@@ -19,10 +20,17 @@ Responsibilities, and only these:
 
 * resolve an app query to an :class:`AppRef` (always from the on-screen window
   list — never a process-name search);
+* refuse a launch query that is not an application name, before any driver sees it;
 * walk a window into a :class:`Snapshot`, persist any captured pixels, and cache
   the result in the shared :class:`~kiro_crew.computer_use.index.SnapshotIndex`;
 * re-walk and compare fingerprints before a mutating action;
-* forward the mutating verbs to the driver.
+* forward the mutating verbs to the driver, and say in their result when the real
+  pointer moved or keyboard focus was taken and what the action did, as one Effect
+  line from the driver's evidence (``_act``, for every driver);
+* let one real-pointer gesture at a time reach a driver that sets
+  ``serializes_real_pointer``, across every session in the process (the pointer
+  lane, ``_pointer_lane``), and check a coordinate gesture's points once it holds
+  the lane, right before the driver sends it (``_aimed``).
 
 Deliberately NOT here: the primary-enable check, governance, the target policy and
 the response shaping. Those all live at the one dispatch chokepoint in
@@ -36,14 +44,16 @@ import os
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import replace
-from typing import Callable
+from typing import Callable, Iterator
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import floors
+from kiro_crew.computer_use import app_identity, effect, floors, focus_guard
 from kiro_crew.computer_use import index as snapshot_index
-from kiro_crew.computer_use import render
+from kiro_crew.computer_use import policy, render
 from kiro_crew.computer_use.backend import ComputerUseBackend, get_shared_backend
+from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
     DEFAULT_ATTACH_SCREENSHOT,
     DEFAULT_MAX_TREE_DEPTH,
@@ -56,7 +66,11 @@ from kiro_crew.computer_use.types import (
     MAX_TREE_DEPTH_LIMIT,
     MAX_TREE_NODES_LIMIT,
     MIN_SCREENSHOT_MAX_PX,
+    NOTE_FOCUS_MAY_HAVE_MOVED,
+    NOTE_FOCUS_TAKEN,
+    NOTE_POINTER_MOVED,
     OMITTED_CAPTURE_FAILED,
+    POST_ACTION_SETTLE_SECS,
     SCREENSHOT_DIR_NAME,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
@@ -87,6 +101,97 @@ _SHOT_DIR_MODE = 0o700
 # a second-resolution name would make the ring trim's name ordering ambiguous. The
 # name's UNIQUENESS comes from ``mkstemp``, not from this — see ``_persist_image``.
 _TIMESTAMP_SCALE = 1000
+# A driver refusal that came back with no text of its own.
+_DRIVER_REFUSED = "the computer-use driver refused the call"
+
+#: The one real pointer, shared by every session in the process: a gesture that moves
+#: it holds this lane from the service's point checks (``_aimed``) to its last posted
+#: event, so two sessions never interleave their events on the same cursor and a
+#: gesture is checked against the screen it is posted to. Only the gesture is
+#: held, which reads the window list and posts input, so a wedged app cannot keep it:
+#: the routes that call into an app never enter, and the one app call inside, the
+#: macOS guard's accessibility hit test, runs under the process's default
+#: accessibility messaging timeout (``macos_ffi_ax.ax_system_wide`` sets none) and
+#: ends the gesture at its first error.
+_POINTER_LANE = threading.Lock()
+#: How long a gesture waits for the lane before it refuses with nothing sent. Well past
+#: the slowest gesture a driver holds it for, a drag of ``MAX_DRAG_STEPS`` points.
+POINTER_LANE_WAIT_SECS = 15.0
+ERR_POINTER_LANE_BUSY = (
+    "another computer-use call was still moving the real pointer after {secs:g} "
+    "seconds, and the pointer takes one gesture at a time, so this {verb} was not "
+    "sent. Nothing was sent; try again once that gesture finishes, or address the "
+    "control by element_index, which moves no pointer"
+)
+
+
+class ActionDetail(str):
+    """A mutation's confirmation text, and the keyboard focus take it reports.
+
+    The text is ``head``, the driver's detail with its notes, then ``effect_line``, the
+    one Effect line ``_act`` adds, on its own line (``""`` for a text without one, such
+    as a launch's). The two are kept apart so a note added later
+    (:meth:`ComputerUseService.front_take`) joins the other notes and the Effect line
+    stays last.
+
+    ``focus_take`` is the driver's ``DriverResult.took_focus``: ``True`` when the
+    call moved the user's keyboard focus, ``None`` when it may have, ``False``
+    otherwise. It is also ``True`` when the target came to the front during the
+    call (:meth:`ComputerUseService.front_take`). ``cause`` is the ``focus_guard``
+    word for what the call was doing. A ``str``, so a reader of the text sees the
+    same confirmation; the dispatcher reads the take with :func:`reported_focus_take`
+    for the operator's audit record.
+    """
+
+    head: str
+    effect_line: str
+    focus_take: "bool | None"
+    cause: str
+
+    def __new__(
+        cls,
+        head: str,
+        *,
+        effect_line: str = "",
+        focus_take: "bool | None" = False,
+        cause: str = focus_guard.CAUSE_ACTION,
+    ) -> "ActionDetail":
+        detail = super().__new__(cls, "\n".join(part for part in (head, effect_line) if part))
+        detail.head = head
+        detail.effect_line = effect_line
+        detail.focus_take = focus_take
+        detail.cause = cause
+        return detail
+
+
+class ActionRefused(ComputerUseError):
+    """A mutation's refusal, and the keyboard focus take it reports.
+
+    A keyboard verb can refuse after its focus write already moved the user's
+    focus, so a refusal carries the take as :class:`ActionDetail` does.
+    """
+
+    def __init__(self, message: str, *, focus_take: "bool | None" = False) -> None:
+        super().__init__(message)
+        self.focus_take = focus_take
+
+
+def reported_focus_take(outcome: object) -> "bool | None":
+    """The focus take a mutation's text or refusal reports; ``False`` for anything else."""
+    if isinstance(outcome, (ActionDetail, ActionRefused)):
+        return outcome.focus_take
+    return False
+
+
+def _with_note(text: str, note: str) -> str:
+    return "; ".join(part for part in (text, note) if part)
+
+
+def reported_focus_cause(outcome: object) -> str:
+    """What the call was doing when the take it reports happened."""
+    if isinstance(outcome, ActionDetail):
+        return outcome.cause
+    return focus_guard.CAUSE_ACTION
 
 
 class ComputerUseService:
@@ -104,10 +209,13 @@ class ComputerUseService:
         *,
         backend: "ComputerUseBackend | None" = None,
         idx: "snapshot_index.SnapshotIndex | None" = None,
+        wait: "Callable[[float], None]" = time.sleep,
     ) -> None:
         self._backend = backend
         self._index = idx
         self._shot_lock = threading.Lock()
+        # The launch settle's pause between frontmost reads; injected by a test.
+        self._wait = wait
 
     # ── wiring ──
 
@@ -133,9 +241,73 @@ class ComputerUseService:
         """Whether computer use can run here, and why not if it can't."""
         return self.backend.status()
 
+    def session_refusal(self) -> "str | None":
+        """The backend's refusal for this desktop session, or ``None`` when it has none."""
+        return self.backend.session_refusal()
+
+    def point_click_roles(self) -> frozenset[str]:
+        """The roles the backend lets a coordinate ``auto`` click press by element."""
+        return self.backend.point_click_roles
+
+    def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
+        """*app*'s live window rect from the backend, or ``None`` when it cannot say."""
+        return self.backend.window_bounds(app)
+
+    def check_point_frame(
+        self, app: AppRef, request: "ClickRequest | DragRequest", *, session_key: str
+    ) -> None:
+        """Refuse a coordinate gesture whose window is not where this session read it.
+
+        Only on a backend that sets ``binds_points_to_snapshot``, and only for a request
+        aimed at a screen point: a click at x/y, a point ``point_click`` resolved to a
+        control (``ClickRequest.resolved_from``), and every drag. An element click
+        carries none. The session must hold an unexpired snapshot of the window
+        (:meth:`cached` raises :class:`StaleIndex` otherwise), and the backend's live
+        rect must match the one it recorded (``floors.check_window_unmoved``). A live
+        rect the backend cannot report refuses with its ``window_bounds_refusal`` when it
+        names one. Raises :class:`ComputerUseError`; nothing is sent either way.
+
+        :meth:`click` and :meth:`drag` run it inside the pointer lane, right before the
+        driver call (:meth:`_aimed`). The dispatcher also runs it before it draws the
+        agent cursor, as an early refusal the lane's run repeats.
+        """
+        if not self.backend.binds_points_to_snapshot:
+            return
+        point = _aim_point(request)
+        if point is None:
+            return
+        snap = self.cached(app, session_key=session_key)
+        live = self.backend.window_bounds(app)
+        refusal = floors.check_window_unmoved(app, snap.window_bounds, live, point)
+        if live is None:
+            refusal = self.backend.window_bounds_refusal(app) or refusal
+        if refusal:
+            raise ComputerUseError(refusal)
+
+    def point_target(
+        self,
+        app: AppRef,
+        point: "tuple[float, float]",
+        *,
+        origin: "tuple[float, float, float, float]",
+        text_limit: int,
+    ) -> "PointHit | str":
+        """The control the backend's live hit test finds at *point*, or its refusal."""
+        return self.backend.point_target(app, point, origin=origin, text_limit=text_limit)
+
     def probe_permissions(self) -> PermissionProbe:
         """ADVISORY permission hints. Never a gate — see :class:`PermissionProbe`."""
         return self.backend.probe_permissions()
+
+    def anchor_verifier(self) -> app_identity.AnchorVerifier:
+        """The identity check one tool call hands every ``policy.check_app`` it makes.
+
+        Built once per dispatch. It asks the driver's ``verify_anchor`` lazily, only
+        when an ``allowed_apps`` entry matched, memoizes the answer per program file for
+        this call alone, and turns any failure into a refusal
+        (:func:`app_identity.dispatch_verifier`).
+        """
+        return app_identity.dispatch_verifier(lambda app: self.backend.verify_anchor(app))
 
     # ── observation ──
 
@@ -146,9 +318,17 @@ class ComputerUseService:
         has exactly one failure shape to render regardless of whether the driver
         returned ``ok=False`` or the platform has no driver at all.
         """
+        return self.list_apps_noted()[0]
+
+    def list_apps_noted(self) -> tuple[tuple[AppRef, ...], str]:
+        """:meth:`list_apps`, and the note the driver gave with it.
+
+        The note says the listing could not read every app in full, so an app it
+        leaves out may still be open; it is empty otherwise.
+        """
         result = self.backend.list_apps()
         self._require_ok(result)
-        return result.apps
+        return result.apps, result.text
 
     def resolve_app(self, query: str) -> AppRef:
         """Resolve *query* (display name or bundle id) to one application."""
@@ -179,10 +359,27 @@ class ComputerUseService:
 
         No snapshot is cached here. An element index only means something relative to
         the walk that produced it, and this method produces none.
+
+        The query must be a plain application name (:func:`floors.check_launch_query`)
+        before any backend sees it. The check runs here so it holds for every driver:
+        a native resolver refuses a path only because no catalog name matches one, and
+        a driver that reads its catalog another way would otherwise have no such floor.
         """
+        refusal = floors.check_launch_query(query)
+        if refusal:
+            raise ComputerUseError(refusal)
         result = self.backend.launch_app(query, permit=permit, refuse_launched=refuse_launched)
         self._require_ok(result)
-        return result.text, result.app
+        launched = result.app
+        if launched is not None and focus_guard.watch_launch(
+            lambda: self.frontmost(launched), self._wait
+        ):
+            # The app came to the front as it finished starting, which a background
+            # launch does not prevent: said here, and recorded by the dispatcher as a
+            # launch take.
+            text = _with_note(result.text, focus_guard.NOTE_CAME_TO_FRONT)
+            return ActionDetail(text, focus_take=True, cause=focus_guard.CAUSE_LAUNCH), launched
+        return result.text, launched
 
     def snapshot(self, app: AppRef, req: SnapshotRequest, *, session_key: str) -> Snapshot:
         """Walk *app*'s focused window, persist any pixels, and cache the result.
@@ -312,41 +509,152 @@ class ComputerUseService:
 
     # ── mutation ──
 
-    def click(self, app: AppRef, rec: "ElementRec | None", req: ClickRequest) -> str:
+    def frontmost(self, app: AppRef) -> "bool | None":
+        """The backend's frontmost probe for *app*; ``None`` when it is unknown or fails."""
+        try:
+            return self.backend.frontmost(app)
+        except Exception:
+            logger.debug("frontmost probe failed", exc_info=True)
+            return None
+
+    def front_take(self, app: AppRef, before: "bool | None", detail: str) -> str:
+        """*detail*, with the take said and carried when *app* came to the front.
+
+        The dispatcher reads *before* (:meth:`frontmost`) ahead of a mutating call, and
+        calls this after the settle and before the refresh walk. The probe is read
+        again only when *app* was behind at the start, and only when the driver did
+        not already report the take, so one take is said once. The note joins the
+        detail's other notes, ahead of its Effect line, which stays last.
+        """
+        if before is not False or reported_focus_take(detail) is True:
+            return detail
+        if not focus_guard.took_front(before, self.frontmost(app)):
+            return detail
+        if isinstance(detail, ActionDetail):
+            head, effect_line = detail.head, detail.effect_line
+        else:
+            head, effect_line = detail, ""
+        return ActionDetail(
+            _with_note(head, focus_guard.NOTE_CAME_TO_FRONT),
+            effect_line=effect_line,
+            focus_take=True,
+        )
+
+    def refused_take(
+        self, app: AppRef, before: "bool | None", exc: ComputerUseError
+    ) -> ComputerUseError:
+        """*exc*, or the same refusal saying the take, when *app* came to the front.
+
+        Only a refusal the driver gave (:class:`ActionRefused`, so it ran) is read
+        again, after the settle a result gets, and only as :meth:`front_take` would. A
+        refusal from before the driver ran sent nothing, so it is returned unread.
+        """
+        if not isinstance(exc, ActionRefused):
+            return exc
+        if before is not False or exc.focus_take is True:
+            return exc
+        self._wait(POST_ACTION_SETTLE_SECS)
+        if not focus_guard.took_front(before, self.frontmost(app)):
+            return exc
+        return ActionRefused(_with_note(str(exc), focus_guard.NOTE_CAME_TO_FRONT), focus_take=True)
+
+    def click(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        req: ClickRequest,
+        *,
+        budget: "SnapshotRequest | None" = None,
+        session_key: "str | None",
+    ) -> str:
         """Click *rec* or *req*'s point, by the method *req* already resolved to.
 
         *req* carries a CONCRETE method: ``auto`` is resolved upstream at the
         dispatch chokepoint, and the pointer-moving method has already cleared both
         of its permits there. This layer only forwards.
+
+        *budget* is the walk budget of the snapshot *rec* came from, forwarded so the
+        backend looks the index up in the same numbering the drift check verified.
+        Every element verb below takes it for the same reason.
+
+        *session_key* is the session whose snapshot a point was aimed from, which the
+        dispatcher always names: the point is checked against that snapshot once the
+        call holds the pointer lane (:meth:`_aimed`). It has no default, so a caller that
+        names none says so: ``None`` keeps only the bounds floor and the driver's own
+        point checks.
         """
-        if req.point is not None:
-            self._confine(app, (req.point,))
-        return self._act(self.backend.click(app, rec, req))
+        with self._aimed(app, req, "click", session_key=session_key):
+            result = self.backend.click(app, rec, req, budget=budget)
+        return self._act(result, moves_pointer=req.moves_pointer)
 
-    def drag(self, app: AppRef, req: DragRequest) -> str:
-        """Drag between *req*'s two screen points inside *app*."""
-        self._confine(app, (req.start, req.end))
-        return self._act(self.backend.drag(app, req))
+    def drag(self, app: AppRef, req: DragRequest, *, session_key: "str | None") -> str:
+        """Drag between *req*'s two screen points inside *app*, checked as :meth:`click` is."""
+        with self._aimed(app, req, "drag", session_key=session_key):
+            result = self.backend.drag(app, req)
+        return self._act(result, moves_pointer=req.moves_pointer)
 
-    def type_text(self, app: AppRef, rec: "ElementRec | None", text: str) -> str:
+    def type_text(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        text: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
         """Type *text* into *rec* (``tools`` refuses an indexless call before this)."""
-        return self._act(self.backend.type_text(app, rec, text))
+        return self._act(self.backend.type_text(app, rec, text, budget=budget))
 
-    def press_key(self, app: AppRef, rec: "ElementRec | None", key: str) -> str:
-        """Send one key spec (``"cmd+shift+a"``) to *rec* in *app*."""
-        return self._act(self.backend.press_key(app, rec, key))
+    def press_key(
+        self,
+        app: AppRef,
+        rec: "ElementRec | None",
+        key: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
+        """Send one key spec (``"cmd+shift+a"``) to *rec* in *app*.
 
-    def set_value(self, app: AppRef, rec: ElementRec, value: str) -> str:
+        A Windows chord whose effect is on the user's whole desktop refuses first, with
+        nothing sent (:func:`policy.check_session_chord`), on every driver.
+        """
+        refusal = policy.check_session_chord(key, self.backend.platform_id, app)
+        if refusal:
+            raise ComputerUseError(refusal)
+        return self._act(self.backend.press_key(app, rec, key, budget=budget))
+
+    def set_value(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        value: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
         """Set *rec*'s value directly, with no keystrokes."""
-        return self._act(self.backend.set_value(app, rec, value))
+        return self._act(self.backend.set_value(app, rec, value, budget=budget))
 
-    def scroll(self, app: AppRef, rec: ElementRec, direction: str, pages: float) -> str:
+    def scroll(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        direction: str,
+        pages: float,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
         """Scroll *rec* by *pages* in *direction*."""
-        return self._act(self.backend.scroll(app, rec, direction, pages))
+        return self._act(self.backend.scroll(app, rec, direction, pages, budget=budget))
 
-    def perform_action(self, app: AppRef, rec: ElementRec, action: str) -> str:
+    def perform_action(
+        self,
+        app: AppRef,
+        rec: ElementRec,
+        action: str,
+        *,
+        budget: "SnapshotRequest | None" = None,
+    ) -> str:
         """Perform a named accessibility action on *rec*."""
-        return self._act(self.backend.perform_action(app, rec, action))
+        return self._act(self.backend.perform_action(app, rec, action, budget=budget))
 
     def end_turn(self, *, session_key: str) -> None:
         """Drop THIS session's cached snapshots (the explicit early release)."""
@@ -354,10 +662,62 @@ class ComputerUseService:
 
     # ── internals ──
 
+    @contextmanager
+    def _aimed(
+        self,
+        app: AppRef,
+        req: "ClickRequest | DragRequest",
+        verb: str,
+        *,
+        session_key: "str | None",
+    ) -> Iterator[None]:
+        """Hold the pointer lane *req* needs, then check its points, then let the driver send.
+
+        The one place a coordinate gesture is checked against the screen before the
+        driver call, for every verb and route: the window *session_key*'s snapshot
+        recorded (:meth:`check_point_frame`), and the window's live rect on a backend
+        that does not confine points natively (:meth:`_confine`). Both run after the
+        lane is acquired, so a gesture that waited for another session's is checked
+        against the screen as it is when it is sent, and nothing waits between them and
+        the driver call. A route that never enters the lane is checked at the same
+        place. Raises :class:`ComputerUseError` with nothing sent.
+        """
+        with self._pointer_lane(req, verb):
+            if session_key is not None:
+                self.check_point_frame(app, req, session_key=session_key)
+            self._confine(app, _posted_points(req))
+            yield
+
+    @contextmanager
+    def _pointer_lane(self, req: "ClickRequest | DragRequest", verb: str) -> Iterator[None]:
+        """Hold the process's pointer lane around one pointer-moving gesture.
+
+        Only a request that moves the real pointer, on a driver that sets
+        ``serializes_real_pointer``, enters: every other route (an element action, a
+        posted ``app_post`` point, a window-addressed ``sky_click``) runs as before and
+        is never delayed. A gesture that waits :data:`POINTER_LANE_WAIT_SECS` without
+        the lane raises :class:`ComputerUseError` with nothing sent. The lane is
+        released when the driver returns or raises.
+        """
+        if not (req.moves_pointer and self.backend.serializes_real_pointer):
+            yield
+            return
+        if not _POINTER_LANE.acquire(timeout=POINTER_LANE_WAIT_SECS):
+            raise ComputerUseError(
+                ERR_POINTER_LANE_BUSY.format(secs=POINTER_LANE_WAIT_SECS, verb=verb)
+            )
+        try:
+            yield
+        finally:
+            _POINTER_LANE.release()
+
     def _confine(self, app: AppRef, points: "tuple[tuple[float, float], ...]") -> None:
-        """Pointer confinement for a backend without a native hit test (fail closed)."""
+        """Pointer confinement for a backend without a native hit test (fail closed).
+
+        A request with no screen point (an element click) has nothing to confine.
+        """
         backend = self.backend
-        if backend.confines_points_natively:
+        if backend.confines_points_natively or not points:
             return
         refusal = floors.check_point_in_window(app, backend.window_bounds(app), points)
         if refusal:
@@ -373,13 +733,51 @@ class ComputerUseService:
         forget and whose omission would silently act on an empty result.
         """
         if not result.ok:
-            raise ComputerUseError(result.text or "the computer-use driver refused the call")
+            raise ComputerUseError(result.text or _DRIVER_REFUSED)
 
     @staticmethod
-    def _act(result: DriverResult) -> str:
-        """Return a mutating call's confirmation text, or raise its refusal."""
-        ComputerUseService._require_ok(result)
-        return result.text
+    def _act(result: DriverResult, *, moves_pointer: bool = False) -> ActionDetail:
+        """Return a mutating call's confirmation text, or raise its refusal.
+
+        The one place, for every driver, that says the real pointer moved or keyboard
+        focus was taken. Neither is given back, so the model must pass it on. It is
+        also the one place that adds the Effect line: an ok result gets exactly one,
+        on its own line after the detail and the notes, worded by :mod:`effect` from
+        ``DriverResult.effect``; a refusal gets none.
+
+        The pointer half follows the REQUEST on an ok result: a driver serves a
+        pointer-moving method only by moving the pointer. On a refusal it follows
+        ``moved_pointer``, which a driver sets only when it can count that the part of
+        the gesture the system accepted moved the pointer (a ``SendInput`` batch cut
+        after its aiming move); a gesture refused before it was sent moved nothing.
+
+        The focus half follows ``took_focus`` on a refusal too, because a keyboard verb
+        can refuse after its focus write already moved the operator's focus (Windows
+        typing whose input queue took only part of the text), and only the driver
+        knows whether it did. ``None`` there is a focus write the driver could not
+        attribute, said as a possible take.
+
+        Both carry ``took_focus`` (:class:`ActionDetail`, :class:`ActionRefused`), so
+        the dispatcher can record the take in the audit trail from the same flag.
+        """
+        moved = result.moved_pointer or (result.ok and moves_pointer)
+        pointer = NOTE_POINTER_MOVED if moved else ""
+        focus = ""
+        if result.took_focus is None:
+            focus = NOTE_FOCUS_MAY_HAVE_MOVED
+        elif result.took_focus:
+            focus = NOTE_FOCUS_TAKEN
+        if not result.ok:
+            reason = result.text or _DRIVER_REFUSED
+            raise ActionRefused(
+                "; ".join(part for part in (reason, pointer, focus) if part),
+                focus_take=result.took_focus,
+            )
+        return ActionDetail(
+            "; ".join(part for part in (result.text, pointer, focus) if part),
+            effect_line=effect.line(result.effect),
+            focus_take=result.took_focus,
+        )
 
     def _persist_image(self, snap: Snapshot) -> Snapshot:
         """Spool *snap*'s JPEG bytes to an owner-only file and record the path.
@@ -451,6 +849,23 @@ class ComputerUseService:
                 image_height=0,
                 image_omitted=OMITTED_CAPTURE_FAILED,
             )
+
+
+def _aim_point(req: "ClickRequest | DragRequest") -> "tuple[float, float] | None":
+    """The screen point *req* was aimed at from a snapshot, or ``None`` for an element click.
+
+    A drag's start, a click's x/y, or the point ``point_click`` resolved to a control.
+    """
+    if isinstance(req, DragRequest):
+        return req.start
+    return req.point if req.point is not None else req.resolved_from
+
+
+def _posted_points(req: "ClickRequest | DragRequest") -> "tuple[tuple[float, float], ...]":
+    """The screen points *req* posts input at: a drag's two ends, a click's x/y, or none."""
+    if isinstance(req, DragRequest):
+        return (req.start, req.end)
+    return () if req.point is None else (req.point,)
 
 
 def _shot_dir() -> str:
@@ -617,8 +1032,14 @@ def reset_shared_service() -> None:
 
 
 __all__ = [
+    "ERR_POINTER_LANE_BUSY",
+    "POINTER_LANE_WAIT_SECS",
+    "ActionDetail",
+    "ActionRefused",
     "ComputerUseService",
     "get_shared_service",
+    "reported_focus_cause",
+    "reported_focus_take",
     "reset_shared_service",
     "snapshot_request",
 ]

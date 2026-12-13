@@ -74,6 +74,7 @@ from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
 from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import aws_access as _aws_access  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import budget as _budgets  # noqa: F401 - loaded eagerly
+from kiro_crew.context_assembly import cancelled_turn_rows as _cancelled_turn_rows
 from kiro_crew.context_assembly import delivery_records as _delivery_records
 from kiro_crew.context_assembly import inclusion as _inclusion  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import markers as _markers  # noqa: F401 - loaded eagerly
@@ -1010,14 +1011,19 @@ _PROMPT_BUILD_EMBED_TIMEOUT_SECS = 5.0
 def _resolve_caps(window_tokens: int | None) -> _ResolvedCaps:
     """Fixed activity/discovery caps with separate window-scaled thread caps.
 
-    No character count is converted to a model token or cost estimate here.
+    No character count is converted to a model token or cost estimate here. The
+    skill index and project always-on allowances carry the operator's setting
+    (``_budgets.with_skill_allowances``), read at call time.
     """
-    return _resolve_caps_cached(_effective_window(window_tokens))
+    caps = _resolve_caps_cached(_effective_window(window_tokens))
+    return _budgets.with_skill_allowances(caps, window_tokens)
 
 
 # Global ceiling at the reference (1M) window, DERIVED from the single section-sum
 # in ``_ResolvedCaps.max_context`` so it can never drift from the per-section caps.
-_MAX_CONTEXT_CHARS = _resolve_caps(_REFERENCE_WINDOW_TOKENS).max_context
+# Read from the cached derivation: the operator's skill allowances do not change it,
+# and the config is not read while the facade imports.
+_MAX_CONTEXT_CHARS = _resolve_caps_cached(_REFERENCE_WINDOW_TOKENS).max_context
 
 
 def _build_stop_event_notes(conversation_log: "ConversationLog", session_key: str) -> str:
@@ -1049,7 +1055,9 @@ def _config_scoped_groups(
     describes per-spawn narrowing, not the operator's standing choice.
     """
     if cfg is None:
-        cfg = KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     withheld: set[str] = set()
     if not (cfg.memory.persistence_enabled and cfg.memory.inject_memory):
         withheld.add(CONTEXT_GROUP_MEMORY)
@@ -1262,18 +1270,14 @@ def build_cancelled_turn_preamble(
     )
 
 
+_newest_turn_rows = _cancelled_turn_rows.newest_turn_rows
+
+
 # ── Provider-Agnostic Session Replay ──
 
 
 def _without_warm_task_brief_messages(messages: list[dict]) -> list[dict]:
     return [row for row in messages if not is_warm_task_brief_message(row)]
-
-
-def _newest_turn_rows(rows: Iterator[dict]) -> list[dict]:
-    """The newest 20 rows that are not warm task briefs, oldest first, from *rows* newest first."""
-    kept = list(itertools.islice((r for r in rows if not is_warm_task_brief_message(r)), 20))
-    kept.reverse()
-    return kept
 
 
 def _rows_since_clear(rows: Iterator[dict]) -> Iterator[dict]:

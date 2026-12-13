@@ -697,7 +697,7 @@ def _head_commit_time() -> float | None:
         from kiro_crew.code_fingerprint import _PACKAGE_ROOT
 
         done = subprocess.run(
-            ["git", "log", "-1", "--format=%ct"],
+            ["git", "log", "-1", "--no-show-signature", "--format=%ct"],
             cwd=str(_PACKAGE_ROOT),
             capture_output=True,
             text=True,
@@ -1008,10 +1008,7 @@ def _read_refusals(*, keys: set[str] | None, since_ts: float | None, limit: int)
         "truncated": truncated,
         "scanned_bytes": scanned,
         # The live path-gate counters (probes, cache hits, budget timeouts) are
-        # DEFERRED: security/paths.py is being changed concurrently by the TTL and
-        # positive-cache work, so an accessor added now would count the wrong thing.
-        # A follow-up PR adds path_gate_stats() once that lands, the recorder
-        # registers it as a source, and this block becomes real. Stated in the
+        # not reported yet. Stated in the
         # answer rather than omitted, so a caller is not left wondering whether the
         # gateway simply had nothing to report.
         "live": {"available": False, "reason": "path-gate counters land in a follow-up change"},

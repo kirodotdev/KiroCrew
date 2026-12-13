@@ -525,9 +525,12 @@ def test_removing_a_refused_tool_puts_its_dir_back_on_the_next_ssh_path(gui_gate
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
 @pytest.mark.asyncio
-async def test_mint_names_the_refused_plugin_and_its_fix(refused_spawn, monkeypatch, tmp_path):
+async def test_mint_names_the_refused_plugin_and_its_fix(
+    refused_spawn, monkeypatch, tmp_path, caplog
+):
     _sysbin, install, _heads = refused_spawn
     refusal = _refused_in_the_aws_package_tree(monkeypatch, tmp_path, install)
+    caplog.set_level("WARNING", logger=token_mint.logger.name)
 
     with pytest.raises(token_mint.TokenMintError) as ei:
         await token_mint.mint_remote_token("ds-abc", timeout_secs=FALLBACK_TIMEOUT_SECS)
@@ -537,6 +540,14 @@ async def test_mint_names_the_refused_plugin_and_its_fix(refused_spawn, monkeypa
     assert refusal.reason in msg
     assert refusal.remedy_command in msg
     assert "make it reachable from that PATH" not in msg
+    # The proxy's own "not installed, run setup" output contradicts the refusal,
+    # so it goes to the log instead.
+    assert _NOT_INSTALLED not in msg
+    assert [
+        r.levelname
+        for r in caplog.records
+        if r.name == token_mint.logger.name and _NOT_INSTALLED in r.getMessage()
+    ] == ["WARNING"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX ownership semantics")
@@ -559,6 +570,8 @@ async def test_tunnel_exit_names_the_refused_plugin_and_its_fix(
     assert refusal.reason in t.status.error
     assert refusal.remedy_command in t.status.error
     assert "make it reachable from that PATH" not in t.status.error
+    # The proxy's own "not installed, run setup" output contradicts the refusal.
+    assert _NOT_INSTALLED not in t.status.error
 
 
 _CLOUDFLARED_MISSING = "bash: cloudflared: command not found"

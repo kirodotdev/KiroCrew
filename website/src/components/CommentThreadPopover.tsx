@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { X } from 'lucide-react'
+import { Loader2, X } from 'lucide-react'
 import type { ArtifactComment } from '../types'
-import { CommentDraftReportProvider, CommentRow } from './CommentsSidebar'
+import { CommentDraftReportProvider, CommentRow, useCommentWrite, type CommentWrite } from './CommentsSidebar'
 import { useImeGuard } from '../hooks/useImeGuard'
 import { ESCAPE_PRIORITY } from '../hooks/useEscapeLayer'
 import { useEscapeLayerAfterHandlers } from '../hooks/useEscapeLayerAfterHandlers'
@@ -50,12 +50,12 @@ interface Props {
   rect?: { x: number; y: number; w: number; h: number }
   hideResolve?: boolean
   onClose: () => void
-  onReply: (parentId: string, text: string) => void
+  onReply: (parentId: string, text: string) => CommentWrite
   onResolve: (id: string) => void
   onMarkReview: (id: string) => void
   onReopen: (id: string) => void
   onDelete: (id: string) => void
-  onEditComment?: (id: string, text: string) => void
+  onEditComment?: (id: string, text: string) => CommentWrite
   /** Whether the reply box or an in-place edit holds unsent text, so a host
    *  that is about to navigate away can ask before the popover unmounts. */
   onDraftDirtyChange?: (dirty: boolean) => void
@@ -68,6 +68,7 @@ export function CommentThreadPopover({
   const cardRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLTextAreaElement>(null)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
+  const { pending: replyPending, run: runReply } = useCommentWrite()
   const [reply, setReply] = useState('')
   const [editingId, setEditingId] = useState<string | null>(null)
   const [voiceError, setVoiceError] = useState<string | null>(null)
@@ -184,7 +185,7 @@ export function CommentThreadPopover({
 
   if (!root) return null
   const count = 1 + replies.length
-  const submit = () => { const t = reply.trim(); if (!t) return; onReply(rootId, t); setReply('') }
+  const submit = () => { const t = reply.trim(); if (!t) return; runReply(() => onReply(rootId, t), () => setReply(prev => (prev.trim() === t ? '' : prev))) }
 
   return (
     <CommentDraftReportProvider value={reportDraft}>
@@ -217,7 +218,7 @@ export function CommentThreadPopover({
             onDelete={c => { onDelete(c.id); onClose() }}
             editing={editingId === root.id}
             onEdit={onEditComment ? c => setEditingId(c.id) : undefined}
-            onEditSubmit={onEditComment ? text => { onEditComment(root.id, text); setEditingId(null) } : undefined}
+            onEditSubmit={onEditComment ? text => onEditComment(root.id, text) : undefined}
             onEditCancel={() => setEditingId(null)}
           />
           {replies.map(r => (
@@ -232,7 +233,7 @@ export function CommentThreadPopover({
               onDelete={c => onDelete(c.id)}
               editing={editingId === r.id}
               onEdit={onEditComment ? c => setEditingId(c.id) : undefined}
-              onEditSubmit={onEditComment ? text => { onEditComment(r.id, text); setEditingId(null) } : undefined}
+              onEditSubmit={onEditComment ? text => onEditComment(r.id, text) : undefined}
               onEditCancel={() => setEditingId(null)}
             />
           ))}
@@ -247,6 +248,8 @@ export function CommentThreadPopover({
           <textarea
             ref={composerRef}
             value={reply}
+            readOnly={replyPending}
+            aria-busy={replyPending}
             rows={2}
             placeholder={i18nT('components.commentThreadPopover.reply')}
             aria-label={i18nT('components.commentThreadPopover.reply_2')}
@@ -263,15 +266,20 @@ export function CommentThreadPopover({
             {/* Keyed by thread: a dictation never lands in another thread's reply. */}
             <CommentVoiceButton
               key={rootId}
+              disabled={replyPending}
               onError={setVoiceError}
               onText={t => { setReply(prev => spliceDictationText(prev, t.trim(), null).value); composerRef.current?.focus() }}
             />
             <button
               type="button"
-              disabled={!reply.trim()}
+              disabled={!reply.trim() || replyPending}
+              aria-busy={replyPending || undefined}
               onClick={submit}
-              className="px-2.5 py-1 rounded text-[12px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:opacity-40 disabled:cursor-default"
-            >{i18nT('components.commentThreadPopover.reply_2')}</button>
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-medium border border-accent text-accent-fg bg-accent cursor-pointer hover:bg-accent-hover disabled:cursor-default ${replyPending ? '' : 'disabled:opacity-40'}`}
+            >
+              {replyPending && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+              {i18nT('components.commentThreadPopover.reply_2')}
+            </button>
           </div>
         </div>
       </div>

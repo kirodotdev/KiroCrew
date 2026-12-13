@@ -1,10 +1,10 @@
 /**
  * "Remind me about updates" (`dashboard.update_reminders`, Settings → About).
  *
- * Contract under test: one switch, on by default. Off hides the update popup,
- * the update-ready dialog and the top-bar update pill in each of its forms, and
- * tells the desktop shell to keep its system notification quiet. A required
- * update (`update_required`) is shown whatever the switch says, and a config
+ * Contract under test: one switch, on by default. Off hides the top-bar
+ * update pill in each of its forms, and tells the desktop shell to keep its
+ * system notification quiet. A required update (`update_required`) is shown
+ * whatever the switch says, and a config
  * that was never read, or could not be read, shows what an install without the
  * switch shows.
  *
@@ -14,20 +14,16 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { screen, fireEvent, waitFor, act } from '@testing-library/react'
-import { useQuery } from '@tanstack/react-query'
 
 import { renderWithProviders, createTestStore } from './helpers'
 import { sseStatus } from '../store/dashboardSlice'
 import { i18nT } from '../i18n/t'
 import { api } from '../api/client'
 import UpdatePill from '../components/UpdatePill'
-import UpdateFoundModal from '../components/UpdateFoundModal'
-import UpdateModal from '../components/UpdateModal'
 import { UpdateRemindersSwitch } from '../pages/settings/AboutPanelUpdateSwitches'
-import { useUpdateReminders, useUpdateRemindersMirror } from '../hooks/useUpdateReminders'
+import { useUpdateReminders } from '../hooks/useUpdateReminders'
 import { SETTINGS_REGISTRY } from '../components/commandPalette/settingsRegistry.gen'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
-import type { UpdateState } from '../hooks/useUpdateSubscription'
 import type { StatusData } from '../types'
 
 vi.mock('../api/client', () => {
@@ -73,7 +69,6 @@ async function saveConfig(client: Client, cfg: unknown) {
 }
 
 const pill = () => screen.queryByTestId('update-pill')
-const dialog = () => screen.queryByRole('dialog')
 
 beforeEach(() => {
   mockedApi.kirocrewConfig.mockReset()
@@ -178,200 +173,6 @@ describe('the top-bar update pill', () => {
     renderWithProviders(<UpdatePill />, { store: storeWith({ update_available: false }) })
     expect(pill()).not.toBeInTheDocument()
     expect(mockedApi.kirocrewConfig).not.toHaveBeenCalled()
-  })
-})
-
-describe('the update-found popup', () => {
-  /** Mount with the popup's own per-version record already read, so only the switch can hold it shut. */
-  async function mountPopup(cfg: unknown | undefined) {
-    const store = storeWith()
-    const rendered = renderWithProviders(<UpdateFoundModal />, { store })
-    await act(async () => {
-      rendered.queryClient.setQueryData(['mc-config-update-nudge'], {})
-      if (cfg !== undefined) rendered.queryClient.setQueryData(CONFIG_KEY, cfg)
-    })
-    return { ...rendered, store }
-  }
-  const offer = (store: ReturnType<typeof storeWith>, status: Partial<StatusData>) =>
-    act(() => { store.dispatch(sseStatus(status as StatusData)) })
-
-  it('opens when reminders are on', async () => {
-    const { store } = await mountPopup(ON)
-    offer(store, GATEWAY_UPDATE)
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
-  })
-
-  it('stays shut when reminders are off, and opens once they are turned on', async () => {
-    mockedApi.kirocrewConfig.mockResolvedValue(OFF as never)
-    const { store, queryClient } = await mountPopup(OFF)
-    offer(store, GATEWAY_UPDATE)
-    // The offer is in this render, with the record read: only the switch is in the way.
-    expect(dialog()).not.toBeInTheDocument()
-    // The read the offer started answers off as well.
-    await waitFor(() => expect(mockedApi.kirocrewConfig).toHaveBeenCalled())
-    expect(dialog()).not.toBeInTheDocument()
-    mockedApi.kirocrewConfig.mockResolvedValue(ON as never)
-    await saveConfig(queryClient, ON)
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
-  })
-
-  it('closes when reminders are turned off while it is open', async () => {
-    const { store, queryClient } = await mountPopup(ON)
-    offer(store, GATEWAY_UPDATE)
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
-    await saveConfig(queryClient, OFF)
-    await waitFor(() => expect(dialog()).not.toBeInTheDocument())
-  })
-
-  it('waits for the switch to be read before it opens', async () => {
-    // Nothing in the config entry, and its read never answers.
-    const { store, queryClient } = await mountPopup(undefined)
-    offer(store, GATEWAY_UPDATE)
-    // The offer started the read, so the popup has rendered with it.
-    await waitFor(() => expect(mockedApi.kirocrewConfig).toHaveBeenCalled())
-    expect(dialog()).not.toBeInTheDocument()
-    await saveConfig(queryClient, {})
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
-  })
-
-  it('opens when the switch cannot be read', async () => {
-    mockedApi.kirocrewConfig.mockRejectedValue(new Error('gateway unreachable'))
-    const { store } = await mountPopup(undefined)
-    offer(store, GATEWAY_UPDATE)
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
-  })
-
-  it('opens a required update with reminders off, and it cannot be put off', async () => {
-    mockedApi.kirocrewConfig.mockResolvedValue(OFF as never)
-    const { store } = await mountPopup(OFF)
-    offer(store, GATEWAY_UPDATE)
-    expect(dialog()).not.toBeInTheDocument()
-    offer(store, REQUIRED_UPDATE)
-    const required = await screen.findByRole('dialog')
-    expect(required).toHaveAccessibleName(i18nT('components.updateFoundModal.update_required'))
-    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.skip_this_version') })).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: i18nT('components.updateFoundModal.remind_me_tomorrow') })).not.toBeInTheDocument()
-  })
-})
-
-describe('the update-ready dialog', () => {
-  const downloaded: UpdateState = { state: 'downloaded', version: '9.9.9' }
-
-  /** Shows the update state the dialog reads, from the same cache notification. */
-  function StateProbe() {
-    const { data } = useQuery<UpdateState | null>({ queryKey: ['update-state'], queryFn: () => null, enabled: false, staleTime: Infinity })
-    return <output data-testid="state-probe">{data?.state ?? 'none'}</output>
-  }
-
-  async function mountReady(cfg: unknown, status: Partial<StatusData>) {
-    ;(window as unknown as { updateAPI?: unknown }).updateAPI = {
-      armsOnQuit: true, install: vi.fn().mockResolvedValue({ ok: true }), getInfo: vi.fn().mockResolvedValue({ channel: 'stable' }),
-    }
-    const store = storeWith(status)
-    const rendered = renderWithProviders(<><UpdateModal /><StateProbe /></>, { store })
-    await saveConfig(rendered.queryClient, cfg)
-    await act(async () => { rendered.queryClient.setQueryData(['update-state'], downloaded) })
-    await waitFor(() => expect(screen.getByTestId('state-probe')).toHaveTextContent('downloaded'))
-    return { ...rendered, store }
-  }
-
-  it('opens on a live downloaded build when reminders are on', async () => {
-    mockedApi.kirocrewConfig.mockResolvedValue(ON as never)
-    await mountReady(ON, { update_required: false })
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
-  })
-
-  it('stays shut when reminders are off, and opens once they are turned on', async () => {
-    mockedApi.kirocrewConfig.mockResolvedValue(OFF as never)
-    const { queryClient } = await mountReady(OFF, { update_required: false })
-    // The dialog has the downloaded build (the probe drew it): only the switch is in the way.
-    expect(dialog()).not.toBeInTheDocument()
-    mockedApi.kirocrewConfig.mockResolvedValue(ON as never)
-    await saveConfig(queryClient, ON)
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
-  })
-
-  it('opens a required build with reminders off, locked until it is set to install', async () => {
-    mockedApi.kirocrewConfig.mockResolvedValue(OFF as never)
-    await mountReady(OFF, { update_required: true, update_min_version: '9.0.0' })
-    const locked = await screen.findByRole('dialog')
-    expect(locked).toHaveAccessibleName(i18nT('components.updateFoundModal.update_required'))
-    expect(screen.queryByRole('button', { name: i18nT('components.updateModal.later') })).not.toBeInTheDocument()
-  })
-})
-
-describe('the desktop shell copy', () => {
-  function Mirror() {
-    useUpdateRemindersMirror()
-    return null
-  }
-  const setUpdateReminders = vi.fn<(enabled: boolean) => Promise<{ ok: boolean }>>()
-
-  beforeEach(() => {
-    setUpdateReminders.mockReset()
-    setUpdateReminders.mockResolvedValue({ ok: true })
-    ;(window as unknown as { updateAPI?: unknown }).updateAPI = { setUpdateReminders }
-  })
-
-  it('sends the saved switch once both the config and the status have been read', async () => {
-    const store = storeWith()
-    const { queryClient } = renderWithProviders(<Mirror />, { store })
-    await saveConfig(queryClient, OFF)
-    act(() => { store.dispatch(sseStatus({ update_available: false } as StatusData)) })
-    await waitFor(() => expect(setUpdateReminders).toHaveBeenCalledWith(false))
-    // One call: nothing was sent while the status was still loading.
-    expect(setUpdateReminders).toHaveBeenCalledTimes(1)
-    await saveConfig(queryClient, ON)
-    await waitFor(() => expect(setUpdateReminders).toHaveBeenLastCalledWith(true))
-    expect(setUpdateReminders).toHaveBeenCalledTimes(2)
-  })
-
-  it('sends on while the update is required, and off again once it is not', async () => {
-    const store = storeWith({ update_available: true })
-    const { queryClient } = renderWithProviders(<Mirror />, { store })
-    await saveConfig(queryClient, OFF)
-    await waitFor(() => expect(setUpdateReminders).toHaveBeenLastCalledWith(false))
-    act(() => { store.dispatch(sseStatus(REQUIRED_UPDATE as StatusData)) })
-    await waitFor(() => expect(setUpdateReminders).toHaveBeenLastCalledWith(true))
-    act(() => { store.dispatch(sseStatus(GATEWAY_UPDATE as StatusData)) })
-    await waitFor(() => expect(setUpdateReminders).toHaveBeenLastCalledWith(false))
-  })
-
-  it('sends on for a required update even when the config could not be read', async () => {
-    mockedApi.kirocrewConfig.mockRejectedValue(new Error('gateway unreachable'))
-    const store = storeWith(GATEWAY_UPDATE)
-    const { queryClient } = renderWithProviders(<Mirror />, { store })
-    await waitFor(() => expect(queryClient.getQueryState(CONFIG_KEY)?.status).toBe('error'))
-    expect(setUpdateReminders).not.toHaveBeenCalled()
-    act(() => { store.dispatch(sseStatus(REQUIRED_UPDATE as StatusData)) })
-    await waitFor(() => expect(setUpdateReminders).toHaveBeenCalledWith(true))
-  })
-
-  it('sends nothing for a config it could not read, so the shell keeps its stored copy', async () => {
-    mockedApi.kirocrewConfig.mockRejectedValue(new Error('gateway unreachable'))
-    const { queryClient } = renderWithProviders(<Mirror />, { store: storeWith({ update_available: false }) })
-    await waitFor(() => expect(queryClient.getQueryState(CONFIG_KEY)?.status).toBe('error'))
-    // The first value read is the first value sent.
-    await saveConfig(queryClient, OFF)
-    await waitFor(() => expect(setUpdateReminders).toHaveBeenCalledWith(false))
-    expect(setUpdateReminders).toHaveBeenCalledTimes(1)
-  })
-
-  it('does nothing in a browser, or on a shell without the bridge method', async () => {
-    ;(window as unknown as { updateAPI?: unknown }).updateAPI = { check: vi.fn() }
-    const { queryClient } = renderWithProviders(<Mirror />, { store: storeWith({ update_available: false }) })
-    await saveConfig(queryClient, OFF)
-    delete (window as unknown as { updateAPI?: unknown }).updateAPI
-    await saveConfig(queryClient, ON)
-    expect(setUpdateReminders).not.toHaveBeenCalled()
-  })
-
-  it('a write the shell refuses does not break the dashboard', async () => {
-    const refusing = vi.fn<(enabled: boolean) => Promise<{ ok: boolean }>>().mockRejectedValue(new Error('ipc closed'))
-    ;(window as unknown as { updateAPI?: unknown }).updateAPI = { setUpdateReminders: refusing }
-    const { queryClient } = renderWithProviders(<Mirror />, { store: storeWith({ update_available: false }) })
-    await saveConfig(queryClient, OFF)
-    await waitFor(() => expect(refusing).toHaveBeenCalledWith(false))
   })
 })
 

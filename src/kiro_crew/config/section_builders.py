@@ -83,8 +83,10 @@ from kiro_crew.config.memory_sections import (
     lesson_origin_gate_mode_from,
     lesson_tier_policy_mode_from,
     lesson_topic_index_mode_from,
+    lesson_triggers_mode_from,
     member_lesson_dedup_mode_from,
     pinned_memory_mode_from,
+    pref_kind_routing_mode_from,
     relevance_rule_mode_from,
     rule_authority_order_mode_from,
 )
@@ -131,6 +133,7 @@ from kiro_crew.config.sections import (
     shared_user_ids,
 )
 from kiro_crew.config.service_sections import (
+    CronConfig,
     CronHistoryConfig,
     HeartbeatConfig,
     MessagingConfig,
@@ -210,6 +213,11 @@ def _build_messaging_config(messaging_data: dict) -> MessagingConfig:
         daily_reset_hour=section.read("daily_reset_hour", _daily_reset_hour, unclamped=_coerce_int),
         queue_mode=str(section.get("queue_mode")),
     )
+
+
+def _build_cron_config(cron_data: dict) -> CronConfig:
+    section = SectionReader(CronConfig, cron_data)
+    return CronConfig(sign_in_notice=section.read("sign_in_notice", _safe_bool))
 
 
 def _build_cron_history_config(cron_history_data: dict) -> CronHistoryConfig:
@@ -418,6 +426,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         writes_enabled=section.read("writes_enabled", _safe_bool),
         lesson_extraction_enabled=section.read("lesson_extraction_enabled", _safe_bool),
         kind_routing=kind_routing_mode_from(section.get("kind_routing")),
+        pref_kind_routing=pref_kind_routing_mode_from(section.get("pref_kind_routing")),
         extraction_instructions=extraction_instructions_from(
             section.get("extraction_instructions")
         ),
@@ -437,6 +446,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
             section.get("inject_lessons_per_turn")
         ),
+        lesson_triggers=lesson_triggers_mode_from(section.get("lesson_triggers")),
         inject_activity=section.read("inject_activity", _safe_bool),
         startup_recall_timeout_secs=section.read(
             "startup_recall_timeout_secs", _safe_float, 0.0, STARTUP_RECALL_TIMEOUT_MAX_SECS
@@ -505,6 +515,8 @@ def _build_skills_config(skills_data: dict) -> SkillsConfig:
     return SkillsConfig(
         max_triggered=section.read("max_triggered", _safe_int),
         lazy_load=section.read("lazy_load", _safe_bool),
+        index_budget_chars=section.read("index_budget_chars", _safe_int),
+        project_always_budget_chars=section.read("project_always_budget_chars", _safe_int),
         auto_create_from_sessions=section.read("auto_create_from_sessions", _safe_bool),
         auto_refine_on_deviation=section.read("auto_refine_on_deviation", _safe_bool),
         auto_min_tool_calls=section.read("auto_min_tool_calls", _safe_int),
@@ -675,6 +687,7 @@ def _build_instances_config(
     return InstancesConfig(
         enabled=bool(section.get("enabled")),
         crew_reads_enabled=bool(section.get("crew_reads_enabled")),
+        pane_relay=bool(section.get("pane_relay")),
         warm_set_cap=section.read("warm_set_cap", _safe_int),
         default_destination=clean_crew_ref(section.get("default_destination")),
         tunnel_base_port=section.read("tunnel_base_port", _safe_int),
@@ -953,7 +966,6 @@ def _build_code_channel_defaults(raw: object) -> CodeChannelDefaultsConfig:
         model=_code_channel_default_str(data.get("model")),
         reasoning_effort=effort if is_valid_effort(effort) else None,
         approval_mode=_code_channel_approval_mode(data.get("approval_mode")),
-        # Only a real ``true`` is stored on; anything else reads as off (unset).
         conductor_mode=True if data.get("conductor_mode") is True else None,
     )
 
@@ -1033,6 +1045,7 @@ def _build_weixin_config(weixin_data: dict) -> WeixinConfig:
         base_url=str(section.get("base_url") or section.default("base_url")),
         dm_policy=str(section.get("dm_policy") or section.default("dm_policy")),
         allowed_user_ids=_coerce_opaque_str_ids(section.get("allowed_user_ids")),
+        owner_user_id=_owner_text(section.get("owner_user_id")),
         soft_threshold_pct=soft,
         hard_threshold_pct=hard,
     )
@@ -1065,6 +1078,9 @@ def _build_discord_config(discord_data: dict) -> DiscordConfig:
         # keep them as strings (JSON round-trip safe, matches the
         # transport's string comparison).
         allowed_user_ids=_coerce_str_ids(section.get("allowed_user_ids")),
+        # One snowflake through the list coercer, so a non-digit value is
+        # dropped to "" (no explicit owner) rather than kept.
+        owner_id=(_coerce_str_ids([section.get("owner_id")]) or [""])[0],
         allowed_thread_ids=_coerce_str_ids(section.get("allowed_thread_ids")),
         allowed_channel_ids=_coerce_str_ids(section.get("allowed_channel_ids")),
         auto_thread=bool(section.get("auto_thread")),

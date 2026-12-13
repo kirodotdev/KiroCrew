@@ -219,7 +219,7 @@ async def test_a_backend_crew_does_not_gate_reads_no_spec(
 async def test_an_unreadable_spec_refuses_every_request(tmp_path, runs, sel_rows, monkeypatch):
     steered: list[tuple[str, str]] = []
 
-    async def steer(_provider, _event, reason, *, cause, audited):
+    async def steer(_provider, _event, reason, *, cause, audited, reason_sent=False):
         steered.append((reason, cause))
 
     monkeypatch.setattr(handler, "_steer_host_deny", steer)

@@ -40,6 +40,7 @@ from kiro_crew.platform.defaults import (
     DefaultCapabilityManager,
     DefaultCloudInstancePolicyProvider,
     DefaultCredentialPolicy,
+    DefaultDecisionModelRegistry,
     DefaultDeniedRuleProvider,
     DefaultEmbeddingSource,
     DefaultExternalAccessPolicy,
@@ -674,6 +675,7 @@ def build_default_context(
         browser_credentials=DefaultBrowserCredentialProvider(),
         speech=DefaultSpeechProviderRegistry(),
         acceptance_checks=DefaultAcceptanceCheckProvider(),
+        decision_models=DefaultDecisionModelRegistry(),
         feature_apps=(),
         governance=governance,
     )
@@ -771,6 +773,16 @@ def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
     from kiro_crew.speech_providers import validate_speech_registry
 
     validate_speech_registry(ctx.speech)
+
+    # Decision models are ADD-only as well: an entry whose id is a built-in
+    # model's, a duplicate, or one that names no destination aborts boot here,
+    # before the picker can list it. The Default registry registers nothing, so
+    # the validator's module is loaded only for a registry an edition supplied:
+    # every process boots through here, an MCP server before it lists its tools.
+    if type(ctx.decision_models) is not DefaultDecisionModelRegistry:
+        from kiro_crew.decision_models import validate_registry
+
+        validate_registry(ctx.decision_models)
     return ctx
 
 

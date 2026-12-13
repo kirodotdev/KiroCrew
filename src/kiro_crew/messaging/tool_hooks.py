@@ -233,7 +233,7 @@ class ChannelTurnHooks:
             # deferred: tool_permission imports llm_helpers, which reaches messaging.
             from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
-            return SPEC_HOOKS_UNREADABLE
+            return self.spec.unreadable_reason or SPEC_HOOKS_UNREADABLE
         sid = self._acp_session_id()
         return await permission_pre_tool_block(
             get_global_hook_store(),

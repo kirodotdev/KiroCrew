@@ -868,6 +868,72 @@ def test_a_stale_poll_is_admitted_again():
     clock.now += cards.INFLIGHT_STALE_SECONDS + 1
     store.sweep()
     assert rec["status"] == "applying" and rec["inflight"] is None
+    assert "step_running" not in store.public(rec)
+
+
+def test_the_public_card_says_a_step_runs_only_while_it_is_in_flight():
+    clock = Clock()
+    store = CardStore(None, clock=clock)
+    done = _propose(store)
+    stale = _propose(store, params={"path": "chat.verbosity", "value": "brief"})
+    assert "step_running" not in store.public(done)
+    for rec in (done, stale):
+        store.begin_step(rec, revision=rec["revision"], op="apply", index="0")  # a PATCH
+    shown = {c["id"]: c for c in store.pending(SLOT)}
+    assert shown[done["id"]].get("step_running") is True and "inflight" not in shown[done["id"]]
+    store.record_success(done, op="apply", index=0, evidence={})
+    assert "step_running" not in store.public(done)
+    # Past the stale window the write that never reported back goes to review.
+    clock.now += cards.INFLIGHT_STALE_SECONDS + 1
+    shown = {c["id"]: c for c in store.pending(SLOT)}
+    assert shown[stale["id"]]["status"] == "partial" and "step_running" not in shown[stale["id"]]
+
+
+def test_a_write_steps_start_reaches_every_view_before_its_route_runs(world, tmp_path):
+    store = CardStore(tmp_path / "c.json")
+    during: list[dict] = []
+
+    async def go(c):
+        card = await _propose_setting(c)
+        frames = c.server.app["state"].frames
+
+        async def look(_request):
+            during.extend(p["card"] for k, p in frames if k == "card_update")
+
+        world.after_write = look
+        r = await c.patch(
+            "/api/config/kirocrew",
+            json=card["plan"]["apply"][0]["body"],
+            headers=_card_headers(card),
+        )
+        return r.status, [p["card"] for k, p in frames if k == "card_update"]
+
+    status, frames = _run(world, store, go)
+    assert status == 200
+    assert (during[-1]["status"], during[-1].get("step_running")) == ("applying", True)
+    assert frames[-1]["status"] == "applied" and "step_running" not in frames[-1]
+
+
+@pytest.mark.parametrize("channel", ["none", "failing"])
+def test_a_write_step_runs_and_settles_when_no_tab_can_take_its_frames(world, tmp_path, channel):
+    store = CardStore(tmp_path / "c.json")
+
+    async def failing(_kind, _payload):
+        raise RuntimeError("socket gone")
+
+    async def go(c):
+        card = await _propose_setting(c)
+        c.server.app["state"].deliver_ws_owners = None if channel == "none" else failing
+        r = await c.patch(
+            "/api/config/kirocrew",
+            json=card["plan"]["apply"][0]["body"],
+            headers=_card_headers(card),
+        )
+        return r.status, store.get(card["id"])
+
+    status, rec = _run(world, store, go)
+    assert status == 200 and world.config["chat.verbosity"] == "ultra-brief"
+    assert rec["status"] == "applied" and not rec.get("inflight")
 
 
 def test_a_one_shot_card_carries_the_wall_time_and_its_instant_in_the_card_zone():

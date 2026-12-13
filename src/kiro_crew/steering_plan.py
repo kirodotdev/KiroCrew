@@ -32,15 +32,18 @@ which documents the bounded section kept. A member chat's folder guides are
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
 from kiro_crew.hooks import safe_read_prefix, validate_file_path
 from kiro_crew.messaging.split import FENCE_OUTSIDE, iter_fence_lines
 from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
+logger = logging.getLogger(__name__)
 
 #: Values of ``reaches``. ``harness`` and ``briefing`` mean another loader decides
 #: by its own rules, so the list does not claim either way.
@@ -313,7 +316,7 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
             # a stat of a UNC path it names is an SMB lookup of that host. Judged
             # inline (off the loop here), not one resolver round trip per token.
             canonical = validate_file_path(str(target), canonical_gate=True)
-            if canonical is None or not os.path.isfile(canonical):
+            if not _claude_import_admitted(canonical):
                 continue
             plain = Path(strip_extended_length_prefix(canonical))
             if plain in found:
@@ -353,9 +356,24 @@ def claude_memory_imports_agents_md(project: str | None) -> bool:
     for target in _claude_imports(holders):
         # The path gate before any stat, as in :func:`_claude_memory_targets`.
         canonical = validate_file_path(str(target), canonical_gate=True)
-        if canonical is not None and os.path.isfile(canonical) and Path(canonical) == agents_md:
+        if _claude_import_admitted(canonical) and Path(canonical) == agents_md:
             return True
     return False
+
+
+def _claude_import_admitted(canonical: str | None) -> TypeGuard[str]:
+    """Whether a gated ``@`` import target is a file; a skip is logged with its reason only.
+
+    The reason word and nothing else, never the path, so a support bundle can tell a
+    gate refusal (a spelling the canonical gate turned away) from a missing file.
+    """
+    if canonical is None:
+        logger.debug("claude import skipped: reason=gate_refused")
+        return False
+    if not os.path.isfile(canonical):
+        logger.debug("claude import skipped: reason=not_a_file")
+        return False
+    return True
 
 
 def _without_code_spans(line: str) -> str:

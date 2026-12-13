@@ -7,7 +7,9 @@ host owner as the other grant routes do (``crew_api_grant_requests``): a Shared 
 teammate and an app credential cannot pause, narrow or resume any grant, the app's
 own included.
 
-The update takes ``status: paused`` and ``bots``. The other fields of the contract's
+The update takes ``status: paused``, ``bots`` and ``entitlements``, each of which may
+only take something away. An installed App's grant takes only ``status``: its Bots
+follow the App's page, and a resume of one paused because the App is off is 409. The other fields of the contract's
 ``UpdateGrantRequest`` are not served, and a body with any of them is 422 with nothing
 changed. A pause is written and synced first, then the grant's running turns are
 stopped as a revoke stops them, with no lock of the grant record held; while it lasts
@@ -37,15 +39,21 @@ logger = logging.getLogger(__name__)
 UPDATE_OPERATION: Final = "crew_api.grants.update"
 RESUME_OPERATION: Final = "crew_api.grants.resume"
 #: The ``UpdateGrantRequest`` fields this gateway serves.
-SERVED_FIELDS: Final = frozenset({"status", "bots"})
+SERVED_FIELDS: Final = frozenset({"status", "bots", "entitlements"})
 #: The ones the contract defines that are not served yet: each answers 422.
 NOT_SERVED_FIELDS: Final = frozenset({"quota", "wake_limits", "monitor", "notify_per_hour"})
+
+#: The 409 a resume gets for an installed App's grant paused because the App is off.
+APP_OFF: Final = la.PAUSED_BY_APP_OFF
 
 _NOT_FOUND = (404, "not_found", "no such grant, or it has been revoked or has expired")
 
 
-def _read_update(body: Any) -> tuple[bool, list[str] | None] | web.Response:
-    """``(pause, bots)`` from an update's body, or the 400 or 422 that refuses it."""
+def _read_update(
+    body: Any,
+) -> tuple[bool, list[str] | None, list[str] | None] | web.Response:
+    """``(pause, bots, entitlements)`` from an update's body, or the 400 or 422 that
+    refuses it."""
     if not isinstance(body, dict) or not body:
         return _error(400, "invalid_request", "the body must be an object with a field")
     unknown = set(body) - SERVED_FIELDS - NOT_SERVED_FIELDS
@@ -73,11 +81,17 @@ def _read_update(body: Any) -> tuple[bool, list[str] | None] | web.Response:
         except la.AuthError as exc:
             return _error(400, exc.error, exc.description)
         bots = ids
-    return "status" in body, bots
+    entitlements: list[str] | None = None
+    if "entitlements" in body:
+        given = body["entitlements"]
+        if not (isinstance(given, list) and all(isinstance(e, str) for e in given)):
+            return _error(400, "invalid_request", "entitlements must be a list of strings")
+        entitlements = given
+    return "status" in body, bots, entitlements
 
 
 async def update_grant(request: web.Request) -> web.Response:
-    """Pause a grant, drop some of its Bots, or both. Raising anything is refused."""
+    """Pause a grant, drop some of its Bots or entitlements. Raising anything is refused."""
     if (denied := await _host_owner_refusal(request, UPDATE_OPERATION)) is not None:
         return denied
     if request.content_length is None or request.content_length > _BODY_MAX:
@@ -89,19 +103,32 @@ async def update_grant(request: web.Request) -> web.Response:
     read = _read_update(body)
     if isinstance(read, web.Response):
         return read
-    pause, bots = read
+    pause, bots, entitlements = read
     grant_id = request.match_info["grant_id"]
     # Token auth set this subject; _host_owner_refusal proved it is the host owner's.
     subject = str(request["user"])
     try:
         changed = await asyncio.to_thread(
             lambda: la.gateway_local_authorization().update(
-                grant_id, pause=pause, bots=bots, caller=subject
+                grant_id, pause=pause, bots=bots, entitlements=entitlements, caller=subject
             )
+        )
+    except la.EntitlementsNotHeld:
+        return _error(
+            422,
+            "entitlement_not_held",
+            "entitlements can only be removed; adding one needs a new consent",
         )
     except la.BotsNotHeld:
         return _error(
             403, "insufficient_scope", "bots can only be removed; adding one needs a new consent"
+        )
+    except la.InstalledGrantField:
+        return _error(
+            422,
+            "capability_unavailable",
+            "an installed App's Bots and entitlements change on the App's page; the grant was "
+            "not changed",
         )
     except Exception:
         # The record cannot be read or written, or the audit row failed.
@@ -129,6 +156,8 @@ async def resume_grant(request: web.Request) -> web.Response:
         view = await asyncio.to_thread(
             lambda: la.gateway_local_authorization().resume(grant_id, caller=subject)
         )
+    except la.PausedByAppOff:
+        return _error(409, APP_OFF, "the App is turned off; turn it on to resume its grant")
     except Exception:
         return _error(*_UNAVAILABLE)
     if view is None:

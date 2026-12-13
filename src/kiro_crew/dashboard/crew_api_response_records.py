@@ -38,6 +38,7 @@ from typing import Any, Final
 
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.crew_api_approval_records import set_aside
 
 logger = logging.getLogger(__name__)
@@ -78,10 +79,7 @@ MAX_REQUEST_BYTES: Final = 1024 * 1024
 MAX_FILE_BYTES: Final = 32 * 1024 * 1024
 
 #: The fields of a record, and nothing else, reach the file.
-#: ``created_by_grant`` and ``namespace`` have no reader yet. They say whose turn a
-#: record is: the contract lets a grant with only ``responses:write`` read the
-#: responses that grant created, and a record written without them could not be
-#: given an owner afterwards.
+#: ``created_by_grant`` gates caller access; ``namespace`` has no reader yet.
 FIELDS: Final = (
     "id",
     "created_at",
@@ -346,6 +344,16 @@ def request_bytes(texts: list[str], ignored: list[str]) -> int:
     the turn; the record's own redacted texts can be longer and are not measured
     again, so a request within the limit is never dropped for what redaction added."""
     return sum(_size(text) for text in [*texts, *ignored])
+
+
+def belongs_to(turn: dict[str, Any], grant: str | None) -> bool:
+    """Only the turn's caller may read or cancel it, including the machine owner.
+
+    A running turn belongs to its slot's grant; a kept record names its grant
+    (``None``: the owner's).
+    """
+    owner = (grant_of(turn["slot"]) or None) if "slot" in turn else turn["created_by_grant"]
+    return owner == grant
 
 
 @dataclass

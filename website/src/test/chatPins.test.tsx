@@ -1093,10 +1093,11 @@ describe('PinnedMessagesPanel', () => {
     render(<PinnedMessagesPanel {...defaultProps} pins={[mockPin]} />)
     const copyBtn = screen.getByLabelText('copy_preview')
     fireEvent.click(copyBtn)
-    await Promise.resolve()
-    await Promise.resolve()
-    // No confirmation because the clipboard write reported failure.
-    expect(titleOf(copyBtn)).toBe('copy_preview')
+    // The refusal announcement is the settled outcome of the reported failure.
+    expect(await screen.findByRole('alert')).toHaveTextContent('copy_text_failed')
+    // No confirmation because the clipboard write reported failure: the button
+    // reports the failure instead of 'copied'.
+    expect(titleOf(copyBtn)).toBe('copy_failed')
   })
 })
 
