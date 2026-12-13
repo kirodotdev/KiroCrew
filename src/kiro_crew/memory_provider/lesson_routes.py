@@ -39,7 +39,7 @@ from kiro_crew.memory_provider.contract import (
 )
 from kiro_crew.memory_provider.recall import _execution
 from kiro_crew.memory_provider.resolver import MemoryRoute
-from kiro_crew.project_scope import canonical_scope
+from kiro_crew.project_scope import canonical_scope, scope_is_admissible
 
 logger = logging.getLogger("kiro_crew.memory_provider")
 
@@ -189,9 +189,14 @@ async def _lessons(route: MemoryRoute, scope: ProviderScope) -> tuple[list[Memor
 
 
 def _repo_scope(item: MemoryItem) -> str | None:
+    """The item's stored ``repo:`` fragment, or None when it carries no repo scope.
+
+    A blank fragment stays ``""``: ``render.lesson_applies`` withholds such a lesson, so
+    like a blank stored scope in Crew's own stores it is scoped-but-broken, not global.
+    """
     for scope in item.scopes:
         if scope.startswith("repo:"):
-            return scope[len("repo:") :] or None
+            return scope[len("repo:") :]
     return None
 
 
@@ -199,6 +204,7 @@ async def list_page(
     route: MemoryRoute, *, store: str, session_key: str, limit: int, offset: int
 ) -> web.Response:
     from kiro_crew.dashboard.handlers._shared import _redact_memory_field
+    from kiro_crew.dashboard.handlers.cron import _lesson_scope_selector
 
     scope = await _scope(route, store, session_key)
     body: dict[str, Any] = {"limit": limit, "offset": offset, "provider": route.provider_id}
@@ -225,7 +231,9 @@ async def list_page(
             "rule": _redact_memory_field(item.text),
             "category": _redact_memory_field(item.meta.get("crew.category", "knowledge")),
             "ts": item.updated_at or item.created_at or "",
-            "repo_scope": _repo_scope(item),
+            # The delete selector Crew's own list reports: "" for a global lesson,
+            # None only for a stored scope the delete route cannot select.
+            "repo_scope": _lesson_scope_selector(_repo_scope(item)),
             "id": item.id,
         }
         if item.kind == "finding":
@@ -245,9 +253,15 @@ def _matches(
     item: MemoryItem, rule: str, repo_scope: str | None, exact: bool, scoped: bool
 ) -> bool:
     text_ok = item.text == rule if exact else rule.casefold() in item.text.casefold()
-    return text_ok and (
-        not scoped or canonical_scope(_repo_scope(item)) == canonical_scope(repo_scope)
-    )
+    if not text_ok or not scoped:
+        return text_ok
+    stored = _repo_scope(item)
+    # As in Crew's own stores, a stored scope that is present but unusable is
+    # scoped-but-broken, not global: a selector never claims it, or the global row's
+    # selector would take it too. The unselective path still reaches it.
+    if stored is not None and not scope_is_admissible(stored):
+        return False
+    return canonical_scope(stored) == canonical_scope(repo_scope)
 
 
 #: Meta keys that record where a row came from, not what the lesson says.

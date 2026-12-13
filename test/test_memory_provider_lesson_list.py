@@ -1,0 +1,183 @@
+"""``GET /api/lessons`` from a provider that replaces Crew's memory answers as Crew's own list.
+
+In ``replace`` mode the route is answered by ``memory_provider.lesson_routes.list_page``.
+Crew's own branch reports each row's ``repo_scope`` as the ``DELETE /api/lessons``
+selector that names that row (``cron_lessons._lesson_scope_selector``): ``""`` for a
+global lesson, the canonical fragment for a scoped one, and ``None`` only for a stored
+scope the delete cannot select. ``learn_list`` renders ``None`` as ``(scope: unusable)``,
+and the Memory tab's Delete sends no selector for it, which removes the rule in every
+scope. As in Crew's own stores, a selector never claims a row whose stored scope is
+present but unusable, so the global row's selector names that row alone.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from types import SimpleNamespace
+
+import pytest
+from member_memory_helpers import env  # noqa: F401 -- the fixture is requested by name
+from member_memory_helpers import make_request
+from memory_provider_helpers import FIXTURE_ID, fixture_provider, set_provider
+
+from kiro_crew.dashboard.handlers import cron_lessons
+from kiro_crew.memory_provider import lesson_routes, render
+from kiro_crew.memory_provider.contract import (
+    MemoryItem,
+    NewItem,
+    Page,
+    ProviderScope,
+    WriteResult,
+)
+from kiro_crew.memory_provider.resolver import MemoryRoute
+from kiro_crew.testing.synthetic_credentials import github_classic
+
+SESSION = "dashboard:alice"
+STORE = "member-alice"  # the store ``env`` binds SESSION to
+RULE = "Prefer tabs over spaces."
+PAGE = 50
+
+
+class _Provider:
+    """Lists the items it holds, a page at a time, in the order it was given them."""
+
+    def __init__(self, items: list[MemoryItem]) -> None:
+        self.items = items
+        self.written: list[str | None] = []
+
+    async def list(self, scope, cursor, kinds, status, updated_after=None) -> Page:
+        start = int(cursor or 0)
+        more = start + PAGE < len(self.items)
+        return Page(tuple(self.items[start : start + PAGE]), str(start + PAGE) if more else None)
+
+    async def put(self, scope, item, key, item_id=None, *, expected_revision=None) -> WriteResult:
+        self.written.append(item_id)
+        return WriteResult("updated", item_id)
+
+
+def _route(monkeypatch, provider: _Provider) -> MemoryRoute:
+    async def scope(route, store, session_key):
+        return ProviderScope("default", None, "persistent", "dashboard")
+
+    monkeypatch.setattr(lesson_routes, "_scope", scope)
+    return MemoryRoute("replace", "app:fake/fake", provider=provider)
+
+
+async def _page(monkeypatch, items: list[MemoryItem], **window: int) -> dict:
+    route = _route(monkeypatch, _Provider(items))
+    response = await lesson_routes.list_page(
+        route, store="", session_key="dashboard:ui", **{"limit": PAGE, "offset": 0, **window}
+    )
+    return json.loads(response.text)
+
+
+@pytest.fixture
+def served(monkeypatch, tmp_path, env):  # noqa: F811 -- the imported fixture
+    env.state.push_refresh = lambda *_a: None
+    env.state._background_tasks = set()
+    with fixture_provider(monkeypatch, tmp_path / "provider.json") as fixture:
+        fixture.env = env
+        yield fixture
+
+
+def _call(served, body: dict | None = None, method: str | None = None):
+    return make_request(
+        served.env.state, "/api/lessons", method=method, body=body, internal=True, session=SESSION
+    )
+
+
+async def _listed(served) -> dict:
+    return json.loads((await cron_lessons.api_lessons(_call(served))).text)
+
+
+@pytest.mark.xdist_group("memory_provider")
+@pytest.mark.asyncio
+async def test_a_global_lesson_lists_as_global_and_its_delete_leaves_every_other_copy(
+    served, monkeypatch
+) -> None:
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import learn
+
+    set_provider("replace", FIXTURE_ID)
+    for body in ({"rule": RULE}, {"rule": RULE, "repo_scope": "src/pkg"}):
+        created = json.loads((await cron_lessons.api_lessons_create(_call(served, body))).text)
+        assert created["ok"] is True, created
+    # Copies held under stored scopes Crew never writes, as an app's import can hold
+    # them: a blank fragment and an all-slash one, both withheld from every turn.
+    scope = render.scope_for(STORE, session_key=SESSION)
+    for stored in ("repo:", "repo:/"):
+        served.fixture.blocking_put(scope, NewItem("rule", RULE, scopes=(stored,)), stored)
+
+    listed = await _listed(served)
+    rows = Counter((row["rule"], row["repo_scope"]) for row in listed["lessons"])
+    assert rows == Counter({(RULE, ""): 1, (RULE, "src/pkg"): 1, (RULE, None): 2})
+    assert listed["total"] == sum(rows.values())
+    monkeypatch.setattr(mcp_core, "_get", lambda path, *a, **k: listed)
+    assert sorted(learn.learn_list("learn_list", {}).splitlines()) == [
+        f"[knowledge] {RULE}",
+        f"[knowledge] {RULE} (scope: src/pkg)",
+        f"[knowledge] {RULE} (scope: unusable)",
+        f"[knowledge] {RULE} (scope: unusable)",
+    ]
+
+    # The Memory tab's Delete of the global row: the row's selector goes with it only
+    # when it is a string (``deleteLesson`` in website/src/api/client.ts).
+    global_id = next(item["id"] for item in served.items(STORE) if not item.get("scopes"))
+    row = next(row for row in listed["lessons"] if row["id"] == global_id)
+    delete = {"rule": row["rule"], "exact": True}
+    if isinstance(row["repo_scope"], str):
+        delete["repo_scope"] = row["repo_scope"]
+    removed = await cron_lessons.api_lessons_delete(_call(served, delete, "DELETE"))
+    assert json.loads(removed.text)["ok"] is True
+    left = (await _listed(served))["lessons"]
+    assert Counter((row["rule"], row["repo_scope"]) for row in left) == rows - Counter(
+        {(RULE, ""): 1}
+    )
+
+
+@pytest.mark.asyncio
+async def test_each_stored_scope_lists_the_selector_crews_own_list_reports(monkeypatch) -> None:
+    selectors = {
+        (): "",
+        ("repo:src/pkg",): "src/pkg",
+        ("repo:src/pkg/",): "src/pkg",
+        # A stored scope the delete route refuses as a selector stays unusable: a blank
+        # fragment is scoped-but-broken, as the injection gate reads it, not global.
+        ("repo:",): None,
+        ("repo:/",): None,
+        # A credential-shaped fragment is withheld rather than echoed for a selector.
+        (f"repo:src/{github_classic()}",): None,
+    }
+    items = [
+        MemoryItem(id=f"id-{n}", kind="rule", text=f"Rule {n}.", scopes=scopes)
+        for n, scopes in enumerate(selectors)
+    ]
+    body = await _page(monkeypatch, items)
+    assert {row["rule"]: row["repo_scope"] for row in body["lessons"]} == {
+        f"Rule {n}.": selector for n, selector in enumerate(selectors.values())
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_retier_with_a_selector_skips_a_copy_whose_stored_scope_is_unusable(
+    monkeypatch,
+) -> None:
+    # An imported absolute path folds onto ``src/pkg`` but names no repository.
+    copies = [
+        MemoryItem(id=f"id-{n}", kind="rule", text=RULE, scopes=(stored,), revision=1)
+        for n, stored in enumerate(("repo:src/pkg", "repo:/src/pkg"))
+    ]
+    provider = _Provider(copies)
+    response = await lesson_routes.update(
+        SimpleNamespace(push_refresh=lambda *_a: None),
+        _route(monkeypatch, provider),
+        store=STORE,
+        session_key=SESSION,
+        rule=RULE,
+        repo_scope="src/pkg",
+        current="always",
+        applies="on_topic",
+    )
+    assert json.loads(response.text) == {"ok": True, "outcome": "updated"}
+    assert provider.written == [copies[0].id]
