@@ -2597,7 +2597,11 @@ paths:
         the artifact store''s limit, and is 413 payload_too_large above it. A body without a Content-Length is 400
         invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read.
         name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the
-        artifact store''s limits; past them, 400 invalid_request. The answer carries no content.'
+        artifact store''s limits; past them, 400 invalid_request. The answer carries no content.
+        Amendment, 2026-12-13, proposed: while an app credential''s grant keeps 1,000 artifacts, this request is
+        403 permission_error artifact_limit_reached, carries no Retry-After, and nothing is written. A delete
+        makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same
+        moment can each take the last place. The machine owner has no such limit.'
       requestBody:
         required: true
         content:
