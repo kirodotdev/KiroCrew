@@ -20,6 +20,13 @@ missing, blank or not a string counts in ``runs`` only.
 clean runs (``None`` with no clean run or no credits figure). ``median_duration_ms`` is the median of the
 runs' summed ``duration_ms`` over the runs that report one (``None`` with none).
 Rows come sorted by model id, the blank model (no model attributed) last.
+
+With ``by_effort`` (``kirocrew usage models --by-effort``) a run is also one reasoning
+effort: the row's ``reasoning_effort`` as ``kirocrew usage --by effort`` reads it
+(``usage_series._effort_of``; blank when the caller asked for none), so a conversation
+continued at another effort counts once per effort: a model's runs by effort can add up to
+more than its runs by model, while its credits add up to the same figure. Each result row
+then carries ``effort``, and rows sort by model, then by effort with the blank one last.
 """
 
 from __future__ import annotations
@@ -46,6 +53,7 @@ from kiro_crew.dashboard.handlers.usage import (
     _shards_in_window,
     _usage_number,
 )
+from kiro_crew.dashboard.handlers.usage_series import _effort_of
 from kiro_crew.jsonl_util import bounded_records
 
 #: The ``surface`` a sub-agent's usage row carries.
@@ -78,17 +86,23 @@ def _ending(row: Mapping[str, Any]) -> str | None:
     return "partial" if name in _PARTIAL_CLASSES else "error"
 
 
-def model_outcomes(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """One row per model of the sub-agent runs in *rows* (see the module doc)."""
-    runs: dict[tuple[str, str | int], dict[str, Any]] = {}
+def model_outcomes(
+    rows: Iterable[Mapping[str, Any]], *, by_effort: bool = False
+) -> list[dict[str, Any]]:
+    """One row per model of the sub-agent runs in *rows* (see the module doc).
+
+    With *by_effort*, one row per model and reasoning effort, each carrying ``effort``.
+    """
+    runs: dict[tuple[str, str, str | int], dict[str, Any]] = {}
     for index, row in enumerate(rows):
         if row.get("surface") != SUBAGENT_SURFACE:
             continue
         model = model_registry.canonicalize_for_provider(
             _text(row, "model"), _text(row, "provider")
         )
+        effort = _effort_of(dict(row)) if by_effort else ""
         run = runs.setdefault(
-            (model, _text(row, "slot") or index),
+            (model, effort, _text(row, "slot") or index),
             {"credits": [], "cost": 0.0, "duration": 0.0, "order": None, "ending": None},
         )
         run["credits"].append(_amount(row, "credits"))
@@ -98,10 +112,11 @@ def model_outcomes(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         order = (-math.inf if ts is None else ts, index)
         if run["order"] is None or order > run["order"]:
             run["order"], run["ending"] = order, _ending(row)
-    cells: dict[str, dict[str, Any]] = {}
-    for (model, _key), run in runs.items():
+    cells: dict[tuple[str, str], dict[str, Any]] = {}
+    for (model, effort, _key), run in runs.items():
         cell = cells.setdefault(
-            model, {"runs": 0, "clean": 0, "partial": 0, "error": 0, "credits": [], "ms": []}
+            (model, effort),
+            {"runs": 0, "clean": 0, "partial": 0, "error": 0, "credits": [], "ms": []},
         )
         cell["runs"] += 1
         if run["ending"] is not None:
@@ -111,13 +126,15 @@ def model_outcomes(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         if run["duration"] > 0:
             cell["ms"].append(run["duration"])
     result = []
-    for model in sorted(cells, key=lambda name: (name == "", name)):
-        cell = cells[model]
+    for model, effort in sorted(cells, key=lambda k: (k[0] == "", k[0], k[1] == "", k[1])):
+        cell = cells[model, effort]
         credits = math.fsum(cell["credits"])
         shown = round(credits, _CREDIT_DECIMALS) if credits or not cell["cost"] else None
         per_clean = round(credits / cell["clean"], _CREDIT_DECIMALS) if cell["clean"] else None
         result.append(
-            {"model": model, **{k: cell[k] for k in ("runs", "clean", "partial", "error")}}
+            {"model": model}
+            | ({"effort": effort} if by_effort else {})
+            | {k: cell[k] for k in ("runs", "clean", "partial", "error")}
             | {"credits": shown, "credits_per_clean": None if shown is None else per_clean}
             | {"median_duration_ms": statistics.median(cell["ms"]) if cell["ms"] else None}
         )
@@ -157,28 +174,38 @@ def read_rows(days: int, today: date) -> list[dict[str, Any]]:
     return rows
 
 
-def print_view(days: int, today: date, *, as_json: bool) -> None:
-    """``kirocrew usage models``: the window's rows as a table, or one JSON document."""
-    rows = model_outcomes(read_rows(days, today))
+def print_view(days: int, today: date, *, as_json: bool, by_effort: bool = False) -> None:
+    """``kirocrew usage models``: the window's rows as a table, or one JSON document.
+
+    *by_effort* (``--by-effort``) splits each model's row by reasoning effort.
+    """
+    rows = model_outcomes(read_rows(days, today), by_effort=by_effort)
     oldest, last_day = first_day(days, today), today.isoformat()
     if as_json:
         print(json.dumps({"from": oldest, "to": last_day, "days": days, "rows": rows}))
         return
-    print(f"Sub-agent runs by model {oldest} .. {last_day} ({days} day{'s' if days != 1 else ''})")
+    what = "model and effort" if by_effort else "model"
+    print(f"Sub-agent runs by {what} {oldest} .. {last_day} ({days} day{'s' if days != 1 else ''})")
     if not rows:
         print("No sub-agent runs recorded in this window.")
         return
-    header = ["Model", "Runs", "Clean", "Partial", "Error", "Credits", "Per clean", "Median"]
+    names = ["Model", "Effort"] if by_effort else ["Model"]
+    header = names + ["Runs", "Clean", "Partial", "Error", "Credits", "Per clean", "Median"]
     table = [header] + [
         [row["model"] or _UNATTRIBUTED_LABEL]
+        + ([row["effort"] or _UNATTRIBUTED_LABEL] if by_effort else [])
         + [str(row[f]) for f in ("runs", "clean", "partial", "error")]
         + [_figure(row[f], _MONEY_DECIMALS) for f in ("credits", "credits_per_clean")]
         + ["-" if (ms := row["median_duration_ms"]) is None else f"{ms / 1000:.1f}s"]
         for row in rows
     ]
-    # The layout ``cli_commands_usage._print_table`` prints: name left, figures right.
+    # The layout ``cli_commands_usage._print_table`` prints: names left, figures right.
     widths = [max(len(line[i]) for line in table) for i in range(len(header))]
-    for name, *figures in table:
+    left = len(names)
+    for line in table:
         print(
-            "  ".join([name.ljust(widths[0])] + [v.rjust(w) for v, w in zip(figures, widths[1:])])
+            "  ".join(
+                [v.ljust(w) for v, w in zip(line[:left], widths[:left])]
+                + [v.rjust(w) for v, w in zip(line[left:], widths[left:])]
+            )
         )
