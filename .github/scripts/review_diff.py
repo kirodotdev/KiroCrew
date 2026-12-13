@@ -3,8 +3,9 @@
 
 A pull request that deletes a large tree (a built-in app's copy, say) produces a
 diff that is mostly removed lines, and every review lane that caps its diff fails
-closed past 1,000,000 bytes. A deleted file has no behaviour left to judge line by
-line, so this prints ``git diff --no-color <range>`` with two differences:
+closed past a byte cap (2,500,000, set in each lane's workflow). A deleted file has
+no behaviour left to judge line by line, so this prints
+``git diff --no-color <range>`` with three differences:
 
 * each whole-file deletion (``--diff-filter=D``, so never a rename, a copy or a
   type change) keeps its git header, through ``+++ /dev/null``, and its body is
@@ -14,7 +15,11 @@ line, so this prints ``git diff --no-color <range>`` with two differences:
   hunk that removes lines and adds none is replaced by one stub line naming the
   path and its removed-line count, and the key paths those hunks remove are listed
   once at the top, names only, never values. A hunk with even one added line keeps
-  its full body.
+  its full body;
+* each image, video or audio file (``MEDIA_EXTENSIONS``) keeps its git header and
+  gets one stub line in place of its body, so a reviewer of code is never sent a
+  picture, a clip or the bytes of one that git rendered as text. The file is still
+  listed as changed. An SVG is not in the set: it is XML that can carry script.
 
 One line at the top says how many bodies were omitted, per rule. Every other file
 keeps every hunk, removed lines included, and with nothing to omit the output is
@@ -105,6 +110,21 @@ KEPT_BEYOND_THE_GATE_LISTS: tuple[str, ...] = (
     "test/test_mcp_cron_security_scripts.py",
     "test/test_cloud_config.py",
     "test/test_flake_pattern_ratchet.py",
+)
+
+#: Image, video and audio files. A code review reads none of them, so a section
+#: for one keeps its header and a stub line. SVG is left out on purpose: it is text
+#: that can run script, so a reviewer reads it. Fonts and archives are not media.
+MEDIA_EXTENSIONS: tuple[str, ...] = (
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff",
+    "avif", "heic", "psd",
+    "mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "flv",
+    "mp3", "wav", "ogg", "flac", "m4a", "aac",
+)  # fmt: skip
+# The b-side path on a section's first line, quoted or not, and whether it is media.
+_SECTION_B_PATH = re.compile(rb' "?b/(.*?)"?$')
+_MEDIA_PATH = re.compile(
+    rb"\.(?:" + b"|".join(e.encode("ascii") for e in MEDIA_EXTENSIONS) + rb')"?$', re.I
 )
 
 #: Starts every line this module adds, so no reader can take one for diff content.
@@ -371,8 +391,8 @@ def _is_deletion(section: bytes) -> bool:
     return False
 
 
-def _stub(section: bytes, path: bytes, removed: str) -> bytes:
-    """``section`` cut to its header, then one line naming what was dropped."""
+def _cut(section: bytes, note: bytes) -> bytes:
+    """``section`` cut to its header, then ``note``."""
     header: list[bytes] = []
     for line in section.split(b"\n"):
         if line.startswith(_BODY_START):
@@ -380,12 +400,24 @@ def _stub(section: bytes, path: bytes, removed: str) -> bytes:
         header.append(line)
     while header and not header[-1]:
         header.pop()
-    note = b"%s body omitted: %s was deleted whole (removed lines: %s)" % (
-        MARKER,
-        quote_path(path),
-        removed.encode("ascii"),
-    )
     return b"\n".join(header + [note]) + b"\n"
+
+
+def _stub(section: bytes, path: bytes, removed: str) -> bytes:
+    """``section`` cut to its header, then one line naming what was dropped."""
+    return _cut(
+        section,
+        b"%s body omitted: %s was deleted whole (removed lines: %s)"
+        % (MARKER, quote_path(path), removed.encode("ascii")),
+    )
+
+
+def _media_path(first_line: bytes) -> Optional[bytes]:
+    """The path a section's first line names, when it is an image, video or audio file."""
+    found = _SECTION_B_PATH.search(first_line)
+    if found is None or _MEDIA_PATH.search(first_line) is None:
+        return None
+    return found.group(1)
 
 
 def _skip_ws(text: str, i: int) -> int:
@@ -634,9 +666,22 @@ def _catalog_summary(count: int, keys: set[str]) -> bytes:
     )
 
 
-def _summary(omitted: int, stubbed: int, keys: set[str]) -> bytes:
-    return (_deletion_summary(omitted) if omitted else b"") + (
-        _catalog_summary(stubbed, keys) if stubbed else b""
+def _media_summary(count: int) -> bytes:
+    if count == 1:
+        what = b"1 image, video or audio file below shows only its git header and a stub line"
+    else:
+        what = (
+            b"%d image, video or audio files below show only their git header and a stub line"
+            % count
+        )
+    return b"%s %s, not its contents. A code review reads no media.\n" % (MARKER, what)
+
+
+def _summary(omitted: int, stubbed: int, keys: set[str], media: int = 0) -> bytes:
+    return (
+        (_deletion_summary(omitted) if omitted else b"")
+        + (_catalog_summary(stubbed, keys) if stubbed else b"")
+        + (_media_summary(media) if media else b"")
     )
 
 
@@ -650,20 +695,19 @@ def build(
     render = rendering(base_commit, cwd, env)
     patch = _git([*render.prefix, "diff", "--no-color", *render.patch, rng], cwd, env)
     kept = _kept_paths(base_commit, render, cwd, env)
-    if kept is None:
-        return patch
-    try:
-        deleted = _deleted_files(rng, render, cwd, env)
-    except (UnicodeDecodeError, ValueError) as exc:
-        _warn(f"could not read the deleted-file list ({exc}); omitting no deletion body")
-        deleted = {}
+    deleted: dict[bytes, str] = {}
+    if kept is not None:
+        try:
+            deleted = _deleted_files(rng, render, cwd, env)
+        except (UnicodeDecodeError, ValueError) as exc:
+            _warn(f"could not read the deleted-file list ({exc}); omitting no deletion body")
     omit = {
         deletion_header(path): (path, removed)
         for path, removed in deleted.items()
-        if not kept.keeps(path.decode("utf-8", "surrogateescape"))
+        if kept is not None and not kept.keeps(path.decode("utf-8", "surrogateescape"))
     }
     sections: list[bytes] = []
-    omitted = stubbed = 0
+    omitted = stubbed = media = 0
     keys: set[str] = set()
     for section in _SECTION_START.split(patch):
         first_line = section.split(b"\n", 1)[0]
@@ -672,7 +716,15 @@ def build(
         if hit is not None and _is_deletion(section):
             sections.append(_stub(section, *hit))
             omitted += 1
-        elif catalog is not None and not kept.keeps(catalog):
+        elif (media_path := _media_path(first_line)) is not None:
+            sections.append(
+                _cut(
+                    section,
+                    b"%s body omitted: %s is an image, video or audio file" % (MARKER, media_path),
+                )
+            )
+            media += 1
+        elif catalog is not None and kept is not None and not kept.keeps(catalog):
             read_before = functools.partial(_blob_before, section, cwd, env)
             section, count, removed = stub_catalog_hunks(section, catalog, read_before)
             sections.append(section)
@@ -683,9 +735,9 @@ def build(
     if omitted < len(omit):
         # Fails toward MORE content: an unmatched deletion keeps its whole body.
         _warn(f"{len(omit) - omitted} deleted file(s) not found in the patch keep their body")
-    if not omitted and not stubbed:
+    if not omitted and not stubbed and not media:
         return patch
-    return _summary(omitted, stubbed, keys) + b"".join(sections)
+    return _summary(omitted, stubbed, keys, media) + b"".join(sections)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

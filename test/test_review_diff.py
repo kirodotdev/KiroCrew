@@ -65,7 +65,10 @@ RAW_DIFF_WORKFLOWS = {
 }
 SCOPE_LANE = "security-scope-review.yml"
 SCOPE_ARTIFACT = "security-scope-diff"
-#: The lanes that fail closed on a diff over 1,000,000 bytes.
+#: The byte cap the capped lanes fail closed on: a 1M-token model window, less room for
+#: the prompt, the files a reviewer reads and its answer.
+REVIEW_DIFF_CAP = 2_500_000
+#: The lanes that fail closed on a diff over that many bytes.
 CAPPED_LANES = (
     "design-review.yml",
     "ux-review.yml",
@@ -324,17 +327,28 @@ class TestTheBuiltDiff:
             else:
                 assert got == want, head
 
-    def test_a_diff_with_no_deletion_is_gits_own_output(self, world: dict, mod) -> None:
+    def test_a_diff_with_no_deletion_is_gits_own_output_but_for_media(
+        self, world: dict, mod
+    ) -> None:
         repo = world["repo"]
         rng = f"{world['bare']}..{world['base']}"
-        got = mod.build(rng, world["base"], cwd=str(repo.path), env=repo.env)
-        assert got.decode("utf-8") == _rendered_diff(repo, mod, world["base"], rng)
+        got = mod.build(rng, world["base"], cwd=str(repo.path), env=repo.env).decode("utf-8")
+        raw = _rendered_diff(repo, mod, world["base"], rng)
+        # The range adds one image; every other section is git's, byte for byte.
+        assert _section(got, LOGO).rstrip("\n").endswith(_MEDIA_STUB.format(path=LOGO))
+        assert [s for s in _sections(got) if LOGO not in s.split("\n", 1)[0]] == [
+            s for s in _sections(raw) if LOGO not in s.split("\n", 1)[0]
+        ]
 
-    def test_a_base_commit_without_the_gate_lists_omits_nothing(self, world: dict, mod) -> None:
+    def test_a_base_commit_without_the_gate_lists_still_stubs_media(self, world: dict, mod) -> None:
         repo = world["repo"]
         rng = f"{world['base']}..{world['head']}"
-        got = mod.build(rng, world["bare"], cwd=str(repo.path), env=repo.env)
-        assert got.decode("utf-8") == world["raw"]
+        got = mod.build(rng, world["bare"], cwd=str(repo.path), env=repo.env).decode("utf-8")
+        # Only the deleted image is stubbed: the media rule needs no gate list.
+        assert _section(got, LOGO).rstrip("\n").endswith(_MEDIA_STUB.format(path=LOGO))
+        assert [s for s in _sections(got) if LOGO not in s.split("\n", 1)[0]] == [
+            s for s in _sections(world["raw"]) if LOGO not in s.split("\n", 1)[0]
+        ]
 
     def test_the_checkout_attributes_hide_the_hunk_from_a_plain_diff(
         self, attr_world: dict
@@ -775,7 +789,7 @@ def test_every_write_of_the_patch_fails_closed(workflow: str) -> None:
 def test_a_capped_lane_caps_the_builders_output(workflow: str) -> None:
     code = _code(_diff_step(workflow)["run"])
     call = next(i for i, ln in enumerate(code) if ln.startswith('&& python3 "$staged"'))
-    cap = next(i for i, ln in enumerate(code) if "-gt 1000000 ]" in ln)
+    cap = next(i for i, ln in enumerate(code) if f"-gt {REVIEW_DIFF_CAP} ]" in ln)
     assert call < cap, workflow
 
 
@@ -871,7 +885,7 @@ def test_generate_reads_only_the_diff_the_diff_job_built() -> None:
     assert check["if"] == download["if"]
     assert check["env"]["PATCH"] == "${{ runner.temp }}/authentic.patch"
     check_code = _code(check["run"])
-    assert any("-gt 1000000 ]" in ln for ln in check_code)
+    assert any(f"-gt {REVIEW_DIFF_CAP} ]" in ln for ln in check_code)
     assert 'if [ ! -s "$PATCH" ]; then' in check_code
     names = [str(s.get("name") or s.get("uses") or "") for s in steps]
     creds = next(i for i, n in enumerate(names) if "configure-aws-credentials" in n)
@@ -930,3 +944,72 @@ def test_the_scope_lane_reads_a_rebased_branch_from_its_base_branch(tmp_path: Pa
     # One range start for both, so the scope cannot skip what the patch shows.
     starts = [[ln for ln in _code(s["run"]) if ln.startswith("diff_base=")] for s in steps]
     assert len(starts[0]) == 1 and starts[0] == starts[1], starts
+
+
+# ── media files: a code review is never sent a picture, a clip or its bytes ────
+
+_MEDIA_STUB = "[review-diff] body omitted: {path} is an image, video or audio file"
+#: Added at the head. The clip has no NUL byte, so git renders it as text.
+SHOT = "assets/shot.png"
+CLIP = "assets/clip.mp4"
+LOUD = "assets/Demo.MOV"
+QUOTED_SHOT = "assets/naïve shot.png"
+SVG = "assets/logo.svg"
+APP = "src/app.py"
+CLIP_BODY = "".join(f"clip_payload_{i}\n" for i in range(400))
+
+
+@pytest.fixture(scope="module")
+def media_world(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    repo = _Repo(tmp_path_factory.mktemp("review-diff-media") / "repo")
+    base = repo.commit({APP: "one = 1\n"})
+    head = repo.commit(
+        {
+            APP: "one = 1\ntwo = 2\n",
+            SHOT: b"\x89PNG\r\n\x1a\n\x00\x00\x00pixels",
+            CLIP: CLIP_BODY,
+            LOUD: b"\x00\x00\x00 ftypmov",
+            QUOTED_SHOT: b"\x89PNG\x00pixels",
+            SVG: '<svg onload="run()"></svg>\n',
+        }
+    )
+    return {"repo": repo, "base": base, "rng": f"{base}..{head}"}
+
+
+@_real_git
+class TestMediaFiles:
+    def _built(self, media_world: dict, mod) -> str:
+        repo = media_world["repo"]
+        built = mod.build(media_world["rng"], media_world["base"], cwd=str(repo.path), env=repo.env)
+        return built.decode("utf-8")
+
+    def test_a_media_file_keeps_its_header_and_a_stub_line(self, media_world: dict, mod) -> None:
+        built = self._built(media_world, mod)
+        for path in (SHOT, CLIP, LOUD):
+            section = _section(built, path)
+            assert section.rstrip("\n").endswith(_MEDIA_STUB.format(path=path)), path
+            assert section.split("\n")[1].startswith("new file mode "), path
+        assert "Binary files" not in built
+        assert "clip_payload_" not in built
+
+    def test_a_path_git_quotes_is_still_a_media_file(self, media_world: dict, mod) -> None:
+        section = _section(self._built(media_world, mod), 'shot.png"')
+        assert "pixels" not in section
+        assert section.rstrip("\n").endswith("is an image, video or audio file")
+
+    def test_the_first_line_counts_the_media_files(self, media_world: dict, mod) -> None:
+        first = self._built(media_world, mod).split("\n", 1)[0]
+        assert first.startswith("[review-diff] 4 image, video or audio files below show only")
+
+    def test_code_and_svg_keep_their_bodies(self, media_world: dict, mod) -> None:
+        built = self._built(media_world, mod)
+        assert "+two = 2" in _section(built, APP)
+        assert 'onload="run()"' in _section(built, SVG)
+
+    def test_a_base_commit_without_the_gate_lists_still_stubs_media(
+        self, media_world: dict, mod
+    ) -> None:
+        # The deletion and catalog rules need the gate lists; the media rule does not.
+        repo = media_world["repo"]
+        got = mod.build(media_world["rng"], media_world["base"], cwd=str(repo.path), env=repo.env)
+        assert b"clip_payload_" not in got
