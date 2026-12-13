@@ -39,7 +39,13 @@ def _one_accepted_one_open() -> tuple[str, str]:
 
 def _filters(open_id: str) -> list[dict[str, Any]]:
     late = wl.read_work_item(CONDUCTOR_A, open_id).created_at
-    return [{"state": "open"}, {"item_id": open_id}, {"since": late}]
+    return [
+        {"state": "open"},
+        {"item_id": open_id},
+        {"item_id": "it_00000000"},
+        {"since": late},
+        {"limit": 1},
+    ]
 
 
 async def _summary(**query: Any) -> dict[str, Any]:

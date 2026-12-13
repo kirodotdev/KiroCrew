@@ -76,18 +76,18 @@ large board is read with `summary=true` instead, whose size does not grow with t
 state, open status and flag; a `reconcile` block (closed, open and working,
 open and queued to start, open and listed, open with no worker, open and
 silent, and `balanced`, false when an item was created but is no longer on the
-board; `on_board`, `not_on_board` and `balanced` always cover the whole board, while
-`state`, `item_id` and `since` narrow the counts and the page); and one page of only the open items whose next move is the
-conductor's, each naming its `needs` (question, blocked, a person's steer newer
-than the last decision, an undelivered report, orphaned, no worker, a worker
-that never reported and has no turn running, stale, done, pending overdue, a
-bar that is not concrete). `limit` (default 50, at most 200) sizes a page and
-`after=<next_after>` reads the next. A worker writes its half with
-`work_report` and reads its own item with `work_brief`. A conductor whose ledger
-files read as damaged or missing rewrites them from the crew log with
-`work_ledger_rebuild`: every accepted write was recorded there, so the files are a
-cache of that record. It takes no arguments, acts only on the caller's own ledger,
-and is refused when the crew log is off.
+board; `on_board`, `not_on_board` and `balanced` always cover the whole board,
+while `state`, `item_id` and `since` narrow the counts and the page); and one
+page of only the open items whose next move is the conductor's, each naming its
+`needs` (question, blocked, a person's steer newer than the last decision, an
+undelivered report, orphaned, no worker, a worker that never reported and has no
+turn running, stale, done, pending overdue, a bar that is not concrete). `limit`
+(default 50, at most 200) sizes a page and `after=<next_after>` reads the next.
+A worker writes its half with `work_report` and reads its own item with
+`work_brief`. A conductor whose ledger files read as damaged or missing rewrites
+them from the crew log with `work_ledger_rebuild`: every accepted write was
+recorded there, so the files are a cache of that record. It takes no arguments,
+acts only on the caller's own ledger, and is refused when the crew log is off.
 
 The two sets are disjoint, and that is enforced by the tools rather than by a
 rule: the reporting tool takes no parameter that names a conductor field, so a
