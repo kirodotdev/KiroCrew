@@ -121,6 +121,24 @@ class TestAnEditedLaunchLeavesOneMount:
         assert mounted[ALIAS]["command"] == new
         assert "args" not in mounted[ALIAS], mounted
 
+    def test_a_remote_server_moved_to_another_url_keeps_no_old_header(
+        self, tmp_path: Path
+    ) -> None:
+        """The old endpoint's credential must not ride along to the new one. The store
+        is edited by hand here: the editor refuses a URL change while headers are stored."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        added = mcp_custom._clean_spec(
+            {"url": "https://old.example.com/mcp", "headers": {"Authorization": "Bearer old"}}
+        )
+        first = _family(_rebuild(tmp_path, cfg_dir, {RAW: added}))
+        assert first[ALIAS].get("headers") == {"Authorization": "Bearer old"}, first
+
+        saved = mcp_custom._clean_spec({"url": "https://new.example.com/mcp"})
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: saved}))
+        assert list(mounted) == [ALIAS], mounted
+        assert mounted[ALIAS]["url"] == "https://new.example.com/mcp", mounted
+        assert "headers" not in mounted[ALIAS], mounted
+
     def test_the_one_mount_is_still_the_stores_copy_and_still_exposed(self, tmp_path: Path) -> None:
         """The edit keeps the mount what it was: Kiro Crew's copy, under the name the
         agent's ``tools`` already reference, so removing the store entry removes it."""
