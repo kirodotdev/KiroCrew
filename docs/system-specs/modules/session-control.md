@@ -1091,7 +1091,8 @@ that key never triggers. An empty list, a non-list and an over-long key are
 refused (`invalid_skills`, `invalid_field_type`). An accepted list is set on the
 slot (`slot.trigger_skills`) and rides the birth metadata line as
 `trigger_skills`, a codec row that is set once and never cleared, like `backend`,
-so restore brings it back. With `crew` the remote create refuses it as a
+so restore brings it back, and a fork inherits it beside the pick
+(`_shape_fork_child`). With `crew` the remote create refuses it as a
 local-only field. What the list does at each turn is in
 [context-management](../../architecture/context-management.md).
 
@@ -1179,7 +1180,8 @@ pending-rewrite flush being the fork's own save; then the rotated-archive rebuil
 through the child's mint, message copy, save and the deleted-source rollback. The
 session-control verb calls the same two, so what an agent's fork copies and what
 it inherits — agent, model, memory store and mode bound at birth, project,
-folder, tags, sidebar color, `forked_from`, the harness pick (`slot.backend`) —
+folder, tags, sidebar color, `forked_from`, the harness pick (`slot.backend`), a
+worker's trigger list (`slot.trigger_skills`) —
 is by construction what a person's
 fork copies and inherits, except the sidebar pin (last table row) and the folder of a
 conductor mode caller's child, which is cleared (§ `session_create`'s conductor mode
