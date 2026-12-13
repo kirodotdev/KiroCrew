@@ -77,3 +77,21 @@ class TestSharedKasStartClearsTheFloor(_TestSpawnAdmissionGateHarness):
 
         assert info is not None
         assert (info.queued_reason == "low_memory") is not admitted
+
+
+class TestSharedStartOffKeepsMainsFloor(_TestSpawnAdmissionGateHarness):
+    @pytest.mark.parametrize("backend", ["kas", "kiro", "claude", "codex", None])
+    def test_with_the_fabric_off_a_shared_start_keeps_mains_floor(self, monkeypatch, backend):
+        available = 2.5  # floor 2.0: main's shared price is 0.65, so this start waits
+        monkeypatch.setattr(subagent_mod, "session_mcp_roster_gb", lambda: 0.0)
+        monkeypatch.setattr(
+            subagent_mod,
+            "check_memory_available",
+            lambda min_gb=0.0, **_k: (available >= min_gb, available),
+        )
+        mgr = self._mgr()
+        monkeypatch.setattr(mgr, "_sharing_plan", lambda *_a, **_k: SimpleNamespace(shared=True))
+        host = None if backend is None else SimpleNamespace(acp_backend=backend)
+        monkeypatch.setattr(mgr, "_get_parent_runtime", lambda _key: host)
+        info, _events, _sel = self._spawn_capturing_queued(mgr, floor_gb=2.0)
+        assert info is not None and info.queued_reason == "low_memory"

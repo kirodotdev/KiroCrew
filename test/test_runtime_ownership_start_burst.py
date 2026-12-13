@@ -246,3 +246,46 @@ def test_a_persons_start_waits_on_no_background_start_in_flight(clock, monkeypat
 
     background, person = asyncio.run(burst())
     assert person.runtime is not background[0].runtime
+
+
+def test_a_persons_start_waits_on_no_background_founding_in_flight(clock, monkeypatch):
+    """A background launch still in flight is no engine a person's start could join."""
+    from kiro_crew import cpu_lane
+
+    monkeypatch.setattr(ro, "burst_processes", lambda: 1)
+    counter = itertools.count(100)
+
+    async def spawn():
+        return _Runtime(next(counter))
+
+    async def scenario():
+        hold = asyncio.Event()
+
+        async def slow():
+            await hold.wait()
+            return _Runtime(next(counter))
+
+        background = [
+            asyncio.ensure_future(
+                ro.RUNTIME_OWNERSHIP.acquire("k", f"dashboard:chat-{i}-1", slow, cap=16)
+            )
+            for i in range(ro.START_BURST)
+        ]
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+        async def as_person():
+            cpu_lane.PERSON_PLACEMENT.set(True)
+            return await ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-person-1", spawn, cap=16)
+
+        person = asyncio.ensure_future(as_person())
+        for _ in range(20):
+            await asyncio.sleep(0)
+        done = person.done()
+        if not done:
+            person.cancel()
+        hold.set()
+        await asyncio.gather(*background)
+        return done
+
+    assert asyncio.run(scenario()), "a person's start waited on a background founding"
