@@ -201,6 +201,10 @@ def session_unusable(report: dict[str, Any] | None) -> dict[str, str]:
 #: the Settings row that opens the server's ``spec_gate``.
 _REGISTRY_HOW = "kept out by your MCP registry"
 _FEATURE_OFF_HOW = "its feature is off"
+_NAME_REFUSED_HOW = "pi refuses its name (letters, digits, - and _ only)"
+_TRANSPORT_REFUSED_HOW = (
+    "pi rejects an sse url, and would expand a ${...} or a leading ! in its env or headers"
+)
 _WITHHELD_HOW = {
     "registry": _REGISTRY_HOW,
     "switched_off": "switched off in an MCP config",
@@ -209,6 +213,8 @@ _WITHHELD_HOW = {
     "feature_off": _FEATURE_OFF_HOW,
     "no_transport": "it has no command or url",
     "tool_limit": "one of its tools is switched off, and this harness cannot switch off one tool",
+    "name_refused": _NAME_REFUSED_HOW,
+    "transport_refused": _TRANSPORT_REFUSED_HOW,
     "settings_ungoverned": (
         "the worker's folder has a .claude/settings.local.json Kiro Crew does not govern; "
         "a new session in another folder gets it"
@@ -231,6 +237,8 @@ _FIX_AT = {
     "switched off": "mcp",
     "it has no command or url": "mcp",
     "one of its tools is switched off, and this harness cannot switch off one tool": "mcp",
+    _NAME_REFUSED_HOW: "mcp",
+    _TRANSPORT_REFUSED_HOW: "mcp",
     _FEATURE_OFF_HOW: "setting",
 }
 

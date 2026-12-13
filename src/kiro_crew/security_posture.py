@@ -507,10 +507,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # baseline pass and finishes the text through `redact_via_context`, so a
         # loaded companion's patterns still apply to whatever the app publishes.
         "apps/scrub_sdk.py",
-        # The backend SDK's spellings of that pass and of the local-path pass
-        # (`scrub_outbound`, `redact_local_paths`): each returns the redacted text to
-        # the spawned app's own code and emits nothing, so, as for
-        # `apps/scrub_sdk.py`, the app's own write is the boundary.
+        # The backend SDK's spellings of that pass, of the local-path pass and of the
+        # gateway's log-line pass (`scrub_outbound`, `redact_local_paths`, `redact_log_line`):
+        # each returns the redacted text to the spawned app's own code and emits nothing,
+        # so, as for `apps/scrub_sdk.py`, the app's own write is the boundary.
         "apps/backend_sdk/redaction.py",
         # Pure helper: `redacted_for_app` returns a redacted copy and emits nothing; the
         # seams that hand it to the app (the gh output, a turn's reply) are the sinks.

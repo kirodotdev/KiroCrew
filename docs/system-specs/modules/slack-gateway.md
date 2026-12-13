@@ -737,13 +737,15 @@ task, so the check, a staging build and the restart never overlap:
   once the open tabs reach the next start's restore budget
   (`RESTORE_SLOT_BUDGET`). Sub-agent work is left out of the census sum too,
   and only what `SubagentManager.restart_unresumable_count` names waits: every
-  item `pending_work_count` counts except a run executing its turn (a queued
+  item `pending_work_count` counts except a run executing its turn with a parent
+  and persistent memory, the runs the next start resumes or announces to their
+  parent (a run with no parent or no persistent record waits too, like a queued
   spawn, a run parked at its spawn approval or done and still finishing, follow-up
   watchers, terminal reports, the orphan reconciliation, abandoned state
   writers). Once the restart's admission pause closes, `spawn_steer`'s follow-up
   mode refuses (`shutting_down`), so no follow-up is accepted after the last
-  count. A sub-agent that has
-  started is cut, and the next start resumes it or tells its parent it was
+  count. Such a sub-agent is
+  cut, and the next start resumes it or tells its parent it was
   interrupted (`subagent_restart_resume`; the maintainer's ruling, "Restart no
   matter what"). The census lists a run's own
   `subagent:<id>` session as sub-agent work, not a chat turn

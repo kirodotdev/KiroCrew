@@ -12,7 +12,8 @@ Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_
 ``_crew_bridge_snapshots``, ``_loaded_capability_template``, ``_mcp_lag_dropped``,
 ``_mcp_mount_opened_at``,
 ``_mcp_mount_servers``, ``_mcp_pruned``, ``_mcp_pruned_names``, ``_mcp_pruned_omitted``,
-``_mcp_ref_scope``, ``_mcp_report_frame_floor``, ``_mcp_withheld``, ``_member_dispatch_mounted``,
+``_mcp_ref_scope``, ``_mcp_report_frame_floor``, ``_mcp_stub_lost``, ``_mcp_withheld``,
+``_member_dispatch_mounted``,
 ``_member_stub_allowlist``,
 ``_pending_oauth_requests``, ``_pi_mcp_handoff``, ``_pi_worker_stub_names``,
 ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_mcp_cache``, ``_session_mcp_excludes_local``,
@@ -24,7 +25,8 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_en
 ``_extra_env``, ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``, ``_mcp_json_names``,
 ``_mcp_notifications``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_spec_dropped``,
 ``_native_skill_projection``,
-``_pi_gate_nonce``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``, ``_session_key``,
+``_pi_gate_nonce``, ``_pi_mcp_refused``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``,
+``_session_key``,
 ``_spawn_work_dir``, ``_stub_session_token``, ``_work_dir``,
 ``member_context``.
 """
@@ -41,13 +43,18 @@ from typing import TYPE_CHECKING, Any, Collection
 from kiro_crew import acp_tool_gate
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
-from kiro_crew.acp.mcp_prune import prune_session_servers, record_pruned, seed_lag_dropped
+from kiro_crew.acp.mcp_prune import (
+    prune_session_servers,
+    record_pruned,
+    seed_lag_dropped,
+    stub_lost_dropped,
+)
 from kiro_crew.acp.mcp_ref_guard import (
     warn_remote_header_secret_refs,
     warn_unresolved_server_refs,
     warn_unset_env_placeholders,
 )
-from kiro_crew.acp.mcp_session_report import McpSessionReport
+from kiro_crew.acp.mcp_session_report import WITHHELD_TOOL_LIMIT, McpSessionReport
 from kiro_crew.acp.mcp_sign_in_probe import schedule_sign_in_probe
 from kiro_crew.acp.member_goal_mount import append_member_goal_server
 from kiro_crew.acp.pi_mcp_registration import discard_registration
@@ -315,9 +322,20 @@ def _pooled_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         if isinstance(element, dict)
     }
     pooled = self._pooled_broker_stubs()
+    # A member session or a crewmate's worker on a BROKER_ONLY host (pi) recorded its
+    # spec's ``tools`` allowlist beside its consumed spec; the stubs pass through it
+    # the way a mirror's do. Only instance fields are read here, and both this one
+    # and ``_pi_worker_stub_names`` are empty off pi, so kiro-cli's stubs return
+    # unchanged with no added lookup (H13).
+    allowlist = getattr(self, "_member_stub_allowlist", None)
     withheld: frozenset[str] = getattr(self, "_pi_worker_stub_names", frozenset())
     if withheld:
         lost = withheld - {str(s.get("name")) for s in pooled}
+        # Failed, not withheld, on the report: the next start may find the stub. Not
+        # one the allowlist would withhold anyway, which the array build records.
+        self._mcp_stub_lost = stub_lost_dropped(
+            {name for name in lost if allowlist is None or allowlist.grants(name)}
+        )
         if lost:
             logger.warning(
                 "worker session %s: no gateway stub for %s on this start, and its spec "
@@ -326,12 +344,6 @@ def _pooled_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
                 sorted(lost),
             )
     stubs = [s for s in pooled if s.get("name") not in mounted]
-    # A member session or a crewmate's worker on a BROKER_ONLY host (pi) recorded its
-    # spec's ``tools`` allowlist beside its consumed spec; the stubs pass through it
-    # the way a mirror's do. Only instance fields are read here, and both this one
-    # and ``_pi_worker_stub_names`` are empty off pi, so kiro-cli's stubs return
-    # unchanged with no added lookup (H13).
-    allowlist = getattr(self, "_member_stub_allowlist", None)
     if allowlist is None:
         return stubs
     kept = [s for s in stubs if allowlist.grants(str(s.get("name")))]
@@ -408,9 +420,10 @@ def _resolve_session_mcp_servers(self: AcpClient) -> list[dict[str, Any]]:
         stubbed = frozenset()
     stubbed = drop_crew_spec_side(stubbed, spec_side)
     # What this array leaves out of the spec, for the report (:meth:`_begin_session_report`):
-    # set only by the mirror arm below, so every other return records nothing.
+    # set by the mirror arm below and by pi's (:meth:`_mirrorless_member_mounts`).
     self._mcp_withheld = ()
     self._mcp_lag_dropped = ()
+    self._mcp_stub_lost = ()
     mirror = mirror_for(self.backend)
     if mirror is None:
         if self.backend == ACP_BACKEND_PI:
@@ -810,13 +823,25 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     out = members
     if records_zero_tools:
         mounted_spec = projection
+        withheld = projection.withheld
         if not (worker or is_member_session_key(self._session_key)):
             mounted_spec = projection._replace(
                 servers=[e for e in projection.servers if e.get("name") in CONTROL_PLANE_SERVERS]
             )
+            # Only the spec's control plane is this session's to be withheld.
+            withheld = tuple(w for w in withheld if w[0] in CONTROL_PLANE_SERVERS)
         out = self._broker_only_spec_mounts(mounted_spec) + members
         if self.backend in ACP_BACKENDS_CREW_OAUTH_BRIDGE:
             out = _with_crew_connections(self, projection, out)
+        # For the report (:meth:`_begin_session_report`): the array's own withholds, and
+        # each server withheld for a switched-off tool: by the spec mounts above, or, on
+        # a held session, as the pooled stub its spec entry gave way to (muted above).
+        carried = {e.get("name") for e in mounted_spec.servers}
+        if held_to_spec:
+            carried |= set(stubbed)
+        limited = [(name, WITHHELD_TOOL_LIMIT) for name in sorted(narrowed) if name in carried]
+        delivered = {e.get("name") for e in out}
+        self._mcp_withheld = tuple(w for w in (*withheld, *limited) if w[0] not in delivered)
     return out
 
 
@@ -1674,6 +1699,7 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
         *pruned,
         *getattr(self, "_mcp_spec_dropped", ()),
         *getattr(self, "_mcp_lag_dropped", ()),
+        *getattr(self, "_mcp_stub_lost", ()),
     )
     # Only a server the report admitted counts as configured for the ref guard:
     # a name the failed bucket refused must get no row anywhere.
@@ -1683,7 +1709,7 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     from kiro_crew.acp.runtime_session_setup import registry_record_waits
 
     self._mcp_report.record_withheld(
-        getattr(self, "_mcp_withheld", ()),
+        (*getattr(self, "_mcp_withheld", ()), *getattr(self, "_pi_mcp_refused", ())),
         wait_for_host=registry_record_waits(self.backend, getattr(self, "_session_key", None)),
     )
 

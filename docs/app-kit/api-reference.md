@@ -3001,6 +3001,49 @@ answer's status, or `pod.token` with the pod and the token's lifetime, never the
 credential. There is no MCP tool for it; an agent reaches a pod through your app's own
 tools or `kirocrew pod`.
 
+### Pull requests (`ctx.source`)
+
+Level 97. A pull request, and its checks, read through the dashboard's own provider
+cache, so your app never runs `gh` or `glab` for it and never holds a code site
+credential.
+Declare [`permissions.pullRequests`](manifest-reference.md) as `true`; the trust prompt
+and the CLI's install summary show it, an update that adds it waits for the owner's
+approval on your app's page, and `ctx.source` is `None` without it. Every call checks the
+declaration, the owner's approval and the owner's enable again. It is the Gateway's only:
+your backend SDK has no pull request name. Await it on the Gateway's event loop.
+
+```python
+async def pr_state(ctx, url):
+    source = getattr(ctx, "source", None)
+    if source is None:
+        return None  # an older host, or not declared
+    try:
+        pr = await source.pull_request(url)
+    except source.Refused as exc:
+        return {"refused": exc.code}  # e.g. "invalid_request": not a pull request URL
+    except source.Failed as exc:
+        return {"failed": exc.code}  # e.g. "source_busy": try again shortly
+    return pr.get("state")
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await pull_request(url, *, refresh=False)` | `dict` | The pull request at *url*, normalized as the dashboard's pull request card reads it: its state, draft flag, mergeability, branches, size, checks and review comments. The dashboard's cache may answer, up to 30 seconds old for an open pull request and longer for a closed or merged one; `refresh=True` reads it again. *refresh* must be a `bool` |
+| `await pull_request_checks(url)` | `list[dict]` | The checks of the pull request at *url*, read live from the lighter checks endpoint |
+
+*url* is an `https` pull request or merge request URL on GitHub, gitlab.com, or a GitHub
+Enterprise, GitLab, Bitbucket Server or Gerrit host the owner added. A refused call
+raises `ctx.source.Refused` (a `PermissionError`), with `code` `"invalid_request"` (not
+such a URL, an issue URL, a *url* that is not a `str` or a *refresh* that is not a
+`bool`), `"not_declared"`, `"not_approved"` or `"not_enabled"`. A read that was made but
+did not complete raises `ctx.source.Failed` (a `RuntimeError`) with `code`
+`"provider_error"` (the code site refused or failed; the message says why, redacted and
+at most 300 characters), `"source_busy"` (the Gateway is at its fetch ceiling: retry
+later) or `"redaction_unavailable"`. What you get back passes the Gateway's credential
+redaction first and is your own copy: changing it changes nothing the dashboard shows.
+Every call writes one Security Event Log row under your app, without the URL. There is
+no MCP tool for it.
+
 ### GitHub CLI (`ctx.github_cli`)
 
 Level 32. The Gateway runs `gh` for your app with the person's `gh` login, so your app
@@ -4580,6 +4623,10 @@ and level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend S
 names, which hides kiro-cli's own folders from a sandboxed child as well;
 and level 95 adds the page SDK's [`useDraftReport`](#drafts), and `ChatEmbed` reports
 its composer's draft;
+and level 96 adds the backend SDK's `redact_log_line`, the Gateway's own pass for
+one of your backend's log lines;
+and level 97 adds [`ctx.source`](#pull-requests-ctxsource) and `permissions.pullRequests`,
+a pull request and its checks read through the dashboard's own provider cache;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
@@ -4596,7 +4643,7 @@ dashboard's [`FileTree`](#file-tree).
 
 The host controls your backend's own Python may call when no `ctx` seam fits: a
 sensitive-path check, the file path gate, a no-follow read, an atomic write, an
-owner-only file, folder or database, outbound redaction, a credential or exfiltration-URL
+owner-only file, folder or database, outbound and log-line redaction, a credential or exfiltration-URL
 check on text you hold, an audit row, a sandboxed child process with its environment,
 hidden paths, output cap and git hook overrides, the sandbox tier the agent runs under,
 the cross-platform process, clock and lock helpers, the Windows sharing-violation
@@ -4730,6 +4777,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | Level 21. Renames `src` to `dst`, both relative to directory descriptors you opened (from `pin_parent`, say), and never replaces an existing `dst` (`FileExistsError`). Where the host or filesystem cannot do that atomically it raises `NotImplementedError`; `RENAME_NOREPLACE_AVAILABLE` is `False` on such a host (always on Windows). Never fall back to checking for `dst` and then renaming. |
 | `scrub_outbound(text)` | The same pass as [`ctx.scrub.outbound`](#content-scrubbing-ctxscrub), with the same rules: send only `.text`, and do not send when it raises. |
 | `redact_local_paths(text)` | Level 21. `(redacted, notes)`: `text` with every absolute host path (`/home/...`, `C:\...`, a UNC share) replaced by `[redacted-path]`, the pass the Gateway runs on an error before it reaches a browser. Each note counts one path's length and quotes none of it. It removes paths, not credentials, so text you send off the machine still goes through `scrub_outbound`. |
+| `redact_log_line(text)` | Level 96. `text` redacted the way the Gateway redacts its own log lines: credentials and exfiltration URLs are masked in full whatever the owner's redaction setting. Cut the result to length, never the input, so a cut cannot leave part of a credential. The pass is the installed platform policy, an edition's extra patterns included, or the public pass when none is installed; when the policy cannot be composed it returns `<withheld: redaction unavailable>` instead of raising. For log lines only: text you send off the machine goes through `scrub_outbound`. On an older Gateway, `getattr(sdk, "redact_log_line", None)` is `None`. |
 | `iter_fence_spans(text)` | Level 21. The `(start, end)` character spans of `text` inside fenced code blocks, delimiter lines included; a fence left open runs to the end. The Gateway's own fence rule, so you need no copy of it. |
 | `iter_credential_matches(text)` | Level 17. Each credential-shaped run in `text`, as `re.Match` objects on `text`, from the Gateway's own credential scan; `any(iter_credential_matches(text))` is the yes-or-no answer. It matches more than redaction masks (an AWS access key ID, say), so use it to refuse serving or uploading content, and `scrub_outbound` for text you send. |
 | `CREDENTIAL_PLACEHOLDER` | Level 17. The text the Gateway writes where it removed a credential (`"[REDACTED: credential]"` today). Write it where your app removes a credential itself, so the two read the same. |

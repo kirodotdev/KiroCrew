@@ -344,6 +344,9 @@ class AcpClient:
         # The servers of an array withheld whole because the worker's settings lag its
         # spec, recorded as failed by ``_begin_session_report``. Cleared with the array.
         self._mcp_lag_dropped: tuple[PrunedServer, ...] = ()
+        # The servers whose gateway stub a pi worker's start lacked, recorded as failed
+        # by ``_begin_session_report``: the next start looks the stub up again.
+        self._mcp_stub_lost: tuple[PrunedServer, ...] = ()
         # Tool ids the projection asks the harness itself to deny
         # (``SessionProjection.harness_deny_rules``), seeded by the opencode routing.
         self._session_harness_deny_rules: tuple[str, ...] = ()
@@ -386,6 +389,9 @@ class AcpClient:
         # Every server name that handoff carried (the member mounts AND the pooled
         # stubs), which is what a pi MCP tool title is spelled after.
         self._pi_mcp_server_names: tuple[str, ...] = ()
+        # ``(server, reason code)`` for each server that handoff left out while the
+        # wire array still names it, recorded by ``_begin_session_report``.
+        self._pi_mcp_refused: tuple[tuple[str, str], ...] = ()
         # Set by the MiMo Code launch once its routing is read back: a shell call
         # that completes without Crew having been asked about it stops the harness,
         # because that harness's own loopback listener can switch it to auto-allow

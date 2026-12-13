@@ -562,6 +562,7 @@ _DISCLOSED_PERMISSIONS = (
     "unattended",
     "slack",
     "pods",
+    "pullRequests",
 )
 
 

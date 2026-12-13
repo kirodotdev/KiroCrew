@@ -1233,6 +1233,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "gateway mints it and spends it on that one request.",
     ),
     (
+        "An app's pull request reads",
+        "apps/source_sdk.py",
+        "A pull request and its checks an app reads through `ctx.source`, and a failed "
+        "read's reason, on their way to the app (App Kit seam level 97). Core's own cache "
+        "answers; the result passes `redacted_value_for_app` as a new structure, and the "
+        "provider sign-in never leaves core.",
+    ),
+    (
         "An app's workflow runs",
         "apps/workflows_sdk.py",
         "The status, events and result of a Dynamic Workflow run an app started through "
