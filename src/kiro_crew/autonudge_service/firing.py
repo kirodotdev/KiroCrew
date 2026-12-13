@@ -66,6 +66,7 @@ from kiro_crew.autonudge_service.timers import (
     _current_task_or_none,
     _drained_bookkeeping,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics import monitor_loops as monitor_loop_metrics
 
 if TYPE_CHECKING:
@@ -861,7 +862,8 @@ async def _ledger_backoff(
 ) -> bool | None:
     """Keep a work-ledger patrol whose board has open items, *past* failed cycles over its bound.
 
-    ``None``: under the bound, or not such a patrol, so it stands down as before.
+    ``None``: under the bound, not such a patrol, or the runtime fabric off, so it stands
+    down as on main and reads or writes no paid record.
     ``True``: this wake is deferred by the loop's interval doubled per failure past the
     bound, at most :data:`_LEDGER_BACKOFF_MAX_SECS`, and the first deferral of a streak
     tells the person (event ``backing_off``). ``False``: this count already paid its
@@ -870,6 +872,8 @@ async def _ledger_backoff(
     *manual*: a person pressed Fire now. That tick fires (``False``) and pays this
     count's deferral, so the person's press is never the one that waits.
     """
+    if not runtime_fabric_on():
+        return None
     if past < 0 or svc._ledger_backoff_paid.get(loop.id) == past:
         return None if past < 0 else False
     watched = loop.active and svc._observes_work_ledger(loop)
@@ -1366,7 +1370,7 @@ async def fire_now(
         return None, SERVICE_SHUTTING_DOWN_MESSAGE, 503
     # A person's press is armed to run at once and its tick reads every report: a
     # worker's push must not replace it, which would drop the press and its exemptions.
-    if defer_if_firing and loop_id in self._manual_ticks:
+    if defer_if_firing and loop_id in self._manual_ticks and runtime_fabric_on():
         return loop, "", 200
     armed_in = _pushed_arm_delay(loop, delay, time.time())
     self._arm_timer(loop, delay=armed_in)

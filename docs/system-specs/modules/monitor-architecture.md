@@ -531,7 +531,8 @@ work-ledger watch with open items is extended at that wake and re-armed toward i
 unchanged deadline; one whose open items all wait on a person holds there, which
 moves its deadline one interval past the wake.
 
-A failing work-ledger patrol backs off instead of standing down. When `_timer`
+With the runtime fabric on, a failing work-ledger patrol backs off instead of standing
+down. When `_timer`
 finds five failed cycles in a row (`_CONSECUTIVE_FAILURE_STANDDOWN_AFTER`) on an
 active loop that observes a work ledger (`_observes_work_ledger`) whose board has an
 open item at that tick (`_ledger_has_open_items`), `_ledger_backoff` keeps the loop
@@ -552,7 +553,10 @@ so do a revival and a remove or replacement (`remove_sync`). The entry is in mem
 only: after a restart a streak still at or over the bound waits one more back-off at
 its next tick, without standing down. A loop without that watch, a board with no open
 item, a person's stop, the approval stall, the cycle cap and the runtime budget are
-unchanged. The start-failure stand-down does not back off.
+unchanged. The start-failure stand-down does not back off. With the runtime fabric off
+(`edition_locks.runtime_fabric_on`), `_ledger_backoff` answers before it reads or writes
+the entry, so the patrol stands down at the bound as on main, and a worker's push after
+a person's press re-arms the tick as on main instead of leaving the press armed.
 
 A prompt-path work-ledger watch is the one loop whose own bounds do not end it
 while its subject is live. When `_timer` finds the cycle cap or the runtime

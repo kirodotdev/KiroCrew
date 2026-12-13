@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 
 import pytest
 
@@ -669,7 +670,7 @@ async def test_a_cancel_during_the_committed_write_keeps_the_increment(svc, _nos
 
 
 @pytest.fixture
-def ledger_patrol(monkeypatch):
+def _watched_board(monkeypatch):
     """Every loop reads as a work-ledger watch; the board's open state is the test's."""
     from kiro_crew.autonudge_service import firing
 
@@ -677,6 +678,12 @@ def ledger_patrol(monkeypatch):
     monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, loop: True)
     monkeypatch.setattr(firing, "_ledger_has_open_items", lambda _key: board["open"])
     return board
+
+
+@pytest.fixture
+def ledger_patrol(_watched_board, runtime_fabric_on):
+    """:func:`_watched_board` with the runtime fabric on, the only place the patrol backs off."""
+    return _watched_board
 
 
 def _recorded(svc: AutoNudgeService) -> tuple[list[float], list[tuple[str, str]], list[NudgeLoop]]:
@@ -966,6 +973,56 @@ async def test_a_hundred_worker_pushes_after_a_persons_press_buy_no_more_cycles(
     after = [(await svc.fire_now(loop.id, defer_if_firing=True, delay=5.0))[1:] for _ in range(100)]
     assert after == [("loop is backing off after failed cycles", 409)] * 100
     assert len(fired) == 1
+    await _stop_and_drain(svc)
+
+
+# -- With the runtime fabric off the patrol stands down and takes pushes as main -----
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pressed", [False, True], ids=["tick", "fire-now"])
+async def test_off_a_watched_patrol_with_open_items_stands_down_as_main(
+    svc, _nosleep, _watched_board, caplog, pressed
+):
+    """No back-off, no notice, no paid record; a press buys no turn past the bound; and a
+    worker's push meets main's refusal, not the back-off's."""
+    loop = await _armed(svc)
+    svc._cancel_timer(loop.id)
+    delays, events, fired = _recorded(svc)
+    svc._loops[loop.id].consecutive_failed_cycles = 5
+    if pressed:
+        assert (await svc.fire_now(loop.id))[2] == 200
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.autonudge"):
+        await _tick(svc, loop)
+
+    assert svc._loops[loop.id].active is False
+    assert svc._loops[loop.id].stopped_reason == CONSECUTIVE_FAILURE_REASON
+    assert fired == [] and delays == ([0.0] if pressed else [])
+    assert [ev for ev, _id in events if ev in ("expired", "backing_off")] == ["expired"]
+    assert svc._ledger_backoff_paid == {}
+    stood_down = f"AutoNudge: loop {loop.id} stood down — 5 consecutive cycles failed"
+    assert [r.levelname for r in caplog.records if r.getMessage().startswith(stood_down)] == [
+        "WARNING"
+    ]
+    push = await svc.fire_now(loop.id, defer_if_firing=True, delay=5.0)
+    assert push[1:] == ("loop is not active", 409)
+    await _stop_and_drain(svc)
+
+
+@pytest.mark.asyncio
+async def test_off_a_worker_push_after_a_persons_press_re_arms_as_main(
+    svc, _nosleep, _watched_board
+):
+    loop = await _armed(svc)
+    svc._cancel_timer(loop.id)
+    delays, _events, _fired = _recorded(svc)
+
+    await svc.fire_now(loop.id)
+    push = await svc.fire_now(loop.id, defer_if_firing=True, delay=5.0)
+
+    assert push[1:] == ("", 200)
+    assert loop.id in svc._pushed_ticks and len(delays) == 2
     await _stop_and_drain(svc)
 
 
