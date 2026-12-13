@@ -23,6 +23,7 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures regist
 
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.handlers import work_ledger_conductor as conductor_routes
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Main's answer to a ``close`` carrying ``close_worker``.
 MAINS_CLOSE_WORKER = {
@@ -142,3 +143,40 @@ async def test_the_fabric_routes_are_unknown_paths_off(fabric):
             for headers in ({}, {"X-Internal-Secret": "x"}):
                 reply = await client.post(path, json={}, headers=headers)
                 assert (reply.status, await reply.text()) == expected, path
+
+
+#: Registers main's route table in a fresh interpreter and prints what the fabric
+#: added there: the watch handler's module, and the worker-seed startup hook.
+_FRESH_REGISTER = """
+import sys
+from aiohttp import web
+from kiro_crew.dashboard import server
+app = web.Application()
+server._register_mcp_routes(app)
+print("kiro_crew.dashboard.handlers.agent_ask_watch" in sys.modules)
+print(any(getattr(h, "__module__", "") == "kiro_crew.dashboard.quiet_workers" for h in app.on_startup))
+"""
+
+
+@pytest.mark.parametrize("on", [False, True], ids=["off", "on"])
+def test_route_registration_imports_and_hooks_no_fabric_work_off(on, tmp_path):
+    """Off, registering the table imports no fabric handler module and appends no
+    fabric startup hook: both are boot work main does not have."""
+    import os
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k != "KIROCREW_RUNTIME_FABRIC"}
+    env["KIROCREW_HOME"] = str(tmp_path)
+    if on:
+        env["KIROCREW_RUNTIME_FABRIC"] = "1"
+    res = subprocess.run(
+        [sys.executable, "-c", _FRESH_REGISTER],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.split() == [str(on), str(on)]
