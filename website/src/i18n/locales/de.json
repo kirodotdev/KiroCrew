@@ -8445,8 +8445,11 @@
       "high_risk": "Hohes Risiko: Dieser Cloud-Befehl kann nicht rückgängig gemacht werden. Einmal erlauben lässt nur diesen Aufruf zu.",
       "manage_link": "In den Einstellungen wählen, welche Cloud-Befehle zuerst nachfragen",
       "always_allow": "Immer erlauben",
-      "always_hint": "In keinem Chat mehr zu diesem Befehl fragen. Du kannst es in den Einstellungen wieder einschalten.",
-      "always_failed": "Dieser Befehl konnte nicht ausgeschaltet werden. Nichts wurde genehmigt."
+      "always_failed": "Diese Erlaubnis konnte nicht gespeichert werden. Nichts wurde genehmigt.",
+      "always_exact": "Jetzt ausführen und genau diesen Befehl immer erlauben",
+      "always_root": "Jetzt ausführen und diesen Befehl mit beliebigen Argumenten immer erlauben",
+      "always_rule": "Jetzt ausführen und alle diese Befehle immer erlauben",
+      "always_hint": "Du kannst jede Erlaubnis später in den Einstellungen entfernen."
     }
   },
   "hooks": {
@@ -18563,7 +18566,12 @@
           "all_off_body": "Diese {{number}} Befehle laufen dann in jedem Chat ohne Karte, auch im Normal- und Vertrauensmodus. Du kannst Zeilen hier einzeln oder mit Alle einschalten auf einmal wieder einschalten.",
           "cancel": "Abbrechen",
           "all_off_notice": "Alle ausgeschaltet: Diese Befehle laufen ohne Karte. Schalte unten eine Zeile wieder ein oder nutze Alle einschalten.",
-          "switch_label": "Erst fragen"
+          "switch_label": "Erst fragen",
+          "allows_title": "Von dir erlaubt",
+          "allow_exact": "Genau dieser Befehl",
+          "allow_root": "Beliebige Argumente",
+          "remove_allow": "Entfernen",
+          "remove_allow_label": "Erlaubnis für „{{command}}“ entfernen"
         }
       },
       "shortcutsPanel": {

@@ -7596,10 +7596,13 @@
     },
     "softConfirm": {
       "always_allow": "Her zaman izin ver",
-      "always_failed": "Bu komut kapatılamadı. Hiçbir şey onaylanmadı.",
-      "always_hint": "Bu komut hiçbir sohbette artık sorulmaz. Ayarlar'dan yeniden açabilirsiniz.",
+      "always_failed": "Bu izin kaydedilemedi. Hiçbir şey onaylanmadı.",
+      "always_hint": "Bir izni daha sonra Ayarlar'dan kaldırabilirsiniz.",
       "high_risk": "Yüksek risk: bu bulut komutu geri alınamaz. Bir kez izin ver seçeneği yalnızca bu çağrının çalışmasına izin verir.",
-      "manage_link": "Hangi bulut komutlarının önce soracağını Ayarlar'da seçin"
+      "manage_link": "Hangi bulut komutlarının önce soracağını Ayarlar'da seçin",
+      "always_exact": "Şimdi çalıştır, sonra bu komutun tam haline her zaman izin ver",
+      "always_root": "Şimdi çalıştır, sonra bu komuta her bağımsız değişkenle her zaman izin ver",
+      "always_rule": "Şimdi çalıştır, sonra tüm bu komutlara her zaman izin ver"
     },
     "startupModules": {
       "dismiss": "{{name}} için başlangıç bildirimini yeniden yüklemeye kadar kapat",
@@ -20255,7 +20258,12 @@
           "switch_label": "Önce sor",
           "turn_all_off": "Tümünü kapat",
           "turn_all_on": "Tümünü aç",
-          "write_failed": "Bu değişiklik kaydedilemedi."
+          "write_failed": "Bu değişiklik kaydedilemedi.",
+          "allows_title": "Sizin izin verdikleriniz",
+          "allow_exact": "Bu komutun tam hali",
+          "allow_root": "Her bağımsız değişken",
+          "remove_allow": "Kaldır",
+          "remove_allow_label": "“{{command}}” için izni kaldır"
         },
         "sort_patterns_a_z": "A'dan Z'ye sırala",
         "ssh_agent_allow": "SSH aracısına izin ver",

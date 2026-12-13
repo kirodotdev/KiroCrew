@@ -416,6 +416,7 @@ async def test_turn_all_off_writes_one_flag_and_turn_all_on_undoes_it(keystone: 
                 "soft_confirm_off_ids": [],
                 "soft_confirm_off_all": False,
                 "soft_confirm_on_ids": [],
+                "soft_confirm_allows": [],
             }
     outcomes = [
         (c.kwargs["operation"], c.kwargs["outcome"], c.kwargs["resources"])

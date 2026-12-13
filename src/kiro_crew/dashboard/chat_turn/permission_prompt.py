@@ -424,6 +424,25 @@ async def _on_permission_prompt(
         if "soft_confirm" in perm_meta and slot_is_owners(slot) and turn_is_owners(slot):
             # Always allow writes the owner's keystone: only the owner's own chat offers it.
             perm_meta["soft_confirm_always"] = "1"
+            from kiro_crew.security import soft_confirm as _soft_confirm
+
+            _tiers = await _soft_confirm.tier_labels(event)
+            if _tiers.pop("soft_confirm", "") != perm_meta["soft_confirm"]:
+                # The owner's choices moved between the two reads: no tier names
+                # a row other than the one this card holds.
+                _tiers = {}
+            _exact = _tiers.pop("soft_confirm_exact", "")
+            # The whole-rule and root tiers name the catalog's own words.
+            perm_meta.update(_tiers)
+            # The exact tier names this call's bytes, so it follows the command
+            # grant's own rule: none for a redacted command or one a gate refuses.
+            if (
+                _exact
+                and not event.tool_input_redacted
+                and _shown(_exact) == _exact
+                and not refuses(_exact, _shown)
+            ):
+                perm_meta["soft_confirm_exact"] = _exact
     # A decline known before the row exists is born into the row. Spec:
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
     if tool_approval_timeout_secs() <= 0:

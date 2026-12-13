@@ -188,6 +188,11 @@ const SECURITY_RULES: ReadonlyArray<{
     hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
   },
   {
+    file: 'denied',
+    key: 'soft_confirm_allows',
+    hint: () => i18nT('pages.settings.securityPanel.configPending.hint_soft_confirm'),
+  },
+  {
     file: 'computerUse',
     key: 'enabled',
     hint: c => c.after === true ? i18nT('pages.settings.securityPanel.configPending.hint_computer_use_on') : null,

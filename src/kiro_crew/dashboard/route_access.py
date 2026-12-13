@@ -66,6 +66,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "security.soft_confirm.toggle", UNSTABLE
     ),
     ("PATCH", "/api/security/soft-confirm-all"): RouteAccess("security.soft_confirm.all", UNSTABLE),
+    ("PATCH", "/api/security/soft-confirm-allows"): RouteAccess(
+        "security.soft_confirm.allow", UNSTABLE
+    ),
     # A pod's own gateway process on this gateway's unix socket, while the
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),

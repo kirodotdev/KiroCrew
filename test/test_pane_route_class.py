@@ -46,6 +46,8 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("GET", "/api/security/config-pending"),
         ("POST", "/api/security/config-pending/{leaf}/apply"),
         ("POST", "/api/security/config-pending/{leaf}/discard"),
+        # A narrower soft-confirm allow is the machine owner's own write.
+        ("PATCH", "/api/security/soft-confirm-allows"),
     }
 )
 
