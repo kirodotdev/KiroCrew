@@ -390,6 +390,22 @@ def _retire_then_record(lesson: str) -> dict[str, Any]:
     }
 
 
+def _retire_then_set(lesson: str) -> dict[str, Any]:
+    """A structured result that retires ``lesson``, then sets a fact in the same list."""
+    return {
+        "semantic": [
+            {"key": lesson, "delete": True},
+            {"key": "user.editor", "value": "emacs", "confidence": 0.9},
+        ]
+    }
+
+
+# What the pass writes after the retirement, where the lease is lost.
+_STOPPED_ON = pytest.mark.parametrize(
+    "then", [_retire_then_record, _retire_then_set], ids=["episode", "fact"]
+)
+
+
 def _hold_the_lease(world) -> Callable[..., object]:
     """Name "mine" as the span's lease holder; the returned call hands it to a peer."""
     from kiro_crew.history_consolidation import _LEASE_TOKEN
@@ -400,17 +416,18 @@ def _hold_the_lease(world) -> Callable[..., object]:
     )
 
 
-def test_a_job_that_loses_the_lease_after_retiring_a_lesson_still_reports_it(world) -> None:
+@_STOPPED_ON
+def test_a_job_that_loses_the_lease_after_retiring_a_lesson_still_reports_it(world, then) -> None:
     lesson = _retirable_lesson(world)
-    job = world.job("structured", {"result": _retire_then_record(lesson)}, lease_token="mine")
-    # The episode's embedding is the job's first: a peer takes the span over then.
+    job = world.job("structured", {"result": then(lesson)}, lease_token="mine")
+    # The next write's embedding is the job's first: a peer takes the span over then.
     gateway = _Gateway([job], on_embed=_hold_the_lease(world))
 
     _serve(gateway)
 
     (frame,) = _results(gateway)
     assert frame["kind"] == "lease_lost" and frame["committed"] is True
-    assert frame["lesson_changes"] == {"removed": 1}
+    assert frame.get("lesson_changes") == {"removed": 1}
     assert world.store.get_semantic(lesson) is None
 
 
@@ -749,7 +766,8 @@ def test_a_stopped_child_job_announces_what_it_retired_once(
     assert reran == ([1] if kind == "error" else [])
 
 
-def test_a_pass_here_that_loses_the_lease_after_retiring_a_lesson_announces_it(world) -> None:
+@_STOPPED_ON
+def test_a_pass_here_that_loses_the_lease_after_retiring_a_lesson_announces_it(world, then) -> None:
     from kiro_crew import lesson_events
     from kiro_crew.history_consolidation_span import _LeaseLostMidRun
 
@@ -767,7 +785,7 @@ def test_a_pass_here_that_loses_the_lease_after_retiring_a_lesson_announces_it(w
         with pytest.raises(_LeaseLostMidRun):
             offload.write_structured_memory(
                 _consolidator(world),
-                _retire_then_record(lesson),
+                then(lesson),
                 _KEY,
                 world.store,
                 commit_state=_RunCommitState(lease_token="mine"),
