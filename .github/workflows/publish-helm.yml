@@ -72,11 +72,12 @@ jobs:
 
       - name: Install Helm
         run: |
+          err() { printf '::%s::%s\n' error "$*"; }
           set -euo pipefail
           case "$(uname -m)" in
             x86_64) ARCH=amd64; SUM="$HELM_SHA256_AMD64" ;;
             aarch64) ARCH=arm64; SUM="$HELM_SHA256_ARM64" ;;
-            *) echo "::error::Unsupported runner architecture $(uname -m)"; exit 1 ;;
+            *) err "Unsupported runner architecture $(uname -m)"; exit 1 ;;
           esac
           TARBALL="helm-${HELM_VERSION}-linux-${ARCH}.tar.gz"
           curl --proto '=https' --tlsv1.2 -fsSL -o "$RUNNER_TEMP/$TARBALL" "https://get.helm.sh/$TARBALL"
@@ -91,13 +92,14 @@ jobs:
         env:
           REPOSITORY_OWNER: ${{ github.repository_owner }}
         run: |
+          err() { printf '::%s::%s\n' error "$*"; }
           set -euo pipefail
           # Owner lowercased: OCI references must be lowercase.
           OWNER="$(echo "$REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           NAME="$(helm show chart "$CHART_DIR" | awk '$1 == "name:" {print $2}')"
           VERSION="$(helm show chart "$CHART_DIR" | awk '$1 == "version:" {print $2}')"
           if ! [[ "$NAME" =~ ^[a-z0-9-]+$ ]] || ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Chart.yaml name '${NAME}' or version '${VERSION}' is not a plain name and X.Y.Z version."
+            err "Chart.yaml name '${NAME}' or version '${VERSION}' is not a plain name and X.Y.Z version."
             exit 1
           fi
           {
@@ -138,6 +140,7 @@ jobs:
           NAME: ${{ steps.chart.outputs.name }}
           VERSION: ${{ steps.chart.outputs.version }}
         run: |
+          err() { printf '::%s::%s\n' error "$*"; }
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/existing"
           set +e
@@ -147,7 +150,7 @@ jobs:
           if [ "$PULL_RC" -eq 0 ]; then
             DIGEST=$(echo "$PULL_OUT" | awk '$1 == "Digest:" {print $2}')
             if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-              echo "::error::helm pull found ${NAME}:${VERSION} but printed no manifest digest."
+              err "helm pull found ${NAME}:${VERSION} but printed no manifest digest."
               echo "$PULL_OUT"
               exit 1
             fi
@@ -158,7 +161,7 @@ jobs:
             echo "Chart version not published yet; packaging."
             echo "exists=false" >> "$GITHUB_OUTPUT"
           else
-            echo "::error::Could not determine whether ${NAME}:${VERSION} exists (not a clean not-found). Refusing to push. helm pull output follows."
+            err "Could not determine whether ${NAME}:${VERSION} exists (not a clean not-found). Refusing to push. helm pull output follows."
             echo "$PULL_OUT"
             exit 1
           fi
@@ -171,6 +174,7 @@ jobs:
           CHART: ${{ steps.chart.outputs.chart }}
           VERSION: ${{ steps.chart.outputs.version }}
         run: |
+          err() { printf '::%s::%s\n' error "$*"; }
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/dist"
           helm package "$CHART_DIR" --destination "$RUNNER_TEMP/dist"
@@ -180,13 +184,13 @@ jobs:
           # hiding helm's own error: print it on the failure path too.
           PUSH_OUT=$(helm push "$PACKAGE" "$REGISTRY" 2>&1) || {
             echo "$PUSH_OUT"
-            echo "::error::helm push failed."
+            err "helm push failed."
             exit 1
           }
           echo "$PUSH_OUT"
           DIGEST=$(echo "$PUSH_OUT" | awk '$1 == "Digest:" {print $2}')
           if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::helm push printed no manifest digest."
+            err "helm push printed no manifest digest."
             exit 1
           fi
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
@@ -198,6 +202,7 @@ jobs:
           EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
           PUSHED_DIGEST: ${{ steps.push.outputs.digest }}
         run: |
+          err() { printf '::%s::%s\n' error "$*"; }
           set -euo pipefail
           if [ "$EXISTS" = "true" ]; then
             DIGEST="$EXISTING_DIGEST"
@@ -205,7 +210,7 @@ jobs:
             DIGEST="$PUSHED_DIGEST"
           fi
           if [ -z "$DIGEST" ]; then
-            echo "::error::No digest resolved."; exit 1
+            err "No digest resolved."; exit 1
           fi
           echo "value=${DIGEST}" >> "$GITHUB_OUTPUT"
 
@@ -251,11 +256,12 @@ jobs:
           DIGEST: ${{ steps.digest.outputs.value }}
           REPOSITORY: ${{ github.repository }}
         run: |
+          err() { printf '::%s::%s\n' error "$*"; }
           set -euo pipefail
           if ! gh attestation verify "oci://${NAME}@${DIGEST}" \
               --repo "$REPOSITORY" \
               --signer-workflow "${REPOSITORY}/.github/workflows/publish-helm.yml"; then
-            echo "::error::${NAME}@${DIGEST} has no provenance from this repo's publish-helm workflow. Delete that version in the ghcr.io package settings and run again."
+            err "${NAME}@${DIGEST} has no provenance from this repo's publish-helm workflow. Delete that version in the ghcr.io package settings and run again."
             exit 1
           fi
           echo "Existing digest carries provenance from this workflow."
@@ -269,13 +275,14 @@ jobs:
           VERSION: ${{ steps.chart.outputs.version }}
           DIGEST: ${{ steps.digest.outputs.value }}
         run: |
+          err() { printf '::%s::%s\n' error "$*"; }
           set -euo pipefail
           helm registry logout ghcr.io || true
           docker logout ghcr.io || true
           ANON="$(mktemp -d)"
           export HELM_REGISTRY_CONFIG="$ANON/registry.json" DOCKER_CONFIG="$ANON/docker"
           if ! helm show chart "oci://${NAME}" --version "$VERSION" > "$ANON/chart.yaml" 2>&1; then
-            echo "::error::Anonymous pull of oci://${NAME} ${VERSION} FAILED: the GHCR package is not public. An org admin opens the package settings for 'charts/kiro-crew' (Danger Zone > Change visibility > Public) and runs this workflow again; nothing is pushed twice. The change is one-way: a public package cannot be made private again."
+            err "Anonymous pull of oci://${NAME} ${VERSION} FAILED: the GHCR package is not public. An org admin opens the package settings for 'charts/kiro-crew' (Danger Zone > Change visibility > Public) and runs this workflow again; nothing is pushed twice. The change is one-way: a public package cannot be made private again."
             cat "$ANON/chart.yaml"
             exit 1
           fi
@@ -289,7 +296,7 @@ jobs:
               "https://ghcr.io/v2/${REPO_PATH}/manifests/${VERSION}")
           ANON_DIGEST=$(tr -d '\r' <<< "$HEADERS" | awk 'tolower($1) == "docker-content-digest:" {print $2}')
           if [ "$ANON_DIGEST" != "$DIGEST" ]; then
-            echo "::error::Anonymous ${NAME}:${VERSION} resolves to '${ANON_DIGEST}', expected ${DIGEST}."
+            err "Anonymous ${NAME}:${VERSION} resolves to '${ANON_DIGEST}', expected ${DIGEST}."
             exit 1
           fi
           echo "Anonymous pull OK: ${NAME}:${VERSION}@${DIGEST}"
