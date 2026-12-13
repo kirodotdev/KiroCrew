@@ -285,6 +285,8 @@ def stored_specs(
     for path in sorted(directory.glob("*.json")):
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:  # another pass removed a finished batch
+            continue
         except (OSError, ValueError):
             logger.warning("batch dispatch: unreadable batch file %s", path)
             continue

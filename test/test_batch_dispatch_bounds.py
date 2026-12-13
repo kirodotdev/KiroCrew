@@ -165,3 +165,10 @@ def test_a_missing_value_is_refused_before_any_leaf_is_built(monkeypatch):
     acceptance = {"kind": "file", "a": "{{v}}" * 50, "z": "{{m}}"}
     _template, specs = batch.plan(_body([{"v": "a" * V}], acceptance=acceptance))
     assert specs == ["item 0: no value for {{m}}"]
+
+
+@pytest.mark.parametrize("title", [5, 1.5, True, ["a"], {"a": "{{x}}"}])
+def test_a_session_title_that_is_not_text_is_refused_whole(monkeypatch, title):
+    _never_built(monkeypatch)
+    with pytest.raises(batch.BatchError, match="session_title must be a string"):
+        batch.plan(_body([{"x": "1"}], session_title=title))

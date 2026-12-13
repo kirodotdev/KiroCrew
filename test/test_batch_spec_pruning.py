@@ -203,3 +203,27 @@ def test_two_reads_of_one_finished_batch_remove_it_once_and_warn_of_nothing(monk
         assert batch.stored_specs(wl.conductor_dir(CONDUCTOR), frozenset(ids)) == {}
     assert _files() == []
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_a_finished_batch_removed_before_this_read_warns_of_nothing(tmp_path, monkeypatch, caplog):
+    board = tmp_path / "board"
+    (board / batch.BATCH_DIR).mkdir(parents=True)
+    monkeypatch.setattr(Path, "glob", lambda self, pattern: iter([self / "b_gone.json"]))
+    with caplog.at_level(logging.WARNING, logger=batch.__name__):
+        assert batch.stored_specs(board) == {}
+    assert not caplog.records
+
+
+def test_a_batch_file_that_cannot_be_read_is_still_logged(tmp_path, caplog):
+    """A directory where a batch file should be, or a file that is not JSON, is a real
+    fault: it is logged, and the read goes on to the batches after it."""
+    board = tmp_path / "board"
+    directory = board / batch.BATCH_DIR
+    (directory / "b_0.json").mkdir(parents=True)
+    (directory / "b_1.json").write_text("{not json", encoding="utf-8")
+    batch.store_specs(board, "b_2", {}, {"it_0000beef": {"seed": "s"}})
+    with caplog.at_level(logging.WARNING, logger=batch.__name__):
+        assert set(batch.stored_specs(board)) == {"it_0000beef"}
+    assert [r.getMessage().split(" /")[0] for r in caplog.records] == [
+        "batch dispatch: unreadable batch file"
+    ] * 2
