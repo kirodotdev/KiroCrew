@@ -61,7 +61,6 @@
  1 dashboard/file_api/grep.py
  1 dashboard/guide_observe.py
  1 dashboard/handlers/agent_templates.py
- 1 dashboard/handlers/config_all_settings.py
  1 dashboard/handlers/connections.py
  1 dashboard/handlers/core.py
  2 dashboard/handlers/discover.py

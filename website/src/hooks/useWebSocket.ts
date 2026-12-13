@@ -342,6 +342,7 @@ export function useWebSocket() {
           case 'shared_crew.typing_lease':
           case 'shared_crew.memory_change':
           case 'shared_crew.people':
+          case 'shared_crew.kept_draft_refused':
             applySharedCrewFrame(queryClient, data)
             break
           case 'slots_diff':

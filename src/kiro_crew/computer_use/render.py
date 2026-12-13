@@ -28,6 +28,9 @@ from kiro_crew.computer_use.types import (
     FOCUS_NOTE,
     IMAGE_OMITTED_NOTES,
     NO_APPS_NOTE,
+    NO_CAPTURE_ROUTE_CUT_NOTE,
+    NO_CAPTURE_ROUTE_NOTE,
+    OMITTED_NO_CAPTURE_ROUTE,
     SCREENSHOT_NOTE,
     SCREENSHOT_SCALE_NOTE,
     SECURE_PLACEHOLDER,
@@ -313,11 +316,24 @@ def _render_image_note(snap: Snapshot) -> str:
     note is appended after redaction (see ``render_tree``), so every line it can
     produce must be one this module owns; an unrecognised code gets the generic
     failure note, because a stamp with no note is the silent omission again.
+
+    ``OMITTED_NO_CAPTURE_ROUTE`` comes first instead: on a session with no capture
+    route none runs whatever the window holds, so neither a password field nor a
+    larger tree budget is the reason, and naming one would send the model to close a
+    dialog or re-walk for a picture that never comes. Such a backend stamps the code
+    on every snapshot, asked for an image or not, so the note also takes the secure
+    note's place where that one shows with no image asked for (a refresh walk, or
+    ``screenshot: false``). After a cut-off walk the note leaves out that the tree is
+    complete (``NO_CAPTURE_ROUTE_CUT_NOTE``).
     """
+    requested = snap.walk_budget is None or snap.walk_budget.want_image
+    cut = snap.truncated or snap.depth_truncated
+    no_route = snap.image_omitted == OMITTED_NO_CAPTURE_ROUTE and not snap.image_path
+    if no_route and (requested or snap.has_secure):
+        return NO_CAPTURE_ROUTE_CUT_NOTE if cut else NO_CAPTURE_ROUTE_NOTE
     if snap.has_secure:
         return SECURE_WINDOW_NOTE
-    requested = snap.walk_budget is None or snap.walk_budget.want_image
-    if not snap.image_path and (snap.truncated or snap.depth_truncated) and requested:
+    if not snap.image_path and cut and requested:
         return TRUNCATED_WINDOW_NOTE
     if not snap.image_path:
         if snap.image_omitted and requested:

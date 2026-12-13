@@ -847,9 +847,9 @@ class TestFreshFolderCreateStaysOffTheExecutor:
         from kiro_crew.dashboard import chat_folders
 
         state = _make_state(tmp_path)
-        real_validate = chat_folders._validate_project_dir
+        real_validate = chat_folders._resolve_project_dir
         with patch.object(
-            chat_folders, "_validate_project_dir", MagicMock(side_effect=real_validate)
+            chat_folders, "_resolve_project_dir", MagicMock(side_effect=real_validate)
         ) as validate:
             async with TestClient(TestServer(_make_app(state))) as client:
                 resp = await client.post("/api/chat/slots", json={"folder_id": FOLDER_ID})
@@ -892,14 +892,14 @@ class TestFreshFolderCreateStaysOffTheExecutor:
             {"id": "child", "name": "Child", "parent_id": "root"},
             {"id": "plain", "name": "Plain"},
         ]
-        real_validate = cf._validate_project_dir
+        real_validate = cf._resolve_project_dir
         ran_on: list[int] = []
 
         def spy(raw: str) -> tuple[str, str | None]:
             ran_on.append(threading.get_ident())
             return real_validate(raw)
 
-        with patch.object(cf, "_validate_project_dir", spy):
+        with patch.object(cf, "_resolve_project_dir", spy):
             assert await cf.resolve_folder_project_dir_off_loop(folders, "plain") == ("", None)
             assert ran_on == [], "a project-less chain must not validate anything"
             resolved, error = await cf.resolve_folder_project_dir_off_loop(folders, "child")

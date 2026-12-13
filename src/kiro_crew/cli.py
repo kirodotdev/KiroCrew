@@ -1153,9 +1153,14 @@ def main() -> None:
 
         _learn(args)
     elif args.command == "trace":
-        from kiro_crew.tracing.render import trace_show
+        if args.trace_action == "list":
+            from kiro_crew.tracing.render import trace_list
 
-        trace_show(args)
+            trace_list(args)
+        else:
+            from kiro_crew.tracing.render import trace_show
+
+            trace_show(args)
     elif args.command == "skills":
         from kiro_crew.cli_skills import _skills
 

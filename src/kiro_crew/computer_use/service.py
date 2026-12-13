@@ -189,9 +189,17 @@ class ComputerUseService:
         has exactly one failure shape to render regardless of whether the driver
         returned ``ok=False`` or the platform has no driver at all.
         """
+        return self.list_apps_noted()[0]
+
+    def list_apps_noted(self) -> tuple[tuple[AppRef, ...], str]:
+        """:meth:`list_apps`, and the note the driver gave with it.
+
+        The note says the listing could not read every app in full, so an app it
+        leaves out may still be open; it is empty otherwise.
+        """
         result = self.backend.list_apps()
         self._require_ok(result)
-        return result.apps
+        return result.apps, result.text
 
     def resolve_app(self, query: str) -> AppRef:
         """Resolve *query* (display name or bundle id) to one application."""

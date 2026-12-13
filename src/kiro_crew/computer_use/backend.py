@@ -323,16 +323,19 @@ class ComputerUseBackend(abc.ABC):
         resolved, so a refusal here comes before any window list, tree walk, capture
         or input. It must never raise. A non-``None`` answer is the whole refusal,
         returned to the model as final prose, so it names no desktop content. The
-        default is no refusal. The native Windows driver answers it; the native Linux
-        driver and the upstream driver keep the default and refuse a session they
-        cannot drive inside each of their own calls, before they list a window.
+        default is no refusal. The native Windows and macOS drivers answer it; the
+        native Linux driver and the upstream driver keep the default and refuse a
+        session they cannot drive inside each of their own calls, before they list a
+        window.
         """
         return None
 
     #: True when the driver itself refuses a point another window owns, with an
-    #: occlusion-aware OS hit test (the native macOS and Windows drivers). Every
-    #: other backend is held by the service to :meth:`window_bounds`, and refused
-    #: when it reports none: the default is the fail-closed one.
+    #: occlusion-aware OS hit test (the native macOS and Windows drivers), or by
+    #: refusing every point (the native Linux driver on a Wayland session with no
+    #: X server). Every other backend is held by the service to
+    #: :meth:`window_bounds`, and refused when it reports none: the default is the
+    #: fail-closed one.
     confines_points_natively: bool = False
 
     #: The roles a coordinate ``auto`` click may press BY ELEMENT: the dispatcher
@@ -600,6 +603,7 @@ def run_launch(
     identity: "Callable[[str, str], LaunchIdentity] | None" = None,
     refuse_launched: "Callable[[AppRef], str | None] | None" = None,
     find_launched: "Callable[[LaunchIdentity], AppRef | None] | None" = None,
+    running_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
     window_timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS,
     window_poll_interval: float = LAUNCH_POLL_INTERVAL_SECS,
 ) -> DriverResult:
@@ -633,6 +637,11 @@ def run_launch(
     different argument: a real ``AppRef``, whose ``window_title`` is the only place a
     packaged app's name appears. See the comment at the call site for why that cannot be
     folded into the pre-spawn check.
+
+    *running_unread* is asked, when no window of the resolved identity was found
+    before the spawn, whether that identity runs in an app the window list could not
+    read in full. Its answer is the refusal: such an app may hold the window, so a
+    spawn would make the second copy the already-running check exists to prevent.
 
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.
@@ -701,6 +710,10 @@ def run_launch(
                 app=name, title=existing.window_title, tool=TOOL_GET_STATE
             ),
         )
+    if running_unread is not None:
+        refusal = running_unread(who)
+        if refusal:
+            return DriverResult(ok=False, text=refusal)
 
     try:
         spawn(target)

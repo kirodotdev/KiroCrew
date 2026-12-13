@@ -120,6 +120,7 @@
     "chatEmbed": {
       "chat_message": "Chat message",
       "connection_lost": "Lost connection to this chat. Showing its last update.",
+      "draft_hold_refused": "Too many drafts are open. App messages may arrive in this chat while you type.",
       "reconnect": "Reconnect",
       "send": "Send",
       "send_message": "Send message",
@@ -1338,6 +1339,10 @@
       "don_t_show_again": "Don't show again",
       "enable": "Enable",
       "mode_disabled_by_policy": "Disabled by your organization's security policy",
+      "trust_default_tip_body": "New chats you start from the dashboard can open in Trust, so you don't have to switch each one.",
+      "trust_default_tip_check_failed": "Couldn't check whether to show a tip about making Trust the default.",
+      "trust_default_tip_open": "Open setting",
+      "trust_default_tip_title": "Make Trust the default?",
       "yolo_mode_is_an_app_wide_setting": "YOLO mode is an app-wide setting"
     },
     "appstore": {
@@ -4660,6 +4665,7 @@
         "all_tabs": "List all tabs",
         "close_panel": "Close panel",
         "close_tab": "Close tab",
+        "load_failed": "The side panel couldn't load. Check the connection to the gateway, then try again.",
         "menu_git": "Git",
         "open_in_editor": "Open in Editor",
         "open_side_panel_tab": "Open side panel tab",
@@ -8277,6 +8283,7 @@
         "restart_action": "Restart driver",
         "verify_title": "Check that it works",
         "verify_body": "{{productName}} lists your windows, reads one window’s controls and takes one picture. The check does not click or type.",
+        "verify_body_native": "{{productName}} lists your windows, reads the controls of one window it may use and takes one picture, which is only measured and never kept. On a Wayland desktop it takes no picture. The check does not click or type.",
         "verify_action": "Run check",
         "verify_running": "Running the check…",
         "ready_title": "Computer Use is ready",

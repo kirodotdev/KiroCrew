@@ -300,5 +300,8 @@
  * Level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
  * names, which hides kiro-cli's own folders from the child as well; a page gains nothing
  * at that level.
+ * Level 95 adds `useDraftReport`: the page reports drafts it keeps for other sessions,
+ * with no idle lapse, so an app send with `hold_for_draft` waits; and `ChatEmbed`
+ * reports its own composer's draft the way the chat page does.
  */
-export const APP_SDK_LEVEL = 94
+export const APP_SDK_LEVEL = 95
