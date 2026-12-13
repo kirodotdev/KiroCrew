@@ -715,7 +715,17 @@ task, so the check, a staging build and the restart never overlap:
   same-version relaunch (`relaunched`) leaves the night open. Apart from that
   arm it never runs an installer, so the host step-up, a channel move, a source
   override and a policy-managed host keep the badge only.
-  A gateway the desktop app hosts is skipped (the app runs its own cycle).
+  A gateway the desktop app hosts is skipped (the app runs its own cycle). A
+  headless Windows desktop install (`_desktop_installs`: `headless_desktop_install`,
+  no policy provider, no `KIROCREW_CDN_BASE` override, `unattended_apply_allowed()`,
+  and `desktop_installer_update.local_checks`, the refusals `prepare` makes before
+  it reads the feed, so an all-users install under an account that is not an
+  administrator is never restarted for an update it cannot install)
+  takes the same arm and one restart for the version the check offers, unless the
+  desktop app runs from the install then (`desktop_app_running`): its next start
+  hands the signed installer to the silent helper (the boot hand-off below), which
+  installs it and starts the gateway again, and that start resumes the cut chats.
+  `overnight_update_applies` answers true there (decision entry of 2026-12-13).
 - guards: a version other than the running one; at most one restart a night and
   never a version that did not come in before (`overnight_update.json` in the
   data home; `settle_last_night` at the coordinator's first cycle marks a restart
@@ -1204,8 +1214,9 @@ take the hold in `cli.main` after argument parsing.
   well-formed sha512 and size. Versions order with `desktop_version_key`: a nightly
   keeps its whole stamp (two nightlies of one day order), an edition's build number
   (`1.2.3-4` or `1.2.3.4`) is a fourth release part, nightly < insider < release on
-  one core; the boot's "already reached" test uses the same order. `auto_update_effect` is `notify`: only a person's
-  Update arms it. Below a policy `min_version` the gateway's floor branch lights the
+  one core; the boot's "already reached" test uses the same order. `auto_update_effect` is `notify`, so
+  the scheduler stages nothing: a person's Update arms it, and so does the overnight
+  update (`update_overnight._desktop_installs`, decision entry of 2026-12-13). Below a policy `min_version` the gateway's floor branch lights the
   badge and logs a pointer to Update and `kirocrew update`, never the pip or wheel hint
   for the bundled interpreter. The boot apply, for an arm this version has not reached, stages
   and verifies the installer in `<data home>/desktop-update/` (feed sha512 and size,
