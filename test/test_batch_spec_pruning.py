@@ -1,0 +1,183 @@
+"""A batch's stored spec file is removed once every item it names is closed.
+
+The start pass after a restart and ``retry_unbound`` read every stored batch of a board,
+so a file nothing will start again is removed by that read. Only a closed item counts:
+a worker whose chat is deleted leaves its item open, and the next start reads its spec.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
+from test_batch_restart_real_writes import (  # noqa: F401 - the autouse fixtures ride along
+    CONDUCTOR,
+    _dispatch,
+    _Gateway,
+    _instant_pace,
+    _live_crew_log,
+    _restart,
+)
+
+from kiro_crew import shutdown_event
+from kiro_crew import work_ledger as wl
+from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.handlers import work_ledger as routes
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+
+def _files() -> list[Path]:
+    return sorted((wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR).glob("*.json"))
+
+
+def _items_of(path: Path) -> set[str]:
+    return set(json.loads(path.read_text(encoding="utf-8"))["items"])
+
+
+def _close(item_id: str) -> None:
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+
+
+def _retry_unbound(gateway: _Gateway) -> dict:
+    """``work_dispatch retry_unbound=true`` through the route, as the conductor."""
+    app = web.Application()
+    app["state"] = gateway.state
+    req = make_mocked_request(
+        "POST", "/api/work-ledger/dispatch", app=app, headers={"X-Session-Key": CONDUCTOR}
+    )
+    req["internal_auth"] = True
+    req.json = AsyncMock(return_value={"retry_unbound": True})  # type: ignore[method-assign]
+    shutdown_event.clear()
+    gateway.live_unit = "u-restart-lead"
+
+    async def run() -> web.Response:
+        resp = await routes.api_work_dispatch_batch(req)
+        await asyncio.gather(*list(batch._TASKS))
+        return resp
+
+    resp = asyncio.run(run())
+    assert resp.status == 200, resp.text
+    return json.loads(resp.text)
+
+
+def _two_batches(monkeypatch) -> tuple[_Gateway, list[str], list[str]]:
+    """Two batch calls, none started: the first of two items, the second of one."""
+    import test_batch_restart_real_writes as harness
+
+    gateway = _Gateway(monkeypatch)
+    first = _dispatch(gateway, 2)
+    # The conductor's crew log exists now; the second call opens no other.
+    monkeypatch.setattr(harness, "CrewLog", SimpleNamespace(create=lambda *a, **k: None))
+    both = _dispatch(gateway, 1)
+    return gateway, first, [i for i in both if i not in first]
+
+
+def test_the_restart_pass_removes_only_a_batch_whose_items_are_all_closed(monkeypatch):
+    gateway, first, second = _two_batches(monkeypatch)
+    assert len(_files()) == 2
+    for item_id in first:
+        _close(item_id)
+    assert _restart(gateway) == 1  # the open item still starts from its spec
+    assert [_items_of(path) for path in _files()] == [set(second)]
+
+
+def test_retry_unbound_removes_a_finished_batch_too(monkeypatch):
+    gateway, first, second = _two_batches(monkeypatch)
+    for item_id in first:
+        _close(item_id)
+    assert _retry_unbound(gateway)["retried"] == 1
+    assert [_items_of(path) for path in _files()] == [set(second)]
+
+
+def test_a_batch_with_one_open_item_is_kept_queued_or_not(monkeypatch):
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 2)
+    _close(ids[0])
+    batch.STARTS.add(CONDUCTOR, [ids[1]])  # a start already queued for the other
+    try:
+        assert _restart(gateway) == 0
+    finally:
+        batch.STARTS.done(CONDUCTOR, ids[1])
+    assert [_items_of(path) for path in _files()] == [set(ids)]
+
+
+def test_a_released_workers_item_keeps_its_spec_and_starts_again(monkeypatch):
+    """A bound item whose worker chat is deleted is open and unbound again: its spec is
+    read by the next start, so a bound item does not count as finished."""
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 2)
+    assert _restart(gateway) == 2
+    _close(ids[0])
+    assert _restart(gateway) == 0
+    assert len(_files()) == 1  # a bound item is not finished
+    worker = wl.read_work_item(CONDUCTOR, ids[1]).worker_session_key
+    wl.apply_local_release(CONDUCTOR, ids[1], worker_session_key=worker)
+    assert _restart(gateway) == 1
+    assert len(_files()) == 1
+
+
+def test_a_batch_whose_creates_all_failed_is_removed(monkeypatch):
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 1)
+    batch.store_specs(wl.conductor_dir(CONDUCTOR), "b_00000000", {}, {})
+    assert len(_files()) == 2
+    _restart(gateway)
+    assert [_items_of(path) for path in _files()] == [set(ids)]
+
+
+def test_a_file_that_cannot_be_removed_is_logged_and_the_pass_goes_on(monkeypatch, caplog):
+    gateway, first, second = _two_batches(monkeypatch)
+    for item_id in first:
+        _close(item_id)
+    real = Path.unlink
+
+    def _refused(self, *a, **k):
+        if self.parent.name == batch.BATCH_DIR:
+            raise PermissionError("read-only board")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", _refused)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.work_dispatch_batch"):
+        assert _restart(gateway) == 1
+    assert len(_files()) == 2
+    assert any("could not remove finished batch" in r.getMessage() for r in caplog.records)
+
+
+def test_a_retry_for_an_item_whose_file_is_gone_starts_nothing(monkeypatch):
+    """The answer an item with no stored spec gets today: it is not started."""
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 1)
+    for path in _files():
+        path.unlink()
+    assert _retry_unbound(gateway)["retried"] == 0
+    item = wl.read_work_item(CONDUCTOR, ids[0])
+    assert item.state == "open" and not item.worker_session_key
+
+
+def test_a_removed_batch_gives_no_specs_to_the_read_that_removed_it(monkeypatch):
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 1)
+    board = wl.conductor_dir(CONDUCTOR)
+    assert set(batch.stored_specs(board, frozenset())) == set(ids)
+    assert batch.stored_specs(board, frozenset(ids)) == {}
+    assert _files() == []
+
+
+def test_a_batch_stored_ahead_of_its_creates_is_kept(monkeypatch):
+    """A second batch call stores its specs before it creates the items: a pass between
+    the two reads ids it has no item for, and keeps the file."""
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 1)
+    _close(ids[0])
+    ahead = {"it_0000abcd": {"title": "t", "acceptance": {}, "seed": "s"}}
+    batch.store_specs(wl.conductor_dir(CONDUCTOR), "b_0000abcd", {}, ahead)
+    assert _restart(gateway) == 0
+    assert [_items_of(path) for path in _files()] == [set(ahead)]

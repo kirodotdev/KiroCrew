@@ -213,6 +213,8 @@ A start that fails is written on its item: a failed open or bind as a decision
 naming the step and the error (the item stays open with no worker), a failed
 seed as a `blocked` report on the bound item. `retry_unbound=true` starts again
 every open item of an earlier batch that has no worker and no start queued.
+A batch's stored specs are removed by that read, and by the start pass after a
+restart, once every item of the batch is closed.
 The tool gate refuses a call whose arguments name 256 paths or more (every
 `path`, `file_path`, `filePath` or `targetFile` value at any depth, the
 acceptance template's included), so the `items` description states that bound

@@ -793,8 +793,10 @@ async def retry_unbound_as(
 
     write, bind = _batch_writers(state, key, attested_caller)
     board = work_ledger.conductor_dir(key)
-    stored = await asyncio.to_thread(batch.stored_specs, board)
     items = await asyncio.to_thread(work_ledger.list_work_items, key)
+    # Read after the items: a batch whose items are all closed is removed by this read.
+    closed = frozenset(item.item_id for item in items if item.is_terminal)
+    stored = await asyncio.to_thread(batch.stored_specs, board, closed)
     starts = await asyncio.to_thread(batch.start_counts, board) if max_starts else {}
     # Read after the last await and added before the next, so two choosers running
     # together never both queue one item.

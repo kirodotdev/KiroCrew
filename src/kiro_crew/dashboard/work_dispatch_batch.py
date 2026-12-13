@@ -269,9 +269,13 @@ def store_specs(
     replace_with_retry(tmp, path)
 
 
-def stored_specs(board: Path) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
+def stored_specs(
+    board: Path, closed: frozenset[str] = frozenset()
+) -> dict[str, tuple[dict[str, Any], dict[str, Any]]]:
     """Every stored item spec of the batches under *board* (the conductor's ledger
-    directory): ``{item_id: (session, spec)}``. BLOCKING."""
+    directory): ``{item_id: (session, spec)}``. BLOCKING. A batch whose every item is
+    in *closed* is removed instead: nothing starts a closed item, while a bound one can
+    start again once its worker is released, and an id not yet created may be next."""
     found: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
     directory = board / BATCH_DIR
     if not directory.is_dir():
@@ -283,6 +287,12 @@ def stored_specs(board: Path) -> dict[str, tuple[dict[str, Any], dict[str, Any]]
             logger.warning("batch dispatch: unreadable batch file %s", path)
             continue
         session = payload.get("session") or {}
+        if set(payload.get("items") or {}) <= closed:
+            try:
+                path.unlink()
+            except OSError:
+                logger.warning("batch dispatch: could not remove finished batch %s", path)
+            continue
         for item_id, spec in (payload.get("items") or {}).items():
             found[str(item_id)] = (session, spec)
     return found
