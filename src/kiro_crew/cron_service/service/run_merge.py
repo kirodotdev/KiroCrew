@@ -237,16 +237,22 @@ def _save_held_run_records_locked(self: CronService) -> None:
 
 
 def _flush_held_run_records(self: CronService) -> None:
-    """Persist the held run records for :meth:`stop`. WORKER-THREAD ONLY.
+    """Persist held run records and deferred removals for :meth:`stop`. WORKER-THREAD ONLY.
 
+    The tick's locked work (:meth:`_tick_scan_locked`), which a cancelled timer skips.
     Best-effort: a store still contended or unwritable leaves them unsaved.
     """
+    drained: list[str] = []
     try:
         with self._file_lock():
             self._sync()
+            drained = self._drain_pending_removals_locked()
             self._save_held_run_records_locked()
     except (CronStoreBusy, OSError, CronStoreMigrationError) as exc:
         logger.warning("Cron: held run records not saved at stop: %s", exc)
+    # Post-lock, as the tick's audit is (see audit_one_shot_removal).
+    for jid in drained:
+        self.audit_one_shot_removal(jid, "cron_deferred_drain")
 
 
 def _merge_job_result(self: CronService, job: CronJob) -> None:
