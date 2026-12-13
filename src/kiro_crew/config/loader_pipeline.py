@@ -1466,7 +1466,8 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
     raises: a failure is logged and the migration retries on a later load. Drops the
     validated-data cache when an adoption did not reach disk. An unloaded document
     has nothing to migrate and returns at once: a plain read of a never-set-up home
-    must not create config files.
+    must not create config files. Nor does a load with no ``config.json`` on disk
+    create one: it writes no pending migration, and a crew it seeds stays in memory.
     """
     if not doc.loaded:
         return
@@ -1605,6 +1606,12 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         if needs_migration and adoption_held():
             # ``kirocrew config defaults`` reviews the file as stored: any write
             # restamps it, and the old stamp is what an ``applies`` row reads.
+            persisted = False
+        elif needs_migration and not cfg._degraded_sections and not path.exists():
+            # No config.json on disk to write into, as after ``config set --local``
+            # on a fresh home. As for a never-set-up home, nothing pending is
+            # written: a crew seeded above stays in memory and a plain read creates
+            # no config.json.
             persisted = False
         elif needs_migration and not cfg._degraded_sections:
             persisted = _persist_config_migration(
