@@ -682,6 +682,19 @@ frame, so an app send with ``hold_for_draft`` waits until the page clears it or 
 socket closes. ``ChatEmbed`` also reports its composer's draft as the chat page does.
 It adds no backend SDK name and no permission.
 
+Level 96 adds the backend SDK's ``redact_log_line``: ``platform.context.redact_log_via_context``
+by reference, the pass the gateway runs on its own log lines, so an app's log line is
+masked in full whatever the owner's redaction setting, and is withheld rather than raised
+on when an installed context's policy cannot be composed. It adds no reach and no
+permission.
+
+Level 97 adds ``permissions.pullRequests`` (shown at install, held on an update that adds
+it) and ``ctx.source``, gateway-only (``apps/source_sdk.py``): ``pull_request(url, *,
+refresh=False)`` and ``pull_request_checks(url)``, a pull request and its checks read
+through core's own provider cache for a URL the app names, with the owner's sign-in kept
+in core. Each call is checked against the grant, answers a redacted copy and writes one
+audit row without the URL. It adds no backend SDK name.
+
 Level 98 adds two backend SDK names, neither gated, for a git call the caller runs in its
 own process rather than through ``run_sandboxed``: ``git_hook_disable_args_unsandboxed(cwd,
 *, env, git)``, the gateway's own hook listing (``git_config_hooks.config_hook_disable_args``,

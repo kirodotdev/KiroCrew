@@ -2,8 +2,8 @@
 
 An app backend that needs a host control with no ``ctx`` seam (a sensitive-path
 check, the file path gate, a no-follow read of a whole file or its first bytes or a
-no-follow copy of it into a private file, outbound
-and local-path redaction, a
+no-follow copy of it into a private file, outbound,
+log-line and local-path redaction, a
 credential or exfiltration-URL check on text it holds, an audit row, a sandboxed child
 and the environment, hidden paths and git hook overrides it runs with, a process or
 file-lock helper, a Windows sharing-violation retry, an owner-only lockdown or create,
@@ -42,7 +42,8 @@ release reaches the app with the wheel. Nothing here is a copy, and no name adds
 reach: a spawn is wrapped in the same OS sandbox and can only keep or tighten its
 tier, a read or a pinned copy refuses exactly what the private one refuses, the URL
 check only refuses (it opens no connection), the content checks only answer about
-text the caller already holds, a tool lookup or the executable check only stops a
+text the caller already holds, the log-line pass only masks text the caller already
+holds, a tool lookup or the executable check only stops a
 ``PATH``-planted binary, a provider CLI's search list only lists and its bus pin only sets
 one variable on an environment the caller builds,
 a verified download writes only into the app's own data directory, a retry or a
@@ -214,6 +215,7 @@ if TYPE_CHECKING:
     from kiro_crew.apps.backend_sdk.redaction import (  # noqa: F401
         ScrubResult,
         redact_local_paths,
+        redact_log_line,
         scrub_outbound,
     )
     from kiro_crew.apps.backend_sdk.sealed_record import (  # noqa: F401
@@ -367,6 +369,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "spawn_python": "python_spawn",
     "ScrubResult": "redaction",
     "redact_local_paths": "redaction",
+    "redact_log_line": "redaction",
     "scrub_outbound": "redaction",
     "INSTALL_SANDBOX_MODE": "spawn",
     "OutputLimitExceeded": "spawn",
@@ -516,6 +519,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "harness_permission_leaves": 89,
     "write_tier_home_paths": 89,
     "check_mcp_tool_arguments": 92,
+    "redact_log_line": 96,
     "git_hook_disable_args_unsandboxed": 98,
     "nested_repo_driver_reason_unsandboxed": 98,
 }

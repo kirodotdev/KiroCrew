@@ -9418,12 +9418,18 @@ under the name the gateway gave the app (§40).
 level 94 adds the keyword `hide_kiro_home` on the backend SDK's spawn names and
 `start_sandboxed_child`, beside `hide_data_home`, which adds kiro-cli's own folders to the
 roots that mask hides (§40).
+level 96 adds the backend SDK's `redact_log_line`, the gateway's own log-line pass
+(`platform.context.redact_log_via_context`) for an app's own log lines, run in full
+whatever the owner's redaction setting (§40).
+level 97 adds `permissions.pullRequests` and the gateway-only `ctx.source`: a pull request
+and its checks read through the dashboard's own provider cache, with the answer redacted
+for the app and the provider sign-in kept in core (§40).
 level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
 `nested_repo_driver_reason_unsandboxed`, the hook overrides and the nested-repository check
 for a git the caller runs in its own process, with every git they start run there (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75, 89 and 98, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each, levels 70, 71, 82, 93 and 94 one keyword each and level 92 one name and one audit writer method, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75, 89 and 98, and levels 48, 62, 68, 69, 77, 81, 87 and 96 have one name each, levels 70, 71, 82, 93 and 94 one keyword each and level 92 one name and one audit writer method, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -10845,8 +10851,8 @@ the swap judges them, so STAGE's re-check and the swap give one answer; and
 `hiddenSessions`, which grants nothing (§ 23a). The held-back check of E9 and the one of
 the swap carry the same families, `builtin_adoption_checks.ADOPTION_CARRIED_FAMILIES`:
 `agentTools` and `workflows`, each held to the copy's own declaration, and `members`,
-`unattended`, `slack` and `pods`, each flag held to the copy's and its approval read where
-it is used. E9 runs on the same verified tree just before the swap, so a tree E9 passes is
+`unattended`, `slack`, `pods` and `pullRequests`, each flag held to the copy's and its
+approval read where it is used. E9 runs on the same verified tree just before the swap, so a tree E9 passes is
 one the swap adopts. The swap stores only what the baseline's approval already covers
 (`_approved_grants_after_manifest_change`), so a carried entry stays unapproved until the
 owner approves it. `hostData` is not a carried family: of it, both read one answer,
@@ -12541,6 +12547,7 @@ that wants one helper does not pay for the security stack.
 | Pinned paths (level 21) | `open_file_no_reparse(path, *, nonblocking)`, `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | the `platform_compat` names of the same spelling (owners `platform_compat_links` and `platform_compat_files`), bound in `backend_sdk.pinned_leaf`; the flag is bound when that submodule is imported |
 | Redaction | `scrub_outbound(text)`, `ScrubResult` | `apps.scrub_sdk.ScrubSDK.outbound` (the `ctx.scrub` pass) |
 | Redaction (level 21) | `redact_local_paths(text)` | `security.redact_local_paths` (owner `security.redaction`) |
+| Redaction (level 96) | `redact_log_line(text)` | `platform.context.redact_log_via_context`, looked up on its module at each call, with nothing before or after it; the owner opens `redaction_switch.always_scan` itself |
 | Content checks (level 17) | `iter_credential_matches(text)`, `CREDENTIAL_PLACEHOLDER`, `contains_exfiltration_url(text)` | `security.iter_credential_matches`; `security.REDACTED_CREDENTIAL_TAG`, bound when `backend_sdk.content` is imported; `security.scan_exfiltration_urls`, answered as a bool |
 | Content checks (level 22) | `contains_credential_finding(text)`, `sanitize_json_values(value)` | `deploy.scan.scan_content` with `deploy.scan.is_credential_finding`, answered as a bool; `validation.sanitize_json_values` |
 | Audit | `audit_log(app_name=None)`; its `record_or_raise` (level 17) and `record_tool_invocation(tool, outcome, *, server, tool_kind, request_id, error, critical)` (level 92), which are `ctx.audit`'s too | `apps.audit_sdk.AuditSDK` (the `ctx.audit` writer); `record_or_raise` is `sel.log_api_access` with `critical=True`; `record_tool_invocation` is `sel.log_tool_invocation` with `session_key` `app:<name>`, `source` `mcp` and `downstream_service` `<name>:<server>`, only for a gateway-named writer |
@@ -12584,6 +12591,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
 | In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.READ_METHODS` (`"GET"`, `"HEAD"`) refused as `write_not_allowed` (reads only, no write switch), then `api_path`, a body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped; its answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `read_json.url`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
+| In-process context (level 97) | `await ctx.source.pull_request(url, *, refresh=False)`, `await ctx.source.pull_request_checks(url)`, `ctx.source.Refused`, `ctx.source.Failed` | `apps.source_sdk.AppSourceSDK`, gated by `pull_requests_grant.PULL_REQUESTS.refusal` (`permissions.pullRequests`) on every call, in a worker thread, after a *url* that is not a `str` or a *refresh* that is not a `bool` is refused; then `dashboard.source_providers.cache.fetch_pull_request` or `fetch_pull_request_checks`, looked up on the module at each call, whose `links.parse_source_url` and `_require_change_ref` refuse any URL that is not a pull request on an accepted host; the answer through `app_redaction.redacted_value_for_app`, a new structure; one `source.pull_request.read` or `source.pull_request.checks` row as `app:<name>` per call, with no URL |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
@@ -12680,6 +12688,23 @@ calls neither name through the SDK, only its own copies, so no use in the tree n
 22, but the tool refuses a lower level: the meetings row, re-pinned at `0.1.6`, carries
 `minAppSdkLevel` 22, which a host at this level always meets, until those copies are
 renamed or replaced by the SDK names.
+`redact_log_line` (level 96) is the gateway's own log-line pass,
+`platform.context.redact_log_via_context` by reference, for an app's own log lines.
+The owner runs the credential pass under `redaction_switch.always_scan`, so it does
+not stand down inside an output seam opened while the owner's redaction is off, and
+the app's clip, taken after it returns, only shortens text that is already masked.
+An app's log line reaches the dashboard's live log stream and the SEL, which stay
+redacted whatever the setting (the credential-redaction decision). It answers what
+the gateway's own lines answer in each state: the installed context's policy, the
+public baseline with none installed, and `LOG_WITHHELD_PLACEHOLDER` instead of a
+raise when an installed context's policy cannot be composed. Unlike
+`scrub_outbound` it resolves no context: the owner's no-context answer is the
+baseline, and a resolve would stat the policy files on every line. So a spawned
+backend that has not yet called a resolving name logs through the baseline, the
+residual the owner's docstring names for `gatewayd`. It is not an egress pass:
+`scrub_outbound` stays the one way text leaves. It has a new spelling because
+pinned trees already name `redact_log_via_context`, which the pin tool counts as a
+whole word (§33).
 The owner-only and lock-file helpers (level 22) act in the caller's process on paths the
 caller names, so they only decide how a file the app could create anyway is born:
 `mkdirs_owner_only` makes every missing directory `0700`, `owner_only_opener_for`
@@ -13851,6 +13876,7 @@ Level 92 adds `check_mcp_tool_arguments`, and `record_tool_invocation` on the au
 (`audit_sdk.METHOD_LEVELS`).
 Level 94 adds the keyword `hide_kiro_home` on the four spawn names and
 `start_sandboxed_child` (`_KEYWORD_LEVELS`) and no backend SDK name.
+Level 96 adds `redact_log_line`.
 Level 98 adds `git_hook_disable_args_unsandboxed` and `nested_repo_driver_reason_unsandboxed`.
 A host from level 7
 to 13 has the
@@ -14396,6 +14422,68 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
 
 Pinned by `test/test_app_pods_sdk.py` and `website/src/test/TrustAppModalPods.test.tsx`.
 
+**Pull request reads in the gateway** (level 97, #26967). An app that tracks the pull
+requests its work opens needs the same normalized read the dashboard's pull request card
+shows: state, mergeability, branches, size, checks and review comments, for GitHub,
+GitLab, Bitbucket Server, Gerrit and any registered provider. Before this seam the one
+app that needed it imported `kiro_crew.dashboard.handlers.source_providers` by private
+name, and a read of its own through `gh` or `glab` would be a second copy of the provider
+logic and the cache. So `ctx.source` (`apps/source_sdk.py`) calls core's own read for an
+app that declares `permissions.pullRequests`:
+
+* *Declared.* `permissions.pullRequests` is the literal `true`, a staged flag grant
+  (`apps/pull_requests_grant.py`, family `pullRequests`, entry `read`, row key
+  `pullRequestsGrant`), registered explicit-only, so a stored set from before it approves
+  none of it. `ctx.source` is `None` without the declaration; declared but not approved
+  or not enabled, the object is there and every call is refused.
+* *Shown at install.* The trust prompt's `trust-pull-requests` box, the CLI's install
+  summary line `Pull requests:`, the store's disclosure (`_DISCLOSED_PERMISSIONS`) and,
+  for an update that adds it, the held-back line on the app's page
+  (`grants_reconsent_pull_requests`), approved with the rest by
+  `grantsConsent.pullRequests`. An update that adds it is a widening
+  (`update_consent._BOOL_FIELDS`), and an adopted copy may declare it only where the wheel
+  copy does (`builtin_adoption_checks.widening_refusal`), with its approval carried as the
+  other flags' is (`ADOPTION_CARRIED_FAMILIES`).
+* *Checked on every call.* A *url* that is not a `str` or a *refresh* that is not a
+  `bool` is refused as `invalid_request`. Then `FlagGrant.refusal` is read in a worker
+  thread: the live manifest must declare it (`not_declared`), the approved set must hold
+  it (`not_approved`) and the owner's enable must stand, read from the sealed marker
+  (`not_enabled`), before anything is read.
+* *One read.* The call is `cache.fetch_pull_request(url, refresh=refresh)` or
+  `cache.fetch_pull_request_checks(url)` itself, looked up on the module when the call
+  runs, so the URL check, the lifetimes (30 seconds for an open pull request, longer for
+  a closed or merged one), revalidation, coalescing and the capacity ceiling are the
+  dashboard's own. A URL that is not a pull request on a host the parser accepts, an
+  issue URL included, is refused (`invalid_request`) before any provider is asked. A
+  provider's refusal or failure is `ctx.source.Failed` with `provider_error` and the
+  provider's message through the app pass, cut at 300 characters, and the capacity
+  ceiling is `source_busy`; the remedy fields the dashboard shows the owner (the login
+  command, the secret name) are not passed on.
+* *Redacted for an app.* The answer passes `app_redaction.redacted_value_for_app`, every
+  string through `redacted_for_app`, whatever the owner's redaction setting: the cache
+  is shared, and an entry the owner's own request filled may hold text the owner chose to
+  see unmasked. It comes back as a new structure, so the app can change it without
+  changing the cache. A host that cannot run the pass hands back nothing
+  (`redaction_unavailable`).
+* *Audited.* One Security Event Log row per call, caller `app:<name>`, source
+  `app_context`, under the route's own operation names (`source.pull_request.read`,
+  `source.pull_request.checks`) and outcome words (`completed`, `denied` with the grant's
+  refusal code, `failed` with `invalid_request`, `provider_error`, `capacity_exhausted`,
+  `request_cancelled` or `redaction_unavailable`), with no `resources`: never the URL, its
+  host or its repository. An `invalid_request` is written `failed` because the route
+  writes the same input that way, though the app gets `ctx.source.Refused` for it. A fill that starts a provider CLI still writes core's own `provider_cli`
+  tool row.
+* *Not the route.* `/api/source/pull-request` still refuses an app token
+  (`source_providers._authorize_owner_request`), so §18g's account of Code Review Sage's
+  `permissions.api` entry holds as written: that entry reaches nothing in an app's
+  backend. The read here is held to `permissions.pullRequests` alone.
+* *Gateway-only.* The backend SDK names nothing of it, and a spawned backend has no
+  context. It adds no route, no write and, being a context seam and not an LLM-facing
+  command, no MCP tool ([mcp](../../architecture/mcp.md), "The MCP-first rule").
+
+Pinned by `test/test_app_source_sdk.py` and
+`website/src/test/TrustAppModalPullRequests.test.tsx`.
+
 **Not in it yet.** The names the apps reach that this package does not cover stay
 private and keep their `_host.py` gap: chat slot and auto-nudge internals (they belong
 to the app-owned chat slot seam of ruling item 4),
@@ -14568,6 +14656,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
 `test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_mcp_arguments.py`,
+`test/test_app_backend_sdk_log_line.py`,
 `test/test_app_backend_sdk_prefix_and_executable.py`,
 `test/test_app_backend_sdk_stricter_tier.py`, `test/test_app_backend_sdk_write_gate_and_aws.py`,
 `test/test_app_backend_sdk_copy_nofollow.py`,

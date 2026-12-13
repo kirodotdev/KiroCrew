@@ -373,6 +373,7 @@ from kiro_crew.dashboard.slot_projection import summary_rows  # noqa: F401
 from kiro_crew.dashboard.state import (  # noqa: F401
     VALID_MEMORY_MODES,
     DashboardState,
+    _displaying_slot,
     append_and_surface,
     load_window_off_loop,
 )
