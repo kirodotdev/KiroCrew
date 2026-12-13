@@ -19,7 +19,7 @@ from typing import Any
 
 from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
-from kiro_crew.mcp_cleanup import purge_deleted_proxy_from_config
+from kiro_crew.mcp_cleanup import mcp_entry_names_launch, purge_deleted_proxy_from_config
 from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY, SOURCE_KEY
 from kiro_crew.mcp_utils import mcp_server_alias
 
@@ -53,6 +53,26 @@ def _norm_mcp_spec(spec: Any) -> Any:
 def _is_copy(spec: Any) -> bool:
     """True when *spec* carries :data:`~kiro_crew.mcp_provenance.COPIED_KEY`."""
     return isinstance(spec, dict) and spec.get(COPIED_KEY) is True
+
+
+def stale_copy(
+    servers: Mapping[str, Any], alias: str, spec: Any, declared: Iterable[Mapping[str, Any]]
+) -> bool:
+    """Whether the mount under *alias* is a copy the one raw key rendering as it replaces.
+
+    Asked for a raw store key whose entry *spec* launches something other than what
+    that mount launches: its launch was edited. True only for Kiro Crew's own copy
+    (:func:`_is_copy`), so an entry the user wrote stays. And only when it is the one
+    mount in the alias family, with no ``-<n>`` sibling and no other raw key that
+    renders as *alias*: with either, which of them the copy stands for is not
+    recoverable. No source scope in *declared* may hold the *alias* key itself, as for
+    :func:`raw_tools_project_onto_alias`: even a stub there reconciled its own values
+    onto the mount. A *spec* that launches nothing replaces nothing.
+    """
+    if any(alias in scope for scope in declared) or not mcp_entry_names_launch(spec):
+        return False
+    family = [k for k in servers if _is_alias_family(mcp_server_alias(k), alias)]
+    return _is_copy(servers.get(alias)) and family == [alias]
 
 
 def raw_tools_project_onto_alias(

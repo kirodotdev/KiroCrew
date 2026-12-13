@@ -616,67 +616,62 @@ def _adopt_stale_alias_rendering(
     config: dict,
     declared: tuple[Mapping[str, Any], ...],
     store_names: Collection[str] = (),
-    edits: bool = False,
+    retired: list[str] | None = None,
 ) -> None:
     """Move the previous rebuild's rendering of a raw store key back under that key.
 
     A store entry keyed ``npm:@playwright/mcp`` is rendered as ``playwright-mcp``, so
     the next rebuild's store loop finds nothing under the raw key and adds a fresh
-    entry beside the old rendering. Once the two differ (the row was switched off, or
-    its launch was edited) key normalization keeps both: the old rendering still runs
-    and the new entry mounts as ``playwright-mcp-2``.
+    entry beside the old rendering. Once the two differ (the row was switched off)
+    key normalization keeps both, the new entry mounting as ``playwright-mcp-2``.
 
     Moved back, the rendering is merged with the store entry as a slash-free store
     key's rendering is, and normalization puts the result under the alias again. Only
     a rendering no other source claimed this pass (in *unclaimed*: no app and no scope
     global declares a server under the name), and only for the ONE store key of that
     alias: with two, which one the rendering came from is not recoverable, and a wrong
-    guess hands one server the other's ``autoApprove``. And only a rendering that is
-    this key's own. One that launches the store entry's server is (:func:`_same_launch`).
-    After an edit to the launch, so is Kiro Crew's own copy (``COPIED_KEY``) that is
-    the only mount in the alias family, and it takes the store entry's launch whole:
-    with *edits*, which the caller sets once every scope global was read (an unread
-    one may declare the alias) for a name that is not an edition's. A server the agent
-    spec alone declares under the alias carries no stamp, so it keeps its launch and
-    its grants. With a sibling or another raw key in the family the copy's owner is
-    not recoverable, so the edited entry mounts beside them.
+    guess hands one server the other's ``autoApprove``. And only when the rendering
+    launches the store entry's own server (:func:`_same_launch`): one the agent spec
+    alone declares under the alias is also unclaimed, and adopting it would overwrite
+    its only launch declaration and pass its grants to the store server.
+    A rendering that launches something else is never merged. When it is a stale copy
+    (:func:`mcp_aliases.stale_copy`: the store entry's launch was edited) it is removed
+    and named in *retired*, so the copy cleanup drops its refs and the store entry
+    mounts fresh. *retired* is passed only once every scope global was read.
 
-    The adopted entry is reconciled as a slash-free store key's previous rendering is
-    (docs/architecture/mcp.md, "A raw store key adopts its own rendering"). When no
-    source claimed the alias this pass (it is still in *stale*), the store is the only
-    source of ``timeout`` and ``disabled`` (:func:`_project_modifier_keys`): set from
-    the store entry and removed when it leaves them out, a ``timeout`` the agent spec
-    wrote on the alias included, because nothing records which of the two wrote it. A
-    scope entry under the alias claimed it, and the scope's own values stand. Then
-    ``disabledTools`` is decided by :func:`mcp_aliases.raw_tools_project_onto_alias`,
+    The adopted entry is reconciled as a slash-free store key's previous rendering is.
+    When no source claimed the alias this pass (it is still in *stale*), the store is
+    the only source of ``timeout`` and ``disabled`` (:func:`_project_modifier_keys`):
+    set from the store entry and removed when it leaves them out, a ``timeout`` the
+    agent spec wrote on the alias included, because nothing records which of the two
+    wrote it. A scope entry under the alias claimed it, and the scope's values stand.
+    Then ``disabledTools`` is decided by :func:`mcp_aliases.raw_tools_project_onto_alias`,
     the test :func:`reconcile_raw_key_tool_overrides` applies to a rendering that is
-    not adopted: when no scope in *declared* holds the alias and, past the launch and
-    ``disabled`` (the shared-server sync's to set and lift), the adopted entry equals
-    the store entry apart from that list, the list is the raw key's, and a store entry
-    without one clears it. An entry that differs in any other field (an ``autoApprove``
-    the agent spec wrote) keeps its list, and so does an alias a scope stub holds: the
-    stub a tool toggle leaves in the Kiro global claims nothing, so adoption still
-    runs, but that projection never touches an alias a scope holds.
+    not adopted: when no scope in *declared* holds the alias and, past the launch
+    (compared by :func:`_same_launch`) and ``disabled`` (the shared-server sync's),
+    the adopted entry equals the store entry apart from that list, the list is the raw
+    key's, and a store entry without one clears it. An entry that differs in any other
+    field (an ``autoApprove`` the agent spec wrote) keeps its list, and so does an
+    alias a scope stub holds (the stub claims nothing, so adoption still runs).
 
     An unclaimed collision sibling that is this store entry's own rendering (a copy
     of the base apart from the store-owned modifier keys, carrying exactly the
     modifiers the store entry declares: ``playwright-mcp-2``, a muted copy a spec can
-    hold beside the base) is a leftover of the same key and is dropped with the
-    adoption, so the server mounts once under the base name; its ``tools`` and
+    hold beside the base) is dropped with the adoption, and its ``tools`` and
     ``allowedTools`` refs in *config* move onto the base name by key normalization's
     own redirect (:func:`mcp_aliases.mcp_ref_owner`, :func:`mcp_aliases.rewrite_mcp_ref`).
     A sibling with its own grants, launch or modifiers, or one a store key names, stays.
     """
     alias = mcp_server_alias(name)
-    if alias == name or name in mcps or store_keys != [name] or not _declares_server(spec):
+    if alias == name or name in mcps or store_keys != [name]:
         return
     previous = mcps.get(alias)
-    same = isinstance(previous, dict) and _same_launch(previous, spec, server=alias)
-    family = [k for k in mcps if mcp_aliases._is_alias_family(mcp_server_alias(k), alias)]
-    edited = edits and not same and family == [alias] and mcp_aliases._is_copy(previous)
-    if alias in unclaimed and isinstance(previous, dict) and (same or edited):
+    if (
+        alias in unclaimed
+        and isinstance(previous, dict)
+        and _same_launch(previous, spec, server=alias)
+    ):
         modifiers = (*_SOURCE_OWNED_MCP_KEYS, *_DECLARATION_OWNED_MCP_KEYS)
-        launch = ("command", *_COMMAND_UNIT_KEYS, "url", "headers", "type")
 
         def _core(entry: dict) -> dict:
             norm = mcp_aliases._norm_mcp_spec(entry)
@@ -686,10 +681,12 @@ def _adopt_stale_alias_rendering(
             return {k: entry[k] for k in modifiers if k in entry}
 
         def _past_launch(entry: dict) -> dict:
-            # The launch was compared by _same_launch above, or is replaced by the store
-            # entry's. ``disabled`` is the shared-server sync's to set or lift from the
-            # scopes, so a mute on one side says nothing about who wrote the list.
-            return {k: v for k, v in entry.items() if k not in (*launch, "disabled")}
+            # The launch is compared by _same_launch above, in the form each side is
+            # written in (the rendering holds the resolved command). ``disabled`` is
+            # the shared-server sync's to set or lift from the scopes, so a mute on
+            # one side says nothing about who wrote the list.
+            launch = ("command", *_COMMAND_UNIT_KEYS, "url", "headers", "disabled")
+            return {k: v for k, v in entry.items() if k not in launch}
 
         # No source claimed the alias this pass, so the store is the only source of
         # its source-owned modifiers, as for a slash-free name only the store holds.
@@ -735,8 +732,6 @@ def _adopt_stale_alias_rendering(
         adopted = mcps.pop(alias)
         if user_owned:
             adopted.pop(COPIED_KEY, None)
-        if edited:  # The store's launch replaces the old one whole: none of its keys stay.
-            adopted = {k: v for k, v in adopted.items() if k not in launch}
         if store_owns_modifiers:
             # Passed without the launch, so only ``timeout`` and ``disabled`` are
             # projected; ``disabledTools`` follows the raw-key list rule below.
@@ -749,6 +744,10 @@ def _adopt_stale_alias_rendering(
         if projected and "disabledTools" not in spec:
             adopted.pop("disabledTools", None)
         mcps[name] = adopted
+    elif retired is not None and alias in unclaimed:
+        if mcp_aliases.stale_copy(mcps, alias, spec, declared):
+            retired.append(alias)
+            del mcps[alias]
 
 
 def merge_mcp_sources(config: dict) -> McpSources:
@@ -881,6 +880,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
     kirocrew_store = agent_mod._user_dir() / "mcp.json"
     kirocrew_mcp, store_answered = _load_scope(kirocrew_store)
     _store_keys_by_alias: dict[str, list[str]] = {}
+    _retired: list[str] = []  # stale copies the store loop removed; the cleanup drops their refs
     for _key in kirocrew_mcp:
         _store_keys_by_alias.setdefault(mcp_server_alias(_key), []).append(_key)
     for name, spec in kirocrew_mcp.items():
@@ -896,7 +896,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 unclaimed=_unclaimed,
                 store_keys=_store_keys_by_alias.get(mcp_server_alias(name)),
                 store_names=kirocrew_mcp,
-                edits=answered and name not in edition_names,
+                retired=_retired if answered and name not in edition_names else None,
                 config=config,
                 declared=(kirocrew_mcp, shared_mcp, extra_shared_mcp),
             )
@@ -964,7 +964,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
         aliases = {mcp_server_alias(name) for name in launched}
         slashed = {mcp_server_alias(name) for name in launched if "/" in name}
         servers = config.get("mcpServers", {})
-        removed: list[str] = []
+        removed = _retired
         for key in [
             k for k, e in servers.items() if isinstance(e, dict) and e.get(COPIED_KEY) is True
         ]:

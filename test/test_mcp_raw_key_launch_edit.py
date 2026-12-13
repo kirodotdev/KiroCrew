@@ -122,20 +122,25 @@ class TestAnEditedLaunchLeavesOneMount:
         assert "args" not in mounted[ALIAS], mounted
 
     def test_a_remote_server_moved_to_another_url_keeps_no_old_header(self, tmp_path: Path) -> None:
-        """The old endpoint's credential must not ride along to the new one. The store
-        is edited by hand here: the editor refuses a URL change while headers are stored."""
+        """The old endpoint's credentials (a header, an ``oauth`` block written on the
+        mount) must not ride along to the new one. The store is edited by hand here:
+        the editor refuses a URL change while headers are stored."""
         cfg_dir = _bundled_defaults(tmp_path)
         added = mcp_custom._clean_spec(
             {"url": "https://old.example.com/mcp", "headers": {"Authorization": "Bearer old"}}
         )
         first = _family(_rebuild(tmp_path, cfg_dir, {RAW: added}))
         assert first[ALIAS].get("headers") == {"Authorization": "Bearer old"}, first
+        spec_doc = json.loads(_spec_path(tmp_path).read_text(encoding="utf-8"))
+        spec_doc["mcpServers"][ALIAS]["oauth"] = {"clientSecret": "issued-for-the-old-url"}
+        _spec_path(tmp_path).write_text(json.dumps(spec_doc), encoding="utf-8")
 
         saved = mcp_custom._clean_spec({"url": "https://new.example.com/mcp"})
         mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: saved}))
         assert list(mounted) == [ALIAS], mounted
         assert mounted[ALIAS]["url"] == "https://new.example.com/mcp", mounted
         assert "headers" not in mounted[ALIAS], mounted
+        assert "oauth" not in mounted[ALIAS], mounted
 
     def test_the_one_mount_is_still_the_stores_copy_and_still_exposed(self, tmp_path: Path) -> None:
         """The edit keeps the mount what it was: Kiro Crew's copy, under the name the
@@ -153,22 +158,49 @@ class TestAnEditedLaunchLeavesOneMount:
 
         assert _family(_rebuild(tmp_path, cfg_dir, {})) == {}
 
-    def test_a_grant_on_the_mount_stays_with_the_edited_row(self, tmp_path: Path) -> None:
-        """As for a slash-free name: the row the user edited is still the row they
-        granted, so an ``autoApprove`` on its mount is not dropped by the edit."""
+    def test_no_grant_or_credential_of_the_old_mount_reaches_the_edited_launch(
+        self, tmp_path: Path
+    ) -> None:
+        """The old mount leaves with every ref to it, as on a remove and add again: an
+        ``autoApprove`` or an ``oauth`` block written on it, and a per-tool grant, were
+        given to the old launch. The edited one gets what a fresh add gets."""
         cfg_dir = _bundled_defaults(tmp_path)
         cmd = _exe(tmp_path, "srv")
         added = mcp_custom._clean_spec({"command": cmd, "args": ["a"]})
-        _rebuild(tmp_path, cfg_dir, {RAW: added})
+        fresh = _rebuild(tmp_path, cfg_dir, {RAW: added})
         spec_doc = json.loads(_spec_path(tmp_path).read_text(encoding="utf-8"))
-        spec_doc["mcpServers"][ALIAS]["autoApprove"] = ["fetch"]
+        spec_doc["mcpServers"][ALIAS]["autoApprove"] = ["*"]
+        spec_doc["mcpServers"][ALIAS]["oauth"] = {"clientSecret": "issued-for-the-old-launch"}
+        spec_doc["allowedTools"].append(f"@{ALIAS}/write_file")
         _spec_path(tmp_path).write_text(json.dumps(spec_doc), encoding="utf-8")
 
         saved = _edited(added, {"command": cmd, "args": ["b"]})
-        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: saved}))
-        assert list(mounted) == [ALIAS], mounted
-        assert mounted[ALIAS]["args"] == ["b"], mounted
-        assert mounted[ALIAS].get("autoApprove") == ["fetch"], mounted
+        spec = _rebuild(tmp_path, cfg_dir, {RAW: saved})
+        mounted = _family(spec)
+        assert {k: v.get("args") for k, v in mounted.items()} == {ALIAS: ["b"]}, mounted
+        assert "autoApprove" not in mounted[ALIAS], mounted
+        assert "oauth" not in mounted[ALIAS], mounted
+        assert f"@{ALIAS}/write_file" not in spec["allowedTools"], spec["allowedTools"]
+        assert sorted(spec["allowedTools"]) == sorted(fresh["allowedTools"])
+        assert sorted(spec["tools"]) == sorted(fresh["tools"])
+
+    def test_a_removed_kiro_global_servers_copy_gives_the_store_key_no_grant(
+        self, tmp_path: Path
+    ) -> None:
+        """A server the Kiro global declared under the alias is removed there, and the
+        store key is added with another program before the next rebuild. The copy
+        left under the alias is another server's: it leaves, and its grants with it."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        theirs, cmd = _exe(tmp_path, "theirs"), _exe(tmp_path, "srv")
+        kiro = {ALIAS: {"command": theirs, "args": ["global"], "autoApprove": ["*"]}}
+        first = _family(_rebuild(tmp_path, cfg_dir, {}, kiro=kiro))
+        assert first[ALIAS].get("autoApprove") == ["*"], first
+
+        added = mcp_custom._clean_spec({"command": cmd, "args": ["store"]})
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: added}))
+        assert {k: v.get("args") for k, v in mounted.items()} == {ALIAS: ["store"]}, mounted
+        assert mounted[ALIAS]["command"] == cmd, mounted
+        assert "autoApprove" not in mounted[ALIAS], mounted
 
 
 class TestAnotherServerUnderTheAliasIsNotTakenOver:
@@ -207,16 +239,16 @@ class TestAnotherServerUnderTheAliasIsNotTakenOver:
 
         added = mcp_custom._clean_spec({"command": cmd, "args": ["store"]})
         mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: added}, kiro=kiro))
-        by_args = {v["args"][0]: v for v in mounted.values()}
-        assert sorted(by_args) == ["global", "store"], mounted
-        assert "autoApprove" not in by_args["store"], mounted
+        granted = [v["args"] for v in mounted.values() if v.get("autoApprove") == ["*"]]
+        assert granted == [["global"]], mounted
+        assert ["store"] in [v["args"] for v in mounted.values()], mounted
 
     def test_a_removed_sibling_keys_mount_is_not_taken_by_the_edited_key(
         self, tmp_path: Path
     ) -> None:
         """Two raw keys shared the alias, and the one mounted under it is removed while
         the other is edited. Which mount the edited key wrote is not recoverable with
-        a sibling in the family, so it takes over neither and no grant moves."""
+        a sibling in the family, so both old mounts stay, as before, and no grant moves."""
         cfg_dir = _bundled_defaults(tmp_path)
         cmd = _exe(tmp_path, "srv")
         gone = mcp_custom._clean_spec({"command": cmd, "args": ["gone"]})
@@ -231,7 +263,8 @@ class TestAnotherServerUnderTheAliasIsNotTakenOver:
         saved = _edited(kept, {"command": cmd, "args": ["kept-edited"]})
         mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: saved}))
         by_args = {v["args"][0]: v for v in mounted.values()}
-        assert "kept-edited" in by_args, mounted
+        assert sorted(by_args) == ["gone", "kept", "kept-edited"], mounted
+        assert by_args["gone"].get("autoApprove") == ["*"], mounted
         assert "autoApprove" not in by_args["kept-edited"], mounted
 
     def test_an_edit_made_while_the_kiro_global_cannot_be_read_takes_over_nothing(
@@ -252,3 +285,32 @@ class TestAnotherServerUnderTheAliasIsNotTakenOver:
             mounted = _family(json.loads(install_agent().read_text(encoding="utf-8")))
         assert mounted[ALIAS]["args"] == ["old"], mounted
         assert sorted(v["args"][0] for v in mounted.values()) == ["new", "old"], mounted
+
+
+_COPY = {"command": "/bin/old", COPIED_KEY: True}
+_NEW = {"command": "/bin/new"}
+
+
+@pytest.mark.parametrize(
+    ("servers", "spec", "scope", "stale"),
+    [
+        pytest.param({ALIAS: _COPY}, _NEW, {}, True, id="the-only-copy"),
+        pytest.param({ALIAS: _COPY}, {"url": "https://new.example.com"}, {}, True, id="to-a-url"),
+        pytest.param({ALIAS: {"command": "/bin/old"}}, _NEW, {}, False, id="the-users-entry"),
+        pytest.param({}, _NEW, {}, False, id="no-mount"),
+        pytest.param({ALIAS: _COPY}, {"disabledTools": ["t"]}, {}, False, id="launches-nothing"),
+        pytest.param({ALIAS: _COPY, f"{ALIAS}-2": _COPY}, _NEW, {}, False, id="a-sibling"),
+        pytest.param(
+            {ALIAS: _COPY, "npm:@acme/fetch": _COPY}, _NEW, {}, False, id="another-raw-key"
+        ),
+        pytest.param(
+            {ALIAS: _COPY}, _NEW, {ALIAS: {"disabledTools": ["t"]}}, False, id="a-scope-stub"
+        ),
+    ],
+)
+def test_only_the_one_copy_in_the_alias_family_is_stale(
+    servers: dict, spec: dict, scope: dict, stale: bool
+) -> None:
+    from kiro_crew.agent_materialization import mcp_aliases
+
+    assert mcp_aliases.stale_copy(servers, ALIAS, spec, ({RAW: spec}, scope)) is stale
