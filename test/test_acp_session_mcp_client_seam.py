@@ -46,10 +46,14 @@ from kiro_crew.template_mcp_additions import INSTALLER_MERGED_TEMPLATES
 _RAW_SDK_FILTER = list(RAW_SDK_MESSAGE_FILTER)
 #: The ask rules every Crew seed carries for Claude Code's own scheduler tools.
 _SCHEDULER_ASKS = ("CronCreate", "CronDelete", "ScheduleWakeup")
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_ASKS, *_GATE_ASKS]
 #: The options of an ordinary claude session envelope: the scheduler ask rules alone.
 _SCHEDULER_ONLY_OPTIONS = {
     "settingsDelivery": "argv",
-    "settings": {"permissions": {"ask": list(_SCHEDULER_ASKS)}, "idleCompaction": False},
+    "settings": {"permissions": {"ask": list(_CREW_ASKS)}, "idleCompaction": False},
 }
 
 
@@ -429,7 +433,7 @@ class TestClientSeam:
         ask = client._claude_session_meta()["claudeCode"]["options"]["settings"]["permissions"][
             "ask"
         ]
-        assert ask == [*_SCHEDULER_ASKS, "Bash(git push:*)", "mcp__foo__write"]
+        assert ask == [*_CREW_ASKS, "Bash(git push:*)", "mcp__foo__write"]
 
     @pytest.mark.asyncio
     async def test_an_ask_rule_gained_before_the_first_prompt_stops_the_session(
@@ -727,16 +731,16 @@ class TestClientSeam:
         assert killed == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("mode", ["default", "plan", "acceptEdits", "dontAsk"])
+    @pytest.mark.parametrize("mode", ["default", "plan", "acceptEdits"])
     async def test_a_mode_that_still_asks_about_crew_tools_is_kept(
         self, tmp_path, agents_dir, monkeypatch, mode
     ):
         """An operator's stricter or narrower mode is never widened to ``default``.
 
         ``plan`` is read-only and ``acceptEdits`` approves only file edits; each
-        still asks the host about an MCP call. ``dontAsk`` refuses what is not
-        pre-approved, so it runs nothing ``default`` would not. Each is left
-        exactly as the session started it.
+        still asks the host about an MCP call. Each is left exactly as the session
+        started it. ``dontAsk`` would refuse the shell and edit asks every such
+        session carries, so it is moved (``test_claude_gate_ask_rules.py``).
         """
         client = self._excluded_client(tmp_path, agents_dir, {"permissions": {}})
         sent, killed = self._pin_harness(client, monkeypatch)
@@ -1402,8 +1406,7 @@ class TestClientSeam:
         permissions = options["settings"]["permissions"]
         assert "Read(./secrets/**)" in permissions["deny"]
         assert permissions["ask"] == [
-            *_SCHEDULER_ASKS,
-            "WebFetch",
+            *_CREW_ASKS,
             "Read",
             "Grep",
             "Glob",

@@ -37,7 +37,9 @@ from kiro_crew.acp.claude_settings_sources import (
 )
 from kiro_crew.acp.client_claude_file_asks import _prepare_claude_write_asks
 from kiro_crew.acp.client_claude_session import (
+    _CLAUDE_GATE_ASK_RULES,
     _CLAUDE_SCHEDULER_ASK_RULES,
+    _claude_carries_gate_asks,
     _prepare_claude_credential_asks,
 )
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
@@ -358,6 +360,10 @@ def _render_claude_settings_payload(self: ClaudeAcpClient) -> str:
     # Every seed also makes Claude's own scheduler tools ask, after the toolsSettings
     # rules so those keep their order.
     ask_rules.extend(rule for rule in _CLAUDE_SCHEDULER_ASK_RULES if rule not in ask_rules)
+    # Then the shell, file-write and web-fetch asks, so an allow rule or a mode in the
+    # user's or the project's Claude settings cannot run those calls past Crew's gate.
+    if _claude_carries_gate_asks(self):
+        ask_rules.extend(rule for rule in _CLAUDE_GATE_ASK_RULES if rule not in ask_rules)
     # And the credential-path asks, built off the loop as the seed starts
     # (_seed_session_settings): a file-tool call on one of those paths then reaches
     # the sensitive-path floor at Crew's gate in every permission mode.
