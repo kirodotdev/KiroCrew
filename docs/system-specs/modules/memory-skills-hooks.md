@@ -744,7 +744,13 @@ conflicts there still fails the pass.
 The other metadata entry points (`set_semantic`, `write_episodic`) keep the
 strict `normalize_metadata`, which refuses an unknown field and names it.
 Verified corrections compare their pre-extraction record revision in that
-transaction. Embeddings are deferred for
+transaction, and a revision that moved fails the span, so the retry extracts again
+from current memory. The exception is a live row that already holds the
+correction's value from this session's consolidation: one pass of a session runs
+at a time, under its lease, so only an earlier item of the same span wrote it.
+That copy is skipped whole ("Memory already holds this value"), so the earlier
+item's value and metadata stand and a correction the extraction names twice lands
+once. Embeddings are deferred for
 maintenance and cannot hold the write lock during provider inference. Before a
 retry calls a provider, a committed receipt recovers a lost transcript progress
 acknowledgement and leaves later appended messages pending.
