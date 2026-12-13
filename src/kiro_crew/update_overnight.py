@@ -14,8 +14,9 @@ What counts as waiting, one derivation per install route:
 - a version the edition's own restart path reaches
   (``GatewayLifecycleProvider.overnight_target``).
 
-Nothing here runs an installer, and the one arm it sets (``relaunch_first``)
-is taken back when its restart does not run, so every gate on those paths (the
+Nothing here runs an installer: the one arm it sets (``relaunch_first``) is
+installed by the next start's own boot apply, with that path's checks, and is
+taken back when its restart does not run. So every gate on those paths (the
 host step-up, a channel move, a source override, a policy that manages the host)
 is untouched: such installs only show the badge. A git checkout and a
 gateway the desktop app hosts are never restarted here.
@@ -33,7 +34,9 @@ next start too (``subagent_restart_resume``).
 A gateway a service or the launcher started through the stable link
 (``crew-venv-current``) cannot build beside itself, so its night arms the update
 (``relaunch_first``) and restarts once; the next start applies it before it serves
-anything (``update_boot_apply``).
+anything (``update_boot_apply``). A headless Windows desktop install does the
+same: its next start hands the signed installer to the silent helper, which
+installs it and starts the gateway again.
 
 At most one restart onto an update a night, recorded in ``overnight_update.json`` in the data
 home; a restart that came back on the old version marks that version, which this
@@ -258,12 +261,13 @@ def applies() -> bool:
 
     The Update overnight switch is usable wherever this is True, even when the
     core's own update effect only notifies: a managed venv that installs
-    unattended, or an edition whose own restart path does
+    unattended, a headless Windows desktop install (:func:`_desktop_installs`),
+    or an edition whose own restart path does
     (``GatewayLifecycleProvider.overnight_supported``). A git checkout, pip and
     pipx answer False.
     """
     try:
-        if _wheel_installs():
+        if _wheel_installs() or _desktop_installs():
             return True
     except Exception:
         # A route answer, not a page: an effect that cannot be derived only
@@ -411,6 +415,11 @@ def relaunch_first(running: str) -> str:
     update (``update_next_start``) and restarts once: the next start applies it
     before it serves or resumes anything (``update_boot_apply``), so the night
     cuts the running work once, not twice.
+
+    A headless Windows desktop install (:func:`_desktop_installs`) takes the
+    same arm and restart: its installer replaces the files the gateway runs
+    from, so the next start hands it to the silent helper, which installs it and
+    starts the gateway again.
     """
     from kiro_crew.dashboard.handlers.updates_verdict import _update_info
     from kiro_crew.platform import wheel_apply
@@ -418,6 +427,12 @@ def relaunch_first(running: str) -> str:
     version = str(_update_info.get("latest_version") or "")
     if not version or version == running or not _offered_now(version):
         return ""
+    if _desktop_installs():
+        # While the desktop app runs it owns the install, and the boot hand-off
+        # would only keep the arm waiting: a restart then brings nothing in.
+        from kiro_crew.platform.desktop_installer_update import desktop_app_running
+
+        return "" if desktop_app_running() else version
     if not _wheel_installs():
         return ""
     if not wheel_apply.relaunch_before_apply():
@@ -454,6 +469,33 @@ def _wheel_installs() -> bool:
     # Below the policy floor the effect is mandatory whatever `unattended_apply`
     # says, so the night still asks the policy before restarting onto it.
     return effect.effect == update_capability.AUTO_EFFECT_MANDATORY and unattended_apply_allowed()
+
+
+def _desktop_installs() -> bool:
+    """Whether the night may update this headless Windows desktop install. BLOCKING.
+
+    The Windows desktop bundle with no desktop app hosting its gateway and no
+    policy provider owning its updates, on the official update source (an
+    overridden one needs the host's own ``kirocrew update``), where the policy
+    allows unattended applies and the install's own checks pass
+    (``local_checks``: an all-users install under an account that is not an
+    administrator, for one, could never install it). Its next start verifies the
+    signed installer and runs it silently (``update_boot_apply``), the path a
+    person's restart takes.
+    """
+    import kiro_crew
+    from kiro_crew.platform import desktop_installer_update as desktop
+    from kiro_crew.platform.update_governance import unattended_apply_allowed
+    from kiro_crew.update_boot_apply import _headless_desktop
+
+    if not (_headless_desktop() and not desktop.source_overridden() and unattended_apply_allowed()):
+        return False
+    try:
+        desktop.local_checks(kiro_crew.__version__)
+    except desktop.DesktopUpdateError as exc:
+        logger.debug("overnight update: this desktop install cannot update unattended: %s", exc)
+        return False
+    return True
 
 
 def _census(state: Any) -> Any:
@@ -524,9 +566,10 @@ async def run_night(
     version = await asyncio.to_thread(waiting_version, running)
     record = await asyncio.to_thread(read_record)
     night = _night_key(deadline)
-    # A gateway that runs through the stable link cannot build beside itself
+    # A gateway that runs through the stable link cannot build beside itself, and
+    # a headless Windows desktop install cannot replace the files it runs from
     # (``relaunch_first``): its one restart arms the update, and the next start
-    # builds and execs it before it serves or resumes anything.
+    # installs it before it serves or resumes anything.
     relaunch = False
     target = version
     if not version:
@@ -557,8 +600,7 @@ async def run_night(
         return "refused"
     if relaunch:
         logger.warning(
-            "overnight update: restarting onto %s; this gateway runs through the stable "
-            "link, so the next start builds it before it serves",
+            "overnight update: restarting onto %s; the next start installs it before it serves",
             target,
         )
     else:
