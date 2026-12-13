@@ -336,7 +336,7 @@ class _PromptHooks:
     def __init__(self, printed: str) -> None:
         self.printed = printed
 
-    async def prompt_context(self, *, is_new: bool) -> list[str]:
+    async def prompt_context(self, *, is_new: bool, prompt_turn=None) -> list[str]:
         return [self.printed]
 
 

@@ -1049,10 +1049,15 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 _user_text if _hook_turn is not None else full_message,
                 turn=_compaction_replay.spec_hook_turn if _compaction_replay is not None else None,
             )
+            if _hook_turn is not None:
+                # One userPromptSubmit fire for the Hooks page's hooks and the spec's,
+                # as the transport path's shared turn does: a script that is both runs
+                # once. A replay's turn returns the context its first attempt recorded.
+                _hook_turn.prompt = _user_text
             full_message = await channel_spec_hooks.open_prompt(
-                _spec_hooks, full_message, is_new=is_new
+                _spec_hooks, full_message, is_new=is_new, saved=_hook_turn
             )
-        if _hook_turn is not None:
+        elif _hook_turn is not None:
             # The sender's own text, without the cancelled-turn preamble.
             full_message = await slack_script_hooks.prompt_with_hooks(
                 _hook_turn, _user_text, full_message

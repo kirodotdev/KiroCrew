@@ -473,3 +473,46 @@ def test_an_owner_dm_with_context_building_hands_the_spec_hook_the_senders_text(
     assert prompts == ["deploy staging"]
     # The backend still gets the built prompt.
     assert "[built context]" in provider.prompts[0]
+
+
+def test_a_script_that_is_a_saved_hook_and_a_spec_hook_runs_once_on_the_owners_dm(
+    tmp_path, runs, monkeypatch
+):
+    """docs/decisions/2026-11-28: one userPromptSubmit fire runs the Hooks page's hooks and
+    the spec's, so the same command registered both ways runs, and is injected, once."""
+    import kiro_crew.messaging.script_hooks as messaging_hooks
+    from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT, ScriptHook, ScriptHookStore
+
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+    saved = ScriptHookStore(load=False)
+    saved._path = tmp_path / "hooks.json"
+    saved._hooks = {
+        "p": ScriptHook(id="p", name="p", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command="prompt")
+    }
+    monkeypatch.setattr(hooks_mod, "get_global_hook_store", lambda: saved)
+    monkeypatch.setattr(messaging_hooks, "get_global_hook_store", lambda: saved)
+    hook_run = hooks_mod.run_script_hook
+
+    async def run(hook, context="", hook_event=None, **kwargs):
+        result = await hook_run(hook, context, hook_event, **kwargs)
+        if hook.command == "prompt":
+            # Ran to an exit with output, as a real run records it.
+            result.command, result.stdout = hook.command, "PROMPT-HOOK-OUTPUT"
+        return result
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", run)
+    provider = _KasProvider(str(tmp_path))
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(),
+            FakeSessionManager(provider),
+            "D1",
+            "run echo hi",
+            None,
+            "m1",
+            "U_OWNER",
+        )
+    )
+    assert runs.count("prompt") == 1
+    assert provider.prompts[0].count("PROMPT-HOOK-OUTPUT") == 1
