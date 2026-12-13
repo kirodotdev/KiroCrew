@@ -193,7 +193,7 @@ async def test_s1_replace_restores_the_stores_of_a_bot_only_the_overlay_names(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("own_config", "roster"), [(True, "added")])
+@pytest.mark.parametrize(("own_config", "roster"), [(True, "added"), (False, "imported")])
 async def test_s1_merge_restores_a_bot_only_the_overlay_names(
     homes, tmp_path, own_config, roster
 ) -> None:
