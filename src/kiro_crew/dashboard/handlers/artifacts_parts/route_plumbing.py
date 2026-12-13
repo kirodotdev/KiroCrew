@@ -190,6 +190,17 @@ def _notify_artifact_update(state: Any, slug: str, version: int, *, deleted: boo
         logger.debug("artifact_update broadcast failed for %s", slug, exc_info=True)
 
 
+def _notify_artifact_folders_changed(state: Any) -> None:
+    """Best-effort ``artifact_folders`` refresh: open windows re-read the folder
+    list and the library, which no per-artifact frame does for a folder that went.
+    Fire-and-forget, as :func:`_notify_artifact_update` is."""
+    try:
+        if state is not None:
+            state.push_refresh("artifact_folders")
+    except Exception:  # pragma: no cover — fire-and-forget by design
+        logger.debug("artifact_folders refresh failed", exc_info=True)
+
+
 async def _read_json_body(request: web.Request) -> dict[str, Any]:
     """Read a JSON object body, capped at ``_MAX_BODY_BYTES``; absent is ``{}``.
 

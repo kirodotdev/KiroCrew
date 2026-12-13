@@ -1,10 +1,11 @@
 """Every conductor writes the times a person reads in that person's own zone.
 
-The stamps a conductor reads are UTC: ``work_brief``, the work ledger, GitHub and
-the logs all write ``2026-12-02T01:16:00Z``. The one place the configured zone
-(``config.json`` ``timezone``, the zone ``cron_add`` uses) reaches a conductor is
-the ``[CURRENT DATE]`` line. With nothing tying the two together, conductors
-copied ``01:16Z`` straight into their replies. Each agent that conducts must be
+GitHub and CI run logs stamp UTC (``2026-12-02T01:16:00Z``); the work ledger
+stamps the gateway host's own clock with its offset (``2026-12-01T17:16:00-08:00``)
+and its wake times in UTC. The one place the configured zone (``config.json``
+``timezone``, the zone ``cron_add`` uses) reaches a conductor is the
+``[CURRENT DATE]`` line. With nothing tying the two together, conductors copied
+``01:16Z`` straight into their replies. Each agent that conducts must be
 told to convert, by the one shared rule ``_LEDGER_CONDUCTOR_RULES`` holds.
 """
 

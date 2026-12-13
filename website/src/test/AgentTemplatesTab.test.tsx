@@ -265,6 +265,26 @@ describe('AgentTemplatesTab roster', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/members?member=pr-bot')
   })
 
+  it('names the conductor-mode use before a delete and in the refusal', async () => {
+    mockApi.agentTemplates.mockResolvedValue({
+      templates: [row({ name: 'reviewer', filename: 'reviewer.json', used_by: [
+        { kind: 'conductor', id: 'crew_mode_agent', label: 'conductor mode' },
+      ] })],
+    })
+    renderTab()
+    await waitFor(() => expect(mockApi.agentDetail).toHaveBeenCalledWith('reviewer'))
+    expect(screen.getByText('Used by conductor mode')).toBeInTheDocument()
+    const items = await openMore()
+    fireEvent.click(items.find(i => i.textContent === 'Delete')!)
+    const dialog = await screen.findByRole('dialog', { name: /Can’t delete reviewer yet/ })
+    expect(mockApi.agentTemplateDelete).not.toHaveBeenCalled()
+    // The row names its kind and the config key that holds it; no Settings
+    // control edits that key, so there is no Open link to follow.
+    expect(within(dialog).getByText('Conductor mode agent')).toBeInTheDocument()
+    expect(within(dialog).getByText('agent.crew_mode_agent')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /Open/ })).toBeNull()
+  })
+
   it('titles an unpinned model badge as one sentence in English', async () => {
     renderTab()
     expect((await screen.findAllByTitle('Model: auto (backend default)')).length).toBeGreaterThan(0)

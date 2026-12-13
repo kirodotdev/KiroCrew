@@ -1463,7 +1463,7 @@ def test_a_sensitive_git_pointer_is_never_opened(tmp_path, monkeypatch) -> None:
     work = tmp_path / "work"
     work.mkdir()
     (work / ".git").write_text(f"gitdir: {tmp_path}\n")
-    monkeypatch.setattr(copilot_mod, "is_sensitive_path", lambda p: True)
+    monkeypatch.setattr(copilot_mod, "is_sensitive_canonical_path", lambda p: True)
     opened: list[str] = []
     real_open = os.open
     monkeypatch.setattr(

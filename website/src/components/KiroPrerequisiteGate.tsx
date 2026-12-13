@@ -1125,7 +1125,7 @@ function OtherCodingAgents({
  * configured backend. The effect never auto-retries; only this button does, so
  * the one-POST-per-flip behaviour is preserved.
  */
-function SetupMarkerWriteNotice({
+export function SetupMarkerWriteNotice({
   failed,
   retrying,
   message,
@@ -1139,11 +1139,13 @@ function SetupMarkerWriteNotice({
   const [dismissed, setDismissed] = useState(false)
   // A dismissal answers the failure the user saw, not every future one, so a
   // genuinely NEW failure re-opens the notice — `failed` only goes false→true
-  // on a fresh error (a retry that failed again). A re-render with the same
-  // error does not, so a dismissed notice stays dismissed.
-  useEffect(() => {
+  // on a fresh error (a retry that failed again). The reset is set while
+  // rendering, so a Dismiss made once that render commits is not undone.
+  const [wasFailed, setWasFailed] = useState(failed)
+  if (wasFailed !== failed) {
+    setWasFailed(failed)
     if (failed) setDismissed(false)
-  }, [failed])
+  }
   if (!failed || dismissed) return null
   return (
     // The wrapper spans the viewport but is click-through (`pointer-events-none`)

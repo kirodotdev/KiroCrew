@@ -1056,6 +1056,7 @@ async def _resolve_permission(
     # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the same
     # way under every policy: KAS asks so a person answers.
     from kiro_crew import mate_held_rules, person_ask
+    from kiro_crew.security import soft_confirm
 
     _bot_held = (
         await asyncio.to_thread(
@@ -1069,7 +1070,16 @@ async def _resolve_permission(
         )
         else []
     )
+    # A cloud command that cannot be undone is not held here: this ladder serves
+    # surfaces nobody drives (cron, task runner, headless runs), so their grants
+    # answer it as before and it leaves an audit row, whichever rung approves it.
     _web_held = await person_ask.held_phrases(event)
+    await soft_confirm.audit_unattended(
+        event,
+        session_key=session_key,
+        agent=agent,
+        surface="headless" if on_tool_approval is None else "unattended",
+    )
     _held = list(_bot_held) + _web_held
 
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:

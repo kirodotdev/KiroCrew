@@ -14,7 +14,7 @@ import { ApiError } from '../../api/apiError'
 import { useSharedCrewPreviewSetting } from './sharedCrewPreviewSetting'
 import { useSharedCrewCapabilities } from '../../hooks/sharedCrew/useSharedCrew'
 import { guidanceDirs } from '../../lib/workerGuidance'
-import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
+import { PREVIEW_APP_BROWSER_SDK, PREVIEW_ARTIFACT_DEPLOY, PREVIEW_BOT_CHAT_APP_TOOLS, PREVIEW_BRIDGE_APPROVALS, PREVIEW_CHAT_RUNTIME_SHARING, PREVIEW_CONDUCTOR_WORKER_GUIDANCE, PREVIEW_CONNECTED_COMPUTERS, PREVIEW_CREW_CLIENT, PREVIEW_CREW_OAUTH, PREVIEW_CREW_REPLY_STATUS, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_DASHBOARD_STALE_WAKE, PREVIEW_EXPLORE, PREVIEW_FOLDER_CONDUCTOR, PREVIEW_INSTALLED_APP_CREW_API, PREVIEW_KAS_SUBAGENTS, PREVIEW_POD_HOST_SIGN_IN, PREVIEW_REMOTE_CREW_CHAT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_SESSION_HARNESS, PREVIEW_VISUAL_REFRESH, PREVIEW_WEBHOOKS, PREVIEW_WIDGETS, PREVIEW_WORKER_GRILL, setPreviewFlag, setRemoteCrewChat } from '../../utils/previewFlags'
 import ErrorBoundary from '../../components/ErrorBoundary'
 import { DecisionsCard } from './DecisionsCard'
 import { RemoteDispatchCard } from './RemoteDispatchCard'
@@ -143,6 +143,7 @@ function previewFlagLabel(flag: string): string {
     case PREVIEW_CREW_REPLY_STATUS: return i18nT('pages.developer.featurePreviewsTab.crew_reply_status')
     case PREVIEW_CREW_CLIENT: return i18nT('pages.developer.featurePreviewsTab.crew_client')
     case PREVIEW_APP_BROWSER_SDK: return i18nT('pages.developer.featurePreviewsTab.app_browser_sdk')
+    case PREVIEW_INSTALLED_APP_CREW_API: return i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api')
     case PREVIEW_WIDGETS: return i18nT('pages.developer.featurePreviewsTab.widgets')
     case PREVIEW_SESSION_ENVIRONMENTS: return i18nT('sessionEnvironments.title')
     case PREVIEW_SESSION_HARNESS: return i18nT('pages.developer.featurePreviewsTab.session_harness')
@@ -218,6 +219,7 @@ export function FeaturePreviewsSection() {
     queryFn: () => api.kirocrewConfig(),
   }).data?.managed_env_available === true
   const appBrowserSdk = usePreviewFlag(PREVIEW_APP_BROWSER_SDK)
+  const installedAppCrewApi = usePreviewFlag(PREVIEW_INSTALLED_APP_CREW_API)
   const widgets = usePreviewFlag(PREVIEW_WIDGETS)
   const sessionEnvironments = usePreviewFlag(PREVIEW_SESSION_ENVIRONMENTS)
   const sessionHarness = usePreviewFlag(PREVIEW_SESSION_HARNESS)
@@ -498,6 +500,19 @@ export function FeaturePreviewsSection() {
             hint={i18nT('pages.developer.featurePreviewsTab.app_browser_sdk_desc')}
             checked={appBrowserSdk}
             onChange={v => setPreviewFlag(PREVIEW_APP_BROWSER_SDK, v)}
+          />
+        )}
+        {/* Installed Apps on the Crew API (`installed_app_crew_api`): a gateway switch
+            read per call (`apps/crew_api_grant.py`). Off, no App gets a Crew API grant
+            and an existing one's token is refused. NO ingress button: the scopes are
+            approved on each App's own page. */}
+        {!previewsOff && (
+          <SettingsToggle
+            /* no-config-key: a previewFlags.ts toggle, written through setPreviewFlag */
+            label={i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api')}
+            hint={i18nT('pages.developer.featurePreviewsTab.installed_app_crew_api_desc')}
+            checked={installedAppCrewApi}
+            onChange={v => setPreviewFlag(PREVIEW_INSTALLED_APP_CREW_API, v)}
           />
         )}
         {/* Phone widgets (`widgets`): a gateway switch (`kiro_crew/widgets_preview.py`).

@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         _cron_end_run_session,
         _cron_failure_attribution,
         _cron_note_released_session,
+        _cron_quiet_end,
         _cron_reclaimed_first_turn,
         _cron_stopped_early,
         _cron_stream_with_posttoken_resume,
@@ -459,12 +460,14 @@ async def _cron_run_single(
         _turn_t0 = time.monotonic()
         _gate = _GateTally()
         _directive_refusals: list[str] = []
+        _directives: set[str] = set()
         _prompt_dispatched = True
         result_text, _carried_credits = await _cron_stream_with_posttoken_resume(
             client,
             full_message,
             job_name=job.name,
             directive_refusals=_directive_refusals,
+            directives_completed=_directives,
             on_resume=lambda: settle_turn(self.sessions, session_key),
             # The gate resolves this session's governance profile, as it does
             # for a chat turn, and refuses when it cannot evaluate. The agent is
@@ -646,7 +649,20 @@ async def _cron_run_single(
 
         # Session cleanup happens in finally block
         stored_result = await self._deliver_cron_agent_result(
-            job, session_key, client, result_text, rh, _ctx_reading, _turn_stats
+            job,
+            session_key,
+            client,
+            result_text,
+            rh,
+            _ctx_reading,
+            _turn_stats,
+            quiet_end=_cron_quiet_end(
+                empty_reply=_empty_reply,
+                directives=_directives,
+                tally=_gate,
+                stopped_early=_stopped_early,
+                directive_refusals=_directive_refusals,
+            ),
         )
         _result_delivered = True
         return stored_result

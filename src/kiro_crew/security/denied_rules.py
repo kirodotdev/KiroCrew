@@ -50,6 +50,7 @@ from .denied_rules_tables import (  # noqa: F401
     _GIT_PUBLISH_FLOOR_NOTES,
     _GIT_PUBLISH_RULE_PATTERNS,
     _GIT_PUBLISH_UNGATED,
+    _GRANTS_ARGV_PATTERN,
     _INTERPRETER_RULE_PATTERNS,
     _LITERAL_CONCAT_RE,
     _RULE_ID_BY_PATTERN,
@@ -58,6 +59,7 @@ from .denied_rules_tables import (  # noqa: F401
     _SELF_PROTECTION_FLOOR_NOTES,
     _SELF_PROTECTION_FLOOR_PATTERNS,
     BUILTIN_DENY_PATTERNS,
+    _grants_argv_hit,
 )
 from .diagnostics import RefusalDiagnostic, annotate_refusal, refusal_diagnostic
 from .shell_normalizer import _SHELL_ACTIVE_CHARS
@@ -1219,9 +1221,12 @@ class _DenyMatcher:
     (``re.error``) is likewise disabled so one bad rule cannot wedge the gate.
     """
 
-    __slots__ = ("_frag_res", "_whole_re", "_bounded", "_disabled")
+    __slots__ = ("_frag_res", "_whole_re", "_bounded", "_disabled", "_grants_argv")
 
     def __init__(self, pattern: str) -> None:
+        # The grants row is matched in code, and its pattern never matches as a
+        # regex: see ``denied_rules_tables._grants_argv_hit``.
+        self._grants_argv = pattern == _GRANTS_ARGV_PATTERN
         self._frag_res: "list[re.Pattern[str]]" = []
         self._whole_re: "re.Pattern[str] | None" = None
         self._bounded = False
@@ -1281,6 +1286,8 @@ class _DenyMatcher:
     def match(self, text: str) -> bool:
         if self._disabled:
             return False
+        if self._grants_argv:
+            return _grants_argv_hit(text)
         if self._bounded:
             if self._whole_re is None:
                 return False
@@ -1592,8 +1599,33 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _GIT_PUBLISH_RULE_CATEGORY,
         _GIT_PUBLISH_RULES,
         _GIT_PUBLISH_UNGATED_RULE_IDS,
+        _GRANTS_EXEC_OWNER_RE,
+        _GRANTS_EXEC_RE,
+        _GRANTS_GAP_RE,
+        _GRANTS_LETTER_RE,
+        _GRANTS_NAME_CORE_RE,
+        _GRANTS_NAME_HEAD_RE,
+        _GRANTS_NAME_TAIL_RE,
+        _GRANTS_SINK_FIXED_MAX,
+        _GRANTS_SINK_FIXED_RE,
+        _GRANTS_SINK_NAME_RE,
+        _GRANTS_SINK_PAREN_RE,
+        _GRANTS_SINK_VERB_RE,
+        _GRANTS_SINK_WORD_RE,
+        _GRANTS_SPACE_RE,
+        _GRANTS_SPAWN_RE,
+        _GRANTS_SYNC_RE,
+        _GRANTS_VERB_RE,
+        _GRANTS_WORD_CHAR_RE,
+        _GRANTS_WORD_RE,
         _INTERPRETER_RULE_IDS,
+        _QUOTE_RE,
         _SELF_PROTECTION_FLOOR_RULE_IDS,
         _SELF_PROTECTION_UNGATED_FLOOR_IDS,
+        _grants_argv_literal_hit,
+        _grants_sink_string_hit,
+        _is_quoted_name,
+        _sink_ends_at,
+        _sink_opens,
         floor_enforced_builtin_command_ids,
     )

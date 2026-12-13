@@ -56,6 +56,7 @@ from kiro_crew.apps.routes_lifecycle import (
     _app_may_run_after_install,
     _get_app_or_refuse,
     _record_damaged_error,
+    _redact_warning,
     _register_app_off_loop,
     _reinstall_from_registry,
     _rerun_on_enable_after_update,
@@ -484,6 +485,13 @@ async def handle_registry_install(request: web.Request) -> web.Response:
             )
             return web.json_response(result, status=400)
 
+        try:
+            from kiro_crew.dashboard.crew_api_response_cancel import stop_turns_of_ended_grants
+
+            await stop_turns_of_ended_grants(request)
+        except Exception as exc:  # noqa: BLE001 - the install is already committed
+            logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
+
         may_run = await _app_may_run_after_install(result["name"])
         if not may_run:
             # The install transaction owns the live state, and the live enabled
@@ -519,6 +527,8 @@ async def handle_registry_install(request: web.Request) -> web.Response:
                 # adopted app takes a catalog update.
                 result.update(await _rerun_on_enable_after_update(request, result["name"]))
     result["registration"] = reg.to_dict()
+    for line in reg.left_out:
+        result.setdefault("warnings", []).append(_redact_warning(line))
     # An update ends as handle_update_app does, so a chat already open gets the app's
     # MCP change (app-kit-platform §1).
     if was_installed and (reg.mcp_servers or _held_mcp_servers(prior)):
@@ -669,6 +679,15 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     name, log_lines=streaming_log, agent_tools_consent=agent_tools_consent(body)
                 )
             if r.get("ok") and not r.get("needsClientInstall"):
+                try:
+                    from kiro_crew.dashboard.crew_api_response_cancel import (
+                        stop_turns_of_ended_grants,
+                    )
+
+                    await stop_turns_of_ended_grants(request)
+                except Exception as exc:  # noqa: BLE001 - the install is already committed
+                    logger.warning("could not stop ended Crew API turns (%s)", type(exc).__name__)
+
                 may_run = await _app_may_run_after_install(r["name"])
                 if not may_run:
                     # Match the non-stream and update routes: live enabled state,
@@ -691,6 +710,8 @@ async def handle_registry_install_stream(request: web.Request) -> web.StreamResp
                     # backend-less apps.
                     backend_refused = await _start_backend_after_install(r["name"])
                     r["registration"] = reg.to_dict()
+                    for line in reg.left_out:
+                        r.setdefault("warnings", []).append(_redact_warning(line))
                     if backend_refused:
                         r["backend_refused"] = backend_refused
                     if was_installed:

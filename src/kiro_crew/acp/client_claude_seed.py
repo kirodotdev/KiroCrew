@@ -24,6 +24,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -74,12 +75,68 @@ _CLAUDE_NO_SEED_LOSSES = (
 _SEED_CREATE_ATTEMPTS = 3
 
 
+#: The ignore file the seed write puts in a ``.claude`` folder it created, and its bytes.
+#: Git then ignores the seed and the ignore file, so a seed written into a checkout
+#: leaves ``git status`` exactly as it was, while anything a person adds to the folder
+#: stays listed. The seed has to sit in the work dir: claude-agent-acp picks a session's
+#: starting permission mode and model from the settings files it reads there, and the
+#: ``settings`` option's flag tier is not among them.
+SEED_FOLDER_IGNORE_NAME = ".gitignore"
+SEED_FOLDER_IGNORE_BYTES = b"/settings.local.json\n/.gitignore\n"
+
+
+def _write_seed_folder_ignore(folder: Path) -> None:
+    """Put the ignore file in the ``.claude`` *folder* the seed write just created.
+
+    Created exclusively and never through a link, so nothing already at the name is
+    touched. Never raises: without the file the seed still governs the session, and git
+    merely lists it as untracked.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    # Binary on Windows too, so the bytes on disk are the ones teardown compares.
+    flags |= getattr(os, "O_BINARY", 0)
+    try:
+        fd = os.open(folder / SEED_FOLDER_IGNORE_NAME, flags, 0o644)
+    except OSError:
+        logger.debug("left %s without an ignore file", folder, exc_info=True)
+        return
+    try:
+        os.write(fd, SEED_FOLDER_IGNORE_BYTES)
+    except OSError:
+        logger.debug("could not write the ignore file in %s", folder, exc_info=True)
+    finally:
+        os.close(fd)
+
+
+def _remove_seed_folder_ignore(folder: Path) -> bool:
+    """Remove the ignore file from *folder* when it is the folder's only entry.
+
+    Only a regular file holding exactly :data:`SEED_FOLDER_IGNORE_BYTES`: one a person
+    edited, or a folder holding anything else, stays as it is. Whether it was removed.
+    """
+    marker = folder / SEED_FOLDER_IGNORE_NAME
+    try:
+        if os.listdir(folder) != [SEED_FOLDER_IGNORE_NAME]:
+            return False
+        found = os.lstat(marker)
+        if not stat.S_ISREG(found.st_mode) or found.st_size != len(SEED_FOLDER_IGNORE_BYTES):
+            return False
+        if marker.read_bytes() != SEED_FOLDER_IGNORE_BYTES:
+            return False
+        os.unlink(marker)
+    except OSError:
+        return False
+    return True
+
+
 def _create_seed_folder(folder: Path) -> tuple[int, int] | None:
     """Make *folder* when it is missing: its ``(st_dev, st_ino)`` when this call created it.
 
     ``None`` when the folder was already there, so only the session that created it
-    removes it again (``_remove_folder_if_empty``). Raises as ``mkdir`` does when
-    something other than a folder holds the name.
+    removes it again (``_remove_folder_if_empty``). A folder made here also gets the
+    ignore file that keeps the seed out of ``git status`` (``_write_seed_folder_ignore``);
+    nothing but the seed is written into a folder that was already there. Raises as
+    ``mkdir`` does when something other than a folder holds the name.
     """
     try:
         folder.mkdir(parents=True)
@@ -88,6 +145,7 @@ def _create_seed_folder(folder: Path) -> tuple[int, int] | None:
             raise
         return None
     made = os.lstat(folder)
+    _write_seed_folder_ignore(folder)
     return (made.st_dev, made.st_ino)
 
 

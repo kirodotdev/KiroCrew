@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.messaging import turn_ceiling
+from kiro_crew.messaging.link import canonical_key
 from kiro_crew.metrics.sessions import (
     END_REASON_DESTROYED,
     END_REASON_DISCARDED,
@@ -127,6 +128,31 @@ def _turn_in_flight(session: Any, *, refuse_only_on_active_turn: bool = False) -
     # An unknown provider shape keeps the strict answer: refusing a teardown is recoverable,
     # tearing down a streaming reply is not.
     return bool(has_active_turn()) if callable(has_active_turn) else True
+
+
+def _track_respawn(state: Any, key: str, task: asyncio.Task[Any]) -> None:
+    """Record *task* as a successor respawn for *key* until it ends (``respawns``).
+
+    Called before any await after the task is created, so a ``remove`` or
+    ``destroy`` that lands before the task runs still finds it.
+    """
+    key = canonical_key(key)
+    state.respawns.setdefault(key, set()).add(task)
+
+    def _forget(done: asyncio.Task[Any]) -> None:
+        state.closed_respawns.pop(done, None)
+        _untrack_respawn(state, key, done)
+
+    task.add_done_callback(_forget)
+
+
+def _untrack_respawn(state: Any, key: str, task: object) -> None:
+    """Drop *task* from the canonical *key*'s ``respawns`` entry."""
+    tasks = state.respawns.get(key)
+    if tasks is not None:
+        tasks.discard(task)
+        if not tasks:
+            del state.respawns[key]
 
 
 async def reset(
@@ -309,6 +335,11 @@ async def reset(
             if session is not None and not ends_conversation
             else ()
         )
+        if rescued and scope is not None:
+            # The respawn below is created only after the teardown awaits, so the
+            # scope stands in for it from this pop: a close during those awaits
+            # marks it, and no successor starts for the closed chat.
+            scope.fence_respawn(self.state, canonical_key(key))
         if session is not None:
             # Order matters: the holder is recorded BEFORE its waiters are
             # woken, so the successor a woken waiter creates is already
@@ -481,7 +512,11 @@ async def reset(
             await owner.release_subagent_runtime(key)
         except Exception:
             logger.debug("Reset %s: subagent runtime cleanup failed", key, exc_info=True)
-    if rescued and session is not None:
+    if rescued and session is not None and scope is not None and scope.take_fence():
+        # Closed during the teardown: ``remove`` left the follow-ups parked for the
+        # key's next session, and ``destroy`` dropped them.
+        logger.info("Reset %s: its chat closed during the teardown; no successor started", key)
+    elif rescued and session is not None:
         # Nothing else starts a successor for a key whose turn just failed: the
         # next message might never come, and the end-of-turn drain of the failed
         # turn finds no live session. The respawn registers one, which adopts
@@ -500,6 +535,8 @@ async def reset(
         )
         owner._background_tasks.add(task)
         task.add_done_callback(owner._background_tasks.discard)
+        # ``_respawn_as`` runs inside this task, so it is the one a close marks.
+        _track_respawn(self.state, key, task)
     if shutdown_error is not None:
         # The caller still sees what went wrong; it just sees it after this parent's
         # children have been dealt with rather than instead of that.
@@ -573,6 +610,10 @@ async def remove(
     requested_key = key
     key = owner._fold_key(key)
     async with owner._lock:
+        ending_for = self.state.successor_endings.get(asyncio.current_task())
+        if ending_for is not None and owner._sessions.get(key) is not ending_for:
+            # A closed respawn's ending whose successor already left the key.
+            return
         session = owner._sessions.pop(key, None)
         drop_sid = (
             forget_unused_start
@@ -591,6 +632,15 @@ async def remove(
         self._origin_links.pop(key, None)
         self.state.stop_requests.pop(key, None)
         self._discard_replay_gap(key)
+        # A successor a reset or a hard Stop is still starting for the key is not
+        # wanted any more: it starts nothing, or ends what it registers.
+        for task in self.state.respawns.get(canonical_key(key), ()):
+            self.state.closed_respawns.setdefault(task, False)
+        if session is not None and asyncio.current_task() in self.state.closed_respawns:
+            # A closed respawn ending what it registered: its queue (what the
+            # registration adopted, and anything sent since) waits for the key's
+            # next session, decided with this verb's pop so no enqueue slips past.
+            self._park_reset_queue(key, session)
         # ``orphaned_holders`` is deliberately kept: a holder an earlier reset
         # recorded still owes its late release, and dropping the record would
         # let that release unlock the next session registered under the key.
@@ -794,6 +844,13 @@ async def destroy(
         owner._compact_pending_verdict.pop(key, None)
         self.state.stop_requests.pop(key, None)
         self._discard_replay_gap(key)
+        # As in ``remove``, and one already closed by a ``remove`` now destroys.
+        for task in self.state.respawns.get(canonical_key(key), ()):
+            self.state.closed_respawns[task] = True
+        if session is not None and asyncio.current_task() in self.state.closed_respawns:
+            # As in ``remove``. The deleted conversation's own entries went with
+            # the first destroy, so what is left was sent to the key since.
+            self._park_reset_queue(key, session)
         # ``orphaned_holders`` is kept, as in ``remove``.
         self._release_turn_ceiling(key, requested_key)
         if session is not None:

@@ -339,6 +339,44 @@ class TestAdvertisedActions:
         )
         assert actions == (S.WINDOWS_ACTION_EXPAND, S.WINDOWS_ACTION_COLLAPSE)
 
+    def test_a_leaf_tree_item_lists_select_but_neither_expand_nor_collapse(
+        self, monkeypatch
+    ) -> None:
+        """A tree item with no children has the pattern and reports ``LeafNode``, and
+        ``perform_action`` refuses both directions on it."""
+        props = {
+            S.windows_ffi.UIA_IsSelectionItemPatternAvailablePropertyId: True,
+            S.windows_ffi.UIA_IsExpandCollapsePatternAvailablePropertyId: True,
+            S.windows_ffi.UIA_ExpandCollapseExpandCollapseStatePropertyId: (
+                S.windows_ffi.ExpandCollapseState_LeafNode
+            ),
+        }
+        monkeypatch.setattr(S.windows_ffi, "cached_prop", lambda elem, pid: props.get(pid))
+        assert S._actions(_FakeElem({}), secure=False) == (S.WINDOWS_ACTION_SELECT,)
+
+    @pytest.mark.parametrize(
+        "state",
+        [
+            S.windows_ffi.ExpandCollapseState_Collapsed,
+            S.windows_ffi.ExpandCollapseState_Expanded,
+            S.windows_ffi.ExpandCollapseState_PartiallyExpanded,
+            None,
+        ],
+    )
+    def test_any_other_state_still_lists_both_directions(self, monkeypatch, state) -> None:
+        """Only ``LeafNode`` hides them; an unread state is not evidence of a leaf."""
+        props = {
+            S.windows_ffi.UIA_IsSelectionItemPatternAvailablePropertyId: True,
+            S.windows_ffi.UIA_IsExpandCollapsePatternAvailablePropertyId: True,
+            S.windows_ffi.UIA_ExpandCollapseExpandCollapseStatePropertyId: state,
+        }
+        monkeypatch.setattr(S.windows_ffi, "cached_prop", lambda elem, pid: props.get(pid))
+        assert S._actions(_FakeElem({}), secure=False) == (
+            S.WINDOWS_ACTION_SELECT,
+            S.WINDOWS_ACTION_EXPAND,
+            S.WINDOWS_ACTION_COLLAPSE,
+        )
+
     def test_every_property_id_is_the_windows_sdk_value(self) -> None:
         """Each ``UIA_*PropertyId`` the driver defines, against ``UIAutomationClient.h``.
 
@@ -506,6 +544,7 @@ class TestBuildSnapshot:
         released: list = []
         monkeypatch.setattr(windows_ffi, "dpi_awareness_scope", contextlib.nullcontext)
         monkeypatch.setattr(windows_ffi, "window_is_live", lambda h: live)
+        monkeypatch.setattr(windows_ffi, "window_responds", lambda h: True)
         monkeypatch.setattr(windows_ffi, "window_bounds", lambda h: origin)
         monkeypatch.setattr(windows_ffi, "window_text", lambda h: "The Window")
         monkeypatch.setattr(windows_ffi, "element_from_hwnd", lambda h: "ROOT")

@@ -24,19 +24,25 @@ Internalise these before your first call:
   refusal is a real configuration answer, not a transient error — relay it and
   stop; do not retry.
 - **Snapshot, act on one element, read the refreshed tree.** Every action returns
-  the tree as it is AFTER the action; that tree, not the action's own wording, is
-  your evidence. When a result says the driver "could not confirm" the effect, look
-  for the change before repeating: a second click can toggle a setting back or
-  submit twice.
-- **Background first.** Actions are delivered without raising the window or moving
-  the user's pointer. On the open-source driver that is the only delivery: when the
-  desktop cannot do it, the refusal says so and names `element_index` for a
-  coordinate click; a drag, key press or scroll has no other route, so report it.
+  the tree as it is AFTER the action, and one `Effect:` line right before it says
+  what the action did; see [What the Effect line means](#what-the-effect-line-means).
+  Unless it says `confirmed`, look for the change in the tree before repeating: a
+  second click can toggle a setting back or submit twice.
+- **Background first.** By default an action does not move the user's pointer and
+  does not ask for its window to come forward; a keystroke on the built-in Windows
+  driver is the exception (below). A window can still come forward, so never tell
+  the user it will stay behind theirs: an app `computer_launch_app` opens can come
+  forward as it starts, and an app can bring itself forward while it handles an
+  action. On Windows, `computer_set_value` sends no keys, but WPF, XAML and
+  Chromium windows may still come forward. On the open-source driver background is
+  the only delivery: when the desktop cannot do it, the refusal says what to do.
 - **Relay what a result says about the user's pointer and focus.** On every driver,
   when an action moved the user's real pointer or took their keyboard focus, the
   result says so, a refusal included. Nothing moves either back, so tell the user.
-  On Windows an app can also take the front and keyboard focus after an element
-  action, which no result reports: when the next state shows it, tell the user.
+  On macOS and on the built-in Windows driver a result also says when the app came
+  to the front during the call or as it started: tell the user, since their next
+  keystrokes go to it. On the open-source driver no result says so: when the next
+  state shows it, tell the user.
 
 ### Which driver runs
 
@@ -47,15 +53,7 @@ chose it).
 The tools, element indexes and refusals are the same with either. What
 differs:
 
-- **Windows, own driver**: no per-process input, so a keystroke takes the user's
-  keyboard focus; relay it. An `auto` left click at a point presses a control by
-  element, as `click_method` describes, or is refused; check the control the result
-  names. Only `global` moves their real cursor.
-- **Open-source driver** (Linux, Windows; not offered on macOS yet): `sky_click`
-  and `app_post` do not exist here; coordinate clicks and drags run in the
-  background, and `global` is refused for both, because it would send the input to
-  whatever window is on top at that point. A field whose password status cannot be proven
-  is treated as a password field (`<secure>`): you cannot type into it.
+- **Windows, or the open-source driver**: read `references/drivers.md` before acting.
 - **Linux**: read `references/linux.md` before acting.
 
 ## The loop
@@ -154,9 +152,9 @@ that it exists.
 
 | Tool | Use it for |
 |---|---|
-| `computer_click(app, element_index)` | press a button, checkbox, menu item, link, row |
-| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** — see the note below |
-| `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step |
+| `computer_click(app, element_index)` | press a button, checkbox, menu item or link; select a row (`click_count: 2` opens it) |
+| `computer_type_text(app, element_index, text)` | type text into that element. `element_index` is **required** (see the note below). A newline is the character U+000A, which each app handles its own way; for Enter, use `computer_press_key` with `"return"` |
+| `computer_set_value(app, element_index, value)` | replace a field's whole contents in one step. Prefer it to typing whenever you mean the field's whole value: it sends no keys. Type instead into search boxes and autocompletes, which react to each key |
 | `computer_press_key(app, element_index, key)` | a key or chord — `"return"`, `"tab"`, `"escape"`, `"cmd+s"`, `"cmd+shift+a"`. Paste (`cmd+v`) is allowed, but you cannot see the clipboard — when you know the text, prefer `computer_type_text` with the literal text |
 | `computer_scroll(app, element_index, direction, pages?)` | scroll a scrollable area (`up`/`down`/`left`/`right`) |
 | `computer_perform_action(app, element_index, action)` | run one of the element's own advertised actions when nothing above fits |
@@ -215,7 +213,7 @@ single/double/triple), and `click_method`:
   to ask for it by name; nothing resolves to it implicitly — that naming
   requirement is the only thing between an ordinary click and the user's cursor.
   Every use is separately recorded in the audit log. Ask for it only
-  when a click has to be physically real (a Dock item, a menu-bar extra, UI that
+  when a click has to be physically real (UI that
   ignores posted events) — say so in your reply *before* you use it, because the
   user's cursor will jump out from under their hand, and never use it as a
   first attempt or a retry after an ordinary click failed for some other reason. If
@@ -342,11 +340,13 @@ became disabled.
 - **A target that VANISHED is usually success, not failure.** A button that is gone
   after you clicked it, a dialog that closed, a row that disappeared after delete —
   the element being unfindable is the expected outcome. Do not "retry" it.
-- Do not go looking for evidence that cannot exist: the Cursor Motion overlay is
-  invisible to screenshots, so its absence proves nothing.
 
-The two most common failures in desktop automation: reporting success on a silently
-dropped action, and retrying an action that already worked.
+### What the Effect line means
+
+Every action that worked returns one `Effect:` line, right before
+`Refreshed state:`. A launch and a refusal have none. It says what the element read
+back, never more. Find the line in `references/effect-line.md` (next to this file)
+before you act on it.
 
 ## Prefer the outline; read the screenshot only if you must
 
@@ -412,13 +412,12 @@ this is what stops you clicking the same wrong index four times:
   contiguous. That is expected.
 - **The user may be watching, and you cannot see what they see.** Two optional
   views exist for them, not for you: a live panel that mirrors the screenshots you
-  take, and a "Cursor Motion" overlay that draws a moving cursor on their real
-  desktop along the path your next click will take. Neither is a tool and neither
-  changes what you get back. The overlay is deliberately **invisible to
-  screenshots**, including yours — so if a user says "I can see the cursor moving"
-  and your screenshot shows no cursor, both are correct and nothing is wrong. Do
-  not describe the overlay as proof an action landed; the refreshed tree is the
-  evidence.
+  take, and a macOS and Windows "Cursor Motion" overlay that draws a moving cursor
+  on their real desktop before a `global` click or drag, along the path the real
+  pointer is about to take; it draws nothing for any other action. Neither is a tool and neither
+  changes what you get back. The overlay is **invisible to screenshots**, yours
+  included: a cursor the user sees and your screenshot lacks is expected, and it is
+  never proof an action landed.
 
 ## Worked example
 

@@ -385,6 +385,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     # marker it left must not be filed again (``_file_cut_run``).
                     run_id=claim.marker_run,
                     job_id=job.id,
+                    job_name=job.name,
                     trigger=trigger,
                     started_at=started_at,
                     finished_at=finished_at,

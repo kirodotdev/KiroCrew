@@ -306,14 +306,19 @@ _MAIN_CHAT_MOST_USED = (
 #: A dispatched worker's two calls: read its item, report on it.
 _WORK_ITEM = ("kirocrew-work::work_brief", "kirocrew-work::work_report", *_MCP_LOADING)
 #: Dispatching items to worker sessions, waiting on them, patrolling and closing them.
+#: ``resource_status`` is the host check every dispatch wave opens with and
+#: ``session_status`` the read after a dispatch: deferred, each load costs a model
+#: step of its own, and the host check cannot share a conductor's first step.
 _DISPATCH = (
     "kirocrew-core::monitor_start",
+    "kirocrew-core::resource_status",
     "kirocrew-core::wait",
     *_MCP_LOADING,
     "kirocrew-dashboard::session_close",
     "kirocrew-dashboard::session_create",
     "kirocrew-dashboard::session_read_message",
     "kirocrew-dashboard::session_send",
+    "kirocrew-dashboard::session_status",
     "kirocrew-dashboard::work_dispatch",
     "kirocrew-work::accept_eval",
     "kirocrew-work::work_ledger_read",

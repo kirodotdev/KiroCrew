@@ -16,11 +16,12 @@ The input the key sits in decides how the value is read:
 - assignment at a line start (an optional unified-diff marker ``+``, ``-`` or space,
   blanks, optional ``export``/``set``/``setx``/``declare`` word, YAML ``- ``, Markdown
   ``*``), separator ``=`` or ``:``; ``KEY=value`` glued after a blank, ``;``, ``&``,
-  ``|``, ``(``, ``,``, a quote, ``[`` or ``{``; ``KEY = value`` after a blank on a
-  longer line; or, for a gate that reads a fixed shape (``aws_secret_40``,
-  ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a line (a table cell
-  ``| *SecretAccessKey:* ...``, a URL query). Other assignments inside a quoted string
-  on a longer line (``"x password: v"``) are not read.
+  ``|``, ``(``, ``,``, a quote, ``[`` or ``{``, or after ``:`` (a log line's
+  ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:``;
+  ``KEY = value`` after a blank on a longer line; or, for a gate that reads a fixed
+  shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a
+  line (a table cell ``| *SecretAccessKey:* ...``, a URL query). Other assignments inside
+  a quoted string on a longer line (``"x password: v"``) are not read.
 
 The value gate then decides: ``aws_secret_40`` takes a run of exactly 40
 AWS-secret-alphabet characters ending the value; ``b64_run`` takes a base64 run of at
@@ -76,6 +77,14 @@ _LITERAL_STOPS = frozenset(" \t\r\n;&,\"'")
 # Later on a line, other than after ``;``, it also ends at a closing bracket
 # (``{user=x, password=...}``, ``(api_key=...)``).
 _INLINE_STOPS = _LITERAL_STOPS | frozenset(")]}")
+# Glued after a ``:``, it also ends at a ``:``, so a ``sed``/``perl`` ``s:password=.*:...:``
+# body is not read as one value.
+_COLON_STOPS = _INLINE_STOPS | frozenset(":")
+# Glued after a ``:``, a value starting with one of these is not read: a quoted one there is
+# a binding or a pattern (``:api-key="apiKey"``, ``s:token="[^"]*":...:``), ``=>`` is a
+# Ruby hash key (``{:password=>pw}``) and ``=|`` ends a search's alternative
+# (``grep -E 'ERROR:db:password=|ERROR:db:token='``).
+_AFTER_COLON_UNREAD = frozenset(">|\"'\\")
 # An unquoted value holding one of these is an expression (a call, an index, a block).
 _CODE_CHARS = frozenset("()[]{}")
 # An unquoted value starting with one of these is a reference or an operator, not a literal.
@@ -94,7 +103,7 @@ _BLANKS = " \t"
 _CONT = frozenset(ALNUM + "_-.=/+~%")
 _LEAD_WORDS = frozenset({"", "export", "set", "setx", "declare", "-"})
 _DIFF_MARKS = frozenset("+- ")
-_INLINE_BEFORE = frozenset(" \t;&|(,'\"[{")
+_INLINE_BEFORE = frozenset(" \t;&|(,:'\"[{")
 # Where a key a fixed-shape gate reads may start on a longer line: a URL query or a path
 # segment included.
 _MIDLINE_BEFORE = frozenset(" \t*|(,;?&/")
@@ -110,6 +119,10 @@ _YAML = "yaml"
 _INI = "ini"
 # An assignment later on a line (``q password=...``): code or a free-text query.
 _INLINE = "inline"
+# The same, glued after a ``:`` (``WARNING:root:api_key=...``).
+_AFTER_COLON = "after_colon"
+# Where an unquoted value ends, by context (:func:`_literal_gate`).
+_UNQUOTED_STOPS = {_INLINE: _INLINE_STOPS, _AFTER_COLON: _COLON_STOPS}
 
 
 class _More(Exception):
@@ -234,8 +247,9 @@ def _reads_as_code(value: str, key: str, context: str) -> bool:
     ``;``-separated connection string. A line-start mapping takes a bare word holding a
     digit as written (*context* ``yaml``, ``password: ...``, and ``ini``,
     ``password = ...``), as does an assignment later on a line (*context* ``inline``,
-    ``q password=...``), and so does YAML a word longer than a type's name: a type
-    annotation (``password: SecretStr``) names a type, which holds no digit.
+    ``q password=...``, or ``after_colon``, ``WARNING:root:password=...``), and so does
+    YAML a word longer than a type's name: a type annotation (``password: SecretStr``)
+    names a type, which holds no digit.
     """
     if value[0] in _CODE_HEADS or any(ch in _CODE_CHARS for ch in value):
         return True
@@ -246,7 +260,7 @@ def _reads_as_code(value: str, key: str, context: str) -> bool:
         return True
     if context == _LITERAL or key.isupper() or key.startswith("-"):
         return False
-    if context in (_YAML, _INI, _INLINE) and not _DIGIT_SET.isdisjoint(value):
+    if context in (_YAML, _INI, _INLINE, _AFTER_COLON) and not _DIGIT_SET.isdisjoint(value):
         return False
     if context == _YAML and len(value) > _TYPE_NAME_MAX:
         return False
@@ -280,7 +294,7 @@ def _literal_gate(
             return None
     else:
         e = vs
-        stops = _INLINE_STOPS if context == _INLINE else _LITERAL_STOPS
+        stops = _UNQUOTED_STOPS.get(context, _LITERAL_STOPS)
         while (
             e < n
             and text[e] not in stops
@@ -440,6 +454,16 @@ def _closes_its_string(text: str, ks: int, ke: int, prev: str) -> bool:
     return text.startswith(lead, ke + 1)
 
 
+def _ends_a_group_opener(text: str, ks: int) -> bool:
+    """Whether the ``:`` before a key ends a regex group's opener (``(?:``, ``(?i:``, Perl's
+    ``(?^:``): the key then starts the group's pattern (``(?:password=.*?|pwd=.*?)``), not a
+    log line's message."""
+    i = ks - 2
+    while i >= 0 and (text[i] in "-^" or (text[i].isascii() and text[i].isalpha())):
+        i -= 1
+    return i >= 1 and text[i - 1 : i + 1] == "(?"
+
+
 def _read_input(
     rd: _Reader, ks: int, ke: int, key: str, row: KnownKeyRow
 ) -> tuple[int, int, str] | None:
@@ -515,16 +539,20 @@ def _read_input(
         flush = sep == "=" and sep_at == ke and k == j
         context = _LITERAL if flush else (_YAML if sep == ":" else _INI)
         return _value_after_sep(rd, k, gate, key, context)
-    # ``KEY=value`` glued after a blank, a shell separator, a comma or an opening quote
-    # or bracket. Why quotes and brackets are read:
+    # ``KEY=value`` glued after a blank, a shell separator, a comma, a colon or an opening
+    # quote or bracket. Why quotes and brackets are read:
     # docs/decisions/*-redaction-masks-assignments-after-a-quote-or-bracket.md
     if (
         prev in _INLINE_BEFORE
         and nxt == "="
         and rd.at(ke + 1) != "="
+        and not (
+            prev == ":" and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
+        )
         and not _closes_its_string(text, ks, ke, prev)
     ):
-        found = _value_after_sep(rd, ke + 1, gate, key, _LITERAL if prev == ";" else _INLINE)
+        context = _LITERAL if prev == ";" else (_AFTER_COLON if prev == ":" else _INLINE)
+        found = _value_after_sep(rd, ke + 1, gate, key, context)
         if found is not None:
             return found
         # No value glued to the ``=``: the later readers (``KEY = value``, a fixed-shape

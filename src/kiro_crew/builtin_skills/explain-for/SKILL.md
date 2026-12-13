@@ -212,8 +212,7 @@ tints).
 
 Use those variables instead of hardcoded colours so the widget matches whatever
 theme the reader is on — that is why they are injected. Load the `widgets` skill
-before emitting one; it carries the format rules and the full variable list. Keep
-the body to a few KB and write a file instead once it grows past that.
+before emitting one; it carries the format rules and the full variable list.
 
 Still prefer markdown when markdown suffices: a widget wrapping three bullet
 points is overhead, not richness.

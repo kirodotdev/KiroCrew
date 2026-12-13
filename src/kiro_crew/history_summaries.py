@@ -107,6 +107,29 @@ def _intent_summary_cache_path(self: ConversationLog, key: str) -> Path:
     return self._dir / ".intents" / f"{_safe_key(key)}.json"
 
 
+#: The sidecar field naming the transcript (its metadata ``created_at``) a payload was
+#: cut from: Session Storage's reclaim leaves the sidecar while the key is reused.
+_INTENT_TRANSCRIPT_FIELD = "transcript_created_at"
+
+
+def _cut_from_another_transcript(log: ConversationLog, key: str, data: dict) -> bool:
+    """Whether *data* was cut from a transcript other than *key*'s current one.
+
+    A sidecar that records the field (``null`` included) with no transcript on
+    disk counts: a chat recreated after a reclaim and not saved yet. Otherwise
+    the recorded and current identities decide, with no identity read as
+    ``""`` (the write guard's rule), so a ``null`` summary stays hidden once a
+    recreated chat's first save gives it a ``created_at``. A sidecar written
+    before the field existed keeps the signature contract alone.
+    """
+    if _INTENT_TRANSCRIPT_FIELD not in data:
+        return False
+    if not log.has_log(key):
+        return True
+    recorded = data[_INTENT_TRANSCRIPT_FIELD]
+    return (recorded or "") != (log.thread_transcript_identity(key) or "")
+
+
 def get_cached_intent_summary(self: ConversationLog, key: str) -> dict | None:
     """Return the cached intent summary payload for *key* if still valid.
 
@@ -127,6 +150,8 @@ def get_cached_intent_summary(self: ConversationLog, key: str) -> dict | None:
         return None
     if data.get("gen", 0) != self.rotation_generation(key):
         return None
+    if _cut_from_another_transcript(self, key, data):
+        return None
     return data
 
 
@@ -138,7 +163,9 @@ def read_intent_summary(self: ConversationLog, key: str) -> tuple[dict | None, b
     instead. The panel prefers showing the last known summary marked as
     out of date over showing nothing, because an empty panel reads as
     "this feature is broken" while a stale one reads as "not regenerated
-    yet", which is the truth.
+    yet", which is the truth for the transcript the summary was cut from. A
+    payload cut from another transcript under the same key reads as no
+    summary.
     """
     try:
         raw = self._intent_summary_cache_path(key).read_text(encoding="utf-8")
@@ -146,6 +173,8 @@ def read_intent_summary(self: ConversationLog, key: str) -> tuple[dict | None, b
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None, False
     if not isinstance(data, dict) or not isinstance(data.get("intents"), list):
+        return None, False
+    if _cut_from_another_transcript(self, key, data):
         return None, False
     sig = self.session_mtime(key)
     fresh = (
@@ -157,7 +186,13 @@ def read_intent_summary(self: ConversationLog, key: str) -> tuple[dict | None, b
 
 
 def set_cached_intent_summary(
-    self: ConversationLog, key: str, payload: dict, sig: float, generation: int | None = None
+    self: ConversationLog,
+    key: str,
+    payload: dict,
+    sig: float,
+    generation: int | None = None,
+    *,
+    expected_created_at: str | None = None,
 ) -> bool:
     """Persist a derived intent summary *payload* to its sidecar cache.
 
@@ -175,8 +210,13 @@ def set_cached_intent_summary(
     check also drops a summary that a mid-generation append has already made
     stale, rather than storing it as the latest word.
 
+    *expected_created_at* is the :meth:`thread_transcript_identity` captured with
+    *sig*, ``""`` for a transcript that had none: a chat recreated under the key
+    mid-call can share the mtime tick and starts at generation 0, so a changed
+    identity refuses the write. ``None`` (nothing captured) skips the check.
+
     Returns True when the payload was written, False when it was refused
-    (transcript deleted or changed, or the lock could not be acquired).
+    (transcript deleted, changed or replaced, or the lock could not be acquired).
     Callers run this off the event loop (``asyncio.to_thread``) because
     ``_locked`` blocks.
     """
@@ -193,6 +233,9 @@ def set_cached_intent_summary(
                 # changed mtime is refused: storing it would record a known
                 # stale payload as the latest word.
                 return False
+            identity = self.thread_transcript_identity(key)
+            if expected_created_at is not None and (identity or "") != expected_created_at:
+                return False
             atomic_write(
                 self._intent_summary_cache_path(key),
                 json.dumps(
@@ -200,6 +243,7 @@ def set_cached_intent_summary(
                         **payload,
                         "sig": sig,
                         "gen": (current_generation if generation is None else generation),
+                        _INTENT_TRANSCRIPT_FIELD: identity,
                     }
                 ),
             )

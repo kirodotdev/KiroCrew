@@ -3,9 +3,11 @@
 ``save_definition``, ``update_definition`` and ``promote_run_definition`` check a
 task-plan source with ``decompose_yaml`` and answer ``{"ok": False, ...}`` for a
 source that is not a valid plan. A flow sequence nested 3,000 levels deep (6 KB)
-makes ``yaml.safe_load`` raise ``RecursionError``, which is not a ``YAMLError``.
-Each test calls the method as the dashboard route does and turns a stray
-exception into a failed assertion.
+is refused by the nesting cap of the loader ``decompose_yaml`` parses with, as it
+starts, so the parse never reaches the recursion limit: there a finalizer the
+garbage collector happens to run fails for lack of stack, and pytest reports it
+as an unraisable exception against the test. Each test calls the method as the
+dashboard route does and turns a stray exception into a failed assertion.
 """
 
 from __future__ import annotations
@@ -76,6 +78,20 @@ def _refusal_text(source: str) -> str:
     with pytest.raises((ValueError, KeyError)) as refused:
         decompose_yaml(source)
     return str(refused.value)
+
+
+async def test_decompose_refuses_a_plan_nested_3000_deep_at_the_nesting_cap() -> None:
+    with pytest.raises(ValueError, match="nested too deeply") as refused:
+        decompose_yaml(_nested(3000))
+
+    assert not isinstance(refused.value.__cause__, RecursionError)
+
+
+async def test_decompose_refuses_a_plan_with_a_control_character_as_unparseable() -> None:
+    # The reader checks the stream as the loader is built, so building it
+    # must sit inside the YAMLError handler too.
+    with pytest.raises(ValueError, match="^YAML is not parseable"):
+        decompose_yaml(GOOD_PLAN + "\x00")
 
 
 async def test_save_answers_a_plan_nested_3000_deep_as_invalid(svc, library) -> None:

@@ -39,7 +39,7 @@ import { FindHighlightCtor, cssHighlights, FIND_HL_SUPPORTED, useMarkdownPanelFi
 import { useMarkdownPanelDisk, useMarkdownPanelDiff } from './useMarkdownPanelDisk'
 
 export { breadcrumbSegments, FileHeaderBreadcrumb, OverflowMenu, type BreadcrumbSegment } from './MarkdownPanelHeader'
-export { findCoords, resolveSourcePos } from './markdownPanelSourcePos'
+export { findCoords, resolveSourcePos, topVisibleSourceLine } from './markdownPanelSourcePos'
 export { MISSING_FILE_RETRY_MS, MISSING_FILE_RETRY_MAX_MS } from './useMarkdownPanelDisk'
 
 /** Where a selection sits, as the comment composer anchors it. */

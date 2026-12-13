@@ -248,7 +248,10 @@ DURABLE and gateway-attested but receives its creator edge only when the first
 turn opens; persisted transcript metadata records `created_by` at birth, before
 that edge can exist, but is a weaker, agent-editable source. The union is the
 answer, and every row names the sources that placed it (`crew_log`, `history`,
-`live`, joined with `+`).
+`live`, joined with `+`). The history source skips a birth record with no title
+and no message, the never-used test Older Sessions applies
+(`history_search._has_user_content`): such a session is listed only while a live
+slot or a crew log edge places it.
 
 A live row also carries `process`: `live` while the session manager holds its
 process (`SessionManager.has_session` on the slot's effective key), `released`
@@ -1106,6 +1109,54 @@ difference from `spawn_run`: an unset `include_memory` keeps memory here, where
 `spawn_run` hands it to `agent.subagent_memory`, a setting about sub-agent runs.
 What the switches do at each turn is in
 [context-management](../../architecture/context-management.md).
+
+### A conductor's ready worker
+
+A conductor records its goal, then dispatches. When a goal write is recorded
+(`POST /api/work-ledger/record`, `action=goal`) the gateway opens one
+`kirocrew-worker` session for that conductor in the background and starts it with
+no wait, so the session's start overlaps the conductor's next model step
+(`dashboard/ready_worker.py`). The conductor's next create on
+`POST /api/session-control/create`, which is `work_dispatch`'s second step, takes
+that session when it asks for exactly the same create: `kirocrew-worker` with
+`agent_kind: "template"`, no other field, and the conductor still in the workspace
+and project it was in. It then gets the create's title, its edge in the
+conductor's crew log, the patrol arm and the dispatch notice, as any created
+session does. Any other create closes the ready worker and opens its own.
+
+A ready worker has run nothing, holds no work item and does not count against
+its creator's session cap until taken. The bound that follows: while one is
+open, a fork, revive or handoff can leave its creator one session over
+`session.max_per_creator`, and never more than one. It is handed over once,
+and only while it has no message, no turn and no bound item. Until then it is in
+no session list, the Board does not show or count it, the open-tab snapshot
+leaves it out so a restart does not reopen it, and it closes with its conductor.
+Its conductor's `session_status` has no row for it either, while it is open and
+after it is closed untaken: it has no title and no message, no crew log edge,
+and the live source leaves it out.
+The create's gates are asked again at the take, as a dry run, so a paused crew
+or a switched-off surface refuses the dispatch as before. The conductor's
+workspace and project are compared after those gates, right before the claim,
+so a switch that lands while they wait closes the ready worker too.
+
+None is opened when pre-starts are off (`session.eager_spawn` off, or fair
+admission on a Shared Crew), for a code channel's conductor, or for a caller the
+record route cannot verify as the owner or a Global session: a Bot's creates are
+judged by the session-control gate, which that route does not run. A Bot's thread
+gets none on any store. None is opened either unless the caller's own
+`session_create` would run right now with no prompt
+(`ready_worker._creates_unprompted`, two halves that both fail closed): its spec
+surely grants the verb (`agent_sdk.mcp_refs.entry_grants` over the grants
+`_caller_auto_approvals` reads), and the current verdict lets that grant skip the
+gate (`governance.may_skip_gate_now`, which folds in the ceiling,
+`hooks.confirm_tools` and `hooks.auto_deny_tools`). A spec that cannot be read,
+or an error while asking, opens none. Where the create asks a person first or is
+refused, no session is opened ahead of it. One opened while allowed stays until
+its conductor's next create takes or closes it, its conductor closes, or the
+session idle sweep ends it, whichever a later rule leaves reachable. A broadcast to all of a conductor's sessions leaves an
+untaken ready worker out. A host short
+of memory refuses the early start itself, and the dispatch then starts the
+session as before.
 
 ### `session_fork`: a created child that carries a transcript
 
@@ -2795,7 +2846,11 @@ the conductor checks the worker's `session_status`, its item (`work_ledger_read`
 and CI on the forge (`gh pr list --head <branch>`, or `--state all --search` by issue or title
 when no branch is known, then `gh pr checks`), then states what it found; `last_status=(none
 yet)` or an empty `pr`/`branch` only means no report arrived, and a quiet worker may have
-finished and failed to report. It never claims a worker "stopped
+finished and failed to report. The wake also carries `worker=closed` or `worker=idle`, and for
+an idle worker whose harness launched background work (a backgrounded command)
+`background_launched=<N>m_ago` (`ledger_wake.stall_brief`), so a worker parked on its own
+command reads apart from one that died; that is the newest launch's age, not proof it still
+runs, and it never changes whether the wake fires. It never claims a worker "stopped
 without telling me why", nor "PR: none yet" unless `gh` found none. The checks use only verbs
 the exemption admits; `read`/`summary` stay refused.
 A worker is one level deep: `code_channel_root` reads the worker record `create_session`

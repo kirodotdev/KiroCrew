@@ -40,6 +40,7 @@ from kiro_crew.acp import project_agent_commands as project_commands_mod
 from kiro_crew.acp import runtime_start
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.harness.codex import drop_config_transport_clashes
+from kiro_crew.acp.harness.kas_spec_projection import user_level_ref_spec
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
 from kiro_crew.acp.mcp_mount_check import schedule_mount_check
 from kiro_crew.acp.mcp_prune import seed_lag_dropped, spec_dropped_servers
@@ -61,6 +62,7 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_SESSION_MCP_ARRAY,
+    ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY,
     overlay_project_scope,
 )
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
@@ -180,9 +182,8 @@ def _pooled_session_servers_and_ref_spec(
     The overlay lookup's scope is :func:`overlay_project_scope`'s answer for
     *backend*, splatted at the call itself: the ``session_servers`` ratchet reads
     the scope off the call that resolves the overlay, and this is that call for
-    both of the runtime's session-array paths. The snapshot reads the spec against
-    the session's checkout regardless -- a user-level-only host scopes its overlay
-    lookup to nothing, and the guard still judges the spec it is running.
+    both of the runtime's session-array paths. The snapshot is read project-nearest,
+    and on KAS by the rule KAS resolves a user-level name by (:func:`user_level_ref_spec`).
 
     *ref_spec* is that spec when the session runs an app's launch copy, read by its
     path at spawn (``AcpRuntime._pool_lookup``). Then *agent* is the registered spec's
@@ -204,6 +205,8 @@ def _pooled_session_servers_and_ref_spec(
     servers = pooled_session_servers(
         overlay, agent, **overlay_project_scope(backend, scope_dir), **worker
     )
+    if ref_spec is None and backend in ACP_BACKENDS_USER_LEVEL_AGENT_SPECS_ONLY:
+        ref_spec = user_level_ref_spec(agent, work_dir)
     spec = ref_spec if ref_spec is not None else _ref_spec_snapshot(agent, work_dir)
     return (
         servers,

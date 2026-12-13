@@ -249,6 +249,16 @@ export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
 export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 
 /**
+ * Installed Apps on the Crew API: an App the owner turns on gets its own Crew API
+ * grant, with the `permissions.crewApi` scopes the owner approved. Server-only: the
+ * gateway reads `dashboard.feature_previews.installed_app_crew_api` on each enable,
+ * token exchange and request (`kiro_crew/apps/crew_api_grant.py`), so nothing in the
+ * dashboard reads this key. Default OFF, and OFF is every App as before: no grant is
+ * made, and an existing one's token is refused.
+ */
+export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
+
+/**
  * Worker grill: a conductor may offer to let two or three workers grill a costly
  * choice before it picks a path, answer a pick with a `[GRILL: {...}]` card line,
  * and dispatch one moderator worker that runs the fast talk
@@ -340,6 +350,7 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CHAT_RUNTIME_SHARING,
   PREVIEW_KAS_SUBAGENTS,
   PREVIEW_POD_HOST_SIGN_IN,
+  PREVIEW_INSTALLED_APP_CREW_API,
   PREVIEW_WORKER_GRILL,
   PREVIEW_CONDUCTOR_WORKER_GUIDANCE,
   PREVIEW_APP_BROWSER_SDK,

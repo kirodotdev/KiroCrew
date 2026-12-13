@@ -9,10 +9,11 @@ only on that retry to a record file, so the flaky test is named, not forgotten.
         $CI_SHARD_RETRY_EVENT is ``pull_request``.
 
     python3 scripts/ci_shard_retry.py summary
-        A later step, as the runner identity: how many retried tests passed
-        and how many failed again, then one job summary line per retried
-        test in the record (Linux shards run pytest as a user that cannot write
-        $GITHUB_STEP_SUMMARY).
+        A later step of a Windows shard: how many retried tests passed and how
+        many failed again, then one job summary line per retried test in the
+        record. A Linux shard runs no summary: only the runner identity can
+        write $GITHUB_STEP_SUMMARY, and after the tests none of its steps runs
+        a file from the checkout, which the tests' user owns.
 
 Rules (each is pinned by `test/test_ci_shard_retry.py`):
 
@@ -39,9 +40,15 @@ Rules (each is pinned by `test/test_ci_shard_retry.py`):
    deselects every test but the failed ones. A failed id with the xdist
    ``@group`` suffix matches the plain id the serial pass collects, whatever
    the group's name. Report-writing options are dropped from all three
-   sources, so the first session's reports stay whole. Its command line is
-   built from the session's command line and ini file alone: $PYTEST_ADDOPTS
-   reaches the pass through its environment, never as arguments. It is given
+   sources, so the first session's reports stay whole. A session that measured
+   coverage gives the pass its coverage sources and settings by a separate
+   input, rebuilt from the session's parsed options: the pass adds what the
+   retried tests cover to the session's coverage data and writes no report,
+   so a test that passes on its retry counts its lines the way a first-try
+   pass does. Its command line is built from the session's command line, ini
+   file and coverage settings alone: $PYTEST_ADDOPTS reaches the pass through
+   its environment and none of its tokens is copied into its arguments (a
+   coverage source given there comes back only as rebuilt). It is given
    the session's config file, or with none its rootdir: pytest picks both
    before it loads a plugin, so a plugin option's value given as its own token
    counts as a test path there, and once that value names a folder the session
@@ -306,12 +313,39 @@ def split_terminator(args: list[str]) -> tuple[list[str], list[str]]:
     return args[:at], args[at:]
 
 
+def coverage_options(config: Any) -> list[str]:
+    """The session's coverage sources and settings as retry-pass options; none if it measured none.
+
+    Rebuilt from the parsed options, never from the session's own `--cov*`
+    tokens, which `drop_report_options` drops. ``--cov-append`` keeps the
+    session's data, which pytest-cov erases when a run starts without it, and
+    ``--cov-report=`` writes no report. ``--dist=no`` comes with them when the
+    session ran a distribution mode, such as the ini's ``--dist loadgroup``:
+    pytest-cov reads any mode as distributed, even under ``-n 0``, and then
+    measures with a controller that records no ``--cov-context``.
+    """
+    # pytest-cov registers `_cov` only for a session given a coverage source.
+    if config.pluginmanager.get_plugin("_cov") is None or config.option.no_cov:
+        return []
+    option = config.option
+    args = ["--cov" if source is True else f"--cov={source}" for source in option.cov_source]
+    args.append(f"--cov-config={option.cov_config}")
+    if option.cov_branch:
+        args.append("--cov-branch")
+    if option.cov_context:
+        args.append(f"--cov-context={option.cov_context}")
+    if getattr(option, "dist", "no") != "no":
+        args.append("--dist=no")
+    return [*args, "--cov-report=", "--cov-append"]
+
+
 def retry_argv(
     args: list[str],
     xdist: bool,
     addopts: list[str] | None = None,
     rootdir: Path | None = None,
     inifile: Path | None = None,
+    coverage: list[str] | None = None,
 ) -> list[str]:
     """The session's own arguments, serial, for a pass that deselects all but the failed tests.
 
@@ -323,19 +357,22 @@ def retry_argv(
     The session's config file, or with none its rootdir, is added as one token
     (rule 3 of the module docstring). With a config file the rootdir is that
     file's folder, as the session's was, unless the session's own
-    ``--rootdir``, kept among its arguments, names another.
+    ``--rootdir``, kept among its arguments, names another. ``coverage``
+    (`coverage_options`) is added as given.
 
-    Built from the session's command line and ini file only. $PYTEST_ADDOPTS is
-    not read here: the retry pass inherits it (`retry_env`) and pytest parses
-    it there, so no environment text is ever placed on a command line. When
-    only $PYTEST_ADDOPTS loads this plugin, the ``-p`` added here names it a
-    second time, which pytest takes as one load.
+    Built from the session's command line and ini file only, beside
+    ``coverage``. $PYTEST_ADDOPTS is not read here: the retry pass inherits it
+    (`retry_env`) and pytest parses it there, so none of its tokens is copied
+    onto a command line; ``coverage`` rebuilds a coverage source it gave from
+    the parsed options. When only $PYTEST_ADDOPTS loads this plugin, the ``-p``
+    added here names it a second time, which pytest takes as one load.
     """
     head, positional = split_terminator(args)
     options = drop_report_options(head)
     ini = drop_report_options(list(addopts or []))
     loaded = names_plugin(options) or names_plugin(ini)
     extra = ([] if loaded else ["-p", PLUGIN]) + (["-n", "0"] if xdist else [])
+    extra += coverage or []
     if inifile is not None:
         extra.append(f"--config-file={inifile}")
     elif rootdir is not None:
@@ -481,6 +518,7 @@ class _Retry:
             [str(arg) for arg in config.getini("addopts")],
             config.rootpath,
             config.inipath,
+            coverage_options(config),
         )
         self._say(session, f"shard-retry: retrying {len(nodeids)} failed test(s) once.")
         with tempfile.TemporaryDirectory(prefix="ci-shard-retry-") as scratch:

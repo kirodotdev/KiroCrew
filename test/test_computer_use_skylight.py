@@ -166,6 +166,7 @@ class TestFailClosedWhenTheSPIIsAbsent:
                     window_y=5,
                     window_width=100,
                     window_height=100,
+                    window_origin=(5.0, 5.0),
                 )
         message = str(exc.value)
         assert "app_post" in message
@@ -199,6 +200,7 @@ class TestGeometryIsValidatedBeforeAnyEventIsPosted:
                     window_y=window_y,
                     window_width=100,
                     window_height=100,
+                    window_origin=(5.0, 5.0),
                 )
 
     def test_a_zero_sized_window_refuses(self):
@@ -213,6 +215,7 @@ class TestGeometryIsValidatedBeforeAnyEventIsPosted:
                     window_y=0,
                     window_width=0,
                     window_height=0,
+                    window_origin=(1.0, 1.0),
                 )
 
     def test_a_missing_window_id_refuses_and_names_app_post(self):
@@ -228,6 +231,7 @@ class TestGeometryIsValidatedBeforeAnyEventIsPosted:
                     window_y=0,
                     window_width=10,
                     window_height=10,
+                    window_origin=(1.0, 1.0),
                 )
         assert "app_post" in str(exc.value)
 
@@ -261,6 +265,7 @@ class TestTheMethodIsShippedButNeverImplicit:
 
 _SKYLIGHT_FILE = "macos_skylight.py"
 _BIND_FILE = "macos_ffi_bind.py"
+_WINDOW_FILE = "macos_ffi_window.py"
 #: The directory every private Apple framework loads from. It is not a symbol, but a
 #: string that holds it loads a private framework, so it is pinned the same way.
 _PRIVATE_FRAMEWORK_DIR = "PrivateFrameworks"
@@ -269,15 +274,22 @@ _PRIVATE_FRAMEWORK_DIR = "PrivateFrameworks"
 #: to the package) allowed to spell it in code. The SkyLight symbols are bound by the
 #: quarantined ``macos_skylight._SkyLightSPI``. A private-but-stable lookup that has a
 #: documented fallback is an optional row of ``macos_ffi_bind._OPTIONAL_FN_SPECS``, and
-#: its caller reads the bound function through an accessor in that same file.
+#: its caller reads the bound function through an accessor in that same file. A key of
+#: a dictionary a public call returns is no symbol, but it is private all the same, so
+#: the session dictionary's screen-lock key is pinned to the file that reads it.
 PRIVATE_SYMBOL_FILES: dict[str, str] = {
     _PRIVATE_FRAMEWORK_DIR: _SKYLIGHT_FILE,
     "CGEventSetWindowLocation": _SKYLIGHT_FILE,
+    "CGSSessionScreenIsLocked": _WINDOW_FILE,
     "SLEventPostToPid": _SKYLIGHT_FILE,
     "SLEventSetIntegerValueField": _SKYLIGHT_FILE,
     "SLPSPostEventRecordTo": _SKYLIGHT_FILE,
     "_AXUIElementGetWindow": _BIND_FILE,
 }
+
+#: The public symbols bound as optional rows of ``macos_ffi_bind._OPTIONAL_FN_SPECS``,
+#: each read through an accessor there that answers its absence.
+PUBLIC_OPTIONAL_SYMBOLS = frozenset({"CGSessionCopyCurrentDictionary"})
 
 #: Apple framework prefixes. Behind leading underscores they mark a private export of
 #: that framework (``_AXUIElementGetWindow``, ``__CFRunLoopRun``).
@@ -631,6 +643,7 @@ class TestEachPrivateSymbolHasOneFile:
             ("_AXUIElementGetWindow", True),
             ("__CFRunLoopRun", True),
             ("CGSMainConnectionID", True),
+            ("CGSSessionScreenIsLocked", True),
             ("SLSMainConnectionID", True),
             ("SLEventPostToPid", True),
             ("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight", True),
@@ -801,10 +814,12 @@ class TestEachPrivateSymbolHasOneFile:
 
     def test_every_optional_row_of_the_bind_table_is_in_the_map(self):
         """The optional rows are where a private-but-stable lookup lives, so a new one
-        is mapped before it lands. A mapped symbol moved to the REQUIRED table, where a
-        macOS without it would break the whole driver, fails here too."""
+        is mapped before it lands; a public one is named in ``PUBLIC_OPTIONAL_SYMBOLS``.
+        A mapped symbol moved to the REQUIRED table, where a macOS without it would
+        break the whole driver, fails here too."""
         optional = {row[1] for row in macos_ffi._OPTIONAL_FN_SPECS}
-        assert optional == {s for s, owner in PRIVATE_SYMBOL_FILES.items() if owner == _BIND_FILE}
+        private = {s for s, owner in PRIVATE_SYMBOL_FILES.items() if owner == _BIND_FILE}
+        assert optional == private | PUBLIC_OPTIONAL_SYMBOLS
 
     @pytest.mark.parametrize("present", [True, False])
     def test_the_accessor_hands_over_the_bound_lookup_or_the_fallback(self, monkeypatch, present):

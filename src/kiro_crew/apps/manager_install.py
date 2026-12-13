@@ -1163,6 +1163,12 @@ def update_app(
         _remove_tree(new_pin)
         protected_app_ui.discard(previous_ui)
 
+    # The record write inside the swap left the Crew API grant alone (the approved
+    # set reads as empty while the swap is open); narrow it now, on the live manifest.
+    # Deferred: keeps the Crew API grant code off the facade's import path.
+    from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+    crew_api_grant.after_record_write(name, meta.enabled)
     # Ensure data directory exists
     app_data_dir(name)
     # An adoption runs on the boot path before ``register_builtin_apps``, which

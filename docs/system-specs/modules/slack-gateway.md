@@ -727,7 +727,7 @@ task, so the check, a staging build and the restart never overlap:
   maintainer's ruling: the resume carries the work), except for work the next
   start is not proven to resume. That count is an allowlist
   (`_unresumable_work`): every holder of the in-flight census (chat turns of
-  every kind, channel turns and handlers, sub-agent work, workflow runs, script
+  every kind, channel turns and handlers, workflow runs, script
   crons, the TaskRunner, update builds, callbacks, anything the census cannot
   read or does not name) plus every cron fire for its whole span (`_cron_fires_in_flight`, which `_init_cron` fills around each callback, a reminder's send included), message cron runs (`_cron_runs_holding`) and every claimed cron run (`CronService.claimed_run_count`, one still waiting out its jitter included), less only
   the turns of the dashboard chats the restart record resumes
@@ -735,7 +735,19 @@ task, so the check, a staging build and the restart never overlap:
   chat page's modes and a Bot's DM thread, persistent tabs only, no
   `/v1/responses` turn, no relay archive or cron-run row), and none of those
   once the open tabs reach the next start's restore budget
-  (`RESTORE_SLOT_BUDGET`). A one-request API session (the card-exempt mark, a `/v1/chat/completions` one included) waits even when the record resumes its chat, because its HTTP response is not resumed. Every cut chat the record does not resume waits as well, a resume-all continuation still held behind its bound included. A notify-only reminder, like a command or script job, defers while admission is closed, and an approved in-app update refuses to start its build then (`updates_step_up._apply`), so neither starts after the last count. A kind of work nothing names therefore waits. It
+  (`RESTORE_SLOT_BUDGET`). Sub-agent work is left out of the census sum too,
+  and only what `SubagentManager.restart_unresumable_count` names waits: every
+  item `pending_work_count` counts except a run executing its turn (a queued
+  spawn, a run parked at its spawn approval or done and still finishing, follow-up
+  watchers, terminal reports, the orphan reconciliation, abandoned state
+  writers). Once the restart's admission pause closes, `spawn_steer`'s follow-up
+  mode refuses (`shutting_down`), so no follow-up is accepted after the last
+  count. A sub-agent that has
+  started is cut, and the next start resumes it or tells its parent it was
+  interrupted (`subagent_restart_resume`; the maintainer's ruling, "Restart no
+  matter what"). The census lists a run's own
+  `subagent:<id>` session as sub-agent work, not a chat turn
+  (`work_holders.subagent_providers`), and an unreadable sub-agent count waits. A one-request API session (the card-exempt mark, a `/v1/chat/completions` one included) waits even when the record resumes its chat, because its HTTP response is not resumed. Every cut chat the record does not resume waits as well, a resume-all continuation still held behind its bound included. A notify-only reminder, like a command or script job, defers while admission is closed, and an approved in-app update refuses to start its build then (`updates_step_up._apply`), so neither starts after the last count. A kind of work nothing names therefore waits. It
   waits that out up to
   the window's end, then leaves the night unspent (`channel_turns`). Before the
   restart it re-reads the target (`waiting_version` or `relaunch_first`) and
@@ -2153,7 +2165,7 @@ A channel-neutral dispatch path that replaces the native `handle_message` stream
 ## Tool Approval Flow
 
 1. ACP sends `permission_request` event during streaming
-2. `events_queue.py:_resolve_approval_mode()` evaluates runtime YOLO, then the CLI `--approval` override, then `agent.approval_mode`; only `auto` yields `APPROVAL_AUTO`, otherwise it yields `APPROVAL_INTERACTIVE`. The unset `agent.approval_mode` is `auto` (`AgentConfig`), so that is the default; the flag replaces it, and each of its values (`reads`, `yolo`, `interactive`) yields `APPROVAL_INTERACTIVE` here, so a Slack channel turn under `reads` or `yolo` asks as under `interactive`; those two auto-approve on the background approval path (`slack/gateway_runtime/turn_approvals.py`). Native and transport dispatch both use this chokepoint, preventing an operator policy from being silently bypassed.
+2. `events_queue.py:_resolve_approval_mode()` evaluates runtime YOLO, then the CLI `--approval` override, then `agent.approval_mode`; only `auto` yields `APPROVAL_AUTO`, otherwise it yields `APPROVAL_INTERACTIVE`. The unset `agent.approval_mode` is `auto` (`AgentConfig`), so that is the default; the flag replaces it, and each of its values (`reads`, `yolo`, `interactive`) yields `APPROVAL_INTERACTIVE` here, so a Slack channel turn under `reads` or `yolo` asks as under `interactive`; those two auto-approve on the background approval path (`slack/gateway_runtime/turn_approvals.py`). Native and transport dispatch both use this chokepoint, preventing an operator policy from being silently bypassed. The mode is the same for every sender: a listed shared user's turn gets the owner's mode, so under `auto` or an active `!yolo` their tool calls are approved without a prompt (by design, `docs/request-for-change/rfc-slack-shared-access.md`). The owner's session Trust does not cover them, and they cannot toggle `!yolo` or change the mode.
 3. Handler posts a Block Kit message with ✅ Approve / 🤝 Trust session / 🚫 Reject buttons in a DM, and ✅ Approve / 🚫 Reject in a group channel, with one intentional exception: a Slack Code channel's own session also offers the owner-only **Trust this channel**, behind a confirmation, and only the owner (by identity) can change that channel's approval mode (`docs/request-for-change/rfc-slack-code-channels.md` §3.4); there is no YOLO button (YOLO is owner-only via `!yolo on`) (`_request_approval` in `slack/handler_runtime/permission_ladder.py`; the blocks are `_build_approval_blocks`, `slack/handler_runtime/approvals.py`). When the request's MCP identity is proven (`messaging.renderer.trusted_mcp_identity`: `mcp_identity_trusted` and a server name), the footer names the server and tool beside the title (`mcp_identity_text`, `MCP tool: *<server>* / *<tool>*`, a thin wrapper over the channel-neutral `messaging.renderer.mcp_identity_line` every channel's approval prompt names its server through), because the title is model-authored and does not say where the call goes. The dashboard mirror (`post_linked_approval`) is passed the permission event's identity fields and builds the same card, and the transport card draws the same line
 4. `events.py` routes `interactive` Socket Mode event to `interactions.dispatch()`
 5. Approval/rejection sent to ACP, streaming resumes or stops

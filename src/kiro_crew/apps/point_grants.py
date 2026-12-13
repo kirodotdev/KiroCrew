@@ -389,6 +389,18 @@ def _github_cli_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("githubCli",), _github_cli_grant_entries, explicit_only=True)
 
 
+def _crew_api_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``github_cli_commands`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.crew_api_grant import crew_api_grant_entries  # noqa: PLC0415
+
+    return crew_api_grant_entries(permissions)
+
+
+#: ``crew_api_grant.GRANT_FAMILY`` (``permissions.crewApi``). Explicit-only: a set stored
+#: before this host knew the key approves no scope, because the owner was never shown one.
+register_permission_grants(("crewApi",), _crew_api_grant_entries, explicit_only=True)
+
+
 def _workflows_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.app_workflows import workflows_grant_entries  # noqa: PLC0415
