@@ -70,11 +70,17 @@ Say so, and dispatch the one item or hand the goal back: this session cannot
 write the work itself.
 
 **One item, short path.** Record `action=goal` (Outcome, Done when, one Plan
-line with `budget: <N>m`), then `work_dispatch` a short seed: the budget line,
-the person's words, `already read: <paths>`, the acceptance and "report with
-`work_report`". Arm the patrol (Patrol). On the `done` wake, `accept_eval`: a
-`git_commit` pass lists the commit's and the untracked files, so run no git of
-your own. Then send the close write and `session_close` in one block, and the
+line with `budget: <N>m`) unless your first step already did, then
+`work_dispatch` the seed: the budget line, the person's words,
+`already read: <paths>`, the outcome that makes the work correct, the
+acceptance and "report with `work_report`". **A seed is a short summary.**
+Details that exist as a file (a report, a plan, the person's saved ask) go in
+by path, never typed again. Write only what you alone know, kept short, and
+nothing the worker's prompt, memory and lessons carry (how to code, test, open
+a pull request or report). About 500 characters does most tasks; each 100
+more cost the worker a second. Arm the patrol (Patrol). On the `done` wake,
+`accept_eval`: a `git_commit` pass lists the commit's and the untracked
+files, so run no git of your own. Then send the close write and `session_close` in one block, and the
 final report. Read the rest first for a second item, a `blocked` or
 `question`, any other wake, or an answer or seed that Seed details names.
 
@@ -174,27 +180,22 @@ work apply as written there. For code work, read
 ### Dispatch a round
 
 For each item in the round, call `work_dispatch` with the item's `title`, its
-`acceptance`, the `agent` and the `seed` described below; it binds before it
-seeds. Round 0's `action=goal` must exist first. Read
+`acceptance`, the `agent` and the `seed` described below. Round 0's
+`action=goal` must exist first. Read
 `<this skill's dir>/references/dispatch.md` when it refuses or answers
 `outcome=outcome_unknown`: never dispatch again before you read the board.
 
 Every seed opens with the item's `budget: <N>m` line (your prompt's item-budget
-rule); a budget kept only in the goal or your plan never reaches the worker.
-
-The seed is the item's whole contract: the child session gets no other context
-from you. It carries the item's goal, its acceptance condition, and the
-instruction to report through `work_report`. Without `work_dispatch`, or to
+rule) and is written as the short path says. Without `work_dispatch`, or to
 bind an existing session to a new item (Patrol step 4), read
-`<this skill's dir>/references/manual-dispatch.md` and follow its four steps in order.
+`<this skill's dir>/references/manual-dispatch.md` and follow its four steps
+in order.
 
 **Seed details.** Read `references/dispatch.md` before you answer a person who
-names a skill, and before you write a seed that carries a file the person gave
-you, is for work with a skill they named, opens a pull request, goes to an
-agent other than `kirocrew-worker`, or covers a large multi-phase item.
-
-**Trigger skills (optional).** Before you pass `skills` to `work_dispatch`, read
-`references/dispatch.md`.
+names a skill, before you pass `skills` to `work_dispatch`, and before you
+write a seed that carries a pasted picture, is for work with a skill they
+named, opens a pull request, goes to an agent other than `kirocrew-worker`,
+or covers a large multi-phase item.
 
 **A seed MUST name the observable outcome or invariant that makes the work
 correct.** A `pr_checks` acceptance verifies only that the delivered PR's checks
@@ -204,8 +205,7 @@ which it tested. For a fix that must hold under inputs the worker did not think
 of, the seed MAY ask a fresh subagent that sees the change, but not the worker's
 reasoning, for one independent attempt to break it.
 
-**Bind BEFORE you seed**, as your prompt's rule says: an unbound running worker
-is neither visible nor recoverable (why: `references/manual-dispatch.md`).
+**Bind BEFORE you seed**, as your prompt's rule says.
 
 #### Which agent
 

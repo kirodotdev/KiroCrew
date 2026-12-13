@@ -5795,6 +5795,13 @@ turn's `thread_runtime.conductor_thread_of`, passed to `build_message` as
 The shared
 `wake_check` and goal-conductor step 6 point at "your patrol-reply rule", so each
 side reads its own.
+The root charter's `first_step` rule is NOT shared either. On the first message
+of a new chat it puts the skill read, `resource_status`, `work_ledger_read` and
+the goal record in one model step, and the dispatch in a later one, after the
+host check's answer; every other turn reads the ledger before it records. It
+rests on those tools being in the root conductor's `JOB_TOOLS` row
+(`agent_sdk/tool_search.py`), where none needs a load. A Bot's tools are behind
+the loader, its single task records no goal, and its thread keeps its ledger.
 `test/test_mate_conductor_parity.py` roots at `crew_mode.crew_mode_agent()`, the
 agent conductor mode runs, checks that every shared rule is in both installed
 prompts, and compares the effective agents, not the spec
