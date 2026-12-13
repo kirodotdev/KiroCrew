@@ -1200,12 +1200,17 @@ def touch_last_accessed(store: VectorMemoryStore, mem_ids: list[str]) -> None:
 def fts5_episodic_search(
     store: VectorMemoryStore, query: str, limit: int, tag_filter: list[str] | None = None
 ) -> list[dict]:
-    """Simple LIKE-based text + tags search fallback for episodic memories."""
+    """Simple LIKE-based text + tags search fallback for episodic memories.
+
+    Each query word matches as literal text: ``%`` and ``_`` in it (``80%``,
+    ``user_id``) are escaped, as :func:`tag_filter_sql` escapes a tag.
+    """
     words = [w for w in query.strip().split()[:5] if _text_scoring._is_selective_keyword(w)]
     if not words:
         return []
-    conditions = " OR ".join(["text LIKE ?" for _ in words] + ["tags LIKE ?" for _ in words])
-    params: list[str] = [f"%{w}%" for w in words] * 2
+    like = "LIKE ? ESCAPE '\\'"
+    conditions = " OR ".join([f"text {like}" for _ in words] + [f"tags {like}" for _ in words])
+    params: list[str] = [f"%{_like_literal(w)}%" for w in words] * 2
     if tag_filter:
         tag_conds, tag_params = tag_filter_sql(tag_filter)
         conditions = f"({conditions}) AND {tag_conds}"
