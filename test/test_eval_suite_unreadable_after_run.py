@@ -53,7 +53,7 @@ def test_a_suite_file_unreadable_after_a_run_voids_that_run_and_stops(tmp_path, 
     records: list = []
     try:
         records = tasks.run_batch(
-            cases, [ARMS["codex"]], 1, tmp_path, tmp_path / "out", suite, "", {}
+            cases, [ARMS["codex"]], 1, tmp_path, tmp_path / "out", suite, {}, {}
         )
     except OSError as exc:
         crashed = exc
@@ -77,6 +77,6 @@ def test_an_unchanged_suite_lets_every_run_go_on(tmp_path, monkeypatch):
         return {"run_id": f"r{len(calls)}", "verdict": "PASSED", "reason": ""}
 
     monkeypatch.setattr(tasks, "run_one", run_one)
-    records = tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path / "out", suite, "", {})
+    records = tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path / "out", suite, {}, {})
     assert calls == ["c1", "c2"]
     assert [r["verdict"] for r in records] == ["PASSED", "PASSED"]
