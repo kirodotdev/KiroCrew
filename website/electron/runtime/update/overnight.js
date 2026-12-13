@@ -25,8 +25,9 @@
  *
  * Guards: at most one restart per night (a record in the app's store); the
  * staged build must differ from the running one; a build that did not come in
- * (the app started again on the version it left) is never tried again without a
- * person; a .deb or .rpm install, which asks for a password, is never started
+ * (the app started again on the version it left) is tried again the next night
+ * (decision 2026-12-13: the night waits for nothing and skips nothing it can do);
+ * a .deb or .rpm install, which asks for a password, is never started
  * unattended and installs on the person's quit (the Windows installer runs
  * overnight, showing its own progress window: see installsUnattended); only the gateway this app runs is read, so a remote crew's switch
  * never drives this app.
@@ -175,15 +176,15 @@ function createPreferenceGate({
 
 /**
  * Settle the record of last night's restart at app start: an app that came back
- * on the version it left did not bring the target in, so that target is never
- * tried again without a person.
+ * on the version it left did not bring the target in, so that target is marked
+ * (the About page reads it); the next night tries it again.
  */
 function settleLastNight({ store, currentVersion, log = console }) {
   const rec = store.get(RECORD_KEY, null);
   if (!rec || typeof rec !== "object" || rec.settled || !rec.to) return;
   if (currentVersion === rec.from && rec.to !== rec.from) {
     store.set(FAILED_KEY, rec.to);
-    log.error(`[update] the overnight restart did not bring ${rec.to} in (still ${currentVersion}); it is not tried again overnight`);
+    log.error(`[update] the overnight restart did not bring ${rec.to} in (still ${currentVersion}); the next night tries it again`);
   }
   store.set(RECORD_KEY, { ...rec, settled: true });
 }
@@ -260,9 +261,8 @@ function createOvernightUpdate({
       return PENDING_POLL_MS;
     }
     if (version === running) return endNight(state, `the staged build is the running version ${running}`);
-    let failed = "";
-    try { failed = store.get(FAILED_KEY, "") || ""; } catch { failed = ""; }
-    if (failed === version) return endNight(state, `${version} did not come in after an earlier overnight restart`);
+    // A version an earlier night's restart did not bring in is tried again: the
+    // night waits for nothing and skips nothing (decision 2026-12-13).
     let own = false;
     try { own = (await gateway.isOwn()) === true; } catch { own = false; }
     if (!own) return endNight(state, "this app does not run the gateway it shows");

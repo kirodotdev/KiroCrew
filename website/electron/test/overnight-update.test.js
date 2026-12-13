@@ -106,7 +106,7 @@ test("the staged build must differ from the running one", async () => {
   assert.strictEqual(r.restarts(), 0);
 });
 
-test("a build that did not come in is never tried again overnight; another build still is", () => {
+test("a build that did not come in is marked, and the next night tries it again", () => {
   const store = memoryStore({
     [overnight.RECORD_KEY]: { night: "2026-12-08", from: "1.0.0", to: "2.0.0", at: 1 },
   });
@@ -116,8 +116,8 @@ test("a build that did not come in is never tried again overnight; another build
   return (async () => {
     const same = rig({ store, pending: "2.0.0" });
     await same.cycle.step();
-    assert.strictEqual(same.restarts(), 0, "the failed version is not retried");
-    const newer = rig({ store, pending: "2.0.1" });
+    assert.strictEqual(same.restarts(), 1, "the night skips nothing it can do (decision 2026-12-13)");
+    const newer = rig({ store: memoryStore({ [overnight.FAILED_KEY]: "2.0.0" }), pending: "2.0.1" });
     await newer.cycle.step();
     assert.strictEqual(newer.restarts(), 1, "a different version still comes in");
   })();
