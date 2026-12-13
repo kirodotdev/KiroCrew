@@ -948,7 +948,8 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
 
     Refused with ``409 template_read_only`` for a package, runtime, markdown or
     private-copy spec, and with ``409 template_referenced`` (carrying the list)
-    while a crew, the default agent, a schedule, a chat folder, a webhook or a
+    while a crew, the default agent, the conductor-mode agent
+    (``agent.crew_mode_agent``), a schedule, a chat folder, a webhook or a
     private copy still names it: deleting underneath them would leave sessions
     that cannot start, or that silently start on the default agent. For a file
     whose declared name another file also declares and still holds once this
