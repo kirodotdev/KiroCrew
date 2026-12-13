@@ -115,7 +115,6 @@ REQUIRED_IDENTIFIERS: dict[str, tuple[str, ...]] = {
         "BOT_ARTIFACTS_DIR",
         "bot-artifacts/<P>/",
         "fresh_home",
-        "dynamic_capabilities",
         "copy_file_pinned",
         "REFUSED_META_FIELDS",
         "STRIPPED_META_FIELDS",

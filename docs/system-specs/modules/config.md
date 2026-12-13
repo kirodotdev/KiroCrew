@@ -2033,12 +2033,12 @@ summary are byte-identical to one built without the Bot work.
   are all free here. Its entry is cut back by `portability_bot_roster.merged_entry`
   to what a create path sets: `kiro_agent` is the Bot's own name, only the fields
   `_COPIED_FIELDS` lists are copied (any other, such as `worker_reasoning_effort`,
-  takes this install's default), and every key must be a `KiroCrewAgentConfig` field
-  and every copied value of the right type, else the Bot is `config_rejected`. Its store entry is cut back the same way by
+  takes this install's default, and a key the schema does not model is ignored, as the
+  loader never reads one), and every copied value must be of the right type, else the Bot is `config_rejected`. Its store entry is cut back the same way by
   `portability_bot_roster.merged_store_entry`: `owner_member` is the Bot's name,
   `owner_member_id` must equal its `member_id`, `memory_version` must be 2 and every
-  other field must validate as a memory store field of the right type, else
-  `config_rejected`. Its `agents`, `memory_stores` and `workspaces` entries land in
+  other memory store field must be of the right type, else
+  `config_rejected`; a key that schema does not model is not copied. Its `agents`, `memory_stores` and `workspaces` entries land in
   one `update_config_locked` mutation that re-checks every condition under the lock
   and never changes an existing key. It judges against each of those sections of
   `config.json` with the `config.local.json` section merged over it, read under the
