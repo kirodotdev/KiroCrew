@@ -11896,6 +11896,15 @@ re-send the owner's preferences, the learned-lessons block, the steering resourc
 steering, because a compacted restored transcript may have lost them; it uses
 the post-compaction helpers (`context_assembly/turn.py` → `lessons_parts`,
 `steering_parts`) and their gates, and a minimal turn gets none of them.
+On a harness that reports its compactions (`LLMProvider.reports_compaction is True`)
+a resume with no compaction since its last re-injection (`needs_reinjection=False`)
+re-sends none of them but the folder steering: every compaction there arms the mark
+below, so the restored history still holds what the last full send carried, and the
+`[SESSION RESUMED` note says so. The folder steering still goes, because a chat's
+folder can gain a steering directory while it idles. It keeps the critical rules,
+the member identity and the reply preferences. A harness that does not report compaction, no provider to ask, or a
+caller that did not read the mark (`needs_reinjection=None`, the default: a
+sub-agent or workflow turn) keeps re-sending them.
 A resume whose transcript was compacted since its last re-injection
 (`needs_reinjection=True`) sends the whole `post_compaction_parts` set instead,
 agent prompt, memory navigation, skills index and reply preferences included. The
@@ -11917,7 +11926,7 @@ it is not the public turn's slim-resume path.
 |---|---|
 | Thread history | Native provider history retained; no duplicate block |
 | Memory, skills, agent prompt | No full reinjection; re-sent after a compaction |
-| Owner preferences, lessons, steering resources, folder steering | Re-sent under the post-compaction gates |
+| Owner preferences, lessons, steering resources, folder steering | Re-sent under the post-compaction gates; on a harness that reports compaction, with none since the last re-injection, only the folder steering is re-sent |
 | Date, runtime, UI language | Refreshed minimal header |
 | Member essentials/rules | Existing lifecycle delivery retained |
 | Critical rules | Re-sent after the marker (same variant and opt-out as the session start); a re-injecting resume sends them with the post-compaction parts unless the session head holds them |

@@ -668,7 +668,10 @@ re-adds, once:
    session start: nothing on a read-blocked turn, when the `memory` group or
    `memory.inject_memory` withholds it, on a provider route that replaces Crew's
    memory, or for a private member (its own preferences ride its essentials).
-   A slim resume re-sends it too, beside the lessons.
+   A slim resume re-sends it too, beside the lessons, unless its harness reports
+   compaction and none happened since the last re-injection (the history still
+   holds it; the same holds for the lessons, pinned memory and steering
+   resources, while the folder steering is still re-sent).
    `[REINJECTED AFTER COMPACTION — learned corrections]` — the session-start
    `[Learned corrections …]` / `[Learned experience …]` blocks, via
    `context_assembly/store_admission.py` → `compaction_lessons_block`: the same

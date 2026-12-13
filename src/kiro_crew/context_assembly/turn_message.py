@@ -127,7 +127,7 @@ def build_message(
     session_dashboard: str | None = None,
     user_text_range: tuple[int, int] | None = None,
     user_span_out: list[int] | None = None,
-    needs_reinjection: bool = False,
+    needs_reinjection: bool | None = None,
     context_groups: frozenset[str] | None = None,
     member: str = "",
     execution_context: Any = None,
@@ -265,6 +265,11 @@ def build_message(
     kiro-cli anywhere else either: the folder-steering dedup skips nothing
     as delivered and the folder carries the trees whole.
 
+    *needs_reinjection* is the session's post-compaction mark, as the caller
+    read it (``consume_needs_reinjection``). ``None``, the default, means the
+    caller did not read it: the turn is then treated as one that may have
+    lost what a compaction drops, and a slim resume re-sends it.
+
     Returns:
         (full_message, hook_result) — hook_result may be a reply/modify/inject.
     """
@@ -278,6 +283,8 @@ def build_message(
         EssentialDelivery,
     )
 
+    compaction_mark_read = needs_reinjection is not None
+    needs_reinjection = bool(needs_reinjection)
     # Before any blocking step: a build its cancelled turn left running on the
     # worker must not read after the session's next turn has.
     _notices = "" if tab_notices is None else self._read_tab_notices(session_key, tab_notices)
@@ -515,6 +522,18 @@ def build_message(
         # member re-injection below cannot drift onto a stale [PERMANENT RULES].
         slim_resume = _member_turn.lifecycle is ctx.MemberLifecycle.SLIM_RESUME
         reinject_on_resume = slim_resume and needs_reinjection
+        # A harness that reports its compactions arms the persisted mark on every
+        # one, so a resume whose caller read the mark and found it clear still
+        # holds the preferences, lessons and steering resources its last full
+        # send carried.
+        # H6, ``is True``: a provider that does not say, no provider, or a caller
+        # that never read the mark keeps re-sending them.
+        resume_holds_rules = (
+            slim_resume
+            and compaction_mark_read
+            and not needs_reinjection
+            and getattr(context_provider, "reports_compaction", False) is True
+        )
         if slim_resume and session_key:
             # A resume runs on a backend spawned from the spec as it is now, and
             # switching Computer Use rebuilds that spec and resets every session.
@@ -670,21 +689,31 @@ def build_message(
                 # Names no place for the session start: an engine that holds the
                 # agent prompt as its own never had it in the history, and a head
                 # re-send puts it before this note.
+                _resume_tail = (
+                    "The critical rules and date/identity follow; the owner's "
+                    "preferences, standing lessons and steering resources are still "
+                    "in the stored history and are not re-sent, and the folder "
+                    "steering, when there is any, is re-sent after them.]\n"
+                    if resume_holds_rules
+                    else "The critical rules and date/identity follow, and the owner's "
+                    "preferences, standing lessons and steering, when there are "
+                    "any, are re-sent after them.]\n"
+                )
                 parts.append(
                     "[SESSION RESUMED — this conversation continues from its "
                     "stored history, which may have been compacted. What this "
                     "session was given when it started (the agent system prompt, "
                     "and memory and the skills index where this session carries "
                     "them) is not repeated, except what this message carries "
-                    "again. The critical rules and date/identity follow, and the owner's "
-                    "preferences, standing lessons and steering, when there are "
-                    "any, are re-sent after them.]\n" + _resume_rules + session_ctx + _resume_member
+                    "again. " + _resume_tail + _resume_rules + session_ctx + _resume_member
                 )
                 # Preferences, lessons and steering carry rules the user set, and a compacted
                 # restored transcript may have lost them: re-send them under the
                 # post-compaction gates, which keep them out of minimal turns.
-                # The post-compaction parts carry both when they are re-sent.
-                if not minimal_context and not reinject_on_resume:
+                # The post-compaction parts carry both when they are re-sent. A
+                # resume known to be uncompacted still holds them, so it skips all
+                # but the folder steering.
+                if not minimal_context and not reinject_on_resume and not resume_holds_rules:
                     # The shown-lesson record may name lessons the compaction
                     # dropped; start it again from the block re-sent here.
                     if session_key:
@@ -732,6 +761,26 @@ def build_message(
                         )
                     )
                     parts.extend(_steering)
+                elif not minimal_context and not reinject_on_resume:
+                    # The chat's folder can gain a steering directory while it idles,
+                    # with no compaction or reset, so the history may lack the
+                    # current folder steering: send it, and only it, again.
+                    parts.extend(
+                        part
+                        for part in _turn.steering_parts(
+                            agent=agent,
+                            project=project,
+                            context_groups=context_groups,
+                            model_window=model_window,
+                            steering_dirs=steering_dirs,
+                            essentials=_essentials,
+                            provider_type=provider_type,
+                            context_provider=context_provider,
+                            native_launch_sources=native_launch_sources,
+                            steering_off=steering_off,
+                        )
+                        if not part.startswith(_turn._STEERING_RESOURCES_FRAME)
+                    )
             elif minimal_context:
                 parts.append(session_ctx)
             else:
