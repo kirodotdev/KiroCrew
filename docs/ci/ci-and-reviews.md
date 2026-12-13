@@ -4237,22 +4237,24 @@ keeps the form git prints with its default rename detection, since a file git pa
 as a rename is never a deletion. With nothing to omit, the output is exactly git's.
 
 **A reviewer is never sent an image, a video or an audio file.** A section for a file
-with one of the builder's `MEDIA_EXTENSIONS` (`png`, `jpg`, `gif`, `webp`, `mp4`, `mov`,
-`mp3` and the like, matched without regard to case) whose new bytes are not text keeps
-its git header, whether the file was added, changed or renamed, and gets one stub line
-in place of its body:
+git lists as added or modified in place (`--diff-filter=AM`, so its two sides name one
+path), whose path has one of the builder's `MEDIA_EXTENSIONS` (`png`, `jpg`, `gif`,
+`webp`, `mp4`, `mov`, `mp3` and the like, matched without regard to case) and whose new
+bytes hold a NUL byte keeps its git header and gets one stub line in place of its body:
 
     [review-diff] body omitted: <path> is an image, video or audio file
 
-The file is media by its extension AND only when its new bytes are not text: the blob
-the section's `index` line names as its new side holds a NUL byte or is not UTF-8.
-That covers both a binary file and the bytes of a clip that git rendered as text,
-while a text file under a media name keeps its full body, so a name alone never hides
-a line. A section with no new blob to read (a pure rename or mode change, or a
-deletion, which the deletion rule above handles) or a blob git cannot read keeps its
-body too. Like the other two rules, this one never applies on a security-relevant
-path, and when the gate lists cannot be read it omits nothing. An SVG stays in the
-diff: it is text that can carry script. A font or an archive is not media.
+The NUL byte is read from the blob the section's `index` line names as its new side,
+anywhere in it, so the rule covers both a binary file and the bytes of a clip that git
+rendered as text. Every real image, clip and sound holds a NUL byte, and no source file
+does, so any other file under a media name keeps its full body, UTF-8 or not: a name
+alone never hides a line. A rename, a copy or a type change onto a media name is never
+media and keeps its full section, so a guard moved to `x.webp` and edited on the way is
+read. A section with no new blob to read or a blob git cannot read keeps its body too,
+and a deletion is left to the deletion rule above. Like the other two rules, this one
+never applies on a security-relevant path, and when the gate lists cannot be read it
+omits nothing. An SVG stays in the diff: it is text that can carry script. A font or an
+archive is not media.
 
 **The cap is a model window, not a taste.** The capped lanes read the diff with `Read`
 in pages, and the reviewer models have a 1,000,000-token window (`window` in

@@ -18,12 +18,14 @@ no behaviour left to judge line by line, so this prints
   its full body;
 * each image, video or audio file keeps its git header and gets one stub line in
   place of its body, so a reviewer of code is never sent a picture, a clip or the
-  bytes of one that git rendered as text. A file is media by its extension
-  (``MEDIA_EXTENSIONS``) AND only when its new bytes are not text: the blob its
-  ``index`` line names as the new side holds a NUL byte or is not UTF-8. Text under
-  a media name keeps its body, and so does a section with no new blob to read or
-  one git cannot read. The file is still listed as changed. An SVG is not in the
-  set: it is XML that can carry script.
+  bytes of one that git rendered as text. A file is media only when git lists it
+  as added or modified in place (``--diff-filter=AM``, so its two sides name one
+  path and it is never a rename, a copy or a type change), its path has a
+  ``MEDIA_EXTENSIONS`` extension, and the blob its ``index`` line names as the new
+  side holds a NUL byte: every real image, clip and sound holds one, and no source
+  file does. Any other file under a media name keeps its body, and so does a
+  section with no new blob to read or one git cannot read. The file is still
+  listed as changed. An SVG is not in the set: it is XML that can carry script.
 
 One line at the top says how many bodies were omitted, per rule. Every other file
 keeps every hunk, removed lines included, and with nothing to omit the output is
@@ -86,7 +88,7 @@ SURFACE_END = "SCOPE-SURFACE-END"
 _SURFACE_ENTRY = re.compile(r"^\s*'([^']+)'\s*$")
 
 #: Security-relevant paths that neither gate list names, matched like
-#: ``SENSITIVE_GLOBS``. These are only for keeping a deletion's body here: adding
+#: ``SENSITIVE_GLOBS``. These are only for keeping a file's body here: adding
 #: them to ``SENSITIVE_GLOBS`` would widen what Sensitive Change Review demands.
 KEPT_BEYOND_THE_GATE_LISTS: tuple[str, ...] = (
     # The route access tables: which route is labelled what, and which requests
@@ -117,24 +119,20 @@ KEPT_BEYOND_THE_GATE_LISTS: tuple[str, ...] = (
     "test/test_flake_pattern_ratchet.py",
 )
 
-#: Image, video and audio file extensions. A code review reads no media, so a
-#: section for one keeps its header and a stub line, but only when its new bytes are
-#: not text (a NUL byte, or not UTF-8), its path is not security-relevant and the
-#: gate lists could be read: the name alone never hides a line. SVG is left out on
-#: purpose: it is text that can run script, so a reviewer reads it. Fonts and
-#: archives are not media.
+#: Image, video and audio file extensions, matched without regard to case. A code
+#: review reads no media, so a file with one keeps its header and a stub line, but
+#: only when git lists it as added or modified on one path, its new bytes hold a NUL
+#: byte, its path is not security-relevant and the gate lists could be read: the
+#: name alone never hides a line. SVG is left out on purpose: it is text that can
+#: run script, so a reviewer reads it. Fonts and archives are not media.
 MEDIA_EXTENSIONS: tuple[str, ...] = (
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff",
     "avif", "heic", "psd",
     "mp4", "m4v", "mov", "webm", "mkv", "avi", "wmv", "flv",
     "mp3", "wav", "ogg", "flac", "m4a", "aac",
 )  # fmt: skip
-# The b-side path on a section's first line, quoted or not, and whether it has a
-# media extension.
-_SECTION_B_PATH = re.compile(rb' "?b/(.*?)"?$')
-_MEDIA_PATH = re.compile(
-    rb"\.(?:" + b"|".join(e.encode("ascii") for e in MEDIA_EXTENSIONS) + rb')"?$', re.I
-)
+# Each extension as the end of a lower-cased raw path.
+_MEDIA_SUFFIXES = tuple(b"." + e.encode("ascii") for e in MEDIA_EXTENSIONS)
 
 #: Starts every line this module adds, so no reader can take one for diff content.
 MARKER = b"[review-diff]"
@@ -191,7 +189,7 @@ class Rendering(NamedTuple):
 
 
 class KeptPaths(NamedTuple):
-    """The deleted paths whose body stays in the diff."""
+    """The security-relevant paths whose body stays in the diff."""
 
     #: ``fnmatch`` globs, where ``*`` also matches ``/``.
     globs: tuple[str, ...]
@@ -301,8 +299,8 @@ def quote_path(name: bytes) -> bytes:
     return bytes(out)
 
 
-def deletion_header(path: bytes) -> bytes:
-    """The first line of a deleted file's section of the patch."""
+def same_path_header(path: bytes) -> bytes:
+    """The first line of the section for a file whose two sides both name ``path``."""
     return b"diff --git " + quote_path(b"a/" + path) + b" " + quote_path(b"b/" + path)
 
 
@@ -372,15 +370,21 @@ def _kept_paths(
         return None
 
 
-def _deleted_files(
-    rng: str, render: Rendering, cwd: Optional[str], env: Optional[Mapping[str, str]]
+def _listed_files(
+    rng: str,
+    diff_filter: str,
+    render: Rendering,
+    cwd: Optional[str],
+    env: Optional[Mapping[str, str]],
 ) -> dict[bytes, str]:
-    """Each whole-file deletion's raw path and its removed-line count (``-`` if binary).
+    """Each raw path ``--diff-filter`` lists and its removed-line count (``-`` if binary).
 
     The same porcelain ``git diff`` with the same rename detection as the patch, so a
-    file git pairs as a rename is ``R`` here and never listed.
+    file git pairs as a rename or a copy is ``R`` or ``C`` here, a type change is
+    ``T``, and none of them is listed by a ``D`` or an ``AM`` filter.
     """
-    args = ["diff", "--no-color", *render.counts, "--numstat", "-z", "--diff-filter=D", rng]
+    pick = f"--diff-filter={diff_filter}"
+    args = ["diff", "--no-color", *render.counts, "--numstat", "-z", pick, rng]
     out = _git([*render.prefix, *args], cwd, env)
     removed: dict[bytes, str] = {}
     for record in out.split(b"\0"):
@@ -419,14 +423,6 @@ def _stub(section: bytes, path: bytes, removed: str) -> bytes:
         b"%s body omitted: %s was deleted whole (removed lines: %s)"
         % (MARKER, quote_path(path), removed.encode("ascii")),
     )
-
-
-def _media_path(first_line: bytes) -> Optional[bytes]:
-    """The path a section's first line names, when it has a ``MEDIA_EXTENSIONS`` extension."""
-    found = _SECTION_B_PATH.search(first_line)
-    if found is None or _MEDIA_PATH.search(first_line) is None:
-        return None
-    return found.group(1)
 
 
 def _skip_ws(text: str, i: int) -> int:
@@ -645,26 +641,17 @@ def _blob_before(section: bytes, cwd: Optional[str], env: Optional[Mapping[str, 
     return _git(["cat-file", "blob", index[1].decode("ascii")], cwd, env)
 
 
-def _new_side_is_not_text(
-    section: bytes, cwd: Optional[str], env: Optional[Mapping[str, str]]
-) -> bool:
-    """Whether a section's new-side blob holds a NUL byte or is not UTF-8; False if unread."""
+def _new_side_has_nul(section: bytes, cwd: Optional[str], env: Optional[Mapping[str, str]]) -> bool:
+    """Whether the blob a section's ``index`` line names as its new side holds a NUL byte."""
     index = _INDEX_LINE.search(_HUNK_START.split(section, maxsplit=1)[0])
-    # A deleted file's new side is the all-zero id, which names no blob.
+    # The all-zero id, a deleted file's new side, names no blob.
     if index is None or not index[2].strip(b"0"):
         return False
     try:
-        after = _git(["cat-file", "blob", index[2].decode("ascii")], cwd, env)
+        return b"\0" in _git(["cat-file", "blob", index[2].decode("ascii")], cwd, env)
     except GitError as exc:
         _warn(f"a media file's new side could not be read ({exc}); its body is kept")
         return False
-    if b"\0" in after:
-        return True
-    try:
-        after.decode("utf-8")
-    except UnicodeDecodeError:
-        return True
-    return False
 
 
 def _deletion_summary(count: int) -> bytes:
@@ -727,15 +714,29 @@ def build(
     patch = _git([*render.prefix, "diff", "--no-color", *render.patch, rng], cwd, env)
     kept = _kept_paths(base_commit, render, cwd, env)
     deleted: dict[bytes, str] = {}
+    changed: dict[bytes, str] = {}
     if kept is not None:
         try:
-            deleted = _deleted_files(rng, render, cwd, env)
+            deleted = _listed_files(rng, "D", render, cwd, env)
         except (UnicodeDecodeError, ValueError) as exc:
             _warn(f"could not read the deleted-file list ({exc}); omitting no deletion body")
+        try:
+            changed = _listed_files(rng, "AM", render, cwd, env)
+        except (UnicodeDecodeError, ValueError) as exc:
+            _warn(
+                f"could not read the added and modified file list ({exc}); omitting no media body"
+            )
     omit = {
-        deletion_header(path): (path, removed)
+        same_path_header(path): (path, removed)
         for path, removed in deleted.items()
         if kept is not None and not kept.keeps(path.decode("utf-8", "surrogateescape"))
+    }
+    media_paths = {
+        same_path_header(path): path
+        for path in changed
+        if path.lower().endswith(_MEDIA_SUFFIXES)
+        and kept is not None
+        and not kept.keeps(path.decode("utf-8", "surrogateescape"))
     }
     sections: list[bytes] = []
     omitted = stubbed = media = 0
@@ -747,16 +748,12 @@ def build(
         if hit is not None and _is_deletion(section):
             sections.append(_stub(section, *hit))
             omitted += 1
-        elif (
-            (media_path := _media_path(first_line)) is not None
-            and kept is not None
-            and not kept.keeps(media_path.decode("utf-8", "surrogateescape"))
-            and _new_side_is_not_text(section, cwd, env)
-        ):
+        elif first_line in media_paths and _new_side_has_nul(section, cwd, env):
             sections.append(
                 _cut(
                     section,
-                    b"%s body omitted: %s is an image, video or audio file" % (MARKER, media_path),
+                    b"%s body omitted: %s is an image, video or audio file"
+                    % (MARKER, quote_path(media_paths[first_line])),
                 )
             )
             media += 1
