@@ -10,6 +10,7 @@ loader, schema or validation.
 from __future__ import annotations
 
 import logging
+import unicodedata as _unicodedata
 from dataclasses import dataclass, field
 
 from kiro_crew.config.fields import _meta, field_default
@@ -937,13 +938,30 @@ def extraction_instructions_from(raw: object) -> str:
     """A stored ``memory.extraction_instructions`` ready for the prompt, or ``""``.
 
     Anything that is not text reads as empty, so a wrong-typed key behaves like an
-    absent one. Control characters other than newline and tab are dropped, the
-    text is trimmed, and it is cut to :data:`EXTRACTION_INSTRUCTIONS_MAX_CHARS`.
+    absent one. A Unicode space, line or paragraph separator (category ``Zs``, ``Zl``
+    or ``Zp``, such as a no-break space, the ideographic space a Japanese IME types or
+    U+2028) parts two words, so it is kept as a plain space or newline. Every other
+    character ``str.isprintable()`` refuses is dropped except newline and tab: control
+    characters (U+000B, U+000C and U+0085 among them, though they end a line), format
+    characters and the rest (:func:`_instruction_char`). The text is trimmed and cut
+    to :data:`EXTRACTION_INSTRUCTIONS_MAX_CHARS`.
     """
     if not isinstance(raw, str):
         return ""
-    text = "".join(c for c in raw if c in "\n\t" or c.isprintable())
+    text = "".join(_instruction_char(c) for c in raw)
     return text.strip()[:EXTRACTION_INSTRUCTIONS_MAX_CHARS].strip()
+
+
+def _instruction_char(c: str) -> str:
+    """What *c* adds to the instructions: itself, a plain space or newline, or nothing."""
+    if c in "\n\t" or c.isprintable():
+        return c
+    category = _unicodedata.category(c)
+    if category == "Zs":
+        return " "
+    if category in ("Zl", "Zp"):
+        return "\n"
+    return ""
 
 
 def lesson_origin_gate_mode_from(raw: object) -> str:
