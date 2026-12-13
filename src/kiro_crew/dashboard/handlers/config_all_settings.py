@@ -594,7 +594,7 @@ def _sso_region_error(value: str) -> str | None:
     """Refuse a region outside the AWS region-name grammar; ``""`` clears it."""
     from kiro_crew.auth.service import _REGION_RE
 
-    if value == "" or _REGION_RE.match(value):
+    if value == "" or _REGION_RE.fullmatch(value):
         return None
     return "must be an AWS region name such as us-east-1"
 
