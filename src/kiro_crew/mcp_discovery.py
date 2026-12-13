@@ -442,8 +442,7 @@ def _paths_declared_for(name: str) -> list[str]:
 
     An entry with no string ``command`` could not have been a fallback, so its PATH is left out.
     """
-    # Lazy: mcp_sources imports this module back at call time.
-    from kiro_crew.agent_materialization.mcp_sources import user_mcp_files
+    from kiro_crew.agent import user_mcp_files  # circular import
     from kiro_crew.user_json import read_user_json_object
 
     paths = []
