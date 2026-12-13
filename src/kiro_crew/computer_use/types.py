@@ -320,6 +320,9 @@ AX_VALUE = "AXValue"
 AX_DESCRIPTION = "AXDescription"
 AX_CHILDREN = "AXChildren"
 AX_WINDOWS = "AXWindows"
+# The window an element sits in. Read by the real-pointer guard to tie a hit-tested
+# element to a CoreGraphics window id.
+AX_WINDOW = "AXWindow"
 # Alternate child collections. A table, outline or list frequently exposes its
 # rows ONLY here and reports an empty (or scaffolding-only) ``AXChildren`` — so a
 # children-only walk renders a spreadsheet or a file list as a container with
@@ -663,13 +666,16 @@ ERR_UNKNOWN_CLICK_METHOD = "unknown click_method '{method}'."
 # warping the cursor and posting to the system, which carries no pid — so the
 # point must be verified to belong to the app the permits were granted for, or an
 # allowed app plus coordinates over a denied one would click the denied one.
-# Actionable on purpose: naming the app-scoped alternatives is what lets the model
-# recover without the operator having to widen anything.
+# ``{winner}`` is the guard's own reason ("; the topmost window there is ...", a held
+# button, a display corner, what accessibility named), or empty. The wording says
+# "not confirmed" because several of those reasons refuse a point that IS inside the
+# window. Actionable on purpose: naming the app-scoped alternatives is what lets the
+# model recover without the operator having to widen anything.
 ERR_POINT_NOT_OWNED = (
-    "refusing a real-pointer action at ({x}, {y}): that point is not inside the "
-    "'{app}' window{winner}, and a pointer-moving click lands on whatever "
-    "application is there. Use click_method 'app_post' (or 'accessibility' with "
-    "an element_index), which deliver to '{app}' directly."
+    "refusing a real-pointer action at ({x}, {y}): a click there is not confirmed "
+    "to reach the '{app}' window{winner}, and a pointer-moving click lands on "
+    "whatever application is there. Use click_method 'app_post' (or 'accessibility' "
+    "with an element_index), which deliver to '{app}' directly."
 )
 ERR_UNKNOWN_MOUSE_BUTTON = "unknown mouse_button '{button}'."
 #: An unknown drag ``path``. Refused rather than defaulted to straight, for the same
@@ -745,8 +751,13 @@ OVERLAY_KEY_X = "x"
 OVERLAY_KEY_Y = "y"
 OVERLAY_KEY_MS = "ms"
 OVERLAY_KEY_COUNT = "count"
+# The number of the window the action addresses. The cursor is drawn only while
+# that window is on screen, ordered directly above it.
+OVERLAY_KEY_WINDOW = "window"
 # Printed on stdout once the window exists, so the supervisor can tell "spawned"
-# from "actually rendering" without polling AppKit from another process.
+# from "actually rendering" without polling AppKit from another process. It is
+# followed by ``1`` and the overlay window's own number, or by ``0`` when there
+# is no window to draw with.
 OVERLAY_READY_LINE = "KIROCREW_OVERLAY_READY"
 # The overlay auto-hides itself this long after the last command, so a crashed
 # gateway that never sends ``hide`` cannot leave a cursor parked on the user's
@@ -776,14 +787,22 @@ OVERLAY_MAX_FAILURES = 3
 # types, ctypes plumbing local".
 NS_WINDOW_STYLE_BORDERLESS = 0
 NS_BACKING_STORE_BUFFERED = 2
-# NSStatusWindowLevel: above normal windows and above floating panels, below the
-# screen saver. The agent's cursor must be visible over whatever it is driving.
-NS_STATUS_WINDOW_LEVEL = 25
+# NSNormalWindowLevel. The cursor lives among application windows, ordered
+# directly above the window the agent acts in, so every window the user keeps
+# above that one, their front app included, covers it.
+NS_NORMAL_WINDOW_LEVEL = 0
+# NSWindowAbove, the ordering mode for ``orderWindow:relativeTo:``.
+NS_WINDOW_ABOVE = 1
+# NSWindowNumberListAllApplications: ``windowNumbersWithOptions:`` lists the
+# visible windows of every application on the active Space, not only this one's.
+NS_WINDOW_NUMBER_LIST_ALL_APPLICATIONS = 1
 # NSWindowSharingNone. THE load-bearing one: with it the overlay is invisible to
-# screencapture/CGWindowList, so the fake cursor never pollutes the screenshots
-# the agent itself takes (A/B verified live — visible without it, invisible with
-# it). Never change this to 1 "so the user can screen-share the cursor": that
-# would feed the agent's own decoration back into its observations.
+# screencapture, so the fake cursor never pollutes the screenshots the agent
+# itself takes (A/B verified live: visible without it, invisible with it). The
+# window list still names the window, which is why ``apps_macos`` leaves the
+# overlay's own number out of the reads it makes. Never change this to 1 "so the
+# user can screen-share the cursor": that would feed the agent's own decoration
+# back into its observations.
 NS_WINDOW_SHARING_NONE = 0
 # NSApplicationActivationPolicyAccessory: no Dock icon, no menu bar, and the
 # overlay never steals focus from the app being driven.
@@ -792,16 +811,26 @@ NS_ACTIVATION_POLICY_ACCESSORY = 1
 # across Spaces, does not slide with a Space switch, and never appears in
 # Cmd-Tab.
 NS_COLLECTION_BEHAVIOR = 1 | 16 | 64
-# NSImageScaleProportionallyUpOrDown, for the NSImageView holding the glyph.
-NS_IMAGE_SCALE_PROPORTIONAL = 3
-# Fallback glyph box when ``NSCursor arrowCursor`` cannot be measured (it
-# reported 28x40 with a (5,5) hot spot on the probe machine). Only used so the
-# window still has a sane size; a missing glyph degrades to an empty window
-# rather than a crash.
-CURSOR_GLYPH_WIDTH = 28.0
-CURSOR_GLYPH_HEIGHT = 40.0
-CURSOR_HOTSPOT_X = 5.0
-CURSOR_HOTSPOT_Y = 5.0
+# The drawn cursor: an arrow outline in TOP-LEFT glyph points, tip first, filled
+# with a tint and edged in white. The child draws it rather than taking the system
+# arrow, so the agent's cursor never reads as the user's own pointer. The tip is
+# the hot spot, so it lands exactly on the point an action names.
+CURSOR_GLYPH_WIDTH = 22.0
+CURSOR_GLYPH_HEIGHT = 30.0
+CURSOR_GLYPH_OUTLINE: tuple[tuple[float, float], ...] = (
+    (3.0, 3.0),
+    (3.0, 24.0),
+    (8.5, 19.0),
+    (12.0, 27.0),
+    (15.0, 25.8),
+    (11.5, 18.0),
+    (18.5, 18.0),
+)
+CURSOR_HOTSPOT_X = CURSOR_GLYPH_OUTLINE[0][0]
+CURSOR_HOTSPOT_Y = CURSOR_GLYPH_OUTLINE[0][1]
+# The glyph's sRGB fill and the width of its white edge, in points.
+CURSOR_TINT_RGB: tuple[float, float, float] = (0.0, 0.48, 1.0)
+CURSOR_EDGE_WIDTH = 1.5
 # Screen fallback when no display can be measured. Used only to clamp a point
 # into something finite; the overlay is cosmetic so an approximate clamp on an
 # exotic display setup is strictly better than refusing to draw.

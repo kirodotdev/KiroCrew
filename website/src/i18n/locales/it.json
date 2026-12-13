@@ -5010,7 +5010,20 @@
         "slack_approval_not_posted_title": "Richiesta di approvazione non pubblicata su Slack",
         "slack_approval_not_posted_body": "Rispondi nella dashboard, poi riconnetti Slack in Impostazioni.",
         "slack_thread_not_tidied_title": "Thread di Slack non riordinato",
-        "slack_thread_not_tidied_body": "Riconnetti Slack in Impostazioni. La riga di avanzamento del turno è ancora nel suo thread di Slack."
+        "slack_thread_not_tidied_body": "Riconnetti Slack in Impostazioni. La riga di avanzamento del turno è ancora nel suo thread di Slack.",
+        "slack_undelivered_title": "Messaggio Slack non consegnato",
+        "slack_undelivered_text_named_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Il tuo messaggio «{{text}}» in #{{channel}} non è stato consegnato all’agente.",
+        "slack_undelivered_text_dm_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Il tuo messaggio «{{text}}» in un messaggio diretto non è stato consegnato all’agente.",
+        "slack_undelivered_text_channel_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Il tuo messaggio «{{text}}» in un canale Slack non è stato consegnato all’agente.",
+        "slack_undelivered_voice_memo_named_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Un memo vocale in #{{channel}} non è stato consegnato all’agente.",
+        "slack_undelivered_voice_memo_dm_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Un memo vocale in un messaggio diretto non è stato consegnato all’agente.",
+        "slack_undelivered_voice_memo_channel_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Un memo vocale in un canale Slack non è stato consegnato all’agente.",
+        "slack_undelivered_attachment_named_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Un allegato in #{{channel}} non è stato consegnato all’agente.",
+        "slack_undelivered_attachment_dm_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Un allegato in un messaggio diretto non è stato consegnato all’agente.",
+        "slack_undelivered_attachment_channel_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Un allegato in un canale Slack non è stato consegnato all’agente.",
+        "slack_undelivered_message_named_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Un messaggio in #{{channel}} non è stato consegnato all’agente.",
+        "slack_undelivered_message_dm_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Un messaggio in un messaggio diretto non è stato consegnato all’agente.",
+        "slack_undelivered_message_channel_body": "Riconnetti Slack in Impostazioni, poi invialo di nuovo. Un messaggio in un canale Slack non è stato consegnato all’agente."
       },
       "notificationBanner": {
         "dismiss_notification": "Ignora notifica",

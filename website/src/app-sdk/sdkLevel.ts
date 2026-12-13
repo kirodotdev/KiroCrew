@@ -303,6 +303,8 @@
  * Level 95 adds `useDraftReport`: the page reports drafts it keeps for other sessions,
  * with no idle lapse, so an app send with `hold_for_draft` waits; and `ChatEmbed`
  * reports its own composer's draft the way the chat page does.
+ * Level 96 adds `redact_log_line` to the backend SDK, the gateway's own pass for an
+ * app's log line; a page gains nothing at that level.
  * Level 96 adds `permissions.pullRequests` and the gateway's `ctx.source`, reads of a pull
  * request and its checks through the gateway's own provider cache; a page gains nothing at
  * that level.

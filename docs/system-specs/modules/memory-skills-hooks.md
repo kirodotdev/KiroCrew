@@ -7256,7 +7256,15 @@ where it is off is not told to pin anything.
   must be the worker slot's creator (`caller_access._created_by_other`, the fence
   `session_create` stamps and a handoff never moves); a worker not held in memory is
   reached when the crew log's creation record names the caller
-  (`session_status._creation_parent`). Both chats must be bound to one store. The
+  (`session_status._creation_parent`). The creating log must also be the caller's
+  own (`_made_by`): the creator session id `session_create` froze on a worker this
+  process minted (`_created_by_sid`), else the creator's `session/spawned` record,
+  must be the caller's live session or one its `previous_sid` chain reaches
+  (`session_tree_projection.slot_lineage`). A deleted chat's logs leave the live crew
+  log, so a chat that took its slot key starts a chain of its own and does not reach
+  its workers; a closed chat opened again on its key is the same transcript and its
+  chain still reaches them. And a starter whose creating log left
+  the crew log does not reach the workers it made there. Both chats must be bound to one store. The
   whole check runs again once the worker's lock is held, and the starter's binding is
   checked again before anything is read out or written. Every refusal of that kind answers
   `not_your_worker` and names no record or chat. Each call with `chat` that passes the
@@ -10558,8 +10566,9 @@ planning turn's `:decompose` key already has its chat's bot. A run saved before 
 field existed has no folder, including on retry. The bot half still walks to the chat a
 session was started from; a session whose own key names no bot takes that chat's bot. A tool call's arguments are never read: a folder hook does not fire when
 a chat whose project is elsewhere touches that folder. A caller it cannot name is a
-logged miss, never a fire; with no session key yet, KAS withholds auto-approval for
-every scoped PreToolUse hook.
+logged miss, never a fire; with no session key yet, or when the session's bot or
+folder lookup fails (`hook_scope.gating_scope_of`), KAS withholds auto-approval for
+every scoped PreToolUse hook, which costs at most a permission prompt.
 
 The guarded readers take their bytes through `kiro_crew.bounded_read.bounded_read`,
 bound on this module for the `safe_reads` and `internal_reads` owners. Each still
@@ -11645,6 +11654,7 @@ importable from `kiro_crew.context`:
 | `budget.py` | character caps, model windows, the embedding deadline, whole-block background admission (`_resolve_caps` stays on the facade) |
 | `sections.py` | stable conduct sections: runtime identity and refresh, the `[ACTIVE MODEL]` served-model line, user profile, reply-style preferences, workspace identity, the widget pointer |
 | `replay.py` | replay and recall projection of transcript rows: row quotas, delivery-identity merge, replay budget, thread-history fallback, turn restores |
+| `cancelled_turn_rows.py` | the transcript rows a cancelled-turn restore reads: where the stopped turn starts, and the rows left out of it (`_newest_turn_rows` stays bound on the facade) |
 | `inclusion.py` | context-group scope, the folder-steering renderer, the skills loader call session start and re-injection share |
 | `member.py` | the member identity section and the V2 essentials envelope; delivery stays at the `member_turn_context` chokepoint |
 | `store_admission.py` | which store answers each memory and lesson section, the first message's early embed (`embed_startup_query`), the early memory reads (`prefetch_session_memory`), the per-message lessons block, the shown-lesson record |

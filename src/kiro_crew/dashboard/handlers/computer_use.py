@@ -431,11 +431,11 @@ def _snapshot() -> dict[str, Any]:
         "attach_screenshot": limits.attach_screenshot,
         "screenshot_max_px": limits.screenshot_max_px,
         "screenshot_jpeg_quality": limits.screenshot_jpeg_quality,
-        # Cursor Motion: purely visual, macOS only, and reported with
-        # ``cursor_motion_supported`` so the panel can hide the row rather than
+        # Cursor Motion: purely visual, drawn on macOS and Windows, and reported
+        # with ``cursor_motion_supported`` so the panel can hide the row rather than
         # offer a toggle that draws nothing on this platform.
         "cursor_motion": limits.cursor_motion,
-        "cursor_motion_supported": platform_id == PLATFORM_MACOS,
+        "cursor_motion_supported": platform_id in (PLATFORM_MACOS, PLATFORM_WINDOWS),
         "keep_screen_awake": enable_state.keep_screen_awake(state),
         # A policy that pins ``capabilities.keep_screen_awake`` off: the toggle is
         # shown locked and the PUT refuses turning it on.
@@ -1080,7 +1080,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # worker thread where ``get_running_loop`` raises, and binding per request keeps
     # the reference from going stale across a gateway restart without adding
     # lifecycle wiring for a feature that ships off by default. A no-op unless the
-    # operator enabled ``computer_use.cursor_motion`` on macOS.
+    # operator enabled ``computer_use.cursor_motion`` on macOS or Windows.
     cursor_overlay.bind_gateway_loop()
 
     def _run() -> str:

@@ -487,7 +487,9 @@ def test_the_service_hands_a_coordinate_click_the_drivers_refusal(wx_env: Observ
     service = ComputerUseService(backend=wx_env.backend)
     app = wx_env.app(CALC_PID)
     with pytest.raises(ComputerUseError) as clicked:
-        service.click(app, None, ClickRequest(method=CLICK_METHOD_APP_POST, point=POINT))
+        service.click(
+            app, None, ClickRequest(method=CLICK_METHOD_APP_POST, point=POINT), session_key="s"
+        )
     assert str(clicked.value) == ld._ERR_NO_RAW_INPUT
     assert wx_env.sent_raw_input() == []
 

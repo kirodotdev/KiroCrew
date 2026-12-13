@@ -361,6 +361,9 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     ),
     ("user32", "GetWindowRect", wintypes.BOOL, [ctypes.c_void_p, ctypes.POINTER(RECT)]),
     ("user32", "WindowFromPoint", ctypes.c_void_p, [POINT]),
+    # The z-order step below the agent cursor's own window. See
+    # :func:`root_window_beneath`.
+    ("user32", "GetWindow", ctypes.c_void_p, [ctypes.c_void_p, wintypes.UINT]),
     ("user32", "SetThreadDpiAwarenessContext", ctypes.c_void_p, [ctypes.c_void_p]),
     # The DPI pair below exists for ONE purpose: sizing a capture buffer. See
     # :func:`window_render_scale`.

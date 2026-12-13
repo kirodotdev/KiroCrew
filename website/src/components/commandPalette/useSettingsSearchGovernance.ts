@@ -3,7 +3,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type ComputerUseConfigData, type RemoteControlState, type SlackConfigData } from '../../api/client'
 import { REMOTE_CONTROL_QUERY_KEY } from '../../api/client/remoteAccess'
 import { fetchDashboardConfig } from '../../api/dashboardConfigQuery'
-import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
 import { useUpdateSwitchesShown } from '../../utils/updateSwitches'
 import { isInstancesDisabledError } from '../../utils/instancesDisabled'
 import { ACP_BACKEND_KAS, type AcpBackendConfig } from '../../api/acpBackend'
@@ -101,13 +100,11 @@ export function useSettingsSearchGovernance(
   // the gateway, and an observer here would keep the panel's entry alive past its own
   // cache lifetime while the palette stays mounted. Only its host facts withhold the
   // entry; `enabled` can change elsewhere while the entry stands. Until the panel has
-  // been opened, the gateway platform the prerequisite gate already cached answers for
-  // Windows, where the overlay never exists.
+  // been opened there is no answer, so the entry stays.
   const computerUse = useQueryClient().getQueryData<ComputerUseConfigData>(['computer-use-config'])
-  const gatewayPlatform = useGatewayPlatform()
   const cursorMotionShown = computerUse
     ? computerUse.supported && computerUse.cursor_motion_supported
-    : gatewayPlatform === 'windows' ? false : undefined
+    : undefined
   return useMemo(
     () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown }),
     [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown],

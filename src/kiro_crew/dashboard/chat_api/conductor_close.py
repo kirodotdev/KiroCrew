@@ -39,6 +39,7 @@ def _conductor_line(
     """
     try:
         from kiro_crew import crew_mode
+        from kiro_crew.dashboard import ready_worker
         from kiro_crew.dashboard.session_control_parts.crew_filing import _frame_parents
 
         rows = crew_mode.live_stamp_rows(
@@ -52,10 +53,15 @@ def _conductor_line(
             nested = row.get(crew_mode.MATE_ROOT_FIELD) or row.get(crew_mode.WORKER_FIELD)
             if not crew_mode._row_is_mate_root(row) or nested:
                 return None
+        # An untaken ready worker is no member: the conductor's own close takes it
+        # (``close_slot``), and the close prompt does not count it.
+        ready = ready_worker.unlisted(state)
         members = frozenset(
             k
             for k, r in rows.items()
-            if k != key and key in (r.get(crew_mode.WORKER_FIELD), r.get(crew_mode.MATE_ROOT_FIELD))
+            if k != key
+            and k not in ready
+            and key in (r.get(crew_mode.WORKER_FIELD), r.get(crew_mode.MATE_ROOT_FIELD))
         )
         return members, frozenset(rows)
     except Exception:

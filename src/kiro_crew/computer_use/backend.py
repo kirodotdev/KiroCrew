@@ -330,6 +330,16 @@ class ComputerUseBackend(abc.ABC):
         """
         return None
 
+    def frontmost(self, app: AppRef) -> "bool | None":
+        """Whether *app* is the app the user's keystrokes go to, or ``None`` when unknown.
+
+        The probe ``focus_guard`` reads before and after a mutating call, and through a
+        launch's settle, to see the target come to the front by itself. Must never
+        raise. The default is unknown, which turns that guard off: the result then
+        claims nothing.
+        """
+        return None
+
     #: True when the driver itself refuses a point another window owns, with an
     #: occlusion-aware OS hit test (the native macOS and Windows drivers), or by
     #: refusing every point (the native Linux driver on a Wayland session with no
@@ -337,6 +347,19 @@ class ComputerUseBackend(abc.ABC):
     #: :meth:`window_bounds`, and refused when it reports none: the default is the
     #: fail-closed one.
     confines_points_natively: bool = False
+
+    #: True when a coordinate gesture must be aimed from this session's unexpired
+    #: snapshot of the window: it is refused with no snapshot, and once
+    #: :meth:`window_bounds` differs from the rect the snapshot recorded
+    #: (``service.check_point_frame``, run again inside the pointer lane right before
+    #: the driver call). Set by the native macOS and Windows drivers.
+    binds_points_to_snapshot: bool = False
+
+    #: True when a gesture that moves the real pointer must hold the process's one
+    #: pointer lane while this driver checks and posts it, so two sessions never
+    #: interleave events on the same cursor (``service._pointer_lane``). Set by the
+    #: native macOS and Windows drivers.
+    serializes_real_pointer: bool = False
 
     #: The roles a coordinate ``auto`` click may press BY ELEMENT: the dispatcher
     #: resolves a left single or double click at a point to the indexed control of one
@@ -379,8 +402,20 @@ class ComputerUseBackend(abc.ABC):
         """*app*'s window rect ``(x, y, w, h)`` in top-left screen coordinates, or ``None``.
 
         Read by ``floors.check_point_in_window`` for a backend that does not confine
-        points natively, and by ``point_click`` to refuse a point on a window that
-        moved since its snapshot. ``None`` means "unknown", which refuses the gesture.
+        points natively, and by ``point_click`` and ``service.check_point_frame`` to
+        refuse a point on a window that moved since its snapshot. ``None`` means
+        "unknown", which refuses the gesture.
+        """
+        return None
+
+    def window_bounds_refusal(self, app: AppRef) -> "str | None":
+        """Why a point on *app*'s window is refused once :meth:`window_bounds` reports no rect.
+
+        Asked by ``service.check_point_frame`` only after that ``None``, for a backend
+        that knows a window which never reports a rect and the route that reaches it (the
+        macOS driver: an app-modal dialog, reached by ``element_index``). A string is the
+        whole refusal, as final model prose. ``None``, the default, keeps the generic
+        ``floors.ERR_WINDOW_FRAME_UNKNOWN``. Must never raise.
         """
         return None
 

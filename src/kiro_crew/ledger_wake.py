@@ -340,6 +340,34 @@ def _any_loop(nudge_service: Any, session_key: str, fires: Callable[[Any], bool]
     return False
 
 
+def worker_loop_failing(nudge_service: Any, session_key: str) -> bool:
+    """Whether one of *session_key*'s active loops has failed its recent turns.
+
+    A loop whose turns fail still counts as looping until it stands down, yet it
+    wakes a worker that does nothing. The quiet-floor check
+    (:mod:`kiro_crew.probes.ledger_floor_check`) spends the conductor's turn on it.
+    Anything unreadable answers True: here the dangerous direction is False, which
+    lets the check stay quiet.
+    """
+    if nudge_service is None or not session_key:
+        return False
+    getter = getattr(nudge_service, "get_by_slot", None)
+    if not callable(getter):
+        return True
+    try:
+        for candidate in _loop_keys(session_key):
+            loop = getter(candidate)
+            if loop is not None and getattr(loop, "active", False) is True:
+                if (getattr(loop, "consecutive_failed_cycles", 0) or 0) > 0 or (
+                    getattr(loop, "consecutive_start_failures", 0) or 0
+                ) > 0:
+                    return True
+    except Exception:
+        logger.debug("wake gate: loop failure lookup failed for %s", session_key, exc_info=True)
+        return True
+    return False
+
+
 def worker_loop_held(nudge_service: Any, session_key: str) -> bool:
     """Whether *session_key*'s session holds an ACTIVE loop that cannot fire.
 
@@ -487,15 +515,20 @@ def cause_token(status: str | None, reason: str | None) -> str:
 
 
 def previous_report(events: list[Any], index: int) -> Any:
-    """The newest WORKER report before ``events[index]``, or ``None``.
+    """The newest report before ``events[index]`` since the item's last ``bind``, or ``None``.
 
     The conductor's own writes (``decision``, ``verdict``, ``ask``) are skipped: they
     are things the conductor already knows, so a worker saying the same wait on
-    either side of one has still said nothing new.
+    either side of one has still said nothing new. A ``bind`` ends the search: it
+    starts a new worker's run (a bind needs a released item), and that worker's first
+    wait is news even when the worker before it said the same.
     """
     for prior in reversed(events[:index]):
-        if (getattr(prior, "kind", "") or "").strip() in WORKER_EVENT_KINDS:
+        kind = (getattr(prior, "kind", "") or "").strip()
+        if kind in WORKER_EVENT_KINDS:
             return prior
+        if kind == "bind":
+            return None
     return None
 
 

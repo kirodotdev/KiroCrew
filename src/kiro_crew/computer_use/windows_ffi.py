@@ -993,6 +993,7 @@ __all__ = [
     "release_all_clients",
     "reset_thread_state",
     "root_window_at_point",
+    "root_window_beneath",
     "variant_value",
     "walk_bounded",
     "window_bounds",
@@ -1166,9 +1167,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.computer_use.windows_ffi_window import (  # noqa: F401
         _NOT_ANSWERING_ERRORS,
+        _WINDOW_BENEATH_MAX_STEPS,
         DWMWA_CLOAKED,
         ERROR_INSUFFICIENT_BUFFER,
         ERROR_TIMEOUT,
+        GW_HWNDNEXT,
         GWL_EXSTYLE,
         IMAGE_PATH_CHARS,
         IMAGE_PATH_MAX_CHARS,
@@ -1183,6 +1186,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _image_path,
         dpi_awareness_scope,
         root_window_at_point,
+        root_window_beneath,
         window_bounds,
         window_class,
         window_is_layered,

@@ -4922,7 +4922,20 @@
         "slack_approval_not_posted_title": "मंज़ूरी का अनुरोध Slack पर पोस्ट नहीं हुआ",
         "slack_approval_not_posted_body": "डैशबोर्ड में इसका जवाब दो, फिर सेटिंग्स में Slack फिर से कनेक्ट करो।",
         "slack_thread_not_tidied_title": "Slack थ्रेड साफ़ नहीं हुआ",
-        "slack_thread_not_tidied_body": "सेटिंग्स में Slack फिर से कनेक्ट करो। इस टर्न की प्रगति वाली पंक्ति अभी भी Slack थ्रेड में है।"
+        "slack_thread_not_tidied_body": "सेटिंग्स में Slack फिर से कनेक्ट करो। इस टर्न की प्रगति वाली पंक्ति अभी भी Slack थ्रेड में है।",
+        "slack_undelivered_title": "Slack संदेश नहीं पहुँचा",
+        "slack_undelivered_text_named_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। #{{channel}} में भेजा गया तुम्हारा संदेश “{{text}}” एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_text_dm_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। सीधे संदेश में भेजा गया तुम्हारा संदेश “{{text}}” एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_text_channel_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। Slack चैनल में भेजा गया तुम्हारा संदेश “{{text}}” एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_voice_memo_named_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। #{{channel}} में भेजा गया एक वॉइस मेमो एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_voice_memo_dm_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। सीधे संदेश में भेजा गया एक वॉइस मेमो एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_voice_memo_channel_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। Slack चैनल में भेजा गया एक वॉइस मेमो एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_attachment_named_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। #{{channel}} में भेजा गया एक अटैचमेंट एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_attachment_dm_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। सीधे संदेश में भेजा गया एक अटैचमेंट एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_attachment_channel_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। Slack चैनल में भेजा गया एक अटैचमेंट एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_message_named_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। #{{channel}} में भेजा गया एक संदेश एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_message_dm_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। सीधे संदेश में भेजा गया एक संदेश एजेंट तक नहीं पहुँचा।",
+        "slack_undelivered_message_channel_body": "सेटिंग्स में Slack फिर से कनेक्ट करो, फिर इसे दोबारा भेजो। Slack चैनल में भेजा गया एक संदेश एजेंट तक नहीं पहुँचा।"
       },
       "notificationBanner": {
         "dismiss_notification": "सूचना हटाओ",

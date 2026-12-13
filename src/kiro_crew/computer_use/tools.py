@@ -62,9 +62,12 @@ and capture work, and all audit happen here. That split is not stylistic:
    ``point_click_roles``, to the control its live hit test finds on top at the point,
    confirmed against the cached snapshot by role, title and frame (:mod:`point_click`),
    or refused;
+6c. a coordinate gesture on a ``binds_points_to_snapshot`` backend refused when its window
+   has no cached snapshot or left its recorded rect (``service.check_point_frame``);
 7. fingerprint drift verification against a fresh walk;
 8. the input-target policy (secure-field refusal + the sensitive-text scan);
-9. the driver call;
+9. the driver call, made by ``service`` once it holds the pointer lane and has run step
+   6c and the bounds floor again (``service._aimed``), so no wait splits check and send;
 10. the post-action re-walk;
 11. ``gate.apply_observation_ceiling`` + ``policy.redact_result`` on the way out.
 
@@ -717,6 +720,7 @@ def _run(
         # the operator's record of what the agent did to their desktop is the whole
         # point of the trail, and "a launch happened, of something" is not a record.
         _audit_allowed(session_key, agent, tool_name, launched)
+        _audit_focus_take(tool_name, text, launched, session_key=session_key, agent=agent)
         # No third ``check_app`` here: ``refuse_launched`` above already applied it to this
         # exact ``AppRef``, inside the driver and before the launch reported success, so a
         # denied window never reaches this line. Re-running it would be a second copy of the
@@ -809,6 +813,11 @@ def _run(
         picked = point_click.resolve(svc, target, request, session_key=session_key)
         if picked is not None:
             rec, request = picked
+    if request is not None:
+        # A point names a control only while its window stays where this session read
+        # it, so refuse before the budget read and the agent cursor; ``service`` checks
+        # again once the call holds the pointer lane, right before the driver sends.
+        svc.check_point_frame(target, request, session_key=session_key)
     # Inherit the TREE BUDGET the cached snapshot was walked at, because a mutating
     # tool takes no budget arguments of its own and the config default would silently
     # shrink the tree: a model shown element 1400 under ``max_tree_nodes=2001`` would
@@ -841,7 +850,17 @@ def _run(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    detail = _perform(tool_name, clean, svc, target, rec, text, request, budget=req)
+    front = svc.frontmost(target)
+    try:
+        detail = _perform(
+            tool_name, clean, svc, target, rec, text, request, budget=req, session_key=session_key
+        )
+    except ComputerUseError as exc:
+        refused = svc.refused_take(target, front, exc)
+        _audit_focus_take(tool_name, refused, target, session_key=session_key, agent=agent)
+        if refused is exc:
+            raise
+        raise refused from exc
     # LET THE UI REPAINT before re-reading it. Without this the refresh walk can
     # observe the PRE-action tree, so the model is shown a result that looks like
     # the action did nothing and retries an action that already succeeded — a
@@ -849,6 +868,8 @@ def _run(
     # both settle well inside this window; it is the same reason the reference
     # implementation sleeps between an action and its refresh.
     time.sleep(POST_ACTION_SETTLE_SECS)
+    detail = svc.front_take(target, front, detail)
+    _audit_focus_take(tool_name, detail, target, session_key=session_key, agent=agent)
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
     # keeps the cache authoritative and gives the model the post-action tree in the
@@ -871,6 +892,20 @@ def _run(
     # to it (documented in ``render._render_image_note``). So the header is
     # redacted on its own and the already-redacted body is left untouched.
     return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{body}"
+
+
+def _audit_focus_take(
+    tool_name: str, outcome: object, target: AppRef, *, session_key: str, agent: str
+) -> None:
+    """Record the keyboard focus take a mutation's result or refusal reports."""
+    gate.audit_focus_take(
+        tool_name,
+        taken=service.reported_focus_take(outcome),
+        session_key=session_key,
+        agent=agent,
+        app_label=target.label,
+        cause=service.reported_focus_cause(outcome),
+    )
 
 
 def _refreshed(
@@ -918,12 +953,15 @@ def _perform(
     request: "ClickRequest | DragRequest | None" = None,
     *,
     budget: SnapshotRequest,
+    session_key: str,
 ) -> str:
     """Call the driver for one mutating verb. Returns its confirmation text.
 
     *budget* is the walk the drift check just verified *rec* against. Every verb
     that resolves an index gets it, so the driver's own lookup numbers the tree the
-    same way and index N stays the node the model was shown.
+    same way and index N stays the node the model was shown. *session_key* is the
+    session a click's or a drag's point was aimed from, which the service checks it
+    against once the call holds the pointer lane.
     """
     if tool_name == TOOL_CLICK:
         assert isinstance(request, ClickRequest)  # built in step 3d
@@ -931,20 +969,23 @@ def _perform(
         # REAL-POINTER click, so the operator watching the desktop can see what the
         # agent is about to do. Only for the pointer-moving method — the app-scoped
         # and accessibility paths never move the physical cursor, so animating one
-        # there would show a gesture that is not happening. Off by default, macOS
-        # only, non-blocking, and never a permit (both pointer permits were checked
-        # upstream).
+        # there would show a gesture that is not happening. Off by default, non-blocking,
+        # and never a permit (both pointer permits were checked upstream).
         if request.moves_pointer and request.point is not None:
-            overlay.show_pointer_motion(request.point[0], request.point[1], request.count)
-        return svc.click(target, rec, request, budget=budget)
+            overlay.show_pointer_motion(
+                request.point[0], request.point[1], request.count, window_id=target.window_id
+            )
+        return svc.click(target, rec, request, budget=budget, session_key=session_key)
     if tool_name == TOOL_DRAG:
         assert isinstance(request, DragRequest)  # built in step 3d
         # The drag's START point: the glide shows the pointer arriving where the
         # sweep begins. The sweep itself is drawn by the real cursor the driver is
         # about to move, so animating the end point too would double it.
         if request.moves_pointer:
-            overlay.show_pointer_motion(request.start[0], request.start[1])
-        return svc.drag(target, request)
+            overlay.show_pointer_motion(
+                request.start[0], request.start[1], window_id=target.window_id
+            )
+        return svc.drag(target, request, session_key=session_key)
     if tool_name == TOOL_TYPE_TEXT:
         return svc.type_text(target, rec, text, budget=budget)
     if tool_name == TOOL_SET_VALUE:

@@ -1014,12 +1014,99 @@ def test_only_chat_turns_the_record_resumes_are_left_out():
         work_holders.Holder(work_holders.SCRIPT, "nightly"),
         work_holders.Holder(work_holders.TASK_RUNNER),
         work_holders.Holder(work_holders.UPDATE_BUILD, count=1),
+        # Running sub-agent work: cut, then resumed or announced as interrupted.
         work_holders.Holder(work_holders.SUBAGENT, count=3),
         work_holders.Holder(work_holders.UNREADABLE, "provider"),
     ]
     # An agent cron run still going: the restart cancels it, nothing reruns it.
     orch = _orch(slots=slots, census=census, cron_runs=[_task(False), _task(True)])
-    assert _unresumable(orch) == 1 + 1 + 1 + 1 + 1 + 1 + 3 + 1 + 1
+    assert _unresumable(orch) == 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+
+
+def test_a_running_subagent_does_not_hold_the_night():
+    from kiro_crew import work_holders
+
+    # Its manager's pending work and its own session's turn (``subagent:<id>``).
+    census = [
+        work_holders.Holder(work_holders.SUBAGENT, count=1),
+        work_holders.Holder(work_holders.SUBAGENT, turn=True),
+    ]
+    orch = _orch(census=census)
+    orch.subagent_mgr = SimpleNamespace(restart_unresumable_count=0)
+    assert _unresumable(orch) == 0
+
+
+def test_sub_agent_work_only_this_process_holds_waits():
+    orch = _orch()
+    orch.subagent_mgr = SimpleNamespace(restart_unresumable_count=2)
+    assert _unresumable(orch) == 2
+
+
+def test_an_unreadable_subagent_count_waits():
+    class _Broken:
+        @property
+        def restart_unresumable_count(self) -> int:
+            raise RuntimeError("no state")
+
+    orch = _orch()
+    orch.subagent_mgr = _Broken()
+    assert _unresumable(orch) == 1
+
+
+def test_the_subagent_restart_count_leaves_out_only_the_running_runs():
+    from kiro_crew.subagent import SubagentManager
+
+    def _run(*, done=False, started=None, parent="dashboard:chat", memory="persistent"):
+        return SimpleNamespace(
+            done=done, _exec_started=started, parent_session_key=parent, memory_mode=memory
+        )
+
+    def _mgr(agents, tasks, *, running=0, queue=(), reports=(), watchers=None, writers=None):
+        return SimpleNamespace(
+            _agents=agents,
+            _tasks=tasks,
+            _running_count=running,
+            _queue=list(queue),
+            _report_tasks=list(reports),
+            _followup_watchers=watchers or {},
+            _reconcile_task=None,
+            _abandoned_state_writers=writers or {},
+        )
+
+    # A run executing its turn: cut, then resumed or announced.
+    running = _mgr({"r": _run(started=1.0)}, {"r": _task(False)}, running=1)
+    assert SubagentManager.restart_unresumable_count.fget(running) == 0
+    agents = {
+        "r": _run(started=1.0),
+        # Parked at its spawn approval, and done but still finishing.
+        "parked": _run(),
+        "finishing": _run(done=True, started=1.0),
+    }
+    tasks = {
+        "r": _task(False),
+        "parked": _task(False),
+        "finishing": _task(False),
+        "announce:x": _task(False),
+    }
+    held = _mgr(
+        agents,
+        tasks,
+        running=2,
+        queue=[{}],
+        reports=[_task(False), _task(True)],
+        # A follow-up accepted for the running run lives only in this process.
+        watchers={"r": _task(False)},
+        writers={"w": object()},
+    )
+    assert SubagentManager.restart_unresumable_count.fget(held) == 1 + 3 + 1 + 1 + 1
+    # Executing, but with no record the next start reads (incognito) or no parent
+    # to tell: neither resumed nor announced, so each waits.
+    unannounced = _mgr(
+        {"inc": _run(started=1.0, memory="incognito"), "orphan": _run(started=1.0, parent="")},
+        {"inc": _task(False), "orphan": _task(False)},
+        running=2,
+    )
+    assert SubagentManager.restart_unresumable_count.fget(unannounced) == 2
 
 
 def test_a_cron_run_waiting_out_its_jitter_waits():
