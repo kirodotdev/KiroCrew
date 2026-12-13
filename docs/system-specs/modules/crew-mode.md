@@ -4258,8 +4258,10 @@ prompts read finished tasks through `goal_reminder.finished_tasks`, which lists
 the thread's own ledger through the Crew board's reader
 (`work_ledger_board.closed_items` on `session_ledger.ledger_key(slot_key)`; the
 goal reminder does not import the store itself), keeps the
-items closed (`is_terminal`) inside the window by `closed_at`, at most 30, each
-`{title, state, summary}` scrubbed; a thread with no ledger lists none, and the
+items closed (`is_terminal`) inside the window by `closed_at`, each
+`{title, state, summary}` scrubbed; the prompt lists the newest 30 and, when
+there were more, how many the Bot closed in the period; a thread with no
+ledger lists none, and the
 prompt then asks the Bot to summarise from its own work log and say so in
 the report. A record written while short-term goals existed still carries
 `short_term` and `last_crewmate_change`: `_normalize` reads past them and the
@@ -5779,7 +5781,8 @@ artifact and one integrator per output, merging two lines, reusing a finished
 worker only for the next step of its own line, the plan reviewer, the `pr_merged` bar,
 the hourly check on a quiet wake, routine incidents, reporting before a park, and
 writing every time the person reads in the zone `[CURRENT DATE]` names, since the
-`work_brief`, work-ledger, GitHub and log stamps a conductor reads are UTC) are written once,
+GitHub and CI run log stamps a conductor reads are UTC and the work-ledger stamps
+carry the gateway host's own offset, its wake times UTC) are written once,
 in `agent_parts/spec_prompts.py` `_LEDGER_CONDUCTOR_RULES`: the root charter is
 assembled from them (`_CONDUCTOR_PROMPT_SECTIONS`) and `conductor.patrol` names
 each as a placeholder (`context_assembly.member.ledger_rules_block`).
