@@ -79,7 +79,7 @@ __all__ = [
 #: At most this many slugs (or names) a manifest list carries; the rest is a count.
 MAX_LISTED_BOTS = 500
 
-#: A config file larger than this is read as absent (:func:`read_config_document`).
+#: A ``config.json`` larger than this yields no roster (and so no Bot stores).
 MAX_CONFIG_BYTES = 16 * 1024 * 1024
 
 ARTIFACTS_DIR = "artifacts"
@@ -174,15 +174,17 @@ def read_config_document(mc_real: str, leaf: str = "config.json") -> Mapping[str
 def read_effective_document(mc_real: str) -> Mapping[str, Any] | None:
     """``config.json`` with ``config.local.json`` merged over it, as the loader merges them.
 
-    A ``config.json`` that reads as ``None`` (:func:`read_config_document`) counts as
-    empty, as the loader counts one it cannot load; ``None`` only when the overlay
-    reads as ``None`` too. An overlay that is absent or does not read as an object adds nothing, as the
+    With no ``config.json`` entry the overlay is merged over an empty document, as the
+    loader runs it; ``None`` when a ``config.json`` is there and reads as ``None``
+    (:func:`read_config_document`): the loader may read it. An overlay that is absent or does not read as an object adds nothing, as the
     loader ignores it. A linked overlay is resolved once (``os.path.realpath``) and
     its target read the same way, as the loader reads through it.
     """
     from kiro_crew.config.resolution import _deep_merge
 
     doc = read_config_document(mc_real)
+    if doc is None and os.path.lexists(os.path.join(mc_real, "config.json")):
+        return None
     local = os.path.realpath(os.path.join(mc_real, "config.local.json"))
     overlay = read_config_document(os.path.dirname(local), os.path.basename(local))
     return _deep_merge(dict(doc or {}), dict(overlay)) if overlay is not None else doc
