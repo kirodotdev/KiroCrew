@@ -71,7 +71,9 @@ def classify_now(session_key: str, *, fresh: bool = False) -> tuple[int | None, 
         logger.debug("turn class: could not read the ledger for %s", session_key, exc_info=True)
     _CACHE[session_key] = (now, result)
     while len(_CACHE) > _CACHE_MAX:
-        _CACHE.pop(next(iter(_CACHE)))
+        # Classify runs on worker threads: two can trim the same oldest key at once.
+        with contextlib.suppress(KeyError, RuntimeError, StopIteration):
+            del _CACHE[next(iter(_CACHE))]
     return result
 
 

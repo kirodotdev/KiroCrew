@@ -176,3 +176,22 @@ def test_holds_binding_reads_an_unreadable_store_as_unbound(monkeypatch, error):
 
     monkeypatch.setattr(wl, "binding_path", _refuse)
     assert turn_class.holds_binding("r-9") is False
+
+
+class _EvictedMeanwhile(dict):
+    """A table whose oldest key another classify thread evicts just as this one reads
+    it: two threads trimming at once, made deterministic."""
+
+    def __iter__(self):
+        first = next(super().__iter__())
+        super().__delitem__(first)
+        return iter([first])
+
+
+def test_a_trim_raced_by_another_thread_still_answers(_floor_monkeypatch):
+    full = _EvictedMeanwhile(
+        {f"k{i}": (0.0, (None, None)) for i in range(turn_class._CACHE_MAX + 1)}
+    )
+    _floor_monkeypatch.setattr(turn_class, "_CACHE", full)
+    assert turn_class.classify_now("dashboard:chat-1-1") == (None, None)
+    assert len(full) <= turn_class._CACHE_MAX

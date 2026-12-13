@@ -88,8 +88,9 @@ def _scanned_name(path: Path) -> tuple[str | None] | None:
     st = path.lstat()
     identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
     key = (str(path), identity)
-    if key in _SCANNED_NAMES:
-        return _SCANNED_NAMES[key]
+    # One read: another thread's full-table clear may land between a check and a read.
+    if (kept := _SCANNED_NAMES.get(key)) is not None:
+        return kept
     name = reuse(
         ("agent-spec-name", str(path), identity),
         read,
