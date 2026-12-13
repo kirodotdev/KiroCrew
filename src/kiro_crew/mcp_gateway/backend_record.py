@@ -220,11 +220,21 @@ async def publish() -> bool:
         _PUBLISH_LOCK = asyncio.Lock()
     async with _PUBLISH_LOCK:
         record = render(pool.live_backend_identities(), per_chat_copy.live_scopes())
-        try:
-            await asyncio.to_thread(write, path, record)
-        except OSError:
-            return False
-    return True
+        # Held until the thread ends, even when cancelled: an older record written
+        # beside a newer publish could otherwise land last.
+        thread = asyncio.ensure_future(asyncio.to_thread(write, path, record))
+        cancelled: Optional[BaseException] = None
+        while not thread.done():
+            try:
+                await asyncio.wait((thread,))
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        failed = thread.exception()
+    if cancelled is not None:
+        raise cancelled
+    if failed is not None and not isinstance(failed, OSError):
+        raise failed
+    return failed is None
 
 
 def parse(raw: str) -> list[tuple[int, Optional[str]]]:

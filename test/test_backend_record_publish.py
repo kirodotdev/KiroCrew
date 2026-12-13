@@ -7,7 +7,9 @@ copy's scope to no reap.
 
 from __future__ import annotations
 
+import asyncio
 import errno
+import threading
 from pathlib import Path
 from typing import Any, Iterator
 from unittest.mock import AsyncMock, MagicMock
@@ -16,6 +18,7 @@ import pytest
 
 from kiro_crew.mcp_gateway import backend_record, per_chat_copy
 from kiro_crew.mcp_gateway.pool import PoolKey
+from kiro_crew.testing.wait import async_wait_until, finished
 
 UNIT_A = "kirocrew-pc-0123456789abcdef.scope"
 
@@ -135,3 +138,48 @@ async def test_a_failed_write_starts_no_copy_and_the_chat_gets_the_error(
             "its scope unit was not recorded",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_cancel_during_the_write_cannot_let_an_older_record_land_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second publish waits for the cancelled one's write thread to end."""
+    record = tmp_path / "gw.sock.backends"
+    real_write = backend_record.write
+    entered, release = threading.Event(), threading.Event()
+    landed: list[str] = []
+
+    def _write(path: Path, text: str) -> None:
+        if not entered.is_set():  # the first, older write is held mid-way
+            entered.set()
+            assert release.wait(30), "the test never let the older write go on"
+        real_write(path, text)
+        landed.append(text)
+
+    monkeypatch.setattr(backend_record, "write", _write)
+    identities: list[tuple[int, Any]] = [(1111, "old")]
+    pool = MagicMock()
+    pool.live_backend_identities = MagicMock(side_effect=lambda: list(identities))
+    backend_record.set_target(record, pool)
+    older = asyncio.ensure_future(backend_record.publish())
+    newer = None
+    try:
+        await async_wait_until(entered.is_set)
+        older.cancel()
+        per_chat_copy._LIVE_SCOPES[UNIT_A] = (0, None)
+        identities.append((2222, "new"))
+        newer = asyncio.ensure_future(backend_record.publish())
+        lock = backend_record._PUBLISH_LOCK
+        assert lock is not None
+        # The newer publish is either done (the lock was let go) or queued on it.
+        await async_wait_until(lambda: newer.done() or bool(lock._waiters))
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await finished(older, "the cancelled publish ends")
+    assert newer is not None
+    assert await finished(newer, "the newer publish ends") is True
+    await async_wait_until(lambda: len(landed) == 2)  # both threads have written
+    assert record.read_text(encoding="utf-8") == f"1111 old\n2222 new\n- - {UNIT_A}"
+    assert landed == ["1111 old", f"1111 old\n2222 new\n- - {UNIT_A}"]
