@@ -1849,8 +1849,10 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   first run's limits. A row whose marks name no sender is covered by its first run
   instead: a turn that runs without the person's authority (an app's one-message
   request, a peer session's send, an App SDK send, a queued card a restart hands
-  back) marks its row `personAuthorityWithheld` (`turn_entry`), and the Regenerate
-  withholds user origin from a row with that mark. The mark is only ever written
+  back), or narrowed as a linked channel's turn whoever typed it (a Slack thread,
+  a channel hand-off's queued reply), marks its row `personAuthorityWithheld`
+  (`turn_entry`), and the Regenerate withholds user origin from a row with that
+  mark, so it never runs as the person's own turn. The mark is only ever written
   as `true`, so a hand-edited one can only take authority away. A row written
   before the mark existed is read from its other marks alone.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
