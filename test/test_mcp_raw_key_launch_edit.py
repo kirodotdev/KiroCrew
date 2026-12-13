@@ -121,9 +121,7 @@ class TestAnEditedLaunchLeavesOneMount:
         assert mounted[ALIAS]["command"] == new
         assert "args" not in mounted[ALIAS], mounted
 
-    def test_a_remote_server_moved_to_another_url_keeps_no_old_header(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_remote_server_moved_to_another_url_keeps_no_old_header(self, tmp_path: Path) -> None:
         """The old endpoint's credential must not ride along to the new one. The store
         is edited by hand here: the editor refuses a URL change while headers are stored."""
         cfg_dir = _bundled_defaults(tmp_path)
@@ -154,6 +152,23 @@ class TestAnEditedLaunchLeavesOneMount:
         assert f"@{ALIAS}" in spec["tools"], spec["tools"]
 
         assert _family(_rebuild(tmp_path, cfg_dir, {})) == {}
+
+    def test_a_grant_on_the_mount_stays_with_the_edited_row(self, tmp_path: Path) -> None:
+        """As for a slash-free name: the row the user edited is still the row they
+        granted, so an ``autoApprove`` on its mount is not dropped by the edit."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        added = mcp_custom._clean_spec({"command": cmd, "args": ["a"]})
+        _rebuild(tmp_path, cfg_dir, {RAW: added})
+        spec_doc = json.loads(_spec_path(tmp_path).read_text(encoding="utf-8"))
+        spec_doc["mcpServers"][ALIAS]["autoApprove"] = ["fetch"]
+        _spec_path(tmp_path).write_text(json.dumps(spec_doc), encoding="utf-8")
+
+        saved = _edited(added, {"command": cmd, "args": ["b"]})
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: saved}))
+        assert list(mounted) == [ALIAS], mounted
+        assert mounted[ALIAS]["args"] == ["b"], mounted
+        assert mounted[ALIAS].get("autoApprove") == ["fetch"], mounted
 
 
 class TestAnotherServerUnderTheAliasIsNotTakenOver:

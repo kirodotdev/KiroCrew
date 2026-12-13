@@ -102,8 +102,10 @@ SOURCE_KEY = "x-kirocrew-app-source"
 # from a global MCP config (``~/.kiro/settings/mcp.json``). The spec is rebuilt on
 # top of itself, so without it a copy outlives the server it was copied from once
 # that file renames or removes it. The stamp only ever lets the rebuild REMOVE the
-# entry, never grant anything, so a stamp planted by hand costs that entry alone;
-# an entry the user wrote carries none and is never removed.
+# entry or, for the one slashed store name mounted as it, replace its launch with
+# that store entry's edited one (``mcp_sources._adopt_stale_alias_rendering``). It
+# never adds a grant, so a stamp planted by hand costs that entry alone; an entry
+# the user wrote carries none, is never removed and keeps its own launch.
 COPIED_KEY = "x-kirocrew-copied"
 
 

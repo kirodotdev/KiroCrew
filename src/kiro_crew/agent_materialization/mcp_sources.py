@@ -668,13 +668,13 @@ def _adopt_stale_alias_rendering(
     A sibling with its own grants, launch or modifiers, or one a store key names, stays.
     """
     alias = mcp_server_alias(name)
-    if alias == name or name in mcps or store_keys != [name]:
+    if alias == name or name in mcps or store_keys != [name] or not _declares_server(spec):
         return
     previous = mcps.get(alias)
     same = isinstance(previous, dict) and _same_launch(previous, spec, server=alias)
     family = [k for k in mcps if mcp_aliases._is_alias_family(mcp_server_alias(k), alias)]
-    edited = edits and not same and _declares_server(spec) and family == [alias]
-    if alias in unclaimed and (same or (edited and mcp_aliases._is_copy(previous))):
+    edited = edits and not same and family == [alias] and mcp_aliases._is_copy(previous)
+    if alias in unclaimed and isinstance(previous, dict) and (same or edited):
         modifiers = (*_SOURCE_OWNED_MCP_KEYS, *_DECLARATION_OWNED_MCP_KEYS)
         launch = ("command", *_COMMAND_UNIT_KEYS, "url", "headers", "type")
 
