@@ -197,6 +197,16 @@ and seed are templates whose `{{name}}` placeholders each item's values fill;
 `agent`, `model`, `reasoning_effort` and `skills` reach every item's session as a
 one-item dispatch hands them on. The gateway (`POST /api/work-ledger/dispatch`) creates every item and answers at
 once, then opens, binds and seeds the sessions in the same order, one at a time.
+At most 1,000 items go in one call, each value at most 2,000 characters. Each
+item's rendered fields are sized from the template and the values before any is
+built: an item whose title would pass 200 characters, whose acceptance would pass
+65,536 (one crew-log line, which the create counts in bytes), whose seed would pass
+50,000 (what a send takes) or whose session title would pass 50,000 is refused on
+its own, and the rest go on. A call that would render more than 16,000,000
+characters over all its items is refused whole: split it into smaller calls. At
+that bound one call's measured peak is about 0.45 GB with characters outside the
+Basic Multilingual Plane, most of it the stored copy of the batch, whose JSON
+writes each such character as 12 bytes.
 A start that fails is written on its item: a failed open or bind as a decision
 naming the step and the error (the item stays open with no worker), a failed
 seed as a `blocked` report on the bound item. `retry_unbound=true` starts again

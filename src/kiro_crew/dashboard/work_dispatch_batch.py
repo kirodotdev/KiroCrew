@@ -46,6 +46,9 @@ _PLACEHOLDER = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]{0,31})\}\}")
 #: Longest per-item value.
 MAX_VALUE_CHARS = 2000
 
+#: Most characters one call renders, over every field of every item.
+MAX_BATCH_CHARS = 16_000_000
+
 #: Template fields copied to the session, as ``session_create`` takes them
 #: (``skills`` as its ``trigger_skills``, checked there against the child's scope;
 #: ``mcp_servers`` the same for every item, checked there against each child's spec).
@@ -147,6 +150,22 @@ def render(template: Any, values: dict[str, Any]) -> Any:
     return template
 
 
+def placeholder_counts(template: Any, counts: Counter[str] | None = None) -> Counter[str]:
+    """``{{name}}`` -> count in :func:`render`'s order; ``""`` -> every other character."""
+    counts = Counter() if counts is None else counts
+    if isinstance(template, (dict, list)):
+        pairs = template.items() if isinstance(template, dict) else ((0, v) for v in template)
+        for key, value in pairs:
+            counts[""] += len(key) if isinstance(key, str) else 0
+            placeholder_counts(value, counts)
+        return counts
+    counts[""] += len(str(template))
+    for match in _PLACEHOLDER.finditer(str(template)):
+        counts[""] -= len(match.group(0))
+        counts[match.group(1)] += 1
+    return counts
+
+
 def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | str]]:
     """``(template, per-item specs)`` for a batch *body*; an unrenderable item is its error.
 
@@ -172,12 +191,42 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
         for k in ("title", "acceptance", "seed", "session_title", *SESSION_FIELDS)
         if body.get(k) not in (None, "")
     }
+    # Each field's cap is the one it meets later (an acceptance's is one crew-log line,
+    # which that step counts in bytes; characters here bound the memory).
+    from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
+    from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
+    from kiro_crew.validation_parts.input_bounds import MAX_LONG_STRING
+    from kiro_crew.work_ledger_records import MAX_TITLE_CHARS
+
+    caps = dict(title=MAX_TITLE_CHARS, acceptance=MAX_ENTRY_BYTES, seed=MAX_SEND_MESSAGE_CHARS)
+    caps["session_title"] = MAX_LONG_STRING  # the create scrubs it, then cuts it to 200
+    shapes = {name: placeholder_counts(template[name]) for name in caps if name in template}
+
+    def _size(shape: Counter[str], values: dict[str, Any]) -> int:  # nothing is built
+        if any(name and name not in values for name in shape):
+            return 0
+        return sum(c * len(str(values[n])) if n else c for n, c in shape.items())
+
+    # An item missing a value counts 0: render refuses it on its own, as it always has.
+    needed = {name for shape in shapes.values() for name in shape if name}
+    plain = (
+        {k: v for k, v in r.items() if isinstance(v, (str, int))}
+        for r in items
+        if isinstance(r, dict)
+    )
+    given = [values for values in plain if needed <= values.keys()]
+    total = sum(_size(shape, values) for values in given for shape in shapes.values())
+    if total > MAX_BATCH_CHARS:
+        raise BatchError(f"at most {MAX_BATCH_CHARS} characters rendered per call (got {total})")
     specs: list[dict[str, Any] | str] = []
     for index, raw in enumerate(items):
         try:
             if not isinstance(raw, dict):
                 raise BatchError("an item must be an object of values")
             values = {str(k): _value(v) for k, v in raw.items()}
+            for name, shape in shapes.items():  # each field's size, before it is built
+                if _size(shape, values) > caps[name]:
+                    raise BatchError(f"{name} would be over {caps[name]} characters")
             spec = {
                 "title": str(render(template["title"], values)),
                 "acceptance": render(template["acceptance"], values),

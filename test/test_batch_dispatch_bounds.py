@@ -1,0 +1,151 @@
+"""A batch dispatch keeps no rendered field past the cap that field meets later.
+
+Each field's size is known from the template's placeholders and the item's values
+before the field is built, so an item that would pass a cap is refused with its own
+error and nothing of it is rendered; the rest of the batch goes on.
+"""
+
+from __future__ import annotations
+
+import tracemalloc
+
+import pytest
+
+from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
+from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
+from kiro_crew.validation_parts.input_bounds import MAX_LONG_STRING
+from kiro_crew.work_ledger_records import MAX_TITLE_CHARS
+
+V = batch.MAX_VALUE_CHARS
+
+
+def _body(items, **fields):
+    return {
+        "title": "t",
+        "seed": "s",
+        "agent": "kirocrew-worker",
+        "acceptance": {"kind": "human_approval"},
+        **fields,
+        "items": items,
+    }
+
+
+def _never_built(monkeypatch):
+    def _built(template, values):
+        raise AssertionError("a field was rendered")
+
+    monkeypatch.setattr(batch, "render", _built)
+
+
+def test_a_seed_that_would_multiply_past_the_call_bound_is_refused_whole_unbuilt(monkeypatch):
+    """Ten thousand placeholders and full-length values in every item: the whole call
+    is refused, before anything is rendered (the stand-in renders nothing)."""
+    _never_built(monkeypatch)
+    body = _body([{"x": "a" * V}] * batch.MAX_BATCH_ITEMS, seed="{{x}}" * 10_000)
+    with pytest.raises(batch.BatchError, match=f"at most {batch.MAX_BATCH_CHARS} characters"):
+        batch.plan(body)
+
+
+def _at_the_bound(extra: int) -> dict:
+    """1,000 items of 16,000 rendered characters each (title 1, acceptance 18, seed
+    15,981), the last one's value *extra* characters longer."""
+    items = [{"s": "a" * 1995}] * (batch.MAX_BATCH_ITEMS - 1) + [{"s": "a" * (1995 + extra)}]
+    return _body(items, seed="{{s}}" * 8 + "x" * 21)
+
+
+def test_a_call_exactly_at_the_bound_is_kept_and_one_past_is_refused_unbuilt(monkeypatch):
+    assert batch.MAX_BATCH_CHARS == batch.MAX_BATCH_ITEMS * 16_000
+    _template, specs = batch.plan(_at_the_bound(0))
+    assert all(isinstance(spec, dict) for spec in specs) and len(specs[-1]["seed"]) == 15_981
+    _never_built(monkeypatch)
+    with pytest.raises(batch.BatchError, match=r"\(got 16000008\)"):
+        batch.plan(_at_the_bound(1))
+
+
+def test_an_item_missing_a_value_counts_nothing_toward_the_bound(monkeypatch):
+    """Two items fill the bound exactly; a third with no value for its seed would pass
+    it by its title and acceptance alone, so it must count 0 and be refused alone."""
+    monkeypatch.setattr(batch, "MAX_BATCH_CHARS", 2 * (19 + 100))
+    items = [{"s": "a" * 100}, {"t": "x"}, {"s": "b" * 100}]
+    _template, specs = batch.plan(_body(items, seed="{{s}}"))
+    assert specs[1] == "item 1: no value for {{s}}"
+    assert specs[0]["seed"] == "a" * 100 and specs[2]["seed"] == "b" * 100
+
+
+def test_a_seed_past_its_item_cap_is_refused_on_its_own_unbuilt(monkeypatch):
+    _never_built(monkeypatch)
+    _template, specs = batch.plan(_body([{"x": "a" * V}], seed="{{x}}" * 100))
+    assert specs == [f"item 0: seed would be over {MAX_SEND_MESSAGE_CHARS} characters"]
+
+
+def test_refused_items_keep_almost_nothing_in_memory():
+    body = _body([{"x": "a" * V}] * 20, seed="{{x}}" * 100)  # 200,000 characters an item
+    batch.plan(_body([{}]))  # the caps' imports, outside the measure
+    tracemalloc.start()
+    try:
+        _template, specs = batch.plan(body)
+        _now, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert all(isinstance(spec, str) for spec in specs)
+    assert peak < 200_000  # one item's seed alone would be 200,000 bytes
+
+
+@pytest.mark.parametrize(
+    "field, count, cap",
+    [
+        ("title", 1, MAX_TITLE_CHARS),
+        ("seed", 25, MAX_SEND_MESSAGE_CHARS),
+        ("session_title", 25, MAX_LONG_STRING),
+    ],
+)
+def test_a_field_right_at_its_cap_is_kept_whole_and_one_past_is_refused(field, count, cap):
+    values = {"x": "a" * (cap // count)}
+    _template, at = batch.plan(_body([values], **{field: "{{x}}" * count}))
+    assert at[0][field] == "a" * cap  # a long session title is kept whole, not cut here
+    _template, past = batch.plan(_body([values, values], **{field: "{{x}}" * count + "!"}))
+    assert past == [f"item {i}: {field} would be over {cap} characters" for i in (0, 1)]
+
+
+def test_a_nested_acceptance_is_bounded_whole_not_leaf_by_leaf():
+    leaves = MAX_ENTRY_BYTES // V  # each leaf is far under the cap
+    over = {"kind": "file", "paths": ["{{p}}"] * (leaves + 1)}
+    _template, specs = batch.plan(_body([{"p": "a" * V}], acceptance=over))
+    assert specs == [f"item 0: acceptance would be over {MAX_ENTRY_BYTES} characters"]
+    fits = {"kind": "file", "paths": ["{{p}}"] * leaves}
+    _template, specs = batch.plan(_body([{"p": "a" * V}], acceptance=fits))
+    assert specs[0]["acceptance"]["paths"] == ["a" * V] * leaves
+
+
+def test_the_size_counted_is_the_size_rendered():
+    template = {"kind": "x", "l": ["a{{n}}b", "{{n}}", {"k{{n}}": "{{m}}-{{n}}"}], "z": 3}
+    values = {"n": "xyz", "m": 12345}
+    counts = batch.placeholder_counts(template)
+    size = sum(c * len(str(values[n])) if n else c for n, c in counts.items())
+    rendered = batch.render(template, values)
+    leaves = ["k{{n}}", "kind", "l", "z", "x", "axyzb", "xyz", "12345-xyz", "3"]
+    assert size == sum(len(leaf) for leaf in leaves)
+    assert rendered["l"][2] == {"k{{n}}": "12345-xyz"}  # keys are not rendered
+
+
+def test_values_keep_their_type_and_a_missing_one_reads_as_before():
+    body = _body(
+        [{"n": 7}, {"m": "x"}, {"n": "8"}],
+        title="work {{n}}",
+        acceptance={"kind": "pr_merged", "pr": "{{n}}", "repo": "o/r"},
+    )
+    _template, specs = batch.plan(body)
+    assert specs[0]["title"] == "work 7" and specs[0]["acceptance"]["pr"] == 7
+    with pytest.raises(batch.BatchError) as before:
+        batch.render("work {{n}}", {"m": "x"})
+    assert specs[1] == f"item 1: {before.value}"
+    assert specs[2]["acceptance"]["pr"] == "8"
+
+
+def test_an_item_with_a_value_of_another_type_counts_nothing_toward_the_bound(monkeypatch):
+    monkeypatch.setattr(batch, "MAX_BATCH_CHARS", 19 + 100)
+    items = [{"s": "a" * 100}, {"s": ["b" * 100]}]
+    _template, specs = batch.plan(_body(items, seed="{{s}}"))
+    assert specs[0]["seed"] == "a" * 100
+    assert specs[1] == "item 1: every per-item value must be a string or an integer"
