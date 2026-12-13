@@ -148,7 +148,8 @@ class PreImport:
     ``claims`` is :func:`collect_claims`. ``destination`` holds each Bot this install
     had before the import, name -> ``(member_id, memory_store)``, from its own
     config document. ``archive_config`` is the vetted archive ``config.json``.
-    ``had_config`` says the destination had a ``config.json`` entry (unread is had).
+    ``had_config`` says the destination had a config file, a ``config.json`` or a
+    ``config.local.json`` entry (unread is had).
     ``sessions`` is the archive's ``sessions/`` listing
     (``portability_bot_bindings.sessions_listing``), taken once here and shared by the
     chat merge and the orphan list (``None``: not taken, each lists it itself);
@@ -176,7 +177,7 @@ class PreparedBots:
     ``owned_slugs`` holds the slug of each imported Bot that this install already had
     (:func:`was_here`): an entry at one of its paths is its own. ``pre`` is the
     :class:`PreImport` this import read before its mode branch; ``claims``,
-    ``sessions``, ``fresh_home`` (this install had no ``config.json`` before the
+    ``sessions``, ``fresh_home`` (this install had neither config file before the
     import) and ``archive_bots`` (the archive config names a Bot) read it. ``config``
     is the destination config loaded once after the mode branch (``None`` when it
     could not be read), which every later step reads. ``verdicts`` holds, by Bot name,
@@ -335,7 +336,7 @@ def before_import(snap: Path, mc: Path, vetted_settings: Mapping[str, object]) -
         destination_slugs=_destination_slugs(doc),
         reserved_slugs=_destination_reserved_slugs(doc),
         archive_config=vetted_settings.get("config.json"),
-        had_config=os.path.lexists(mc / "config.json"),
+        had_config=any(os.path.lexists(mc / f) for f in ("config.json", "config.local.json")),
         member_stems=_archive_member_stems(snap, sessions),
         sessions=sessions,
     )

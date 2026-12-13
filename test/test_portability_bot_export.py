@@ -609,10 +609,15 @@ class TestRoster:
 
         assert portability_bot_export.load_roster(str(mc)) == [("Nova", "nova")]
 
-    def test_no_config_json_gives_no_roster_even_with_an_overlay(self, tmp_path):
-        _write(tmp_path / "config.local.json", json.dumps({"agents": {"Nova": {}}}))
-
+    @pytest.mark.parametrize("config", [None, "{not json"])
+    def test_an_overlay_alone_gives_its_roster(self, tmp_path, config):
         assert portability_bot_export.load_roster(str(tmp_path)) == []
+        if config is not None:
+            _write(tmp_path / "config.json", config)
+        overlay = {"agents": {"Nova": {"member_id": "nova"}}}
+        _write(tmp_path / "config.local.json", json.dumps(overlay))
+
+        assert portability_bot_export.load_roster(str(tmp_path)) == [("Nova", "nova")]
 
     def test_the_export_never_rewrites_config_json(self, patched_config_dir, mates_dir):
         mc = patched_config_dir

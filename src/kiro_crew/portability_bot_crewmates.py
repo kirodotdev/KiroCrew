@@ -10,7 +10,7 @@ unchanged. A file whose crewmate owner record names another data home is that
 instance's: the part is ``not_written`` with ``foreign_owner``. Any other existing
 file counts as the Bot's own (``kept``) only when the destination had the same Bot
 before the import, when the file is the minimal file (no grants either way), or when
-the owner record names this data home and the destination had no ``config.json``
+the owner record names this data home and the destination had neither config file
 before the import (:func:`_own_claim`); otherwise it belongs to another
 Bot that had the name, and the part is ``not_written`` with ``held_by_other_bot``.
 No archive byte is read here.
@@ -19,7 +19,7 @@ A Bot whose name a user-level agent file declares runs on that file whatever the
 import writes (a user-level file of that name wins, ``mate_worker._mate_file_on_disk``),
 so no crewmate file is written for it. Its part is ``not_needed`` with reason
 ``user_agent_named`` when the destination had the same Bot before the import, or had
-no ``config.json`` before it; a Bot accepted only through that fresh home also gets
+neither config file before it; a Bot accepted only through that fresh home also gets
 the notice ``runs_on_user_agent``, so the import says the new Bot runs on the
 user-level agent of its name rather than on a file from the archive. Any other Bot of
 that name is ``not_written`` with ``user_agent_named``. The check reads the spec pins
@@ -53,8 +53,8 @@ PART = "crewmate_file"
 
 #: The notice a Bot whose exported crewmate file had added abilities gets.
 NOTICE_STARTING_ABILITIES_ONLY = "starting_abilities_only"
-#: The notice a Bot gets when the import accepts it only because this data home had no
-#: ``config.json`` before it (*fresh_home*), and it runs on the user-level agent of its name.
+#: The notice a Bot gets when the import accepts it only because this data home had neither
+#: config file before it (*fresh_home*), and it runs on the user-level agent of its name.
 NOTICE_RUNS_ON_USER_AGENT = "runs_on_user_agent"
 
 #: What makes an existing crewmate file a Bot's own (:func:`_own_claim`).
@@ -124,7 +124,7 @@ def _on_user_agent(
     """The part of *bot*, whose name a user-level agent file declares.
 
     ``not_needed`` with ``user_agent_named`` when the destination had the same Bot
-    (its slug is in *owned_slugs*; ``None``: every slug), or had no ``config.json``
+    (its slug is in *owned_slugs*; ``None``: every slug), or had neither config file
     before the import (*fresh_home*): the Bot runs on that file as the loader binds
     it. A Bot accepted only through *fresh_home* gets :data:`NOTICE_RUNS_ON_USER_AGENT`
     in *notices*. Otherwise ``not_written`` with ``user_agent_named``. Not the
@@ -151,7 +151,7 @@ def _own_claim(bot: ImportedBot, owned_slugs: Collection[str] | None, *, fresh_h
     (its slug is in *owned_slugs*; ``None``: every slug); :data:`_MINIMAL` when the
     file is the minimal file :func:`mate_config.write_mate_config` writes for that name
     (``portability_bot_types.crewmate_file_state``: it grants nothing, whoever wrote
-    it); :data:`_FRESH_OWN` when the destination had no ``config.json`` before the
+    it); :data:`_FRESH_OWN` when the destination had neither config file before the
     import (*fresh_home*) and the owner record names this data home: a backup restored
     into a fresh data home at the same path, on a host whose Kiro home kept the file.
     A file with additions that this data home wrote for a Bot its roster does not hold
@@ -234,7 +234,7 @@ def restore_crewmate_files(
     ``user_agent_named`` for one whose name a user-level agent file declares when it
     was here or *fresh_home* (:func:`_on_user_agent`); ``written`` when this call
     created the file; ``kept`` when a file was already there and it is the Bot's own
-    (:func:`_own_claim`; *fresh_home* says the destination had no ``config.json``
+    (:func:`_own_claim`; *fresh_home* says the destination had neither config file
     before the import), ``not_written`` with ``held_by_other_bot`` when one was there
     and it is not; ``not_written`` with ``unsafe_name``, ``user_agent_named``,
     ``foreign_owner`` or ``write_failed`` otherwise. Never raises for one Bot: an
