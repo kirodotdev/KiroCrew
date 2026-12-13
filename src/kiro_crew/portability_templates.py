@@ -58,20 +58,31 @@ def _installed_specs(agents_dir: Path | None = None) -> list[tuple[dict[str, Any
 def crew_template_refs(config_path: Path) -> list[tuple[str, str]]:
     """``(crew, kiro_agent)`` for each crew row in *config_path* that names a template.
 
+    The ``config.local.json`` beside *config_path* is merged over it first, as the
+    loader merges it, so a crew or selector only that file names is listed too.
+
     The two config-level selectors that also name a template, ``agent.default_agent``
     and ``session.pool_agent``, are listed under those keys in place of a crew name.
     A name listed here must already exist on whichever machine applies the config,
     unless the bundle carries that template (:func:`bundled_agent_templates`, an
     opted-in export) and the import installs it. The templates Kiro Crew
     writes itself (``OWNED_KIRO_AGENT_FILES``) are left out: every install
-    regenerates them. An unreadable, malformed or pathologically nested file
-    answers ``[]``: this feeds a warning, never a refusal.
+    regenerates them. An unreadable or malformed file, or one that is not an object,
+    counts as empty, and a pathologically nested one answers ``[]``: this feeds a
+    warning, never a refusal.
     """
+    from kiro_crew.config.resolution import _deep_merge
+
+    data: dict = {}
     try:
-        data = json.loads(strip_utf8_bom(config_path.read_text(encoding="utf-8")))
-        rows = data.get("agents")
-    except (OSError, ValueError, AttributeError, RecursionError):
+        for path in (config_path, config_path.with_name("config.local.json")):
+            with contextlib.suppress(OSError, ValueError):
+                doc = json.loads(strip_utf8_bom(path.read_text(encoding="utf-8")))
+                if isinstance(doc, dict):
+                    data = _deep_merge(data, doc)
+    except RecursionError:
         return []
+    rows = data.get("agents")
     named = [
         (str(crew), row.get("kiro_agent"))
         for crew, row in (rows.items() if isinstance(rows, dict) else ())
