@@ -18,7 +18,12 @@ from test_portability_bot_roster import _archive, _bot, _carry, _read, _reasons,
 from conftest import requires_symlinks
 from kiro_crew import portability_bot_roster as roster
 from kiro_crew.config import loader
-from kiro_crew.config.loader import WorkspaceConfig, _config_write_lock
+from kiro_crew.config.loader import (
+    WorkspaceConfig,
+    _config_write_lock,
+    _invalidate_config_cache,
+    update_config_locked,
+)
 from kiro_crew.member_workspace import MemberWorkspaceUnavailable, publish_member_workspace
 
 #: The import home those tests use, registered here under the same name.
@@ -164,6 +169,23 @@ def test_a_folder_an_overlay_workspace_names_is_taken(home, entry):
     assert _reasons(result) == {"Nova": "workspace_taken"}
     assert (home / "config.json").read_bytes() == before
     assert not folder.exists()
+
+
+def test_a_folder_a_config_json_flat_string_names_is_taken_when_the_overlay_overrides_it(home):
+    def plant(data: dict) -> dict:
+        data.setdefault("workspaces", {})["other"] = "workspace-member-nova"
+        return data
+
+    update_config_locked(home / "config.json", mutate=plant)
+    _invalidate_config_cache()
+    _overlay(home, {"workspaces": {"other": {"dir": "workspace-b"}}})
+    before = (home / "config.json").read_bytes()
+
+    result = _merge_nova(home)
+
+    assert _reasons(result) == {"Nova": "workspace_taken"}
+    assert (home / "config.json").read_bytes() == before
+    assert not (home / "workspace-member-nova").exists()
 
 
 def test_an_overlay_workspace_on_another_folder_leaves_the_bot_addable(home):

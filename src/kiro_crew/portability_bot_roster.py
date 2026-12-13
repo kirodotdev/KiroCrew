@@ -481,13 +481,13 @@ def merge_roster(
                 continue
             try:
                 # Re-checks the name against this document, and the directory against
-                # it and the view, and makes the directory; a collision refuses this
-                # one Bot.
+                # every workspace value of config.json and of the view, and makes the
+                # directory; a collision refuses this one Bot.
                 publish_member_workspace(
                     data,
                     workspace,
                     WorkspaceConfig(dir=workspace_dir_name(workspace)),
-                    also_declared=view["workspaces"].values(),
+                    also_declared=[*doc["workspaces"].values(), *view["workspaces"].values()],
                 )
             except MemberWorkspaceUnavailable:
                 skipped[name] = _skip(name, "workspace_taken")
