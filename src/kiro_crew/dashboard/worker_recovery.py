@@ -585,8 +585,8 @@ class _Recovery:
 
             if await _ch._start_next_queued_turn(state, slot, before_dispatch=claim):
                 self.trace_misses.pop(name, None)  # it started something
-            elif not claimed and self.due.get(name) is picked:  # declined before the claim
-                self.schedule(name, reason, detail, backoff_secs(0))
+            elif not claimed and self._claim(name, picked):  # declined first: the queue waits
+                slot._last_turn_auth_required = False
             state.push_slots_update()
             return
 

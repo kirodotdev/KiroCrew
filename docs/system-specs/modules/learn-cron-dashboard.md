@@ -549,9 +549,9 @@ after it, so a Stop in that await is found too:
   calls once, after its await and its sweeps, with no await before the dequeue: it claims the
   pick and only then clears `_last_turn_auth_required`; a False answer starts nothing. A Stop
   in the await drops the pick, so the flag stays set and the person's cards stay queued as
-  they were. A drain that declines before the callback leaves the pick in `due`, and the
-  resume schedules it again (`backoff_secs(0)`); each pass writes its trace, so a drain that
-  keeps declining ends at the give-up after `auto_resume_tries` passes;
+  they were. A drain that declines before the callback (a Pause all, a stopping gateway, an
+  empty queue, ...) claims the pick and clears the flag as the callback would, and schedules
+  nothing: one trace, no give-up, and the person's cards wait in the queue for its next drain;
 - a release that raised (`_missed`) keeps the handler through its item read; a Stop in that
   read takes it, and no new hold is set.
 A told Stop marks the dead turn's newest row with meta

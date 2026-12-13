@@ -141,21 +141,44 @@ def test_a_stop_while_a_signed_out_release_waits_in_the_drain_keeps_the_queue_he
     assert worker.key not in rec.due
 
 
-def test_a_signed_out_release_the_drain_declines_waits_for_the_next_pass(monkeypatch) -> None:
-    """The drain returns before it asks the caller: no claim, and the worker is due again."""
-    from kiro_crew.dashboard import chat_handlers as ch
-
-    _bound_item()
-    rec, _resumed, _filed = _counting_harness(monkeypatch)
+def _signed_out_worker(rec, cards: list[dict]) -> SimpleNamespace:
     worker = SimpleNamespace(
         key=WORKER.split(":")[-1],
         running=False,
         messages=[],
-        _queue=[{"kind": "", "id": "a", "content": "one"}],
+        _queue=[dict(c) for c in cards],
         _last_turn_auth_required=True,
     )
     rec.state._slots["w"] = worker
     rec.state.push_slots_update = lambda: None
+    return worker
+
+
+def _recorded_writes(monkeypatch) -> list[str]:
+    """Every report the recovery writes on the item, in order."""
+    import kiro_crew.dashboard.memory_guard_report as mgr
+
+    writes: list[str] = []
+    real = mgr.record_gateway_report
+
+    async def record(state, worker_key, conductor_key, item, summary, **kw):
+        writes.append(summary)
+        return await real(state, worker_key, conductor_key, item, summary, **kw)
+
+    monkeypatch.setattr(mgr, "record_gateway_report", record)
+    return writes
+
+
+def test_a_signed_out_release_the_drain_declines_claims_and_lets_the_queue_wait(
+    monkeypatch,
+) -> None:
+    """The drain returns before it asks the caller: the release claims the pick and lets
+    the queue go as the callback would, and schedules nothing; the next drain starts it."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    worker = _signed_out_worker(rec, [{"kind": "", "id": "a", "content": "one"}])
 
     answers = [False, True]  # the first drain declines, the next one starts the cards
     started: list[str] = []
@@ -171,19 +194,49 @@ def test_a_signed_out_release_the_drain_declines_waits_for_the_next_pass(monkeyp
     async def main() -> tuple:
         picked = rec.due["w"] = (float("inf"), "signed_out", "")
         await rec._resume("w", "signed_out", "", picked)
-        after_decline = (worker._last_turn_auth_required, rec.due.get("w"))
-        when, reason, detail = rec.due["w"]
-        rec.due["w"] = picked = (float("inf"), reason, detail)  # the loop's next pick of it
-        await rec._resume("w", reason, detail, picked)
+        after_decline = (worker._last_turn_auth_required, "w" in rec.due, list(started))
+        await ch._start_next_queued_turn(rec.state, worker)  # the queue's own next drain
         if rec.task:
             rec.task.cancel()
-        return after_decline, when
+        return after_decline
 
-    (flag, due), when = asyncio.run(main())
-    assert flag is True and due is not None and due[1] == "signed_out"
-    assert when < float("inf")  # due again on a finite time, through the real schedule
-    assert started == ["one"] and worker._last_turn_auth_required is False
+    flag, due, started_then = asyncio.run(main())
+    assert flag is False and due is False and started_then == []
+    assert started == ["one"] and worker._queue == []
     assert "w" not in rec.due
+
+
+def test_a_signed_out_release_every_drain_declines_spends_one_try(monkeypatch) -> None:
+    """A drain that never asks the caller (a Pause all, say) costs one trace and no
+    give-up: nothing is due again, and the person's cards stay queued in order."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    writes = _recorded_writes(monkeypatch)
+    cards = [{"kind": "", "id": "a", "content": "one"}, {"kind": "", "id": "b", "content": "two"}]
+    worker = _signed_out_worker(rec, cards)
+    drains: list[int] = []
+
+    async def drain(_state, slot, *, before_dispatch=None, **_kw) -> bool:
+        drains.append(len(slot._queue))
+        return False  # declines before it would ask the caller
+
+    monkeypatch.setattr(ch, "_start_next_queued_turn", drain)
+
+    async def main() -> None:
+        picked = rec.due["w"] = (float("inf"), "signed_out", "")
+        await rec._resume("w", "signed_out", "", picked)
+        for _ in range(3):  # the loop gets every chance to pick it again
+            await asyncio.sleep(0)
+        if rec.task:
+            rec.task.cancel()
+
+    asyncio.run(main())
+    assert rec.due == {} and drains == [2]
+    assert len(writes) == 1 and writes[0].startswith(wr.TRACE_PREFIX)
+    assert worker._last_turn_auth_required is False
+    assert worker._queue == cards  # untouched, in order
 
 
 def test_a_stop_while_an_inserted_resume_waits_in_the_drain_drops_it(monkeypatch) -> None:
