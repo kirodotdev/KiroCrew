@@ -13,7 +13,6 @@ App ownership is read from the manifests that mint the keys
 
 from __future__ import annotations
 
-import copy
 import functools
 import itertools
 import json
@@ -26,7 +25,7 @@ from typing import Any, NamedTuple
 from kiro_crew import agent as agent_mod
 from kiro_crew import user_json
 from kiro_crew.agent_files import AGENT_FILENAME
-from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases
+from kiro_crew.agent_materialization import auto_approve, managed_mcp, mcp_aliases, mcp_pin
 from kiro_crew.agent_spec_format import mcp_file_digest
 from kiro_crew.env import (
     MCP_PATH_HINT,
@@ -324,7 +323,7 @@ def _load_scope(path: Path) -> tuple[dict[str, Any], bool]:
 # ``/opt/node/bin/npx``), so the pairing test is the discovery module's "same
 # program" comparison, not string equality.
 _COMMAND_UNIT_KEYS = ("args", "env")
-_Pin: type[dict] = type("_Pin", (dict,), {})  # a moved PATH's pin with the new args/env
+_Pin = mcp_pin.Pin  # a moved PATH's pin with the new args/env
 
 #: What an edition server's entry takes from the edition only. Its ``env`` is merged
 #: key by key instead (see the store loop in :func:`merge_mcp_sources`).
@@ -389,9 +388,7 @@ def _merge_command_unit(existing: dict, spec: dict, name: str | None = None) -> 
     elif not recorded and _search_path_moved(
         source_cmd, spec.get("env"), existing.get("env"), name, entry_cmd
     ):
-        # shortcut: a program added to the new PATH later keeps this pin; re-resolve if that bites.
-        replaced = _Pin(copy.deepcopy({k: spec[k] for k in _COMMAND_UNIT_KEYS if k in spec}))
-        replaced["command"] = entry_cmd
+        replaced = mcp_pin.pin_unit(spec, entry_cmd)
         existing["command"] = source_cmd
     for key in _COMMAND_UNIT_KEYS:
         if key in spec:
@@ -910,6 +907,9 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 for key in _COMMAND_UNIT_KEYS:
                     mcps[name].pop(key, None)
                 mcps[name].update(_replaced.pop(name))
+            elif name not in edition_names and isinstance(_replaced.get(name), _Pin):
+                # The store's args/env decide the moved PATH's fallback (see overlay_store).
+                mcp_pin.overlay_store(mcps[name], _replaced, name, spec)
             if name in mcps and isinstance(mcps[name], dict):
                 # An edition-supplied name keeps the edition's invocation, as it
                 # does against a scope global (_merge_source_owned): a store copy

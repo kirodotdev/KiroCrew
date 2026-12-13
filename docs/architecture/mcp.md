@@ -128,7 +128,10 @@ Onto that base:
    for the name. A resolved-again entry's candidate straight after
    the merged winner, ahead of the other scopes' declarations, is the old command
    with the NEW `args`/`env`, so a PATH that lacks the program keeps the server
-   running with the edit applied and logs the warning below once. Once that
+   running with the edit applied and logs the warning below once. A crew-store
+   entry with no `command` (not an edition-supplied name) lays its `args` over that
+   candidate; one with an `env` replaces the declared PATH, so the entry keeps its
+   command and the candidate is dropped (`mcp_pin.overlay_store`), as on main. Once that
    fallback is written, a program installed into the new PATH later keeps the old
    command (a known limit), as does an edit away from a PATH a lower scope also
    declares. A server that never declared a string `env.PATH` in any scope is

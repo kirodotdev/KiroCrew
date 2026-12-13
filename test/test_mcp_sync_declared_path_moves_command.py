@@ -320,6 +320,64 @@ def test_a_lower_scope_without_a_command_does_not_hide_a_moved_path(
     assert flagged == []
 
 
+def _store_passes(tmp_path: Path, caplog, store: dict) -> tuple[Path, list]:
+    """A global on its declared PATH under a commandless *store* entry: four unchanged
+    installs, then the global's PATH moved to an empty directory; each entry and its warnings.
+    """
+    old = _program(tmp_path / "nvm" / "v18" / "bin" / _NAME)
+    empty = tmp_path / "nvm" / "v22" / "bin"
+    empty.mkdir(parents=True)
+    first = {"command": _NAME, "args": ["g.js"], "env": {"PATH": str(old.parent), "MODE": "g"}}
+    moved = {**first, "env": {"PATH": str(empty), "MODE": "g"}}
+    passes = []
+    with mcp_merge_env(
+        tmp_path,
+        bundled_defaults(tmp_path),
+        cc_servers={},
+        which_side_effect=_REAL_WHICH,
+        kiro_servers={"node": first},
+        kirocrew_servers={"node": store},
+    ) as kiro_mcp:
+        for spec in (first, first, first, first, moved):
+            kiro_mcp.write_text(json.dumps({"mcpServers": {"node": spec}}))
+            caplog.clear()
+            with caplog.at_level(logging.WARNING):
+                written = install_agent()
+            entry = json.loads(written.read_text(encoding="utf-8"))["mcpServers"]["node"]
+            passes.append(
+                (entry, [r.getMessage() for r in caplog.records if "'node'" in r.getMessage()])
+            )
+    return old, passes
+
+
+def test_a_store_env_overlay_keeps_its_unit_and_stays_quiet(tmp_path, caplog) -> None:
+    """A store ``env`` replaces the declared PATH, so the entry keeps its command, as on main."""
+    old, passes = _store_passes(tmp_path, caplog, {"args": ["store.js"], "env": {"MODE": "store"}})
+    # The first install runs the global's own unit, as on main; each rebuild carries the store's.
+    units = [entry for entry, _ in passes[1:]]
+    assert units[0] == units[1] == units[2], "an unedited server changed between rebuilds"
+    for entry in units:
+        assert Path(entry["command"]) == old
+        assert entry["args"] == ["store.js"], f"the store's args were dropped: {entry['args']}"
+        assert entry["env"] == {"MODE": "store"}, f"the store's env was dropped: {entry['env']}"
+    warned = [w for _, w in passes]
+    assert warned == [[]] * 5, f"a rebuild logged a fallback warning: {warned}"
+
+
+def test_a_store_args_overlay_survives_a_moved_path_fallback(tmp_path, caplog) -> None:
+    """Store ``args`` alone are laid over the moved PATH's fallback, as over the entry."""
+    old, passes = _store_passes(tmp_path, caplog, {"args": ["store.js"]})
+    for entry, _ in passes[1:]:
+        assert Path(entry["command"]) == old
+        assert entry["args"] == ["store.js"], f"the store's args were dropped: {entry['args']}"
+    fallback, warned = passes[-1]
+    assert fallback["env"]["MODE"] == "g" and fallback["env"]["PATH"].startswith(
+        str(Path(old).parent.parent.parent / "v22" / "bin")
+    )
+    assert [w for _, w in passes[:-1]] == [[]] * 4
+    assert len(warned) == 1 and "did not resolve; keeping" in warned[0]
+
+
 @pytest.mark.parametrize(
     "winner_env",
     [pytest.param({}, id="winner-without-path"), pytest.param(None, id="winner-path-without-it")],
