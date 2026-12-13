@@ -180,8 +180,30 @@ def _cursor_offset(raw: str) -> int | None:
     return offset if offset <= _MAX_LIST_OFFSET else None
 
 
+def _legacy_lesson(row: dict) -> dict | None:
+    """A ``learn_add`` row stored as one string, read as the mapping ``write_lesson`` stores.
+
+    The string is ``"<rule>"`` or ``"<rule> — NOT: <clause>"``. The prompt serves it as
+    a rule and ``learn_list`` lists it, through the key-aware codec that splits the
+    clause only when the row's key proves where the rule ends. A value that does not
+    decode is ``None``, since both of them skip it.
+    """
+    from kiro_crew.vector_memory_runtime.lessons import (
+        _decoded_lesson_value,
+        _lesson_fields_for_row,
+    )
+
+    value = _decoded_lesson_value(row)
+    if not isinstance(value, str):
+        return None
+    fields = _lesson_fields_for_row(value, str(row.get("key", "")))
+    return None if fields is None else {"rule": fields[0], "negative": fields[1]}
+
+
 def _lesson_item(row: dict) -> MemoryItem | None:
     value = _decoded(row.get("value_json", row.get("value")))
+    if isinstance(value, str):
+        value = _legacy_lesson(row)
     if not isinstance(value, dict) or not isinstance(value.get("rule"), str):
         return None
     scopes = (f"repo:{value['repo_scope']}",) if value.get("repo_scope") else ()
