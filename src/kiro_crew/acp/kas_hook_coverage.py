@@ -360,8 +360,10 @@ def hook_held_grants(
         if _auto_approved(before, resource) and not _auto_approved(after, resource)
     )
     if key is not None:
-        if len(_HELD_GRANTS) >= _HELD_GRANTS_MAX:
-            # A start on another thread may have evicted this oldest key first.
+        while len(_HELD_GRANTS) >= _HELD_GRANTS_MAX:
+            # A start on another thread may have evicted this oldest key first, and
+            # stored its own: evict again. Each pass that is not raced removes a row,
+            # so the loop ends once the other starts stop.
             try:
                 del _HELD_GRANTS[next(iter(_HELD_GRANTS))]
             except (KeyError, RuntimeError, StopIteration):

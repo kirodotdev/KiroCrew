@@ -114,3 +114,34 @@ def test_on_an_eviction_raced_by_another_start_still_answers(fabric, _floor_monk
     }
     assert cov.hook_held_grants(before, after, mcp_tool_names=_names) == ["@git/push"]
     assert len(full) <= cov._HELD_GRANTS_MAX
+
+
+class _RacedOnce(dict):
+    """A full table where, once, another start evicts the oldest key and stores its
+    own just as this one reads it: the eviction this start meant is already done,
+    and the table is full again."""
+
+    raced = False
+
+    def __iter__(self):
+        if not self.raced:
+            self.raced = True
+            first = next(super().__iter__())
+            super().__delitem__(first)
+            super().__setitem__(("x", "y", ("other",)), ())
+            return iter([first])
+        return super().__iter__()
+
+
+def test_on_a_lost_eviction_race_the_table_stays_within_its_cap(fabric, _floor_monkeypatch):
+    """A start that loses the race evicts again before it stores its key: storing it
+    anyway leaves the table one row past the cap, and each later insert evicts only
+    one, so it would stay over the cap for the gateway's life."""
+    full = _RacedOnce({("x", "y", (str(i),)): () for i in range(cov._HELD_GRANTS_MAX)})
+    _floor_monkeypatch.setattr(cov, "_HELD_GRANTS", full)
+    for tool in ("push", "commit"):
+        before = {"rules": [{"capability": "mcp", "effect": "allow", "match": ["git/*"]}]}
+        held = {"capability": "mcp", "effect": "ask", "match": [f"git/{tool}"]}
+        after = {"rules": [*before["rules"], held]}
+        assert cov.hook_held_grants(before, after, mcp_tool_names=_names) == [f"@git/{tool}"]
+        assert len(full) <= cov._HELD_GRANTS_MAX
