@@ -63,7 +63,12 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.per_chat_copy", "_LIVE_SCOPES"),
     ("kiro_crew.proc_walk_shared", "_RECENT"),
     ("kiro_crew.providers.chat_share", "_FRESH_MCP_FAILURES"),
+    ("kiro_crew.turn_timing_probe", "_samples"),
 )
+
+#: ``(module, name)``: a dict whose every key is put back to ``None``; turn timing's
+#: armed stack window would otherwise refuse each later test's window.
+_KEYS_TO_NONE = (("kiro_crew.turn_timing_probe", "_state"),)
 
 #: ``(module, name)``: a memo that is ``None`` at import and filled on first use.
 _NONE_AT_IMPORT = (
@@ -86,6 +91,10 @@ def _to_import_state() -> None:
         module = sys.modules.get(module_name)
         if module is not None:
             setattr(module, name, None)
+    for module_name, name in _KEYS_TO_NONE:
+        module = sys.modules.get(module_name)
+        if module is not None:
+            getattr(module, name).update(dict.fromkeys(getattr(module, name)))
     for module_name, name, cls in _FRESH_INSTANCES:
         module = sys.modules.get(module_name)
         if module is not None:
@@ -94,8 +103,8 @@ def _to_import_state() -> None:
 
 @per_test_guard
 def _fresh_fabric_caches():
-    """Put the caches in :data:`_CONTAINERS`, :data:`_NONE_AT_IMPORT` and
-    :data:`_FRESH_INSTANCES` back as import left them.
+    """Put the caches in :data:`_CONTAINERS`, :data:`_NONE_AT_IMPORT`,
+    :data:`_KEYS_TO_NONE` and :data:`_FRESH_INSTANCES` back as import left them.
 
     Each is keyed on a session key, a grant token, a path, a pid or a prompt that tests
     reuse, or holds an asyncio object bound to the loop of the test that made it, so a

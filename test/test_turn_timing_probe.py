@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 
 import pytest
 
@@ -522,3 +523,16 @@ async def test_a_wrapped_call_s_error_reaches_its_caller(monkeypatch, fresh_prob
 
     with pytest.raises(ValueError, match="the build's own error"):
         await asyncio.to_thread(turn_timing.pool_call(build))
+
+
+def test_the_test_floor_puts_the_probe_back_as_import_left_it(fresh_probe):
+    """A window armed on a loop the test closed would refuse every later window, and
+    a sample one test took would land in the next test's turn: the per-test floor
+    puts both back as import left them."""
+    import conftest_resets_memos
+
+    turn_timing_probe._samples.append((time.monotonic(), 1.0))
+    turn_timing_probe._state["window"] = ["armed"]
+    conftest_resets_memos._to_import_state()
+    assert len(turn_timing_probe._samples) == 0
+    assert turn_timing_probe._state == {"task": None, "window": None}
