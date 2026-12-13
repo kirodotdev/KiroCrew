@@ -7,6 +7,14 @@ and a delete that removes the item or leaves it ``retired`` or ``draft`` passes.
 provider that does not serve ``get`` is judged on its answer, and a delete or read-back
 that fails, with a provider error or any other exception, fails its row without keeping
 the next probe from being deleted.
+
+The read-back after ``put`` fails when ``get`` answers another item, and compares every
+field a claim covers: ``created_at`` and ``updated_at`` for ``preserves_timestamps``,
+and the whole ``origin`` (provider, store and id) for ``keeps_origin``. A timed
+``memory_recall`` dates an item by its ``updated_at``, and a switch back skips an item
+by its origin's provider and store, so a provider that rewrites any one of them, or
+drops the origin, fails the row that names it. The origin's id is the run's own, so a provider that keeps one item per origin
+stores each run's probe anew and its delete is checked every run.
 """
 
 from __future__ import annotations
@@ -46,6 +54,10 @@ CAPS = Capabilities(
     keeps_origin=True,
     idempotent=True,
 )
+#: The write time a provider that rewrites a timestamp stamps in place of the one sent.
+_NOW = 1_800_000_000.0
+#: The run id the read-back cases pin: the probe's origin carries it as its id.
+_RUN = uuid.UUID(int=1)
 
 
 class _Probe(BlockingProvider):
@@ -53,14 +65,21 @@ class _Probe(BlockingProvider):
 
     ``remove`` drops the item, ``retired`` and ``draft`` set that status, and ``keep``
     leaves it as it was.
+
+    *rewrite* names one field ``put`` stores wrong: a timestamp (``created_at``,
+    ``updated_at``) is stamped with the write time, an origin field (``origin.provider``,
+    ``origin.store``, ``origin.id``) with this provider's own id, and ``origin`` is
+    dropped; ``timestamps crossed`` stores ``created_at`` as ``updated_at`` and ``origin
+    crossed`` swaps the origin's provider and store.
     """
 
     provider_id = "probe"
 
-    def __init__(self, *, on_delete: str = "remove") -> None:
+    def __init__(self, *, on_delete: str = "remove", rewrite: str | None = None) -> None:
         self.items: dict[str, MemoryItem] = {}
         self.keys: dict[str, WriteResult] = {}
         self.on_delete = on_delete
+        self.rewrite = rewrite
 
     def capabilities(self) -> Capabilities:
         return CAPS
@@ -87,7 +106,7 @@ class _Probe(BlockingProvider):
         if idempotency_key in self.keys:
             return replace(self.keys[idempotency_key], replayed=True)
         new_id = f"m{len(self.keys) + 1}"
-        self.items[new_id] = MemoryItem(
+        stored = MemoryItem(
             id=new_id,
             kind=item.kind,
             text=item.text,
@@ -95,6 +114,19 @@ class _Probe(BlockingProvider):
             updated_at=item.updated_at,
             origin=item.origin,
         )
+        if self.rewrite in ("created_at", "updated_at"):
+            stored = replace(stored, **{self.rewrite: _NOW})
+        elif self.rewrite == "origin":
+            stored = replace(stored, origin=None)
+        elif self.rewrite == "timestamps crossed":
+            stored = replace(stored, updated_at=item.created_at)
+        elif self.rewrite == "origin crossed" and item.origin is not None:
+            crossed = replace(item.origin, provider=item.origin.store, store=item.origin.provider)
+            stored = replace(stored, origin=crossed)
+        elif self.rewrite is not None and item.origin is not None:
+            field = self.rewrite.removeprefix("origin.")
+            stored = replace(stored, origin=replace(item.origin, **{field: self.provider_id}))
+        self.items[new_id] = stored
         self.keys[idempotency_key] = WriteResult("inserted", id=new_id)
         return self.keys[idempotency_key]
 
@@ -242,6 +274,26 @@ class _FirstDeleteRaises(_NotIdempotent):
         return super().blocking_delete(scope, item_id)
 
 
+class _GetAnswersRenamed(_Probe):
+    """Answers ``get`` with the item it holds, under another id."""
+
+    def blocking_get(self, scope, item_id):
+        held = super().blocking_get(scope, item_id)
+        return None if held is None else replace(held, id=f"{item_id}-copy")
+
+
+class _KeepsOneItemPerOrigin(_Probe):
+    """Answers a put whose origin it already holds, retired or not, by updating that item."""
+
+    def blocking_put(self, scope, item, idempotency_key, item_id=None, **_k) -> WriteResult:
+        held = [i for i in self.items.values() if i.origin == item.origin]
+        if not held or idempotency_key in self.keys:
+            return super().blocking_put(scope, item, idempotency_key, item_id)
+        self.items[held[0].id] = replace(held[0], text=item.text, status="active")
+        self.keys[idempotency_key] = WriteResult("enriched", id=held[0].id)
+        return self.keys[idempotency_key]
+
+
 def _failed(report: dict) -> list[str]:
     return [c["name"] for c in report["checks"] if not c["ok"]]
 
@@ -372,3 +424,61 @@ def test_a_delete_that_answers_deleted_and_keeps_the_probe_fails_the_kit() -> No
     assert [i.status for i in provider.items.values()] == ["active"]
     assert _failed(report) == ["delete"] and report["passed"] is False
     assert _row(report, "delete") == (False, "deleted, but the item still reads back active")
+
+
+def test_a_provider_that_keeps_one_item_per_origin_passes_every_run(monkeypatch) -> None:
+    _pin_run_ids(monkeypatch, uuid.UUID(int=1), uuid.UUID(int=2))
+    provider = _KeepsOneItemPerOrigin(on_delete="retired")
+    runs = [asyncio.run(conformance.run(provider, write=True)) for _ in range(2)]
+    assert [_failed(report) for report in runs] == [[], []]
+    assert provider.live() == []
+
+
+def test_a_get_that_answers_another_item_fails_get_after_put() -> None:
+    report = asyncio.run(conformance.run(_GetAnswersRenamed(), write=True))
+    assert _failed(report) == ["get after put"]
+    assert _row(report, "get after put") == (False, "answered another item, m1-copy")
+
+
+def test_a_provider_that_keeps_every_written_field_passes_the_read_back(monkeypatch) -> None:
+    _pin_run_ids(monkeypatch, _RUN)
+    report = asyncio.run(conformance.run(_Probe(), write=True))
+    assert _row(report, "timestamps kept") == (
+        True,
+        "created_at=1700000000.0 updated_at=1700000060.0",
+    )
+    assert _row(report, "origin kept") == (
+        True,
+        f"provider=conformance store=conformance-store id={_RUN.hex}",
+    )
+    assert report["passed"] is True
+
+
+@pytest.mark.parametrize(
+    ("rewrite", "row", "detail"),
+    [
+        ("created_at", "timestamps kept", "created_at=1800000000.0 updated_at=1700000060.0"),
+        ("updated_at", "timestamps kept", "created_at=1700000000.0 updated_at=1800000000.0"),
+        (
+            "timestamps crossed",
+            "timestamps kept",
+            "created_at=1700000000.0 updated_at=1700000000.0",
+        ),
+        ("origin.provider", "origin kept", f"provider=probe store=conformance-store id={_RUN.hex}"),
+        ("origin.store", "origin kept", f"provider=conformance store=probe id={_RUN.hex}"),
+        ("origin.id", "origin kept", "provider=conformance store=conformance-store id=probe"),
+        (
+            "origin crossed",
+            "origin kept",
+            f"provider=conformance-store store=conformance id={_RUN.hex}",
+        ),
+        ("origin", "origin kept", "none"),
+    ],
+)
+def test_a_provider_that_rewrites_a_kept_field_fails_its_row(
+    monkeypatch, rewrite: str, row: str, detail: str
+) -> None:
+    _pin_run_ids(monkeypatch, _RUN)
+    report = asyncio.run(conformance.run(_Probe(rewrite=rewrite), write=True))
+    assert _failed(report) == [row] and report["passed"] is False
+    assert _row(report, row) == (False, detail)

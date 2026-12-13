@@ -138,6 +138,9 @@ async def run(provider: MemoryProvider, *, write: bool = False) -> dict[str, Any
 MAX_PAGES_WALKED = 50
 #: A backdated time the timestamp check writes and expects back.
 _BACKDATED = 1_700_000_000.0
+#: The probe's ``updated_at``, apart from ``_BACKDATED`` so a provider that stores one
+#: timestamp in place of the other fails the check.
+_BACKDATED_EDIT = _BACKDATED + 60.0
 
 
 async def _bench_checks(provider: MemoryProvider, caps: Capabilities, record: Any) -> None:
@@ -240,8 +243,10 @@ async def _write_checks(provider: MemoryProvider, caps: Capabilities, record: An
         kind=caps.kind_for("note"),
         text=text,
         created_at=_BACKDATED,
-        updated_at=_BACKDATED,
-        origin=Origin("conformance", "conformance", "c1"),
+        updated_at=_BACKDATED_EDIT,
+        # Three different values, so a provider that swaps two fails "origin kept", and the
+        # run's own id, so one that keeps an item per origin stores this run's probe anew.
+        origin=Origin("conformance", "conformance-store", run_id),
     )
     started = time.monotonic()
     if caps.read_only:
@@ -274,7 +279,7 @@ async def _write_checks(provider: MemoryProvider, caps: Capabilities, record: An
         same = second.outcome == first.outcome and second.id == first.id and second.replayed
         record("put idempotent", same, f"{first.outcome} then {second.outcome}", started)
         if first.id and caps.has("get"):
-            await _read_back_checks(provider, caps, first.id, text, record)
+            await _read_back_checks(provider, caps, first.id, item, record)
     except ProviderError as exc:
         record("put", False, exc.code, started)
         if first is None and isinstance(exc, ProviderUnavailable):
@@ -327,7 +332,7 @@ async def _read_back_after_delete(provider: MemoryProvider, item_id: str) -> tup
 
 
 async def _read_back_checks(
-    provider: MemoryProvider, caps: Capabilities, item_id: str, text: str, record: Any
+    provider: MemoryProvider, caps: Capabilities, item_id: str, sent: NewItem, record: Any
 ) -> None:
     started = time.monotonic()
     try:
@@ -338,13 +343,21 @@ async def _read_back_checks(
     if back is None:
         record("get after put", False, "the stored item was not found", started)
         return
+    if back.id != item_id:
+        record("get after put", False, f"answered another item, {back.id}", started)
+        return
     if caps.verbatim:
-        record("verbatim round-trip", back.text == text, "", started)
+        record("verbatim round-trip", back.text == sent.text, "", started)
     if caps.preserves_timestamps:
-        record("timestamps kept", back.created_at == _BACKDATED, str(back.created_at), started)
+        kept = back.created_at == sent.created_at and back.updated_at == sent.updated_at
+        detail = f"created_at={back.created_at} updated_at={back.updated_at}"
+        record("timestamps kept", kept, detail, started)
     if caps.keeps_origin:
-        kept = back.origin is not None and back.origin.id == "c1"
-        record("origin kept", kept, "", started)
+        came = back.origin
+        detail = "none"
+        if came is not None:
+            detail = f"provider={came.provider} store={came.store} id={came.id}"
+        record("origin kept", came == sent.origin, detail, started)
 
 
 def _main(argv: list[str] | None = None) -> int:
