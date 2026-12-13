@@ -172,6 +172,11 @@ _PASS_TOLD: dict[str, int] = {}
 _START_GRANTS: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
     "http_start_grants", default=None
 )
+#: The stub tokens the session start running here sent a grant for, noted before its
+#: answer: gatewayd may apply a grant whose answer timed out or was cancelled.
+_START_SENT: contextvars.ContextVar[Optional[list[str]]] = contextvars.ContextVar(
+    "http_start_sent", default=None
+)
 
 
 def stands_for_stub(element: Any) -> bool:
@@ -286,6 +291,14 @@ async def serve_over_http(
         None, build_claim_frame, pid, session_key, None, stub_session_token, work_dir
     )
     frame.update(type="http_grant", token=token, servers=servers)
+    # Noted before the answer: a start that fails after a timed-out or cancelled
+    # grant revokes it too, and a revoke of a grant never applied drops nothing.
+    # shortcut: a revoke that reaches gatewayd before a slow grant does finds
+    # nothing, and that grant waits for its engine's exit; close it with a
+    # daemon-side note of revoked stub tokens if such grants are seen.
+    sent = _START_SENT.get()
+    if sent is not None and stub_session_token:
+        sent.append(stub_session_token)
     if launch is not None:
         frame["launch"] = launch
     if any(_waited_on_by_a_person(e) for e in entries):
@@ -358,8 +371,6 @@ def revoke_http_session(runtime: Any, session_id: str) -> None:
 def _revoke_unnoted(runtime: Any, stub_session_token: str) -> None:
     """End *stub_session_token*'s grant unless a session of *runtime* holds it."""
     tokens = getattr(runtime, "__dict__", {}).get(_SESSION_STUB_TOKENS)
-    if stub_session_token not in _GRANTED:
-        return
     if isinstance(tokens, dict) and stub_session_token in tokens.values():
         return
     _GRANTED.pop(stub_session_token, None)
@@ -380,25 +391,28 @@ def revoke_on_failed_start(start: _Start) -> _Start:
     The grant is sent before ``session/new`` and noted under the session's id only
     once the start succeeds (:func:`note_http_session`), so a start that fails or is
     cancelled leaves a grant no session end revokes, with the sessions gatewayd
-    opened ahead for it. A start handed to a late-start collector
-    (``AcpSessionStartTimeout.collector``) is ended when that collector settles,
-    unless the session it adopted noted it.
+    opened ahead for it. Every grant the start sent is revoked, answered or not. A
+    start handed to a late-start collector (``AcpSessionStartTimeout.collector``) is
+    ended when that collector settles, unless the session it adopted noted it.
     """
 
     @functools.wraps(start)
     async def wrapper(runtime: Any, *args: Any, **kwargs: Any) -> Any:
         minted: list[str] = []
+        sent: list[str] = []
         reset = _START_GRANTS.set(minted)
+        reset_sent = _START_SENT.set(sent)
         try:
             return await start(runtime, *args, **kwargs)
         except BaseException as exc:
             task = getattr(getattr(exc, "collector", None), "_task", None)
             if isinstance(task, asyncio.Future):
-                task.add_done_callback(lambda _t: _revoke_all_unnoted(runtime, minted))
+                task.add_done_callback(lambda _t: _revoke_all_unnoted(runtime, sent))
             else:
-                _revoke_all_unnoted(runtime, minted)
+                _revoke_all_unnoted(runtime, sent)
             raise
         finally:
+            _START_SENT.reset(reset_sent)
             _START_GRANTS.reset(reset)
 
     # Name the wrapper's code after the method, as the start's other wrappers do
@@ -413,7 +427,10 @@ def revoke_on_failed_start(start: _Start) -> _Start:
 
 def _send_revoke(runtime: Any, stub: str) -> None:
     """Send gatewayd the revoke of *stub*'s grants, without waiting for it."""
-    socket_path = getattr(runtime, "_mcp_gateway_socket", "") or ""
+    _spawn_revoke(getattr(runtime, "_mcp_gateway_socket", "") or "", stub)
+
+
+def _spawn_revoke(socket_path: str, stub: str) -> None:
     if not stub or not socket_path:
         return
     try:
@@ -523,7 +540,10 @@ async def regrant_after_restart(socket_path: str, daemon_pid: Any) -> int:
             logger.info("http MCP re-grant failed (%s); retried next ping", type(exc).__name__)
             return granted
         if _GRANTED.get(stub) is not record:
-            continue  # the session ended while the grant was on the wire
+            # The session ended while the grant was on the wire: its revoke may have
+            # reached the daemon before this grant did, so it is sent again.
+            _spawn_revoke(socket_path, stub)
+            continue
         if port != held or now_pid != daemon_pid:
             _GRANTED.pop(stub, None)
             continue

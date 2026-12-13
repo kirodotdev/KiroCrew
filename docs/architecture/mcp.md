@@ -2885,7 +2885,11 @@ unregisters (`runtime_session_registry.unregister_session`), and gatewayd drops
 every grant carrying that token. A start whose grant went out before `session/new`
 and that then fails or is cancelled sends it too (`http_session.revoke_on_failed_start`,
 on `create_session` and `load_session`); a start that timed out sends it once its
-late-start collector settles, unless the session it adopted holds the grant. A full table (65536 grants) makes room by dropping
+late-start collector settles, unless the session it adopted holds the grant. The start
+notes the grant before gatewayd answers it, so a grant whose answer timed out or was
+cancelled is revoked the same way (gatewayd may have applied it after the gateway
+stopped waiting; a revoke of one it never applied drops nothing), and a re-grant whose
+session ended while it was on the wire is revoked again. A full table (65536 grants) makes room by dropping
 grants whose runtime is gone first, then the oldest grant whose MCP sessions were
 opened and have all closed; a grant not opened yet or with an open session is never
 dropped, so with every grant live the new grant is refused and that session keeps
