@@ -162,7 +162,7 @@ async def test_s1_replace_into_a_fresh_home_keeps_the_bot_whole(homes, tmp_path)
 
 
 def _overlay_only_atlas(homes: Homes, tmp_path: Path) -> Path:
-    """Home ``a`` exported: Bot Atlas, with a dashboard and a briefing, named by the overlay alone."""
+    """Home ``a`` exported, its Bot Atlas named by the overlay alone."""
     from kiro_crew.config.loader import update_config_locked
     from kiro_crew.members import member_dir
 

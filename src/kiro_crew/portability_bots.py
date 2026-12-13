@@ -372,13 +372,11 @@ def _archive_agents(archive_config: object) -> dict[str, Any]:
 
 
 def archive_effective_config(vetted_settings: Mapping[str, object]) -> object:
-    """The archive's config as its source install ran it, from the two vetted documents.
+    """The archive's config as its source install ran it.
 
     The vetted ``config.local.json`` object merged over the vetted ``config.json``
-    object by the loader's merge (``config.resolution._deep_merge``); ``config.json``
-    counts as empty when the archive carried none or it was refused. With no vetted
-    overlay object, the ``config.json`` value as it is (``None`` for none). Neither
-    input is written.
+    object (empty when there is none) by the loader's ``_deep_merge``; with no vetted
+    overlay object, the ``config.json`` value as it is. Neither input is written.
     """
     from kiro_crew.config.resolution import _deep_merge
 
@@ -446,9 +444,8 @@ def merge_roster_step(
     imported. Otherwise no Bot is imported: when the archive carried a config
     naming Bots that could not be installed, each of them gets a roster row
     ``skipped`` with reason ``config_rejected``. The archive's Bots are those of
-    :func:`archive_effective_config`; when it names none in a Merge that kept this
-    install's config (an overlay whose ``agents`` is not an object replaces the
-    section), each Bot of the archive's ``config.json`` gets that row instead.
+    :func:`archive_effective_config`; when its overlay's ``agents`` is no object and it
+    names none, each Bot of the archive's ``config.json`` gets that row.
     *teams_installed* says this Merge
     installed the archive's ``crew-teams`` document, whose memberships are then the
     imported Bots' own (``merge_roster`` releases no added name).

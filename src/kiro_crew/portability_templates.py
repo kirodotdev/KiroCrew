@@ -59,7 +59,7 @@ def crew_template_refs(config_path: Path) -> list[tuple[str, str]]:
     """``(crew, kiro_agent)`` for each crew row in *config_path* that names a template.
 
     The ``config.local.json`` beside *config_path* is merged over it first, as the
-    loader merges it, so a crew or selector only that file names is listed too.
+    loader merges it.
 
     The two config-level selectors that also name a template, ``agent.default_agent``
     and ``session.pool_agent``, are listed under those keys in place of a crew name.
@@ -74,13 +74,14 @@ def crew_template_refs(config_path: Path) -> list[tuple[str, str]]:
     from kiro_crew.config.resolution import _deep_merge
 
     data: dict = {}
+    both = (config_path, config_path.with_name("config.local.json"))
     try:
-        for path in (config_path, config_path.with_name("config.local.json")):
+        for path in filter(Path.is_file, both):  # the loader reads a regular file only
             with contextlib.suppress(OSError, ValueError):
                 doc = json.loads(strip_utf8_bom(path.read_text(encoding="utf-8")))
                 if isinstance(doc, dict):
                     data = _deep_merge(data, doc)
-    except RecursionError:
+    except (OSError, RecursionError):
         return []
     rows = data.get("agents")
     named = [

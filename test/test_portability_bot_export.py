@@ -609,15 +609,21 @@ class TestRoster:
 
         assert portability_bot_export.load_roster(str(mc)) == [("Nova", "nova")]
 
-    @pytest.mark.parametrize("config", [None, "{not json"])
-    def test_an_overlay_alone_gives_its_roster(self, tmp_path, config):
+    def test_an_overlay_alone_gives_its_roster(self, tmp_path):
         assert portability_bot_export.load_roster(str(tmp_path)) == []
-        if config is not None:
-            _write(tmp_path / "config.json", config)
         overlay = {"agents": {"Nova": {"member_id": "nova"}}}
         _write(tmp_path / "config.local.json", json.dumps(overlay))
-
         assert portability_bot_export.load_roster(str(tmp_path)) == [("Nova", "nova")]
+        _write(tmp_path / "config.json", "{not json")  # there and unread: unknown
+        assert portability_bot_export.load_roster(str(tmp_path)) == []
+
+    @requires_symlinks
+    def test_a_linked_config_json_gives_no_roster_even_with_an_overlay(self, tmp_path):
+        _write(tmp_path / "home/config.local.json", '{"agents": {"X": {"model": "m"}}}')
+        _write(tmp_path / "real.json", '{"agents": {"X": {"member_id": "x-1"}}}')
+        (tmp_path / "home/config.json").symlink_to(tmp_path / "real.json")
+
+        assert portability_bot_export.load_roster(str(tmp_path / "home")) == []
 
     def test_the_export_never_rewrites_config_json(self, patched_config_dir, mates_dir):
         mc = patched_config_dir
