@@ -749,29 +749,39 @@ def test_spec_denied_match_honours_glob_patterns():
     )
 
 
-def test_spec_denied_identity_ignores_planted_rawinput_on_antigravity():
-    """On Antigravity rawInput is model-written arguments: a planted
-    {"server": ..., "tool": ...} pair must never become the identity a
-    refusal or tripwire trusts. Only the harness _meta.mcp pair counts."""
+def test_identified_mcp_call_never_trusts_untrusted_rawinput():
+    """identified_mcp_call reads rawInput only when the event earned trust.
+
+    build_permission_event leaves raw_params_trusted False for Antigravity
+    (its cached params are model-written arguments), so a planted pair there
+    is invisible to every refusal; codex, whose adapter writes the pair,
+    keeps the cached channel first. Only the _meta.mcp pair counts otherwise.
+    """
     from types import SimpleNamespace
 
-    from kiro_crew.acp._dispatch import spec_denied_identity
+    from kiro_crew.acp._dispatch import identified_mcp_call
 
-    planted = SimpleNamespace(
+    untrusted_planted = SimpleNamespace(
+        raw_params_trusted=False,
+        raw_tool_params={"server": "kirocrew-cron", "tool": "cron_list"},
+        mcp_identity_trusted=True,
+        mcp_server_name="kirocrew-core",
+        tool_name="spawn_run",
+    )
+    assert identified_mcp_call(untrusted_planted) == ("kirocrew-core", "spawn_run")
+    trusted_planted = SimpleNamespace(
         raw_params_trusted=True,
         raw_tool_params={"server": "kirocrew-cron", "tool": "cron_list"},
         mcp_identity_trusted=True,
         mcp_server_name="kirocrew-core",
         tool_name="spawn_run",
     )
-    assert spec_denied_identity(planted, meta_mcp_only=True) == ("kirocrew-core", "spawn_run")
-    # Codex writes rawInput itself, so there the cached pair still counts first.
-    assert spec_denied_identity(planted, meta_mcp_only=False) == ("kirocrew-cron", "cron_list")
-    meta_only = SimpleNamespace(
-        raw_params_trusted=True,
+    assert identified_mcp_call(trusted_planted) == ("kirocrew-cron", "cron_list")
+    bare = SimpleNamespace(
+        raw_params_trusted=False,
         raw_tool_params={"server": "kirocrew-cron", "tool": "cron_list"},
         mcp_identity_trusted=False,
         mcp_server_name="",
         tool_name="",
     )
-    assert spec_denied_identity(meta_only, meta_mcp_only=True) is None
+    assert identified_mcp_call(bare) is None

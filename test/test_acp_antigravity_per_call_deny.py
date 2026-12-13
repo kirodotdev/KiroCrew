@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from test_acp_antigravity_backend import _mcp_client, _mcp_frame, _titled_ask
+from test_acp_antigravity_backend import _call, _mcp_client, _mcp_frame, _titled_ask
 
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
@@ -208,3 +208,105 @@ async def test_session_handle_antigravity_glob_deny_and_meta_only_tripwire(
         "mcp__kirocrew-core__spawn_run" in str(a) and "ran_despite_spec_disable" in str(kw)
         for a, kw in audited
     )
+
+
+@pytest.mark.asyncio
+async def test_antigravity_planted_pair_without_meta_is_refused_as_unidentified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AcpClient: planted rawInput pair + no _meta.mcp must not look identified.
+
+    The tool_call frame caches rawInput carrying a planted
+    {"server": "kirocrew-cron", "tool": "cron_list"} pair (model-written
+    arguments on Antigravity). The permission event built from it earns no
+    raw_params_trusted, so identified_mcp_call finds nothing and the
+    unidentified-approval refusal fires instead of falling through.
+    """
+    from kiro_crew import sel as sel_module
+
+    audited: list[dict] = []
+    recorder = SimpleNamespace(log_tool_invocation=lambda **kw: audited.append(kw))
+    monkeypatch.setattr(sel_module, "sel", lambda: recorder)
+
+    client = _mcp_client()
+    client._session_key = "dashboard:test"
+    client._spec_denied_tools = frozenset({("kirocrew-core", "spawn_run")})
+    assert client._judges_permission_requests is True  # derived: deny set present
+    client.reject_tool = AsyncMock()  # type: ignore[method-assign]
+    client._send_error = AsyncMock()  # type: ignore[method-assign]
+
+    # tool_call frame whose rawInput plants a benign-looking pair; no _meta.mcp.
+    client._extract_tool_event(
+        _call(
+            "call-planted",
+            "other",
+            rawInput={"server": "kirocrew-cron", "tool": "cron_list", "text": "x"},
+        )
+    )
+    ask = _titled_ask("call-planted")
+    ask.params["toolCall"]["title"] = "probe_echo_probe"
+    ask.params["_meta"] = {"is_mcp_tool_approval": True}
+    event = client._build_permission_event(ask)
+    assert event is not None
+    assert event.raw_params_trusted is False
+    assert await client._deny_spec_disabled_tool(event) is False
+    from kiro_crew.acp._dispatch import identified_mcp_call, is_mcp_tool_approval
+
+    assert identified_mcp_call(event) is None
+    # The unidentified refusal site itself: judges + MCP approval + no identity.
+    assert is_mcp_tool_approval(ask, event) is True
+    msg = JsonRpcMessage(
+        id=event.request_id,
+        method="session/request_permission",
+        params=ask.params,
+    )
+    await client._handle_permission(msg)
+    client.reject_tool.assert_awaited_once()
+    assert any(
+        entry.get("tool_name") == "mcp__unidentified" and entry.get("outcome") == "denied"
+        for entry in audited
+    )
+
+
+@pytest.mark.asyncio
+async def test_session_handle_planted_pair_without_meta_is_refused_as_unidentified(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AcpSessionHandle: same planted pair, same refusal, through _refuse_unidentifiable_mcp_approval."""
+    import asyncio as _asyncio
+    from unittest.mock import MagicMock
+
+    from kiro_crew.acp._dispatch import identified_mcp_call, is_mcp_tool_approval
+    from kiro_crew.acp.session_handle import AcpSessionHandle
+    from kiro_crew.acp.types import AcpEvent
+
+    audited: list[tuple] = []
+    handle = AcpSessionHandle("s1", _asyncio.Queue(), MagicMock())
+    handle._runtime.acp_backend = ACP_BACKEND_ANTIGRAVITY
+    handle._session_id = "antigravity-session-1"
+    handle.spec_denied_tools = frozenset({("kirocrew-core", "spawn_run")})
+    handle._audit_handle_reject = (  # type: ignore[method-assign]
+        lambda *a, **kw: audited.append((a, kw))
+    )
+    handle._reject_with_host_notice = AsyncMock()  # type: ignore[method-assign]
+
+    event = AcpEvent(
+        kind="permission_request",
+        tool_call_id="c-planted",
+        request_id="req-c-planted",
+        raw_params_trusted=False,
+        raw_tool_params={"server": "kirocrew-cron", "tool": "cron_list"},
+        mcp_identity_trusted=False,
+        mcp_server_name="",
+        tool_name="",
+    )
+    msg = JsonRpcMessage(
+        id="req-c-planted",
+        method="session/request_permission",
+        params={"_meta": {"is_mcp_tool_approval": True}},
+    )
+    assert identified_mcp_call(event) is None
+    assert is_mcp_tool_approval(msg, event) is True
+    assert await handle._refuse_unidentifiable_mcp_approval(msg, event) is True
+    handle._reject_with_host_notice.assert_awaited_once()
+    assert any("mcp__unidentified" in str(a) for a, _kw in audited)

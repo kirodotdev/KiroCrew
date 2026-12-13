@@ -46,12 +46,12 @@ from kiro_crew.acp._dispatch import (
     foreign_server_refused,
     gate_envelope,
 )
+from kiro_crew.acp._dispatch import identified_mcp_call
 from kiro_crew.acp._dispatch import identified_mcp_call as _identified_mcp_call
 from kiro_crew.acp._dispatch import is_mcp_tool_approval as _is_mcp_tool_approval
 from kiro_crew.acp._dispatch import (
     log_reused_call_id,
     offered_allow_id,
-    spec_denied_identity,
     spec_denied_match,
     unclassified_call_refused,
 )
@@ -847,23 +847,20 @@ def _tripwire_spec_disabled_tool(self: AcpClient, result: AcpEvent) -> None:
     cid = result.tool_call_id or ""
     if not self._spec_denied_tools or not result.tool_final or not cid:
         return
-    if self.backend == ACP_BACKEND_ANTIGRAVITY:
-        # Antigravity's rawInput is the model-written arguments, so a planted
-        # {"server": ..., "tool": ...} there must never be read as identity:
-        # only the harness-published _meta.mcp pair counts (shared rule).
+    # Antigravity never reaches the rawInput branch: its cached params are
+    # model-written arguments (see build_permission_event), so only the
+    # harness-published _meta.mcp caches count there -- and for every backend
+    # the _meta.mcp pair is the fallback when rawInput carries no identity.
+    params = self._tool_call_params.get(cid)
+    server = params.get("server") if isinstance(params, dict) else None
+    tool = params.get("tool") if isinstance(params, dict) else None
+    if self.backend == ACP_BACKEND_ANTIGRAVITY or not (
+        isinstance(server, str) and server and isinstance(tool, str) and tool
+    ):
         mcp_servers = getattr(self, "_tool_call_mcp_server", None)
         mcp_tools = getattr(self, "_tool_call_tool_name", None)
         server = mcp_servers.get(cid) if isinstance(mcp_servers, dict) else None
         tool = mcp_tools.get(cid) if isinstance(mcp_tools, dict) else None
-    else:
-        params = self._tool_call_params.get(cid)
-        server = params.get("server") if isinstance(params, dict) else None
-        tool = params.get("tool") if isinstance(params, dict) else None
-        if not (isinstance(server, str) and server and isinstance(tool, str) and tool):
-            mcp_servers = getattr(self, "_tool_call_mcp_server", None)
-            mcp_tools = getattr(self, "_tool_call_tool_name", None)
-            server = mcp_servers.get(cid) if isinstance(mcp_servers, dict) else None
-            tool = mcp_tools.get(cid) if isinstance(mcp_tools, dict) else None
     if not (isinstance(server, str) and server and isinstance(tool, str) and tool):
         return
     if not spec_denied_match(self._spec_denied_tools, server, tool):
@@ -1437,7 +1434,7 @@ async def _deny_spec_disabled_tool(self: AcpClient, event: AcpEvent) -> bool:
     """
     if not self._spec_denied_tools:
         return False
-    identity = spec_denied_identity(event, meta_mcp_only=self.backend == ACP_BACKEND_ANTIGRAVITY)
+    identity = identified_mcp_call(event)
     if identity is None:
         return False
     server, tool = identity

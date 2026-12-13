@@ -50,7 +50,6 @@ from kiro_crew.acp._dispatch import (
     redact_text,
     scope_overflowed,
     scoped_tool_cache_key,
-    spec_denied_identity,
     spec_denied_match,
 )
 from kiro_crew.acp.client import AcpError, AcpToolGateUnroutable, _loggable_request_id
@@ -464,9 +463,7 @@ async def _deny_spec_disabled_tool(self: AcpSessionHandle, event: AcpEvent) -> b
     """
     if not self.spec_denied_tools:
         return False
-    identity = spec_denied_identity(
-        event, meta_mcp_only=self._runtime.acp_backend == ACP_BACKEND_ANTIGRAVITY
-    )
+    identity = identified_mcp_call(event)
     if identity is None:
         return False
     server, tool = identity
@@ -523,9 +520,9 @@ def _tripwire_spec_disabled_tool(
         return
     scope = str((msg.params or {}).get("sessionId") or self._session_id)
     key = scoped_tool_cache_key(scope, result.tool_call_id or "")
+    # Antigravity never reaches the rawInput branch: its cached params are
+    # model-written arguments, so only the _meta.mcp caches count there.
     if self._runtime.acp_backend == ACP_BACKEND_ANTIGRAVITY:
-        # _meta.mcp only: rawInput here is model-written arguments and must
-        # never be read as identity (shared rule, spec_denied_identity).
         server = self._tool_call_mcp_server.get(key)
         tool = self._tool_call_tool_name.get(key)
     else:

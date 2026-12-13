@@ -60,7 +60,6 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_PI,
     ACP_BACKEND_STRANDS,
 )
-from kiro_crew.connected_computers.mcp_filter import tool_is_turned_off
 from kiro_crew.mcp_gateway.tool_surface import mcp_identity_name, mcp_identity_unreadable
 from kiro_crew.platform.guest_paths import GuestPathParams
 from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL
@@ -506,25 +505,11 @@ def spec_denied_match(denied: Iterable[tuple[str, str]], server: str, tool: str)
     server. A second copy of that rule is how a glob like ``spawn_*`` came to
     slip past an exact-tuple check on one driver while the cron path refused it.
     """
+    # Imported at the call site: a module-level import would make the
+    # _dispatch mirror serve this outside-family name through the facade.
+    from kiro_crew.connected_computers.mcp_filter import tool_is_turned_off
+
     return tool_is_turned_off(tool, [pattern for srv, pattern in denied if srv == server])
-
-
-def spec_denied_identity(event: AcpEvent, *, meta_mcp_only: bool) -> tuple[str, str] | None:
-    """The ``(server, tool)`` a spec-deny decision may trust for *event*, or None.
-
-    With *meta_mcp_only* (Antigravity) only the harness-published ``_meta.mcp``
-    identity counts: on that harness ``rawInput`` is the model-written tool
-    arguments, so a switched-off call carrying
-    ``{"server": ..., "tool": ...}`` in its arguments would plant the very
-    identity the refusal and the tripwire read. Codex writes those fields
-    itself, so there the cached ``rawInput`` pair is trusted first, exactly as
-    :func:`identified_mcp_call` has always read it. One rule, both drivers.
-    """
-    if meta_mcp_only:
-        if event.mcp_identity_trusted and event.mcp_server_name and event.tool_name:
-            return event.mcp_server_name, event.tool_name
-        return None
-    return identified_mcp_call(event)
 
 
 def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
@@ -535,7 +520,10 @@ def identified_mcp_call(event: AcpEvent) -> tuple[str, str] | None:
 
     The first is the params cached from the preceding ``tool_call`` frame
     (``raw_params_trusted``), whose ``server``/``tool`` keys are the adapter's own
-    resolution of what will run -- codex-acp's ``createMcpRawInput``.
+    resolution of what will run -- codex-acp's ``createMcpRawInput``. It never
+    answers for Antigravity: there the cached params are the model-written
+    arguments, so ``build_permission_event`` leaves ``raw_params_trusted``
+    False for that backend and only the ``_meta.mcp`` channel below counts.
 
     The second is the ``_meta`` identity the frame carried, cached and inherited the same
     way (``mcp_identity_trusted``). It exists because rawInput is NOT a universal
@@ -1243,7 +1231,14 @@ def build_permission_event(
         # repeat frame to low fidelity. The per-turn dispatch .clear()
         # handles cleanup.
         _resolved_raw_params = raw_params_cache.get(_ck)
-        _raw_params_trusted = _resolved_raw_params is not None
+        # Antigravity's cached rawInput is the model-written tool arguments, so
+        # a planted {"server": ..., "tool": ...} pair there must never earn the
+        # identity trust identified_mcp_call reads. The params still resolve
+        # for the path/purpose readers; only the trust flag stays False, and
+        # the harness-published _meta.mcp identity below is the channel.
+        _raw_params_trusted = (
+            _resolved_raw_params is not None and harness_backend != ACP_BACKEND_ANTIGRAVITY
+        )
     if _resolved_raw_params is None:
         _inline = tool_call.get("input") or tool_call.get("params")
         if isinstance(_inline, dict):
