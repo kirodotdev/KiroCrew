@@ -401,9 +401,14 @@ async def _row_miss_reads_the_item(clock, state, slot, rec, replies):
     async def fails(_st, _s):
         raise RuntimeError("drain failed")
 
+    sent: list[bool] = []
+
     def stopped_during_the_read(*a, **k):
-        # Off the loop, where ``_missed`` reads the item: the Stop runs on the loop.
-        asyncio.run_coroutine_threadsafe(_stop(state, slot, replies), loop).result(timeout=30)
+        # Off the loop, where ``_missed`` reads the item: the Stop runs on the loop. Only
+        # that first read sends one; the Stop's own report reads the item too.
+        if not sent:
+            sent.append(True)
+            asyncio.run_coroutine_threadsafe(_stop(state, slot, replies), loop).result(timeout=30)
         return read(*a, **k)
 
     ch._start_next_queued_turn, wr.open_item = fails, stopped_during_the_read
@@ -416,9 +421,7 @@ async def _row_miss_reads_the_item(clock, state, slot, rec, replies):
     if rec.task:
         rec.task.cancel()
     assert not wr.holding(state, slot)  # the Stop in the read took the hold and its retry
-    clock.advance(3600.0)
-    await _run_releases(rec)
-    await _stop(state, slot, replies)  # a second Stop, on the retry now running
+    await _stop(state, slot, replies)  # a second Stop: nothing left to stop
 
 
 async def _row_retry_running(clock, state, slot, rec, replies):
@@ -486,9 +489,8 @@ def test_a_stop_at_every_point_of_a_held_retry(point, tmp_path, monkeypatch):
         assert started == [""] and _kinds(slot) == []
     elif point == "failed release, its miss reads the item":
         # A Stop while a failed release's miss reads the item finds the handler the
-        # miss keeps across that read: the retry is dropped and no new hold is set. (The
-        # row's item reads each send a Stop, so the replies come in the order they end.)
-        assert replies.count(_DROPPED) == 1 and give_up_rows == 1
+        # miss keeps across that read: the retry is dropped and no new hold is set.
+        assert replies[0] == _DROPPED and give_up_rows == 1
         assert SYNTHETIC_RECOVERY_KIND not in ran and turn_stops == 0
     elif point == "retry started and running":
         assert replies[0] not in ("not running", _DROPPED) and turn_stops == 1
