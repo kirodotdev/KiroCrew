@@ -4604,7 +4604,22 @@ me, native crew) steps aside and the call reaches the approval card. Decision:
   resolving a `subagent:` parent to its root: a sub-agent under any other root
   runs the call as before and is audited. Under YOLO the source is off, so no card is
   drawn and `_no_auto_approve` stays as it was. A card already open when YOLO is
-  turned on stays open (the person-only mark).
+  turned on is answered as YOLO would have answered it: the card is drawn with
+  `yolo_answers` (`grant_answers.yolo_would_answer`: not a card's turn, no held Bot
+  limit, a call the YOLO rung takes), and the YOLO sweep of the chat's waiting cards
+  (`slot_approval._sweep_pending_approvals`, only while YOLO is still live and
+  `yolo_reaches` the chat)
+  approves it. An override card drawn where `override_answered_by` would answer
+  under YOLO carries the same mark and the sweep answers it Allow once, so the call is
+  judged again with only that rule waived, and only while the turn is still the
+  owner's. The sweep marks each row it answers (`grant_answers.note_yolo_swept`), so
+  the card's path pins no program identity (`name_grant.pin_human_approval`) and
+  audits the call as `auto_approved` by YOLO; the answer itself stays the plain
+  `approved` (or Allow once) every other reader of the decision expects. Every other person-only card (a first-use
+  AWS confirmation, a web `ask`, an MCP form), a floor and a pin stay as they were.
+  A card that a host decline (the approval timeout, no turn budget, a Slack
+  delivery failure) closes writes a tool row that names that cause, never the
+  read-only allowlist.
 - **The card** (`permission_prompt.py`) carries `soft_confirm` (the row id) and
   `soft_confirm_why` (the first matching row the owner has not turned off, so a
   turned-off row earlier in the line does not hide a later one); its

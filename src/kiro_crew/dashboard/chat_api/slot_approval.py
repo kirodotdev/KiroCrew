@@ -876,10 +876,34 @@ def _sweep_pending_approvals(
         # reader awaits first), once per such slot on every all-slots grant.
         return
     from kiro_crew import web_ask_rule
+    from kiro_crew.dashboard.deny_override import (
+        DENY_OVERRIDE_ONCE,
+        slot_is_owners,
+        turn_is_owners,
+    )
+    from kiro_crew.dashboard.grant_answers import YOLO_ANSWERS_META_KEY, note_yolo_swept
 
     _elicitations = _pending_elicitation_ids(slot)
+    # Read live: a YOLO turned off while this request awaited answers nothing.
+    _yolo = mode == "yolo" and state.is_yolo_active() and state.yolo_reaches(slot)
     for aid, fut in list(slot._approval_futures.items()):
+        answer = "approved"
+        _swept = False
         if (
+            _yolo
+            and aid not in _elicitations
+            and _get_pattern_from_pending(slot, aid, YOLO_ANSWERS_META_KEY)
+        ):
+            # A soft-confirm or override card YOLO would not have drawn: answered
+            # as YOLO would have, an override card by Allow once (re-judged), and
+            # only while the turn is still the owner's (``grant_answering``).
+            if _is_deny_override_card(slot, aid) and not (
+                slot_is_owners(slot) and turn_is_owners(slot)
+            ):
+                continue
+            _swept = True
+            answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"
+        elif (
             aid in _elicitations
             or _is_deny_override_card(slot, aid)
             or _get_pattern_from_pending(slot, aid, web_ask_rule.CARD_META_KEY)
@@ -892,7 +916,10 @@ def _sweep_pending_approvals(
         if not fut.done():
             # Read while still pending: names the row the frame settles.
             _mid = slot.approval_instance(aid) or ""
-            fut.set_result("approved")
+            fut.set_result(answer)
+            if _swept:
+                # No person clicked: the card's path pins nothing and audits YOLO.
+                note_yolo_swept(slot.messages, aid)
             # Persist resolved state into the permission message. The
             # periodic flush skips non-dirty slots, so the mark must
             # flag the slot or the write can be lost on restart.
