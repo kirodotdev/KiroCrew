@@ -1,11 +1,14 @@
 """Data types and constants for computer use.
 
-Single home for EVERY constant and frozen dataclass the computer-use package
-uses (docs/system-specs/common/code-style.md: no hardcoded strings/values in
-business logic). Deliberately
+The one import path for EVERY constant and frozen dataclass the computer-use
+package uses (docs/system-specs/common/code-style.md: no hardcoded strings/values
+in business logic). Two sibling modules define part of it, and this module
+re-exports every name they define: ``types_tools`` holds the tool names and the
+vocabulary and bounds of a call's arguments, and ``types_cursor_motion`` the
+cosmetic cursor's path, spring and sampling numbers. Deliberately
 platform-free and dependency-free — this module imports nothing from
-``kiro_crew`` and never touches ctypes, so it loads identically on macOS,
-Linux, Windows and in CI.
+``kiro_crew`` but those two, which import nothing, and never touches ctypes, so
+it loads identically on macOS, Linux, Windows and in CI.
 
 The exceptions live here too: they are part of the seam contract that
 ``backend.py`` publishes and the platform drivers raise, and keeping them
@@ -17,6 +20,106 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
+from kiro_crew.computer_use.types_cursor_motion import (  # noqa: F401 - re-exported for importers
+    CLICK_PULSE_DEPTH,
+    CLICK_PULSE_GAP_MS,
+    CLICK_PULSE_MAX_STEP,
+    CLICK_PULSE_MS,
+    CURVE_AMOUNT_MAX,
+    CURVE_AMOUNT_MIN,
+    CURVE_C1_ACROSS,
+    CURVE_C1_ALONG,
+    CURVE_C2_ACROSS,
+    CURVE_C2_ALONG,
+    CURVE_C2_OFFSET_RATIO,
+    CURVE_DISTANCE_RATIO,
+    DEFAULT_CURVE_SCALE,
+    DEFAULT_PATH_SAMPLES,
+    FULL_SPEED_DISTANCE,
+    MAX_CLICK_COUNT,
+    MAX_CURVE_SCALE,
+    MAX_MOVE_DURATION_MS,
+    MAX_PATH_SAMPLES,
+    MIN_MOTION_DISTANCE,
+    MIN_MOVE_DURATION_MS,
+    MIN_PATH_SAMPLES,
+    MOTION_EPSILON,
+    SPRING_DAMPING_FRACTION,
+    SPRING_DT,
+    SPRING_FALLBACK_SETTLE_SECS,
+    SPRING_MAX_STEPS,
+    SPRING_MAX_STIFFNESS,
+    SPRING_RESPONSE,
+    SPRING_SETTLE_DISTANCE,
+    STRAIGHT_C1_FRACTION,
+    STRAIGHT_C2_FRACTION,
+    STRAIGHT_MOVE_DISTANCE,
+)
+from kiro_crew.computer_use.types_tools import (  # noqa: F401 - re-exported for importers
+    ALL_TOOLS,
+    CLICK_METHOD_ACCESSIBILITY,
+    CLICK_METHOD_APP_POST,
+    CLICK_METHOD_AUTO,
+    CLICK_METHOD_GLOBAL,
+    CLICK_METHOD_SKY_CLICK,
+    CLICK_METHODS,
+    DEFAULT_CLICK_COUNT,
+    DEFAULT_CLICK_METHOD,
+    DEFAULT_DRAG_PATH,
+    DEFAULT_DRAG_STEPS,
+    DEFAULT_MAX_TREE_DEPTH,
+    DEFAULT_MAX_TREE_NODES,
+    DEFAULT_MOUSE_BUTTON,
+    DEFAULT_SCROLL_PAGES,
+    DEFAULT_TEXT_LIMIT,
+    DRAG_PATH_CURVED,
+    DRAG_PATH_STRAIGHT,
+    DRAG_PATHS,
+    MAX_ACTION_LEN,
+    MAX_DRAG_STEPS,
+    MAX_ELEMENT_INDEX,
+    MAX_KEY_LEN,
+    MAX_SCREEN_COORD,
+    MAX_SCROLL_PAGES,
+    MAX_TEXT_LIMIT,
+    MAX_TREE_DEPTH_LIMIT,
+    MAX_TREE_NODES_LIMIT,
+    MAX_TYPE_TEXT_LEN,
+    MIN_CLICK_COUNT,
+    MIN_DRAG_STEPS,
+    MIN_SCREEN_COORD,
+    MIN_SCROLL_PAGES,
+    MOUSE_BUTTON_LEFT,
+    MOUSE_BUTTON_MIDDLE,
+    MOUSE_BUTTON_RIGHT,
+    MOUSE_BUTTONS,
+    MUTATING_TOOLS,
+    POINTER_MOVING_METHODS,
+    READ_ONLY_TOOLS,
+    SCROLL_DIRECTIONS,
+    SCROLL_DOWN,
+    SCROLL_LEFT,
+    SCROLL_RIGHT,
+    SCROLL_UP,
+    TOOL_CLICK,
+    TOOL_DRAG,
+    TOOL_END_TURN,
+    TOOL_GET_STATE,
+    TOOL_LAUNCH_APP,
+    TOOL_LIST_APPS,
+    TOOL_PERFORM_ACTION,
+    TOOL_PRESS_KEY,
+    TOOL_SCROLL,
+    TOOL_SET_VALUE,
+    TOOL_TYPE_TEXT,
+    WINDOWS_ACTION_COLLAPSE,
+    WINDOWS_ACTION_EXPAND,
+    WINDOWS_ACTION_PRESS,
+    WINDOWS_ACTION_SELECT,
+    WINDOWS_ACTION_TOGGLE,
+    WINDOWS_SUPPORTED_ACTIONS,
+)
+
 # ── Platform identifiers ──
 # ``ComputerUseBackend.platform_id`` values. Stable strings: they surface in
 # refusal text, the dashboard payload and the SEL audit trail, so tests pin
@@ -26,130 +129,6 @@ PLATFORM_WINDOWS = "windows"
 PLATFORM_LINUX = "linux"
 PLATFORM_FAKE = "fake"
 PLATFORM_UNSUPPORTED = "unsupported"
-
-# ── MCP tool names (server ``kirocrew-computer``) ──
-# All prefixed ``computer_`` so a browser tool can never collide with one of
-# these in a shared allowlist.
-TOOL_LIST_APPS = "computer_list_apps"
-TOOL_LAUNCH_APP = "computer_launch_app"
-TOOL_GET_STATE = "computer_get_state"
-TOOL_CLICK = "computer_click"
-TOOL_DRAG = "computer_drag"
-TOOL_TYPE_TEXT = "computer_type_text"
-TOOL_PRESS_KEY = "computer_press_key"
-TOOL_SET_VALUE = "computer_set_value"
-TOOL_SCROLL = "computer_scroll"
-TOOL_PERFORM_ACTION = "computer_perform_action"
-TOOL_END_TURN = "computer_end_turn"
-
-# Read-only tools: observation only, no input synthesis. ``computer_end_turn``
-# is control-plane (it drops cached snapshots) and is neither read nor mutate.
-#
-# ``computer_launch_app`` is deliberately NOT here: it starts a process, which is
-# the most consequential thing in this tool set and the opposite of read-only.
-READ_ONLY_TOOLS: frozenset[str] = frozenset({TOOL_LIST_APPS, TOOL_GET_STATE})
-# Every tool that synthesizes input into another application's window. These
-# are the ones the PreToolUse gate must NEVER auto-approve.
-#
-# ``computer_launch_app`` is in this set even though it synthesizes no input, and
-# the reason is the classification's PURPOSE rather than its name: this is the set
-# of verbs that change the world outside Kiro Crew, and starting a process is the
-# largest such change the tool set can make. Leaving it out would have put the one
-# verb that creates a process on the same footing as reading a tree.
-MUTATING_TOOLS: frozenset[str] = frozenset(
-    {
-        TOOL_LAUNCH_APP,
-        TOOL_CLICK,
-        TOOL_DRAG,
-        TOOL_TYPE_TEXT,
-        TOOL_PRESS_KEY,
-        TOOL_SET_VALUE,
-        TOOL_SCROLL,
-        TOOL_PERFORM_ACTION,
-    }
-)
-ALL_TOOLS: tuple[str, ...] = (
-    TOOL_LIST_APPS,
-    TOOL_LAUNCH_APP,
-    TOOL_GET_STATE,
-    TOOL_CLICK,
-    TOOL_DRAG,
-    TOOL_TYPE_TEXT,
-    TOOL_PRESS_KEY,
-    TOOL_SET_VALUE,
-    TOOL_SCROLL,
-    TOOL_PERFORM_ACTION,
-    TOOL_END_TURN,
-)
-
-# ── Click methods (the ``click_method`` argument vocabulary) ──
-# How a click reaches the target. All five of the reference implementation's
-# methods. Four are built on PUBLIC APIs; ``sky_click`` alone needs the private
-# SkyLight framework and is quarantined in ``macos_skylight`` — see that module for
-# why the trade is made and how it degrades when Apple removes a symbol.
-CLICK_METHOD_AUTO = "auto"
-CLICK_METHOD_ACCESSIBILITY = "accessibility"
-CLICK_METHOD_APP_POST = "app_post"
-# The PRIVATE SkyLight path: clicks a window that is BEHIND other windows, without
-# raising it and without moving the pointer. The one method whose implementation
-# touches undocumented ABI, quarantined in ``macos_skylight``. Like ``global`` it
-# must be NAMED — ``auto`` never resolves onto it, because a private-API path should
-# never be reached by a model that did not ask for it.
-CLICK_METHOD_SKY_CLICK = "sky_click"
-CLICK_METHOD_GLOBAL = "global"
-CLICK_METHODS: tuple[str, ...] = (
-    CLICK_METHOD_AUTO,
-    CLICK_METHOD_ACCESSIBILITY,
-    CLICK_METHOD_APP_POST,
-    CLICK_METHOD_SKY_CLICK,
-    CLICK_METHOD_GLOBAL,
-)
-DEFAULT_CLICK_METHOD = CLICK_METHOD_AUTO
-# Methods that MOVE THE OPERATOR'S REAL POINTER (``CGWarpMouseCursorPosition``
-# plus a global ``CGEventPost``). ``auto`` is deliberately absent and must NEVER
-# be added: the model has to NAME a pointer-warping method for the cursor to move
-# at all, and an implicit resolution onto one would let it take the mouse without
-# ever asking. That naming requirement is what the Settings copy discloses.
-POINTER_MOVING_METHODS: frozenset[str] = frozenset({CLICK_METHOD_GLOBAL})
-
-# ── Windows named actions ──
-# The vocabulary ``computer_perform_action`` accepts on the Windows driver, and the
-# vocabulary ``ElementRec.actions`` publishes there. It lives HERE rather than in
-# ``windows_driver`` because both ends need it: ``snapshot_windows`` advertises the
-# names and the driver serves them, and the driver already imports the snapshot
-# module, so the constants cannot live on the driver without a cycle. Two modules
-# agreeing on one spelling is the whole point — a name published but not served is a
-# refusal the model was invited to trigger.
-#
-# Deliberately a CLOSED set rather than a free-form provider string: the
-# LegacyIAccessible pattern exposes ``SetValue``, so a free-form action name over that
-# interface would be an un-gated write path around ``ValuePattern`` and the
-# secure-field check that guards it.
-WINDOWS_ACTION_PRESS = "press"
-WINDOWS_ACTION_TOGGLE = "toggle"
-WINDOWS_ACTION_SELECT = "select"
-WINDOWS_ACTION_EXPAND = "expand"
-WINDOWS_ACTION_COLLAPSE = "collapse"
-WINDOWS_SUPPORTED_ACTIONS: tuple[str, ...] = (
-    WINDOWS_ACTION_PRESS,
-    WINDOWS_ACTION_TOGGLE,
-    WINDOWS_ACTION_SELECT,
-    WINDOWS_ACTION_EXPAND,
-    WINDOWS_ACTION_COLLAPSE,
-)
-
-# ── Mouse buttons ──
-# Values are the ``CGMouseButton`` enum; the mapping to the six per-button event
-# types lives beside the FFI in ``macos_ffi``, because those are ABI facts.
-MOUSE_BUTTON_LEFT = "left"
-MOUSE_BUTTON_RIGHT = "right"
-MOUSE_BUTTON_MIDDLE = "middle"
-MOUSE_BUTTONS: tuple[str, ...] = (
-    MOUSE_BUTTON_LEFT,
-    MOUSE_BUTTON_RIGHT,
-    MOUSE_BUTTON_MIDDLE,
-)
-DEFAULT_MOUSE_BUTTON = MOUSE_BUTTON_LEFT
 
 # ── Launching an application ──
 # ``computer_launch_app`` opens an app that is not running yet, so the rest of the
@@ -234,62 +213,6 @@ ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 # the shape that exempts the operator's allow/deny lists from the one verb that starts a
 # process, so its absence is what keeps that branch from being written.
 
-# ── Coordinate click / drag bounds ──
-# Coordinates are SCREEN points in the top-left convention every other part of
-# this package uses. The ceiling is generous rather than display-derived: a
-# multi-display desktop legitimately extends far past one screen's width, and the
-# OS clamps a delivered event anyway — this bound only exists so a nonsense value
-# cannot be handed to the FFI.
-MAX_SCREEN_COORD = 32767.0
-MIN_SCREEN_COORD = -32768.0
-# Click count, matching the reference's double/triple-click support. The cap is
-# 3 because macOS itself only reports up to a triple click as a distinct gesture.
-DEFAULT_CLICK_COUNT = 1
-MIN_CLICK_COUNT = 1
-
-# ── Drag path shape ──
-# A drag is the only gesture whose MEANING is the path rather than the endpoints, so
-# how many intermediate points it visits decides whether it can draw at all.
-#
-# ``straight`` interpolates the chord; ``curved`` bows it with the same Bezier +
-# perpendicular arc ``cursor_motion`` already computes for the overlay, because a
-# hand-drawn stroke is not a line segment and reusing that geometry means the shape
-# is defined in exactly one tested place.
-DRAG_PATH_STRAIGHT = "straight"
-DRAG_PATH_CURVED = "curved"
-DRAG_PATHS: tuple[str, ...] = (DRAG_PATH_STRAIGHT, DRAG_PATH_CURVED)
-DEFAULT_DRAG_PATH = DRAG_PATH_STRAIGHT
-#: Intermediate points a drag visits between its endpoints.
-#:
-#: The default is 1 — the endpoints and nothing between them — because that is what
-#: a slider sweep, a range selection and a reorder need, and every one of those is
-#: a straight gesture whose intermediate points would only cost wall-clock. A model
-#: drawing a stroke asks for more.
-#:
-#: The ceiling is a wall-clock bound rather than a fidelity one, and the two platforms
-#: pay very different rates for it:
-#:
-#: * Windows submits each point as its own ``SendInput`` call (see
-#:   ``windows_ffi.post_mouse_drag`` for why one batch cannot work), measured at ~1.6ms
-#:   per point — so 512 points is ~0.8s of held mouse button;
-#: * macOS additionally sleeps ``macos_ffi.DRAG_STEP_DELAY_SECS`` (20ms) after EVERY
-#:   event, because without it AppKit's recognizer coalesces the whole sequence into one
-#:   motion — so the same 512 points is ~10s there, and that sleep is not removable.
-#:
-#: The bound is therefore set by the cheaper platform and is generous on the more
-#: expensive one. It is left shared rather than split per platform because a model
-#: asking for a drawn stroke wants a shape, not a step count: a realistic stroke is
-#: 24-64 points (~0.1s on Windows, ~1s on macOS), and the ceiling exists to stop a
-#: pathological request rather than to tune the common one. ``dispatch_tool`` is
-#: blocking on a bounded executor, so a caller that genuinely wants 512 points on macOS
-#: should know it will hold a worker for about ten seconds.
-DEFAULT_DRAG_STEPS = 1
-MIN_DRAG_STEPS = 1
-MAX_DRAG_STEPS = 512
-# ``MAX_CLICK_COUNT`` is defined in the Cursor Motion block below and is the
-# same number for the same reason; a separate constant here would let the two
-# drift so that the overlay drew fewer pulses than the driver posted clicks.
-
 # Pause between a mutating action and the refresh walk that follows it. Not a
 # politeness delay: without it the walk can read the PRE-action tree, and a model
 # shown an unchanged result retries an action that already landed (a doubled click,
@@ -354,21 +277,6 @@ STATE_KEY_EXTRA_DENIED_APPS = "extra_denied_apps"
 #: screen lock that follows it from starting.
 STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
 
-# ── Snapshot / tree budgets ──
-# Defaults are the shipped config.json values; the ``*_LIMIT`` ceilings are the
-# hard caps the MCP schemas validate against, so an agent cannot ask for an
-# unbounded walk.
-DEFAULT_MAX_TREE_NODES = 1200
-MAX_TREE_NODES_LIMIT = 5000
-DEFAULT_MAX_TREE_DEPTH = 64
-MAX_TREE_DEPTH_LIMIT = 128
-DEFAULT_TEXT_LIMIT = 500
-MAX_TEXT_LIMIT = 20000
-MAX_ELEMENT_INDEX = 5000
-MAX_TYPE_TEXT_LEN = 10000
-MAX_KEY_LEN = 64
-MAX_ACTION_LEN = 64
-
 # ── Snapshot index lifecycle ──
 # Element indices address a LIVE UI, so a cached snapshot is only usable for a
 # short window. 90s is long enough for a model to reason between two tool calls
@@ -376,16 +284,6 @@ MAX_ACTION_LEN = 64
 # handful of apps are ever in play in one turn; the cap bounds sidecar RSS.
 SNAPSHOT_TTL_SECS = 90
 MAX_INDEXED_APPS = 8
-
-# ── Scroll ──
-SCROLL_UP = "up"
-SCROLL_DOWN = "down"
-SCROLL_LEFT = "left"
-SCROLL_RIGHT = "right"
-SCROLL_DIRECTIONS: tuple[str, ...] = (SCROLL_UP, SCROLL_DOWN, SCROLL_LEFT, SCROLL_RIGHT)
-DEFAULT_SCROLL_PAGES = 1.0
-MIN_SCROLL_PAGES = 0.1
-MAX_SCROLL_PAGES = 20.0
 
 # ── Screenshot ──
 # Computer use does NOT inherit browse's 1920/q70: the accessibility tree is
@@ -815,108 +713,6 @@ ERR_SKY_CLICK_BUTTON = (
     "Use click_method 'app_post' for a '{button}' click — it delivers to the same "
     "application through a public API."
 )
-
-# ── Cursor Motion: the path model (``computer_use.cursor_motion``) ──
-# A PURELY COSMETIC fake-cursor animation. It exists so a human watching the
-# screen can see WHERE the agent is acting, which is the only affordance that
-# makes an unattended desktop action reviewable in real time. It is never on the
-# path of a tool's success: every number below shapes pixels and nothing else.
-#
-# The path is one cubic Bezier from start to end, bowed sideways by a
-# perpendicular arc. The arc amount reproduces the reference implementation's
-# clamp exactly — ``clamp(distance * 0.22, 28, 110) * curve_scale`` — because the
-# feel of the motion is the whole point and those three numbers ARE the feel:
-# proportional for a mid-length move, floored so a 20px nudge still visibly
-# curves, ceilinged so a cross-screen sweep does not balloon into a semicircle.
-CURVE_DISTANCE_RATIO = 0.22
-CURVE_AMOUNT_MIN = 28.0
-CURVE_AMOUNT_MAX = 110.0
-DEFAULT_CURVE_SCALE = 1.0
-MAX_CURVE_SCALE = 4.0
-# Control-point placement along the chord. The curved form front-loads the first
-# handle (0.18/0.10) and pushes the second one nearly to the end (0.80/0.96),
-# which is what makes the cursor leave fast and arrive settling rather than
-# sweeping a symmetric bow. ``curve_scale == 0`` degenerates to the classic
-# thirds placement, i.e. an exactly straight line.
-CURVE_C1_ALONG = 0.18
-CURVE_C1_ACROSS = 0.10
-CURVE_C2_ALONG = 0.80
-CURVE_C2_ACROSS = 0.96
-STRAIGHT_C1_FRACTION = 1.0 / 3.0
-STRAIGHT_C2_FRACTION = 2.0 / 3.0
-# The second handle gets less than half the arc offset of the first: the bow
-# decays toward the target so the final approach is nearly along the chord.
-CURVE_C2_OFFSET_RATIO = 0.48
-# Degenerate-input floor. A zero-length delta has no direction and no normal, so
-# a naive normalize would divide by zero and every sample would be NaN.
-MOTION_EPSILON = 1e-9
-MIN_MOTION_DISTANCE = 1.0
-
-# ── Cursor Motion: the settle spring ──
-# A critically-ish damped spring on PROGRESS (not on position): progress is
-# integrated 0 -> 1 by the spring and then fed through the Bezier, so the cursor
-# eases in, coasts, and settles without overshooting its target POSITION even
-# though the progress value itself may exceed 1 by a hair.
-#
-# ``response``/``damping`` are the reference's published pair; stiffness and drag
-# are DERIVED (``(2*pi/response)**2``, ``2*damping*sqrt(stiffness)``) rather than
-# hardcoded so the two knobs stay the only tunables. The velocity-Verlet
-# integrator runs at a fixed 1/240s so a slow frame cannot change the shape of
-# the motion — it only changes how many samples are drawn.
-SPRING_RESPONSE = 1.4
-SPRING_DAMPING_FRACTION = 0.9
-SPRING_DT = 1.0 / 240.0
-# Ceiling on derived stiffness, so a hand-passed ``response`` near zero cannot
-# produce an effectively infinite spring constant (and a NaN on the first step).
-SPRING_MAX_STIFFNESS = 28800.0
-# Settle test: progress must have REACHED the target and be within this distance
-# of it. Both halves matter — the first rejects the rising edge, the second the
-# overshoot ring-down. Measured settle time for the constants above is ~1.429s.
-SPRING_SETTLE_DISTANCE = 0.01
-# Hard bound on the integrator loop, so a pathological configuration terminates.
-# 4096 steps at 1/240s is ~17s of simulated time, an order of magnitude past the
-# real settle point.
-SPRING_MAX_STEPS = 4096
-SPRING_FALLBACK_SETTLE_SECS = 1.43
-
-# ── Cursor Motion: sampling ──
-# The path is handed to the overlay as a fixed list of points, not as a live
-# callback: the overlay is a separate process, so a pre-sampled path means the
-# supervisor sends ONE message and the overlay never has to evaluate a Bezier.
-DEFAULT_PATH_SAMPLES = 96
-MIN_PATH_SAMPLES = 2
-MAX_PATH_SAMPLES = 600
-# Total travel time. Derived from the spring's own settle time so the visual
-# duration and the easing curve cannot drift apart, then clamped: a sub-100ms
-# move reads as a teleport, and nothing cosmetic may hold a caller for a second
-# and a half beyond the settle point.
-MIN_MOVE_DURATION_MS = 100
-MAX_MOVE_DURATION_MS = 2000
-#: Distance (px) at or above which a move gets the spring's FULL settle time.
-#: Below it the duration scales down linearly, because the spring's settle point
-#: is distance-INDEPENDENT: without this a 1px nudge animated for the same ~1.4s
-#: as a 600px sweep, which reads as a hang rather than as motion. Scaling by
-#: distance is what makes a short hop look short.
-FULL_SPEED_DISTANCE = 400.0
-#: Below this distance the arc is dropped entirely (a straight, brief hop). The
-#: arc floor is 28px, so a 1-3px nudge would otherwise loop ~28px out and back —
-#: a visible curlicue for a move the eye reads as "it barely went anywhere".
-STRAIGHT_MOVE_DISTANCE = 24.0
-# Click pulse: one sine half-period per click, matching the reference's 0.16s.
-CLICK_PULSE_MS = 160
-CLICK_PULSE_GAP_MS = 50
-MAX_CLICK_COUNT = 3
-# Alpha floor at the peak of a click pulse (1.0 - depth). A dip rather than a
-# scale change: scaling the window would re-place the tip anchor every frame.
-CLICK_PULSE_DEPTH = 0.55
-#: Largest share of a pulse one frame may advance. The dip IS the click, and it
-#: is drawn as ``sin(progress * pi)`` -- which is 0 at BOTH progress 0.0 and 1.0.
-#: So a frame gap wide enough to jump the whole pulse (a loaded machine, a GC
-#: pause, a descheduled thread -- routinely a full pulse on a busy CI runner)
-#: renders alpha 1.0 twice and no dip at all: the click silently does not appear.
-#: Capping the per-frame advance guarantees at least one sample near the peak,
-#: i.e. at least ``ceil(1 / step)`` frames per pulse.
-CLICK_PULSE_MAX_STEP = 0.25
 
 # ── Overlay process (``computer_use.overlay`` / ``overlay_proc``) ──
 # The overlay MUST be out of process: AppKit needs a main-thread run loop and the
