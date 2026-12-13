@@ -1342,6 +1342,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _read_global_mcps,
         _recheck_routed,
         _record_probe_verdicts,
+        _rows_for_config_key,
         _run_mcp_probe,
         _sign_in_rows,
         _stamp_config_state,
