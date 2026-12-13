@@ -51,7 +51,7 @@ _BACKGROUND_KINDS = frozenset(("episode", "summary", "note"))
 _RULE_CACHE_MAX = 256
 
 _rule_cache_lock = threading.Lock()
-#: The rules block each session was shown at start, re-sent after a compaction
+#: The rules block each session's latest start showed, re-sent after a compaction
 #: without asking the provider again.
 _rule_blocks: OrderedDict[str, str] = OrderedDict()
 
@@ -235,6 +235,9 @@ def session_parts(
     Returns where the rules block and the whole lessons family (rules and findings)
     went; every other part it appends is the memory family.
     """
+    if session_key:
+        # A start that shows no rules block leaves no earlier start's copy behind.
+        forget_rules_block(session_key)
     if not include_memory and not include_lessons:
         return SessionParts(None, range(0))
     items, error = fetch_context(route, scope, query_text, caps.max_context)
@@ -358,8 +361,13 @@ def remember_rules_block(session_key: str, block: str) -> None:
             _rule_blocks.popitem(last=False)
 
 
+def forget_rules_block(session_key: str) -> None:
+    with _rule_cache_lock:
+        _rule_blocks.pop(session_key, None)
+
+
 def cached_rules_block(session_key: str) -> str:
-    """The rules block this session was shown at start, for the post-compaction copy."""
+    """The rules block this session's latest start showed, for the post-compaction copy."""
     with _rule_cache_lock:
         return _rule_blocks.get(session_key, "")
 
