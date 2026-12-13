@@ -198,21 +198,24 @@ test("DIAG timing", { skip }, () => withScratch(async (root) => {
     console.log(`DIAG ${label}: ${t() - s} ms`);
     return r;
   };
-  const ps = (cmd) => new Promise((resolve) => {
+  const ps = (cmd, env) => new Promise((resolve) => {
     execFile("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", cmd],
-      { timeout: 60000, windowsHide: true }, (err, out) => resolve(`${err ? "ERR " : ""}${out}`.trim()));
+      { timeout: 60000, windowsHide: true, env: env ? { ...process.env, ...env } : process.env },
+      (err, out) => resolve(`${err ? "ERR " : ""}${out}`.trim()));
   });
-  console.log(`DIAG os ${os.release()} node ${process.version} exe ${process.execPath} size ${fs.statSync(process.execPath).size}`);
-  const m = (label, body) => lap(label, async () => console.log(`DIAG ${label} out ${await ps(body)}`));
-  const pidf = `ProcessId = ${process.pid}`;
-  await m("cim-proc", `(Get-CimInstance -ClassName Win32_Process -Filter "${pidf}").ExecutablePath`);
-  await m("cim-os", "(Get-CimInstance -ClassName Win32_OperatingSystem).Caption");
-  await m("wmi-proc", `(Get-WmiObject -Class Win32_Process -Filter "${pidf}").ExecutablePath`);
-  await m("cim-dcom", `$o = New-CimSessionOption -Protocol Dcom; $c = New-CimSession -SessionOption $o; (Get-CimInstance -CimSession $c -ClassName Win32_Process -Filter "${pidf}").ExecutablePath`);
-  await m("cim-inproc-split", `$a = Measure-Command { $x = Get-CimInstance -ClassName Win32_OperatingSystem }; $b = Measure-Command { $y = Get-CimInstance -ClassName Win32_Process -Filter "${pidf}" }; $c2 = Measure-Command { $z = Get-CimInstance -ClassName Win32_Process -Filter "${pidf}" }; "first=$([int]$a.TotalMilliseconds) proc=$([int]$b.TotalMilliseconds) proc2=$([int]$c2.TotalMilliseconds)"`);
-  await m("svc", "Get-Service winmgmt,WinRM,RpcSs -ErrorAction SilentlyContinue | % { \"$($_.Name)=$($_.Status)\" }");
-  await m("env", "\"user=$env:USERNAME computer=$env:COMPUTERNAME container=$(Test-Path HKLM:\\SYSTEM\\CurrentControlSet\\Control\\ContainerType) procs=$((Get-Process).Count)\"");
-  await m("proc-path", `(Get-Process -Id ${process.pid}).Path`);
+  const m = (label, body, env) => lap(label, async () => console.log(`DIAG ${label} out ${await ps(body, env)}`));
+  console.log(`DIAG PSModulePath=${process.env.PSModulePath} LOCALAPPDATA=${process.env.LOCALAPPDATA} cache=${process.env.PSModuleAnalysisCachePath} proxy=${process.env.HTTPS_PROXY || process.env.https_proxy || ""}`);
+  await m("noop", "'x'");
+  await m("dirs", "$env:PSModulePath.Split(';') | ? { $_ -and [IO.Directory]::Exists($_) } | % { $_ + '=' + [IO.Directory]::GetDirectories($_).Length }");
+  await m("cachefile", "$f = [IO.Path]::Combine($env:LOCALAPPDATA, 'Microsoft\\Windows\\PowerShell\\ModuleAnalysisCache'); if ([IO.File]::Exists($f)) { 'size=' + (New-Object IO.FileInfo $f).Length } else { 'missing ' + $f }");
+  await m("newobj-1", "$e = New-Object System.Text.UTF8Encoding $false; 'x'");
+  await m("newobj-2", "$e = New-Object System.Text.UTF8Encoding $false; 'x'");
+  await m("explicit-import", "Import-Module Microsoft.PowerShell.Utility; $e = New-Object System.Text.UTF8Encoding $false; 'x'");
+  await m("sys-modpath", "$e = New-Object System.Text.UTF8Encoding $false; 'x'", { PSModulePath: "C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules" });
+  const cache = path.join(root, "analysis-cache");
+  await m("own-cache-1", "$e = New-Object System.Text.UTF8Encoding $false; 'x'", { PSModuleAnalysisCachePath: cache });
+  await m("own-cache-2", "$e = New-Object System.Text.UTF8Encoding $false; 'x'", { PSModuleAnalysisCachePath: cache });
+  await m("probe-script-sys-modpath", `$p = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = ${process.pid}"; $p.ExecutablePath`, { PSModulePath: "C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules" });
 }));
 describe("gatewayCliInvocation on a real Windows host", { skip: IS_WIN ? false : "a .cmd launcher and its EINVAL refusal exist only on Windows" }, () => {
   it("unwraps the bundled kirocrew.cmd to the bundled python.exe with -s -P -m kiro_crew", () => {
