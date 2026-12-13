@@ -30,7 +30,8 @@ Four families make up the floor:
 Each family lives in an owner module beside this one, and this module is the
 import path of every name they define: ``argv_floor_git`` holds release
 detection, ``argv_floor_self`` the subcommand floors and the credential-mint
-predicates, ``argv_floor_self_service`` the service-manager self floor,
+predicates, ``argv_floor_self_python`` which Python programs on stdin only store or
+print, ``argv_floor_self_service`` the service-manager self floor,
 ``argv_floor_ssh`` the ssh self-target floor, ``argv_floor_ssh_gate`` the
 gate that decides whether a line can run an ssh verb, ``argv_floor_ssh_bodies`` that
 floor's reading of substitution bodies, and
@@ -76,6 +77,7 @@ logger = logging.getLogger(__name__)
 # module. New work goes to the owner of its family:
 #   ``argv_floor_self`` -- the product's own subcommand floors and the credential-mint
 #   predicates
+#   ``argv_floor_self_python`` -- which Python programs on stdin only store or print
 #   ``argv_floor_self_service`` -- systemctl or launchctl taking the gateway's own service down
 #   ``argv_floor_hosts`` -- the names and addresses the ssh floor counts as this host
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
@@ -96,6 +98,7 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_git`` -- release detection and the protected-branch push target
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
+    "kiro_crew.security.argv_floor_self_python",
     "kiro_crew.security.argv_floor_self",
     "kiro_crew.security.argv_floor_self_service",
     "kiro_crew.security.argv_floor_hosts",
@@ -318,12 +321,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ENV_ASSIGN_PREFIX_RE,
         _HEREDOC_DATA_PROGRAMS,
         _HEREDOC_OPENER_RE,
-        _PYTHON_ACCEPTED_NAMES,
-        _PYTHON_BODY_NODE_CAP,
-        _PYTHON_INERT_CALL_NAMES,
-        _PYTHON_INERT_CTORS,
         _PYTHON_INERT_OPTIONS,
-        _PYTHON_WRITE_METHODS,
         _RAW_ASSIGNMENT_RE,
         _SELF_CLOUD_DESTRUCTIVE_VERBS,
         _SELF_FLOOR_MACHINERY_RE,
@@ -333,16 +331,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SELF_MODULE_SPELLINGS,
         _VALUE_REWRITE_RE,
         _any_decorated_heredoc_tag,
-        _assign_target_rebinds,
-        _ast_arg_is_constant,
-        _ast_call_is_inert,
-        _ast_expr_is_inert,
         _bare_kill_raw_bodies,
+        _credential_mint_reading,
         _echo_output_words,
         _echo_placements,
         _for_list_directory_globs,
         _heredoc_data_view,
-        _import_rebinds_accepted_name,
         _is_credential_mint,
         _is_dev_mode_out_of_root_confirm,
         _is_kill_by_name_program,
@@ -366,7 +360,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _operands_lead_with,
         _powershell_assignment,
         _powershell_tokens,
-        _python_body_is_data,
         _quoted_assignment_scripts,
         _self_cli_operands,
         _self_floor_can_fire,
@@ -380,6 +373,20 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SelfModuleScan,
         _shell_payload_sources,
         _static_substitution_output,
+        reads_quoted_separators,
+    )
+    from kiro_crew.security.argv_floor_self_python import (  # noqa: F401
+        _PYTHON_ACCEPTED_NAMES,
+        _PYTHON_BODY_NODE_CAP,
+        _PYTHON_INERT_CALL_NAMES,
+        _PYTHON_INERT_CTORS,
+        _PYTHON_WRITE_METHODS,
+        _assign_target_rebinds,
+        _ast_arg_is_constant,
+        _ast_call_is_inert,
+        _ast_expr_is_inert,
+        _import_rebinds_accepted_name,
+        _python_body_is_data,
     )
     from kiro_crew.security.argv_floor_self_service import (  # noqa: F401
         _AMBIGUOUS_SHORTS,
@@ -545,6 +552,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
 if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.atomic_write import on_event_loop as _event_loop_running  # noqa: F401
     from kiro_crew.security import argv_rules as _argv_rules  # noqa: F401
+    from kiro_crew.security import inline_payload as _inline_payload  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
     from kiro_crew.security.call_views import substitution_budget  # noqa: F401
     from kiro_crew.security.denied_rules import (  # noqa: F401
@@ -622,6 +630,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _substitution_depth_delta,
         _xargs_here_string_rebuild,
     )
+    from kiro_crew.security.shell_normalizer_escapes import reads_escapes  # noqa: F401
     from kiro_crew.security.shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE  # noqa: F401
     from kiro_crew.security.vocabulary import (  # noqa: F401
         _KILL_BY_NAME_PROGRAMS,

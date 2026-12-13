@@ -22,7 +22,7 @@ shared name vocabulary below it, and imports no other part of the argv floor.
 
 from __future__ import annotations
 
-import ast
+import functools
 import re
 import shlex
 from typing import TYPE_CHECKING, NamedTuple
@@ -31,7 +31,21 @@ from typing import TYPE_CHECKING, NamedTuple
 # the reader module rather than bound here at import: the facade mirrors a patch
 # onto the owning module's namespace, so a name bound into THIS namespace would
 # keep resolving the unpatched object and the instrument would count nothing.
+from . import inline_payload as _inline_payload
 from . import shell_normalizer as _shell_normalizer
+from .argv_floor_self_python import (  # noqa: F401  (served under these names from here too)
+    _PYTHON_ACCEPTED_NAMES,
+    _PYTHON_BODY_NODE_CAP,
+    _PYTHON_INERT_CALL_NAMES,
+    _PYTHON_INERT_CTORS,
+    _PYTHON_WRITE_METHODS,
+    _assign_target_rebinds,
+    _ast_arg_is_constant,
+    _ast_call_is_inert,
+    _ast_expr_is_inert,
+    _import_rebinds_accepted_name,
+    _python_body_is_data,
+)
 from .inline_payload import (
     _INLINE_DYNAMIC_EXEC_RE,
     _decoded_b64_literal_sources,
@@ -63,10 +77,48 @@ from .shell_normalizer import (
     _substitution_bodies,
     _substitution_depth_delta,
 )
+from .shell_normalizer_escapes import reads_escapes
 from .vocabulary import _KILL_BY_NAME_PROGRAMS, _SELF_NAME_RE
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .shell_commands import ShellCommand
+
+
+def reads_quoted_separators(predicate: "Callable[..., bool]") -> "Callable[..., bool]":
+    """*predicate* judged on the text as given, then on the text with quoted separators masked.
+
+    The masked reading keeps a quoted ``;``, ``&``, ``|`` or newline as data
+    (``X='1;echo' <cmd>`` is one assignment, not two commands), so it refuses argv the
+    first reading cuts apart. Like ``_git_tar_read``, it masks the WHOLE command once
+    with the ssh floor's ``_mask_quoted_separators``, so quotes pair across the whole
+    line; each double-quoted ``$( )`` or backtick body is masked on its own, as the
+    command line bash runs it as (``_masked_script``), and :func:`_self_tokens`
+    restores each separator inside its word. A text the
+    mask leaves unchanged is judged once. The first reading is judged first, so nothing
+    it refuses is allowed.
+    """
+
+    @functools.wraps(predicate)
+    def wrapper(text_lower: str, *args: object, **kwargs: object) -> bool:
+        if predicate(text_lower, *args, **kwargs):
+            return True
+        if _shell_normalizer._MASK_SEPARATORS.get():
+            return False
+        flag = _shell_normalizer._MASK_SEPARATORS.set(True)
+        try:
+            masked = _shell_normalizer._masked_script(text_lower)
+            if masked == text_lower:
+                return False
+            if isinstance(raw := kwargs.get("raw_text"), str):
+                kwargs["raw_text"] = _shell_normalizer._masked_script(raw)
+            return bool(predicate(masked, *args, **kwargs))
+        finally:
+            _shell_normalizer._MASK_SEPARATORS.reset(flag)
+
+    return wrapper
+
 
 # ── Self-protection floor (argv-structural, not a regex) ──
 # The two self-protection rules below are enforced by TOKENIZING the command
@@ -247,7 +299,7 @@ def _quoted_assignment_scripts(text_lower: str) -> "list[str]":
     from .shell_commands import _CALL_VIEWS  # local: the facade serves every module name
 
     memo = _CALL_VIEWS.get()
-    key = ("quoted_assignment_scripts", text_lower)
+    key = ("quoted_assignment_scripts", text_lower, _shell_normalizer._MASK_SEPARATORS.get())
     if memo is not None and key in memo:
         return list(memo[key])
     n = _shell_normalizer
@@ -280,7 +332,8 @@ def _self_frames(
     from .shell_commands import _CALL_VIEWS  # local: the facade serves every module name
 
     memo = _CALL_VIEWS.get()
-    key = ("self_frames", text_lower, literal_single_quotes)
+    masked = _shell_normalizer._MASK_SEPARATORS.get()
+    key = ("self_frames", text_lower, literal_single_quotes, masked)
     frames = None if memo is None else memo.get(key)
     if frames is None:
         frames = _shell_payload_walk(text_lower, literal_single_quotes=literal_single_quotes)
@@ -422,7 +475,7 @@ def _shell_payload_sources(text_lower: str) -> "list[str]":
 _SELF_FLOOR_NAME_HINT_RE = re.compile(r"kiro[-._]?crew")
 
 
-_SELF_FLOOR_MACHINERY_RE = re.compile(r"[?*\[\]{}$`~]|\\x[0-9a-f]|\\0?[0-7]{1,3}")
+_SELF_FLOOR_MACHINERY_RE = re.compile(r"[?*\[\]{}$`~]|\\x[0-9a-f]|\\0?[0-7]{1,3}|\\u")
 
 
 _SELF_FLOOR_QUOTE_JUNK_RE = re.compile(r"[\"'\\\\]")
@@ -454,7 +507,7 @@ def _self_floor_can_fire(text_lower: str) -> bool:
     return bool(_INLINE_DYNAMIC_EXEC_RE.search(stripped))
 
 
-def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bool:
+def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* invokes the ``kirocrew token`` credential mint.
 
     The mint prints a signed dashboard access URL, so it is the escalation path
@@ -470,6 +523,16 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
     argv whose PROGRAM is the CLI, and ``kirocrew doctor | grep token`` puts the
     word in ``grep``'s argv, not the CLI's.
     """
+    # CPython NFKC-normalizes identifiers, so ``import \uff4biro_crew.cli`` imports the
+    # product: judge the text as Python reads its names too. The reading is a different
+    # string only when it holds a non-ASCII name character, so ASCII verdicts are unchanged.
+    # The reading is judged by this undecorated body: ``_is_credential_mint`` reads the
+    # escapes once, so a reading whose names fold into a new escape gets no extra rounds.
+    read_text = _inline_payload.identifier_view(text_lower)
+    if read_text != text_lower:
+        read_raw = _inline_payload.identifier_view(raw_text) if raw_text is not None else None
+        if _credential_mint_reading(read_text, raw_text=read_raw):
+            return True
     # Perf short-circuit: the tokenize-and-descend below is the deny
     # scan's dominant cost, and it cannot produce a hit when the gate says the
     # input carries neither a self name nor the machinery to synthesize one.
@@ -607,6 +670,9 @@ def _is_credential_mint(text_lower: str, *, raw_text: "str | None" = None) -> bo
                     break
                 depth = max(depth, 0)
     return False
+
+
+_is_credential_mint = reads_escapes(reads_quoted_separators(_credential_mint_reading))
 
 
 def _static_substitution_output(body: str) -> str:
@@ -1062,6 +1128,8 @@ def _bare_kill_raw_bodies(source: str) -> "list[str]":
     return bodies
 
 
+@reads_escapes
+@reads_quoted_separators
 def _is_self_kill(text_lower: str, *, raw_text: "str | None" = None) -> bool:
     """True if *text_lower* terminates a Kiro Crew process.
 
@@ -1477,208 +1545,6 @@ _HEREDOC_DATA_PROGRAMS = frozenset({"cat", "tee"})
 _PYTHON_INERT_OPTIONS = frozenset({"-u", "-b", "-s"})
 
 
-#: The call names a ``python -`` body may invoke as a top-level statement and still
-#: be inert: ``print`` writes to stdout; a ``Path(...)`` / ``open(...)`` write stores
-#: text. Any other call (``os.system``, ``pickle.loads``, ``getattr``, ``exec`` …)
-#: can run text built at run time, so a body that holds one keeps the floor's read.
-_PYTHON_INERT_CALL_NAMES = frozenset({"print", "open"})
-_PYTHON_WRITE_METHODS = frozenset({"write", "write_text", "write_bytes", "writelines"})
-
-
-def _ast_arg_is_constant(node: "ast.AST") -> bool:
-    """True if *node* is a literal: a constant, or a list/tuple/set/dict of literals.
-
-    A keyword or f-string whose value is built from a call is not constant, so a
-    ``write_text(f"{os.system(x)}")`` argument fails here and the body is not data.
-    """
-    if isinstance(node, ast.Constant):
-        return True
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        return all(_ast_arg_is_constant(elt) for elt in node.elts)
-    if isinstance(node, ast.Dict):
-        return all(
-            k is not None and _ast_arg_is_constant(k) and _ast_arg_is_constant(v)
-            for k, v in zip(node.keys, node.values)
-        )
-    if isinstance(node, ast.JoinedStr):  # f-string: inert only if every piece is
-        for v in node.values:
-            if isinstance(v, ast.Constant):
-                continue
-            # A replacement field: its value AND its (possibly nested) format spec must
-            # both be constant -- ``f"{1:{os.system(x)}}"`` hides a call in the spec.
-            if not isinstance(v, ast.FormattedValue) or not _ast_arg_is_constant(v.value):
-                return False
-            if v.format_spec is not None and not _ast_arg_is_constant(v.format_spec):
-                return False
-        return True
-    return False
-
-
-#: Constructors a ``python -`` body may call and still be inert: they build a path
-#: or file handle, they run nothing. A write goes through :data:`_PYTHON_WRITE_METHODS`.
-_PYTHON_INERT_CTORS = frozenset({"path", "open", "pathlib"})
-
-
-def _ast_call_is_inert(call: "ast.Call") -> bool:
-    """True if *call* only prints or writes, with inert arguments.
-
-    ``print(...)`` / ``open(...)`` by bare name, and a ``<obj>.write*(...)`` where
-    *obj* is an inert expression (``Path("x").write_text("y")``,
-    ``open("x").write("y")``). Every argument is checked by :func:`_ast_expr_is_inert`,
-    so no argument can carry a value a run-time call produced.
-    """
-    func = call.func
-    if isinstance(func, ast.Name):
-        ok_target = func.id in _PYTHON_INERT_CALL_NAMES
-    elif isinstance(func, ast.Attribute) and func.attr in _PYTHON_WRITE_METHODS:
-        ok_target = _ast_expr_is_inert(func.value)
-    else:
-        return False
-    if not ok_target:
-        return False
-    args = [*call.args, *(kw.value for kw in call.keywords)]
-    return all(_ast_expr_is_inert(a.value if isinstance(a, ast.Starred) else a) for a in args)
-
-
-def _ast_expr_is_inert(node: "ast.AST") -> bool:
-    """True if evaluating *node* reaches no run-time program.
-
-    A literal, a name, an attribute READ of an inert expression, or a call that is
-    ONLY a ``Path(...)`` / ``open(...)`` constructor or an inert ``print`` / write.
-    Any other call -- a bare name call, a method call that is not a write
-    (``os.system(...)``, ``x.decode()``) -- is NOT inert, so it can never ride on an
-    assignment's right-hand side or a write's argument.
-    """
-
-    if _ast_arg_is_constant(node) or isinstance(node, ast.Name):
-        return True
-    if isinstance(node, ast.Attribute):
-        return _ast_expr_is_inert(node.value)
-    if isinstance(node, ast.BinOp):  # "a" + str(path) style joins of inert parts
-        return _ast_expr_is_inert(node.left) and _ast_expr_is_inert(node.right)
-    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        return all(_ast_expr_is_inert(elt) for elt in node.elts)
-    if isinstance(node, ast.Call):
-        func = node.func
-        if isinstance(func, ast.Name) and func.id in _PYTHON_INERT_CTORS:
-            # Path(...) / open(...) build a path or handle and run nothing; its own
-            # arguments are checked here and nowhere else.
-            args = [*node.args, *(kw.value for kw in node.keywords)]
-            return all(
-                _ast_expr_is_inert(a.value if isinstance(a, ast.Starred) else a) for a in args
-            )
-        # ``print(...)`` / ``<inert>.write*(...)``: _ast_call_is_inert already checked
-        # every argument, so it is NOT re-walked here (that double walk is exponential
-        # in nesting depth -- GPT 6.1 F3).
-        return _ast_call_is_inert(node)
-    return False
-
-
-def _python_body_is_data(body: str) -> bool:
-    """True if every statement of a Python program on stdin only stores or prints.
-
-    Parsed with :mod:`ast`, an ALLOWLIST of provably inert statements: an import that
-    rebinds no accepted name, an assignment whose value evaluates no run-time program
-    and whose target is not an accepted name, and a bare ``print`` / ``open`` /
-    ``Path(...).write*`` call on inert arguments. A body with any other call
-    (``os.system``, ``pickle.loads``, ``getattr``, ``exec``), a name that shadows
-    ``print`` / ``open`` / ``path`` (``from os import system as print`` -- GPT 6.1
-    F1), a decorator, a function or class body, or a syntax error keeps the floor's
-    old read. Python has no backtick of its own, but an opaque call can reach a shell
-    at run time, so the name is matched identical and lower-cased (the floor
-    lower-cases its input). A parse or a classification that exhausts the recursion
-    limit (a deeply nested expression -- GPT 6.1 F2) is treated as not data, never as
-    a crash, and the tree is capped first so the walk is bounded.
-    """
-    try:
-        tree = ast.parse(body)
-        if sum(1 for _ in ast.walk(tree)) > _PYTHON_BODY_NODE_CAP:
-            return False  # too large to classify cheaply: keep the old read
-        for stmt in tree.body:
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                if _import_rebinds_accepted_name(stmt):
-                    return False
-                continue
-            if isinstance(stmt, ast.Pass):
-                continue
-            if isinstance(stmt, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-                if _assign_target_rebinds(stmt):
-                    return False  # a later print(...) could call the rebound target
-                # An annotation is evaluated at run time (``x: os.system('…') = 1``).
-                annotation = getattr(stmt, "annotation", None)
-                if annotation is not None and not _ast_expr_is_inert(annotation):
-                    return False
-                value = stmt.value
-                if value is None or _ast_expr_is_inert(value):
-                    continue
-                return False
-            if isinstance(stmt, ast.Expr):
-                node = stmt.value
-                if _ast_arg_is_constant(node):  # a bare literal or docstring
-                    continue
-                if isinstance(node, ast.Call) and _ast_call_is_inert(node):
-                    continue
-                return False
-            return False  # if/for/while/def/class/with/try/import-star etc.
-    except (SyntaxError, ValueError, RecursionError):
-        return False
-    return True
-
-
-#: An ``ast.walk`` node count above which a ``python -`` body is not classified but
-#: kept under the old read: a deep tree is unusual for a data script and bounds the
-#: recursive inert walk well under the recursion limit.
-_PYTHON_BODY_NODE_CAP = 2000
-
-
-#: Names that, once rebound, let a later ``print(...)`` / ``open(...)`` / ``Path(...)``
-#: call reach something other than the inert builtin the allowlist assumes.
-_PYTHON_ACCEPTED_NAMES = _PYTHON_INERT_CALL_NAMES | _PYTHON_INERT_CTORS
-
-
-def _import_rebinds_accepted_name(stmt: "ast.AST") -> bool:
-    """True if an import binds an accepted name to something other than its builtin.
-
-    ``from os import system as print`` makes a later ``print(...)`` run ``os.system``;
-    ``import os as open`` shadows ``open``. An ``as`` alias onto an accepted name is
-    always a rebind. A plain import whose bound leaf is accepted (``import print``) is
-    one too, with the single exception of ``from pathlib import Path`` -- the real
-    inert path type the allowlist expects. Names are matched lower-cased, as the floor
-    lower-cases its whole input before this runs."""
-    module = getattr(stmt, "module", None)  # ImportFrom source, else None
-    for alias in getattr(stmt, "names", []):
-        if alias.asname and alias.asname in _PYTHON_ACCEPTED_NAMES:
-            return True
-        if alias.asname:
-            continue  # aliased to a non-accepted name: shadows nothing here
-        leaf = alias.name.split(".")[0]
-        if leaf in _PYTHON_ACCEPTED_NAMES and not (module == "pathlib" and alias.name == "path"):
-            return True
-    return False
-
-
-def _assign_target_rebinds(stmt: "ast.AST") -> bool:
-    """True unless every assignment target is a bare local ``ast.Name`` that is not an
-    accepted name.
-
-    A tuple/list/starred target (``print, _ = os.system, 0``) can rebind an accepted
-    name, and an attribute or subscript target (``builtins.print = os.system``,
-    ``d['x'] = ...``) mutates an object the allowlist cannot track, so any target that
-    is not a plain non-accepted ``Name`` keeps the body under the old read."""
-    targets = getattr(stmt, "targets", None) or [getattr(stmt, "target", None)]
-
-    def _bad(target: "ast.AST | None") -> bool:
-        if isinstance(target, (ast.Tuple, ast.List)):
-            return any(_bad(elt) for elt in target.elts)
-        if isinstance(target, ast.Starred):
-            return _bad(target.value)
-        if isinstance(target, ast.Name):
-            return target.id in _PYTHON_ACCEPTED_NAMES
-        return True  # Attribute, Subscript, or anything unexpected: not provably safe
-
-    return any(_bad(t) for t in targets)
-
-
 def _heredoc_data_view(text_lower: str) -> str:
     """*text_lower* with each heredoc body that no shell or program runs blanked out.
 
@@ -1874,6 +1740,7 @@ def _self_subcommand_frames(text_lower: str) -> "list[list[str]]":
     return frames
 
 
+@reads_quoted_separators
 def _matches_self_subcommand(text_lower: str, spec: "tuple[object, ...]") -> bool:
     """True if the product CLI is invoked with leading operand words *spec*.
 
