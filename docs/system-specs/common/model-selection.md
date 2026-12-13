@@ -1174,7 +1174,11 @@ its own once the cache refreshes with a list that carries it.
   for a chat with no model of its own, whatever the Default Model is: with the
   Default Model on Auto as well, the turn's stamp check has no inherited model to
   compare the live session's start with (a session already on a concrete Default
-  Model restarts once). A save that also changes the Bot's harness
+  Model restarts once). So does any change of the Bot's model for a chat with no
+  model of its own whose live session's allocation stamp is empty, because it
+  started with the Bot and the Default Model both on Auto: the turn's stamp check
+  leaves an empty stamp alone (a session Auto had already put on the saved model
+  restarts once). A save that also changes the Bot's harness
   reloads the open chat onto the saved model and level, and that reload counts as
   the follow of both. A closed chat has its line patched, and a
   tab still open on it (a workflow result tab) is cleared as an open chat is. A
