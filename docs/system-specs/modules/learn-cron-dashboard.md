@@ -532,9 +532,11 @@ loop picks it (its time set to infinity, so it is not picked twice) through the 
 the resume's own reads and its trace write (`_trace`), until its dispatch takes it
 (`_Recovery._claim`, in `continue_slot_turn`'s synchronous `before_dispatch` right before
 the queue insert, or, for the signed-out queue start, in the drain's own `before_dispatch`,
-below). The sign-in poll picks a parked worker into `due` the same way. So a Stop at any of
-those points finds it: every wait of the slot is dropped and the Stop is told at once
-through `_resume` with reason `stopped`, unless a newer turn began first (that turn's death
+below). The sign-in poll picks a parked worker into `due` the same way. The loop walks a
+copy of its ended holds and of the parked workers, and skips one a Stop took while an
+earlier one was paced (a hold also when a new one replaced it), so it neither raises nor
+releases it. So a Stop at any of those points finds it: every wait of the slot is dropped
+and the Stop is told at once through `_resume` with reason `stopped`, unless a newer turn began first (that turn's death
 tells itself). A Stop during the trace write still drops the resume, after the trace counted
 a try for it. `_start_next_queued_turn` awaits its parked-work check (it suspends only with
 Shared Crew admission installed and a queued entry carrying parked work) and reads the queue

@@ -384,7 +384,7 @@ class _Recovery:
         while self.due or self.holds or self.signed_out or self.canary:
             now = time.monotonic()
             for name, until in list(self.holds.items()):
-                if until <= now:
+                if until <= now and self.holds.get(name) == until:  # a Stop since: skip it
                     del self.holds[name]
                     await self._paced(self._release_hold(name))
             await self._start_due_chats()  # a chat a person started goes first, unpaced
@@ -407,6 +407,8 @@ class _Recovery:
                         self.canary = ""
                         self.noticed_sign_out = False
                         for name in sorted(self.signed_out):  # each leaves once it is sent
+                            if name not in self.signed_out:
+                                continue  # stopped while an earlier one was paced
                             await self._paced(self._send_signed_out(name))
                             self.signed_out.discard(name)
                     else:
