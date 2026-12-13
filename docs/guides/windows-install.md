@@ -1190,7 +1190,8 @@ is `desktop-update.log` in the data home.
   names which `node.exe` that is for each KAS route.
 - **Desktop gateway recovery refuses to force-stop the port** - the Electron
   launcher uses `netstat -ano` to identify the listener, PowerShell
-  (`Get-CimInstance`) with a WMIC fallback to read its command line, and
+  (a cmdlet-free `[wmisearcher]` query of `Win32_Process`) with a WMIC
+  fallback to read its command line, and
   `taskkill /F /PID` only after confirming a Kiro Crew executable or
   `python -m kiro_crew` process. Localized listener-state text is ignored.
   SSH forwards and unrelated processes are never terminated, and a failed or
