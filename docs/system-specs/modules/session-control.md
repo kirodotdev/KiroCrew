@@ -1344,7 +1344,9 @@ workspace and project are compared after those gates, right before the claim,
 so a switch that lands while they wait closes the ready worker too.
 
 None is opened when pre-starts are off (`session.eager_spawn` off, or fair
-admission on a Shared Crew), for a code channel's conductor, or for a caller the
+admission on a Shared Crew), with the runtime fabric on (a worker's session there starts
+with its item's server selection, which a session opened before the item cannot carry),
+for a code channel's conductor, or for a caller the
 record route cannot verify as the owner or a Global session: a Bot's creates are
 judged by the session-control gate, which that route does not run. A Bot's thread
 gets none on any store. None is opened either unless the caller's own
