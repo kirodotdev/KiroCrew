@@ -34,6 +34,8 @@ read `<crew-home>/skills/kirocrew-dev/kirocrew-prepare-pr/SKILL.md` (`<crew-home
 `KIROCREW_HOME` when set, else `~/.kiro/crew`) and follow its loop to drive
 the PR to review-ready. Optional — the worker's own method is fine too.
 
+**A seed's length is the worker's wait.** The worker starts only when your `work_dispatch` call is written, and that step takes about 8 seconds for a seed of 500 characters, 21 for 2,000 and 40 for 4,000. So a seed is a short summary. Details that already exist as a file (a report, a plan, an ask the person saved) are named by their absolute path and the worker is told to open it; they are never typed again, and typing them into another field saves nothing. What only you know is still written, kept short: the person's words, the outcome that makes the work correct, the acceptance and the budget. A seed still opens with `budget: <N>m` and still tells the worker to report with `work_report`. What the worker's own prompt, memory and lessons carry stays out.
+
 **A seed relies on the worker's own rules.** `kirocrew-worker` and a Bot's worker already carry the coding rules (smallest complete change, no unasked-for code, one test for new logic where the repo has tests, end the report with what was skipped) and the five-line first report (Ask, State, Items with acceptance, Not doing, Risks, then keep going; skipped on an item of `budget: 15m` or less that opens no pull request). A seed for any other agent states both.
 
 **A large item's seed may name `workflow_run`.** When the item has many phases

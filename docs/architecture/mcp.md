@@ -6680,8 +6680,8 @@ the agent's spec mounts on `toolSearch.neverDefer` for a spec that grants
 |---|---|---:|
 | `kirocrew` | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait`; and its six most used small tools: `autonudge_stop`, `memory_recall`, `nothing_to_do`, `search_chat_history`, `skill_search`, `wait` | 4,950 |
 | `kirocrew-worker`, `kirocrew-mate-worker` | `work_brief`, `work_report`, `mcp_server_wait` | 1,200 |
-| `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `wait`, `mcp_server_wait` | 7,700 |
-| `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the eleven above and `work_brief` | 7,850 |
+| `kirocrew-pipeline-conductor`, `kirocrew-security-conductor` | `work_dispatch`, `session_create`, `session_send`, `session_read_message`, `session_status`, `session_close`, `work_ledger_read`, `work_ledger_record`, `accept_eval`, `monitor_start`, `resource_status`, `wait`, `mcp_server_wait` | 9,050 |
+| `kirocrew-conductor`, `kirocrew-ledger-conductor`, `kirocrew-team-lead` | the thirteen above and `work_brief` | 9,200 |
 | a custom agent (`CUSTOM_AGENT_JOB_TOOLS`) | `spawn_run`, `spawn_sub_agents`, `spawn_status`, `mcp_server_wait` | 3,350 (`CUSTOM_AGENT_JOB_TOOL_BUDGET`) |
 
 The tools of the Kiro Crew servers Crew itself added to a custom agent
@@ -6719,10 +6719,15 @@ its own process. With `agent.chat_runtime_sharing_isolate_people` on, an app's t
 `mcp_server_wait` is in every row because every shipped agent's turn can be told a
 server is still starting (the `[MCP SERVERS]` block), and a load in front of the
 wait would spend the model round trip the wait exists to save. Its descriptor is
-kept to 63 schema tokens. The workers' row fits the budget it had. The pipeline
-and security conductors' row measures 7,653 with it, so its budget is 7,700; the
-goal conductor's, ledger conductor's and team lead's row measures 7,808, so its
-budget is 7,850.
+kept to 63 schema tokens. The workers' row fits the budget it had. The conductors'
+rows carry the budgets the table gives; `JOB_TOOL_BUDGETS` records each addition
+that raised one.
+
+`resource_status` and `session_status` are in the conductors' rows because a
+conductor's prompt sends it to the host check before every dispatch wave and to a
+status read after a dispatch. Deferred, each load is a model step of its own, and
+the host check cannot share the first step of a new chat with the skill read, the
+ledger read and the goal record. The two cost 815 schema tokens together.
 
 The default agent's row also carries its six most used small tools
 (`_MAIN_CHAT_MOST_USED`). They were picked by counting, in a long-running

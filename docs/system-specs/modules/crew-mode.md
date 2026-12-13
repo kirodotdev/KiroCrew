@@ -5795,6 +5795,13 @@ turn's `thread_runtime.conductor_thread_of`, passed to `build_message` as
 The shared
 `wake_check` and goal-conductor step 6 point at "your patrol-reply rule", so each
 side reads its own.
+The root charter's `first_step` rule is NOT shared either. On the first message
+of a new chat it puts the skill read, `resource_status`, `work_ledger_read` and
+the goal record in one model step, and the dispatch in a later one, after the
+host check's answer; every other turn reads the ledger before it records. It
+rests on those tools being in the root conductor's `JOB_TOOLS` row
+(`agent_sdk/tool_search.py`), where none needs a load. A Bot's tools are behind
+the loader, its single task records no goal, and its thread keeps its ledger.
 `test/test_mate_conductor_parity.py` roots at `crew_mode.crew_mode_agent()`, the
 agent conductor mode runs, checks that every shared rule is in both installed
 prompts, and compares the effective agents, not the spec
@@ -6245,6 +6252,16 @@ things here and leaves every other git step to the worker's prompt
    them; a closed one whose first line is damaged for good holds no project, since
    a resume reads the project from that line alone, and keeps nothing, while an open
    one keeps them all.
+   The sweep also reaches a worker folder outside the Bot's current workspace
+   (`_save_left_workers`, then `_remove_left_worker`): a worker that ran in
+   a workspace the Bot was later rebound away from and never moved, or one whose
+   close cleanup a crash cut short there, still has worktree facts naming that
+   workspace. A folder counts only when its transcript is listed as this Bot's
+   worker, its facts name this Bot's slug, and the folder is the very one that
+   workspace lays out for this Bot's worker; it gets the close's move first and the
+   same removal (any branch, only what `is_provably_disposable` clears). An open
+   session, an unmovable project, an unreadable transcript, an incomplete listing
+   or the CLI's delete keeps it, and a workspace gone from disk is skipped.
    Only the transcripts the session listing marks as a worker of this Bot are read:
    the worker agent, created by this Bot's thread or by a key that names no Bot's
    thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk
