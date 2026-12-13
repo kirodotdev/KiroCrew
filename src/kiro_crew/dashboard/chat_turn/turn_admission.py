@@ -957,17 +957,19 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # started on; when that differs from what the slot inherits now, queue the
     # same reset a model pick queues. The consume below runs it with
     # ``skip_if_busy``, so a turn another surface is streaming on the session is
-    # never cut: the flag stays armed and lands at a later consume. An empty
-    # stamp is unknown, not stale, and is left alone. An engine fallback moves
-    # the live session without moving its stamp, so it triggers nothing here:
-    # the session stays on the engine's model until its next fresh start.
+    # never cut: the flag stays armed and lands at a later consume. A chat's
+    # empty stamp means its session was allocated with no model, on Auto, and it
+    # takes the same reset. The stamp names only the start model, so a session
+    # Auto or an in-place pick had already put on the inherited model restarts
+    # once too, as one with a recorded start model does. An engine fallback
+    # moves the live session without moving its stamp, so it triggers nothing
+    # here: the session stays on the engine's model until its next fresh start.
     _inherited = default_model or ("" if slot.model else agent_model)
     if _inherited:
         _live_key = effective_session_key(slot)
         _stamped = state.sessions.allocation_requested_model(_live_key)
         if (
             isinstance(_stamped, str)
-            and _stamped
             and _stamped != _inherited
             and state.sessions.get_provider(_live_key) is not None
         ):
@@ -976,7 +978,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 "resetting it onto the new model",
                 slot.key,
                 _inherited,
-                _stamped,
+                _stamped or "Auto",
             )
             arm_model_switch_reset(state, slot)
     # A slot created on a harness whose live session runs another one takes the
