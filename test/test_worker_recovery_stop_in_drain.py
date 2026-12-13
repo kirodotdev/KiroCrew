@@ -1,0 +1,342 @@
+"""A person's Stop while a worker's retry or resume waits in the queue drain's one await.
+
+Between the moment the recovery lets a worker's retry go (a held retry's release, a
+signed-out worker's release, a resume's insert) and the turn's dispatch, the queue drain
+awaits the Shared Crew parked-card check. A Stop that lands in that await must find the
+retry, drop it and be answered as a Stop, and the drain must then start nothing of it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+import work_ledger_helpers
+from test_worker_recovery import _bound_item, _counting_harness
+from test_worker_recovery_hold_stop import _held, _kinds, _setup
+from work_ledger_helpers import WORKER
+
+from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard.chat_utils_injected_rows import SYNTHETIC_RECOVERY_KIND
+
+#: The runtime fabric's own behaviour (``conftest_limits_on``).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
+_isolated_home = work_ledger_helpers._isolated_home
+
+
+class _Gate:
+    """The drain's await, held open until the test lets it go."""
+
+    def __init__(self) -> None:
+        self.entered, self.release = asyncio.Event(), asyncio.Event()
+
+    async def wait(self) -> None:
+        self.entered.set()
+        await self.release.wait()
+
+
+def test_a_stop_while_a_released_hold_waits_in_the_real_drain_drops_its_retry(
+    tmp_path, monkeypatch
+):
+    """The real drain, with a parked-card check that waits: the Stop in that wait is
+    answered as a Stop, and the drain then starts nothing."""
+    from kiro_crew.dashboard import chat_handlers as ch
+    from kiro_crew.dashboard import chat_runner as cr
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+    from kiro_crew.dashboard.chat_turn import queue_drain
+    from kiro_crew.shared_crew import admission_gate
+
+    state, slot, turn, _started = _setup(tmp_path, monkeypatch)
+    gate = _Gate()
+
+    class _ParkedCheckThatWaits:
+        enabled = True
+
+        async def _cancelled_parked(self, _work_ids):
+            await gate.wait()
+            return None
+
+    monkeypatch.setattr(admission_gate, "installed_service", lambda: _ParkedCheckThatWaits())
+    monkeypatch.setattr(ch, "_start_next_queued_turn", queue_drain._start_next_queued_turn)
+    spawned = MagicMock()
+
+    def _no_spawn(_state, _slot, coro):  # pragma: no cover - reached only on the defect
+        coro.close()
+        spawned()
+        return MagicMock()
+
+    monkeypatch.setattr(cr, "spawn_guarded_turn", _no_spawn)
+
+    async def main() -> object:
+        rec = await _held(turn)
+        rec.holds.pop(slot.key)  # the hold ended, as the recovery's loop sees it
+        slot._queue[0]["meta"] = {"sharedCrewWork": "w-1"}  # the drain checks it, and waits
+        release = asyncio.ensure_future(rec._release_hold(slot.key))
+        await asyncio.wait_for(gate.entered.wait(), 30)
+        reply = await stop_slot_turn(state, slot)  # the Stop button on the idle chat
+        gate.release.set()
+        await asyncio.wait_for(release, 30)
+        return reply
+
+    reply = asyncio.run(main())
+    assert reply["info"] == "held retry dropped"  # answered as a Stop: found and dropped
+    assert _kinds(slot) == [] and not spawned.called
+    assert slot.key not in wr.recovery(state).held_stops
+
+
+def _stand_in_drain(gate: _Gate, started: list[str]):
+    """The drain's contract: it reads the queue after its await, then asks the caller."""
+
+    async def drain(_state, slot, *, before_dispatch=None, **_kw) -> bool:
+        await gate.wait()
+        if not slot._queue or (before_dispatch is not None and not before_dispatch()):
+            return False
+        started.append(slot._queue.pop(0).get("content", ""))
+        return True
+
+    return drain
+
+
+def test_a_stop_while_a_signed_out_release_waits_in_the_drain_keeps_the_queue_held(
+    monkeypatch,
+):
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    cards = [{"kind": "", "id": "a", "content": "one"}, {"kind": "", "id": "b", "content": "two"}]
+    worker = SimpleNamespace(
+        key=WORKER.split(":")[-1],
+        running=False,
+        messages=[],
+        _queue=[dict(c) for c in cards],
+        _last_turn_auth_required=True,
+        _turns_started=0,
+    )
+    rec.state._slots[worker.key] = worker
+    rec.state.push_slots_update = lambda: None
+    rec.state._worker_recovery = rec
+    gate, started = _Gate(), []
+    monkeypatch.setattr(ch, "_start_next_queued_turn", _stand_in_drain(gate, started))
+    monkeypatch.setattr(wr, "_track", lambda *_a: None)
+
+    async def main() -> object:
+        picked = rec.due[worker.key] = (float("inf"), "signed_out", "")
+        resume = asyncio.ensure_future(rec._resume(worker.key, "signed_out", "", picked))
+        await asyncio.wait_for(gate.entered.wait(), 30)
+        answer = await asyncio.wait_for(wr.stop_held(rec.state, worker), 30)
+        gate.release.set()
+        await asyncio.wait_for(resume, 30)
+        if rec.task:
+            rec.task.cancel()
+        return answer
+
+    answer = asyncio.run(main())
+    assert answer is not None and started == []
+    assert worker._last_turn_auth_required is True
+    assert worker._queue == cards  # untouched, in order
+    assert worker.key not in rec.due
+
+
+def test_a_signed_out_release_the_drain_declines_waits_for_the_next_pass(monkeypatch) -> None:
+    """The drain returns before it asks the caller: no claim, and the worker is due again."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    worker = SimpleNamespace(
+        key=WORKER.split(":")[-1],
+        running=False,
+        messages=[],
+        _queue=[{"kind": "", "id": "a", "content": "one"}],
+        _last_turn_auth_required=True,
+    )
+    rec.state._slots["w"] = worker
+    rec.state.push_slots_update = lambda: None
+
+    answers = [False, True]  # the first drain declines, the next one starts the cards
+    started: list[str] = []
+
+    async def drain(_state, slot, *, before_dispatch=None, **_kw) -> bool:
+        if not answers.pop(0) or (before_dispatch is not None and not before_dispatch()):
+            return False
+        started.append(slot._queue.pop(0)["content"])
+        return True
+
+    monkeypatch.setattr(ch, "_start_next_queued_turn", drain)
+
+    async def main() -> tuple:
+        picked = rec.due["w"] = (float("inf"), "signed_out", "")
+        await rec._resume("w", "signed_out", "", picked)
+        after_decline = (worker._last_turn_auth_required, rec.due.get("w"))
+        when, reason, detail = rec.due["w"]
+        rec.due["w"] = picked = (float("inf"), reason, detail)  # the loop's next pick of it
+        await rec._resume("w", reason, detail, picked)
+        if rec.task:
+            rec.task.cancel()
+        return after_decline, when
+
+    (flag, due), when = asyncio.run(main())
+    assert flag is True and due is not None and due[1] == "signed_out"
+    assert when < float("inf")  # due again on a finite time, through the real schedule
+    assert started == ["one"] and worker._last_turn_auth_required is False
+    assert "w" not in rec.due
+
+
+def test_a_stop_while_an_inserted_resume_waits_in_the_drain_drops_it(monkeypatch) -> None:
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    worker = rec.state._slots.pop("w")
+    rec.state._slots[worker.key] = worker
+    worker._last_turn_auth_required = False
+    rec.state._worker_recovery = rec
+    gate, started = _Gate(), []
+    drain = _stand_in_drain(gate, started)
+
+    async def fake_continue(state, slot, *, prepare_dispatch=None, before_dispatch=None, **_kw):
+        if prepare_dispatch is not None:
+            await prepare_dispatch()
+        before_dispatch()
+        slot._queue.insert(0, {"kind": SYNTHETIC_RECOVERY_KIND, "content": "resume"})
+        await drain(state, slot)
+
+    monkeypatch.setattr(ch, "continue_slot_turn", fake_continue)
+    monkeypatch.setattr(wr, "_track", lambda *_a: None)
+    monkeypatch.setattr(wr, "_stopped_since_hold", _drop_recovery)
+
+    async def main() -> object:
+        picked = rec.due[worker.key] = (float("inf"), "runtime_died", "")
+        resume = asyncio.ensure_future(rec._resume(worker.key, "runtime_died", "", picked))
+        await asyncio.wait_for(gate.entered.wait(), 30)
+        answer = await asyncio.wait_for(wr.stop_held(rec.state, worker), 30)
+        gate.release.set()
+        await asyncio.wait_for(resume, 30)
+        if rec.task:
+            rec.task.cancel()
+        return answer
+
+    answer = asyncio.run(main())
+    assert answer is not None and started == [] and worker._queue == []
+    assert worker.key not in rec.held_stops
+
+
+@pytest.mark.parametrize("stop", [True, False], ids=["stop", "no-stop"])
+def test_an_inserted_resume_leaves_a_handler_already_held_alone(monkeypatch, stop) -> None:
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    worker = rec.state._slots.pop("w")
+    rec.state._slots[worker.key] = worker
+    rec.state._worker_recovery = rec
+    gate, started = _Gate(), []
+    drain = _stand_in_drain(gate, started)
+    asked: list[bool] = []
+
+    def held(came: bool) -> bool:
+        asked.append(came)
+        return True
+
+    rec.held_stops[worker.key] = held
+
+    async def fake_continue(state, slot, *, prepare_dispatch=None, before_dispatch=None, **_kw):
+        if prepare_dispatch is not None:
+            await prepare_dispatch()
+        before_dispatch()
+        slot._queue.insert(0, {"kind": SYNTHETIC_RECOVERY_KIND, "content": "resume"})
+        await drain(state, slot)
+
+    monkeypatch.setattr(ch, "continue_slot_turn", fake_continue)
+    monkeypatch.setattr(wr, "_track", lambda *_a: None)
+    monkeypatch.setattr(wr, "_stopped_since_hold", _drop_recovery)
+
+    async def main() -> object:
+        picked = rec.due[worker.key] = (float("inf"), "runtime_died", "")
+        resume = asyncio.ensure_future(rec._resume(worker.key, "runtime_died", "", picked))
+        await asyncio.wait_for(gate.entered.wait(), 30)
+        answer = await asyncio.wait_for(wr.stop_held(rec.state, worker), 30) if stop else None
+        gate.release.set()
+        await asyncio.wait_for(resume, 30)
+        if rec.task:
+            rec.task.cancel()
+        return answer
+
+    answer = asyncio.run(main())
+    if stop:
+        assert answer is not None and asked == [True] and started == []
+        assert worker.key not in rec.held_stops
+    else:
+        assert started == ["resume"] and rec.held_stops[worker.key] is held and asked == []
+
+
+def _drop_recovery(on_stop, slot) -> bool:
+    """``_stopped_since_hold`` on a slot stand-in whose queue is a plain list."""
+    held = [i for i, e in enumerate(slot._queue) if e.get("kind") == SYNTHETIC_RECOVERY_KIND]
+    if not held or not on_stop():
+        return False
+    del slot._queue[held[0]]
+    return True
+
+
+def test_a_stop_while_a_failed_release_reads_the_item_takes_the_hold(tmp_path, monkeypatch):
+    """A release that raised reads the item off-loop before it holds again; a Stop in
+    that read drops the retry, and no new hold keeps the queue from draining."""
+    state, slot, turn, _started = _setup(tmp_path, monkeypatch)
+    gate = _Gate()
+    real_to_thread = asyncio.to_thread
+
+    async def to_thread(fn, *a, **k):
+        if fn is wr.open_item and not gate.entered.is_set():  # the first item read waits
+            await gate.wait()
+        return await real_to_thread(fn, *a, **k)
+
+    async def main() -> object:
+        rec = await _held(turn)
+        rec.holds.pop(slot.key, None)
+        monkeypatch.setattr(wr.asyncio, "to_thread", to_thread)
+        missed = asyncio.ensure_future(rec._missed(slot.key, "hold", ""))
+        await asyncio.wait_for(gate.entered.wait(), 30)
+        answer = await wr.stop_held(state, slot)
+        gate.release.set()
+        await asyncio.wait_for(missed, 30)
+        return answer, rec
+
+    answer, rec = asyncio.run(main())
+    assert answer is not None and _kinds(slot) == []
+    assert slot.key not in rec.holds and slot.key not in rec.held_stops
+    assert not wr.holding(state, slot)
+
+
+@pytest.mark.parametrize("answer", [False, True], ids=["declined", "claimed"])
+def test_the_real_drain_asks_its_caller_last_and_starts_nothing_on_a_no(
+    tmp_path, monkeypatch, answer
+):
+    from kiro_crew.dashboard import chat_runner as cr
+    from kiro_crew.dashboard.chat_turn import queue_drain
+
+    state, slot, _turn, _started = _setup(tmp_path, monkeypatch)
+    slot.queue_append("a person's card")
+    spawned = MagicMock()
+
+    def _spawn(_state, _slot, coro):
+        coro.close()
+        spawned()
+        return MagicMock()
+
+    monkeypatch.setattr(cr, "spawn_guarded_turn", _spawn)
+    asked: list[int] = []
+
+    def before_dispatch() -> bool:
+        asked.append(len(slot._queue))
+        return answer
+
+    started = asyncio.run(
+        queue_drain._start_next_queued_turn(state, slot, before_dispatch=before_dispatch)
+    )
+    assert asked == [1] and started is answer and spawned.called is answer
+    assert _kinds(slot) == ([] if answer else [""])

@@ -481,22 +481,26 @@ class _Recovery:
     async def _release_hold(self, name: str) -> None:
         from kiro_crew.dashboard import chat_handlers as _ch
 
-        on_stop = self.held_stops.pop(name, None)
-        slot = self.state._slots.get(name)
-        if slot is None:
-            return
-        if on_stop is not None and _stopped_since_hold(lambda: on_stop(False), slot):
-            self.state.push_slots_update()
-        if slot.running or not slot._queue:
-            return
-        logger.info("worker recovery: throttle hold on %s ended; starting its retry", name)
+        # A Stop finds the handler until the drain has read the queue after its await.
+        on_stop, kept = self.held_stops.get(name), False
         try:
-            await _ch._start_next_queued_turn(self.state, slot)
-        except Exception:  # held again (``_missed``): back only while its retry is queued
-            if on_stop and _ch.SYNTHETIC_RECOVERY_KIND in [e.get("kind") for e in slot._queue]:
-                self.held_stops[name] = on_stop
-            raise
-        self.state.push_slots_update()
+            slot = self.state._slots.get(name)
+            if slot is None:
+                return
+            if on_stop is not None and _stopped_since_hold(lambda: on_stop(False), slot):
+                self.state.push_slots_update()
+            if slot.running or not slot._queue:
+                return
+            logger.info("worker recovery: throttle hold on %s ended; starting its retry", name)
+            try:
+                await _ch._start_next_queued_turn(self.state, slot)
+            except Exception:  # held again (``_missed``): kept only while its retry is queued
+                kept = _ch.SYNTHETIC_RECOVERY_KIND in [e.get("kind") for e in slot._queue]
+                raise
+            self.state.push_slots_update()
+        finally:
+            if not kept and self.held_stops.get(name) is on_stop:
+                self.held_stops.pop(name, None)
 
     @_never_escapes
     async def _resume(
@@ -571,11 +575,18 @@ class _Recovery:
             ):
                 await self._missed(name, reason, detail)
                 return
-            if not self._claim(name, picked):
-                return  # a Stop dropped it while it was paced or prepared
-            slot._last_turn_auth_required = False
-            if await _ch._start_next_queued_turn(state, slot):  # it started something
-                self.trace_misses.pop(name, None)
+            claimed = False
+
+            def claim() -> bool:  # in the drain, after its await: a Stop before it drops it
+                nonlocal claimed
+                if claimed := self._claim(name, picked):
+                    slot._last_turn_auth_required = False
+                return claimed
+
+            if await _ch._start_next_queued_turn(state, slot, before_dispatch=claim):
+                self.trace_misses.pop(name, None)  # it started something
+            elif not claimed and self.due.get(name) is picked:  # declined before the claim
+                self.schedule(name, reason, detail, backoff_secs(0))
             state.push_slots_update()
             return
 
@@ -591,10 +602,14 @@ class _Recovery:
             ):
                 raise SlotContinueRefusal("the resume was not recorded", TRACE_REFUSED)
 
+        def stand_in(_came: bool) -> bool:  # a Stop in the drain drops the inserted resume
+            return True
+
         def claim_then_dispatch() -> None:  # no await between it and the insert
             if not self._claim(name, picked):  # a Stop dropped it during any await before
                 raise SlotContinueRefusal("a Stop came before the resume", "stopped_before_resume")
             slot._last_turn_auth_required = False
+            self.held_stops.setdefault(name, stand_in)
 
         try:
             await _ch.continue_slot_turn(
@@ -625,6 +640,9 @@ class _Recovery:
             logger.warning("worker recovery: resume of %s failed", name, exc_info=True)
             self.schedule(name, reason, detail, backoff_secs(attempt))
             return
+        finally:
+            if self.held_stops.get(name) is stand_in:
+                del self.held_stops[name]
         self.trace_misses.pop(name, None)
         logger.info("worker recovery: resumed %s (try %d/%d, %s)", name, attempt, cap, reason)
 
@@ -634,13 +652,21 @@ class _Recovery:
         with the others), and ring the bell from :func:`max_tries` misses in a row on.
         Never an untraced resume; a chat closed meanwhile has nothing left to run.
         A failed release's Stop handler stays only on the branch that holds again."""
-        on_stop = self.held_stops.pop(name, None) if reason == "hold" else None
+        on_stop, kept = (self.held_stops.get(name) if reason == "hold" else None), False
+        try:
+            kept = await self._missed_read(name, reason, detail, on_stop)
+        finally:
+            if on_stop is not None and not kept and self.held_stops.get(name) is on_stop:
+                del self.held_stops[name]
+
+    async def _missed_read(self, name: str, reason: str, detail: str, on_stop: Any) -> bool:
+        """The body of :meth:`_missed`; whether a hold keeps *on_stop*."""
         slot = self.state._slots.get(name)
         if slot is None:
-            return  # the chat closed: nothing left to run
+            return False  # the chat closed: nothing left to run
         with contextlib.suppress(Exception):  # an unreadable item is a miss, not a closed one
             if await asyncio.to_thread(open_item, _session_key(slot), strict=True) is None:
-                return
+                return False
         self.trace_misses[name] = misses = self.trace_misses.get(name, 0) + 1
         if misses >= max_tries():
             from kiro_crew.dashboard.chat_runner import _ring_turn_died
@@ -652,11 +678,13 @@ class _Recovery:
             self.signed_out.add(name)
             self._ensure_running()
         elif reason == "hold":  # a release that raised: its retry is still queued
-            if on_stop is not None:
-                self.held_stops[name] = on_stop
+            if on_stop is not None and self.held_stops.get(name) is not on_stop:
+                return False  # a Stop during the read took the hold and its retry
             self.hold(name, time.monotonic() + backoff_secs(misses))
+            return True
         else:
             self.schedule(name, reason, detail, backoff_secs(misses))
+        return False
 
     async def _trace(
         self, session_key: str, conductor_key: str, item_id: str, summary: str, wake_secs: float

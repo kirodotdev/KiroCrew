@@ -531,16 +531,29 @@ worker while it waits (a due resume, a held throttle retry, the sign-in wait) go
 loop picks it (its time set to infinity, so it is not picked twice) through the pace sleep,
 the resume's own reads and its trace write (`_trace`), until its dispatch takes it
 (`_Recovery._claim`, in `continue_slot_turn`'s synchronous `before_dispatch` right before
-the queue insert, or before the signed-out queue start). The sign-in poll picks a parked
-worker into `due` the same way. So a Stop at any of those points finds it: every wait of the
-slot is dropped and the Stop is told at once through `_resume` with reason `stopped`,
-unless a newer turn began first (that turn's death tells itself). A Stop during the trace
-write still drops the resume, after the trace counted a try for it. With the switch on, one
-window is left after the claim and before the turn runs: while `_start_next_queued_turn`
-awaits its parked-work check, which suspends only with Shared Crew admission installed and a
-queued entry carrying parked work (reached from `continue_slot_turn`, from the signed-out
-queue start, and from a held retry's release, `_release_hold`, which has already popped
-`held_stops`). A Stop there finds no entry and does not stop that resume.
+the queue insert, or, for the signed-out queue start, in the drain's own `before_dispatch`,
+below). The sign-in poll picks a parked worker into `due` the same way. So a Stop at any of
+those points finds it: every wait of the slot is dropped and the Stop is told at once
+through `_resume` with reason `stopped`, unless a newer turn began first (that turn's death
+tells itself). A Stop during the trace write still drops the resume, after the trace counted
+a try for it. `_start_next_queued_turn` awaits its parked-work check (it suspends only with
+Shared Crew admission installed and a queued entry carrying parked work) and reads the queue
+after it, so a Stop in that await is found too:
+- a held retry's release (`_release_hold`) keeps its `held_stops` handler until the drain
+  returns, and `holding()` stays false: the Stop drops the queued retry, and the drain then
+  starts nothing of it (a person's own card behind it still runs);
+- after `continue_slot_turn`'s claim and insert, a stand-in handler sits in `held_stops`
+  until it returns (a handler already there is kept, and left alone), so the Stop drops the
+  inserted resume the same way;
+- the signed-out queue start passes the drain a `before_dispatch` callback, which the drain
+  calls once, after its await and its sweeps, with no await before the dequeue: it claims the
+  pick and only then clears `_last_turn_auth_required`; a False answer starts nothing. A Stop
+  in the await drops the pick, so the flag stays set and the person's cards stay queued as
+  they were. A drain that declines before the callback leaves the pick in `due`, and the
+  resume schedules it again (`backoff_secs(0)`); each pass writes its trace, so a drain that
+  keeps declining ends at the give-up after `auto_resume_tries` passes;
+- a release that raised (`_missed`) keeps the handler through its item read; a Stop in that
+  read takes it, and no new hold is set.
 A told Stop marks the dead turn's newest row with meta
 after its newest turn opener (`meta.recovery_stop_told`, set in `_Recovery._stopped` and
 saved before the bell by `save_now`, a strict `save_slot_off_loop`), and it is read at one

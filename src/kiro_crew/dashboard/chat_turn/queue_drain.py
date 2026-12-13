@@ -616,6 +616,7 @@ async def _start_next_queued_turn(
     predecessor_actor: str = "",
     predecessor_turn_id: str = "",
     end_batch: bool = False,
+    before_dispatch: Callable[[], bool] | None = None,
 ) -> bool:
     """Dequeue and start one ready Kiro turn, preserving queue semantics.
 
@@ -934,6 +935,10 @@ async def _start_next_queued_turn(
         ):
             return False
     if required_queue_id and not slot.queue_promote_by_id(required_queue_id):
+        return False
+    # The caller's last word (a worker's sign-in resume claims its pick here), after the
+    # one suspending await and every sweep, with no await before the dequeue below.
+    if before_dispatch is not None and not before_dispatch():
         return False
     if hold_users:
         # Sub-agent completions / recovery still flow while user messages wait.
