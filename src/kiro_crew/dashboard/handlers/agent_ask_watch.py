@@ -114,14 +114,19 @@ async def api_agent_ask_watch(request: web.Request) -> web.Response:
             error=f"{len(denied)} card(s) not the named caller's",
         )
     ready = _mark_polled(state, owned)
-    futures = [asyncio.shield(state._agent_asks[a]["future"]) for a in owned if a not in ready]
-    if futures and not ready:
-        # A card that reaches its deadline meanwhile is ended by its own watcher.
-        _done, pending = await asyncio.wait(
-            futures, timeout=ASK_WAIT_SLICE_SECS, return_when=asyncio.FIRST_COMPLETED
-        )
-        for future in pending:
-            future.cancel()  # the shield only: the card's own future lives on
+    waiting = [a for a in owned if a not in ready]
+    if waiting and not ready:
+        # Shields only for a wait, each cancelled however the wait ends (a request
+        # cancelled included): a live shield keeps a callback on its card's future.
+        futures = [asyncio.shield(state._agent_asks[a]["future"]) for a in waiting]
+        try:
+            # A card that reaches its deadline meanwhile is ended by its own watcher.
+            await asyncio.wait(
+                futures, timeout=ASK_WAIT_SLICE_SECS, return_when=asyncio.FIRST_COMPLETED
+            )
+        finally:
+            for future in futures:
+                future.cancel()  # the shield only: the card's own future lives on
         ready = _mark_polled(state, owned)
     gone = [a for a in owned if a not in state._agent_asks]
     return web.json_response({"ready": ready, "missing": missing + gone})

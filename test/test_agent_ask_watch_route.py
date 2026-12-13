@@ -11,6 +11,7 @@ from test_ask_question_blocking import QUESTIONS, SK, _HandlerState, _request
 
 from kiro_crew.dashboard.handlers import agent_ask_watch as route
 from kiro_crew.dashboard.interaction_coordinator import QuestionCoordinator
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 OTHER = "dashboard:chat-2"
 
@@ -103,3 +104,42 @@ def test_a_list_past_the_bound_is_refused_whole():
     status, body = asyncio.run(go())
     assert status == 400
     assert body["code"] == "invalid_ask_list"
+
+
+def _callbacks(st, *ask_ids: str) -> list[int]:
+    """How many callbacks each card's own future holds: a live shield adds one."""
+    return [len(st._agent_asks[a]["future"]._callbacks or ()) for a in ask_ids]
+
+
+def test_a_batch_with_an_ended_card_leaves_no_shield_on_the_pending_ones():
+    async def go():
+        st = await _opened(SK, SK, SK, SK)
+        before = _callbacks(st, "a1", "a2", "a3")
+        QuestionCoordinator.resolve(st, "a0", {"Which colour?": "Red"})
+        tickets = [_ticket(f"a{i}", SK) for i in range(4)]
+        bodies = [await _watch(st, tickets) for _ in range(5)]
+        return bodies, before, _callbacks(st, "a1", "a2", "a3")
+
+    bodies, before, after = asyncio.run(go())
+    assert all(body == (200, {"ready": ["a0"], "missing": []}) for body in bodies)
+    assert after == before
+
+
+def test_a_watch_cancelled_while_waiting_leaves_no_shield_behind(_floor_monkeypatch):
+    # A slice as long as a lost run's bound: the request is still waiting when cancelled.
+    _floor_monkeypatch.setattr(route, "ASK_WAIT_SLICE_SECS", default_timeout())
+
+    async def go():
+        st = await _opened(SK, SK, SK)
+        before = _callbacks(st, "a0", "a1", "a2")
+        task = asyncio.create_task(_watch(st, [_ticket(f"a{i}", SK) for i in range(3)]))
+        await async_wait_until(lambda: _callbacks(st, "a0", "a1", "a2") != before)
+        waiting = _callbacks(st, "a0", "a1", "a2")
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return before, waiting, _callbacks(st, "a0", "a1", "a2")
+
+    before, waiting, after = asyncio.run(go())
+    assert waiting != before  # the request did wait on them
+    assert after == before
