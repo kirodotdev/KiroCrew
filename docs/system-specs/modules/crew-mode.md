@@ -576,14 +576,14 @@ fires and must not pin a template, while doctor reads every name on disk; one
 row per job), each chat folder whose `default_agent` pins it (what every new
 session filed there starts on), each webhook token whose `agent` pins it (its
 calls are refused once the agent is gone), each private copy forked from it —
-and is the same list the delete guard evaluates. The tab's usage line shows
-the crews, the default agent, schedules, chat folders, webhooks and private
-copies before a delete; a conductor-mode use is in `used_by` as well, but
-the tab shows it only in the refusal, as a row with an empty kind. Each holder in the tab's usage line is a link
+and is the same list the delete guard evaluates, so the tab shows before a
+delete what a refusal would say. Each holder in the tab's usage line is a link
 to where it is held (a crew or a private copy to that member's pane, the
 default to the Bots tab, a schedule to the Schedule page, a folder to the
 chat sidebar, a webhook to the Webhooks page — `referenceHref`), so clearing a
-reference is one click away rather than a hunt. The folder pins are snapshotted from the
+reference is one click away rather than a hunt. The conductor-mode use is the
+exception: no Settings page edits `agent.crew_mode_agent`, so its row names
+that config key and has no link. The folder pins are snapshotted from the
 dashboard's folder store on the event loop (`state.read_folders`) before the
 roster is built in the discovery executor. An open chat slot that picked the
 template (`agent_kind: "template"`) is deliberately NOT a reference: a slot is
