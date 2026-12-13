@@ -188,9 +188,17 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
   const harness = value('acp_backend')
   // A pin to a harness Bots cannot run on runs where the server says it lands
   // (KAS, or the floor when a policy denies KAS), so that harness's models are offered.
-  const modelHarness = resolved?.kas_pin_harnesses?.includes(harness)
+  const pinHarness = resolved?.kas_pin_harnesses?.includes(harness)
     ? (resolved.kas_pin_landing || 'kas')
     : harness
+  // An Inherited crewmate that does not follow the Settings harness (its workers
+  // need KAS, Bots cannot run on that harness, or the legacy member setting) runs
+  // on `inherited_harness`, already the harness it runs on, so that harness's
+  // models are offered. One that follows Settings keeps the install's list,
+  // which is that harness's.
+  const modelHarness = pinHarness || (
+    resolved?.inherited_source && resolved.inherited_source !== 'settings' ? (resolved.inherited_harness || '') : ''
+  )
   const harnessModels = useQuery({
     queryKey: ['available-models', 'harness', modelHarness],
     queryFn: () => api.harnessModels(modelHarness),
@@ -215,7 +223,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
     if (!names.some((n) => n !== 'auto')) return null
     return new Set(names.map(modelKey))
   }
-  const listedModels = (harness
+  const listedModels = (modelHarness
     ? (harnessModels.data || []).map((m) => m.model_name)
     : (models.data || []).map((m) => m.name)
   ).filter((n) => n && n !== INHERIT_MODEL)
@@ -668,7 +676,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false, 
         testId="crew-profile-settings-autocompact-error"
       />
       <ErrorNotice
-        message={(harness ? harnessModels.isError : (models.error || models.isDegraded)) ? t('pages.chatSidebar.model_list_failed') : null}
+        message={(modelHarness ? harnessModels.isError : (models.error || models.isDegraded)) ? t('pages.chatSidebar.model_list_failed') : null}
         testId="crew-profile-settings-models-error"
       />
       {/* A harness option's own model list failed: its pick result is unknown,
