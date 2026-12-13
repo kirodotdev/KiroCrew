@@ -98,8 +98,12 @@ def test_no_sdk_name_is_a_private_spelling_the_pin_tool_would_count() -> None:
     # ``_sdk_level_refusal``) counts every ``_EXPORT_LEVELS`` and ``_KEYWORD_LEVELS`` name
     # as a whole word in a pinned tree that names the package, and refuses a row pinned
     # below that name's level. Shipped pinned trees already hold these private spellings,
-    # so publishing either under that spelling would refuse their rows.
-    for private in ("write_protected_home_paths", "validate_mcp_tool_arguments"):
+    # so publishing any of them under that spelling would refuse their rows.
+    for private in (
+        "write_protected_home_paths",
+        "validate_mcp_tool_arguments",
+        "redact_log_via_context",
+    ):
         assert private not in sdk._EXPORT_LEVELS
         assert private not in sdk._KEYWORD_LEVELS
         assert private not in sdk._LAZY_EXPORTS

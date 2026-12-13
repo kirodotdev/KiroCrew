@@ -9418,9 +9418,12 @@ under the name the gateway gave the app (§40).
 level 94 adds the keyword `hide_kiro_home` on the backend SDK's spawn names and
 `start_sandboxed_child`, beside `hide_data_home`, which adds kiro-cli's own folders to the
 roots that mask hides (§40).
+level 96 adds the backend SDK's `redact_log_line`, the gateway's own log-line pass
+(`platform.context.redact_log_via_context`) for an app's own log lines, run in full
+whatever the owner's redaction setting (§40).
 Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81 and 87 have one name each, levels 70, 71, 82, 93 and 94 one keyword each and level 92 one name and one audit writer method, so an app that needs one
+batches share levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89, and levels 48, 62, 68, 69, 77, 81, 87 and 96 have one name each, levels 70, 71, 82, 93 and 94 one keyword each and level 92 one name and one audit writer method, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -12538,6 +12541,7 @@ that wants one helper does not pay for the security stack.
 | Pinned paths (level 21) | `open_file_no_reparse(path, *, nonblocking)`, `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | the `platform_compat` names of the same spelling (owners `platform_compat_links` and `platform_compat_files`), bound in `backend_sdk.pinned_leaf`; the flag is bound when that submodule is imported |
 | Redaction | `scrub_outbound(text)`, `ScrubResult` | `apps.scrub_sdk.ScrubSDK.outbound` (the `ctx.scrub` pass) |
 | Redaction (level 21) | `redact_local_paths(text)` | `security.redact_local_paths` (owner `security.redaction`) |
+| Redaction (level 96) | `redact_log_line(text)` | `platform.context.redact_log_via_context`, looked up on its module at each call, with nothing before or after it; the owner opens `redaction_switch.always_scan` itself |
 | Content checks (level 17) | `iter_credential_matches(text)`, `CREDENTIAL_PLACEHOLDER`, `contains_exfiltration_url(text)` | `security.iter_credential_matches`; `security.REDACTED_CREDENTIAL_TAG`, bound when `backend_sdk.content` is imported; `security.scan_exfiltration_urls`, answered as a bool |
 | Content checks (level 22) | `contains_credential_finding(text)`, `sanitize_json_values(value)` | `deploy.scan.scan_content` with `deploy.scan.is_credential_finding`, answered as a bool; `validation.sanitize_json_values` |
 | Audit | `audit_log(app_name=None)`; its `record_or_raise` (level 17) and `record_tool_invocation(tool, outcome, *, server, tool_kind, request_id, error, critical)` (level 92), which are `ctx.audit`'s too | `apps.audit_sdk.AuditSDK` (the `ctx.audit` writer); `record_or_raise` is `sel.log_api_access` with `critical=True`; `record_tool_invocation` is `sel.log_tool_invocation` with `session_key` `app:<name>`, `source` `mcp` and `downstream_service` `<name>:<server>`, only for a gateway-named writer |
@@ -12675,6 +12679,23 @@ calls neither name through the SDK, only its own copies, so no use in the tree n
 22, but the tool refuses a lower level: the meetings row, re-pinned at `0.1.6`, carries
 `minAppSdkLevel` 22, which a host at this level always meets, until those copies are
 renamed or replaced by the SDK names.
+`redact_log_line` (level 96) is the gateway's own log-line pass,
+`platform.context.redact_log_via_context` by reference, for an app's own log lines.
+The owner runs the credential pass under `redaction_switch.always_scan`, so it does
+not stand down inside an output seam opened while the owner's redaction is off, and
+the app's clip, taken after it returns, only shortens text that is already masked.
+An app's log line reaches the dashboard's live log stream and the SEL, which stay
+redacted whatever the setting (the credential-redaction decision). It answers what
+the gateway's own lines answer in each state: the installed context's policy, the
+public baseline with none installed, and `LOG_WITHHELD_PLACEHOLDER` instead of a
+raise when an installed context's policy cannot be composed. Unlike
+`scrub_outbound` it resolves no context: the owner's no-context answer is the
+baseline, and a resolve would stat the policy files on every line. So a spawned
+backend that has not yet called a resolving name logs through the baseline, the
+residual the owner's docstring names for `gatewayd`. It is not an egress pass:
+`scrub_outbound` stays the one way text leaves. It has a new spelling because
+pinned trees already name `redact_log_via_context`, which the pin tool counts as a
+whole word (§33).
 The owner-only and lock-file helpers (level 22) act in the caller's process on paths the
 caller names, so they only decide how a file the app could create anyway is born:
 `mkdirs_owner_only` makes every missing directory `0700`, `owner_only_opener_for`
@@ -13822,6 +13843,7 @@ Level 92 adds `check_mcp_tool_arguments`, and `record_tool_invocation` on the au
 (`audit_sdk.METHOD_LEVELS`).
 Level 94 adds the keyword `hide_kiro_home` on the four spawn names and
 `start_sandboxed_child` (`_KEYWORD_LEVELS`) and no backend SDK name.
+Level 96 adds `redact_log_line`.
 A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
@@ -14531,6 +14553,7 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_context_entry_point_admission.py`, `test/test_app_backend_sdk_pinned_parent_write.py`,
 `test/test_app_backend_sdk_liveness.py`, `test/test_app_cron_sdk_fresh_list.py`,
 `test/test_app_backend_sdk_mcp_server.py`, `test/test_app_backend_sdk_mcp_arguments.py`,
+`test/test_app_backend_sdk_log_line.py`,
 `test/test_app_backend_sdk_prefix_and_executable.py`,
 `test/test_app_backend_sdk_stricter_tier.py`, `test/test_app_backend_sdk_write_gate_and_aws.py`,
 `test/test_app_backend_sdk_copy_nofollow.py`,
