@@ -113,7 +113,7 @@ class LedgerEval(DeferredTool):
                 result = refused if refused is not None else self._evaluate_one(item)
                 self._results.append(result)
                 if self._settle:
-                    self._settle_one(result)
+                    self._settle_one(result, item)
             if self._clock() >= slice_end:
                 break
             if self._clock() - self._started >= CALL_BUDGET_SECS:
@@ -167,11 +167,16 @@ class LedgerEval(DeferredTool):
             )
         return True
 
-    def _settle_one(self, result: dict[str, Any]) -> None:
+    def _settle_one(self, result: dict[str, Any], item: Any) -> None:
         item_id = str(result.get("id") or "")
         verdict = str(result.get("verdict") or "error")
         row = self._rows.get(item_id, {})
+        # Both writes name the bar that was evaluated: the ledger refuses them once the
+        # item holds another, so a result never lands on a bar it did not measure.
+        bar = item.get("accept") if isinstance(item, dict) else None
+        fence = {"acceptance": bar} if isinstance(bar, dict) else {}
         body: dict[str, Any] = {"action": "verdict", "item_id": item_id, "verdict": verdict}
+        body.update(fence)
         if verdict == "fail":
             fails = row.get("fails")
             body["fails"] = (fails if isinstance(fails, int) else 0) + 1
@@ -182,7 +187,12 @@ class LedgerEval(DeferredTool):
         if not self._write(item_id, body):
             return
         if verdict == "pass":
-            close: dict[str, Any] = {"action": "close", "item_id": item_id, "state": "accepted"}
+            close: dict[str, Any] = {
+                "action": "close",
+                "item_id": item_id,
+                "state": "accepted",
+                **fence,
+            }
             if self._close_workers:
                 close["close_worker"] = True
             if not self._write(item_id, close):

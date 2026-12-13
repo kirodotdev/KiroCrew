@@ -217,8 +217,9 @@ def test_settle_closes_a_pass_records_a_fail_and_leaves_an_unreported_fail_alone
     from kiro_crew.mcp_shared_calls import drive_deferred
 
     posted: list[dict[str, Any]] = []
+    board = _settle_board(tmp_path)
     call = mcp_work_eval.LedgerEval(
-        _settle_board(tmp_path),
+        board,
         None,
         screen=lambda entry: (entry, None),
         evaluate_one=mcp_work_eval.evaluate_with(mcp_work._skill_script("accept_eval")),
@@ -230,10 +231,17 @@ def test_settle_closes_a_pass_records_a_fail_and_leaves_an_unreported_fail_alone
         reported_since_fail=lambda item_id: False,
     )
     answer = json.loads(drive_deferred(call))
+    bars = [{"acceptance": entry["accept"]} for entry in board["accept_batch"]["items"]]
     assert posted == [
-        {"action": "verdict", "item_id": "it_00000000", "verdict": "pass"},
-        {"action": "close", "item_id": "it_00000000", "state": "accepted", "close_worker": True},
-        {"action": "verdict", "item_id": "it_00000001", "verdict": "fail", "fails": 1},
+        {"action": "verdict", "item_id": "it_00000000", "verdict": "pass", **bars[0]},
+        {
+            "action": "close",
+            "item_id": "it_00000000",
+            "state": "accepted",
+            "close_worker": True,
+            **bars[0],
+        },
+        {"action": "verdict", "item_id": "it_00000001", "verdict": "fail", "fails": 1, **bars[1]},
     ]
     assert answer["settled"] == {"accepted": 1, "fail": 1}
     assert [row["id"] for row in answer["not_settled"]] == ["it_00000001"]
@@ -1084,3 +1092,127 @@ async def test_a_batch_bind_passes_the_requests_caller_attestation(monkeypatch):
     assert json.loads(resp.text)["created"] == 2
     await finished(asyncio.gather(*list(batch._TASKS)), "the batch's starts end")
     assert armed == ["thr-1", "thr-1"]
+
+
+# -- a settle never records against a bar it did not evaluate --
+
+
+def _replacing_the_bar(monkeypatch, conductor: str, item_id: str, bar: dict[str, Any]) -> None:
+    """The evaluator answers for *item_id*'s snapshot, and the conductor replaces its
+    acceptance with *bar* while that check runs."""
+    real = mcp_work_eval.evaluate_with
+
+    def _with(script):
+        one = real(script)
+
+        def _evaluate(entry):
+            result = one(entry)
+            if entry["id"] == item_id:
+                wl.apply_acceptance_update(conductor, item_id, acceptance=bar)
+            return result
+
+        return _evaluate
+
+    monkeypatch.setattr(mcp_work_eval, "evaluate_with", _with)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", [0, 1])
+async def test_a_bar_replaced_during_the_check_gets_neither_the_verdict_nor_the_close(
+    tmp_path, monkeypatch, failing
+):
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1, failing=failing)
+    _replacing_the_bar(monkeypatch, CONDUCTOR_A, item_id, {"kind": "human_approval"})
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    item = wl.read_work_item(CONDUCTOR_A, item_id)
+    assert (item.state, item.verdict, item.fails) == ("open", None, 0)
+    assert [(f["id"], f["action"]) for f in doc["write_failed"]] == [(item_id, "verdict")]
+    assert "acceptance" in doc["write_failed"][0]["error"]
+    assert _events(CONDUCTOR_A, item_id, "verdict") == []
+
+
+@pytest.mark.asyncio
+async def test_a_bar_replaced_by_an_equal_one_still_settles(tmp_path, monkeypatch):
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+    same = dict(wl.read_work_item(CONDUCTOR_A, item_id).acceptance)
+    _replacing_the_bar(monkeypatch, CONDUCTOR_A, item_id, same)
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    assert doc["settled"] == {"accepted": 1}, doc
+    assert wl.read_work_item(CONDUCTOR_A, item_id).state == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_a_bar_replaced_between_the_verdict_and_the_close_is_not_closed(
+    tmp_path, monkeypatch
+):
+    """The new bar's own pass lands between the two writes: the close was judged
+    against the old bar, so it is refused and the new bar's verdict stays."""
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    post = mcp_work._post
+
+    def _post(path, body, **kw):
+        if body.get("action") == "close":
+            wl.apply_acceptance_update(CONDUCTOR_A, item_id, acceptance={"kind": "human_approval"})
+            wl.apply_conductor_action(CONDUCTOR_A, "verdict", item_id=item_id, verdict="pass")
+        return post(path, body, **kw)
+
+    monkeypatch.setattr(mcp_work, "_post", _post)
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    item = wl.read_work_item(CONDUCTOR_A, item_id)
+    assert (item.state, item.verdict) == ("open", "pass")
+    assert [(f["id"], f["action"]) for f in doc["write_failed"]] == [(item_id, "close")]
+
+
+@pytest.mark.asyncio
+async def test_an_item_closed_during_the_check_stays_as_closed(tmp_path, monkeypatch):
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+    real = mcp_work_eval.evaluate_with
+
+    def _with(script):
+        one = real(script)
+
+        def _evaluate(entry):
+            wl.apply_conductor_action(CONDUCTOR_A, "close", item_id=item_id, state="abandoned")
+            return one(entry)
+
+        return _evaluate
+
+    monkeypatch.setattr(mcp_work_eval, "evaluate_with", _with)
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    assert wl.read_work_item(CONDUCTOR_A, item_id).state == "abandoned"
+    assert [(f["id"], f["action"]) for f in doc["write_failed"]] == [(item_id, "verdict")]
+
+
+def test_a_verdict_or_close_names_its_bar_only_when_it_carries_one(tmp_path):
+    """No ``acceptance``: a verdict and a close write as before. One that names
+    another bar is refused and leaves the item as it was."""
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+    bar = dict(wl.read_work_item(CONDUCTOR_A, item_id).acceptance)
+    other = {"kind": "human_approval"}
+    for action, fields in (("verdict", {"verdict": "pass"}), ("close", {"state": "accepted"})):
+        with pytest.raises(wl.WorkLedgerError) as refused:
+            wl.apply_conductor_action(
+                CONDUCTOR_A, action, item_id=item_id, acceptance=other, **fields
+            )
+        assert refused.value.field == "acceptance"
+        assert wl.read_work_item(CONDUCTOR_A, item_id).state == "open"
+        if action == "verdict":
+            wl.apply_conductor_action(CONDUCTOR_A, action, item_id=item_id, **fields)
+    wl.apply_conductor_action(
+        CONDUCTOR_A, "close", item_id=item_id, state="accepted", acceptance=bar
+    )
+    assert wl.read_work_item(CONDUCTOR_A, item_id).state == "accepted"
+
+
+def test_off_a_verdict_ignores_the_bar_it_carries(tmp_path, monkeypatch):
+    """Off, main's store: ``acceptance`` on a verdict is not read."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+    wl.apply_conductor_action(
+        CONDUCTOR_A, "verdict", item_id=item_id, verdict="pass", acceptance={"kind": "x"}
+    )
+    assert wl.read_work_item(CONDUCTOR_A, item_id).verdict == "pass"

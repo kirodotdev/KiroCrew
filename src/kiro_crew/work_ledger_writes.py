@@ -339,6 +339,7 @@ def apply_conductor_action(
         round_number=round_number,
         fails=fails,
         pending_wake_at=pending_wake_at,
+        acceptance=acceptance,
     )
 
 
@@ -716,8 +717,12 @@ def _write_item_action(
     round_number: Any,
     fails: Any,
     pending_wake_at: Any,
+    acceptance: Any = None,
 ) -> dict[str, Any]:
     """``bind``, ``decide``, ``verdict`` and ``close``, each one item lock deep.
+
+    A ``verdict`` or ``close`` that carries ``acceptance`` names the bar it was judged
+    against, and is refused when the stored bar is another one.
 
     Fields are validated before the lock, so a shape refusal creates no lock file;
     refusals that need the stored record (unknown, closed, already bound) happen
@@ -731,6 +736,12 @@ def _write_item_action(
     checked_fails: int | None = None
     checked_round: int | None = None
     checked_pending_wake_at: str | None = None
+    judged_bar: dict[str, Any] | None = None
+    if acceptance is not None and action in ("verdict", "close"):
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        # Off, the field is ignored here, as main does: only settle sends it.
+        judged_bar = _require_acceptance(acceptance) if runtime_fabric_on() else None
 
     if action == "bind":
         checked_worker = _require_text(worker_session_key, 512, "worker_session_key")
@@ -775,6 +786,13 @@ def _write_item_action(
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
+        if judged_bar is not None and judged_bar != item.acceptance:
+            raise WorkLedgerError(
+                f"item {checked_id!r}'s acceptance is not the one this {action} was "
+                "judged against; evaluate it again",
+                code=CODE_INVALID_VALUE,
+                field="acceptance",
+            )
         if checked_round is not None:
             item.round = checked_round
 
