@@ -8,22 +8,6 @@ open before touching that subsystem: see
 
 ## What this is
 
-Kiro Crew is an open-source personal AI agent: chat from the web dashboard, the
-CLI, or a messaging channel like Slack and Discord; run multi-step tasks
-unattended; schedule cron jobs; keep memory across sessions.
-
-Kiro Crew's sole LLM provider speaks ACP. With no `agent.acp_backend` choice it
-runs KAS, Kiro's agent engine, through `kiro-cli acp --agent-engine v3` or Kiro
-Crew's own bundled copy of that engine (`acp/kas_route.py`), over ACP JSON-RPC;
-Kiro CLI and the other verified ACP harnesses are selected with
-`agent.acp_backend`. MCP tools supply the agent's host capabilities.
-
-- **Backend:** Python package `kiro_crew` in `src/kiro_crew/`. **Frontend:** React
-  + TS + Vite SPA in `website/`, built into `src/kiro_crew/static/dist/` and served
-  by the backend.
-- **Data home:** `~/.kiro/crew`, overridden with `KIROCREW_HOME`.
-- **Distribution:** public GitHub, plain setuptools, public PyPI / public npm.
-
 Full map: [overview](docs/architecture/overview.md). This repo is the de-Amazoned
 public fork of an internal package; what must never come back is
 [oss-fork-boundaries](docs/system-specs/oss-fork-boundaries.md), gated by
@@ -290,8 +274,6 @@ seams: [app-kit-platform](docs/system-specs/modules/app-kit-platform.md).
 - Do NOT proactively `git commit`. Commit only when asked.
 - Do NOT `git push` unless the user explicitly says to push. Being asked to commit
   is NOT permission to push.
-- `main` is the default branch; changes land through a GitHub PR. The full flow:
-  [CONTRIBUTING.md](CONTRIBUTING.md).
 - Never `git stash` (every worktree shares one stash list) and never overlay a
   whole tree with `git checkout <ref> -- .`. To bring the main clone current,
   follow the `kirocrew-worktree-dev` skill.
@@ -356,7 +338,6 @@ one needs to approve that. Details:
   section covering everything that shipped.
 - **Never delete or edit a shipped section.** `scripts/check_changelog_history.py`
   fails a PR that does.
-- **A stable release must never ship a version carrying a prerelease suffix.**
 
 When, how, the heading shape and the format budget:
 [changelog](docs/build/changelog.md). Cutting a release, and the one escape hatch
@@ -443,6 +424,5 @@ if a human typed them — the user may not be present. Envelopes:
 
 ## Harness safety
 
-`kirocrew gateway --approval yolo` auto-approves ALL tools and refuses to start
-unless `KIROCREW_HOME` is explicitly set to a non-default path. Never point it at
+`kirocrew gateway --approval yolo` auto-approves ALL tools. Never point it at
 `~/.kiro/crew`. All harness flags: [cli](docs/system-specs/modules/cli.md).
