@@ -8229,7 +8229,9 @@ and on one thread one long call held them all: on a 1000-worker run reports and
 briefs waited up to 1680 s behind a conductor's board read and the engine gave up
 ("fetch failed"), and a batch `work_dispatch` holds its route for up to 300 s. A
 call that is itself deferred (`accept_eval` settle, `wait`, `spawn_run`) carries on
-as its own steps. Past 32 long calls at once a short call waits for the first of
+as its own steps, and the wrapper hands every hook the call's own tool defines to
+that tool, `on_relayed` included: a pooled `spawn_sub_agents` reply is marked
+relayed as without the wrapper, so its members play no second turn. Past 32 long calls at once a short call waits for the first of
 them to end. One session's calls still take effect in the order it sent them, as on
 one thread: a call of a session still in its whole-call step holds that session's
 later calls back (`mcp_shared_dispatch._orders`), and no other session's. A directly

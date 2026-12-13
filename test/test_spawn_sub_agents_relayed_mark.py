@@ -128,9 +128,12 @@ def _run_tool(
     pooled: bool,
     written: bool = True,
     result_of: Any = None,
+    offload: bool = False,
 ) -> _Backend:
     """One ``spawn_sub_agents`` call of ``len(ids)`` members through the real loop,
-    with a ``progressToken`` like the one kiro-cli 3.8.1 sent on the observed call."""
+    with a ``progressToken`` like the one kiro-cli 3.8.1 sent on the observed call.
+
+    *offload* runs it as a shared Crew backend does (``offload_calls``)."""
     if pooled:
         monkeypatch.setenv(
             install_liveness.POOLED_BACKEND_ENV, install_liveness.POOLED_BACKEND_VALUE
@@ -138,7 +141,8 @@ def _run_tool(
     else:
         monkeypatch.delenv(install_liveness.POOLED_BACKEND_ENV, raising=False)
     backend = _Backend(ids, result_of)
-    harness_ = _LoopHarness(monkeypatch, mcp_core._call_tool_deferrable)
+    loop_kwargs = {"offload_calls": True} if offload else None
+    harness_ = _LoopHarness(monkeypatch, mcp_core._call_tool_deferrable, loop_kwargs)
     monkeypatch.setattr(mcp_shared, "respond", backend.respond(written))
     call = _tools_call(1, "spawn_sub_agents")
     call["params"]["arguments"] = {"agents": [{"prompt": f"t{i}"} for i in range(len(ids))]}

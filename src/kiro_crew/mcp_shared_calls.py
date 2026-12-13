@@ -292,6 +292,10 @@ class OnStepPool(DeferredTool):
         if self._inner is not None:
             self._inner.on_answered(written)
 
+    def on_relayed(self, text: str) -> None:
+        if self._inner is not None:
+            self._inner.on_relayed(text)
+
     def watch(self) -> Any:
         return self._inner.watch() if self._inner is not None else None
 
