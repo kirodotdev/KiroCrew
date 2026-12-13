@@ -128,7 +128,9 @@ def test_a_batch_whose_creates_all_failed_is_removed(monkeypatch):
     gateway = _Gateway(monkeypatch)
     ids = _dispatch(gateway, 1)
     batch.store_specs(wl.conductor_dir(CONDUCTOR), "b_00000000", {}, {})
-    assert len(_files()) == 2
+    nulled = wl.conductor_dir(CONDUCTOR) / batch.BATCH_DIR / "b_00000001.json"
+    nulled.write_text(json.dumps({"session": {}, "items": None}), encoding="utf-8")
+    assert len(_files()) == 3
     _restart(gateway)
     assert [_items_of(path) for path in _files()] == [set(ids)]
 
@@ -181,3 +183,23 @@ def test_a_batch_stored_ahead_of_its_creates_is_kept(monkeypatch):
     batch.store_specs(wl.conductor_dir(CONDUCTOR), "b_0000abcd", {}, ahead)
     assert _restart(gateway) == 0
     assert [_items_of(path) for path in _files()] == [set(ahead)]
+
+
+def test_two_reads_of_one_finished_batch_remove_it_once_and_warn_of_nothing(monkeypatch, caplog):
+    """Two passes at once: the other removes the file after this one has read it."""
+    gateway = _Gateway(monkeypatch)
+    ids = _dispatch(gateway, 1)
+    _close(ids[0])
+    real = Path.read_text
+
+    def _raced(self, *a, **k):
+        text = real(self, *a, **k)
+        if self.parent.name == batch.BATCH_DIR:
+            self.unlink()  # the other pass, between this read and this unlink
+        return text
+
+    monkeypatch.setattr(Path, "read_text", _raced)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.work_dispatch_batch"):
+        assert batch.stored_specs(wl.conductor_dir(CONDUCTOR), frozenset(ids)) == {}
+    assert _files() == []
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]

@@ -291,7 +291,7 @@ def stored_specs(
         session = payload.get("session") or {}
         if set(payload.get("items") or {}) <= closed:
             try:
-                path.unlink()
+                path.unlink(missing_ok=True)  # another pass may have removed it
             except OSError:
                 logger.warning("batch dispatch: could not remove finished batch %s", path)
             continue
