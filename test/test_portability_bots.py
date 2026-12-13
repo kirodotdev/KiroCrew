@@ -569,13 +569,22 @@ class TestTemplateWarning:
         cfg.write_text(json.dumps({"agents": crews}), encoding="utf-8")
         assert pt.missing_crew_templates(cfg) == ([{"crew": "Hand", "kiro_agent": "hand-made"}], 0)
 
-    def test_the_template_refs_read_the_overlay_beside_the_config(self, tmp_path):
+    def test_the_template_refs_read_the_overlay_beside_the_config(self, tmp_path, monkeypatch):
         from kiro_crew.portability_templates import crew_template_refs
 
         cfg, overlay = tmp_path / "config.json", tmp_path / "config.local.json"
         cfg.write_text(json.dumps({"agents": {"a": {"kiro_agent": "t1"}}}))
         overlay.write_text(json.dumps({"agents": {"n": {"kiro_agent": "t9"}}}))
         assert crew_template_refs(cfg) == [("a", "t1"), ("n", "t9")]
+
+        def only_the_config(path):
+            if path != cfg:
+                raise PermissionError(path)
+            return True
+
+        with monkeypatch.context() as patch:  # an overlay that cannot be examined is none
+            patch.setattr(Path, "is_file", only_the_config)
+            assert crew_template_refs(cfg) == [("a", "t1")]
         for text, refs in (
             ('{"agents": {"a": {"kiro_agent": "t2"}}}', [("a", "t2")]),
             ('{"agent": {"default_agent": "d1"}}', [("a", "t1"), ("agent.default_agent", "d1")]),
