@@ -1023,6 +1023,64 @@ class TranscriptReadProjection:
         except (UnreadableRecord, UnicodeDecodeError, OSError):
             return None
 
+    def read_rows_window(
+        self,
+        key: str,
+        plan: Callable[[int], tuple[int, Callable[[list[dict]], bool] | None]],
+        *,
+        step: int = 256,
+    ) -> tuple[list[dict], int, int] | None:
+        """``(rows[start:end], row_count, start)``, decoding only as far as *plan* needs.
+
+        ``plan(row_count)`` returns ``(start, enough)``. With ``enough`` None every
+        row from *start* is returned, as :meth:`read_rows_from` does. Otherwise rows
+        are read *step* at a time and reading stops at the first batch after which
+        ``enough(rows)`` is true, so a long tail is not decoded for a caller that
+        uses its head. Same cache, index and ``None`` contract as
+        :meth:`read_rows_from`; the caller holds the transcript lock.
+        """
+        from kiro_crew.jsonl_util import UnreadableRecord
+
+        path = self._log._path(key)
+        try:
+            identity = self._log._cache_identity(path.stat())
+        except OSError:
+            return None
+        cached = self._log._msg_cache.get(key)
+        if cached and cached[0] == identity and cached[1] == self._log._cache_gen(key):
+            rows_all = cached[2]
+            total = len(rows_all)
+            start, enough = plan(total)
+            start = max(0, min(start, total))
+            if enough is None:
+                return list(rows_all[start:]), total, start
+            end = start
+            out: list[dict] = []
+            while end < total:
+                end = min(total, end + step)
+                out = list(rows_all[start:end])
+                if enough(out):
+                    break
+            return out, total, start
+        try:
+            index = self._row_index(key)
+            total = index.row_count
+            start, enough = plan(total)
+            start = max(0, min(start, total))
+            if enough is None:
+                return self._read_message_range(key, start, total, index), total, start
+            out = []
+            pos = start
+            while pos < total:
+                end = min(total, pos + step)
+                out.extend(self._read_message_range(key, pos, end, index))
+                pos = end
+                if enough(out):
+                    break
+            return out, total, start
+        except (UnreadableRecord, UnicodeDecodeError, OSError):
+            return None
+
     def _read_messages_chained_page_once(
         self,
         key: str,
