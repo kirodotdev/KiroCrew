@@ -245,6 +245,22 @@ async def test_a_tip_for_a_feature_with_an_open_explore_row_is_held_back() -> No
 
 
 @pytest.mark.asyncio
+async def test_the_hold_applies_on_the_no_match_path_too() -> None:
+    # Only the held tip could match; with its row open it is out, so nothing
+    # matches and the random blend runs on the pool without it.
+    cache = _cache()
+    cache.context_rules = {"schedule-repeated-work": ("not_used:schedule_create",)}
+    cache.curated = [_tip("schedule-repeated-work"), *(_tip(i) for i in _PLAIN)]
+    sig = Signals(not_used=frozenset({"schedule_create"}), open_rows=frozenset({"schedule_create"}))
+    for ratio in (1.0, 0.0):  # uniform explore pick, then the weighted pick
+        with _seeded_picks():
+            served = await _served(cache, _cfg(contextual=True, explore=ratio), sig, 40)
+        assert "schedule-repeated-work" not in served
+        assert set(served) <= set(_PLAIN)
+    assert cache.pick_by_tip and set(cache.pick_by_tip.values()) == {"rotation"}
+
+
+@pytest.mark.asyncio
 async def test_holding_back_never_removes_the_last_tip() -> None:
     cache = _cache()
     cache.curated = [_tip("schedule-repeated-work")]
@@ -287,14 +303,16 @@ async def test_a_model_written_tip_is_never_matched() -> None:
 # -- feedback and attribution -------------------------------------------------
 
 
-def _feedback(cache: TipsCache, body: dict[str, Any]) -> Any:
+async def _feedback(cache: TipsCache, body: dict[str, Any], *, contextual: bool = True) -> Any:
     class _Req:
         app = {"state": types.SimpleNamespace(_tips_cache=cache)}
 
         async def json(self) -> dict[str, Any]:
             return body
 
-    return api_tips_feedback(_Req())  # type: ignore[arg-type]
+    with patch("kiro_crew.tips.KiroCrewConfig") as mock_cfg:
+        mock_cfg.load.return_value = _cfg(contextual=contextual)
+        return await api_tips_feedback(_Req())  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
@@ -338,6 +356,19 @@ async def test_the_thinking_row_names_its_own_pick_and_counts_it(points) -> None
         {"placement": "thinking", "signal": "turn_draft", "result": "matched"},
         {"placement": "thinking", "signal": "none", "result": "no_match"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_pick_sent_with_the_setting_off_reads_other(points) -> None:
+    cache = _cache()
+    await _feedback(
+        cache, {"id": "e03-steer-or-queue", "action": "shown", "pick": "context"}, contextual=False
+    )
+    await _feedback(
+        cache, {"id": "e07-side-chat", "action": "shown", "pick": "rotation"}, contextual=False
+    )
+    assert [a["pick"] for n, a in points if n == "kirocrew.tips.feedback"] == ["other", "other"]
+    assert not [p for p in points if p[0] == "kirocrew.tips.context_pick"]
 
 
 @pytest.mark.asyncio

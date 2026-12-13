@@ -1656,11 +1656,19 @@ async def api_tips_feedback(request: web.Request) -> web.Response:
 
     now = time.time()
 
+    # A pick only counts with the setting on; with it off the browser sends none,
+    # so one that arrives anyway reads ``other``. The config is read only then.
+    client_pick = body.get("pick")
+    if client_pick in ("context", "rotation"):
+        cfg = await asyncio.get_running_loop().run_in_executor(None, KiroCrewConfig.load)
+        if cfg.dashboard.tips_contextual is not True:
+            client_pick = None
+
     async with cache._lock:
         # Labelled BEFORE the action mutates state: "shown" and "ack" clear the
         # offered tip, which is one of the places the doc is read from.
         tip_source, tip_doc = tip_metric_labels(cache, st, tip_id)
-        tip_pick = tip_metric_pick(cache, tip_source, tip_id, body.get("pick"))
+        tip_pick = tip_metric_pick(cache, tip_source, tip_id, client_pick)
         # An exploratory dismissal that could not be saved is taken back out,
         # so the route never serves state the file does not hold.
         unsaved_dismissal: str | None = None
