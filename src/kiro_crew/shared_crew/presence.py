@@ -19,7 +19,9 @@ asks to wait for drafts reads it (:meth:`PresenceRegistry.draft_open_seconds`).
 
 A page can also keep drafts for sessions it is not showing, several per
 connection (:meth:`PresenceRegistry.keep_draft`). A kept draft has no idle lapse:
-it counts until the page clears it or the connection goes.
+it counts until the page clears it, the connection goes, or
+:data:`KEPT_DRAFT_MAX_SECONDS` pass since its last ``open`` report, so a page that
+never clears one cannot hold app sends forever.
 """
 
 from __future__ import annotations
@@ -49,6 +51,8 @@ MAX_SESSION_KEY_LEN = 256
 DRAFT_IDLE_SECONDS = 60
 #: Most sessions one connection may keep a draft in.
 MAX_KEPT_DRAFTS = 64
+#: Seconds after its last ``open`` report that a kept draft stops counting.
+KEPT_DRAFT_MAX_SECONDS = 4 * 60 * 60
 
 _ACTIVITY_RANK = {Activity.IDLE: 0, Activity.VIEWING: 1, Activity.TYPING: 2}
 
@@ -77,7 +81,8 @@ class _Connection:
 @dataclass
 class _Kept:
     principal: Principal
-    sessions: set[str] = field(default_factory=set)
+    #: Session key to the monotonic time of its last ``open`` report.
+    sessions: dict[str, float] = field(default_factory=dict)
 
 
 def _ends_typing(prior: _Connection, session_key: str, activity: Activity) -> bool:
@@ -240,7 +245,8 @@ class PresenceRegistry:
     ) -> ReportResult:
         """Hold (*is_open*) or clear *conn_id*'s kept draft in *session_key*.
 
-        Clearing always applies. A connection keeps drafts in at most
+        Clearing always applies, and holding again restarts the
+        :data:`KEPT_DRAFT_MAX_SECONDS` window. A connection keeps drafts in at most
         :data:`MAX_KEPT_DRAFTS` sessions, and a new connection is refused once
         :data:`MAX_TRACKED_CONNECTIONS` keep any.
         """
@@ -250,7 +256,7 @@ class PresenceRegistry:
             kept = self._kept.get(conn_id)
             if not is_open:
                 if kept is not None:
-                    kept.sessions.discard(session_key)
+                    kept.sessions.pop(session_key, None)
                     if not kept.sessions:
                         del self._kept[conn_id]
                 return ReportResult(True)
@@ -260,30 +266,31 @@ class PresenceRegistry:
                 kept = self._kept[conn_id] = _Kept(principal)
             elif session_key not in kept.sessions and len(kept.sessions) >= MAX_KEPT_DRAFTS:
                 return ReportResult(False, reason=REFUSED_FULL)
-            kept.sessions.add(session_key)
+            kept.sessions[session_key] = self._clock()
             return ReportResult(True)
 
     def draft_open_seconds(self, session_key: str) -> float:
         """Seconds until the newest open draft in *session_key* lapses, or 0 for none.
 
         Only a person's connection counts (``typing_lease.can_hold``). A kept
-        draft never lapses on its own, so it reads as one renewed just now.
+        draft inside its :data:`KEPT_DRAFT_MAX_SECONDS` window reads as one renewed
+        just now, never longer than that window has left.
         """
         with self._lock:
             now = self._clock()
-            if any(
-                session_key in k.sessions and typing_lease.can_hold(k.principal)
-                for k in self._kept.values()
-            ):
-                return float(self._ttl)
             left = [
+                min(self._ttl, KEPT_DRAFT_MAX_SECONDS - (now - k.sessions[session_key]))
+                for k in self._kept.values()
+                if session_key in k.sessions and typing_lease.can_hold(k.principal)
+            ]
+            left += [
                 min(self._ttl - (now - c.refreshed), DRAFT_IDLE_SECONDS - (now - c.typed))
                 for c in self._conns.values()
                 if c.session_key == session_key
                 and c.draft_open
                 and typing_lease.can_hold(c.principal)
             ]
-            return max([0.0, *left])
+            return float(max([0.0, *left]))
 
     def disconnect(self, conn_id: str) -> tuple[str, ...]:
         """Drop a closed connection; return the sessions whose presence changed."""

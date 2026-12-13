@@ -1537,12 +1537,15 @@ useEffect(() => {
 - Call it from an effect or an event handler, never while rendering: a render that
   never commits would leave its hold with nothing to clear it.
 - A session you report open stays open, with no idle lapse, until you report it
-  `false`, the component that called the hook unmounts, or the tab's connection to the
-  Gateway closes. A reconnect reports it again.
-- Report `false` as soon as the person sends that reply or discards it. The Gateway
-  sets no time limit on a kept draft, so until you do, every `hold_for_draft` send to
-  that session, from any app, gets the 409. A sender should bound its retries and give
-  up or tell the person after a few.
+  `false`, the component that called the hook unmounts, the tab's connection to the
+  Gateway closes, or 4 hours pass since the tab last sent it open. A reconnect reports
+  it again and starts a new 4 hours.
+- Report `false` as soon as the person sends that reply or discards it. Until you do,
+  for up to those 4 hours, every `hold_for_draft` send to that session, from any app,
+  gets the 409. A sender should bound its retries and give up or tell the person after
+  a few.
+- To hold one draft past 4 hours, report it `false` and then `true` again. Reporting
+  `true` again while it is still held sends nothing to the Gateway.
 - You may hold several sessions at once, up to 64 per tab. A session the Gateway does
   not have open holds nothing until it opens.
 - When the Gateway is full it does not hold a session you report open, and
