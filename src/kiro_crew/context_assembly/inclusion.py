@@ -391,6 +391,23 @@ def steering_resources_part(
     from kiro_crew.agent_files import is_kirocrew_default_agent
     from kiro_crew.steering_off import honoured_for as steering_off_honoured
 
+    # A Claude session that leaves the project (or local) setting source out does not
+    # load the project's CLAUDE.md (or CLAUDE.local.md) itself, so this load carries it.
+    memory: dict[str, Any] = {
+        "claude_memory": _agent_spec.crew_loads_claude_memory(
+            provider_type, project, loads_project_memory=loads_project_memory
+        ),
+        "claude_local_memory": _agent_spec.crew_loads_claude_local_memory(provider_type, project),
+    }
+    if (
+        (essentials or (agent and not is_kirocrew_default_agent(agent)))
+        and ctx.acp_driver.crew_loads_spec_steering(provider_type)
+        and _group_included(context_groups, CONTEXT_GROUP_PROJECT)
+        and any(memory.values())
+    ):
+        # A member or named-agent session carries its own steering, but still needs
+        # those memory files, which Claude Code would otherwise load.
+        return ctx._load_steering_resources(project, claude_memory_only=True, **memory)
     if essentials or not ctx.acp_driver.crew_loads_spec_steering(provider_type):
         return ""
     if agent and not is_kirocrew_default_agent(agent):
@@ -400,8 +417,9 @@ def steering_resources_part(
     reads_agents_md = _agent_spec.harness_reads_agents_md(
         provider_type, project, loads_project_memory=loads_project_memory
     )
+    extra: dict[str, Any] = {k: v for k, v in memory.items() if v}
     if steering_off and steering_off_honoured(provider_type):
         return ctx._load_steering_resources(
-            project, steering_off, harness_reads_agents_md=reads_agents_md
+            project, steering_off, harness_reads_agents_md=reads_agents_md, **extra
         )
-    return ctx._load_steering_resources(project, harness_reads_agents_md=reads_agents_md)
+    return ctx._load_steering_resources(project, harness_reads_agents_md=reads_agents_md, **extra)

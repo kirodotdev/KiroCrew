@@ -104,6 +104,16 @@ def steering_target_refusal(resolved: Path, base: Path | None = None) -> str | N
 #: there (:func:`harness_reads_agents_md`).
 _PROJECT_DEFAULT_RESOURCES = ("file://.kiro/steering/**/*.md", "file://AGENTS.md")
 
+#: The project's own Claude Code memory files. Claude Code loads them only with the
+#: ``project`` setting source, so a Claude session that leaves that source out (its
+#: folder's settings files are held, or excluded) gets them from this load instead.
+#: shortcut: their ``@`` imports are not expanded; expand them if a held repo needs it.
+_CLAUDE_MEMORY_NAMES = ("CLAUDE.md", ".claude/CLAUDE.md")
+_CLAUDE_MEMORY_RESOURCES = tuple(f"file://{name}" for name in _CLAUDE_MEMORY_NAMES)
+#: The owner's own ``CLAUDE.local.md``, which Claude Code loads with the ``local``
+#: setting source instead: carried only while that source is left out.
+_CLAUDE_LOCAL_MEMORY_RESOURCE = "file://CLAUDE.local.md"
+
 
 #: The global half: the operator's steering under the host ``~/.kiro``. It stays
 #: there under a relocated ``KIRO_HOME`` because the folder-steering dedup
@@ -155,11 +165,80 @@ def harness_reads_agents_md(
     return claude_memory_imports_agents_md(project)
 
 
+def _parent_claude_memory(project_root: Path | None) -> list[str]:
+    """``file://`` entries for the ``CLAUDE.md`` files of each folder above *project_root*,
+    up to and including its repository root (the nearest folder with a ``.git`` entry).
+
+    Claude Code loads those parent files with the ``project`` setting source too. Outside
+    a repository, and at the home folder, none are added.
+    shortcut: folders above the repository root are not walked; add them if a held
+    session ever needs a parent outside its repository.
+    """
+    if project_root is None:
+        return []
+    import glob
+
+    try:
+        start = project_root.resolve()
+        home = Path.home().resolve()
+        parents = list(start.parents)
+        # Never at or above home: its .claude is the user tier, already loaded.
+        if home in parents:
+            parents = parents[: parents.index(home)]
+        root = next((p for p in parents if (p / ".git").exists()), None)
+    except (OSError, RuntimeError):
+        return []
+    if root is None or (start / ".git").exists():
+        return []
+    entries: list[str] = []
+    for folder in parents[: parents.index(root) + 1]:
+        anchor = glob.escape(folder.as_posix())
+        entries += [f"file://{anchor}/{name}" for name in _CLAUDE_MEMORY_NAMES]
+    return entries
+
+
+def crew_loads_claude_memory(
+    provider_type: str | None, project: str | None, *, loads_project_memory: bool
+) -> bool:
+    """Whether the steering load carries the project's ``CLAUDE.md`` files.
+
+    True on a Claude Code session with a project whose envelope left the ``project``
+    setting source out (*loads_project_memory* False), so Claude Code does not read them.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    return bool(project) and not loads_project_memory and ctx.is_claude_code(provider_type)
+
+
+def crew_loads_claude_local_memory(provider_type: str | None, project: str | None) -> bool:
+    """Whether the steering load carries the project's ``CLAUDE.local.md``.
+
+    True on a Claude Code session whose folder's ``settings.local.json`` is held, so
+    the ``local`` setting source is left out and Claude Code does not read it.
+    shortcut: read from the folder (``folder_hold``), not the session's own envelope;
+    a session that excludes every tier for the owner's own local file does not get it.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if not project or not ctx.is_claude_code(provider_type):
+        return False
+    try:
+        from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
+
+        return "local" in folder_hold(project).tiers
+    except Exception:  # noqa: BLE001 - a steering read must never fail a turn
+        logger.debug("could not check the folder's local Claude settings", exc_info=True)
+        return False
+
+
 def _load_steering_resources(
     project: str | None = None,
     excluded: Collection[str] = frozenset(),
     *,
     harness_reads_agents_md: bool = False,
+    claude_memory: bool = False,
+    claude_memory_only: bool = False,
+    claude_local_memory: bool = False,
 ) -> str:
     """The steering text :func:`steering_resource_documents` keeps, joined.
 
@@ -173,7 +252,11 @@ def _load_steering_resources(
     parts = [
         body
         for _path, resolved, body in steering_resource_documents(
-            project, harness_reads_agents_md=harness_reads_agents_md
+            project,
+            harness_reads_agents_md=harness_reads_agents_md,
+            claude_memory=claude_memory,
+            claude_memory_only=claude_memory_only,
+            claude_local_memory=claude_local_memory,
         )
         if body is not None and str(resolved) not in off
     ]
@@ -185,7 +268,12 @@ def _load_steering_resources(
 
 
 def steering_resource_documents(
-    project: str | None = None, *, harness_reads_agents_md: bool = False
+    project: str | None = None,
+    *,
+    harness_reads_agents_md: bool = False,
+    claude_memory: bool = False,
+    claude_memory_only: bool = False,
+    claude_local_memory: bool = False,
 ) -> list[tuple[Path, Path, str | None]]:
     r"""``(path, resolved, body)`` for each document the steering load admits.
 
@@ -201,6 +289,12 @@ def steering_resource_documents(
     (:func:`harness_reads_agents_md`). The load then leaves that file out, whether the
     default or the spec's own entry names it, because the harness reads it
     whatever the spec lists, and a second copy only doubles its tokens.
+
+    *claude_memory* adds the project's ``CLAUDE.md`` files
+    (:data:`_CLAUDE_MEMORY_RESOURCES`), for a Claude session that does not load them
+    itself, through the same admission gate. *claude_memory_only* loads those files
+    alone, for a member or named-agent session whose own steering arrives elsewhere.
+    *claude_local_memory* adds ``CLAUDE.local.md`` (:func:`crew_loads_claude_local_memory`).
 
     Loads steering files from the agent config's resources array.
 
@@ -218,11 +312,26 @@ def steering_resource_documents(
     only itself.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
-    from kiro_crew.file_uri import file_uri_path_text
-    from kiro_crew.folder_steering import every_session_body
     from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
     try:
+        project_root = Path(project).expanduser() if project else None
+        local_memory = (
+            (_CLAUDE_LOCAL_MEMORY_RESOURCE,)
+            if claude_local_memory and project_root is not None
+            else ()
+        )
+        if claude_memory_only:
+            # A member or named-agent session: its own steering arrives elsewhere,
+            # and only the project's Claude memory files need this load.
+            resources = [
+                *(_CLAUDE_MEMORY_RESOURCES if claude_memory and project_root is not None else ()),
+                *(_parent_claude_memory(project_root) if claude_memory else ()),
+                *local_memory,
+            ]
+            return _admitted_documents(
+                resources, project_root, set(), linked_anywhere=frozenset(resources)
+            )
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"
         if not cfg_path.exists():
             return []
@@ -245,11 +354,16 @@ def steering_resource_documents(
         if cfg is None:
             return []
         declared = cfg.get("resources", [])
-        project_root = Path(project).expanduser() if project else None
+        memory = [
+            *(_CLAUDE_MEMORY_RESOURCES if claude_memory and project_root is not None else ()),
+            *(_parent_claude_memory(project_root) if claude_memory else ()),
+            *local_memory,
+        ]
         resources = [
             *(declared if isinstance(declared, list) else []),
             _GLOBAL_DEFAULT_RESOURCE,
             *(_PROJECT_DEFAULT_RESOURCES if project_root is not None else ()),
+            *memory,
         ]
         # Matched by resolved path, as the de-duplication below is: an entry
         # that reaches the same file another way is the same file. Folded like
@@ -263,8 +377,32 @@ def steering_resource_documents(
     except Exception as exc:
         logger.debug("steering load failed: %s", type(exc).__name__)
         return []
+    return _admitted_documents(
+        resources, project_root, set(read_by_harness), linked_anywhere=frozenset(memory)
+    )
+
+
+def _admitted_documents(
+    resources: list[Any],
+    project_root: Path | None,
+    seen: set[Path],
+    *,
+    linked_anywhere: frozenset[str] = frozenset(),
+) -> list[tuple[Path, Path, str | None]]:
+    """``(path, resolved, body)`` for each ``file://`` *resources* hit the gate admits.
+
+    *seen* holds resolved paths already read (or read by the harness), skipped here.
+    *linked_anywhere* are the Claude memory entries this load adds for a held session:
+    Claude Code follows their links wherever they lead (a dotfiles ``CLAUDE.md``, a
+    monorepo sibling's), so their target is checked for being a markdown file and not
+    a sensitive path, never for staying under its glob anchor.
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.file_uri import file_uri_path_text
+    from kiro_crew.folder_steering import every_session_body
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
     documents: list[tuple[Path, Path, str | None]] = []
-    seen: set[Path] = set(read_by_harness)
     for res in resources:
         if not isinstance(res, str) or not res.startswith("file://"):
             continue
@@ -283,7 +421,12 @@ def steering_resource_documents(
                 plain = strip_extended_length_prefix(resolved)
                 if plain in seen:
                     continue
-                refusal = steering_target_refusal(resolved, base=anchor)
+                base = Path(resolved.anchor) if res in linked_anywhere else anchor
+                refusal = steering_target_refusal(resolved, base=base)
+                if refusal is None and res in linked_anywhere and resolved.suffix != ".md":
+                    # A memory link is followed wherever it leads, but only to a
+                    # markdown file: never to /proc/self/environ or any other file.
+                    refusal = "not_markdown"
                 if refusal is not None:
                     logger.debug("steering document not admitted: reason=%s", refusal)
                     continue
