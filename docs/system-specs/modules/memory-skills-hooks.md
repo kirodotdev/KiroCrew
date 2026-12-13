@@ -6732,10 +6732,13 @@ foreign directive could otherwise delete a lesson already in the store).
 **What a write compares against.** Not every stored lesson. `lesson_candidates` keeps a
 resident index (per lesson: lowercased rule text, keyword set, a 256-bit random-hyperplane
 sketch of the stored vector) and nominates the in-scope keys that could trip a branch: rows
-whose text contains the rule or is contained in it, rows reaching the 50% keyword rule, and
+whose text contains the rule or is contained in it, rows reaching the 50% keyword rule, and,
+on a V1 store (a V2 write supersedes nothing by cosine, so its vector nominates no row),
 the 64 rows with the nearest sketch within 72 bits (a row at 0.85 cosine sits near 45 bits,
 sd 6), plus every row within that cut that outranks the write, so no row that can veto it
-falls outside the cap. `write_lesson` re-reads those rows from the table and runs the branches above on them,
+falls outside the cap, and every other row within that cut whose stored vector, read from the
+table, is above 0.85 cosine, so a crowd of rows the scan leaves alone cannot push a
+near-duplicate out of the set. `write_lesson` re-reads those rows from the table and runs the branches above on them,
 so a stale index entry can cost a missed candidate and never a wrong supersede. A row with no
 stored vector is never a cosine candidate: the write embeds only its own rule, and the backfill
 sweep embeds the rest. The index is built once (one full read), patched by each lesson write
