@@ -618,7 +618,10 @@ first runs the on path's refusals (the window loaded, then nothing when the slot
 or no longer reads interrupted, with no bell either), and then files one unless the
 item already holds an off report and no turn opened in the chat (a `user`, `nudge` or
 `inject` row) more than a second after that report (`_opened_since`): two restarts
-over one death file one report and wake once. A client-less death (a session start
+over one death file one report and wake once. Known limit: a restored slot holds only
+its newest rows, so when the turn after the off report outgrew that window and reported
+nothing, its opening row is not read and the restart's replay of its death files no new
+report: the bell still rings, and the board keeps the earlier summary. A client-less death (a session start
 that failed before it had a client) is left to the setup report and the inline bell
 while the switch is off, signed out too. The worker's own next report replaces it. It is not a recovery trace (no `wake_at`) and counts as no try (`tries_spent` 0).
 Turning the switch back on resumes nothing that already stopped; a later gateway

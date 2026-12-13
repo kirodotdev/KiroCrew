@@ -230,6 +230,41 @@ def test_off_a_turn_opened_before_the_report_is_the_same_death(monkeypatch) -> N
     assert len(filed) == 1
 
 
+@pytest.mark.parametrize(("steps", "reports"), [(10, 2), (600, 1)])
+def test_off_a_restart_after_a_turn_past_the_window_files_no_new_report(
+    tmp_path, monkeypatch, steps, reports
+) -> None:
+    """Known limit: a restored slot holds only its newest rows. When the turn that
+    followed the off report outgrew that window and reported nothing, its opening row
+    is not in memory, so the restart reads the death as the one already filed: the
+    bell rings, and no new report is filed."""
+    from chat_test_helpers import _make_state
+
+    from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
+
+    item_id, rec, _slot, resumed, filed, _clock = _off_worker(monkeypatch)
+    rung: list[str] = []
+    _patch_ring(monkeypatch, rung)
+    asyncio.run(rec._resume("w", "restart", ""))
+    told = wl.read_work_item(CONDUCTOR, item_id)
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    log_state = _make_state(tmp_path)
+    key = f"dashboard:{WORKER}"
+    log_state.conversation_log.append(key, "user", "do step 1 again")
+    for i in range(steps):
+        log_state.conversation_log.append(key, "assistant", f"step {i}")
+    log_state.conversation_log.append(key, "error", "died")
+    restored = _rehydrate_slot_from_history(log_state, key)
+    assert restored is not None
+    rec.state._slots["w"] = restored
+    monkeypatch.setattr(wr, "_session_key", lambda _s: WORKER)
+    asyncio.run(wr._Recovery(rec.state)._resume("w", "restart", ""))
+    got = wl.read_work_item(CONDUCTOR, item_id)
+    assert len(rung) == 2 and len(filed) == reports and resumed == []
+    if reports == 1:
+        assert (got.status, got.summary) == (told.status, told.summary)
+
+
 def test_a_sign_in_wait_keeps_its_60_s_poll(monkeypatch) -> None:
     """The sign-in wait polls every 60 s, as on the trunk."""
     monkeypatch.setattr(wr, "_track", lambda *_a: None)
