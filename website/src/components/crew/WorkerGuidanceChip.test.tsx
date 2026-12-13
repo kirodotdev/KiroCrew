@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 // Defaults live on the mocks, so vi.resetAllMocks() in beforeEach restores them
@@ -173,7 +173,7 @@ describe('WorkerGuidanceChip', () => {
     expect(chip).toHaveTextContent('Worker guidance · 0')
     fireEvent.click(chip)
     await screen.findByRole('checkbox', { name: 'test-writer' })
-    const fallback = screen.getByRole('combobox', { name: 'When the conductor names none, use' })
+    const fallback = screen.getByRole('combobox', { name: 'Default for tasks with none picked' })
     expect(fallback).toBeDisabled()
     expect(screen.getByRole('dialog')).toHaveAccessibleName('Worker guidance for this chat only')
     expect(screen.getByText("None yet. Add conductor.md under ~/.kiro/crew/ or the workspace's .kiro/crew/.")).toBeInTheDocument()
@@ -197,12 +197,20 @@ describe('WorkerGuidanceChip', () => {
     await waitFor(() => expect(setWorkerGuidance).toHaveBeenCalledWith('chat-1', ['test-writer'], ''))
   })
 
-  it('says workspace steering applies too and opens this chat\'s steering list', async () => {
+  it('gives workspace steering its own section and opens this chat\'s steering list', async () => {
     flags.add(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
     const onOpenSteering = vi.fn()
     mount(<WorkerGuidanceChip conductor="chat-1" onOpenSteering={onOpenSteering} />)
     fireEvent.click(await screen.findByTestId('worker-guidance-chip'))
-    expect(await screen.findByTestId('worker-guidance-steering')).toHaveTextContent('Workspace steering also applies to this chat.')
+    const section = await screen.findByTestId('worker-guidance-steering')
+    expect(within(section).getByText('Workspace steering')).toBeInTheDocument()
+    expect(section).toHaveTextContent('Steering files also apply to this chat.')
+    // Its own block, not a line under Conductor rules.
+    expect(screen.getByText('Conductor rules').parentElement).not.toContainElement(section)
+    // The closing note sits apart, after every section.
+    const note = screen.getByTestId('worker-guidance-edit-note')
+    expect(note).toHaveTextContent('Edit the guidance files and conductor.md by hand.')
+    expect(section.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'See steering in this chat' }))
     expect(onOpenSteering).toHaveBeenCalledTimes(1)
     await waitFor(() => expect(screen.queryByTestId('worker-guidance-popover')).toBeNull())
@@ -212,7 +220,7 @@ describe('WorkerGuidanceChip', () => {
     flags.add(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
     mount(<WorkerGuidanceChip conductor="chat-1" />)
     fireEvent.click(await screen.findByTestId('worker-guidance-chip'))
-    expect(await screen.findByTestId('worker-guidance-steering')).toHaveTextContent('Workspace steering also applies to this chat.')
+    expect(await screen.findByTestId('worker-guidance-steering')).toHaveTextContent('Steering files also apply to this chat.')
     expect(screen.queryByTestId('worker-guidance-open-steering')).toBeNull()
   })
 })
