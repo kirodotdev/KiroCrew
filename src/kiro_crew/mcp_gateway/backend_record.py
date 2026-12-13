@@ -28,7 +28,8 @@ checks the name's shape only, and a chat's sandbox can write this file: a
 rewritten row can name any same-user copy-shaped unit, which a same-user process
 can already stop, and whose processes it can already signal, itself. The record is also written as soon as a copy
 starts (:func:`publish`), not only on the heartbeat, so a gatewayd that dies
-within a minute of a copy's start still leaves its unit on disk. Known limit: a
+within a minute of a copy's start still leaves its unit on disk; a copy whose
+write failed is not started. Known limit: a
 unit whose stop fails at a reap is logged by name at warning and not tried
 again (the record is removed), and a live gatewayd does not retry a failed stop
 either; the unit is only written on, for a later gatewayd's boot reap.
@@ -203,20 +204,27 @@ def set_target(path: Optional[Path], pool: Any) -> None:
         _TARGET.update(path=path, pool=pool)
 
 
-async def publish() -> None:
-    """Write this daemon's record now: its live backends and its copies' scope units."""
+async def publish() -> bool:
+    """Write this daemon's record now: its live backends and its copies' scope units.
+
+    ``False`` when the write failed, so the old record stands; ``True`` once it is
+    on disk, or with no target, where this daemon keeps no record.
+    """
     global _PUBLISH_LOCK
     path, pool = _TARGET.get("path"), _TARGET.get("pool")
     if path is None or pool is None:
-        return
+        return True
     from kiro_crew.mcp_gateway import per_chat_copy
 
     if _PUBLISH_LOCK is None:
         _PUBLISH_LOCK = asyncio.Lock()
     async with _PUBLISH_LOCK:
         record = render(pool.live_backend_identities(), per_chat_copy.live_scopes())
-        with contextlib.suppress(OSError):
+        try:
             await asyncio.to_thread(write, path, record)
+        except OSError:
+            return False
+    return True
 
 
 def parse(raw: str) -> list[tuple[int, Optional[str]]]:

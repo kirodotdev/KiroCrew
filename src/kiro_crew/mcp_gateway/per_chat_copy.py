@@ -435,7 +435,9 @@ async def spawn_copy(
             from kiro_crew.mcp_gateway import backend_record
 
             _LIVE_SCOPES[unit] = (0, None)
-            await backend_record.publish()
+            if not await backend_record.publish():
+                # Unrecorded, a gatewayd that died would leave the scope to nobody.
+                raise RuntimeError("per-chat copy not started: its scope unit was not recorded")
         process = await create_subprocess_limited(
             *argv,
             profile=launch.rlimit_profile,
