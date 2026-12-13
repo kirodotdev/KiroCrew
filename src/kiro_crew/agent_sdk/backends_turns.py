@@ -516,14 +516,16 @@ ACP_BACKENDS_SENT_IMAGE_RECORD = frozenset(
 # ``acp_frames/codex/compact-live.jsonl``, and claude's standard ACP
 # ``compaction_update``).
 #
-# Its one reader is the send-once binding in ``build_message``
+# One reader is the send-once binding in ``build_message``
 # (``context_assembly.turn_message``, through ``LLMProvider.reports_compaction``):
 # in the set the reply-format rules block and the ``[RUNTIME]`` and ``[PROJECT]``
 # lines are bound as the provider's delivery envelopes, so the engine is sent
 # each once per conversation and again after a compaction; outside it, and on a
 # harness that is not known, they are sent on every message, so a compaction the
 # harness ran on its own can never leave a conversation without them
-# (harness-parity H6).
+# (harness-parity H6). Its other reader is the slim resume in the same function:
+# in the set, a resume whose caller read the re-injection mark unset re-sends no
+# lessons, owner preferences or steering, since only a compaction takes them out.
 ACP_BACKENDS_COMPACTION_REPORTED = ACP_BACKENDS_SENT_IMAGE_RECORD
 
 # How long each backend's provider keeps a conversation's prompt prefix cached
