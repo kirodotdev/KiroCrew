@@ -32,8 +32,14 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.computer_use import apps_macos, enable_state, macos_ffi, policy
-from kiro_crew.computer_use.types import AppRef, ComputerUseError, PolicyConfig
+from kiro_crew.computer_use import apps_macos, enable_state, macos_driver, macos_ffi, policy
+from kiro_crew.computer_use.types import (
+    CLICK_METHOD_SKY_CLICK,
+    AppRef,
+    ClickRequest,
+    ComputerUseError,
+    PolicyConfig,
+)
 from kiro_crew.platform_compat import IS_POSIX
 
 # The live finding, as a fixture. Both entries claim the same owner name; only the
@@ -51,10 +57,13 @@ def _win(
     owner: str,
     title: str = "",
     layer: int = 0,
+    bounds: "tuple[float, float, float, float] | None" = None,
+    alpha: "float | None" = None,
 ) -> macos_ffi.WindowInfo:
-    """Build one window-list entry."""
+    """Build one window-list entry; *bounds* and *alpha* are left out unless given."""
+    extra = {k: v for k, v in (("bounds", bounds), ("alpha", alpha)) if v is not None}
     return macos_ffi.WindowInfo(
-        window_id=window_id, pid=pid, owner_name=owner, title=title, layer=layer
+        window_id=window_id, pid=pid, owner_name=owner, title=title, layer=layer, **extra
     )
 
 
@@ -129,6 +138,116 @@ def test_list_apps_drops_every_non_zero_layer(monkeypatch: pytest.MonkeyPatch, n
     )
     apps = apps_macos.list_apps()
     assert [a.pid for a in apps] == [_REAL_SLACK_PID]
+
+
+# ── an app-modal dialog stands for its app ──
+
+_TEXTEDIT_PID = 501
+_ALERT = (560.0, 300.0, 420.0, 180.0)
+
+
+def _alert(**overrides) -> macos_ffi.WindowInfo:
+    """TextEdit's app-modal alert on the modal-panel layer: untitled, drawn, readable."""
+    fields = dict(
+        window_id=81,
+        pid=_TEXTEDIT_PID,
+        owner="TextEdit",
+        layer=macos_ffi.CG_WINDOW_LAYER_MODAL_PANEL,
+        bounds=_ALERT,
+        alpha=1.0,
+    )
+    fields.update(overrides)
+    return _win(**fields)
+
+
+def _document() -> macos_ffi.WindowInfo:
+    """The titled document window behind the alert."""
+    return _win(window_id=80, pid=_TEXTEDIT_PID, owner="TextEdit", title="Untitled")
+
+
+def test_an_app_modal_dialog_stands_for_its_app(monkeypatch: pytest.MonkeyPatch, no_identity):
+    """While the alert runs, the document takes no input: the alert is the window to walk,
+    ahead of the titled document whichever the window server lists first."""
+    for windows in ([_alert(), _document()], [_document(), _alert()]):
+        _stub_windows(monkeypatch, windows)
+        (app,) = apps_macos.list_apps()
+        assert (app.pid, app.window_id) == (_TEXTEDIT_PID, 81)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"alpha": 0.0}, id="not drawn"),
+        pytest.param({"alpha": None}, id="alpha unread"),
+        pytest.param({"bounds": None}, id="bounds unread"),
+        pytest.param({"bounds": (0.0, 0.0, 4.0, 4.0)}, id="a helper a few points across"),
+        pytest.param({"bounds": (0.0, 0.0, 420.0, 39.0)}, id="too short"),
+        pytest.param({"bounds": (0.0, 0.0, 39.0, 180.0)}, id="too narrow"),
+        pytest.param({"layer": 3}, id="a floating panel"),
+    ],
+)
+def test_only_a_drawn_readable_modal_panel_is_admitted(
+    monkeypatch: pytest.MonkeyPatch, no_identity, overrides
+):
+    _stub_windows(monkeypatch, [_alert(**overrides), _document()])
+    (app,) = apps_macos.list_apps()
+    assert app.window_id == 80
+
+
+def test_a_panel_drawn_by_another_process_is_not_admitted(
+    monkeypatch: pytest.MonkeyPatch, no_identity
+):
+    """The open and save panel service draws a sandboxed app's panel under its own pid,
+    and owns no layer-0 window, so it is neither an app nor the app's window."""
+    _stub_windows(monkeypatch, [_alert(pid=777, owner="Open and Save Panel Service"), _document()])
+    (app,) = apps_macos.list_apps()
+    assert (app.pid, app.window_id) == (_TEXTEDIT_PID, 80)
+
+
+def test_the_dashboard_floor_still_runs_over_every_window(monkeypatch: pytest.MonkeyPatch):
+    """A modal panel in front of a window hosting the dashboard does not hide that window."""
+    dashboard = _win(window_id=82, pid=99, owner="Google Chrome", title="Kiro Crew")
+    _stub_windows(monkeypatch, [_alert(pid=99, owner="Google Chrome"), dashboard])
+    monkeypatch.setattr(apps_macos, "resolve_identity", lambda pid: apps_macos.AppIdentity())
+    (app,) = apps_macos.list_apps()
+    assert policy.check_app(app, PolicyConfig()) is not None
+
+
+def test_a_point_on_a_modal_panel_is_still_not_the_apps_to_click_with_the_pointer(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Element actions reach the dialog; a ``global`` click keeps the layer-0 rule."""
+    under = _win(
+        window_id=80, pid=_TEXTEDIT_PID, owner="TextEdit", bounds=(0.0, 0.0, 1600.0, 1000.0)
+    )
+    _stub_windows(monkeypatch, [_alert(), under])
+    left, top, width, height = _ALERT
+    assert apps_macos.pid_owns_point(_TEXTEDIT_PID, left + width / 2, top + height / 2) is False
+
+
+def test_a_modal_panel_has_no_window_rect_for_a_pointer_path(monkeypatch: pytest.MonkeyPatch):
+    """``sky_click`` addresses a window by its id, and only a layer-0 one."""
+    under = _win(window_id=80, pid=_TEXTEDIT_PID, owner="TextEdit", bounds=(0.0, 0.0, 800.0, 600.0))
+    _stub_windows(monkeypatch, [_alert(), under])
+    assert apps_macos.window_bounds(81, _TEXTEDIT_PID) is None
+    assert apps_macos.window_bounds(80, _TEXTEDIT_PID) == (0.0, 0.0, 800.0, 600.0)
+
+
+def test_a_sky_click_on_a_modal_panel_sends_nothing_and_names_the_element_route(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _stub_windows(monkeypatch, [_alert(), _document()])
+    sent: list = []
+    monkeypatch.setattr(macos_driver.macos_skylight, "sky_click", lambda **kw: sent.append(kw))
+    app = AppRef(name="TextEdit", pid=_TEXTEDIT_PID, window_id=81)
+    left, top, width, height = _ALERT
+    request = ClickRequest(
+        method=CLICK_METHOD_SKY_CLICK, point=(left + width / 2, top + height / 2)
+    )
+    result = macos_driver.MacOSBackend().click(app, None, request)
+    assert result.ok is False
+    assert "Click a dialog's controls by element_index" in result.text
+    assert sent == []
 
 
 def test_list_apps_is_one_entry_per_app_keeping_the_frontmost_window(
@@ -703,9 +822,7 @@ class TestBrowserHostedDashboardIsRefused:
         The packaged app's window title is whatever page is open ("Settings"), so a
         title-only rule would have let the native app through.
         """
-        native = AppRef(
-            name="Kiro Crew", pid=1, bundle_id="dev.kiro.crew", window_title="Settings"
-        )
+        native = AppRef(name="Kiro Crew", pid=1, bundle_id="dev.kiro.crew", window_title="Settings")
         assert policy.check_app(native, PolicyConfig()) is not None
 
 

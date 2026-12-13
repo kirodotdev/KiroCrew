@@ -571,7 +571,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "text": {
                         "type": "string",
                         "maxLength": MAX_TYPE_TEXT_LEN,
-                        "description": "The literal text to type.",
+                        "description": (
+                            "The literal text to type. A newline is typed as the "
+                            "character U+000A, which each app handles its own way; "
+                            f"to press Enter, use {TOOL_PRESS_KEY} with key 'return'."
+                        ),
                     },
                     # REQUIRED, matching ``MCP_COMPUTER_SCHEMAS``. Keystrokes go
                     # only to an element KiroCrew can inspect: with no index there

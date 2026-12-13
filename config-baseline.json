@@ -2193,7 +2193,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Conductor Own-Child Sends",
-      "help": "Let the Conductor and the team lead send to and close a session they created themselves without an approval prompt, the way a Bot already does. A send or close aimed at any other session still prompts, and the child keeps its own approval mode. Turn this off to read every send before it runs.",
+      "help": "Let the Conductor and the team lead send to and close a session they created themselves without an approval prompt, the way a Bot already does. A send or close aimed at any other session still prompts, and the child keeps its own approval mode. Turn this off to read every send before it runs. Inert on the claude backend: each send, close and spec-granted tool prompts unless hooks.auto_approve_tools names it.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -12664,11 +12664,12 @@
       "sensitive": false,
       "tags": [],
       "label": "New chats start on",
-      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'trust' runs tools without asking and answers block-rule override cards, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
         "normal",
-        "trust_reads"
+        "trust_reads",
+        "trust"
       ],
       "defaultValue": "normal"
     },

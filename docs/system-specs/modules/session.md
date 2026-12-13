@@ -761,7 +761,8 @@ names the call, or a confirm list that could not be read, keeps it asking. A sen
 the target's own grants and approval mode. `session_stop`, a send or close to any
 other session, and any other call, a subagent's (a `sub_session_id` or a native KAS
 child's `native_child_call`) or one on the claude backend (whose requests do not say
-which session sent them) included, keeps asking. A `blocked`
+which session sent them) included, keeps asking; on that backend the switch has no
+effect, and its help text says so with the `hooks.auto_approve_tools` route. A `blocked`
 or `question` report on a conductor mode board counts
 once in `kirocrew.crew_mode.worker_waits`, and a close counts the run in
 `kirocrew.crew_mode.runs_finished` and `steers_per_run`
@@ -4740,6 +4741,8 @@ The reset needs the surface's own session manager and the re-run needs its own o
 | Cron, sequence step | one-shot re-run of the step |
 | Subagent completion into a parent | `_inject_with_retry`, reset and re-claim |
 | Subagent run | `_schedule_cancel_recovery(reason="session_not_found")` |
+
+On the dashboard chat, a turn whose message is a sub-agent completion the model never read (`_replay_owes_delivery`) is re-run as the completion it is, with no lost-session replay record: a newer queued message does not cancel it and runs after it (model-fallback.md, owed completions). A Stop pressed on that turn still vetoes the re-run, since the arm cannot tell a hard kill that already settled from a soft Stop. A second loss on the re-run ends on the give-up row: the re-run is the turn's one retry. Every other turn keeps the replay record.
 
 Invariant: the turn is never re-sent once a tool ran in it, since that could repeat a side effect. `stream_and_collect` tags the `AcpError` it raises with `turn_tool_activity` (`acp_error_after_tool_activity` reads it); the cron post-token CONTINUE marks any loss after its first prompt the same way. The Slack path gates on streamed output or a tool card, the channel path on tool events, and the subagent run on `tool_count`. A gated turn still resets, so the next message reconnects.
 

@@ -856,6 +856,19 @@ class TestSessionManagerPluginProbe:
         monkeypatch.setattr(engine, "_AWS_BIN_DIRS", (str(link_dir),))
         monkeypatch.setattr(github_runner, "strict_provider_bins", lambda: False)
         monkeypatch.setattr(github_runner, "agent_writable_roots", lambda: ())
+        # The check walks down from the root, and in a user namespace that maps only
+        # the caller a root-owned folder stats as another account: it would be
+        # refused before the world-writable folder is read. A folder above tmp_path
+        # is checked as its own owner's; what the test made keeps the real check.
+        above = {*tmp_path.parents, *tmp_path.resolve().parents}
+        real_check = github_runner.check_provider_path_component
+
+        def check(path, *, label, uid, strict):
+            if path in above:
+                uid = path.stat().st_uid
+            real_check(path, label=label, uid=uid, strict=strict)
+
+        monkeypatch.setattr(github_runner, "check_provider_path_component", check)
 
         message = ssm.session_manager_plugin_unavailable_message()
 

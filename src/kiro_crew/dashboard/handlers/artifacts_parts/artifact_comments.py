@@ -13,9 +13,11 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
+from kiro_crew.artifact_store.model import CommentParentNotFoundError
 from kiro_crew.artifacts import (
     ArtifactComment,
     ArtifactNotFoundError,
+    ArtifactReplacedError,
     ArtifactValidationError,
     filter_comments_for_forward,
     get_default_store,
@@ -513,7 +515,20 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
             logger.warning("reply_comment to provider failed: %s", exc)
             reply.sync_state = "push_failed"
 
-    await _run_off_loop(lambda: store.add_comment(slug, reply))
+    try:
+        # Under the store lock the reply hangs on its parent's thread root (a reply
+        # to a reply takes the root as parent), and a parent or artifact gone since
+        # the read above is refused, as the Crew API's reply does.
+        # shortcut: a provider reply pushed above stays remote-only when this write
+        # is refused; write locally before the push once the store can patch a
+        # comment's origin and sync_state.
+        await _run_off_loop(
+            lambda: store.add_comment(slug, reply, expect_created_at=art.created_at)
+        )
+    except CommentParentNotFoundError:
+        return _err("parent comment not found", status=404)
+    except (ArtifactNotFoundError, ArtifactReplacedError) as exc:
+        return _err(str(exc), status=404)
     _audit(
         tool="artifact_reply_comment",
         request=request,

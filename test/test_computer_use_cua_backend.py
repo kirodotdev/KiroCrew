@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.computer_use import desktop_session, floors, screencast, windows_desktop
+from kiro_crew.computer_use import desktop_session, effect, floors, screencast, windows_desktop
 from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime.backend import CuaBackend, is_secure_element
 from kiro_crew.computer_use.driver_runtime.pin import OS_LINUX, OS_MACOS, OS_WINDOWS
@@ -425,14 +425,24 @@ class TestActions:
         assert not drag.ok and "outside" in drag.text
         assert all(tool not in ("click", "drag") for tool, _ in fake.calls)
 
-    def test_unconfirmed_effect_is_reported_as_unverified(self) -> None:
+    @pytest.mark.parametrize("claimed", ["confirmed", "unverifiable", "suspected_noop", ""])
+    def test_the_driver_s_own_effect_claim_reads_the_default_effect_line(
+        self, claimed: str
+    ) -> None:
+        """This backend takes no readback of its own, so no claim of the driver's is
+        evidence: a ``confirmed`` reads like every other, and the old unverified suffix
+        is gone in favour of the one Effect line the service adds."""
         backend, fake = _backend()
         _read(backend)
         fake.action_reply = {
-            "structuredContent": {"effect": "unverifiable", "summary": "Clicked element [0]."}
+            "structuredContent": {"effect": claimed, "summary": "Clicked element [0]."}
         }
         result = backend.click(APP, BUTTON, ClickRequest(method="accessibility"))
-        assert result.ok and "could not confirm" in result.text
+        assert result.ok and result.effect is None
+        assert result.text == "Clicked element [0]."
+        svc = ComputerUseService(backend=backend, idx=SnapshotIndex())
+        text = svc.click(APP, BUTTON, ClickRequest(method="accessibility"))
+        assert text == f"Clicked element [0].\n{effect.line(None)}"
 
     def test_no_effect_is_not_done(self) -> None:
         backend, fake = _backend()
@@ -440,6 +450,10 @@ class TestActions:
         fake.action_reply = {"structuredContent": {"effect": "none"}}
         result = backend.set_value(APP, FIELD, "1")
         assert not result.ok and "no effect" in result.text
+        svc = ComputerUseService(backend=backend, idx=SnapshotIndex())
+        with pytest.raises(ComputerUseError) as refused:
+            svc.set_value(APP, FIELD, "1")
+        assert effect.EFFECT_PREFIX not in str(refused.value), "a refusal carries no Effect line"
 
     def test_press_key_maps_the_spec(self) -> None:
         backend, fake = _backend()

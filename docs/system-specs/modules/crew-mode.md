@@ -4258,8 +4258,10 @@ prompts read finished tasks through `goal_reminder.finished_tasks`, which lists
 the thread's own ledger through the Crew board's reader
 (`work_ledger_board.closed_items` on `session_ledger.ledger_key(slot_key)`; the
 goal reminder does not import the store itself), keeps the
-items closed (`is_terminal`) inside the window by `closed_at`, at most 30, each
-`{title, state, summary}` scrubbed; a thread with no ledger lists none, and the
+items closed (`is_terminal`) inside the window by `closed_at`, each
+`{title, state, summary}` scrubbed; the prompt lists the newest 30 and, when
+there were more, how many the Bot closed in the period; a thread with no
+ledger lists none, and the
 prompt then asks the Bot to summarise from its own work log and say so in
 the report. A record written while short-term goals existed still carries
 `short_term` and `last_crewmate_change`: `_normalize` reads past them and the
@@ -5779,7 +5781,8 @@ artifact and one integrator per output, merging two lines, reusing a finished
 worker only for the next step of its own line, the plan reviewer, the `pr_merged` bar,
 the hourly check on a quiet wake, routine incidents, reporting before a park, and
 writing every time the person reads in the zone `[CURRENT DATE]` names, since the
-`work_brief`, work-ledger, GitHub and log stamps a conductor reads are UTC) are written once,
+GitHub and CI run log stamps a conductor reads are UTC and the work-ledger stamps
+carry the gateway host's own offset, its wake times UTC) are written once,
 in `agent_parts/spec_prompts.py` `_LEDGER_CONDUCTOR_RULES`: the root charter is
 assembled from them (`_CONDUCTOR_PROMPT_SECTIONS`) and `conductor.patrol` names
 each as a placeholder (`context_assembly.member.ledger_rules_block`).
@@ -5795,6 +5798,13 @@ turn's `thread_runtime.conductor_thread_of`, passed to `build_message` as
 The shared
 `wake_check` and goal-conductor step 6 point at "your patrol-reply rule", so each
 side reads its own.
+The root charter's `first_step` rule is NOT shared either. On the first message
+of a new chat it puts the skill read, `resource_status`, `work_ledger_read` and
+the goal record in one model step, and the dispatch in a later one, after the
+host check's answer; every other turn reads the ledger before it records. It
+rests on those tools being in the root conductor's `JOB_TOOLS` row
+(`agent_sdk/tool_search.py`), where none needs a load. A Bot's tools are behind
+the loader, its single task records no goal, and its thread keeps its ledger.
 `test/test_mate_conductor_parity.py` roots at `crew_mode.crew_mode_agent()`, the
 agent conductor mode runs, checks that every shared rule is in both installed
 prompts, and compares the effective agents, not the spec
@@ -6240,6 +6250,16 @@ things here and leaves every other git step to the worker's prompt
    them; a closed one whose first line is damaged for good holds no project, since
    a resume reads the project from that line alone, and keeps nothing, while an open
    one keeps them all.
+   The sweep also reaches a worker folder outside the Bot's current workspace
+   (`_save_left_workers`, then `_remove_left_worker`): a worker that ran in
+   a workspace the Bot was later rebound away from and never moved, or one whose
+   close cleanup a crash cut short there, still has worktree facts naming that
+   workspace. A folder counts only when its transcript is listed as this Bot's
+   worker, its facts name this Bot's slug, and the folder is the very one that
+   workspace lays out for this Bot's worker; it gets the close's move first and the
+   same removal (any branch, only what `is_provably_disposable` clears). An open
+   session, an unmovable project, an unreadable transcript, an incomplete listing
+   or the CLI's delete keeps it, and a workspace gone from disk is skipped.
    Only the transcripts the session listing marks as a worker of this Bot are read:
    the worker agent, created by this Bot's thread or by a key that names no Bot's
    thread, or one with no agent, whose first line may be unreadable. The CLI's delete, which has no slot map, reads the transcripts from disk

@@ -32,7 +32,7 @@ from kiro_crew.testing.fake_computer_use import FakeComputerUseBackend
 
 # The service caches each walk under the caller's session; the parts are read back from it.
 _SESSION = "dashboard:main"
-_ADDED = "the size main rendered when this pin was added"
+_EFFECT_LINE = "the action result gained its one Effect line, about 90 characters"
 _PLACEHOLDER = "<one line: why this size changed>"
 
 
@@ -52,16 +52,16 @@ class Pin(NamedTuple):
 
 # One row per modeled window. Update a row in the diff that moves it, and say why.
 PINS: dict[str, Pin] = {
-    "mac-textedit": Pin(3488, 2964, 791, 277, 134, _ADDED),
-    "mac-calculator": Pin(2191, 1527, 496, 262, 50, _ADDED),
-    "mac-settings": Pin(9393, 9531, 3454, 452, 1308, _ADDED),
-    "win-notepad": Pin(2542, 2039, 578, 173, 196, _ADDED),
-    "win-calculator": Pin(3448, 2800, 906, 304, 246, _ADDED),
-    "win-settings": Pin(4015, 3355, 1038, 322, 370, _ADDED),
-    "web-508-r42": Pin(23653, 23017, 10499, 30, 4378, _ADDED),
-    "web-508-r86": Pin(45118, 44491, 11133, 16941, 4888, _ADDED),
-    "web-1200-r42": Pin(54861, 54726, 25282, 30, 10418, _ADDED),
-    "web-1200-r86": Pin(105869, 105743, 26801, 40165, 11630, _ADDED),
+    "mac-textedit": Pin(3488, 3054, 791, 277, 134, _EFFECT_LINE),
+    "mac-calculator": Pin(2191, 1617, 496, 262, 50, _EFFECT_LINE),
+    "mac-settings": Pin(9393, 9621, 3454, 452, 1308, _EFFECT_LINE),
+    "win-notepad": Pin(2542, 2129, 578, 173, 196, _EFFECT_LINE),
+    "win-calculator": Pin(3448, 2890, 906, 304, 246, _EFFECT_LINE),
+    "win-settings": Pin(4015, 3445, 1038, 322, 370, _EFFECT_LINE),
+    "web-508-r42": Pin(23653, 23107, 10499, 30, 4378, _EFFECT_LINE),
+    "web-508-r86": Pin(45118, 44581, 11133, 16941, 4888, _EFFECT_LINE),
+    "web-1200-r42": Pin(54861, 54816, 25282, 30, 10418, _EFFECT_LINE),
+    "web-1200-r86": Pin(105869, 105833, 26801, 40165, 11630, _EFFECT_LINE),
 }
 
 

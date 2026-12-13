@@ -121,6 +121,7 @@ _DOCUMENTED = [
     ("windows_ffi_com", "S_OK", 0),
     ("windows_ffi_com", "E_ACCESSDENIED", 0x80070005 - _SIGNED),
     ("windows_ffi_com", "UIA_E_ELEMENTNOTENABLED", 0x80040200 - _SIGNED),
+    ("windows_ffi_com", "UIA_E_TIMEOUT", 0x80131505 - _SIGNED),
     ("windows_ffi_com", "RPC_E_CHANGED_MODE", 0x80010106),
     ("windows_ffi_com", "COINIT_MULTITHREADED", 0),
     ("windows_ffi_com", "CLSCTX_INPROC_SERVER", 1),
@@ -142,12 +143,26 @@ _DOCUMENTED = [
     ("windows_ffi_com", "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2", -4),
     ("windows_ffi_com", "GA_ROOT", 2),
     ("windows_ffi_com", "PROCESS_QUERY_LIMITED_INFORMATION", 0x1000),
+    ("windows_ffi_com", "CLSID_CUIAutomation8_STR", "{e22ad333-b25f-460c-83d0-0581107395c9}"),
+    ("windows_ffi_com", "IID_IUIAutomation2_STR", "{34723aff-0c9d-49d0-9896-7ab52df8cd8a}"),
     ("windows_ffi_com", "CLSID_CUIAutomation_STR", "{ff48dba4-60ef-4201-aa87-54103eef594e}"),
     ("windows_ffi_com", "IID_IUIAutomation_STR", "{30cbe57d-d9d0-452a-ab13-7ac5ac4825ee}"),
+    # The client's two timeouts are this package's own choice, pinned here so a change
+    # to either is a reviewed one.
+    ("windows_ffi_com", "UIA_CONNECTION_TIMEOUT_MS", 2000),
+    ("windows_ffi_com", "UIA_TRANSACTION_TIMEOUT_MS", 5000),
     ("windows_ffi_window", "MONITOR_DEFAULTTONEAREST", 2),
     ("windows_ffi_window", "MDT_EFFECTIVE_DPI", 0),
     ("windows_ffi_window", "DWMWA_CLOAKED", 14),
+    ("windows_ffi_window", "GWL_EXSTYLE", -20),
+    ("windows_ffi_window", "WS_EX_LAYERED", 0x00080000),
     ("windows_ffi_window", "ERROR_INSUFFICIENT_BUFFER", 122),
+    ("windows_ffi_window", "WM_NULL", 0x0000),
+    ("windows_ffi_window", "SMTO_BLOCK", 0x0001),
+    ("windows_ffi_window", "SMTO_ABORTIFHUNG", 0x0002),
+    ("windows_ffi_window", "ERROR_TIMEOUT", 1460),
+    # The probe's bound is the client's connection timeout, pinned for the same reason.
+    ("windows_ffi_window", "RESPONSE_PROBE_MS", 2000),
     # The retry size is the longest path Windows allows, 32,767 characters and the
     # terminator. The first read's size is this package's own choice, pinned here so a
     # change to it is a reviewed one.

@@ -62,6 +62,8 @@ from kiro_crew.computer_use.types import (
     LAUNCH_RESULT_NO_WINDOW,
     PERMISSION_GRANTED,
     PLATFORM_FAKE,
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
     SECURE_SUBROLE,
     TOOL_GET_STATE,
@@ -72,6 +74,7 @@ from kiro_crew.computer_use.types import (
     ClickRequest,
     DragRequest,
     DriverResult,
+    EffectFact,
     ElementRec,
     LaunchIdentity,
     PermissionProbe,
@@ -686,7 +689,16 @@ class FakeComputerUseBackend(ComputerUseBackend):
         # the new value — the behavior a real AXValue write has, and what makes
         # a read-back assertion meaningful.
         self._restage_value(app, rec, value)
-        return DriverResult(ok=True, text=f"set element {rec.index}", app=app)
+        # Then read the element back from the model, as a native driver reads the
+        # control it wrote, so the confirmed path runs end to end. Every other verb
+        # here reads nothing back and so reports no fact.
+        root = self.trees.get(app.key)
+        read = None if root is None else _value_at(root, rec.index)
+        fact = None
+        if read is not None:
+            readback = READBACK_MATCHED if read == value else READBACK_INCONCLUSIVE
+            fact = EffectFact(readback=readback, same_handle=True)
+        return DriverResult(ok=True, text=f"set element {rec.index}", app=app, effect=fact)
 
     def scroll(
         self,
@@ -832,6 +844,22 @@ def _walk(
         for child in reversed(node.children):
             stack.append((child, depth + 1))
     return tuple(records), truncated, depth_truncated
+
+
+def _value_at(root: FakeNode, target: int) -> "str | None":
+    """The value of the *target*-th node of *root*, numbered as :func:`_walk` numbers it.
+
+    ``None`` when the tree has no such node.
+    """
+    stack = [root]
+    position = 0
+    while stack:
+        node = stack.pop()
+        if position == target:
+            return node.value
+        position += 1
+        stack.extend(reversed(node.children))
+    return None
 
 
 def _rewrite_nth(root: FakeNode, target: int, fn: Any) -> FakeNode:

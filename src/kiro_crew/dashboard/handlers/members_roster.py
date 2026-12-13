@@ -832,6 +832,10 @@ async def _build_roster(state: DashboardState | None) -> BoardAnswer:
                     )
                     out[slug] = {"asOfSeq": _SEQ_UNATTRIBUTABLE, "values": {}}
                     continue
+                # This row is the only one on the slug, so it names the owner a
+                # placeholder header cannot: scope the activity view to it.
+                if logged_name == slug:
+                    svc.adopt_roster_name(slug, row["name"])
                 snap = svc.snapshot(slug)
                 agent_cfg = agent_cfgs.get(row["name"])
                 appended = False
