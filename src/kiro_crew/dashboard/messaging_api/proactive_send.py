@@ -40,6 +40,7 @@ if TYPE_CHECKING:
         _cron_job_for,
         _deliver_channel_dm,
         _deliver_to_channel,
+        _displaying_slot,
         _is_slack_ts,
         _sel,
         _send_to_channel_target,
@@ -211,13 +212,14 @@ def _publishing_session_meta(state: DashboardState, session_key: str) -> dict[st
     ``history_key`` is the slot's transcript key, which is what resuming the session after
     its tab closes needs: the bare slot name names no transcript. A slot the dashboard
     does not hold yields ``None``: the note then carries no link rather than one to a
-    session the dashboard cannot show.
+    session the dashboard cannot show. The slot is the open tab showing the session
+    (``_displaying_slot``), never the key folded: a Task Runner result chat and a
+    workflow result tab are named apart from their key's fold.
     """
-    slot_key = dashboard_slot_key(session_key)
-    slot = state.get_slot(slot_key) if slot_key else None
+    slot = _displaying_slot(state, session_key)
     if slot is None:
         return None
-    return {"slot": slot_key, "history_key": slot_history_key(slot)}
+    return {"slot": slot.key, "history_key": slot_history_key(slot)}
 
 
 def _session_link_blocks(url: str) -> list[dict[str, Any]]:
