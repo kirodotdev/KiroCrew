@@ -101,7 +101,7 @@ from kiro_crew.mcp_gateway.session_servers import (
 from kiro_crew.providers.mirrors.registry import has_mirror, mirror_for
 from kiro_crew.sandbox import BoundWorkspaceMismatch, resolve_bound_session_workspace
 from kiro_crew.session_token_sig import publish_session_token
-from kiro_crew.worker_mcp_selection import guard_scope, narrowed_spec
+from kiro_crew.worker_mcp_selection import guard_scope, narrowed_spec, without_selection_withheld
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -1130,7 +1130,7 @@ async def _mirrored_session_mcp(
         builtin_tools=projection.builtin_tools,
         spec_dropped=spec_dropped,
         ref_scope=scope,
-        withheld=withheld,
+        withheld=without_selection_withheld(withheld, scope, active_agent),
     )
 
 

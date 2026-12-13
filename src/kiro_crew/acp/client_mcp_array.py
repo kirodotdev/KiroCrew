@@ -99,7 +99,7 @@ from kiro_crew.mcp_gateway.session_servers import (
 from kiro_crew.providers.mirrors import MIRRORS, ProjectionKind, mirror_for, projection_for
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.session_token_sig import publish_session_token
-from kiro_crew.worker_mcp_selection import guard_scope, narrowed_spec
+from kiro_crew.worker_mcp_selection import guard_scope, narrowed_spec, without_selection_withheld
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
@@ -1709,7 +1709,11 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     from kiro_crew.acp.runtime_session_setup import registry_record_waits
 
     self._mcp_report.record_withheld(
-        (*getattr(self, "_mcp_withheld", ()), *getattr(self, "_pi_mcp_refused", ())),
+        without_selection_withheld(
+            (*getattr(self, "_mcp_withheld", ()), *getattr(self, "_pi_mcp_refused", ())),
+            getattr(self, "_mcp_ref_scope", (None, False)),
+            self._agent,
+        ),
         wait_for_host=registry_record_waits(self.backend, getattr(self, "_session_key", None)),
     )
 

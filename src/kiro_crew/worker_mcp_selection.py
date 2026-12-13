@@ -826,6 +826,16 @@ def narrowed_spec(spec: Any, selection: tuple[str, ...] | None, bare: bool = Fal
     return out
 
 
+def without_selection_withheld(
+    withheld: Iterable[tuple[Any, Any]], scope: tuple[tuple[str, ...] | None, bool], agent: str
+) -> tuple[tuple[Any, Any], ...]:
+    """*withheld* less each server *scope*'s selection did not keep: "not given" reports it."""
+    selection, bare = scope
+    if selection is None:
+        return tuple(withheld)
+    return tuple(w for w in withheld if not _withheld((str(w[0]),), selection, agent, bare))
+
+
 def narrowed_for_session(spec: Any, session_key: str) -> Any:
     """:func:`narrowed_spec` for the selection on *session_key*'s record. Blocking."""
     return narrowed_spec(spec, *session_scope(session_key))
