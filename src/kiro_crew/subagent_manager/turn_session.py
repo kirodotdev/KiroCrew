@@ -633,7 +633,9 @@ def start_agent(info: SubagentInfo) -> str:
     """The agent the run's session starts: the one it asks for, else its template."""
     from kiro_crew.requested_start_agent import requested_start_agent
 
-    return requested_start_agent(info.agent, None, info.execution_context.template_id) or ""
+    execution = info.execution_context
+    template = execution.template_id if execution is not None else None
+    return requested_start_agent(info.agent, None, template) or ""
 
 
 async def session_started(

@@ -280,6 +280,9 @@ def test_select_provider_backend_keeps_its_parameters():
         "configured_default",
         "backend_override",
         "crew_backend",
+        # A required run's confirmed pick comes from the call's ``require``, not from
+        # configuration, so ``configured_backends`` does not count it.
+        "required_pick",
     ]
 
 
@@ -1464,6 +1467,8 @@ _POSITIONS: dict[tuple[str, str, str], str] = {
     ("session_parts/runtimes.py", "open_task_session", "open_task_session"): INTERNAL,
     ("providers/acp.py", "AcpProvider.new_conversation", "new_conversation"): INTERNAL,
     ("session_lifecycle_parts/teardown.py", "swap_conversation", "new_conversation"): INTERNAL,
+    # A knowledge pool worker's empty session on the process it already runs.
+    ("knowledge/llm_pool_reset.py", "reset_conversation", "new_conversation"): INTERNAL,
     ("agent_sdk/spec_hooks_reproject.py", "acquire_with_token", "get_or_create"): INTERNAL,
     ("session_compaction.py", "CompactionCoordinator._restart_held", "get_or_create"): INTERNAL,
     (
