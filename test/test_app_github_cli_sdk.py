@@ -146,6 +146,9 @@ def _sdk() -> gh_sdk.GithubCliSDK:
         ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/area%2F.."],
         ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/%252e%252e"],
         ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/%2525252525252e"],
+        ["api", "repos/o/r/labels/:branch"],
+        ["api", "--method", "DELETE", "repos/o/r/issues/1/labels/x:owner"],
+        ["api", "--method", "GET", "repos/o/r/pulls/7/merge-async/:repo"],
         [],
     ],
 )
@@ -165,6 +168,7 @@ def test_the_catalog_matches_the_shapes_the_copies_ran() -> None:
         ],
         (COMMENT, ""): ["api", "--method", "POST", "repos/o/r/issues/5/comments", "--input", "-"],
         (USER, ""): ["api", "user", "--jq", ".login"],
+        ("GET repos/{owner}/{repo}/labels/{name}", ""): ["api", "repos/o/r/labels/kind:bug"],
     }
     for (command_id, host), args in cases.items():
         matched = catalog.match(args, catalog.COMMAND_IDS)
@@ -206,11 +210,16 @@ def test_a_branch_head_read_takes_an_encoded_name_and_only_its_name_and_sha_filt
     for args in (
         ["api", "repos/o/r/branches/main", "--jq", head],
         ["api", "repos/o/r/branches/release%2F1.0", "--jq", head, "--hostname", "ghe.example"],
+        ["api", "repos/o/r/branches/fix:branches", "--jq", head],
+        ["api", "repos/o/r/branches/%3Abranch", "--jq", head],
     ):
         matched = catalog.match(args, catalog.COMMAND_IDS)
         assert matched is not None and matched.command.id == branch, args
         assert not matched.command.writes
     for args in (
+        ["api", "repos/o/r/branches/main"],
+        ["api", "repos/o/r/branches/:branch", "--jq", head],
+        ["api", "repos/o/r/branches/x:owner", "--jq", head],
         ["api", "repos/o/r/branches/release/1.0", "--jq", head],
         ["api", "repos/o/r/branches/..%2F..", "--jq", head],
         ["api", "repos/o/r/branches/main", "--jq", ".commit"],

@@ -7,9 +7,11 @@ through its shell (the stale pending review it deletes and the pending review it
 creates), and the matcher that holds a call to it. Nothing here names an app: a command is a shape (``GET repos/{owner}/{repo}/pulls/{number}``),
 and an app declares the shapes it runs in ``permissions.githubCli``. A shape the
 catalog does not hold cannot be declared, so a new one is a change here, reviewed like
-any other widening. Three writes on an app's own pull requests (open one, mark it ready,
-re-request review) do not come from the copies; they run only after the check in
-:mod:`kiro_crew.apps.github_cli_ownership` against the branch prefix the app declares.
+any other widening. Two kinds of command do not come from the copies. Three writes on an
+app's own pull requests (open one, mark it ready, re-request review) run only after the
+check in :mod:`kiro_crew.apps.github_cli_ownership` against the branch prefix the app
+declares. One read, ``GET repos/{owner}/{repo}/branches/{name}``, gives a branch's head
+commit through its one required ``--jq`` filter, ``{name: .name, sha: .commit.sha}``.
 
 A command fixes, for one ``gh`` invocation:
 
@@ -19,7 +21,10 @@ A command fixes, for one ``gh`` invocation:
   GitHub's own characters (a login, a repository, a number), never ``.`` or ``..`` once
   the path is fully decoded and split, and never a ``{`` that ``gh`` would fill from the working directory's repository, and the
   query string is the literal the copy built, with only its own variable parts open
-  (and the one ``labels=`` filter below);
+  (and the one ``labels=`` filter below). The endpoint never holds ``gh``'s other
+  placeholder spelling, ``:owner``, ``:repo`` or ``:branch`` as a whole word, which
+  ``gh`` fills the same way; a name with a colon (``kind:bug``) still matches, and that
+  word itself passes encoded (``%3Abranch``);
 * every flag the copy passes, each at most once unless the copy repeats it, and the
   exact values each may carry. A ``--jq`` filter is one of the copy's own literals,
   never free text (``gh``'s jq can read the environment), ``--input`` is only ``-``
@@ -120,6 +125,9 @@ def _value_ok(rule: Collection[str] | re.Pattern[str], value: str) -> bool:
     return value in rule
 
 
+#: The colon spelling of the placeholders ``gh api`` fills from the working directory's
+#: repository (cli/cli ``placeholderRE``), anywhere in the endpoint. ASCII ``\b``, as in Go.
+_GH_COLON_PLACEHOLDER = re.compile(r":(?:owner|repo|branch)\b", re.ASCII)
 #: One segment of an API endpoint's decoded URL path (a URL, never a filesystem path).
 _URL_PATH_SEGMENT = re.compile(r"[^/]+")
 #: Most percent-decoding passes an endpoint's path gets; one still changing after them
@@ -209,7 +217,7 @@ def _match_one(command: GhCommand, args: Sequence[str]) -> GhMatch | None:
     if command.endpoint is not None:
         if not endpoint or command.endpoint.fullmatch(endpoint) is None:
             return None
-        if not _segments_ok(endpoint):
+        if not _segments_ok(endpoint) or _GH_COLON_PLACEHOLDER.search(endpoint):
             return None
     if command.method and seen.get("--method") != 1:
         return None
@@ -564,6 +572,7 @@ def _api_read(
     jq: Collection[str] | re.Pattern[str] = (),
     paginate: bool = False,
     hostname: bool = False,
+    required: frozenset[str] = frozenset(),
 ) -> GhCommand:
     flags: dict[str, Collection[str] | re.Pattern[str] | None] = {}
     if jq:
@@ -577,6 +586,7 @@ def _api_read(
         words=("api",),
         endpoint=_endpoint(endpoint, query=query),
         flags=flags,
+        required=required,
     )
 
 
@@ -733,7 +743,12 @@ _CATALOG: tuple[GhCommand, ...] = (
         jq={_COMMIT_STATUS_JQ},
         paginate=True,
     ),
-    _api_read("repos/{owner}/{repo}/branches/{name}", jq={_BRANCH_HEAD_JQ}, hostname=True),
+    _api_read(
+        "repos/{owner}/{repo}/branches/{name}",
+        jq={_BRANCH_HEAD_JQ},
+        hostname=True,
+        required=frozenset({"--jq"}),
+    ),
     _api_read(
         "repos/{owner}/{repo}/actions/runs",
         query="(?:head_sha=[0-9a-fA-F]{7,64}&per_page=100|per_page=20)",
