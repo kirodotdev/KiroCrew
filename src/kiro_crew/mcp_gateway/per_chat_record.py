@@ -101,7 +101,9 @@ def record_key(
 ) -> str:
     """The record's key for one launch of *server_name* in *work_dir* under *sandbox*
     (hex, as the launcher requires)."""
-    blob = "\0".join(("gatewayd", server_name, launch_identity, work_dir, sandbox))
+    blob = json.dumps(
+        ["gatewayd", server_name, launch_identity, work_dir, sandbox], separators=(",", ":")
+    )
     return hashlib.sha256(blob.encode("utf-8", "replace")).hexdigest()
 
 

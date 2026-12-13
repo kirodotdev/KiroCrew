@@ -117,3 +117,28 @@ async def test_a_chat_under_the_same_sandbox_mode_is_answered_with_no_copy_start
     answer = await copy.answer_from_record(dict(_LIST))
     assert answer is not None and answer["result"] == _FOLDER_A
     assert started == []
+
+
+@pytest.mark.asyncio
+async def test_a_chat_whose_engine_had_no_crew_wrap_is_not_answered_from_a_wrapped_copys_record(
+    record_dir: Path,
+) -> None:
+    _recorded_by_a_copy_in("/work/a")  # the default launch is wrapped by Kiro Crew
+    launch = per_chat_copy.parse_launch(
+        _wire("standard", work_dir="/work/a", scope_owner="dashboard:chat-b", wrapped=False)
+    )
+    assert launch is not None
+    copy_key, record_key, _ = http_front._per_chat_keys("files", dict(_REGISTER), launch)
+    started: list[str] = []
+    copy = http_per_chat.copy_for(copy_key, "files", record_key, lambda: started.append("b"))
+    assert await copy.answer_from_record(dict(_LIST)) is None
+    assert started == []
+
+
+def test_no_two_inputs_give_one_record_key() -> None:
+    """A field may hold the separator another field would add: the keys still differ."""
+    key = per_chat_record.record_key
+    assert key("files", "id", "/w\0standard:True", "x") != key(
+        "files", "id", "/w", "standard:True\0x"
+    )
+    assert key("a\0b", "c", "/w", "s") != key("a", "b\0c", "/w", "s")
