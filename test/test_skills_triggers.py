@@ -341,6 +341,25 @@ class TestTriggerMatching:
         assert loader.get_triggered_skills("Redis를 재시작해줘") == ["redis-ops"]
         assert loader.get_triggered_skills("staging에서 Redis 재시작해줘") == []
 
+    def test_a_hindi_trigger_word_does_not_fire_on_its_consonants(self, tmp_path, monkeypatch):
+        """डेटाबेस ("database") is one word, not the four consonants around its vowel signs."""
+        from unittest.mock import MagicMock
+
+        skills_dir = tmp_path / "skills"
+        _create_skill(
+            skills_dir,
+            "db-backup",
+            "---\nname: db-backup\ndescription: Back up the database\ntriggers: डेटाबेस\n---\n",
+        )
+        cfg = KiroCrewConfig(skills=SkillsConfig(max_triggered=3))
+        loader = _settled(SkillsLoader(skills_path=skills_dir, install_builtins=False, config=cfg))
+
+        monkeypatch.setattr("kiro_crew.skills.sel", lambda: MagicMock())
+
+        # "book a time to see the doctor", then "back up the database".
+        assert loader.get_triggered_skills("डॉक्टर से मिलने का समय बुक करो") == []
+        assert loader.get_triggered_skills("डेटाबेस का बैकअप लो") == ["db-backup"]
+
     def test_max_triggered_limit(self, tmp_path, monkeypatch):
         from unittest.mock import MagicMock
 

@@ -17,10 +17,11 @@ Grammar, from the skills loader that established it:
 * A phrase's score is the fraction of ITS words present in the text, so a
   specific multi-word phrase must be matched more completely than a generic
   one-word phrase to reach the same score. An entry's score is its best phrase.
-* Chinese, Japanese and Thai are written without spaces, so a run of those
-  characters is one word that may hold many. A phrase word in one of them is
-  present when it occurs inside such a run of the text; a run also ends where
-  another script's letters start, so ``review`` is a word of "帮我review一下".
+* Chinese, Japanese, Thai, Lao, Khmer and Burmese are written without spaces,
+  so a run of those characters is one word that may hold many. A phrase word in
+  one of them is present when it occurs inside such a run of the text; a run
+  also ends where another script's letters start, so ``review`` is a word of
+  "帮我review一下".
   A trigger word that joins scripts, like ``Q3报告``, still counts once, and is
   present when each of its runs is.
 * Korean puts spaces between its words, but writes a particle straight onto the
@@ -30,6 +31,15 @@ Grammar, from the skills loader that established it:
   matches whole, as an English word does. A number written onto a particle is
   one word with it too (``3에서``): a particle cannot be told from a counter
   such as ``월``.
+* A combining mark (a Hindi or Bengali vowel sign, a virama, an accent typed as
+  its own character) belongs to the word it sits in, apart from the few marks
+  :data:`_MARK_BLOCKS` leaves out, so ``डेटाबेस`` is one word and not the four
+  consonants around its vowel signs. Text and phrases are
+  compared in NFC, so a word typed with a separate accent or nukta is the same
+  word as its precomposed spelling. Such a word matches whole, as an English one
+  does: a form with a case ending, ``ডাটাবেসের`` ("of the database"), is a word
+  of its own, so a trigger lists the forms it means, as it would list ``tests``
+  beside ``test``.
 * Matching ignores case. A positive phrase prefixed with ``=`` is the one
   exception: its words must appear exactly as written, so ``=Word`` fires on
   "open it in Word" but not on "reply with the word pong". It is for a name
@@ -47,6 +57,7 @@ LEAF module: stdlib only, so both consumers can import it without a cycle.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable
 
 #: Fraction of a trigger phrase's words that must appear in the text. Shared with
@@ -56,9 +67,14 @@ from collections.abc import Iterable
 MIN_TRIGGER_OVERLAP = 0.7
 
 #: Scripts written without spaces between words. Their punctuation and symbols
-#: (、。「」, ・, ゛, ฿) are left out, so they still separate words.
+#: (、。「」, ・, ゛, ฿, ។) are left out, so they still separate words; a sign
+#: Unicode counts as a letter, such as the Thai and Lao abbreviation and ellipsis
+#: signs ฯ and ຯ, stays inside the run.
 _UNSPACED = (
     "\u0e00-\u0e3e\u0e40-\u0e4e\u0e50-\u0e59"  # Thai
+    "\u0e80-\u0eff"  # Lao
+    "\u1000-\u1049\u1050-\u109d"  # Myanmar
+    "\u1780-\u17d3\u17d7\u17dc\u17dd\u17e0-\u17e9"  # Khmer
     "\u3005-\u3007"  # the Japanese iteration marks 々 〆 〇
     "\u3040-\u309a\u309d-\u309f\u30a1-\u30fa\u30fc-\u30ff"  # hiragana, katakana
     "\u31f0-\u31ff\uff66-\uff9f"  # more kana
@@ -71,16 +87,44 @@ _UNSPACED_RE = re.compile(f"[{_UNSPACED}]")
 #: another script.
 _HANGUL = "\u1100-\u11ff\u3131-\u318e\ua960-\ua97c\uac00-\ud7a3\ud7b0-\ud7fb\uffa0-\uffdc"
 
+#: The blocks :data:`_MARKS` is read from, once, at import. ``re`` has no class
+#: for combining marks, and reading every code point for them takes hundreds of
+#: milliseconds, so only the blocks that hold the marks of scripts are read.
+#: shortcut: a mark outside these blocks still ends a word: the marks for symbols,
+#: the variation selectors, the ideographic tone marks, the Hebrew varika, and the
+#: scripts of the supplementary planes such as Chakma and Adlam; add a block when
+#: a trigger written in one of those scripts needs it.
+_MARK_BLOCKS = (
+    (0x0300, 0x1E00),  # accents, Hebrew, Arabic, the Indic and South-East Asian scripts
+    (0x2C00, 0x2E00),  # Coptic, Tifinagh, Cyrillic
+    (0xA640, 0xAC00),  # Cyrillic, more Indic, Javanese, Cham, Tai Viet, Meetei Mayek
+    (0xFE20, 0xFE30),  # half marks
+)
+
+#: Every combining mark of :data:`_MARK_BLOCKS`, as a character-class body. The
+#: marks of an unspaced script are left out: they belong to that script's runs, so
+#: they never continue a word of another script.
+_MARKS = "".join(
+    chr(cp)
+    for low, high in _MARK_BLOCKS
+    for cp in range(low, high)
+    if unicodedata.category(chr(cp))[0] == "M" and not _UNSPACED_RE.match(chr(cp))
+)
+
 #: Compiled once. Both consumers call this per trigger PHRASE inside a
 #: per-message loop over every visible skill, so the pattern cache lookup an
 #: uncompiled ``re.findall`` pays is measurable there rather than theoretical.
 #: A word is a run of unspaced-script characters, a run of Hangul with the digits
-#: inside it, or a run of other word characters; outside those scripts this is
-#: exactly ``\w+``.
-_WORD_RE = re.compile(f"[{_UNSPACED}]+|\\d*[{_HANGUL}][\\d{_HANGUL}]*|[^\\W{_UNSPACED}{_HANGUL}]+")
+#: inside it, or a run of other word characters and the combining marks inside it,
+#: which a mark of :data:`_MARKS` never starts. Outside those scripts, and with no
+#: marks, this is exactly ``\w+``.
+_WORD_RE = re.compile(
+    f"[{_UNSPACED}]+|\\d*[{_HANGUL}][\\d{_HANGUL}]*"
+    f"|(?![{_MARKS}])(?:[^\\W{_UNSPACED}{_HANGUL}]|[{_MARKS}])+"
+)
 
 #: A phrase word may span scripts; it counts once, present when each :data:`_WORD_RE` run is.
-_PHRASE_WORD_RE = re.compile(f"[\\w{_UNSPACED}]+")
+_PHRASE_WORD_RE = re.compile(f"(?![{_MARKS}])[\\w{_UNSPACED}{_MARKS}]+")
 
 
 #: Marks a case-exact phrase in a trigger list, and its words in :func:`words_of`'s
@@ -94,6 +138,7 @@ def words_of(text: str) -> set[str]:
     Every word lowercased, plus every word as written behind :data:`_EXACT`,
     which is the form an ``=`` phrase looks up in :func:`trigger_score`.
     """
+    text = unicodedata.normalize("NFC", text)
     exact = {_EXACT + word for word in _WORD_RE.findall(text)}
     return set(_WORD_RE.findall(text.lower())) | exact
 
@@ -120,7 +165,7 @@ def trigger_score(triggers: str, text_words: set[str]) -> tuple[float, bool]:
     """
     best = 0.0
     negated = False
-    for raw in (triggers or "").split(","):
+    for raw in unicodedata.normalize("NFC", triggers or "").split(","):
         written = raw.strip()
         phrase = written.lower()
         if not phrase:
