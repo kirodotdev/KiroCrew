@@ -94,11 +94,13 @@ def is_plan_handoff(harness_tool_id: str) -> bool:
 
 
 def needs_a_person(event: Any) -> bool:
-    """Whether no approval mode, grant or hook may answer this chat request.
+    """Whether this chat permission request is a Kiro Agent plan approval.
 
-    A KAS plan handoff (:func:`is_plan_handoff`) always waits on the person's
-    card. The chat model's own questions arrive as ``_kiro/userInput`` and are
-    answered on the elicitation card (``acp.elicitation``), not here.
+    :func:`is_plan_handoff` decides.
+
+    The chat path asks it like any other request, and a live YOLO or Trust all
+    tools answers it. The chat model's own questions arrive as ``_kiro/userInput``
+    and are answered by the elicitation path (``acp.elicitation``), not here.
     """
     return is_plan_handoff(str(getattr(event, "harness_tool_id", "") or ""))
 
