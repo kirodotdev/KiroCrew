@@ -150,15 +150,25 @@ def crew_document_parts(blocks: Any, documents: list[tuple[str, str]], caps: Any
             )
 
 
+def _item_text(item: MemoryItem) -> str:
+    """An item's scrubbed text, with its negative clause if it has one, on one line."""
+    return " ".join(_scrub(lesson_text(item)).split())
+
+
+def _line_text(item: MemoryItem) -> str:
+    """An item as its block line spells it, after the ``- `` bullet."""
+    text = _item_text(item)
+    if item.title:
+        text = f"{' '.join(_scrub(item.title).split())}: {text}"
+    return text
+
+
 def _lines(items: Iterable[MemoryItem], cap: int) -> tuple[str, int]:
     out: list[str] = []
     used = 0
     omitted = 0
     for item in items:
-        text = " ".join(_scrub(lesson_text(item)).split())
-        if item.title:
-            text = f"{' '.join(_scrub(item.title).split())}: {text}"
-        line = f"- {text}\n"
+        line = f"- {_line_text(item)}\n"
         if used + len(line) > cap:
             omitted += 1
             continue
@@ -430,8 +440,11 @@ def turn_lessons_block(
             continue
         if not lesson_applies(item, scope.project):
             continue
-        rule = " ".join(_scrub(lesson_text(item)).split())
-        if not rule or shown(rule) or used + len(rule) > TURN_LESSONS_CHARS:
+        rule = _item_text(item)
+        if not rule or used + len(rule) > TURN_LESSONS_CHARS:
+            continue
+        # The startup block spells a titled rule ``- <title>: <rule>``.
+        if shown(rule) or (item.title and shown(_line_text(item))):
             continue
         chosen.append((item.id, rule))
         used += len(rule)
