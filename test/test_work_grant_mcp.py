@@ -420,8 +420,8 @@ def _plant(records: _Records, key: str = WORKER_KEY) -> None:
 
 
 async def test_closing_the_item_of_an_archived_linked_worker_drops_the_grant(records, delivered):
-    """A tab linked after it started keeps its record under the link key, which the
-    close with no slot misses; the revive drops it before the session starts."""
+    """A backstop: if a record did sit under a link key, the close with no slot would
+    miss it, and the revive drops it before the session starts."""
     item_id = _open_item()
     _plant(records, LINK_KEY)
     wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
@@ -479,7 +479,8 @@ async def test_a_revive_of_an_unlinked_worker_whose_item_closed_has_nothing_to_d
 
 
 async def test_a_link_made_after_the_grant_is_cleared_at_revive(records, delivered):
-    """Granted on the tab's own key; once linked, the record it runs on is the link's."""
+    """A backstop: if a record did sit under a link key beside the tab's own, the close
+    clears the own one and the revive clears the other."""
     item_id = _open_item()
     _plant(records, HIST)
     _plant(records, LINK_KEY)
@@ -549,6 +550,26 @@ async def test_a_drop_that_fails_is_logged_and_does_not_raise(records, monkeypat
     monkeypatch.setattr(grant, "_clear", boom)
     assert grant.drop_closed_grant(WORKER_KEY, HIST) is False
     assert "not dropped (OSError)" in caplog.text
+    assert all(r.exc_info is None for r in caplog.records)
+
+
+async def test_a_drop_whose_first_write_loses_is_tried_once_more(records, monkeypatch):
+    item_id = _open_item()
+    _plant(records, HIST)
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+    tries: list[str] = []
+
+    def lose_once(key, execution, **kw):
+        tries.append(key)
+        if len(tries) == 1:
+            raise ValueError("session changed during admission")
+        records.bind(key, execution, **kw)
+
+    monkeypatch.setattr(execution_context, "bind_session_execution", lose_once)
+
+    assert grant.drop_closed_grant(WORKER_KEY, HIST) is True
+    assert tries == [HIST, HIST]
+    assert "slack" not in (sel.session_scope(HIST)[0] or ())
 
 
 async def test_the_revive_check_reads_and_writes_nothing_with_the_switch_off(records, monkeypatch):

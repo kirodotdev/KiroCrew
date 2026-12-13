@@ -362,7 +362,7 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
     Only this route grants on a chat's record, for an item bound to it, so no binding,
     a closed or missing item, or an unreadable one (read as absent) drops it, and so does
     a check that raises. Off, nothing is read. Whether it was dropped. Blocking; never
-    raises: a drop that fails is logged and the resume goes on.
+    raises: a drop whose write fails twice is logged and the resume goes on.
     """
     from kiro_crew import session_ledger, work_ledger
     from kiro_crew.edition_locks import runtime_fabric_on
@@ -381,7 +381,10 @@ def drop_closed_grant(slot_key: str, record_key: str) -> bool:
     except Exception as exc:  # noqa: BLE001 - a check that cannot finish drops the grant
         logger.warning("grant on %s: check failed (%s)", record_key, type(exc).__name__)
     try:
-        _clear(record_key, None)
+        try:
+            _clear(record_key, None)
+        except Exception:  # noqa: BLE001 - the write lost: once more on a fresh read
+            _clear(record_key, None)
         logger.warning("grant on %s dropped at revive", record_key)
         return True
     except Exception as exc:  # noqa: BLE001 - see the docstring

@@ -1267,15 +1267,21 @@ An item that closes while its worker has no slot is cleared under
 `slot_transcript_key` of the worker key. A record that close misses may carry
 `mcp_granted` until a revive: a History resume or `revive` drops it before the slot is
 published unless the revived chat's binding names an open item (`drop_closed_grant`).
-A check that cannot read the binding or the item, or raises, drops it too; a drop that
-fails is logged and the resume goes on. A chat revived under its link name has no
-binding of its own, so its grant goes even while the item is open; that chat is not
-the item's bound worker, which reports `not_bound`. A worker's record cannot sit under
-a link key: nothing links a worker tab after it started, and a channel-linked tab
+A check that cannot read the binding or the item, or raises, drops it too. A drop whose
+write fails is tried once more on a fresh read; one whose write fails twice is logged,
+the resume goes on, and the grant stays on the record until the next revive, which
+tries again. A chat revived under a name other than the worker's has no binding of its
+own, so its grant goes even while the item is open; that chat is not the item's bound
+worker, which reports `not_bound`. A worker's record cannot sit under a channel key:
+nothing links a worker tab to a channel after it started, and a channel-linked tab
 cannot be bound, because no creation stamps it (`worker_not_owned`) and a handoff
 refuses it as a target (`linked_session_target`), so the grant route, which needs a
-bound worker, never writes there. So a session a channel starts on its own key carries
-only the selection it was created with, never a grant. A child the worker opens (`mcp_selection_for_child`)
+bound worker, never writes there. The one linked tab that can show a worker's record is
+the workflow result tab (`workflow-<run>`, `workflow_inject`), linked to the key of the
+closed chat that started the run: for a worker that is its own key, so the record stays
+under that key and a close with no slot still reaches it.
+So a session a channel starts on its own key carries only the selection it was created
+with, never a grant. A child the worker opens (`mcp_selection_for_child`)
 and a fork of it (`chat_fork._bind_fork_execution`) take its `mcp_selection`
 without the grants. So does a sub-agent run it spawns: `derive_execution` copies
 both, and the run's start selection (`automated_mcp_scope.child_selection`) drops

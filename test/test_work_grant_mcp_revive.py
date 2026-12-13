@@ -70,3 +70,54 @@ async def test_a_resume_goes_on_when_the_grant_check_and_its_drop_both_fail(tmp_
     outcome = await resume_slot_from_history(state, name=slot.key, history_key=key)
 
     assert outcome.refusal is None and outcome.slot is not None
+
+
+def _granted_record_for_a_closed_item(key: str, worker: str):
+    from kiro_crew import work_ledger as wl
+    from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
+
+    wl.ensure_conductor("chat-d-conductor", depth=0, parent_item=None)
+    created = wl.apply_conductor_action(
+        "chat-d-conductor", "create", title="t", acceptance={"kind": "human_approval"}
+    )
+    item_id = created["item"].item_id
+    wl.apply_conductor_action(
+        "chat-d-conductor", "bind", item_id=item_id, worker_session_key=worker
+    )
+    wl.apply_conductor_action("chat-d-conductor", "close", item_id=item_id, state="abandoned")
+    record = ExecutionContext(
+        None,
+        MemoryStoreRef("default"),
+        "template",
+        "kirocrew-worker",
+        mcp_selection=("kirocrew-core",),
+        mcp_granted=("slack",),
+    )
+    execution_context.bind_session_execution(key, record, replace_existing=True)
+
+
+@pytest.mark.parametrize("losses", [1, 2])
+async def test_a_resume_whose_drop_write_loses_retries_once_then_goes_on(
+    tmp_path, monkeypatch, losses
+):
+    from kiro_crew.worker_mcp_selection import session_scope
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    state, slot, key = await _archived(tmp_path, monkeypatch)
+    _granted_record_for_a_closed_item(key, slot.key)
+    real = execution_context.bind_session_execution
+    lost: list[str] = []
+
+    def losing(session_key, execution, **kw):
+        if session_key == key and len(lost) < losses:
+            lost.append(session_key)
+            raise ValueError("session changed during admission")
+        return real(session_key, execution, **kw)
+
+    monkeypatch.setattr(execution_context, "bind_session_execution", losing)
+
+    outcome = await resume_slot_from_history(state, name=slot.key, history_key=key)
+
+    assert outcome.refusal is None and outcome.slot is not None
+    granted = "slack" in (session_scope(key)[0] or ())
+    assert granted is (losses == 2)
