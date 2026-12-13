@@ -440,6 +440,7 @@ _COMMIT_STATUS_JQ = (
     "(.target_url // null), started_at: .created_at, completed_at: .updated_at, summary: "
     '(.description // ""), app: null, source: "status"}'
 )
+_BRANCH_HEAD_JQ = "{name: .name, sha: .commit.sha}"
 _WORKFLOW_RUN_JQ = (
     '.workflow_runs[] | {id: .id, name: (.name // .display_title // "workflow"), status: '
     ".status, conclusion: .conclusion, url: .html_url, event: (.event // null), "
@@ -732,6 +733,7 @@ _CATALOG: tuple[GhCommand, ...] = (
         jq={_COMMIT_STATUS_JQ},
         paginate=True,
     ),
+    _api_read("repos/{owner}/{repo}/branches/{name}", jq={_BRANCH_HEAD_JQ}, hostname=True),
     _api_read(
         "repos/{owner}/{repo}/actions/runs",
         query="(?:head_sha=[0-9a-fA-F]{7,64}&per_page=100|per_page=20)",
