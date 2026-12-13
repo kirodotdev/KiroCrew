@@ -356,6 +356,35 @@ async def drop_grants(state: Any, worker_key: str) -> None:
         logger.warning("grants of %s were not dropped at close", worker_key, exc_info=True)
 
 
+def drop_closed_grant(slot_key: str, record_key: str) -> bool:
+    """At a revive, drop the grant on *record_key* unless *slot_key* holds an open item.
+
+    Only this route grants on a chat's record, for an item bound to it, so no binding,
+    a closed or missing item, or an unreadable one (read as absent) drops it. Off,
+    nothing is read. Whether it was dropped. Blocking; never raises.
+    """
+    from kiro_crew import session_ledger, work_ledger
+    from kiro_crew.edition_locks import runtime_fabric_on
+    from kiro_crew.execution_context import read_session_execution
+
+    if not runtime_fabric_on():
+        return False
+    try:
+        execution = read_session_execution(record_key)
+        if execution is None or not execution.mcp_granted:
+            return False
+        binding = work_ledger.read_binding(session_ledger.ledger_key(slot_key))
+        item = work_ledger.read_work_item(*binding) if binding else None
+        if item is not None and not item.is_terminal:
+            return False
+        logger.warning("grant on %s dropped at revive: no open item holds it", record_key)
+        _clear(record_key, None)
+        return True
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.warning("grant on %s was not checked at revive", record_key, exc_info=True)
+        return False
+
+
 def _clear(session_key: str, slot: Any) -> str | None:
     """The worker's backend when grants were dropped, else ``None``. Blocking."""
     from kiro_crew.execution_context import bind_session_execution, read_session_execution

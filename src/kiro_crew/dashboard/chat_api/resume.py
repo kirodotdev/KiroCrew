@@ -1144,19 +1144,19 @@ async def _resume_slot_from_history_noted(
     restored_agent = await asyncio.to_thread(
         _restored_agent_name, _resume_session_identity(state, history_key), meta
     )
-    # The model restore needs the provider (config.json) and the effort marker
-    # (a file under the config dir), and whether the saved mode is kept reads the
-    # app's install record. All are disk reads, so they are taken here, off the
-    # loop, before the synchronous construction below.
+    # Off the loop before the synchronous construction: read the config, the effort marker
+    # and the saved mode's app record, and drop a grant no open item of this chat holds.
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
+    from kiro_crew.dashboard.handlers.work_grant_mcp import drop_closed_grant
     from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
 
-    restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
+    restore_cfg, effort_marker, keeps_mode, _dropped = await asyncio.to_thread(
         lambda: (
             _load_restore_cfg(),
             _has_validated_effort_marker(_prefetched_effort),
             resume_keeps_mode(meta.get("mode")),
+            drop_closed_grant(name, history_key),
         )
     )
     # A line with no creation time takes its first row's, read off the loop too.

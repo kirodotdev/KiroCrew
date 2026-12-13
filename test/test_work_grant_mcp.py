@@ -408,18 +408,137 @@ async def test_closing_the_item_of_an_archived_worker_drops_the_grant(
     assert delivered == []
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="known gap: a tab linked to a channel after it started keeps its record under "
-    "the link key, which a close with no slot cannot derive",
-)
-async def test_closing_the_item_of_an_archived_linked_worker_drops_the_grant(records, delivered):
-    link_key = "slack:1785370133.085469"
-    records.by_key[link_key] = replace(records.by_key[WORKER_KEY], mcp_granted=("slack",))
+LINK_KEY = "slack:1785370133.085469"
+#: The name a revive gives the linked chat: its transcript's, never the worker's.
+LINK_SLOT = "slack_1785370133.085469"
+#: Where the worker's own record is stored (``slot_transcript_key`` of its name).
+HIST = f"dashboard:{WORKER_KEY}"
 
+
+def _plant(records: _Records, key: str = WORKER_KEY) -> None:
+    records.by_key[key] = replace(records.by_key[WORKER_KEY], mcp_granted=("slack",))
+
+
+async def test_closing_the_item_of_an_archived_linked_worker_drops_the_grant(records, delivered):
+    """A tab linked after it started keeps its record under the link key, which the
+    close with no slot misses; the revive drops it before the session starts."""
+    item_id = _open_item()
+    _plant(records, LINK_KEY)
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
     await grant.drop_grants(SimpleNamespace(get_slot=lambda name: None), WORKER_KEY)
 
-    assert records.by_key[link_key].mcp_granted == ()
+    grant.drop_closed_grant(LINK_SLOT, LINK_KEY)
+
+    assert records.by_key[LINK_KEY].mcp_granted == ()
+    assert sel.session_scope(LINK_KEY)[0] == ()
+    assert delivered == []
+
+
+async def test_a_revive_while_its_item_is_open_keeps_the_grant_and_the_close_withdraws_once(
+    records, delivered
+):
+    item_id = _open_item()
+    _plant(records, HIST)
+
+    grant.drop_closed_grant(WORKER_KEY, HIST)
+    assert records.by_key[HIST].mcp_granted == ("slack",)
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+    original = grant._live_worker
+    grant._live_worker = lambda state, key: (_worker_slot(), HIST)  # type: ignore
+    try:
+        await grant.drop_grants(MagicMock(), WORKER_KEY)
+    finally:
+        grant._live_worker = original  # type: ignore[assignment]
+
+    assert records.by_key[HIST].mcp_granted == ()
+    assert delivered == [(HIST, "kas", "")]
+
+
+async def test_a_revive_of_the_workers_own_chat_drops_a_grant_its_close_missed(records):
+    """The close's own drop failed: the record still holds the grant of a closed item."""
+    item_id = _open_item()
+    _plant(records, HIST)
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+
+    grant.drop_closed_grant(WORKER_KEY, HIST)
+
+    assert records.by_key[HIST].mcp_granted == ()
+
+
+async def test_a_revive_of_an_unlinked_worker_whose_item_closed_has_nothing_to_drop(records):
+    item_id = _open_item()
+    _plant(records, HIST)
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+    await grant.drop_grants(SimpleNamespace(get_slot=lambda name: None), WORKER_KEY)
+    assert records.by_key[HIST].mcp_granted == ()
+    before = dict(records.by_key)
+
+    grant.drop_closed_grant(WORKER_KEY, HIST)
+
+    assert records.by_key == before
+
+
+async def test_a_link_made_after_the_grant_is_cleared_at_revive(records, delivered):
+    """Granted on the tab's own key; once linked, the record it runs on is the link's."""
+    item_id = _open_item()
+    _plant(records, HIST)
+    _plant(records, LINK_KEY)
+    wl.apply_conductor_action(CONDUCTOR, "close", item_id=item_id, state="abandoned")
+    await grant.drop_grants(SimpleNamespace(get_slot=lambda name: None), WORKER_KEY)
+    assert records.by_key[LINK_KEY].mcp_granted == ("slack",)  # the close cannot see it
+
+    grant.drop_closed_grant(LINK_SLOT, LINK_KEY)
+
+    assert records.by_key[HIST].mcp_granted == () == records.by_key[LINK_KEY].mcp_granted
+
+
+async def test_another_items_close_leaves_a_live_linked_workers_grant(records, delivered):
+    _plant(records, LINK_KEY)
+    other = "w-other-worker"
+    records.by_key[other] = replace(records.by_key[WORKER_KEY], mcp_granted=("slack",))
+
+    await grant.drop_grants(SimpleNamespace(get_slot=lambda name: None), other)
+
+    assert records.by_key[LINK_KEY].mcp_granted == ("slack",)
+
+
+async def test_a_revive_of_a_record_with_no_grant_reads_no_binding(records, monkeypatch):
+    monkeypatch.setattr(wl, "read_binding", lambda *a, **k: pytest.fail("binding read"))
+
+    grant.drop_closed_grant(WORKER_KEY, WORKER_KEY)
+
+    assert _granted(records) == ()
+
+
+async def test_an_unreadable_binding_drops_the_grant(records, monkeypatch, caplog):
+    _open_item()
+    _plant(records)
+
+    from kiro_crew import work_ledger_store
+
+    def unreadable(path, **k):
+        raise PermissionError("disk")
+
+    monkeypatch.setattr(work_ledger_store, "read_bytes_with_retry", unreadable)
+    grant.drop_closed_grant(WORKER_KEY, WORKER_KEY)
+
+    assert _granted(records) == ()
+    assert "dropped at revive" in caplog.text
+
+
+async def test_the_revive_check_reads_and_writes_nothing_with_the_switch_off(records, monkeypatch):
+    _plant(records)
+    reads: list[str] = []
+    monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
+    monkeypatch.setattr(grant, "_clear", lambda *a: pytest.fail("written with the switch off"))
+    monkeypatch.setattr(
+        execution_context, "read_session_execution", lambda key, **k: reads.append(key)
+    )
+    monkeypatch.setattr(wl, "read_binding", lambda *a, **k: reads.append("binding"))
+
+    grant.drop_closed_grant(WORKER_KEY, WORKER_KEY)
+
+    assert reads == [] and _granted(records) == ("slack",)
 
 
 async def test_the_record_route_drops_the_grant_at_close(monkeypatch):
