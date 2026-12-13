@@ -299,10 +299,30 @@ def test_a_caller_cannot_lift_the_manager_dir_with_a_visible_dir() -> None:
 
 
 # The launcher stage and the scrub, in-process.
+#
+# These launches keep their stand-ins and moved-aside sockets in ``short_dir``, not
+# ``tmp_path``: CoveringLibc masks a socket by renaming it aside and renaming a stand-in
+# onto its name, and rename(2) cannot cross filesystems. ``runtime`` lives under
+# ``short_tmp_base()`` to fit the AF_UNIX path limit, while ``tmp_path`` follows
+# ``--basetemp``, which can be on another filesystem (a tmpfs ``/tmp`` beside a
+# ``/var/tmp`` run root).
+
+
+def test_the_stand_ins_and_the_moved_aside_sockets_share_the_runtime_dirs_filesystem(
+    runtime: Path, short_dir: Path
+) -> None:
+    from test_sandbox_launcher_program import CoveringLibc, launch, payload
+
+    libc = CoveringLibc()
+    run = launch(short_dir, payload(bus_sockets=[str(runtime / "bus")]), libc=libc)
+    assert run.tmpfs_src is not None and libc.aside_root is not None
+    runtime_device = os.stat(runtime).st_dev
+    assert os.stat(run.tmpfs_src).st_dev == runtime_device
+    assert os.stat(libc.aside_root).st_dev == runtime_device
 
 
 def test_the_launcher_masks_each_bus_socket_so_a_connect_is_refused(
-    runtime: Path, tmp_path: Path
+    runtime: Path, short_dir: Path
 ) -> None:
     from test_sandbox_launcher_program import launch, payload
 
@@ -310,7 +330,7 @@ def test_the_launcher_masks_each_bus_socket_so_a_connect_is_refused(
     probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     assert probe.connect_ex(str(bus)) == 0  # reachable before the mask
     probe.close()
-    run = launch(tmp_path, payload(bus_sockets=[str(bus), str(runtime / "absent")]))
+    run = launch(short_dir, payload(bus_sockets=[str(bus), str(runtime / "absent")]))
     sandbox_launcher_program().mask_sensitive_files(run)
     assert bus.is_file() and not bus.is_socket()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as late:
@@ -321,11 +341,11 @@ def test_the_launcher_masks_each_bus_socket_so_a_connect_is_refused(
 
 
 def test_the_bus_sockets_are_masked_before_dumpability_comes_back(
-    runtime: Path, tmp_path: Path
+    runtime: Path, short_dir: Path
 ) -> None:
     from test_sandbox_launcher_program import launch, payload
 
-    run = launch(tmp_path, payload(bus_sockets=[str(runtime / "bus")]))
+    run = launch(short_dir, payload(bus_sockets=[str(runtime / "bus")]))
     run.nondumpable = True
     order: list[str] = []
     real_mount = run.libc.mount
