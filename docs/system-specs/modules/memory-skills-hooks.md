@@ -7116,7 +7116,8 @@ where it is off is not told to pin anything.
   memory is, so a memory cannot close the block. The block opens with
   `[Kiro Crew pinned memory]`, one `- [<kind> <id>] text` line per pin in the order
   they were pinned:
-  1. on the first prompt after a compaction or window rebuild, and on a slim resume, by
+  1. on the first prompt after a compaction or window rebuild, and on a slim resume on a
+     provider that does not report compaction, by
      `context_assembly/turn.py` → `lessons_parts`, ahead of the owner preferences. It is
      not part of the rule budget: the learned-corrections block that follows is the one
      session start sent, and only its protected room shrinks by the block's size
@@ -11891,11 +11892,15 @@ The flags resolve once at spawn and live on `SubagentInfo`. Every path that re-m
 ### Session Resume (`resumed=True`)
 
 `build_message(resumed=True)` uses slim resume after native `session/load`.
-It does not reinject the original full memory, skills or agent prompt. It does
-re-send the owner's preferences, the learned-lessons block, the steering resources and the folder
-steering, because a compacted restored transcript may have lost them; it uses
-the post-compaction helpers (`context_assembly/turn.py` → `lessons_parts`,
-`steering_parts`) and their gates, and a minimal turn gets none of them.
+It does not reinject the original full memory, skills or agent prompt. Only a
+compaction takes the owner's preferences, the learned-lessons block, the steering
+resources and the folder steering out of the restored history. On a provider that
+reports its compactions (`LLMProvider.reports_compaction is True`), each one arms
+the re-injection mark below, so a slim resume without it sends none of them: the
+history still holds what the last full send gave. A provider that does not report
+compaction, or no provider to ask, may have lost them, so that resume re-sends
+them through the post-compaction helpers (`context_assembly/turn.py` →
+`lessons_parts`, `steering_parts`) and their gates; a minimal turn gets none of them.
 A resume whose transcript was compacted since its last re-injection
 (`needs_reinjection=True`) sends the whole `post_compaction_parts` set instead,
 agent prompt, memory navigation, skills index and reply preferences included. The
@@ -11917,7 +11922,7 @@ it is not the public turn's slim-resume path.
 |---|---|
 | Thread history | Native provider history retained; no duplicate block |
 | Memory, skills, agent prompt | No full reinjection; re-sent after a compaction |
-| Owner preferences, lessons, steering resources, folder steering | Re-sent under the post-compaction gates |
+| Owner preferences, lessons, steering resources, folder steering | Not re-sent where the provider reports compaction; re-sent after a compaction, and on every resume where it does not |
 | Date, runtime, UI language | Refreshed minimal header |
 | Member essentials/rules | Existing lifecycle delivery retained |
 | Critical rules | Re-sent after the marker (same variant and opt-out as the session start); a re-injecting resume sends them with the post-compaction parts unless the session head holds them |
