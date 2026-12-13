@@ -290,6 +290,8 @@ class _Recovery:
         self.noticed_sign_out = False
         #: the parked worker sent ahead to test the sign-in, if one is out
         self.canary = ""
+        #: polls the canary was seen not started: it is waited for one poll only
+        self.canary_polls = 0
         self.next_start = 0.0
         self.kick = asyncio.Event()
         self.task: asyncio.Task[Any] | None = None
@@ -365,12 +367,15 @@ class _Recovery:
             self.noticed_sign_out = False
 
     def _canary_out(self) -> bool:
-        """Whether the canary's turn has not started yet: its resume is still to be sent,
-        queued, or admitted but not running. A started turn is the test, as before."""
+        """Whether to wait one more poll for the canary: its turn has not started (its
+        resume is still to be sent, queued, or admitted but not running), at most one poll."""
         slot = getattr(self.state, "_slots", {}).get(self.canary)
-        if self.canary in self.due:
-            return True
-        return bool(slot and not slot.turn_running and (slot.running or slot._queue))
+        if self.canary in self.due or (
+            slot and not slot.turn_running and (slot.running or slot._queue)
+        ):
+            self.canary_polls += 1
+            return self.canary_polls <= 1
+        return False
 
     # -- the loop -----------------------------------------------------------------
 
@@ -407,7 +412,7 @@ class _Recovery:
                     else:
                         # One worker tries the real engine; a signed-out answer parks
                         # it again (``takes_dead_turn``) and the rest keep waiting.
-                        self.canary = sorted(self.signed_out)[0]
+                        self.canary, self.canary_polls = sorted(self.signed_out)[0], 0
                         await self._paced(self._send_signed_out(self.canary))
                         self.signed_out.discard(self.canary)  # a send that raised stays parked
                 except Exception:

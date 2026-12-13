@@ -231,3 +231,33 @@ def test_the_others_go_on_one_poll_after_the_canarys_turn_started(monkeypatch) -
     before the canary's answer was waited for."""
     _sent_at, after = _lift_times(monkeypatch, polls=3)
     assert max(after.values()) < 2 * wr.SIGN_IN_POLL_SECS, after
+
+
+def test_a_canary_that_never_starts_holds_the_others_one_poll_only(monkeypatch) -> None:
+    """A canary whose resume sits in its queue and never starts: the wait for its turn
+    lasts one poll, then the others go on as they did before that wait existed."""
+    at: dict[str, float] = {}
+
+    def engine(rec: Any, clock: _Clock, name: str) -> None:
+        at.setdefault(name, clock.mono)
+        if name == "a":
+            rec.state._slots["a"]._queue.append("held")  # queued, never started
+
+    rec, clock, rung, _sent = _harness(monkeypatch, ["a", "b", "c"], engine)
+    for name in ("a", "b", "c"):
+        _sign_out(rec, name)
+    wait_for = wr.asyncio.wait_for
+
+    async def waited(aw: Any, timeout: float) -> None:
+        try:
+            await wait_for(aw, timeout)
+        finally:
+            if clock.mono > 1000.0 + 10 * wr.SIGN_IN_POLL_SECS:  # a wait without end: stop
+                rec.signed_out.clear()
+                rec.canary = ""
+
+    monkeypatch.setattr(wr.asyncio, "wait_for", waited, raising=False)
+    _run(rec)
+    after = {n: at.get(n, float("inf")) - at["a"] for n in ("b", "c")}
+    assert max(after.values()) < 3 * wr.SIGN_IN_POLL_SECS, after
+    assert rung == ["chat_stopped_signed_out"]
