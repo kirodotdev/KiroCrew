@@ -478,6 +478,19 @@ def test_the_claude_backend_still_asks() -> None:
     assert _decide(backend="claude") == (False, [])
 
 
+def test_the_switch_help_says_it_is_inert_on_claude() -> None:
+    """The help must not promise a prompt-free send the claude backend never gives,
+    and names the operator list that does pre-approve there."""
+    from dataclasses import fields
+
+    from kiro_crew.config.sections_agent import AgentConfig
+
+    (field,) = [f for f in fields(AgentConfig) if f.name == "conductor_own_child_verbs"]
+    help_text = " ".join(str(v) for v in field.metadata.values())
+    assert "Inert on the claude backend" in help_text
+    assert "hooks.auto_approve_tools" in help_text
+
+
 def test_the_decider_approves_a_conducting_workers_own_child(conducting_bot_worker) -> None:
     worker = dict(caller="w-bot", agent="kirocrew-mate-worker", target="gc-bot")
     assert _decide(**worker) == (True, [("auto_approved", "conductor_own_child")])

@@ -217,13 +217,15 @@ ARG_DRAG_PATH = "path"
 
 # ── Result prose ──
 END_TURN_TEXT = "Released every cached window state. Call {tool} again before acting."
+#: ``detail`` is the call's own line with its notes and, on a mutation, the Effect line
+#: ``service._act`` added; a launch has no Effect line.
 ACTION_RESULT_HEADER = "{detail}\n\nRefreshed state:"
 #: Stands in for the refreshed tree when the walk after a call that already acted
-#: fails. The call's own line, with any pointer or focus note, stays above it: an
-#: ``Error:`` reply would tell the model that an action which happened did not, and a
-#: retried ``global`` click is a second real click.
+#: fails. The call's own line, with any pointer or focus note and its Effect line,
+#: stays above it: an ``Error:`` reply would tell the model that an action which
+#: happened did not, and a retried ``global`` click is a second real click.
 REFRESH_UNAVAILABLE = (
-    "unavailable. The line above did happen, so call computer_get_state to see its "
+    "unavailable. The action above did happen, so call computer_get_state to see its "
     "result before acting again; repeating it would do it twice. The refresh walk "
     "failed: {reason}"
 )

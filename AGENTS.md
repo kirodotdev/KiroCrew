@@ -211,15 +211,24 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   real cursor.
 - **YOLO and Trust stay unbound.** On an owner-sent dashboard turn, a live YOLO or an
   owner-set "Trust all tools" answers deny-rule override cards and confirm-only MCP asks
-  with no card and no limit; only the maintainer's held set keeps a card. Never add a
-  condition, card, held rule, cap or extra approval beyond what the decision names
-  without a new decision entry that supersedes [2026-12-08](docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md).
-  A held rule id in a category the decision already holds (a whole-disk or home wipe,
+  with no card and no limit; only the maintainer's held set keeps a card, and only
+  under Trust: a live YOLO answers it too
+  ([2026-12-12](docs/decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
+  Never add a condition, card, held rule, cap or extra approval beyond what the
+  decisions name without a new decision entry that supersedes them
+  ([2026-12-08](docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)).
+  A held rule id, held under Trust only, in a category the decisions already hold (a whole-disk or home wipe,
   mkfs, dd onto a device, a refused protected-branch push, a reverse shell), or a scope
   check that closes a leak to a caller the decision does not name, is allowed. A grant
   reaching a non-owner, a card turn or a sub-agent, or skipping hooks, the transport
   floor or the audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in
   `AUTOSDE.yaml`.
+- **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
+  ship off; the owner turns each on (`enabled_ids`). Only the floors with no
+  toggle, governance pins and the owner's own rules apply with nothing turned on.
+  Never make a built-in row enforced by default without a new decision entry that
+  supersedes [2026-12-09](docs/decisions/2026-12-09-built-in-denied-command-rules-ship-off-and-owners-turn-them-on.md).
+  Rule: `built-in-deny-rules-stay-opt-in` in `AUTOSDE.yaml`.
 
 ## Never hardcode a model id
 

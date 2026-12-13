@@ -111,7 +111,8 @@ param-by-param (name, kind, default) and for async-ness by
 `now` is fixed for the whole run on purpose. `time`, `random`, `uuid` and
 `datetime` are unreachable inside a script (see Sandbox), so `ctx.now` is the only
 clock in script scope, which is what keeps the deterministic call order (and thus
-the resume prefix) stable. The event journal's `ts` is separate: the runner stamps
+the resume prefix) stable; a rerun that replays a prefix keeps the prior run's
+`now` (see Resume and restart-subtree). The event journal's `ts` is separate: the runner stamps
 each event from a HOST wall clock (`host_now_iso`, real UTC) so the journal records
 when each event actually happened, while `ctx.now` stays fixed for the script. The
 runner also uses `time.monotonic()` in **host** code for the wall-clock guard and
@@ -175,7 +176,8 @@ Semantics, from `runner._RunContext.agent`:
   makes a post-mortem impossible: `"agent returned no result"`, `"no schema-valid
   result after bounded re-asks"`, and an exception rendered by
   `describe_agent_error` (type + message, redacted then truncated to
-  `MAX_AGENT_ERROR_CHARS` = 500, no traceback).
+  `MAX_AGENT_ERROR_CHARS` = 500, no traceback; a message that cannot be printed
+  reads `<unprintable>`).
 
 `label`, `phase`, `schema`, `model`, `agent`, `effort`, `cwd`, `session` and
 `nudge` are all passed to the injected `agent_fn` in one `opts` dict, and `backend`
@@ -518,7 +520,11 @@ untouched. On top of those verbs the port adds only:
   run with `replay_before > 0` (`rerun@N` with N > 0, or a restart that replays
   finished calls), `open_session` and `send_to_session` raise a `RuntimeError`
   naming the verb ("refused on a rerun that replays earlier calls") before any
-  port call, and the refusal is logged on the run's event stream. The run record
+  port call. The refusal is logged on the run's event stream; these lines are
+  capped per run at the failed-task lines' limit, counted apart from them, the
+  last saying further refusals are not logged. A refused call leaves after one
+  loop turn, so a script that retries it in a loop cannot hold the event loop or
+  flood the stream. The run record
   keeps no per-call proof of which sessions were opened or which messages were
   delivered, so replaying them could either send a message twice or report an
   undelivered one as sent. A fresh run, a rerun from call 0 and an edited rerun
@@ -807,6 +813,7 @@ None-guard, and `validate` rejects the inline unguarded dereference.
 | Schema re-asks | `schema.DEFAULT_SCHEMA_RETRIES` | 2 | result is `None` |
 | Tracked runs in memory | `registry.DEFAULT_MAX_RUNS` | 200 | oldest **terminal** run evicted; a running run is never evicted |
 | Persisted agent-error text | `runner.MAX_AGENT_ERROR_CHARS` | 500 | truncated after redaction |
+| Persisted run-error text | `runner.MAX_RUN_ERROR_CHARS` | 2000 | the script's or the author's exception, redacted then cut; a repr that raises is stored as `<Type>(<unprintable>)` |
 
 `clamp_run_timeout(value, default=...)` is the one door to the wall-clock ceiling.
 `None`, non-numeric, and non-positive input fall back to the default, so a bad or
@@ -1518,6 +1525,13 @@ per-call checkpoint (`RunRegistry.record_agent_result`), so a run a gateway rest
 interrupted can still be restarted with replay. A record without fingerprints
 replays nothing: every call of its rerun runs live.
 
+The run's `ctx.now` persists with it too: `RunHandle.now`, written to the record as
+`now`. A rerun that replays (`replay_before > 0`) runs with the prior run's `now`,
+so a prompt built from `ctx.now` keeps its fingerprint and the kept calls replay;
+every call of that rerun, live or replayed, sees the prior run's date. A rerun from
+call 0, an edited rerun, and a rerun of a record stored without `now` take a fresh
+stamp.
+
 `WorkflowService.rerun_subtree(run_id, from_index, source=None)` drives it from the
 stored handle. If `source` is supplied and differs from the stored script, the
 rerun is treated as **edited**: the edited source is validated first (rejected with
@@ -1620,8 +1634,10 @@ See [Atomic run identity allocation](#atomic-run-identity-allocation).
 `author(intent)` turns a natural-language intent into a validated script using the
 same in-session model plumbing as the rest of Kiro Crew. Session creation has its
 own narrow startup retry: up to three total attempts, each with a fresh isolated
-key and deterministic bounded backoff, only for `AcpRequestTimeout`,
-`AcpRuntimeDead`, or an `AcpError` accepted by the shared transient classifier.
+key and deterministic bounded backoff, only for `AcpRuntimeDead`, or an
+`AcpRequestTimeout` or `AcpError` that the shared transient classifier accepts.
+`AcpRuntimeOverloaded` is the `AcpRequestTimeout` whose own verdict is not
+transient, so an author start refused as overloaded is not retried.
 Each failed attempt is destroyed before the next. Authentication, configuration,
 permission, arbitrary, model-prompt, and validation failures are not startup
 retries. Once a session is ready, script validation still loops up to
@@ -2502,7 +2518,7 @@ scripts, so the rate is a measurement and not a tautology.
 |---|---|---|---|
 | G1 | The first-try valid-script rate over the candidate set is at or above `G1_TARGET = 0.80`, every shipped example validates, and each deliberately flawed candidate is actually rejected. | `test_workflows_authoring_eval.py::test_g1_shipped_examples_all_validate`, `::test_g1_first_try_valid_rate_meets_target`, `::test_g1_flawed_candidates_are_caught` | `validate.py`, the shipped example scripts the test resolves |
 | G2 | Every script that validates terminates cleanly against a stub provider: `run_started` first, `run_finished` or `run_failed` last, `seq` contiguous. It never hangs, and no exception escapes the runner (a run that ends `run_failed` still satisfies G2, which is about termination and stream shape). | `test_workflows_authoring_eval.py::test_g2_valid_scripts_run_to_completion`, `::test_g2_simple_authored_script_fully_succeeds` | `runner.py`, `validate.py` |
-| G3 | Author-session startup retries only transient ACP startup failures, uses a fresh isolated key for each attempt, destroys a partial session before retrying, and preserves the final startup error when the bounded attempt budget is exhausted. Successfully acquired author sessions are stateless and destroyed after authoring, so their provider, registry entry, and SessionMap entry do not survive. Arbitrary failures are not retried. | `test_workflows_service.py::test_author_retries_transient_startup_with_fresh_session`, `::test_author_destroys_partial_session_before_startup_retry`, `::test_author_does_not_retry_arbitrary_startup_failure`, `::test_author_startup_retry_exhaustion_preserves_last_error`, `::test_author_uses_isolated_destroyed_lite_session` | `service.py`, `session.py` |
+| G3 | Author-session startup retries only transient ACP startup failures, uses a fresh isolated key for each attempt, destroys a partial session before retrying, and preserves the final startup error when the bounded attempt budget is exhausted. Successfully acquired author sessions are stateless and destroyed after authoring, so their provider, registry entry, and SessionMap entry do not survive. Arbitrary failures are not retried. | `test_workflows_service.py::test_author_retries_transient_startup_with_fresh_session`, `::test_author_destroys_partial_session_before_startup_retry`, `::test_author_does_not_retry_arbitrary_startup_failure`, `::test_author_startup_retry_exhaustion_preserves_last_error`, `::test_author_uses_isolated_destroyed_lite_session`, `test_workflow_author_overload_not_retried.py::test_an_overloaded_cold_start_is_not_retried` | `service.py`, `session.py` |
 
 ### Adding or changing a gate
 

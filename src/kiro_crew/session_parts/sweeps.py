@@ -76,6 +76,7 @@ from kiro_crew.pycache_gc import PYCACHE_GC_INTERVAL_SECS, prune_pycache
 from kiro_crew.sandbox import cleanup_stale_sandbox_profiles
 from kiro_crew.sel import sel
 from kiro_crew.session_cleanup import CleanupDeps, SessionCleanup
+from kiro_crew.session_idle_clock import SweepTally
 from kiro_crew.session_parts.policy import (
     _CHANNEL_PREFIX,
     _PERSISTENT_KEYS,
@@ -390,5 +391,13 @@ def set_active_dashboard_slots(self: SessionManager, slot_keys: set[str]) -> Non
 
 
 async def _expire_idle(self: SessionManager, timeout_secs: int) -> None:
-    """Expire idle and orphaned sessions using the cleanup policy."""
-    await self._cleanup_boundary()._expire_idle(timeout_secs)
+    """Expire idle and orphaned sessions, then write the sweep's one summary line.
+
+    The line is written here, in a ``finally``, so a sweep that raises or is
+    cancelled part way still reports what it ended and where it stopped.
+    """
+    tally = SweepTally()
+    try:
+        await self._cleanup_boundary()._expire_idle(timeout_secs, tally)
+    finally:
+        tally.log(logger)

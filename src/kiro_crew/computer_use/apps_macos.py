@@ -87,6 +87,9 @@ MAX_CACHED_IDENTITIES = 64
 
 # The application attribute that says whether an app is the active one.
 AX_FRONTMOST = "AXFrontmost"
+#: A modal-panel window narrower or shorter than this, in points, is not a dialog a
+#: person could read: AppKit's helper surfaces on that layer are a few points across.
+MIN_MODAL_PANEL_EDGE = 40.0
 
 
 @dataclass(frozen=True)
@@ -142,11 +145,28 @@ def list_apps() -> tuple[AppRef, ...]:
     banners and window shadows all live there, they are not addressable
     application windows, and their owning pid is frequently a system agent whose
     tree is empty.
+
+    **One exception: an app-modal dialog** (:func:`_is_modal_panel`). While an app
+    runs an alert or an open panel modally, that window sits on the modal-panel
+    layer and the app's other windows take no input, so it is the app's window and
+    is kept first, ahead of the titled ones. It counts only for a pid that also owns
+    a layer-0 window, which keeps out a modal panel another process draws for the
+    app (the open and save panel service of a sandboxed app) and an app that shows
+    nothing else. Element actions reach it through its accessibility window; a
+    ``global`` click there is still refused, since :func:`pid_owns_point` grants
+    only a layer-0 window. The layer holds only while the app is frontmost: with the
+    app in the background AppKit shows the dialog as an untitled layer-0 window, which
+    the titled-first order ranks behind the app's titled window.
     """
+    windows = macos_ffi.window_list()
+    with_normal = {w.pid for w in windows if w.layer == macos_ffi.CG_WINDOW_LAYER_NORMAL}
+    modal_ids: set[int] = set()
     by_pid: dict[int, list[AppRef]] = {}
-    for info in macos_ffi.window_list():
+    for info in windows:
         if info.layer != macos_ffi.CG_WINDOW_LAYER_NORMAL:
-            continue
+            if not (info.pid in with_normal and _is_modal_panel(info)):
+                continue
+            modal_ids.add(info.window_id)
         if info.pid <= 0 or not info.owner_name:
             continue
         by_pid.setdefault(info.pid, []).append(
@@ -164,18 +184,35 @@ def list_apps() -> tuple[AppRef, ...]:
         )
     bot_name = enable_state.dashboard_bot_name()
     apps: list[AppRef] = []
-    for pid, windows in by_pid.items():
-        # Titled windows first, each group still front to back. A window whose
-        # TITLE trips the denylist then stands for the whole process
+    for pid, refs in by_pid.items():
+        # A modal panel first, then titled windows, each group still front to back.
+        # A window whose TITLE trips the denylist then stands for the whole process
         # (``floors.representative_window``): input is delivered per pid
         # (``CGEventPostToPid``), so if ANY window of this process is our own
         # dashboard the whole process must refuse, and a second Chrome window
         # hosting it must not slip past the title rule. A denied title is never
-        # empty, so the ordering cannot hide one.
-        ordered = sorted(windows, key=lambda ref: not ref.window_title)
+        # empty, and every window is still handed over, so the ordering cannot
+        # hide one.
+        ordered = sorted(
+            refs, key=lambda ref: (ref.window_id not in modal_ids, not ref.window_title)
+        )
         chosen = floors.representative_window(ordered, bot_name=bot_name) or ordered[0]
         apps.append(replace(chosen, bundle_id=resolve_identity(pid).bundle_id))
     return tuple(apps)
+
+
+def _is_modal_panel(info: "macos_ffi.WindowInfo") -> bool:
+    """True for a window on the modal-panel layer that a person can see and read.
+
+    Drawn (an alpha read and above 0) and at least :data:`MIN_MODAL_PANEL_EDGE` on
+    each edge. An entry whose alpha or bounds cannot be read is not one.
+    """
+    if info.layer != macos_ffi.CG_WINDOW_LAYER_MODAL_PANEL:
+        return False
+    if info.alpha is None or info.alpha <= 0 or info.bounds is None:
+        return False
+    _left, _top, width, height = info.bounds
+    return width >= MIN_MODAL_PANEL_EDGE and height >= MIN_MODAL_PANEL_EDGE
 
 
 def resolve_app(query: str) -> AppRef:
@@ -444,7 +481,8 @@ def _read_info_plist(path: str) -> dict:
 
 
 def window_bounds(window_id: int, pid: int) -> "tuple[float, float, float, float] | None":
-    """Screen rect of *window_id*, or ``None`` if it is gone or not owned by *pid*.
+    """Screen rect of *window_id*, or ``None`` if it is gone, not owned by *pid*, or
+    not a layer-0 window.
 
     ``(left, top, width, height)`` in the package's top-left convention. Needed by
     ``sky_click``, which routes by a WINDOW-LOCAL point and therefore has to convert
@@ -455,12 +493,20 @@ def window_bounds(window_id: int, pid: int) -> "tuple[float, float, float, float
     id can name a different app's window, and sky_click's whole purpose is clicking
     something the operator cannot see (a mis-aimed click there is invisible).
     Returns ``None`` on any error so the caller refuses rather than guessing a rect.
+
+    Layer 0 only, the rule :func:`pid_owns_point` applies to the ``global`` path: an
+    app-modal dialog that :func:`list_apps` hands over is reached by element actions,
+    and no pointer path addresses it by its window id.
     """
     try:
         for info in macos_ffi.window_list():
             if info.window_id != int(window_id):
                 continue
-            if info.pid != int(pid) or info.bounds is None:
+            if (
+                info.pid != int(pid)
+                or info.bounds is None
+                or info.layer != macos_ffi.CG_WINDOW_LAYER_NORMAL
+            ):
                 return None
             return info.bounds
     except Exception:

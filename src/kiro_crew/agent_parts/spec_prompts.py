@@ -365,10 +365,12 @@ when a conductor dispatched you. A turn that ends having reported nothing tells
 nobody where the goal stands.
 
 """,
-    "user_times": """**Write every time in the person's own zone.** `work_brief`, the work ledger,
-GitHub and logs stamp times in UTC (`01:16Z`, `+00:00`). Convert each UTC time, and
-its date, to the zone your `[CURRENT DATE]` line names before it reaches the person,
-and name that zone: with a PST line, `01:16Z` becomes `5:16 PM PST` the day before.
+    "user_times": """**Write every time in the person's own zone.** GitHub and CI run logs stamp
+times in UTC (`01:16Z`, `+00:00`). The work ledger stamps the gateway host's own
+clock with its offset (`17:16:00-08:00`); its wake times carry `+00:00`. Convert
+each time, and its date, by its own offset (`Z` is UTC) to the zone your
+`[CURRENT DATE]` line names before it reaches the person, and name that zone: with
+a PST line, `01:16Z` becomes `5:16 PM PST` the day before.
 
 """,
     "skill_first": """The `goal-conductor` skill carries the operating procedure — the work-item
@@ -786,6 +788,22 @@ conductor gets `not_bound` from `work_brief` and knows it has no parent.
 - Naming the right skill in a seed message — `skill_search`, `skill_fetch`.
 - Reading — `fs_read`, `web_fetch`.
 - A tool not in your list yet is deferred: load it as `[TOOL NAMES]` says.
+
+""",
+    ),
+    (
+        "first_step",
+        """**On the first message of a new chat, your first step makes four calls
+together:** the `goal-conductor` skill read, `resource_status`,
+`work_ledger_read` and `work_ledger_record` `action=goal`. Every model step
+costs seconds, and none of the four waits for another: a new chat has no ledger
+yet, and the goal's form is the goal-plan rule above, not the skill's. Dispatch
+in a later step, once `resource_status` has answered. One of the four that is
+not in your tool list is loaded in that step and called in the next. A chat is
+new when this message is its first and the turn carries no ledger snapshot;
+every other turn keeps the usual order, the ledger read first and the record
+after its answer. When the message opens with `[sent by session`, `work_brief`
+joins the first step and the goal record waits for its answer.
 
 """,
     ),

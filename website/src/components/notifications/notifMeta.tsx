@@ -150,6 +150,11 @@ const SYSTEM_NOTE_TITLE_KEY = {
   auto_approve_dropped_minutes: 'components.notifications.systemNote.auto_approve_dropped_title',
   auto_approve_expired_unattended: 'components.notifications.systemNote.auto_approve_expired_unattended_title',
   auto_approve_expired_unattended_policy: 'components.notifications.systemNote.auto_approve_expired_unattended_title',
+  resource_wake_budget_paused: 'components.notifications.systemNote.resource_wake_budget_paused_title',
+  overnight_update_not_installed: 'components.notifications.systemNote.overnight_update_not_installed_title',
+  slack_reply_not_delivered: 'components.notifications.systemNote.slack_reply_not_delivered_title',
+  slack_approval_not_posted: 'components.notifications.systemNote.slack_approval_not_posted_title',
+  slack_thread_not_tidied: 'components.notifications.systemNote.slack_thread_not_tidied_title',
 } as const
 type SystemNoteId = keyof typeof SYSTEM_NOTE_TITLE_KEY
 /** A heartbeat note's body is the user's task and the agent's result, so only
@@ -196,6 +201,11 @@ const SYSTEM_NOTE_BODY_KEY: Record<Exclude<SystemNoteId, 'heartbeat_result'>, st
   auto_approve_dropped_minutes: 'components.notifications.systemNote.auto_approve_dropped_minutes_body',
   auto_approve_expired_unattended: 'components.notifications.systemNote.auto_approve_expired_unattended_body',
   auto_approve_expired_unattended_policy: 'components.notifications.systemNote.auto_approve_expired_unattended_policy_body',
+  resource_wake_budget_paused: 'pages.chat.gatewayNotice.resource_wake_budget_paused',
+  overnight_update_not_installed: 'components.notifications.systemNote.overnight_update_not_installed_body',
+  slack_reply_not_delivered: 'components.notifications.systemNote.slack_reply_not_delivered_body',
+  slack_approval_not_posted: 'components.notifications.systemNote.slack_approval_not_posted_body',
+  slack_thread_not_tidied: 'components.notifications.systemNote.slack_thread_not_tidied_body',
 }
 
 /** The note's title and body, in the dashboard's language when the gateway

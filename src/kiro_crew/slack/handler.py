@@ -760,6 +760,8 @@ class _VoiceConfig:
     sessions: set[str] = None  # type: ignore[assignment]  # threads with voice on
     global_enabled: bool = False
     auto_speak: bool = False
+    # Dashboard auto-speak reads aloud only the reply to a dictated message.
+    auto_speak_after_dictation: bool = False
     voices: dict[str, str] = None  # type: ignore[assignment]
     engines: dict[str, str] = None  # type: ignore[assignment]
     rates: dict[str, str] = None  # type: ignore[assignment]

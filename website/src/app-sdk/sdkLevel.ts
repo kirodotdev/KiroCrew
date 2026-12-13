@@ -280,5 +280,25 @@
  * Level 85 makes `deriveFollowUpOptions(...).followUpNotes` offer exactly the note chip
  * the gateway takes, so a pick from it is not refused as stale; it no longer throws on a
  * row whose `content` is not a string or whose `variants` is not an array.
+ * Level 86 adds `useClaimChatLinks`: the routed page on screen takes a hover card's
+ * `/chat?sid=<key>` link as a session key and shows that chat itself.
+ * Level 87 adds the backend SDK's `spawn_python`, the backend's own interpreter on a file
+ * whose SHA-256 it pinned, at the calling process's own confinement; a page gains nothing
+ * at that level.
+ * Level 89 adds the backend SDK's `write_tier_home_paths` and `harness_permission_leaves`,
+ * the gateway's write-only tier and the harness permission files a mask of it leaves out;
+ * a page gains nothing at that level.
+ * Level 91 adds `permissions.crewApi` and the backend's `ctx.crew_api_token()`: the App's
+ * installed Crew API grant, made when the owner turns it on; a page gains nothing at that
+ * level.
+ * Level 92 adds the backend SDK's `check_mcp_tool_arguments`, the gateway's own check of
+ * an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, the tool
+ * row for a call to the app's own MCP server; a page gains nothing at that level.
+ * Level 93 adds `keep_session_services=True` on the backend SDK's `sandboxed_argv` and
+ * `sandboxed_argv_async`, for a call that starts, stops or reads pods as user units; a
+ * page gains nothing at that level.
+ * Level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
+ * names, which hides kiro-cli's own folders from the child as well; a page gains nothing
+ * at that level.
  */
-export const APP_SDK_LEVEL = 85
+export const APP_SDK_LEVEL = 94

@@ -1209,6 +1209,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
     # Same lifecycle for the segment-cut handle: a late steer must not
     # flush into a finished turn's (already-flushed) locals.
     slot._steer_segment_cut = None
+    slot._notice_segment_cut = None
     slot._compact_command_turn = False
     slot._kas_observing = False
     # Same lifecycle for the child-fidelity opt-in latched at turn start:

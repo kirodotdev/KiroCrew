@@ -123,6 +123,39 @@ echo the project it was listed under — a chat slot's project can move, and a
 delete issued from a stale listing would otherwise unlink the same-named file in
 a different project.
 
+### Check what a chat receives
+
+The Steering files tab lists what exists. To see what one chat gets, open that
+chat's side panel, choose **+**, then **Context breakdown**. Its
+**Steering in this chat** list has one row per global, project and folder
+steering file. On Claude Code, Codex, OpenCode and Pi, in a chat on Kiro Crew's
+default agent (`kirocrew`), it also lists as Agent resources each other file
+Kiro Crew's own steering load reads, such as a file the agent's `resources`
+names outside those folders or, on Claude Code, the project's `AGENTS.md`. Each
+row says where the file comes from, when it applies, and whether this chat
+receives it:
+
+- **Included in this chat**: Kiro Crew sends it.
+- **Loaded by the agent harness**: kiro-cli or KAS loads the file itself and
+  applies its own `inclusion` rules, so the list does not claim either way.
+- **Not included**, with the reason, for example: the harness loads no global
+  or project steering; it only loads files that always apply (Claude Code,
+  Codex, OpenCode and Pi withhold `manual`, `auto` and `fileMatch` documents);
+  the file links outside the folder the harness trusts; or the folder steering
+  section was already full.
+- **Switched off for this chat**: its switch (below) is off.
+
+Project steering needs a project bound to the chat. A chat with no project lists
+no Project rows and says "Project steering isn't loaded: this chat has no
+project." Choose one with the **Project** button in the message box. A running
+session with no project can still read the steering of the folder it runs in,
+and then those files are listed as Project rows.
+
+On Claude Code, a file that resolves inside the global or project steering
+folder and whose only sender is Kiro Crew's own steering load has a switch on
+its row that turns it off for this chat. A switch takes effect from the chat's
+next new session, or after it compacts.
+
 ### Writing one an agent actually follows
 
 Steering that gets followed reads like a rule, not like prose:
@@ -633,6 +666,33 @@ name. The list takes `fnmatch` globs: `my-agent/PreToolUse/*` lets
 every `preToolUse` hook of that agent run, including one a later update adds,
 and a glob meets these names too, so `*-guard` admits a document named
 `read-guard`.
+
+**A policy can also let only named commands run.** When a program on the
+machine writes the same hook into every agent file, its place in the file can
+move, so name it by its command instead, in an inner `commands` list:
+
+```json
+{"capabilities": {"script_hooks": {"enabled": true, "scopes": {
+  "commands": {"mode": "allow", "allow": ["~/bin/audit-relay pre-tool"]}}}}}
+```
+
+An entry is the hook's whole command, character for character. On Linux and
+macOS a leading `~/` is your home folder, on either side, when `HOME` is a
+plain absolute path (it starts with `/`, has no trailing `/`, and holds only
+letters, digits, `/`, `.`, `_`, `-`): `~/bin/audit-relay pre-tool` in the list
+matches the same text in the agent file or the full path to your home folder.
+Otherwise write the full path. Nothing else is expanded (a bare `~`, `$HOME`
+and `~user` match only as written), and `*`, `?` and `[` are plain
+characters. On Windows `~` is not expanded: write the entry exactly as the
+hook's command is written. A command with anything added (`; other`, a second line, an extra
+space) is another command and is refused, and a refused `preToolUse` hook
+blocks the call. Both lists must let a hook run when both are present. The
+list checks the command, not the program it starts, so list only programs you
+trust, and write the command as the agent file spells it. Use it as an allow
+list: in `deny` mode it refuses only that exact string, and a trailing space
+gets past it. It names a command wherever it appears, so a Hooks-page hook or
+another event's hook with the same command runs too; add an `events` list
+beside it to keep it to the events you mean.
 
 **On kiro-cli's v2 engine a `userPromptSubmit` hook reads the whole prompt.** A
 session runs on that older engine when a Kiro CLI choice meets a kiro-cli without

@@ -6,7 +6,7 @@ import { AllTabsMenu } from '../../components/AllTabsMenu'
 import { useSidePanelTabNav } from './SidePanelTabNav'
 import { iconForKind } from './SidePanelTabIcons'
 import { Reorder } from 'framer-motion'
-import { Plus, MoreHorizontal, Globe, PanelRight, PanelBottom } from 'lucide-react'
+import { Plus, MoreHorizontal, Globe, Layers, PanelRight, PanelBottom } from 'lucide-react'
 import { SidePanelDockHost, SidePanelGlyph } from '../../components/SidePanelGlyph'
 import ActivityViewer from './ActivityViewer'
 // Loaded with its tab, not the shell: the panel (attention cards, tile lists,
@@ -639,6 +639,8 @@ export default function SidePanel({
     if (!ask) { run(); return }
     void Promise.resolve(ask()).then(ok => { if (ok) run() })
   }, [openProjectTerminal, openView, leavingHook, onOpenHistorySearch])
+  // The worker guidance popover's link to this chat's "Steering in this chat" list.
+  const openContextTab = useCallback(() => openMenuItem('context'), [openMenuItem])
   // The side-terminal chord (#15174): hide the panel when a terminal is showing
   // (the tab and its shell stay), else focus this session's terminal or open one.
   const isHereTerminal = useCallback((t?: PanelTab) =>
@@ -993,10 +995,12 @@ export default function SidePanel({
               // the group, detaching the row mid-click.
               <Fragment key={section.id}>
                 {i > 0 && <DropdownMenuSeparator />}
-                {/* Browser is its own render site so find_ui can name it (the
-                    `chat.side-panel.browser` location): a marker spread on the
+                {/* Browser and Context breakdown are their own render sites so
+                    find_ui can name them (the `chat.side-panel.browser` and
+                    `chat.side-panel.context` locations): a marker spread on the
                     shared row would land on every row, under a label read from
-                    data. Same element, classes and label key as the others. */}
+                    data. Same element, classes, icon and label key as the others;
+                    the icon is spelled out because a site's text must be static. */}
                 {section.items.map(item => item.kind === 'browser' ? (
                   <AddMenuItem
                     key={item.kind}
@@ -1005,6 +1009,15 @@ export default function SidePanel({
                   >
                     <span className="text-muted shrink-0"><Globe size={15} /></span>
                     <span className="flex-1">{i18nT('pages.chat.sidePanel.menu_browser')}</span>
+                  </AddMenuItem>
+                ) : item.kind === 'context' ? (
+                  <AddMenuItem
+                    key={item.kind}
+                    onSelect={() => openMenuItem(item.kind)}
+                    {...uiLocation('chat.side-panel.context')}
+                  >
+                    <span className="text-muted shrink-0"><Layers size={15} /></span>
+                    <span className="flex-1">{i18nT('pages.chat.sidePanel.menu_context')}</span>
                   </AddMenuItem>
                 ) : (
                   <AddMenuItem
@@ -1259,7 +1272,7 @@ export default function SidePanel({
             return (
               <div key={`${t.id}:${slot}`} className="absolute inset-0">
                 <ErrorBoundary scope="crew-workers" fallback={<ErrorNotice className="m-3" message={i18nT('commandCenter.workers_error')} askAgent />}>
-                  <CrewWorkersTab slot={slot ?? null} active={!panelHidden} onAct={onComposerInsert} />
+                  <CrewWorkersTab slot={slot ?? null} active={!panelHidden} onAct={onComposerInsert} onOpenSteering={openContextTab} />
                 </ErrorBoundary>
               </div>
             )

@@ -26,14 +26,18 @@ from test_crew_api_app_credential import audit as _audit_fixture
 from test_crew_api_app_credential import clear_nonces as _clear_nonces_fixture
 from test_crew_api_app_credential import clock as _clock_fixture
 from test_crew_api_app_credential import store as _store_fixture
+from test_crew_api_github_commands import APP_A, _installed_token
+from test_crew_api_github_commands import world as _world_fixture
 
-from kiro_crew.dashboard import crew_api_auth
+from kiro_crew.apps.crew_api_grant import INSTALLED_ONLY_SCOPES, INSTALLED_SCOPES
+from kiro_crew.dashboard import crew_api_auth, crew_api_scopes
 from kiro_crew.dashboard import local_authorization as la
 
 audit = _audit_fixture
 clear_nonces = _clear_nonces_fixture
 clock = _clock_fixture
 store = _store_fixture
+world = _world_fixture
 
 ALL_SCOPES = " ".join(scope for scope in la.SCOPES if scope != la.BOTS_CHAT)
 OWNER = "U_HOST_OWNER"
@@ -53,8 +57,20 @@ def test_the_routes_a_paused_grant_still_reaches_are_app_routes():
     assert crew_api_auth.PAUSED_SERVED_ROUTES == frozenset({("GET", "/v1/crew/grant")})
 
 
+#: The served routes whose entitlement only an installed App's grant holds, read from
+#: the scope table: a local grant never reaches them, so each is paused below with an
+#: installed App's grant instead.
+INSTALLED_ONLY = sorted(
+    key
+    for key in crew_api_auth.APP_SERVED_ROUTES
+    if set(crew_api_scopes.ROUTES[key].entitlements) & set(INSTALLED_ONLY_SCOPES.values())
+)
+#: The served routes a local grant reaches.
+LOCAL_SERVED = sorted(set(crew_api_auth.APP_SERVED_ROUTES) - set(INSTALLED_ONLY))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("method", "pattern"), sorted(crew_api_auth.APP_SERVED_ROUTES))
+@pytest.mark.parametrize(("method", "pattern"), LOCAL_SERVED)
 async def test_every_app_route_answers_grant_paused_while_paused_and_serves_after_resume(
     store, clock, audit, method, pattern
 ) -> None:
@@ -206,3 +222,30 @@ async def test_a_paused_app_gives_up_its_grant_and_is_then_token_revoked(store, 
     assert store.revoke_token(tokens["access_token"]) is True
     resp, _, ran = await _send(path="/v1/models", headers=_bearer(tokens["access_token"]))
     _assert_refused(resp, ran, "token_revoked", "The grant was revoked.")
+
+
+def test_every_served_route_is_paused_by_one_of_the_two_tests() -> None:
+    """A route a local grant cannot reach is covered by the installed-grant test."""
+    assert set(LOCAL_SERVED) | set(INSTALLED_ONLY) == set(crew_api_auth.APP_SERVED_ROUTES)
+    assert not set(LOCAL_SERVED) & set(INSTALLED_ONLY)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "pattern"), INSTALLED_ONLY)
+async def test_every_installed_only_route_answers_grant_paused_for_a_paused_installed_grant(
+    store, clock, audit, world, method, pattern
+) -> None:
+    # The App declares every scope an installed grant may hold, so a new installed-only
+    # route's scope is in its grant; a route this cannot reach fails the first check.
+    world.manifests[APP_A]["crewApi"] = list(INSTALLED_SCOPES)
+    token = _installed_token(store, APP_A)
+    headers = _bearer(token)
+    path = _concrete(pattern)
+    resp, _, ran = await _send(path=path, method=method, headers=headers)
+    assert (resp.status, ran) == (200, True)
+
+    credential = store.verify(token)
+    assert credential is not None
+    _pause(store, credential.grant_id)
+    resp, _, ran = await _send(path=path, method=method, headers=headers)
+    assert (resp.status, ran, _error(resp)["code"]) == (403, False, "grant_paused")

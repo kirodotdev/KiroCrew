@@ -169,7 +169,7 @@ DEFAULT_MOUSE_BUTTON = MOUSE_BUTTON_LEFT
 # So the two obvious "ask the OS what this app is" inputs are both agent-writable.
 # Resolving through either would turn this verb into "run an arbitrary binary" —
 # and because computer use is deliberately NOT governance-gated, that binary would
-# also skip the ``BUILTIN_DENIED_RULES`` floor every bash call passes. The catalog
+# also skip the denied-command rules an owner turned on, which every bash call passes. The catalog
 # each driver builds must therefore come from a root the agent cannot write.
 MAX_LAUNCH_QUERY_LEN = 128
 #: How many application names a refusal lists — for an ambiguous query and for the
@@ -596,14 +596,19 @@ TRUNCATED_WINDOW_NOTE = (
 #: must be package-owned. The two notes above are refusals decided before any
 #: capture; these are what happened when one was attempted. On Windows a
 #: swapchain window (WindowsTerminal measured) hands ``PrintWindow`` a uniform
-#: frame the blank gate drops and a minimized window has no pixels; on every
-#: platform a native call, the encoder or the spool can fail. On X11 a window
-#: another one overlaps is not captured, because GetImage returns whatever is
-#: drawn on top.
+#: frame the blank gate drops, a minimized window has no pixels, and a layered
+#: window is never asked to paint because the request can crash its app; on every
+#: platform a native call, the encoder or the spool can fail, and a capture can
+#: run past its deadline. On X11 a window another one overlaps is not captured,
+#: because GetImage returns whatever is drawn on top. On macOS a window that moved,
+#: changed size, closed or changed owner around its capture, twice, is dropped, and
+#: so is a frame in one colour or fully transparent.
 OMITTED_BLANK_FRAME = "blank_frame"
 OMITTED_MINIMIZED = "minimized"
+OMITTED_LAYERED = "layered_window"
 OMITTED_CAPTURE_FAILED = "capture_failed"
 OMITTED_OBSCURED = "obscured"
+OMITTED_WINDOW_CHANGED = "window_changed"
 #: Each note says the tree is complete, which holds by construction: a truncated
 #: walk renders ``TRUNCATED_WINDOW_NOTE`` instead. The blank-frame note states
 #: only what the gate measured (a frame with no distinct pixels): the same frame
@@ -618,16 +623,26 @@ MINIMIZED_WINDOW_NOTE = (
     "Screenshot unavailable: this window is minimized, so it has no pixels to "
     "capture; the tree above is complete."
 )
+LAYERED_WINDOW_NOTE = (
+    "Screenshot unavailable: this is a layered window, and capturing one can crash "
+    "the app that owns it, so it is never captured; the tree above is complete."
+)
 CAPTURE_FAILED_NOTE = "Screenshot capture failed; the tree above is complete."
 OBSCURED_WINDOW_NOTE = (
     "Screenshot unavailable: another window covers part of this one, and X11 "
     "would return that window's pixels instead; the tree above is complete."
 )
+WINDOW_CHANGED_NOTE = (
+    "Screenshot unavailable: the window moved, changed size, closed or could not be read "
+    "while it was captured, so the frame was dropped; the tree above is complete."
+)
 IMAGE_OMITTED_NOTES: dict[str, str] = {
     OMITTED_BLANK_FRAME: BLANK_FRAME_NOTE,
     OMITTED_MINIMIZED: MINIMIZED_WINDOW_NOTE,
+    OMITTED_LAYERED: LAYERED_WINDOW_NOTE,
     OMITTED_CAPTURE_FAILED: CAPTURE_FAILED_NOTE,
     OMITTED_OBSCURED: OBSCURED_WINDOW_NOTE,
+    OMITTED_WINDOW_CHANGED: WINDOW_CHANGED_NOTE,
 }
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
 #: say so reads as complete: a model shown an empty list told the user nothing was
@@ -709,7 +724,7 @@ REFUSAL_CLICK_TARGET_AMBIGUOUS = (
     "different targets and there is no rule for which should win"
 )
 REFUSAL_CLICK_TARGET_MISSING = (
-    "give either element_index (from computer_get_state) or both x and y screen " "coordinates"
+    "give either element_index (from computer_get_state) or both x and y screen coordinates"
 )
 # Every pointer-moving action is audited by METHOD, on the allow path as well as
 # the deny path: the whole point of gating this one path separately is that the
@@ -1298,6 +1313,37 @@ class Snapshot:
         return self.app.window_key
 
 
+#: ``EffectFact.readback``: the element read back the state the action wrote.
+READBACK_MATCHED = "matched"
+#: The element read back the state it had before the action.
+READBACK_UNCHANGED = "unchanged"
+#: A read failed or ran past its budget, or read back neither of those states.
+READBACK_INCONCLUSIVE = "inconclusive"
+#: The action itself got no answer before its timeout, so nothing was read back and
+#: the action may still have landed.
+READBACK_TIMED_OUT = "timed_out"
+#: ``EffectFact.surface``: a native control, whose readback is its own state.
+SURFACE_NATIVE = "native"
+#: Web content, whose readback echoes a write whether or not the page took it.
+SURFACE_WEB = "web"
+#: A document window, where an accessibility write leaves the edit unregistered.
+SURFACE_DOCUMENT = "document"
+
+
+@dataclass(frozen=True)
+class EffectFact:
+    """What a driver read back after a mutation: evidence, never words.
+
+    ``readback`` is a ``READBACK_*`` code and ``surface`` a ``SURFACE_*`` one, and
+    ``same_handle`` is True only when the read went through the element the driver
+    wrote. ``effect.py`` alone words a fact, and never above what it carries.
+    """
+
+    readback: str
+    same_handle: bool
+    surface: str = SURFACE_NATIVE
+
+
 @dataclass(frozen=True)
 class DriverResult:
     """The uniform return of every :class:`~backend.ComputerUseBackend` method.
@@ -1322,7 +1368,8 @@ class DriverResult:
     service reads a pointer move from the request.
 
     The driver only reports both: ``service`` adds the one sentence for each, so
-    ``text`` never says either itself.
+    ``text`` never says either itself. ``effect`` is the same: what an ok mutation
+    read back, or ``None`` when it read nothing back, for ``service`` to word.
     """
 
     ok: bool
@@ -1332,6 +1379,7 @@ class DriverResult:
     snapshot: Snapshot | None = None
     took_focus: "bool | None" = False
     moved_pointer: bool = False
+    effect: "EffectFact | None" = None
 
 
 @dataclass(frozen=True)

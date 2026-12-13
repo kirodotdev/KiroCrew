@@ -308,8 +308,9 @@ async def run_script_hook(
     if not gov_denied:
         from kiro_crew.hook_event_governance import hook_refusal
 
-        # The policy's ``hooks`` list names the hooks that may run.
-        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook)
+        # The policy's ``hooks`` list names the hooks that may run, and its
+        # ``commands`` list the commands; judged on the command read above.
+        gov_denied = await timing.hop("gov_hook", hook_refusal, sk, hook, command)
     if gov_denied:
         hook.last_run = time.time()
         hook.last_status = "blocked"

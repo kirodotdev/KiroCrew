@@ -2549,8 +2549,10 @@ components:
           enum:
           - remote
           - local
+          - installed
           description: 'remote: issued by the Kiro authorization service; local: local authorization, issued by
-            this gateway.'
+            this gateway. installed (installed Apps amendment, accepted 2026-12-10): made by this gateway when
+            the owner turned an installed App on; no request can choose it.'
         scopes:
           type: array
           items:
@@ -2595,6 +2597,7 @@ components:
               - user
               - reconsent
               - entitlement
+              - app_off
             reason:
               type: string
             at:

@@ -1,4 +1,4 @@
-"""The clock the idle sweep reads for one session.
+"""The clock the idle sweep reads for one session, and the summary it writes.
 
 ``session_cleanup`` imports :func:`last_activity` under its old name, so callers
 and tests keep using ``kiro_crew.session_cleanup._last_activity``.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import logging
 from typing import Any, Iterator, Protocol
 
 from kiro_crew.metrics.usage_attrs import TRIGGER_USER, current_trigger
@@ -91,3 +92,57 @@ def idle_limit(session: object, timeout_secs: int, automated_timeout_secs: int) 
     if isinstance(automated_timeout_secs, int) and 0 < automated_timeout_secs < timeout_secs:
         return automated_timeout_secs
     return timeout_secs
+
+
+_NAMED_KEPT = 10  # keys the summary names; each kept one also has its own INFO line
+
+
+class SweepTally:
+    """What one idle sweep did to its candidates, for its one summary line.
+
+    The sweep walks its candidates through :meth:`walk`, so a candidate counts as
+    judged only once the loop moves past it, and a raise or a cancel leaves the key
+    it was on as in flight, never as kept.
+    """
+
+    def __init__(self) -> None:
+        self._candidates: list[tuple[str, bool, Any]] = []
+        self._checked = 0
+        self.judged: list[str] = []
+        self.ended: list[str] = []  # the candidates whose reset succeeded
+        self.in_flight: str | None = None
+
+    def walk(
+        self, candidates: list[tuple[str, bool, Any]], checked: int
+    ) -> Iterator[tuple[str, bool, Any]]:
+        self._candidates, self._checked = candidates, checked
+        for candidate in self._candidates:
+            self.in_flight = candidate[0]
+            yield candidate
+            self.judged.append(candidate[0])
+            self.in_flight = None
+
+    def log(self, logger: logging.Logger) -> None:
+        """Written after the guards ran: only the resets that succeeded count as expired.
+
+        WARNING when one ended or the sweep stopped part way, INFO when a guard kept
+        every candidate it judged, DEBUG with the plain line when none was found.
+        """
+        checked = self._checked
+        if not self._candidates:
+            if checked:
+                logger.debug("Idle sweep: %d checked, 0 expired", checked)
+            return
+        gone = set(self.ended)
+        kept = [key for key in self.judged if key not in gone]
+        line = "Idle sweep: %d checked, %d expired"
+        args: list[object] = [checked, len(self.ended)]
+        if kept:
+            more = ", ..." if len(kept) > _NAMED_KEPT else ""
+            line += ", %d kept running (%s%s)"
+            args += [len(kept), ", ".join(kept[:_NAMED_KEPT]), more]
+        if self.in_flight is not None:
+            line += ", stopped at %s with %d not reached"
+            args += [self.in_flight, len(self._candidates) - len(self.judged) - 1]
+        level = logging.INFO if not self.ended and self.in_flight is None else logging.WARNING
+        logger.log(level, line, *args)

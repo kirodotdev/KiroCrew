@@ -54,7 +54,12 @@ class _Tools:
         self.calls: list[list[str]] = []
 
     async def __call__(
-        self, cmd: list[str], *, timeout: float = 30, env: Any = None
+        self,
+        cmd: list[str],
+        *,
+        timeout: float = 30,
+        env: Any = None,
+        keep_session_services: bool = False,
     ) -> tuple[int, str, str]:
         self.calls.append(list(cmd))
         for prefix, answer in self.answers.items():

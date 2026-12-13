@@ -22,7 +22,8 @@ What is NOT editable here, and why each is a rule rather than a gap:
 * a **package** template (``<Package>-<name>.json``): the package rewrites the
   file on its next install, so an edit would be silently reverted -- duplicate
   it to own a copy;
-* a **runtime** template (``kirocrew*.json`` in ``OWNED_KIRO_AGENT_FILES``): the
+* a **runtime** template (``kirocrew*.json`` in ``OWNED_KIRO_AGENT_FILES``, or a
+  spec Kiro Crew generates for its own use, ``is_internal_agent_spec``): the
   runtime refreshes these; the same reversal applies;
 * a **markdown** spec: one hand-authored document that a JSON round-trip would
   lose fields from (the detail PATCH already refuses it);
@@ -67,6 +68,7 @@ from kiro_crew.agent_discovery import (
     _global_agent_info,
     _read_agent_spec,
     clear_list_agents_cache,
+    is_internal_agent_spec,
     iter_agent_spec_files,
     list_agents,
 )
@@ -100,7 +102,7 @@ from kiro_crew.dashboard.handlers.agent_templates_unlisted import (
     unlisted_spec_files,
     unreadable_spec_at,
 )
-from kiro_crew.dashboard.side_readonly_spec import _home_relative
+from kiro_crew.dashboard.side_readonly_spec import _home_relative, is_readonly_spec_description
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.sel import sel
@@ -160,6 +162,8 @@ def template_read_only_reason(info: AgentInfo) -> str | None:
     if info.source == "package":
         return _READ_ONLY_PACKAGE
     if info.kirocrew_owned or info.filename in OWNED_KIRO_AGENT_FILES:
+        return _READ_ONLY_RUNTIME
+    if is_internal_agent_spec(info):  # a side turn's ``<agent>--readonly``, regenerated
         return _READ_ONLY_RUNTIME
     if is_markdown_spec(info.filename):
         return _READ_ONLY_MARKDOWN
@@ -822,6 +826,11 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
                         data["name"] = name
                         if description or not source:
                             data["description"] = description
+                        elif is_readonly_spec_description(source.get("description")):
+                            # A copy of a generated spec is the user's own
+                            # template: its owner marker would make the copy
+                            # read-only, hidden and refused like the source.
+                            data["description"] = ""
                         dest = agents_dir / f"{name}.json"
                         agent_state.prune(name)
                         agent_state.lift_and_strip_bookkeeping(data, name)

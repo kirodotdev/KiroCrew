@@ -548,7 +548,7 @@ async def test_a_start_cancelled_after_launch_stops_the_browser_and_closes_the_r
     monkeypatch.setattr(supervisor, "CdpRelay", lambda: relay)
     browser = _Proc()
 
-    async def _launch(choice: Any, state: Any) -> Any:
+    async def _launch(choice: Any, state: Any, names: Any = frozenset()) -> Any:
         return browser, "ws://127.0.0.1:1/devtools/browser/x"
 
     monkeypatch.setattr(sup, "_launch_chromium", _launch)

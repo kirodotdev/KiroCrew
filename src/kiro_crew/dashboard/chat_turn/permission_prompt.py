@@ -17,7 +17,6 @@ from kiro_crew.dashboard.deny_override import (
     deny_override_enabled,
     override_decision,
 )
-from kiro_crew.dashboard.grant_answers import held_for_a_person
 from kiro_crew.dashboard.slack_reconnect_wait import (
     APPROVAL_NOTICE,
     slack_reply_client,
@@ -736,16 +735,12 @@ async def _on_permission_prompt(
     # card's advice. Read before the wait from what is already in scope. Not when
     # YOLO is already active, since the prompt still reached a person (the grant
     # does not reach this chat, or skipped this call); not when policy does not
-    # permit YOLO, which then cannot be turned on; not for a deny-rules
-    # override card whose rule is held for a person (grant_answers);
-    # not when no auto-approve answers this request (a card's turn, a held Bot
-    # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a KAS
-    # plan handoff, which waits for a person in every mode; not for a child call
-    # the YOLO rung never takes (``child_unconditional_grant_eligible``).
+    # permit YOLO, which then cannot be turned on; not when no auto-approve answers this request (a card's turn, a held Bot
+    # limit or an organisation's web ``ask``: ``_no_auto_approve``); not for a child
+    # call the YOLO rung never takes (``child_unconditional_grant_eligible``).
     _yolo_covers = not (
         state.is_yolo_active()
         or not yolo_policy_permits()
-        or (_override_offer is not None and held_for_a_person(_override_offer.key))
         or turn._no_auto_approve
         or _kas_person_only
         or not event.child_unconditional_grant_eligible

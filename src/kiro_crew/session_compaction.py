@@ -1066,6 +1066,14 @@ class CompactionCoordinator:
                         stop_gen = self._stop_generation(key)
                         dispatched = True
                         await claude_session.provider.compact()
+                        # ``compact()`` returns normally on "Compacting failed" (or a
+                        # refusal) and keeps the verdict for ``wait_for_compaction``,
+                        # whose queue wait can block when no status came.
+                        take = getattr(claude_session.provider, "take_compaction_verdict", None)
+                        verdict = take() if callable(take) else None
+                        if isinstance(verdict, dict) and verdict.get("type") == "failed":
+                            reason = verdict.get("summary") or "no reason given"
+                            raise RuntimeError(f"/compact reported failed: {reason}")
                     finally:
                         if not owner.absorb_orphaned_release(key):
                             claude_session.semaphore.release()
@@ -1079,6 +1087,20 @@ class CompactionCoordinator:
                 except (Exception, asyncio.TimeoutError) as exc:
                     if self._stop_generation(key) > stop_gen:
                         return await self._settle_cancelled(key, pct)
+                    if owner._sessions.get(key) is not claude_session:
+                        # The key holds another session than the one this compaction
+                        # started on, or none (closed, or replaced by a reset or an agent
+                        # switch), during its /compact or while it waited for the
+                        # turn's permit. The error belongs to a session the key
+                        # does not run, so nothing is reported, counted, cooled
+                        # down or marked for the key's next session. Unlike
+                        # ``_compact_in_place``, which still restarts a replaced
+                        # session, this arm never recycles, so a replaced session
+                        # needs nothing from it either.
+                        self._deps.logger.debug(
+                            "Session %s left during claude /compact — nothing to report", key
+                        )
+                        return "absent"
                     if isinstance(exc, asyncio.TimeoutError):
                         self._deps.logger.error(
                             "Compact timed out after %.0fs for %s", timeout, key
@@ -1405,7 +1427,12 @@ class CompactionCoordinator:
             # Release ONLY a permit this task still owns. A hard Stop during the
             # wait popped the session and handed its permit to a woken claimant;
             # a second release here would raise in that claimant's own release.
-            if not self._owner.absorb_orphaned_release(key):
+            # The Stop's record says so, or, once the successor claim in
+            # ``_restart_held`` has adopted that record, the ``turn_owner`` it cleared.
+            if (
+                not self._owner.absorb_orphaned_release(key)
+                and session.turn_owner is asyncio.current_task()
+            ):
                 session.semaphore.release()
                 session.turn_owner = None
 
@@ -1572,8 +1599,13 @@ class CompactionCoordinator:
             # the permit to a woken claimant (``_wake_turn_waiters``); releasing it
             # again would raise ``ValueError`` on that claimant's release.
             # ``locked()`` cannot tell the cases apart, so the ``reset`` record
-            # decides. The recycle path writes no record, so its release goes through.
-            if not self._owner.absorb_orphaned_release(key):
+            # decides, or, once the successor claim in ``_restart_held`` has adopted
+            # it, the ``turn_owner`` the reset cleared. The recycle path writes no
+            # record and leaves ``turn_owner``, so its release goes through.
+            if (
+                not self._owner.absorb_orphaned_release(key)
+                and session.turn_owner is asyncio.current_task()
+            ):
                 session.semaphore.release()
                 session.turn_owner = None
 

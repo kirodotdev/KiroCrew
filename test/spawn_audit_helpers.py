@@ -28,10 +28,7 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # (pid + random part) and the gateway's pid, all derived by the gateway
         # (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
         # carrying nothing (off Windows its end-of-file ends the child); stdout and
-        # stderr are DEVNULL. Untied (a test's choice): the fixed module
-        # `kiro_crew.memory_graph_layout build`, the store database and a pid-named
-        # work file, with stdin, stdout and stderr DEVNULL. No agent or model text
-        # reaches argv, env or cwd.
+        # stderr are DEVNULL. No agent or model text reaches argv, env or cwd.
         "memory_graph_layout.py::spawn_rebuild",
         # `kirocrew eval run --suite tasks` (rfc-builtin-eval.md §3-§5). Every argv
         # below is built by the runner from fixed strings, the suite's case files
@@ -106,6 +103,9 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # it is not a child spawn (the helper it hands off to is audited apart).
         "cli_desktop_update.py::apply_after_stop",
         "cli_desktop_update.py::update_desktop_install",
+        # asyncio.run drives the owner's `security ssh-ports` keystone write in-process;
+        # it is not a child spawn.
+        "cli_security_ssh_ports.py::_write",
         # asyncio.run drives the CLI loop in-process; it is not a child spawn.
         "remote_session/client.py::main",
         "remote_session/worker.py::main",
@@ -993,8 +993,8 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # Linux app launch: the argv is the Exec line of a root-owned desktop entry
         # in a root-owned system directory, resolved to a root-owned program, with
         # every field code removed; the caller supplies only the NAME that selects
-        # the entry (pinned by test_computer_use_linux_apps.py).
-        "computer_use/driver_runtime/linux_apps.py::spawn_detached",
+        # the entry (pinned by test_computer_use_launch_linux.py).
+        "computer_use/launch_linux.py::spawn_detached",
         # NOT subprocess spawns: the AST heuristic matches ``asyncio.run``
         # (attribute ``run`` on base ``asyncio``). Both sites drive an in-process
         # coroutine from the loop-less CLI entry point; the network I/O is

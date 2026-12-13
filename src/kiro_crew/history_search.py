@@ -53,6 +53,7 @@ from kiro_crew.history_search_listing import (  # noqa: F401 - facade re-exports
     _cached_head,
     _catalog_title,
     _epoch_seconds,
+    _has_user_content,
     _parse_metadata_line,
     _project_crew_fields,
     _unreadable_session_files_lock,
@@ -972,7 +973,9 @@ class SessionCatalogProjection:
             for meta in sessions
             # The title first: it is a string test, while an app caller's *keys*
             # judges ownership per key.
-            if title_filter(meta.get("title") or "") and (keys is None or meta["key"] in keys)
+            if title_filter(meta.get("title") or "")
+            and (keys is None or meta["key"] in keys)
+            and _has_user_content(self._log, meta, indexed=keys is None)
         ]
         return self._result_rows(picked[:limit], keys, "")
 
@@ -1051,6 +1054,10 @@ class SessionCatalogProjection:
         # can overstate them, and a visible session pushed past the window by
         # private ones can go unreported. An accurate count would reveal them.
         searched = min(eligible, scan_window)
+        # A never-used session still counts as searched, but is neither a hit nor a weight.
+        window = [
+            meta for meta in window if _has_user_content(self._log, meta, indexed=keys is None)
+        ]
         allowed, rowids, postings = self._index_shortlist(window, needles)
         self._release_vouched_texts(rowids)
         if keys is None and title_filter is None and folders is None:

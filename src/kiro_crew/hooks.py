@@ -83,10 +83,12 @@ from kiro_crew.hook_runtime import tool_identity as _owner_tool_identity
 from kiro_crew.hook_runtime import windows_paths as _owner_windows_paths
 from kiro_crew.hook_runtime.denied_commands import (  # noqa: F401
     _governance_pinned_command_ids,
+    _last_good_rules,
     _publish_denied_state,
     effective_denied_regexes_from_config,
     hooks_config_from_config_dict,
     load_denied_commands_state,
+    owner_enabled_builtin_ids,
     record_denied_state_save,
     resolve_denied_notes,
     resolve_effective_denied_regexes,

@@ -16,13 +16,16 @@ export interface DeniedCommandRule {
   enabled: boolean
   pinned: boolean
   /** Why the rule is locked (forced-on, non-toggleable): 'floor' = enforced by
-   *  an always-on floor built into Kiro Crew; 'policy' = governance-pinned;
-   *  null/absent = freely toggleable. Additive — `pinned` keeps its
-   *  governance-only meaning. */
-  lock_reason?: 'floor' | 'policy' | null
+   *  an always-on floor built into Kiro Crew; 'policy' = pinned for every
+   *  session by governance; 'profile' = pinned only by a governance profile, so
+   *  enforced only for sessions bound to it: `enabled` is the owner's own
+   *  choice, an off rule can be turned on, and an on one cannot be turned off;
+   *  null/absent = freely toggleable. Additive — `pinned` is true for any
+   *  governance pin, ceiling or profile. */
+  lock_reason?: 'floor' | 'policy' | 'profile' | null
   /** Where the rule came from: 'builtin' = shipped in Kiro Crew's catalog;
    *  'edition' = contributed by a composed edition through the `denied_rules`
-   *  seam. Edition rules are default-on and freely toggleable (never locked),
+   *  seam. Edition rules ship off like built-in ones and are freely toggleable (never locked),
    *  and are grouped by their own `category`, so the panel needs no special
    *  case. Optional so an older gateway's response still type-checks. */
   source?: 'builtin' | 'edition'

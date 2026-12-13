@@ -1,17 +1,19 @@
-import { useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { motion, useReducedMotion } from 'framer-motion'
 import {
-  ExternalLink, Globe, Hand, History, Lock, LogIn, Maximize2,
+  Check, Copy, ExternalLink, Globe, Hand, History, Lock, LogIn, Maximize2,
   Monitor, MoreHorizontal, MousePointer2, PanelRight, Play, ShieldCheck, Undo2, X,
 } from 'lucide-react'
 
 import { Btn } from '../../components/ui'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../components/ui/dropdown-menu'
 import ErrorNotice from '../../components/ErrorNotice'
+import ShownLink from '../../components/ShownLink'
 import { i18nT } from '../../i18n/t'
 import { fmtDuration } from '../../i18n/format'
 import { isLoopbackHost } from '../../lib/loopbackHost'
 import { sanitizeLlmOutput } from '../../utils/sanitize'
+import { useCopyAck } from '../../components/FilePathMenu'
 import type { BrowserKind, BrowserLiveTurn } from '../../hooks/useBrowserLive'
 import type { BrowserHandbackSaid } from '../../api/client/browserLive'
 import type { FrameSize } from '../../hooks/useBrowserLive.input'
@@ -81,6 +83,29 @@ function title(turn: BrowserLiveTurn): string {
   return sanitizeLlmOutput(turn.title).slice(0, 120)
 }
 
+/** The address pill's own copy affordance (like an address bar's): copies the
+ *  page URL exactly as the gateway sent it. The gateway scrubs every outgoing
+ *  live event (`redact_wire`), so a secret in the URL is already a
+ *  `[REDACTED: ...]` marker here and is never copied in the clear. The
+ *  acknowledgement (and its reset when the page changes) is `useCopyAck`'s;
+ *  a failure is shown by the parent in a notice, not by this icon. */
+function CopyUrlButton({ copied, onCopy }: { copied: boolean, onCopy: () => void }) {
+  const label = copied ? i18nT('components.redaction.copied') : i18nT('components.redaction.link_copy_url')
+  return (
+    <button
+      type="button"
+      data-testid="browser-live-copy-url"
+      className="shrink-0 rounded p-0.5 text-muted hover:text-text-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+      aria-label={label}
+      aria-live="polite"
+      title={label}
+      onClick={onCopy}
+    >
+      {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+    </button>
+  )
+}
+
 // ---- Waiting for Allow -------------------------------------------------------
 
 // No "Switch to Chrome" here: until the person presses Allow there is no debugging
@@ -144,6 +169,22 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
   const rootRef = useRef<HTMLDivElement>(null)
   const boxRef = useRef<HTMLDivElement>(null)
   const [frameSize, setFrameSize] = useState<FrameSize | null>(null)
+  const url = turn.url ?? ''
+  const { copyStatus, copyPath } = useCopyAck(url)
+  // `copyStatus` flips back to idle after 1.5s; the failure notice stays until
+  // dismissed, retried or the page changes, so it can be read and acted on.
+  const [copyFailedUrl, setCopyFailedUrl] = useState<string | null>(null)
+  // `attempt` counts presses: `copyStatus` stays `failed` across a quick retry
+  // that fails again, so the press itself re-raises the notice.
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => { if (copyStatus === 'failed') setCopyFailedUrl(url) }, [copyStatus, url, attempt])
+  // A success ends the failure; a retry that fails again keeps the notice up.
+  useEffect(() => { if (copyStatus === 'copied') setCopyFailedUrl(null) }, [copyStatus])
+  // After the effect above on purpose: on the commit where the page changed,
+  // `copyStatus` still reads `failed` for one render, and this clears what that
+  // stale status just recorded.
+  useEffect(() => { setCopyFailedUrl(null) }, [url])
+  const copyFailed = copyFailedUrl !== null && copyFailedUrl === url
   const maxHeight = useFrameMaxHeight(rootRef, boxRef)
   const quick = useQuickAsk(turn.sessionKey, turn.ask, 1)
 
@@ -215,6 +256,7 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
                 ? <Lock size={13} aria-hidden="true" className="text-muted shrink-0" />
                 : <Globe size={13} aria-hidden="true" className="text-muted shrink-0" />}
               <span className="font-medium text-text-strong truncate">{hostOf(turn.url)}</span>
+              {url && <CopyUrlButton copied={copyStatus === 'copied'} onCopy={() => { setAttempt(n => n + 1); void copyPath() }} />}
               {pageTitle && <span className="text-muted truncate">· {pageTitle}</span>}
               <span className="flex-1" />
               <span className="hidden sm:flex items-center gap-1 text-[12px] text-muted whitespace-nowrap">
@@ -239,6 +281,21 @@ export function BrowserLiveLiveView({ turn, onScreen, canvasRef, onClaim, onRele
       {turn.controlError && (
         <div className="px-3 py-1.5 border-b border-border">
           <ErrorNotice variant="inline" message={turn.controlError} askAgent testId="browser-live-control-error" />
+        </div>
+      )}
+
+      {/* The page address could not be copied. The pill shows only the host, so
+          the full (already scrubbed) address is shown here to select by hand.
+          The agent can run and nothing here is unsaved, so the hand-off is on. */}
+      {copyFailed && (
+        <div className="px-3 py-1.5 border-b border-border" data-testid="browser-live-copy-error">
+          <ErrorNotice
+            message={i18nT('pages.chat.browserLiveCard.copy_url_failed')}
+            askAgent
+            onDismiss={() => setCopyFailedUrl(null)}
+            footer={<ShownLink url={sanitizeLlmOutput(url)} plain wrap testId="browser-live-copy-url-text" />}
+            testId="browser-live-copy-error-notice"
+          />
         </div>
       )}
 

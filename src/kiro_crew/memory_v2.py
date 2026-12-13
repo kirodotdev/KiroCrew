@@ -151,11 +151,62 @@ def _row_terms(text: str) -> tuple[str, ...]:
 
 
 def visible_json(value_json: str) -> str:
-    """Decode storage escapes before lexical retrieval and bounded prompt rendering."""
+    """A stored value as JSON text for bounded prompt rendering, non-ASCII letters written as
+    themselves. Word matching reads :func:`visible_text`."""
     try:
         return json.dumps(json.loads(value_json), ensure_ascii=False)
     except (ValueError, TypeError, RecursionError):
         return str(value_json)
+
+
+#: The character after a backslash in a JSON string escape, and what the pair stands for.
+_JSON_ESCAPED = {'"': '"', "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_HEX_DIGITS = "0123456789abcdefABCDEF"
+
+
+def decode_json_escapes(text: str) -> str:
+    """*text* with each JSON string escape decoded in place; any other backslash stays.
+
+    The text is cut at every backslash and read left to right: an empty piece is an
+    escaped backslash, whose following piece is plain text; any other piece opens
+    with the character its backslash escapes.
+    """
+    parts = text.split("\\")
+    out = [parts[0]]
+    at, count = 1, len(parts)
+    while at < count:
+        part = parts[at]
+        at += 1
+        if not part:
+            out.append("\\")
+            if at < count:
+                out.append(parts[at])
+                at += 1
+            continue
+        char = _JSON_ESCAPED.get(part[0])
+        if char is not None:
+            out.append(char)
+            out.append(part[1:])
+        elif part[0] == "u" and len(part) >= 5 and not part[1:5].strip(_HEX_DIGITS):
+            out.append(chr(int(part[1:5], 16)))
+            out.append(part[5:])
+        else:
+            out.append("\\")
+            out.append(part)
+    return "".join(out)
+
+
+def visible_text(value_json: str) -> str:
+    """The text of a stored value that word matching reads: fact admission, the fact
+    gate and the memory index.
+
+    :func:`visible_json` writes the value with ``json.dumps`` again, so a line break,
+    a tab or a control character is an escape in it and ``alpha\\nbravo`` reads as the
+    words ``alpha`` and ``nbravo``. Each escape is decoded in place; case is left to
+    the reader's own term rules.
+    """
+    text = visible_json(value_json)
+    return decode_json_escapes(text) if "\\" in text else text
 
 
 def lexical_evidence(query_terms: Iterable[str], text: str) -> tuple[list[str], float, bool]:

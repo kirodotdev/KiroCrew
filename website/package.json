@@ -111,6 +111,8 @@
     "@radix-ui/react-slot": "1.3.0",
     "@radix-ui/react-tabs": "^1.1.21",
     "@reduxjs/toolkit": "^2.5.0",
+    "@silurus/ooxml": "0.91.1",
+    "@silurus/ooxml-legacy-office": "0.91.1",
     "@tailwindcss/browser": "4.1.13",
     "@tanstack/react-query": "5.96.0",
     "@tanstack/react-table": "8.21.3",

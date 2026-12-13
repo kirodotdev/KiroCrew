@@ -138,6 +138,10 @@ class _Session:
     # and that take, and ``try_acquire`` refuses the permit while this task runs:
     # the session belongs to the turn starting it, not to whoever asks first.
     registering_task: Any = None
+    # A weak reference to that same task, kept after the take: the allocation that
+    # registered this session, so a closed respawn ends only the successor its own
+    # start registered and never one a concurrent start won with (``_respawn_as``).
+    registered_by: Any = None
     # Set by the allocation layer when a claim or registration adopted entries a
     # forced stop parked (``session_lifecycle.adopt_parked_queue``); ``release``
     # reads and clears it to wake those entries' channel drains once the lease

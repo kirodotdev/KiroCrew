@@ -601,7 +601,7 @@ def _session_spec_and_snapshot_for(
     The array is where an array-backed host gets its MCP servers, so this is the
     read that applies :func:`_project_mcp_trusted` to them. Crew-fired spec hooks
     apply the same verdict through :func:`trusted_project_agent_spec`; the
-    unresolved-ref diagnostic on every host keeps the plain resolution.
+    unresolved-ref diagnostic keeps the plain resolution, except on KAS (``user_level_ref_spec``).
     *default_crew_servers* is :func:`session_mcp_projection`'s.
     """
     spec, snapshot = _agent_spec_and_snapshot_for(
@@ -1024,10 +1024,10 @@ def session_mcp_projection(
     disabled_servers = session_mcp_disabled_servers(spec, settings)
     from kiro_crew.acp.default_crew_servers import withheld_whole
 
-    # The agent's own whole-server exclusions, stubs included. Judged before a crewmate
-    # worker's merge: the worker's limits keep their own path (session_mcp_crewmate).
+    # The agent's own whole-server exclusions, stubs included, judged before a worker's merge
+    # (session_mcp_crewmate). Never a switch-off record; shortcut: nor one also hand-muted.
     declared = own_spec.get("mcpServers") if isinstance(own_spec, dict) else None
-    withheld = disabled_servers | withheld_whole(
+    opted_out = withheld_whole(
         own_spec,
         (
             *(declared if isinstance(declared, dict) else ()),
@@ -1035,6 +1035,7 @@ def session_mcp_projection(
             *stub_server_names,
         ),
     )
+    withheld = disabled_servers | opted_out
     spec_tools = spec.get("tools") if isinstance(spec, dict) else None
     held: dict[str, str] = {}
     servers = session_mcp_servers(
@@ -1057,7 +1058,7 @@ def session_mcp_projection(
         withheld=tuple(
             (name, code)
             for name, code in held.items()
-            if code != WITHHELD_SWITCHED_OFF or name in disabled_servers
+            if code != WITHHELD_SWITCHED_OFF or name in disabled_servers - opted_out
         ),
     )
 

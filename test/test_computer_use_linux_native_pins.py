@@ -30,9 +30,18 @@ from kiro_crew.testing.wait import default_timeout
 SRC = Path(__file__).resolve().parents[1] / "src"
 PACKAGE = SRC / "kiro_crew"
 
+#: The driver itself: its import path, then the owners it binds its members from.
+DRIVER_MODULES: tuple[str, ...] = (
+    "computer_use/linux_driver.py",
+    "computer_use/linux_driver_texts.py",
+    "computer_use/linux_driver_apps.py",
+    "computer_use/linux_driver_keys.py",
+    "computer_use/linux_driver_pointer.py",
+    "computer_use/linux_driver_elements.py",
+)
 #: Every module the built-in Linux driver runs, the D-Bus layer it reads AT-SPI through included.
 NEW_MODULES: tuple[str, ...] = (
-    "computer_use/linux_driver.py",
+    *DRIVER_MODULES,
     "computer_use/linux_session.py",
     "computer_use/snapshot_linux.py",
     "computer_use/x11_wire.py",
@@ -44,15 +53,21 @@ NEW_MODULES: tuple[str, ...] = (
     "dbus_wire.py",
     "dbus_client.py",
 )
-#: The platform modules ``linux_driver`` must import only inside its methods.
+
+
+def _module_name(path: str) -> str:
+    return "kiro_crew." + path[: -len(".py")].replace("/", ".")
+
+
+#: The platform modules the driver's modules must import only inside its methods.
 PLATFORM_MODULES: tuple[str, ...] = tuple(
-    "kiro_crew." + path[: -len(".py")].replace("/", ".")
-    for path in NEW_MODULES
-    if path != "computer_use/linux_driver.py"
+    _module_name(path) for path in NEW_MODULES if path not in DRIVER_MODULES
 )
-#: ``linux_driver``'s only allowed top-level imports from this package.
+#: The only top-level imports from this package any of the driver's modules may make.
 DRIVER_TOP_LEVEL = frozenset(
     {
+        "kiro_crew._facade_bindings",
+        "kiro_crew._facade_mirror",
         "kiro_crew.computer_use.backend",
         "kiro_crew.computer_use.types",
         "kiro_crew.computer_use.floors",
@@ -60,6 +75,7 @@ DRIVER_TOP_LEVEL = frozenset(
         "kiro_crew.computer_use.cursor_motion",
         # Platform-free, and ``floors`` imports it already.
         "kiro_crew.computer_use.enable_state",
+        *(_module_name(path) for path in DRIVER_MODULES[1:]),
     }
 )
 MAX_LINES = 1600
@@ -149,9 +165,10 @@ def test_every_module_stays_under_the_split_size(path: str) -> None:
     assert len(_source(path).splitlines()) < MAX_LINES
 
 
-def test_the_driver_imports_its_platform_modules_lazily() -> None:
+@pytest.mark.parametrize("path", DRIVER_MODULES)
+def test_the_driver_imports_its_platform_modules_lazily(path: str) -> None:
     top = set()
-    for node in _tree("computer_use/linux_driver.py").body:
+    for node in _tree(path).body:
         if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("kiro_crew"):
             for alias in node.names:
                 full = f"{node.module}.{alias.name}"
@@ -166,7 +183,10 @@ def test_importing_the_driver_loads_no_x11_or_dbus_module(tmp_path: Path) -> Non
         "import json, sys\n"
         "import kiro_crew.computer_use.linux_driver as driver\n"
         "driver.LinuxBackend(env={})\n"
-        f"print(json.dumps(sorted(m for m in {list(PLATFORM_MODULES)!r} if m in sys.modules)))\n"
+        f"loaded = sorted(m for m in {list(PLATFORM_MODULES)!r} if m in sys.modules)\n"
+        f"unread = sorted(m for m in {list(map(_module_name, DRIVER_MODULES))!r}"
+        " if m not in sys.modules)\n"
+        "print(json.dumps([loaded, unread]))\n"
     )
     env = {**os.environ, "PYTHONPATH": str(SRC)}
     result = subprocess.run(
@@ -180,7 +200,8 @@ def test_importing_the_driver_loads_no_x11_or_dbus_module(tmp_path: Path) -> Non
         cwd=tmp_path,
     )
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout.strip().splitlines()[-1]) == []
+    # No platform module is loaded, and every owner was, so the check covered each one.
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == [[], []]
 
 
 def test_the_session_codes_are_the_setup_problem_codes() -> None:

@@ -29,10 +29,15 @@ import { trustFailureMessage } from './SecurityPanelTrust'
  *  (SecurityPanelLayers.tsx): at module scope `i18nT()` would resolve once at boot. */
 export const PINNED_TOOLTIP_KEY = 'pages.settings.securityPanel.pinned_by_policy'
 const FLOOR_TOOLTIP_KEY = 'pages.settings.securityPanel.enforced_by_floor'
+const PROFILE_TOOLTIP_KEY = 'pages.settings.securityPanel.pinned_by_profile'
 
-/** A rule is locked (forced-on, non-toggleable) when governance pins it or an
- *  always-on floor enforces it. `lock_reason` picks the tooltip wording. */
+/** A rule is locked (forced-on, non-toggleable) when governance pins it for every
+ *  session or an always-on floor enforces it. A rule a governance profile alone
+ *  pins holds only for the sessions bound to that profile, so it shows the
+ *  owner's own choice: off, it is a live switch the owner can turn on; on, it is
+ *  locked, since the API refuses its disable. `lock_reason` picks the tooltip. */
 function isRuleLocked(rule: DeniedCommandRule): boolean {
+  if (rule.lock_reason === 'profile') return rule.enabled
   return rule.pinned || rule.lock_reason === 'floor'
 }
 
@@ -80,9 +85,9 @@ function BuiltinDenyRow({ rule, dimmed, onToggle, error, errorHandoff }: { rule:
         {isRuleLocked(rule) ? (
           <span className="flex items-center gap-1.5 shrink-0">
             <Lock size={13} className="text-muted" />
-            {/* Two literal i18nT call sites (not one with a computed key) so the
-                static key checker keeps verifying both catalog keys. */}
-            <InfoTip text={rule.lock_reason === 'floor' ? i18nT(FLOOR_TOOLTIP_KEY) : i18nT(PINNED_TOOLTIP_KEY)} />
+            {/* Literal i18nT call sites (not one with a computed key) so the
+                static key checker keeps verifying every catalog key. */}
+            <InfoTip text={rule.lock_reason === 'floor' ? i18nT(FLOOR_TOOLTIP_KEY) : rule.lock_reason === 'profile' ? i18nT(PROFILE_TOOLTIP_KEY) : i18nT(PINNED_TOOLTIP_KEY)} />
             <Toggle checked disabled onChange={() => { /* locked — forced on */ }} label={rule.description} />
           </span>
         ) : (
@@ -103,6 +108,11 @@ function BuiltinDenyRow({ rule, dimmed, onToggle, error, errorHandoff }: { rule:
             <p className="mt-1.5 ml-6 text-[12px] text-muted">
               {i18nT('pages.settings.securityPanel.edition_rule_tooltip')}
             </p>
+          )}
+          {/* A live profile-pinned row has no lock tooltip (an InfoTip would be a
+              third control in the row), so the expand panel says why it is there. */}
+          {rule.lock_reason === 'profile' && !rule.enabled && (
+            <p className="mt-1.5 ml-6 text-[12px] text-muted">{i18nT(PROFILE_TOOLTIP_KEY)}</p>
           )}
           <pre className="mt-1.5 ml-6 overflow-x-auto rounded-md bg-bg-elevated border border-border px-2.5 py-1.5 text-[12px] font-mono text-muted whitespace-pre-wrap break-all">{rule.pattern}</pre>
         </>
@@ -686,6 +696,12 @@ export function DeniedCommandsSection({ draft, onDraftChange, noteDraft, onNoteD
           testId={disableAllError ? 'denied-disable-all-error' : undefined}
         />
 
+        {/* Every built-in rule ships off (docs/decisions/2026-12-09-built-in-
+            denied-command-rules-ship-off-and-owners-turn-them-on.md), so the card
+            says so before the reader takes an off switch for a broken one. */}
+        <div className="text-[12px] text-muted mt-1 leading-relaxed" data-testid="denied-builtins-ship-off">
+          {i18nT('pages.settings.securityPanel.built_in_rules_ship_off')}
+        </div>
         <div className="text-[12px] text-muted mt-1 mb-2 leading-relaxed">
           {i18nT('pages.settings.securityPanel.disabling_a_rule_that_overlaps_an_always_on_cont')}
         </div>

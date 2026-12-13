@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from kiro_crew.apps import host_data_grants
 from kiro_crew.apps.agent_tool_grants import GRANT_FAMILY as AGENT_TOOLS_GRANT_FAMILY
 from kiro_crew.apps.app_workflows import GRANT_FAMILY as WORKFLOWS_GRANT_FAMILY
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
@@ -107,6 +108,12 @@ _LEFT_TO_ANOTHER_READING: dict[str, str] = {
 #:   unattended task (``flag_grant.FlagGrant.refusal``). It is the owner's even on a
 #:   built-in, so with none stored the swap carries the entry held until they approve it.
 #:
+#: ``hostData`` is not among them: of it, both carry only the entries
+#: ``host_data_grants.OWNER_ONLY_ENTRIES`` names (:func:`held_outside_carried`). Each is the
+#: owner's even on a built-in (``manager.builtin_approved_grants``), so the swap carries it
+#: held until they approve it on the app's page, and any other held ``hostData`` entry
+#: refuses the adoption.
+#:
 #: E9 runs on the same verified tree just before the swap (``builtin_adoption_apply``),
 #: so the two agree on every tree: one E9 passes is one the swap adopts.
 ADOPTION_CARRIED_FAMILIES = (
@@ -117,6 +124,22 @@ ADOPTION_CARRIED_FAMILIES = (
     SLACK_GRANT_FAMILY,
     PODS_GRANT_FAMILY,
 )
+
+
+def held_outside_carried(held: dict[str, list[str]]) -> dict[str, list[str]]:
+    """What of *held* an adoption may not carry, by family.
+
+    Every family but :data:`ADOPTION_CARRIED_FAMILIES`, and of ``hostData`` every entry but
+    those only the owner approves (``host_data_grants.OWNER_ONLY_ENTRIES``, read at each
+    call). The held-back check of :func:`widening_refusal` and the adoption swap's own
+    (``manager_install.update_app``) both read this one answer, so they agree on every tree.
+    """
+    outside = {f: list(e) for f, e in held.items() if f not in ADOPTION_CARRIED_FAMILIES}
+    family = host_data_grants.GRANT_KEY
+    if family in outside:
+        only_owner = host_data_grants.OWNER_ONLY_ENTRIES
+        outside[family] = [e for e in outside[family] if e not in only_owner]
+    return outside
 
 
 def _version_newer(left: str, right: str) -> bool:
@@ -298,8 +321,8 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     """E9 of *manifest* against *baseline*, or None. Reads nothing from disk.
 
     An adoption has no owner step, like an automatic update, so an adopted copy turns on
-    an on/off permission only where the copy it replaces does, and holds nothing back
-    outside :data:`ADOPTION_CARRIED_FAMILIES`.
+    an on/off permission only where the copy it replaces does, and holds nothing back the
+    swap does not carry (:func:`held_outside_carried`).
     """
     from kiro_crew.apps.manager import (
         _approved_grants_after_manifest_change,
@@ -341,11 +364,8 @@ def widening_refusal(manifest: Any, baseline: GrantBaseline) -> str | None:
     wheel_workflows = (baseline.grants or {}).get(WORKFLOWS_GRANT_FAMILY) or []
     if any(workflow not in wheel_workflows for workflow in workflows):
         return "permission_widening"
-    # Nothing held back but in a family the swap carries as E9 does.
-    held = _held_back_entries(approved, declared)
-    for family in ADOPTION_CARRIED_FAMILIES:
-        held.pop(family, None)
-    if any(held.values()):
+    # Nothing held back but what the swap carries too.
+    if any(held_outside_carried(_held_back_entries(approved, declared)).values()):
         return "permission_widening"
     return None
 

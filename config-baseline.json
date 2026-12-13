@@ -2193,7 +2193,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Conductor Own-Child Sends",
-      "help": "Let the Conductor and the team lead send to and close a session they created themselves without an approval prompt, the way a Bot already does. A send or close aimed at any other session still prompts, and the child keeps its own approval mode. Turn this off to read every send before it runs.",
+      "help": "Let the Conductor and the team lead send to and close a session they created themselves without an approval prompt, the way a Bot already does. A send or close aimed at any other session still prompts, and the child keeps its own approval mode. Turn this off to read every send before it runs. Inert on the claude backend: each send, close and spec-granted tool prompts unless hooks.auto_approve_tools names it.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -6664,7 +6664,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Keep-Alive Servers",
-      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain. The max_backends cap and a credential-file change can still restart it. Empty by default.",
+      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain, except an enabled app's server, which every chat mounts and is kept without being named. The max_backends cap and a credential-file change can still restart it. Empty by default.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [],
@@ -9242,7 +9242,7 @@
         "slack"
       ],
       "label": "Shared Access",
-      "help": "Let other Slack users drive this Crew as you. Off by default.",
+      "help": "Let other Slack users drive this Crew as you, under your approval mode and any active !yolo. Off by default.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
@@ -12212,6 +12212,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.installed_app_crew_api",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: installed_app_crew_api",
+      "help": "Turn on the 'installed_app_crew_api' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.kas_subagents",
       "kind": "core",
       "type": "boolean",
@@ -12650,11 +12664,12 @@
       "sensitive": false,
       "tags": [],
       "label": "New chats start on",
-      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'trust' runs tools without asking and answers block-rule override cards, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
         "normal",
-        "trust_reads"
+        "trust_reads",
+        "trust"
       ],
       "defaultValue": "normal"
     },
