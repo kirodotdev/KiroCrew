@@ -1936,10 +1936,11 @@ slugs sorted, the rest counted in `member_records_not_carried_more`),
 `crewmate_files_customised` (the sorted roster Bot names whose crewmate file is not
 the minimal shape `portability_bot_types.is_minimal_crewmate_file` accepts, or cannot
 be read; at most 500, the rest in `crewmate_files_customised_more`) and
-`bots_on_user_agents` (the sorted names in the config's `agents` table, reserved
-names and names that cannot be a file name left out, that a user-level agent file
-declares, `mate_config.user_agent_named`; at most 500, the rest in
-`bots_on_user_agents_more`; left out when that folder cannot be scanned).
+`bots_on_user_agents` (the sorted names in the config's `agents` table that a
+user-level agent file declares, `mate_config.user_agent_named`; a name for which
+`is_reserved_bot_name` holds or `safe_path_component` does not is left out; at most
+500, the rest in `bots_on_user_agents_more`; left out when that folder cannot be
+scanned).
 
 The import's Bot work lives in `portability_bots.py`, which `apply_import_zip` calls
 at fixed points. A memory-only import makes none of these calls, so its archive and
