@@ -8,6 +8,13 @@ scope the delete cannot select. ``learn_list`` renders ``None`` as ``(scope: unu
 and the Memory tab's Delete sends no selector for it, which removes the rule in every
 scope. As in Crew's own stores, a selector never claims a row whose stored scope is
 present but unusable, so the global row's selector names that row alone.
+
+The page is the window Crew's own list answers: ``offset`` counts back from the newest
+lesson and the rows read oldest first, so below the route's scan bound a lesson
+``learn_add`` just saved is on the first page and ``learn_list``'s "N older not shown"
+is true. The contract gives
+``list`` no order, and the providers in the tree list in opposite orders (the fixture
+app oldest first, Crew's own memory through the contract newest first).
 """
 
 from __future__ import annotations
@@ -37,6 +44,8 @@ SESSION = "dashboard:alice"
 STORE = "member-alice"  # the store ``env`` binds SESSION to
 RULE = "Prefer tabs over spaces."
 PAGE = 50
+BASE = 1_765_000_000.0
+COUNT = 60
 
 
 class _Provider:
@@ -45,6 +54,7 @@ class _Provider:
     def __init__(self, items: list[MemoryItem]) -> None:
         self.items = items
         self.written: list[str | None] = []
+        self.deleted: list[str] = []
 
     async def list(self, scope, cursor, kinds, status, updated_after=None) -> Page:
         start = int(cursor or 0)
@@ -54,6 +64,10 @@ class _Provider:
     async def put(self, scope, item, key, item_id=None, *, expected_revision=None) -> WriteResult:
         self.written.append(item_id)
         return WriteResult("updated", item_id)
+
+    async def delete(self, scope, item_id: str) -> WriteResult:
+        self.deleted.append(item_id)
+        return WriteResult("deleted", item_id)
 
 
 def _route(monkeypatch, provider: _Provider) -> MemoryRoute:
@@ -181,3 +195,98 @@ async def test_a_retier_with_a_selector_skips_a_copy_whose_stored_scope_is_unusa
     )
     assert json.loads(response.text) == {"ok": True, "outcome": "updated"}
     assert provider.written == [copies[0].id]
+
+
+def _dated(n: int) -> MemoryItem:
+    return MemoryItem(
+        id=f"id-{n}", kind="rule", text=f"Lesson {n}.", created_at=BASE + n, updated_at=BASE + n
+    )
+
+
+def _rules(body: dict) -> list[str]:
+    return [row["rule"] for row in body["lessons"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_order", ["oldest_first", "newest_first"])
+async def test_the_first_page_is_the_newest_window_oldest_first(
+    monkeypatch, provider_order
+) -> None:
+    from kiro_crew import mcp_core
+    from kiro_crew.mcp_tools import learn
+
+    items = [_dated(n) for n in range(1, COUNT + 1)]
+    if provider_order == "newest_first":
+        items.reverse()
+    older = COUNT - PAGE
+    first = await _page(monkeypatch, items)
+    assert _rules(first) == [f"Lesson {n}." for n in range(older + 1, COUNT + 1)]
+    assert first["total"] == COUNT and first["truncated"] is True
+    rest = await _page(monkeypatch, items, offset=PAGE)
+    assert _rules(rest) == [f"Lesson {n}." for n in range(1, older + 1)]
+
+    monkeypatch.setattr(mcp_core, "_get", lambda path, *a, **k: first)
+    text = learn.learn_list("learn_list", {})
+    assert f"Lesson {COUNT}." in text
+    assert f"{older} older not shown -- pass offset={PAGE}" in text
+
+
+@pytest.mark.asyncio
+async def test_an_undated_lesson_reads_as_the_oldest(monkeypatch) -> None:
+    undated = [MemoryItem(id=f"u{n}", kind="rule", text=f"Undated {n}.") for n in (1, 2)]
+    # The epoch itself is a valid stamp, so a lesson stamped there is newer than undated.
+    epoch = MemoryItem(id="e", kind="rule", text="Epoch.", created_at=0.0, updated_at=0.0)
+    items = [epoch, undated[1], _dated(1), _dated(2), undated[0]]
+    dated = ["Epoch.", "Lesson 1.", "Lesson 2."]
+    assert _rules(await _page(monkeypatch, items, limit=len(dated))) == dated
+    # Same-time lessons are put in id order, whatever order the provider listed them in.
+    assert _rules(await _page(monkeypatch, items, offset=len(dated))) == [
+        "Undated 1.",
+        "Undated 2.",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_order", ["oldest_first", "newest_first"])
+async def test_a_lesson_lists_by_when_it_last_changed(monkeypatch, provider_order) -> None:
+    # As Crew's own list orders by ``updated_at``: the lesson written first but changed
+    # last reads as newer than one written later, and one with no ``updated_at`` reads
+    # by its ``created_at``.
+    items = [
+        MemoryItem(id="a", kind="rule", text="Changed.", created_at=BASE + 1, updated_at=BASE + 3),
+        MemoryItem(id="b", kind="rule", text="Kept.", created_at=BASE + 2, updated_at=BASE + 2),
+        MemoryItem(id="c", kind="rule", text="Created.", created_at=BASE + 4),
+    ]
+    if provider_order == "newest_first":
+        items.reverse()
+    assert _rules(await _page(monkeypatch, items)) == ["Kept.", "Changed.", "Created."]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider_order", ["oldest_first", "newest_first"])
+@pytest.mark.parametrize("tied", [None, BASE], ids=["undated", "dated"])
+async def test_removing_duplicates_keeps_the_oldest_copy(monkeypatch, provider_order, tied) -> None:
+    # Two copies tie for the oldest creation stamp, or have none, which reads as the
+    # oldest; the id breaks the tie. The third copy is newer. Their update stamps run the
+    # other way: the oldest copy is the one written first, not the one changed first.
+    copies = [
+        MemoryItem(id=f"c{n}", kind="rule", text=RULE, created_at=stamp, updated_at=BASE + 3 - n)
+        for n, stamp in enumerate((tied, tied, BASE + 1))
+    ]
+    oldest = copies[0].id
+    if provider_order == "newest_first":
+        copies.reverse()
+    provider = _Provider(copies)
+    response = await lesson_routes.delete(
+        SimpleNamespace(push_refresh=lambda *_a: None),
+        _route(monkeypatch, provider),
+        store=STORE,
+        session_key=SESSION,
+        rule=RULE,
+        repo_scope=None,
+        scoped=False,
+        exact=True,
+        keep_one=True,
+    )
+    assert json.loads(response.text)["ok"] is True
+    assert sorted(provider.deleted) == sorted(c.id for c in copies if c.id != oldest)

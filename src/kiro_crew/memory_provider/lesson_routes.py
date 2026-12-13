@@ -200,6 +200,21 @@ def _repo_scope(item: MemoryItem) -> str | None:
     return None
 
 
+def _stamp(item: MemoryItem) -> tuple[float, str]:
+    """When the lesson last changed (``updated_at``, else ``created_at``), then its id.
+
+    An undated lesson reads as the oldest, below every valid stamp (the epoch included);
+    the id orders same-time lessons, so the order never rests on the provider's.
+    """
+    stamp = item.updated_at if item.updated_at is not None else item.created_at
+    return (stamp if stamp is not None else float("-inf"), item.id)
+
+
+def _created(item: MemoryItem) -> tuple[float, str]:
+    """When the lesson was first written, then its id; an undated one reads as the oldest."""
+    return (item.created_at if item.created_at is not None else float("-inf"), item.id)
+
+
 async def list_page(
     route: MemoryRoute, *, store: str, session_key: str, limit: int, offset: int
 ) -> web.Response:
@@ -224,7 +239,16 @@ async def list_page(
         return _respond(
             {**body, "lessons": [], "total": 0, "truncated": False, "lessons_withheld": UNAVAILABLE}
         )
-    window = items[offset : offset + limit]
+    # The window Crew's own list answers: ``offset`` counts back from the newest
+    # lesson and the page reads oldest first. The contract gives ``list`` no order,
+    # so the items are put in time order here; an undated one reads as the oldest,
+    # and the id orders same-time items.
+    # shortcut: only the scanned items are ordered, so past ``_LIST_SCAN_MAX`` an
+    # oldest-first provider's newest lessons stay off the page (``truncated`` is
+    # set); revisit once a provider holds that many lessons.
+    dated = sorted(items, key=_stamp)
+    end = max(len(dated) - offset, 0)
+    window = dated[max(end - limit, 0) : end]
     rows = []
     for item in window:
         row: dict[str, Any] = {
@@ -306,6 +330,10 @@ async def delete(
             return _respond({"ok": False, "reason": TOO_MANY})
         removed = 0
         kept: set[tuple[Any, ...]] = set()
+        if keep_one:
+            # Each lesson keeps its oldest copy, as Crew's own stores do; the contract
+            # gives ``list`` no order, so the copies are walked in creation order.
+            items = sorted(items, key=_created)
         for item in items:
             if not _matches(item, rule, repo_scope, exact, scoped):
                 continue
