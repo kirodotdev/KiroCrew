@@ -246,7 +246,8 @@ positive: `is_kiro_backend`, `== ACP_BACKEND_KIRO`, or membership in a named
 
 An added harness ADAPTS to the seams the Kiro path already runs through; it never
 moves, widens or generalizes them, and it is selected at `agent.acp_backend` —
-`agent.provider` stays `enum=["acp"]`. Invariant ids (cite them bare, `H7`),
+`agent.provider` stays `enum=["acp"]` (pinned by
+`test/metrics/test_turn_profile.py`). Invariant ids (cite them bare, `H7`),
 capability sets and the CI half:
 [harness-parity](docs/system-specs/modules/harness-parity.md).
 
@@ -374,7 +375,8 @@ python3 scripts/local-gate.py
 - Frontend: `cd website && npm run build && npm run test`.
 - A multi-test `--override-ini` MUST keep `-n auto --dist loadgroup
   --max-worker-restart=2`; a bare override silently drops `--dist loadgroup` and
-  scatters `@pytest.mark.xdist_group` tests into flaky races.
+  scatters `@pytest.mark.xdist_group` tests into flaky races. Enforced by
+  `test/test_override_ini_keeps_xdist.py`.
 
 **Two green PRs can merge into a red `main`.** A PR that adds or edits a gate,
 registry, shrink-only baseline or generated file, or adds something one covers (a
@@ -424,7 +426,9 @@ signal, file-lock and metrics changes on macOS + Linux.
 A new LLM-facing CLI command MUST also ship as an MCP tool, MCP tools MUST be
 stateless (no module global holds per-caller data), and a skill any shipped
 feature, tool or doc references MUST live in `src/kiro_crew/builtin_skills/` — the
-only tree bundled into the package. Why, plus the session-key gate:
+only tree bundled into the package. `test/test_mcp_tool_modules_stateless.py`
+fails a module global a core or cron tool writes unless its `ALLOWED` table
+says what it holds. Why, plus the session-key gate:
 [mcp](docs/architecture/mcp.md) +
 [memory-skills-hooks](docs/system-specs/modules/memory-skills-hooks.md).
 
