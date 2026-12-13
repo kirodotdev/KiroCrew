@@ -681,6 +681,12 @@ it is not showing, over the dashboard socket's content-free ``shared_crew.kept_d
 frame, so an app send with ``hold_for_draft`` waits until the page clears it or the
 socket closes. ``ChatEmbed`` also reports its composer's draft as the chat page does.
 It adds no backend SDK name and no permission.
+
+Level 96 adds the backend SDK's ``redact_log_line``: ``platform.context.redact_log_via_context``
+by reference, the pass the gateway runs on its own log lines, so an app's log line is
+masked in full whatever the owner's redaction setting, and is withheld rather than raised
+on when an installed context's policy cannot be composed. It adds no reach and no
+permission.
 """
 
-APP_SDK_LEVEL = 95
+APP_SDK_LEVEL = 96

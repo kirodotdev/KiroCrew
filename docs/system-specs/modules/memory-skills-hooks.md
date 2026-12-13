@@ -10566,8 +10566,9 @@ planning turn's `:decompose` key already has its chat's bot. A run saved before 
 field existed has no folder, including on retry. The bot half still walks to the chat a
 session was started from; a session whose own key names no bot takes that chat's bot. A tool call's arguments are never read: a folder hook does not fire when
 a chat whose project is elsewhere touches that folder. A caller it cannot name is a
-logged miss, never a fire; with no session key yet, KAS withholds auto-approval for
-every scoped PreToolUse hook.
+logged miss, never a fire; with no session key yet, or when the session's bot or
+folder lookup fails (`hook_scope.gating_scope_of`), KAS withholds auto-approval for
+every scoped PreToolUse hook, which costs at most a permission prompt.
 
 The guarded readers take their bytes through `kiro_crew.bounded_read.bounded_read`,
 bound on this module for the `safe_reads` and `internal_reads` owners. Each still
