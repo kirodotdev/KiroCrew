@@ -26,11 +26,11 @@ from kiro_crew import agent, edition_locks, fabric_fields, fabric_texts
 HASHES = {
     "conductor_spec": (
         "faa8d9aaafdfc5b98f8f31190c535a3adab0c22a027f84b719ef3e7e7530ad67",
-        "73aeaf415c3117d364e7973e75b12f4efe3abe6045333382c814d0a360d2956c",
+        "fd24dda0b81a2082cd5a3b1b66281ebbe6947ee8abbcdcfb22bcd5881cfeba5a",
     ),
     "team_lead_spec": (
         "0edd0ec6061fc730d6a1ac0d558f43278547a883669b165a974a5ff7e1a1b594",
-        "5b38efa74c575716ad88f91b8d69a995b5da7fec1cab2a40ad9fc1fbe117b84e",
+        "56aed66dda159b89d8e63ec8329c7d5162aeed424d3651c1befc6fdd072b541f",
     ),
     "worker_spec": (
         "05fa964af26c1b65e8f549520ff72bbad1aaf7ea0491062d5fc5eb09c2640e32",
@@ -38,7 +38,7 @@ HASHES = {
     ),
     "member:conductor.patrol": (
         "1481e02d6a910a072a98b1a5e243d5fd34809c17bd5b1173667bbef1be4c8ca5",
-        "b67e876c9903fc1bdf28a74ae9ed0e4dc3311649371e1ded0e587387f4535261",
+        "c252078aafae81919273e90a059301cf87a87b457a04dbe15f999cc967674bcf",
     ),
     "patrol_message": (
         "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
