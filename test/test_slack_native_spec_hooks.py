@@ -432,3 +432,44 @@ def test_a_stop_during_the_specs_prompt_hooks_never_opens_the_stream(tmp_path, r
     assert provider.prompts == []
     # The new session's first turn never reached the model, so it is handed back.
     assert len(sessions.rearmed) == 1
+
+
+def test_an_owner_dm_with_context_building_hands_the_spec_hook_the_senders_text(
+    tmp_path, runs, monkeypatch
+):
+    """The owner's 1:1 DM runs the Hooks page's hooks, which get the sender's text; the
+    spec's ``userPromptSubmit`` gets the same text, not the context-built prompt."""
+    monkeypatch.setattr(handler, "is_allowed_user", lambda user: user == "U_OWNER")
+    _write_observer_spec()
+    provider = _KasProvider(str(tmp_path))
+    sessions = FakeSessionManager(provider)
+    prompts: list[str] = []
+    hook_run = hooks_mod.run_script_hook
+
+    async def run(hook, context="", hook_event=None, **kwargs):
+        if hook.command == "prompt":
+            prompts.append(context)
+        return await hook_run(hook, context, hook_event, **kwargs)
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", run)
+    context_builder = MagicMock()
+    context_builder.build_message = MagicMock(
+        side_effect=lambda text, *_a, **_k: ("[built context]\n\n" + text, MagicMock())
+    )
+    context_builder.conversation_log = None
+    asyncio.run(
+        handler.handle_message(
+            MockSlackClient(),
+            sessions,
+            "D1",
+            "deploy staging",
+            None,
+            "m1",
+            "U_OWNER",
+            context_builder=context_builder,
+        )
+    )
+    assert runs == ["spawn", "prompt", "post", "stop"]
+    assert prompts == ["deploy staging"]
+    # The backend still gets the built prompt.
+    assert "[built context]" in provider.prompts[0]
