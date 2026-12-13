@@ -8412,6 +8412,13 @@
       "edit_by_hand": "Bearbeite die Dateien von Hand. Änderungen gelten ab der nächsten Aufgabe, die der Conductor vergibt.",
       "item_chip_hint": "Worker-Anleitung aus {{path}}",
       "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen."
+    },
+    "softConfirm": {
+      "high_risk": "Hohes Risiko: Dieser Cloud-Befehl kann nicht rückgängig gemacht werden. Einmal erlauben lässt nur diesen Aufruf zu.",
+      "manage_link": "In den Einstellungen wählen, welche Cloud-Befehle zuerst nachfragen",
+      "always_allow": "Immer erlauben",
+      "always_hint": "In keinem Chat mehr zu diesem Befehl fragen. Du kannst es in den Einstellungen wieder einschalten.",
+      "always_failed": "Dieser Befehl konnte nicht ausgeschaltet werden. Nichts wurde genehmigt."
     }
   },
   "hooks": {
@@ -17950,7 +17957,8 @@
           "discard_body": "{{productName}} überschreibt {{file}} mit der zuletzt gespeicherten Version. Die außerhalb von {{productName}} gemachte Änderung geht verloren.",
           "nav_dot": "Einstellungsdateien außerhalb von {{productName}} geändert",
           "search_description": "Prüfe Änderungen, die außerhalb von {{productName}} an Einstellungsdateien gemacht wurden, und übernimm oder verwirf sie.",
-          "read_failed": "Außerhalb von {{productName}} geänderte Einstellungsdateien konnten nicht geprüft werden."
+          "read_failed": "Außerhalb von {{productName}} geänderte Einstellungsdateien konnten nicht geprüft werden.",
+          "hint_soft_confirm": "Ändert, welche unumkehrbaren Cloud-Befehle ohne vorherige Nachfrage laufen."
         },
         "add": "Hinzufügen",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Benutzerdefiniertes Verbotsmuster (Regex) hinzufügen, z. B. rm -rf /tmp/mine",
@@ -18505,6 +18513,24 @@
             "end_crew_runs": "Läuft nach den Prüfungen von {{productName}}.",
             "end_card": "Genehmigungskarte. Ein Mensch entscheidet."
           }
+        },
+        "softConfirm": {
+          "section_title": "Unumkehrbare Cloud-Befehle",
+          "desc": "Im Normal- und Vertrauensmodus fragt {{productName}} einmal nach, bevor ein Cloud-CLI-Befehl läuft, der nicht rückgängig gemacht werden kann. YOLO fragt nie. Cron-Jobs, der Task Runner und Workflows führen diese Befehle ohne Nachfrage aus und protokollieren jeden.",
+          "more_verbs": "+{{number}} weitere",
+          "off_title": "Von dir ausgeschaltet",
+          "all_title": "Alle Befehle",
+          "search_placeholder": "Befehle filtern",
+          "owner_only": "Nur der Besitzer dieser {{productName}} kann diese Liste sehen oder ändern.",
+          "load_failed": "Die Liste konnte nicht geladen werden.",
+          "write_failed": "Diese Änderung konnte nicht gespeichert werden.",
+          "turn_all_off": "Alle ausschalten",
+          "turn_all_on": "Alle einschalten",
+          "all_off_title": "Alle unumkehrbaren Cloud-Befehle ausschalten?",
+          "all_off_body": "Diese {{number}} Befehle laufen dann in jedem Chat ohne Karte, auch im Normal- und Vertrauensmodus. Du kannst Zeilen hier einzeln oder mit Alle einschalten auf einmal wieder einschalten.",
+          "cancel": "Abbrechen",
+          "all_off_notice": "Alle ausgeschaltet: Diese Befehle laufen ohne Karte. Schalte unten eine Zeile wieder ein oder nutze Alle einschalten.",
+          "switch_label": "Erst fragen"
         }
       },
       "shortcutsPanel": {

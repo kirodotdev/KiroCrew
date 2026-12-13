@@ -8251,6 +8251,13 @@
       "edit_by_hand": "请手动编辑文件。修改从 conductor 下一次分派的任务开始生效。",
       "item_chip_hint": "来自 {{path}} 的 worker 指引",
       "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。"
+    },
+    "softConfirm": {
+      "high_risk": "高风险：此云命令无法撤销。“允许一次”只放行这一次调用。",
+      "manage_link": "在设置中选择哪些云命令需要先询问",
+      "always_allow": "始终允许",
+      "always_hint": "在所有聊天中不再询问此命令。你可以在设置中重新开启。",
+      "always_failed": "无法关闭此命令的询问。未批准任何操作。"
     }
   },
   "hooks": {
@@ -17490,7 +17497,8 @@
           "discard_body": "{{productName}} 会用上次保存的版本覆盖 {{file}}。在 {{productName}} 之外做的修改将丢失。",
           "nav_dot": "设置文件在 {{productName}} 之外被修改",
           "search_description": "查看在 {{productName}} 之外对设置文件做的修改，然后应用或放弃。",
-          "read_failed": "无法检查在 {{productName}} 之外修改过的设置文件。"
+          "read_failed": "无法检查在 {{productName}} 之外修改过的设置文件。",
+          "hint_soft_confirm": "更改哪些无法撤销的云命令无需先询问即可运行。"
         },
         "add": "添加",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "添加自定义拒绝规则（正则），例如 rm -rf /tmp/mine",
@@ -18041,6 +18049,24 @@
             "end_crew_runs": "通过 {{productName}} 的检查后运行。",
             "end_card": "审批卡片。由人来决定。"
           }
+        },
+        "softConfirm": {
+          "section_title": "不可撤销的云命令",
+          "desc": "在普通和信任模式下，无法撤销的云 CLI 命令运行前，{{productName}} 会先询问一次。YOLO 模式从不询问。定时任务、任务运行器和工作流会直接运行这些命令，并逐条记入安全日志。",
+          "more_verbs": "另有 {{number}} 个",
+          "off_title": "你已关闭的",
+          "all_title": "所有命令",
+          "search_placeholder": "筛选命令",
+          "owner_only": "只有此 {{productName}} 的所有者可以查看或更改此列表。",
+          "load_failed": "无法加载列表。",
+          "write_failed": "无法保存此更改。",
+          "turn_all_off": "全部关闭",
+          "turn_all_on": "全部开启",
+          "all_off_title": "关闭所有不可撤销的云命令？",
+          "all_off_body": "之后这 {{number}} 个命令在所有聊天中都会直接运行，不再显示卡片，普通和信任模式也一样。你可以在这里逐行重新开启，或用“全部开启”一次恢复。",
+          "cancel": "取消",
+          "all_off_notice": "已全部关闭：这些命令运行时不显示卡片。可在下方逐行重新开启，或使用“全部开启”。",
+          "switch_label": "先询问"
         }
       },
       "shortcutsPanel": {

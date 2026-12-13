@@ -8697,7 +8697,25 @@
         "categories_count_other": "{{n}} categories",
         "rules_count_one": "{{n}} rule",
         "rules_count_other": "{{n}} rules",
-        "categories_rules_summary": "{{categories}} · {{rules}}"
+        "categories_rules_summary": "{{categories}} · {{rules}}",
+        "softConfirm": {
+          "section_title": "Irreversible cloud commands",
+          "desc": "In Normal and Trust modes, {{productName}} asks once before a cloud CLI command that cannot be undone runs. YOLO never asks. Cron jobs, the task runner and workflows run them without asking and log each one.",
+          "more_verbs": "+{{number}} more",
+          "off_title": "Turned off by you",
+          "all_title": "All commands",
+          "search_placeholder": "Filter commands",
+          "owner_only": "Only the owner of this {{productName}} can see or change this list.",
+          "load_failed": "Could not load the list.",
+          "write_failed": "Could not save that change.",
+          "turn_all_off": "Turn all off",
+          "turn_all_on": "Turn all on",
+          "all_off_title": "Turn off every irreversible cloud command?",
+          "all_off_body": "These {{number}} commands will then run with no card in every chat, in Normal and Trust modes too. You can turn rows back on here one by one, or all at once with Turn all on.",
+          "cancel": "Cancel",
+          "all_off_notice": "Turned all off: these commands run with no card. Turn a row back on below, or use Turn all on.",
+          "switch_label": "Ask first"
+        }
       },
       "shortcutsPanel": {
         "bind_chat_tab_switching_to_ctrl_digit_instead_of": "Bind chat-tab switching to Ctrl+digit instead of Option+digit. Option+digit does not switch chats while a text field has focus.",
