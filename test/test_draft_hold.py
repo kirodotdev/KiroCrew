@@ -24,6 +24,7 @@ from kiro_crew.shared_crew.contracts import (
 )
 from kiro_crew.shared_crew.presence import (
     DRAFT_IDLE_SECONDS,
+    KEPT_DRAFT_MAX_SECONDS,
     MAX_KEPT_DRAFTS,
     PresenceRegistry,
     handle_activity_frame,
@@ -175,6 +176,44 @@ def test_a_kept_draft_outlasts_the_idle_window_until_cleared(registry, clock):
     registry.keep_draft("tab", OWNER, "s1", False)
     assert registry.draft_open_seconds("s1") == 0
     assert registry.draft_open_seconds("s2") == PRESENCE_TTL_SECONDS
+
+
+def test_a_kept_draft_stops_holding_sends_past_its_ceiling(registry, clock):
+    state = MagicMock()
+    state._shared_crew_presence = registry
+    body = {"hold_for_draft": True}
+    registry.keep_draft("tab", OWNER, "s1", True)
+    clock.now += KEPT_DRAFT_MAX_SECONDS - 1
+    assert registry.draft_open_seconds("s1") == 1
+    assert draft_hold.hold_answer(state, "s1", body, person_send=False).status == 409
+    clock.now += 1
+    assert registry.draft_open_seconds("s1") == 0
+    assert draft_hold.hold_answer(state, "s1", body, person_send=False) is None
+
+
+def test_a_fresh_open_report_renews_a_kept_draft(registry, clock):
+    registry.keep_draft("tab", OWNER, "s1", True)
+    clock.now += KEPT_DRAFT_MAX_SECONDS - 10
+    registry.keep_draft("tab", OWNER, "s1", True)
+    clock.now += 20
+    assert registry.draft_open_seconds("s1") == PRESENCE_TTL_SECONDS
+    clock.now += KEPT_DRAFT_MAX_SECONDS - 20
+    assert registry.draft_open_seconds("s1") == 0
+    registry.keep_draft("tab", OWNER, "s1", True)
+    assert registry.draft_open_seconds("s1") == PRESENCE_TTL_SECONDS
+
+
+def test_a_lapsed_kept_draft_leaves_the_activity_lapse_alone(registry, clock):
+    registry.keep_draft("kept", OWNER, "s1", True)
+    clock.now += KEPT_DRAFT_MAX_SECONDS
+    registry.report("tab", OWNER, "s1", Activity.TYPING)
+    for _ in range(DRAFT_IDLE_SECONDS // 10 - 1):
+        clock.now += 10
+        registry.report("tab", OWNER, "s1", Activity.VIEWING, draft_open=True)
+    assert registry.draft_open_seconds("s1") == 10
+    clock.now += 10
+    registry.report("tab", OWNER, "s1", Activity.VIEWING, draft_open=True)
+    assert registry.draft_open_seconds("s1") == 0
 
 
 def test_reporting_another_session_leaves_kept_drafts_open(registry):
