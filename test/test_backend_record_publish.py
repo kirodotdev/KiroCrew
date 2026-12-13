@@ -19,7 +19,7 @@ import pytest
 
 from kiro_crew.mcp_gateway import backend_record, per_chat_copy
 from kiro_crew.mcp_gateway.pool import PoolKey
-from kiro_crew.testing.wait import async_wait_until, finished
+from kiro_crew.testing.wait import DEFAULT_INTERVAL_SECS, async_wait_until, finished
 
 UNIT_A = "kirocrew-pc-0123456789abcdef.scope"
 
@@ -316,30 +316,24 @@ async def test_the_daemon_clears_the_target_even_when_its_heartbeat_never_ran(
     assert not backend_record.record_path(sock).exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="a copy's scope unit is systemd's")
-@pytest.mark.asyncio
-async def test_a_copy_that_reaches_its_write_while_the_stop_drains_is_refused(
-    tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The heartbeat clears the target when the stop begins, while the front still
-    drains its calls: a copy that reaches its write then starts no process."""
-    from kiro_crew import sandbox
-    from kiro_crew.mcp_gateway import gatewayd as gw
-    from kiro_crew.mcp_gateway import http_front, http_listener, transport
+class _ProcessStubbed(OSError):
+    """The copy reached its process start, which the test stubs out."""
 
-    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
-    sock = short_sock_dir / "gw.sock"
-    await asyncio.to_thread(transport.prepare_dir, sock)
+
+def _copy_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, record: Path) -> Any:
+    """A copy start with a scope unit whose process start reads the record on disk."""
+    from kiro_crew import sandbox
+
     monkeypatch.setattr(
         per_chat_copy,
         "wrap_argv_for_copy",
         lambda launch, cmd, args, **kw: (["systemd-run", "--unit", UNIT_A, "--", cmd], None),
     )
-    started: list[Any] = []
+    on_disk: list[str] = []
 
-    async def _process_starts(*argv: Any, **_kw: Any) -> Any:
-        started.append(argv)
-        raise OSError(errno.EAGAIN, "stop here")
+    async def _process_starts(*_a: Any, **_kw: Any) -> Any:
+        on_disk.append(record.read_text(encoding="utf-8") if record.exists() else "absent")
+        raise _ProcessStubbed("the process start is stubbed")
 
     monkeypatch.setattr(sandbox, "create_subprocess_limited", _process_starts)
     launch = per_chat_copy.parse_launch(
@@ -364,25 +358,59 @@ async def test_a_copy_that_reaches_its_write_while_the_stop_drains_is_refused(
         binary_version="1",
         os_uid=1000,
     )
-    stop = asyncio.Event()
-    refused: list[BaseException] = []
-    copies: list[asyncio.Future[None]] = []
 
-    async def _late_copy() -> None:
-        await stop.wait()
-        await async_wait_until(lambda: backend_record._TARGET == {})  # the heartbeat's
+    async def start() -> BaseException:
         try:
             await per_chat_copy.spawn_copy(
                 key, launch, "node", [], {}, str(tmp_path), 10.0, "g", "a"
             )
         except Exception as exc:
-            refused.append(exc)
+            return exc
+        raise AssertionError("the stubbed process start always raises")
+
+    return start, on_disk
+
+
+def _heartbeat_ended() -> bool:
+    return not any(
+        t.get_name() == "mcp-gateway-heartbeat-sweeper" and not t.done()
+        for t in asyncio.all_tasks()
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a copy's scope unit is systemd's")
+@pytest.mark.asyncio
+async def test_a_copy_that_reaches_its_write_while_the_stop_drains_is_recorded(
+    tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The heartbeat has ended when the stop begins, while the front still drains its
+    calls: a copy that reaches its write then is on the record before its process."""
+    from kiro_crew.mcp_gateway import gatewayd as gw
+    from kiro_crew.mcp_gateway import http_front, http_listener, transport
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    sock = short_sock_dir / "gw.sock"
+    await asyncio.to_thread(transport.prepare_dir, sock)
+    start, on_disk = _copy_start(tmp_path, monkeypatch, backend_record.record_path(sock))
+    stop = asyncio.Event()
+    draining = asyncio.Event()
+    outcomes: list[BaseException] = []
+    copies: list[asyncio.Future[None]] = []
+
+    async def _late_copy() -> None:
+        await draining.wait()
+        await async_wait_until(_heartbeat_ended)
+        outcomes.append(await start())
 
     async def _front_starts(*_a: Any) -> None:
         copies.append(asyncio.ensure_future(_late_copy()))
 
+    async def _begin_stop() -> None:
+        draining.set()
+
     monkeypatch.setattr(http_listener, "adopt_handed", lambda fd: object())
     monkeypatch.setattr(http_front, "start", _front_starts)
+    monkeypatch.setattr(http_front, "begin_stop", _begin_stop)
     # The front's call is in flight until the copy start has ended: the stop drains it.
     monkeypatch.setattr(http_front, "calls_in_flight", lambda: int(not copies[0].done()))
     daemon = asyncio.ensure_future(
@@ -393,7 +421,53 @@ async def test_a_copy_that_reaches_its_write_while_the_stop_drains_is_refused(
     await async_wait_until(lambda: bool(copies) and bool(backend_record._TARGET))
     stop.set()
     await finished(daemon, "the daemon drains the copy start and stops")
-    assert started == []
-    assert [str(exc) for exc in refused] == [
-        "the MCP server was not started: gatewayd could not save its process record"
-    ]
+    assert on_disk == [f"- - {UNIT_A}"]
+    assert [type(exc) for exc in outcomes] == [_ProcessStubbed]  # not a refusal
+    assert backend_record._TARGET == {}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a copy's scope unit is systemd's")
+@pytest.mark.asyncio
+async def test_a_stray_cancel_that_ends_the_heartbeat_leaves_copies_recorded(
+    tmp_path: Path, short_sock_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cancel not aimed at the heartbeat ends it inside a tick; the daemon serves on
+    and the next copy is still on the record before its process starts."""
+    from kiro_crew.mcp_gateway import gatewayd as gw
+    from kiro_crew.mcp_gateway import http_front, http_listener, transport
+    from kiro_crew.mcp_gateway.pool import BackendPool
+
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    sock = short_sock_dir / "gw.sock"
+    await asyncio.to_thread(transport.prepare_dir, sock)
+    start, on_disk = _copy_start(tmp_path, monkeypatch, backend_record.record_path(sock))
+    ticks: list[int] = []
+    real_snapshot = BackendPool.snapshot
+
+    async def _snapshot(self: Any) -> Any:
+        ticks.append(1)
+        if len(ticks) == 2:
+            raise asyncio.CancelledError
+        return await real_snapshot(self)
+
+    monkeypatch.setattr(BackendPool, "snapshot", _snapshot)
+    # A short tick only brings the second tick sooner; nothing waits on its length.
+    monkeypatch.setattr(gw, "_HEARTBEAT_SWEEP_INTERVAL_SECS", DEFAULT_INTERVAL_SECS)
+    monkeypatch.setattr(http_listener, "adopt_handed", lambda fd: object())
+    monkeypatch.setattr(http_front, "start", AsyncMock())
+    stop = asyncio.Event()
+    daemon = asyncio.ensure_future(
+        gw.run_gatewayd(  # flake-ok: no backend starts, so no idle bound runs out
+            sock, max_backends=1, idle_timeout_secs=60, stop_event=stop
+        )
+    )
+    try:
+        await async_wait_until(lambda: len(ticks) >= 2 and _heartbeat_ended())
+        assert not daemon.done()
+        outcome = await start()
+    finally:
+        stop.set()
+        await finished(daemon, "the daemon stops")
+    assert len(ticks) == 2
+    assert on_disk == [f"- - {UNIT_A}"]
+    assert isinstance(outcome, _ProcessStubbed)  # not a refusal

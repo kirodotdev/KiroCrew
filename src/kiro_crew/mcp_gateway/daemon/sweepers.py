@@ -307,7 +307,8 @@ async def _heartbeat_sweeper(
     The first sweep fires one full ``interval`` after startup, so short-lived
     runs (tests) never trigger the periodic logic.
     """
-    # From now a per-chat copy's start writes the record at once too.
+    # From now a per-chat copy's start writes the record at once too. Not cleared when
+    # this task ends: run_gatewayd clears it once the HTTP front and every task are done.
     backend_record.set_target(backends_pidfile, pool)
     try:
         while not stop_event.is_set():
@@ -381,7 +382,6 @@ async def _heartbeat_sweeper(
     except asyncio.CancelledError:
         pass
     finally:
-        backend_record.set_target(None, pool)
         # The periodic flush above only persists what was observed before the
         # last tick. A clean shutdown cancels this task, so anything observed in
         # the final interval would be lost — and a hazard is the strongest
