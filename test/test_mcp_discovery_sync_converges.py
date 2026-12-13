@@ -27,9 +27,15 @@ from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixtures regist
 )
 from mcp_merge_helpers import bundled_defaults, mcp_merge_env
 
+from conftest import host_abs
 from kiro_crew import mcp_discovery
 from kiro_crew.agent import install_agent
 from kiro_crew.env import spec_env_path
+
+# Spelled for the host (conftest.host_abs): a fragment that fails ``os.path.isabs`` is
+# dropped by the expansion, so a bare ``/opt/shims`` on Windows from Python 3.13 would
+# expand like any other value and the PATH under test would stop telling edits apart.
+_SHIMS, _OTHER = host_abs("opt", "shims"), host_abs("opt", "other")
 
 
 def _flagged_after_rebuild(tmp_path: Path, monkeypatch, kiro_servers: dict) -> tuple[list, dict]:
@@ -49,11 +55,11 @@ def _flagged_after_rebuild(tmp_path: Path, monkeypatch, kiro_servers: dict) -> t
 @pytest.mark.parametrize(
     "env",
     [
-        pytest.param({"Path": "/opt/shims", "TOKEN_FILE": "/t"}, id="Path"),
-        pytest.param({"path": "/opt/shims", "TOKEN_FILE": "/t"}, id="path"),
+        pytest.param({"Path": _SHIMS, "TOKEN_FILE": "/t"}, id="Path"),
+        pytest.param({"path": _SHIMS, "TOKEN_FILE": "/t"}, id="path"),
         pytest.param({"PATH": ""}, id="empty-PATH"),
-        pytest.param({"PATH": "/opt/shims", "Path": "/opt/other"}, id="PATH-and-Path"),
-        pytest.param({"PATH": "/opt/shims"}, id="PATH-control"),
+        pytest.param({"PATH": _SHIMS, "Path": _OTHER}, id="PATH-and-Path"),
+        pytest.param({"PATH": _SHIMS}, id="PATH-control"),
     ],
 )
 def test_a_path_written_by_emit_env_is_not_re_synced(tmp_path, monkeypatch, env) -> None:
@@ -76,13 +82,13 @@ def test_a_path_written_by_emit_env_is_not_re_synced(tmp_path, monkeypatch, env)
 def test_an_edited_windows_spelled_path_is_still_flagged(tmp_path, monkeypatch) -> None:
     """The fix must not hide a real edit made under the Windows spelling."""
     flagged, _ = _flagged_after_rebuild(
-        tmp_path, monkeypatch, {"srv": {"command": "srv", "env": {"Path": "/opt/shims"}}}
+        tmp_path, monkeypatch, {"srv": {"command": "srv", "env": {"Path": _SHIMS}}}
     )
     assert flagged == []
     with patch.object(
         mcp_discovery,
         "_load_mcp_json",
-        lambda: {"srv": {"command": "srv", "env": {"Path": "/opt/other"}}},
+        lambda: {"srv": {"command": "srv", "env": {"Path": _OTHER}}},
     ):
         assert [s.name for s in mcp_discovery.discover_servers_to_sync()] == ["srv"]
 
@@ -100,4 +106,4 @@ def test_a_home_reference_in_a_windows_spelled_path_is_expanded(monkeypatch, tmp
 def test_a_non_string_path_keeps_the_exact_compare(key) -> None:
     """``emit_env`` passes a non-string PATH through untouched, spelling included."""
     assert mcp_discovery._envs_agree({key: 5}, {key: 5})
-    assert not mcp_discovery._envs_agree({"PATH": spec_env_path("/opt/shims")}, {key: 5})
+    assert not mcp_discovery._envs_agree({"PATH": spec_env_path(_SHIMS)}, {key: 5})

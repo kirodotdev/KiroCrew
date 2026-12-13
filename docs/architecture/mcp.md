@@ -122,7 +122,14 @@ Onto that base:
    the server. A bare command whose source declares another `env.PATH` than the
    one the entry was resolved on, or no longer declares a string one
    (`_search_path_moved`, which reads the PATH as `_envs_agree` does), is
-   resolved again, because that PATH chose the file. An entry on the PATH another
+   resolved again, because that PATH chose the file. The compared PATH is the one
+   the rebuild emits (`env.spec_env_path`): the declared entries followed by the
+   gateway part (`env.gateway_spec_path`, this process's PATH plus the well-known
+   directories, fixed for a running gateway's life). Install's search path
+   (`env.mcp_search_path`) ends with that same gateway part, so a change to the
+   gateway's PATH alone is followed at the next rebuild. A change to the
+   contributed directories (`mcp.extra_path_dirs`) alone is not, since the
+   emitted PATH does not carry them (a known limit). An entry on the PATH another
    scope's declaration of the server writes is not moved, because it came from
    that scope's fallback, unless the source's own search path finds another file
    for the name. A resolved-again entry's candidate straight after

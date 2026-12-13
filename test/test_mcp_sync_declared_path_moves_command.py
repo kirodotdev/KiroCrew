@@ -29,6 +29,7 @@ from mcp_discovery_helpers import (  # noqa: F401 -- the autouse fixtures regist
 )
 from mcp_merge_helpers import bundled_defaults, mcp_merge_env
 
+from conftest import host_abs
 from kiro_crew import mcp_discovery, platform_compat
 from kiro_crew.agent import install_agent
 from kiro_crew.agent_materialization.mcp_sources import _merge_command_unit
@@ -107,6 +108,38 @@ def test_the_same_source_twice_keeps_its_command(tmp_path, monkeypatch) -> None:
     assert flagged == []
 
 
+def test_a_moved_host_path_is_followed_as_install_resolves(tmp_path, monkeypatch) -> None:
+    """Same declared PATH, another process PATH: the command follows it, as a fresh install would.
+
+    Install resolves a bare command on the declared PATH plus this process's own PATH
+    (``env.mcp_search_path``), and the entry's emitted PATH carries both, so a host
+    PATH change alone re-resolves to the program the new host PATH names.
+    """
+    declared = tmp_path / "shims"
+    declared.mkdir()
+    old, new = _versions(tmp_path)
+    spec = {"command": _NAME, "env": {"PATH": str(declared)}}
+    cfg_dir = bundled_defaults(tmp_path)
+    seeds = {"kiro_servers": {"node": spec}}
+    with mcp_merge_env(
+        tmp_path, cfg_dir, cc_servers={}, which_side_effect=_REAL_WHICH, **seeds
+    ) as kiro_mcp:
+        monkeypatch.setenv("PATH", str(old.parent))
+        written = install_agent()
+        before = json.loads(written.read_text(encoding="utf-8"))["mcpServers"]["node"]
+        monkeypatch.setenv("PATH", str(new.parent))
+        install_agent()
+        after = json.loads(written.read_text(encoding="utf-8"))["mcpServers"]["node"]
+        monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
+        monkeypatch.setattr("kiro_crew.mcp_discovery.kiro_agents_dir", lambda: written.parent)
+        monkeypatch.setattr("kiro_crew.mcp_discovery._MCP_JSON_PATHS", (kiro_mcp,))
+        flagged = [s.name for s in mcp_discovery.discover_servers_to_sync()]
+    assert Path(before["command"]) == old
+    assert Path(after["command"]) == new
+    assert str(new.parent) in after["env"]["PATH"].split(os.pathsep)
+    assert flagged == []
+
+
 def test_a_moved_path_with_no_program_keeps_the_old_one(tmp_path, monkeypatch) -> None:
     """A new PATH where the name does not resolve keeps the server running, as today."""
     old = _program(tmp_path / "nvm" / "v18" / "bin" / _NAME)
@@ -166,7 +199,8 @@ def test_a_windows_spelled_unchanged_path_is_neither_re_resolved_nor_re_synced(
     assert flagged == []
 
 
-_V18_ENV = {"PATH": spec_env_path("/opt/v18")}
+_V18_ENV = {"PATH": spec_env_path(host_abs("opt", "v18"))}
+_V22 = host_abs("opt", "v22")  # host-spelled: see test_mcp_discovery_sync_converges
 
 
 @pytest.mark.parametrize(
@@ -175,8 +209,12 @@ _V18_ENV = {"PATH": spec_env_path("/opt/v18")}
         pytest.param(_NAME, {"TOKEN_FILE": "/t"}, {"TOKEN_FILE": "/t"}, id="no-declared-path"),
         pytest.param(_NAME, {"PATH": 5}, {}, id="non-string-path"),
         pytest.param(_NAME, {"PATH": 5}, {"PATH": 5}, id="non-string-path-as-emitted"),
-        pytest.param(f"/work/proj/{_NAME}", {"PATH": "/opt/v22"}, _V18_ENV, id="rooted-command"),
-        pytest.param(f"bin/{_NAME}", {"PATH": "/opt/v22"}, _V18_ENV, id="relative-command"),
+        pytest.param(f"/work/proj/{_NAME}", {"PATH": _V22}, _V18_ENV, id="rooted-command"),
+        pytest.param(f"bin/{_NAME}", {"PATH": _V22}, _V18_ENV, id="relative-command"),
+        # Guards _names_a_location off Windows, where dirname cannot see a backslash.
+        pytest.param(
+            f"C:\\tools\\{_NAME}.exe", {"PATH": _V22}, _V18_ENV, id="windows-rooted-command"
+        ),
     ],
 )
 def test_what_a_path_move_cannot_change(command, source_env, agent_env) -> None:
