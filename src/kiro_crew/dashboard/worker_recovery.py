@@ -328,8 +328,14 @@ class _Recovery:
         name = slot.key
         self.holds.pop(name, None)
         # Left even when no wait is found: a resume scheduled after it reads it (``_claim``).
-        self.stop_turns[name] = getattr(slot, "_turns_started", 0)
+        turns = getattr(slot, "_turns_started", 0)
+        fresh, self.stop_turns[name] = self.stop_turns.get(name) != turns, turns
         if self.due.pop(name, None) is None and name not in self.signed_out and not held:
+            if fresh and is_bound(_session_key(slot)):  # a death being read: told now, on disk
+                told = asyncio.get_running_loop().create_task(
+                    self._resume(name, "stopped", _last_error_text(slot))
+                )
+                _track(self.state, told)
             return None
         self.signed_out.discard(name)
         self._left_sign_in_wait(name)
@@ -598,7 +604,7 @@ class _Recovery:
 
             if await _ch._start_next_queued_turn(state, slot, before_dispatch=claim):
                 self.trace_misses.pop(name, None)  # it started something
-            elif not claimed and self._claim(name, picked):  # declined first: the queue waits
+            elif not claimed and self._claim(name, picked, slot):  # declined: the queue waits
                 slot._last_turn_auth_required = False
             state.push_slots_update()
             return

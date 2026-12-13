@@ -529,9 +529,15 @@ A start that fails after a Stop (`retries_start`) goes the same way. A Stop on t
 worker while it waits (a due resume, a held throttle retry, the sign-in wait) goes to
 `_Recovery.stop_waits` from `stop_held`. It records the turn count it stopped (`stop_turns`) even when it
 finds no wait, as before the resume is scheduled (a gateway start still reading the items,
-or a dead turn still being read). The dispatch check (`_Recovery._claim`) reads that mark:
-a resume of the stopped turn starts nothing and tells the Stop instead, so every await
-before the dispatch is covered by that one check. It reads `work_ledger.auto_resume` again too: turned
+or a dead turn still being read). On a bound worker such a Stop is told at once, the
+first press only, through the same `stopped` path: the turn's row is saved as told
+before the bell and the item is `blocked` with `needs_human`, so a restart pass before
+the resume skips it, and a
+person's later Resume of that turn (no new turn count) is not taken for the Stop. A
+worker that is not interrupted yet tells nothing there and keeps the mark, which the
+dispatch check (`_Recovery._claim`, the signed-out release's declined drain included)
+reads: a resume of the stopped turn starts nothing and tells the Stop instead, so every
+await before the dispatch is covered by that one check. It reads `work_ledger.auto_resume` again too: turned
 off during those awaits, it starts no turn and the death is told as off. A due resume stays in `due` from the moment the
 loop picks it (its time set to infinity, so it is not picked twice) through the pace sleep,
 the resume's own reads and its trace write (`_trace`), until its dispatch takes it

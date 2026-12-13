@@ -14,12 +14,13 @@ from unittest.mock import MagicMock
 
 import pytest
 import work_ledger_helpers
-from test_worker_recovery import _bound_item, _counting_harness
+from test_worker_recovery import _bound_item, _counting_harness, _patch_ring
 from test_worker_recovery_hold_stop import _held, _kinds, _setup
 from work_ledger_helpers import WORKER
 
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.chat_utils_injected_rows import SYNTHETIC_RECOVERY_KIND
+from kiro_crew.testing.wait import finished
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -401,3 +402,50 @@ def test_the_real_drain_asks_its_caller_last_and_starts_nothing_on_a_no(
     )
     assert asked == [1] and started is answer and spawned.called is answer
     assert _kinds(slot) == ([] if answer else [""])
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["drain_asks", "drain_declines"])
+def test_a_signed_out_release_after_a_stop_that_found_no_wait_starts_nothing(
+    monkeypatch, first
+) -> None:
+    """A Stop before the worker was parked found no wait, and the death it ended was not
+    yet in the transcript, so only its mark is left. The poll's release reads that mark
+    at the drain's callback, or, when the drain declined first, before it lets the queue
+    go: nothing starts, the queue stays held, and the Stop rings once."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    rec, _resumed, _filed = _counting_harness(monkeypatch)
+    worker = _signed_out_worker(rec, [{"kind": "", "id": "a", "content": "one"}])
+    rec.state._slots[worker.key] = rec.state._slots.pop("w")  # named by its key, as live
+    rung: list[str] = []
+    _patch_ring(monkeypatch, rung)
+    dead = [False]
+    monkeypatch.setattr(ch, "_is_interrupted", lambda _slot: dead[0])
+    started, answers = [], [first]
+
+    async def drain(_state, slot, *, before_dispatch=None, **_kw) -> bool:
+        if not answers.pop(0) or (before_dispatch is not None and not before_dispatch()):
+            return False
+        started.append(slot._queue.pop(0)["content"])
+        return True
+
+    monkeypatch.setattr(ch, "_start_next_queued_turn", drain)
+
+    async def settled(what: str) -> None:
+        skip = {asyncio.current_task(), rec.task}
+        await finished(asyncio.gather(*[t for t in asyncio.all_tasks() if t not in skip]), what)
+
+    async def main() -> None:
+        assert rec.stop_waits(worker, False) is None  # no wait yet: the mark only
+        await settled("the Stop's tell")
+        dead[0] = True  # the death is in the transcript by the time the poll releases it
+        picked = rec.due[worker.key] = (float("inf"), "signed_out", "")
+        await rec._resume(worker.key, "signed_out", "", picked)
+        await settled("the release's tell")
+        if rec.task:
+            rec.task.cancel()
+
+    asyncio.run(main())
+    assert started == [] and worker._last_turn_auth_required is True
+    assert rung == ["chat_stopped_error"]
