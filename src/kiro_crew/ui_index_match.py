@@ -114,6 +114,8 @@ _LOCALE_STOPWORDS: dict[str, frozenset[str]] = {
         "em posso ver encontrar mudar fica ficam",
         "it": "dove è sono come miei mie mio mia il lo la i gli le un una di del della in "
         "posso trovare vedere cambiare trovo",
+        "tr": "nerede nerde nasıl benim bu bir ne hangi mı mi mu mü var bulabilirim bulurum "
+        "bulmak görebilirim değiştirebilirim",
         "ru": "где мои мой моя мое моё находится находятся как найти посмотреть изменить можно "
         "я в на",
         "hi": "कहाँ कहां है हैं मेरी मेरा मेरे कैसे मैं को की का के में",
@@ -287,7 +289,7 @@ def _is_cjk(ch: str) -> bool:
 
 def normalize(text: str) -> str:
     """NFKC + casefold, every non letter/mark/number run collapsed to one space."""
-    folded = unicodedata.normalize("NFKC", text).casefold()
+    folded = unicodedata.normalize("NFKC", text).casefold().replace("i\u0307", "i")
     kept = "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in folded)
     return _SPACE_RE.sub(" ", kept).strip()
 

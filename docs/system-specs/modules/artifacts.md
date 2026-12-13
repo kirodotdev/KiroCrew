@@ -542,7 +542,7 @@ doc stored as `widget` renders as raw inner HTML).
 | `artifact_update` | Modify content/name/description/tags; bumps version on content change. `clear_tags: true` removes every tag (the tool sends `tags: []`), because a client that drops empty lists never delivers `tags: []` itself; it is refused beside a non-empty `tags` |
 | `artifact_list` | List artifacts (filter by `tag`, `kind`, name `q`) |
 | `artifact_versions` | List version numbers for a slug |
-| `artifact_revert` | Revert the live state to a prior version; writes that version's content as a fresh snapshot tagged `reverted`, so the activity timeline shows the rollback |
+| `artifact_revert` | Revert the live state to a prior version; writes that version's content as a fresh snapshot tagged `reverted`, so the activity timeline shows the rollback. A version whose read set `content_redacted` is not written back, as on the page: the reply is an error that says nothing was written |
 | `artifact_delete` | Permanent delete (artifact + all versions) |
 | `artifact_folder_list` | List the folder tree (id, name, parent_id, path, item_count) |
 | `artifact_folder_create` | Create a folder; `parent` = id or path (mkdir -p) |
@@ -550,9 +550,9 @@ doc stored as `widget` renders as raw inner HTML).
 | `artifact_folder_move` | Reparent a folder; cycle-guarded |
 | `artifact_folder_delete` | Delete a folder; default keeps contents (re-parent), `delete_contents=true` cascades |
 | `artifact_move` | Move an artifact into a folder / unfile it (metadata-only, no version bump) |
-| `artifact_get_comments` | Read all comments on an artifact (local + provider-synced); `exclude_resolved=true` omits resolved threads (root-granular) so a mid-review read is not re-handed feedback already addressed |
+| `artifact_get_comments` | Read all comments on an artifact (local + provider-synced); `exclude_resolved=true` omits resolved threads (root-granular) so a mid-review read is not re-handed feedback already addressed; each line shows its thread root's status |
 | `artifact_post_comment` | Post a comment; agent comments carry the structured `is_agent` flag (no emoji stamped into the body — dashboard renders a lucide `Bot` icon, CLI prefixes a plain-text `[agent]` marker) + SEL-audited; `scope='shared'` syncs to the provider |
-| `artifact_mark_review` | Advance a comment thread to REVIEW status (agent can mark_review but NEVER resolve) |
+| `artifact_mark_review` | Advance a comment thread to REVIEW status (agent can mark_review but NEVER resolve); a reply's id advances its thread root |
 | `artifact_reply_comment` | Reply to an existing comment thread; a reply to a provider-origin parent posts back to the provider |
 | `artifact_delete_comment` | Delete a fully-applied comment thread (root cascades to replies); provider-synced comments refused; SEL-audited with a `reason` |
 
@@ -652,7 +652,13 @@ rename-safe membership id, tolerant-loaded for legacy meta.json.
 `~/.kiro/crew/artifact_folders.json` — create/rename/reparent (cycle- and
 depth-guarded, `MAX_FOLDER_DEPTH` 20)/reorder/delete, breadcrumb, item counts,
 and id-or-path resolution with mkdir -p semantics (`resolve_path`, all-or-nothing
-rollback). `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
+rollback). A folder name may hold `/` (`UI/UX`), and its breadcrumb is the path the
+folder list shows: where the name-by-name walk misses before creating anything,
+`resolve_path` carries on from the longest run of leading segments that is a listed
+folder path (compared segment by segment, case-insensitive), and the MCP folder
+tools' `_resolve_artifact_folder_id` takes the folder whose listed `path` has the
+same segments. The walk runs first, so a path that resolves name by name resolves
+the same way. `POST /api/artifacts` with a `folder` path and `POST /api/artifact-folders`
 with a `parent` path refuse what their create would refuse before they mkdir -p, so
 a refused field, slug, color or depth leaves no folder behind (a slug that a concurrent
 save claims between the check and the create is refused after it): the save asks
@@ -860,6 +866,30 @@ shows its tag chips with no add or remove, since a tag change sends the whole li
 The read sets those two flags the way it sets `content_redacted`: only when masking
 changed the stored value. The type control sends only the kind, so it stays
 (`ArtifactDetailPage.maskedEdit.test.tsx`).
+
+### Edition artifact actions (`registerArtifactActions`)
+
+An edition adds its own actions to every library entry and to the viewer through
+`registerArtifactActions` (`website/src/components/library/artifactActions.tsx`),
+called from its `extensions.tsx`. A contribution supplies `menuItems` (rendered as
+`DropdownMenuItem`s), `detail` (a line under the entry's name, or in the viewer
+header's status row), or both; each is handed the artifact and the surface
+(`list` or `viewer`) and renders inside its own ErrorBoundary, so a throwing
+contribution loses only itself.
+
+- With menu items registered, an entry with no menu of its own (a Home row, a
+  Home card) gets a "More actions" menu, and an entry with a bare pop-out button
+  (an All artifacts table row, a library card) moves the pop-out into that menu
+  beside the contributed items. A library card that already has a menu gets the
+  items in it.
+- The viewer's More menu lists the items except while editing, since an action
+  acts on the saved artifact.
+- A canvas artifact opens the canvas viewer, which has no header, so it shows no
+  contributed menu items and no detail line.
+- The core registers nothing. With no contribution every surface renders what it
+  did before the seam (`artifactActions.stock.test.tsx`); `artifactActions.test.tsx`
+  covers a build that registers some. The seam only draws: an action goes through
+  the edition's own routes, which authorize the caller.
 
 ### Publish panel (`PublishHub`) — reading a publish outcome
 
@@ -2485,11 +2515,24 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   pointer entered the asking frame and the pointer is still over it, so a page
   link clicked just after opening the page or its tab opens on the first click;
   a sibling frame's reported input still refuses it. Otherwise it does not open: an "Open <host>" button
-  (`FrameLinkChip`), with the full URL as its title, appears at the frame's top
-  right corner and takes focus, and the person's click on it opens the link.
+  (`FrameLinkChip`), with the full URL as its title, appears touching the
+  frame's top edge at its right corner, outside the frame, with its corners
+  square where it meets the frame, no shadow and its focus ring drawn inside it,
+  sitting as a tab on a 2 px ring in the button's colour drawn round the frame
+  (just outside it, cut to the box the frame shows in) while the button shows,
+  so it reads as part of that frame (touching its bottom edge when there is no room above, inside
+  the top right corner of the part of the frame that shows, 8 px in, when there
+  is room on neither side; room is counted within the scrolling box that clips
+  the frame, not the window), placed again when the frame changes size, one
+  layer above the
+  frame and every box holding it, and takes focus, and the person's click on it
+  opens the link. A link that would open in this window reads "Open chat" for a
+  chat and "Open <page>" for any other dashboard page, named by its rail label,
+  Customize tab or Search Everywhere title ("Open Schedule"), or "Open page" when
+  none names it, with no new-window icon.
   It has no timer, so a slow reader does not lose it. It goes on the next click
   or key elsewhere, on a scroll that moves the frame (a chat transcript
-  scrolling beside it does not count), on a resize, or on Escape. So a page that focuses its own frame cannot open a web URL or a new tab on a click
+  scrolling beside it does not count), on a window resize, or on Escape. So a page that focuses its own frame cannot open a web URL or a new tab on a click
   made in the dashboard or in another frame. Under the pointer tie it can, right after a dashboard click and with no click in the
   frame, move this window to a listed dashboard page, behind that page's leave check and within the activation's lifespan: the
   residual `rfc-in-app-dashboard-links.md` §3.4 and §4 accept. Each web link gets its resolved URL
@@ -3081,7 +3124,12 @@ session as untouched: storage can then be older than what the composer holds.
 source_path dedup-bump paths), content-carrying PATCH (Save / Snapshot /
 MCP update / revert — metadata-only PATCHes do NOT emit), delete
 (`deleted: true`), relocate, and pull-latest (when the pull actually landed a
-new snapshot). The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
+new snapshot). A folder delete with `delete_contents=true` sends the deleted
+frame for each artifact it destroyed (`deleted_artifact_slugs`; none for one it
+kept), and every folder delete pushes a `refresh` frame of kind
+`artifact_folders`, which re-reads only `['artifacts']` and
+`['artifact-folders']` (`NARROW_KINDS` in `serverState.ts`), so the folder leaves
+every open library too. The Crew API's `POST`, content-carrying `PATCH` and `DELETE` on
 `/v1/crew/artifacts` emit the same event under the same rules. Fire-and-forget.
 A Crew API change does not run the dashboard PATCH's `auto_sync` push: content an app
 wrote reaches a published copy only through a snapshot the owner's own surfaces take.

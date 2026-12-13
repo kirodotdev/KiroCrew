@@ -143,8 +143,10 @@ retry. This installs the existing `voice` extra (`boto3` and
 `amazon-transcribe`) before the gateway first imports its Transcribe provider;
 installing those SDKs after startup would otherwise require a gateway restart.
 Like every `install.sh` run it also downloads the pinned KAS engine into the
-instance's data home (`kirocrew kas install`); a failed download only warns, and
-`agent.kas_bundle` stays off.
+instance's data home (`kirocrew kas install`), and `agent.kas_bundle` stays unset,
+so the box prefers that engine like every build. A failed download fails
+`install.sh` (the engine guarantee): the bootstrap's one retry covers a CDN blip,
+and a second failure fails the stack instead of bringing up a box with no engine.
 
 When the installed module belongs to a valid source checkout, the launcher
 packages that checkout and uploads it to a launcher-owned bucket
@@ -1499,7 +1501,8 @@ all matter more to the operator than a pointer -- and those flags reach the stac
   `env_credentials_hint()` detects that and prints an actionable message. The
   preflight also returns `env_credentials`, set when the check fails without a
   profile and those variables are present, and the dashboard's credentials row
-  then says it in the reader's language with the CLI's own error under it.
+  then says it in the reader's language with the CLI's own error folded behind
+  Details under it.
 - **The credential recipient is confirmed at launch.** `cloud.json` is dangerous
   only because of what it decides: `fargate.image` chooses the container a launch
   runs, and the task's execution role delivers the model credential into it. So the

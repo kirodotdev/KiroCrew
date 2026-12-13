@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 
 /* ── Mocks: must run before importing the component ── */
 const mockApi = vi.hoisted(() => ({
@@ -33,7 +34,7 @@ const SERVER = {
 
 function renderTab() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  return render(<QueryClientProvider client={qc}><McpTab /></QueryClientProvider>)
+  return render(<MemoryRouter><QueryClientProvider client={qc}><McpTab /></QueryClientProvider></MemoryRouter>)
 }
 
 // The server row's collapsed `N tools` button, once the row has rendered.

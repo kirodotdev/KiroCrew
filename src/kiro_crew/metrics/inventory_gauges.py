@@ -169,6 +169,7 @@ OSS-CLEAN: opentelemetry (Apache-2.0) + stdlib + first-party helpers only.
 
 from __future__ import annotations
 
+import enum
 import logging
 import threading
 import time
@@ -434,7 +435,16 @@ def reset_for_testing() -> None:
         _is_install_reporter = False
 
 
-def _ttl_cached(key: str, ttl: float, produce: Callable[[], "int | None"]) -> "int | None":
+class _Pending(enum.Enum):
+    """Returned by a TTL-cached producer whose source is still being built, so its
+    answer is partial. :func:`_ttl_cached` reports a gap and does not cache it."""
+
+    NOT_YET = "not_yet"
+
+
+def _ttl_cached(
+    key: str, ttl: float, produce: Callable[[], "int | None | _Pending"]
+) -> "int | None":
     """Return a cached value for *key*, refreshing *produce* no more than once per *ttl*.
 
     Not a strict "exactly once": *produce* runs OUTSIDE the lock, so two reader
@@ -443,13 +453,16 @@ def _ttl_cached(key: str, ttl: float, produce: Callable[[], "int | None"]) -> "i
     second reader block on the first -- and a benign double-produce is the
     accepted cost.
 
-    Every outcome is cached, including failure. A ``None`` return and a raised
-    exception both store ``None``: the reasons an expensive probe fails here (no
-    database yet, an unreadable tree) are install-level states, so re-running it
-    every cycle would pay the full cost precisely on the installs that can never
-    answer. The exception is swallowed rather than propagated because the caller's
-    contract is already "None means no observation"; letting it through would
-    reach the same gap by a costlier route.
+    Every outcome is cached, including failure, with one exception: a producer
+    returning ``_Pending.NOT_YET``. A ``None`` return and a raised exception both
+    store ``None``: the reasons an expensive probe fails here (no database yet, an
+    unreadable tree) are install-level states, so re-running it every cycle would
+    pay the full cost precisely on the installs that can never answer. The
+    exception is swallowed rather than propagated because the caller's contract is
+    already "None means no observation"; letting it through would reach the same
+    gap by a costlier route. ``_Pending.NOT_YET`` is a gap for this cycle only and is
+    not stored: its source is mid-build, which ends within the build, not an
+    install-level state.
     """
     now = time.monotonic()
     with _lock:
@@ -461,6 +474,8 @@ def _ttl_cached(key: str, ttl: float, produce: Callable[[], "int | None"]) -> "i
     except Exception:  # noqa: BLE001 -- an unreadable source is a gap, not a crash
         _note_probe_failure(key)
         value = None
+    if value is _Pending.NOT_YET:
+        return None
     with _lock:
         _cache[key] = (time.monotonic() + ttl, value)
     return value
@@ -524,8 +539,11 @@ def read_active_monitor_loops() -> Optional[int]:
     return sum(1 for loop in list(service._loops.values()) if loop.active)
 
 
-def _read_installed_skills_uncached() -> Optional[int]:
-    """Uncached skill count — a recursive walk. See :func:`read_installed_skills`."""
+def _read_installed_skills_uncached() -> "int | _Pending":
+    """Uncached skill count — a recursive walk. See :func:`read_installed_skills`.
+
+    Returns ``_Pending.NOT_YET`` instead of a count while the catalog is building.
+    """
     global _skills_loader
     from kiro_crew.skills import SkillsLoader
 
@@ -535,7 +553,26 @@ def _read_installed_skills_uncached() -> Optional[int]:
             # with content hashing, and a metrics probe must not perform it.
             _skills_loader = SkillsLoader(install_builtins=False)
         loader = _skills_loader
-    return len(loader._iter_visible())
+    visible = loader._iter_visible()
+    # The first status read after the listing decides a building scope: a later
+    # one could see a build that published after this listing and pass its
+    # partial ``[]`` off as a finished 0.
+    if loader.catalog_status() == "building":
+        # The first discovery walk outran the loader's cold wait, so ``visible``
+        # is a partial answer, not a count of what is installed.
+        return _Pending.NOT_YET
+    if not visible:
+        # Complete, but the ``[]`` may be the cold path's partial answer to a
+        # build that published before the status read: list again, now from the
+        # published cache.
+        # shortcut: a skill change that invalidates the catalog between these
+        # reads can still send this listing down the cold path and its mark be
+        # cleared before the check below, so a 0 is cached; upgrade when the
+        # loader can return a listing and its completeness under one lock.
+        visible = loader._iter_visible()
+        if loader.catalog_status() == "building":
+            return _Pending.NOT_YET
+    return len(visible)
 
 
 def read_installed_skills() -> Optional[int]:
@@ -545,7 +582,10 @@ def read_installed_skills() -> Optional[int]:
     into the same tree as user-installed ones, so nothing in the listing
     distinguishes them and any split would be a guess presented as a fact.
 
-    Returns ``None`` only if the walk raises. An empty tree is a real 0.
+    Returns ``None`` if the walk raises, or while the loader's first discovery
+    walk is still running (``catalog_status() == "building"``); that second gap is
+    not cached, so the next collection reads the finished count. An empty tree is
+    a real 0.
     """
     return _ttl_cached(PROBE_SKILLS, _EXPENSIVE_TTL_SECS, _read_installed_skills_uncached)
 
@@ -726,10 +766,16 @@ def read_mcp_server_classes() -> Optional[dict[str, int]]:
         _load_agent_config,
         _load_mcp_json_by_source,
     )
+    from kiro_crew.mcp_utils import mcp_server_alias
 
-    names: set[str] = set(_load_agent_config().get("mcpServers", {}) or {})
+    # Folded to the alias first, as ``list_servers`` does: the rebuild mounts a
+    # slash-keyed source entry (``npm:@playwright/mcp``) under its alias
+    # (``playwright-mcp``) in the agent config, and the two are one server.
+    names: set[str] = {
+        mcp_server_alias(name) for name in (_load_agent_config().get("mcpServers", {}) or {})
+    }
     for entries in (_load_mcp_json_by_source() or {}).values():
-        names.update(entries or {})
+        names.update(mcp_server_alias(name) for name in (entries or {}))
     if not names:
         return None
     first_party = len(names & set(_MANAGED_SERVER_NAMES))

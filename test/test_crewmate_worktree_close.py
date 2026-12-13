@@ -53,7 +53,7 @@ class _Log:
     def __init__(self, project: str) -> None:
         self.meta = {"project": project}
 
-    def update_metadata_if(self, _key, fields, guard) -> bool:
+    def update_metadata_if(self, _key, fields, guard, **_kw) -> bool:
         if not guard(dict(self.meta)):
             return False
         self.meta.update(fields)
@@ -649,7 +649,7 @@ class _KeyedLog:
     def __init__(self) -> None:
         self.meta: dict[str, dict] = {}
 
-    def update_metadata_if(self, key, fields, guard) -> bool:
+    def update_metadata_if(self, key, fields, guard, **_kw) -> bool:
         current = self.meta.setdefault(key, {})
         if not guard(dict(current)):
             return False

@@ -13,9 +13,12 @@ from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
+from kiro_crew.artifact_store.comments import thread_root
+from kiro_crew.artifact_store.model import CommentParentNotFoundError
 from kiro_crew.artifacts import (
     ArtifactComment,
     ArtifactNotFoundError,
+    ArtifactReplacedError,
     ArtifactValidationError,
     filter_comments_for_forward,
     get_default_store,
@@ -513,7 +516,20 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
             logger.warning("reply_comment to provider failed: %s", exc)
             reply.sync_state = "push_failed"
 
-    await _run_off_loop(lambda: store.add_comment(slug, reply))
+    try:
+        # Under the store lock the reply hangs on its parent's thread root (a reply
+        # to a reply takes the root as parent), and a parent or artifact gone since
+        # the read above is refused, as the Crew API's reply does.
+        # shortcut: a provider reply pushed above stays remote-only when this write
+        # is refused; write locally before the push once the store can patch a
+        # comment's origin and sync_state.
+        await _run_off_loop(
+            lambda: store.add_comment(slug, reply, expect_created_at=art.created_at)
+        )
+    except CommentParentNotFoundError:
+        return _err("parent comment not found", status=404)
+    except (ArtifactNotFoundError, ArtifactReplacedError) as exc:
+        return _err(str(exc), status=404)
     _audit(
         tool="artifact_reply_comment",
         request=request,
@@ -554,11 +570,14 @@ async def api_artifact_mark_review(request: web.Request) -> web.Response:
     target = next((c for c in comments if c.id == comment_id), None)
     if not target:
         return _err("comment not found", status=404)
+    # A thread's status lives on its root (a reply keeps the status it was
+    # written with), so a reply's id acts on its thread root.
+    root = thread_root(target, {c.id: c for c in comments})
 
     # Resolve is human-only, so an agent must not undo it by moving a resolved
     # thread back to REVIEW. Same actor inference as resolve; a person can
     # still reopen or mark review from the dashboard.
-    if target.status == "resolved" and _is_agent_call(request):
+    if root.status == "resolved" and _is_agent_call(request):
         _audit(
             tool="artifact_mark_review",
             request=request,
@@ -575,13 +594,13 @@ async def api_artifact_mark_review(request: web.Request) -> web.Response:
     # capabilities.publish chokepoint (a provider-side review mutation is an
     # outbound state change). A denied policy keeps the review LOCAL.
     if (
-        target.origin
-        and target.origin != "local"
-        and target.target_external_id
+        root.origin
+        and root.origin != "local"
+        and root.target_external_id
         and (
             await _run_off_loop(
                 lambda: _publish_governance_denied(
-                    request, target.target_provider or DEFAULT_PROVIDER
+                    request, root.target_provider or DEFAULT_PROVIDER
                 )
             )
         )
@@ -589,19 +608,17 @@ async def api_artifact_mark_review(request: web.Request) -> web.Response:
     ):
         try:
 
-            provider = get_provider(target.target_provider or DEFAULT_PROVIDER)
+            provider = get_provider(root.target_provider or DEFAULT_PROVIDER)
             if Capability.COMMENTS_WRITE in provider.capabilities():
-                remote_id = target.origin.split(":", 1)[-1]
+                remote_id = root.origin.split(":", 1)[-1]
                 await asyncio.wait_for(
-                    provider.mark_review(
-                        external_id=target.target_external_id, remote_id=remote_id
-                    ),
+                    provider.mark_review(external_id=root.target_external_id, remote_id=remote_id),
                     timeout=_REMOTE_PROVIDER_TIMEOUT_S,
                 )
         except Exception as exc:
             logger.warning("mark_review on provider failed: %s", exc)
 
-    await _run_off_loop(lambda: store.update_comment(slug, comment_id, status="review"))
+    await _run_off_loop(lambda: store.update_comment(slug, root.id, status="review"))
     _audit(
         tool="artifact_mark_review",
         request=request,

@@ -588,7 +588,7 @@ def _read_backend_choice(
 def _resolved_kas_bundle(agent_data: Mapping[str, object]) -> bool:
     """``agent.kas_bundle`` as loaded: the SAVED value, else ``False``.
 
-    An unset key is not resolved into the field: a packaged build only prefers the
+    An unset key is not resolved into the field: the build only prefers the
     engine for it, per spawn (``acp.kas_build_default``, ``kas_route`` rule 1b), so
     every reader of the loaded field still reads "the user chose the engine".
     ``save()`` keeps the undeclared key off disk, so that preference stays live.
@@ -1489,6 +1489,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             _sections.UPLOAD_MAX_MB_MAX,
         ),
         attachment_sheet_digest=section.read("attachment_sheet_digest", _safe_bool),
+        import_agent_files=section.read("import_agent_files", _safe_bool),
         mcp_probe_timeout_secs=section.read(
             "mcp_probe_timeout_secs", _safe_int, MCP_PROBE_TIMEOUT_MIN, MCP_PROBE_TIMEOUT_MAX
         ),

@@ -15,7 +15,9 @@ export type Connected = { id: string; sim: number }
 
 /** What the canvas paints for a clicked memory: its id, the memories that keep
  *  their colour (it and those it links to), and whether the rest dims. */
-export type ClickFocus = { id: string; connected: readonly Connected[]; kept: ReadonlySet<string>; dim: boolean }
+export type ClickFocus = { id: string; connected: readonly Connected[]; kept: ReadonlySet<string>; dim: boolean
+  /** The kept set is a standing Select all, which holds whether or not its memory is open or drawn. */
+  pick?: boolean }
 
 /** The clicked memory's links, strongest first (ties by id, so the order never moves). */
 export function connectedOf(row: Pick<GraphNodeRow, 'id' | 'links'> | undefined): Connected[] {
@@ -85,11 +87,19 @@ export function connectedView(drawn: Point | undefined, placed: Point | null | u
   return { ...view, cx: at.x + shift, cy: at.y }
 }
 
+/** What a lit search leaves undimmed for a clicked memory (ActivityRunner.setKept): it and
+ *  those it links to, so its lit lines end on bright dots. A standing Select all keeps its own colour. */
+export const searchKept = (click: ClickFocus | null) => (click && !click.pick && click.id ? click.kept : null)
+
 /** A press on empty canvas that travelled less than this (CSS px) is a click, not the end of a pan or a box drag. */
 export const STILL_PRESS_PX = 4
 
 /** True for a line of the clicked memory at index `at` (withClickedLinks draws only those touching it). */
 export const isClickedLink = (l: DrawnLink, at: number) => at >= 0 && !l.hub && (l.a === at || l.b === at)
+
+/** Where the clicked memory's own lines start in `drawn` (withClickedLinks puts them last): a topic
+ *  link it is the hub of comes before, so a growth from that index on leaves the topic link still. */
+export const ownLinesFrom = (drawn: readonly DrawnLink[], at: number) => drawn.length - drawn.filter(l => isClickedLink(l, at)).length
 
 /** A name's opacity under the click's dim: the veil's share taken off, as the box selection's veil does to a name under it. */
 export const DIMMED_NAME_OPACITY = 1 - SELECTION_DIM_SHARE

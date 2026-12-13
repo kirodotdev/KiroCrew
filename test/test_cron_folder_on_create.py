@@ -64,7 +64,7 @@ class TestLookupCronFolderId:
         found = lookup_cron_folder_id("Nope")
         assert found.folder_id == ""
         assert found.error is not None and "not found" in found.error
-        # Read-only: the file is untouched.
+        # Nothing was created: the store still holds its two folders.
         assert len(load_cron_folders()) == 2
 
     def test_unknown_ref_is_flagged_missing_so_a_creator_can_act(self, folders_on_disk):

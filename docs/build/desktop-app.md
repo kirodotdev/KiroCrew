@@ -1774,7 +1774,11 @@ proven Windows home-gateway check in `holder-decision.js` and the manual-quit
 takeover in `family-takeover.js`. On Windows it therefore runs `netstat -ano`
 through `windowsListenPidsRetrying` with two attempts of 5 s each, so one slow
 or failed run does not decide; a run that names no listener is not retried, and
-two failed runs still give `null`. The local-token mint in `token-sources.js`
+two failed runs still give `null`. The Windows owner probe
+(`probeGatewayPortOwner`) reads the listener the same way
+(`winListenPidsRetrying`), because the restart hand-over's successor check and
+the host-capability IPC gate refuse when it answers `unknown`; two failed runs
+still answer `unknown`. The local-token mint in `token-sources.js`
 reads the port through `mintPortPids`: on Windows that is its own two attempts
 of 5 s, which reject with how the last one failed, and on macOS and Linux it is
 this snapshot.
@@ -2210,21 +2214,19 @@ the bare relaunch, because relaunching a missing file brings nothing back.
 `updatePrompts: "edition"` is for an edition whose own top-bar widget
 (`registerTopBarWidgets`, see
 [extension-seams](../../website/docs/extension-seams.md)) offers and arms the
-update. Without it the dashboard opens its own prompts over that widget: the
-"Update available" popup (`UpdateFoundModal`, Download or Skip this version) on
-the lane's `found`, and the "Update ready" dialog (`UpdateModal`, Later or
-Restart and install now) on every `downloaded`, which the managed lane also emits
-for the arm the widget's own click made. The two surfaces then say different
-things about the same version. With the field set, the reporter
+update. The dashboard opens no update prompt of its own over that widget, with
+or without the field: no update popup or dialog exists
+([2026-12-08 decision](../decisions/2026-12-08-updates-install-overnight-and-never-pop-up.md)),
+and `hooks/useUpdateSubscription.ts` only caches each lifecycle push and sets the
+nav badge. With the field set, the reporter
 (`runtime/update/state-reporter.js`) carries `updatePrompts: "edition"` on every
-lifecycle push and on `getInfo()`, and the dashboard opens neither prompt for
-them (`editionOwnsUpdatePrompts` in `hooks/useUpdateSubscription.ts`). Nothing
+lifecycle push and on `getInfo()`; in `website/src` the field is only typed
+(`UpdateState.updatePrompts` in `types/electron-bridge.d.ts`) and nothing reads it. Nothing
 else changes: the lane checks, arms and applies on quit exactly as below, the
 quit-time "Installing update" screen and an install failure still show, Settings
 → About keeps its update card, and a policy-governed install still stands down
-the same way. `"edition"` is the only value read; any other value, and a marker
-without the field, keeps both prompts, so an install with no such marker behaves
-as before.
+the same way. An install with no such marker behaves the same, since the field
+changes no dashboard surface.
 
 A marker without `updateCommand` turns the updater off, and About shows the
 "updates are managed by …" message naming `managedBy`. A marker with
@@ -2336,8 +2338,9 @@ the 2026-11-10 decision "updates never restart a running gateway"):
   `KIROCREW_DESKTOP_GATEWAY=1` is how a gateway knows the desktop app hosts it:
   `gateway-supervisor.js` sets it on the gateway child it spawns (and the
   Windows smoke script sets it for the same reason), the gateway's boot-time
-  apply and the signed-out LTS sign-in refusal
-  (`lts_signin_gateway.DESKTOP_GATEWAY_ENV`) both read it. It is not a user
+  apply and the LTS sign-in screen (`lts_signin_gateway.DESKTOP_GATEWAY_ENV`:
+  shown in the app's window, then exit 79 so the app starts the gateway
+  again) both read it. It is not a user
   setting; do not export it by hand, because a gateway that carries it applies
   nothing at boot and waits for the app.
 - **Restart now is a plain relaunch.** `updateAPI.relaunch()` (the

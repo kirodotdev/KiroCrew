@@ -66,6 +66,7 @@ import ChatEmptyState from './chat/page/ChatEmptyState'
 import ChatTitleOverlay from './chat/page/ChatTitleOverlay'
 import ChatTranscriptView from './chat/page/ChatTranscriptView'
 import ComposerDockView from './chat/page/ComposerDockView'
+import KeyboardChatViewport from '../components/chat-input/KeyboardChatViewport'
 import { useComposerTypingLock } from './chat/shared-crew/useComposerTypingLock'
 import { SessionPresence, usePresentOthers } from './chat/shared-crew/PresenceChips'
 import { useComposerEditWithTyping } from './chat/shared-crew/typingSignal'
@@ -381,23 +382,6 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const [projectPickerOpen, setProjectPickerOpen] = useState(false)
   const { rect: projectBtnRect, anchorTo: anchorProjectBtn } = useAnchoredTriggerRect(projectPickerOpen)
 
-  // Prevent Chrome from navigating to dropped files.
-  // Must be on document to catch drops anywhere on the page.
-  useEffect(() => {
-    const preventNav = (e: DragEvent) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
-        e.preventDefault()
-        e.dataTransfer.dropEffect = 'copy'
-      }
-    }
-    document.addEventListener('dragover', preventNav)
-    document.addEventListener('drop', preventNav)
-    return () => {
-      document.removeEventListener('dragover', preventNav)
-      document.removeEventListener('drop', preventNav)
-    }
-  }, [])
-
   const pendingDirs = useStagedFolderRefs(composerDraft)
   // Live persistence of every staged resource, then the composer-key advance,
   // in that order (see useStagedDraftPersistence).
@@ -574,6 +558,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     filteredSlots,
     filteredSlotsRef,
     history,
+    createdChatOpensTab: chatConfig.sidebarClickOpensTab,
     inputNonBlank,
     isMobile,
     locationKey: location.key,
@@ -1148,7 +1133,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const panelTrackpad = useChatPanelTrackpadSwipe({
     isMobile, embedded, activitySlot, activityOpen, sidePanelDock, toggleAct, dispatch, activeSlot: activeSlot ?? null,
   })
-  // "Open Sidebar Sessions in a Session Tab" (Settings > Chat > Sessions). A
+  // "Open Sessions in Their Own Tab" (Settings > Chat > Sessions). A
   // sidebar row's click, Enter/Space and source chip all call `onSelectSlot`
   // after their `switchSlot`, so one handler covers each; the flyout below is
   // the same list while the sidebar is collapsed.
@@ -1270,7 +1255,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
 
       {/* Chat pane */}
       {embedMode !== 'sessions' && (
-      <div ref={setChatPaneEl} data-chat-scope="" onPointerDownCapture={launchedDraftInteracted} onKeyDownCapture={launchedDraftInteracted} onInputCapture={launchedDraftInteracted} onChangeCapture={launchedDraftInteracted} className={`relative flex flex-col ${embedded || popout ? 'bg-bg ' : ''}min-w-0 min-h-0 h-full overflow-hidden ${(activityOpen && !activitySlot) || search.isOpen ? 'flex-[1_1_60%]' : 'flex-1'}`} style={{ transition: 'flex 0.2s', ...(!sidebarOpen && !isMobile ? { marginLeft: -COLLAPSED_PANE_RECLAIM_PX } : {}), '--mc-content-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).messages, '--mc-input-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).input } as React.CSSProperties}>
+      <div ref={setChatPaneEl} data-chat-scope="" onPointerDownCapture={launchedDraftInteracted} onKeyDownCapture={launchedDraftInteracted} onInputCapture={launchedDraftInteracted} onChangeCapture={launchedDraftInteracted} className={`relative flex flex-col ${embedded || popout ? 'bg-bg ' : ''}min-w-0 min-h-0 h-full overflow-hidden ${(activityOpen && !activitySlot) || search.isOpen ? 'flex-[1_1_60%]' : 'flex-1'}`} style={{ transition: 'flex 0.2s', ...(!sidebarOpen && !isMobile && !(splitMode && splitFeatureEnabled) ? { marginLeft: -COLLAPSED_PANE_RECLAIM_PX } : {}), '--mc-content-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).messages, '--mc-input-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).input } as React.CSSProperties}>
         <ChatPaneChrome
           embedded={embedded} activeSlot={activeSlot} connected={connected} dispatch={dispatch} isMobile={isMobile} navigate={navigate} provider={provider} setVoiceRecoverySlot={setVoiceRecoverySlot}
           switchSlotGone={switchSlotGone} retryOpen={retryOpen} titleInTopbar={titleInTopbar} undeletableHistory={undeletableHistory} unresumableResume={unresumableResume} crewWindow={crewWindow} messages={messages}
@@ -1327,7 +1312,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
           />
         ) : (
           <JumpRevealContext.Provider value={jumpReveal}>
-          <div className="relative flex flex-col flex-1 min-h-0" {...dropTargetProps}>
+          <KeyboardChatViewport className="relative flex flex-col flex-1 min-h-0" {...dropTargetProps}>
             <ChatTitleOverlay
               embedMode={embedMode} popout={popout} activeSlot={activeSlot} dispatch={dispatch} filteredSlots={filteredSlots} isMobile={isMobile} titleInTopbar={titleInTopbar}
               activityOpen={activityOpen} setActionError={setActionError} showActionError={showActionError} onPinCollapsedHeight={onPinCollapsedHeight} pinCardRef={pinCardRef}
@@ -1420,7 +1405,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               steerWorker={currentCrewRoot && currentSlot ? (currentSlot.title || i18nT('commandCenter.worker_untitled')) : undefined}
               steerWorkerRoot={currentCrewRoot}
             />
-          </div>
+          </KeyboardChatViewport>
           </JumpRevealContext.Provider>
         )}
       </div>

@@ -41,6 +41,7 @@ if TYPE_CHECKING:
         _unc_path_refused,
         bounded_read,
         git_command_env,
+        git_output_args,
         git_path_output,
         is_sensitive_path,
         platform_compat,
@@ -582,8 +583,20 @@ async def api_file_diff(request: web.Request) -> web.Response:
                 env=_env,
             )
             original = head.stdout if head.returncode == 0 else ""
+            # Literal: as a glob, a name holding `[`, `*` or `?` also matches other
+            # files, and their changes would show as this file's.
             r = platform_compat.run_killing_tree_on_timeout(
-                [*_git, "diff", "--no-textconv", "--no-ext-diff", "HEAD", "--", raw_path],
+                [
+                    *_git,
+                    *git_output_args(),
+                    "--literal-pathspecs",
+                    "diff",
+                    "--no-textconv",
+                    "--no-ext-diff",
+                    "HEAD",
+                    "--",
+                    raw_path,
+                ],
                 cwd=dirpath,
                 capture_output=True,
                 text=True,
@@ -596,7 +609,16 @@ async def api_file_diff(request: web.Request) -> web.Response:
             if not diff:
                 # Check for untracked file
                 r2 = platform_compat.run_killing_tree_on_timeout(
-                    [*_git, "status", "--porcelain", "--", raw_path],
+                    [
+                        *_git,
+                        *git_output_args(),
+                        "--literal-pathspecs",
+                        "status",
+                        "--porcelain",
+                        "--untracked-files=all",
+                        "--",
+                        raw_path,
+                    ],
                     cwd=dirpath,
                     capture_output=True,
                     text=True,
@@ -609,6 +631,7 @@ async def api_file_diff(request: web.Request) -> web.Response:
                     r3 = platform_compat.run_killing_tree_on_timeout(
                         [
                             *_git,
+                            *git_output_args(),
                             "diff",
                             "--no-textconv",
                             "--no-ext-diff",
@@ -674,6 +697,9 @@ async def api_file_diff(request: web.Request) -> web.Response:
 
     def _run_redacted() -> dict:
         _env.update(git_command_env(), GIT_ATTR_NOSYSTEM="1")
+        # git refuses `--literal-pathspecs` beside the glob or icase pathspec mode.
+        for mode in ("GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
+            _env.pop(mode, None)
         # Both text fields carry file content, so they pass through the same
         # redactor ``api_file_read`` applies to the panel's buffer. The panel's
         # diff view compares that redacted buffer against this ``original``, so

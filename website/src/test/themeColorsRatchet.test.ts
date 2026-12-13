@@ -2,7 +2,7 @@
  * Source-level ratchet: no new raw color literal.
  *
  * website/AGENTS.md: styling uses design tokens (`var(--bg)`, `var(--text)`, …),
- * never a literal color. `shadcn/no-raw-colors` in eslint covers palette classes and
+ * so no new literal color. `shadcn/no-raw-colors` in eslint covers palette classes and
  * SVG color attributes; `scripts/check-theme-colors.mjs` finds the `#hex` / `rgb()`
  * literals those rules do not read, but only reports. This test runs that script's
  * own scan (`--json`) and holds each file to its count of literal lines in the

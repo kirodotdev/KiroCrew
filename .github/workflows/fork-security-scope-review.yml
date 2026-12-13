@@ -564,8 +564,8 @@ jobs:
             exit 1
           fi
           git diff --no-color "$BASE_SHA...$HEAD_SHA" > "$PATCH"
-          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 1000000 ]; then
-            echo "::error::authentic diff exceeds 1 MB; failing closed (split the PR)."
+          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 2500000 ]; then
+            echo "::error::authentic diff exceeds 2.5 MB; failing closed (split the PR)."
             exit 1
           fi
           if [ ! -s "$PATCH" ]; then

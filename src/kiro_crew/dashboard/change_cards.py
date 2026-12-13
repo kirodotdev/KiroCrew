@@ -341,6 +341,11 @@ class CardStore:
 
     def public(self, rec: dict[str, Any]) -> dict[str, Any]:
         out = {k: copy.deepcopy(v) for k, v in rec.items() if k not in _PRIVATE_KEYS}
+        if rec.get("inflight"):
+            # A step the gateway is running has not stopped: every view shows it
+            # running and offers no press until it reports back. A flag only,
+            # never the admission record.
+            out["step_running"] = True
         if rec["status"] == STATUS_APPLYING:
             # A plan interrupted between two writes (a reload, a dropped
             # connection) continues from the step the gateway expects, with

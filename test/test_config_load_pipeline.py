@@ -622,6 +622,42 @@ class TestPersistWriteBack:
         loader.persist_write_back(cfg, doc)
         assert list(config_home.iterdir()) == []
 
+    def test_an_overlay_only_home_keeps_its_seeded_crew_and_writes_nothing(
+        self, config_home, caplog, monkeypatch
+    ):
+        """``kirocrew config set --local`` on a fresh home writes the overlay alone.
+
+        As for a home with no file at all, a plain read creates no ``config.json``,
+        so no write-back is attempted: one would fail to back up the absent file and
+        warn on every load.
+        """
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        _write(config_home / "config.local.json", {"timezone": "UTC"})
+        write = loader._persist_config_migration
+        attempts: list[frozenset] = []
+
+        def recording(path, pending, **kwargs):
+            attempts.append(frozenset(pending))
+            return write(path, pending, **kwargs)
+
+        monkeypatch.setattr(loader, "_persist_config_migration", recording)
+
+        loaded = [loader.KiroCrewConfig.load() for _ in range(3)]
+
+        assert attempts == [], f"{len(attempts)} write-back attempts in 3 loads"
+        # Only the write-back's own warning counts: the loader may also warn about
+        # the overlay's file mode, which reads as 666 on Windows.
+        failed = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == _LOGGER and r.getMessage().startswith("Config write-back failed")
+        ]
+        assert failed == [], f"{len(failed)} write-back warnings in 3 loads: {failed[:1]}"
+        for cfg in loaded:
+            assert (cfg.timezone, cfg.default_agent) == ("UTC", "default")
+            assert cfg.agents["default"].kiro_agent == "kirocrew"
+        assert [p.name for p in config_home.iterdir()] == ["config.local.json"]
+
     def test_a_subclass_load_reads_the_base_config_top_level_defaults(
         self, config_home, monkeypatch
     ):

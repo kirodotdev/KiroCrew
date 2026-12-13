@@ -58,7 +58,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     STEER_NOTICE_BOUND_SECS,
 )
-from kiro_crew.deny_notice import steer_refusal_notice
+from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
@@ -650,8 +650,14 @@ class TurnDriver:
         script_hooks: ScriptHookTurn | None = None,
         hook_agent: str = "",
         is_new_session: bool = False,
+        soft_confirm_yolo: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
+        # A surface a person drives passes its own YOLO check: a cloud command
+        # that cannot be undone then waits for its decider unless that YOLO is on
+        # (``security.soft_confirm``). None (a background wake) runs it as before
+        # and audits it.
+        self.soft_confirm_yolo = soft_confirm_yolo
         # The turn the Hooks page's hooks that cannot refuse a call, and the user's
         # standalone hook files on those events, run for
         # (:mod:`kiro_crew.messaging.script_hooks`). None runs none of those; the
@@ -743,6 +749,12 @@ class TurnDriver:
             redaction_seams.output_seam(redaction_seams.CHANNELS),
         ):
             return await self._drive(message)
+
+    def _soft_confirm_asks(self) -> bool:
+        """Whether a cloud command that cannot be undone waits for this turn's person."""
+        if self.decider is None or self.soft_confirm_yolo is None:
+            return False
+        return not self.soft_confirm_yolo()
 
     def _trace_channel(self) -> str:
         """The channel this turn's message arrived on, from a closed vocabulary.
@@ -1310,14 +1322,19 @@ class TurnDriver:
                     )
                     # The SURFACE refuses every tool for this sender; nothing
                     # about the call was judged, so no remediation is offered.
+                    _why = (
+                        "this channel denies every tool call for a sender other "
+                        "than its operator; no tool runs on this turn"
+                    )
+                    reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
                     await self._steer_host_deny(
                         event,
-                        "this channel denies every tool call for a sender other "
-                        "than its operator; no tool runs on this turn",
+                        _why,
                         cause=DENY_CAUSE_SURFACE_POLICY,
                         audited=True,
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await self.provider.reject_tool(event.request_id)
+                    await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 # PreToolUse security gate — sensitive-path keystone +
                 # governance ceiling + deny-list. Runs FIRST, before the
@@ -1368,13 +1385,15 @@ class TurnDriver:
                                 getattr(self.tool_gate, "last_deny_reason", "")
                                 or "blocked by the PreToolUse security gate"
                             )
+                        reject_kwargs = host_reject_kwargs(event, _deny_reason)
                         await self._steer_host_deny(
                             event,
                             _deny_reason,
                             cause=DENY_CAUSE_POLICY,
                             audited=True,
+                            reason_sent=bool(reject_kwargs),
                         )
-                        await self.provider.reject_tool(event.request_id)
+                        await self.provider.reject_tool(event.request_id, **reject_kwargs)
                         continue
                 # PreToolUse script hooks: the Hooks page's on every backend, with
                 # the agent spec's own where Crew runs them
@@ -1393,10 +1412,15 @@ class TurnDriver:
                             f"mode={self.approval_mode} reason=pre_tool_hook"
                         ),
                     )
+                    reject_kwargs = host_reject_kwargs(event, _hook_refusal)
                     await self._steer_host_deny(
-                        event, _hook_refusal, cause=DENY_CAUSE_POLICY, audited=True
+                        event,
+                        _hook_refusal,
+                        cause=DENY_CAUSE_POLICY,
+                        audited=True,
+                        reason_sent=bool(reject_kwargs),
                     )
-                    await self.provider.reject_tool(event.request_id)
+                    await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 from kiro_crew.mate_held_rules import held_for
                 from kiro_crew.person_ask import held_phrases
@@ -1408,7 +1432,16 @@ class TurnDriver:
                     await asyncio.to_thread(
                         held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
                     )
-                ) + await held_phrases(event)
+                ) + await held_phrases(event, soft_confirm=self._soft_confirm_asks())
+                if not self._soft_confirm_asks():
+                    from kiro_crew.security import soft_confirm
+
+                    await soft_confirm.audit_unattended(
+                        event,
+                        session_key=self.audit_session_key,
+                        agent=self.audit_agent,
+                        surface="channel",
+                    )
                 if _gate == "auto_approve" and not _held:
                     # The gate's hook granted this by NAME (the
                     # `auto_approve_tools` globs, or the read-only
@@ -1556,8 +1589,8 @@ class TurnDriver:
                     # is unanswered the turn is provably in flight, so a
                     # host-caused denial (an expired prompt) can be explained
                     # to the model in-band instead of arriving as "User denied".
-                    await self._steer_deny_cause(event)
-                    await self.provider.reject_tool(event.request_id)
+                    reject_kwargs = await self._steer_deny_cause(event)
+                    await self.provider.reject_tool(event.request_id, **reject_kwargs)
                 sel().log_api_access(
                     caller="turn_driver",
                     operation="tool_permission",
@@ -1721,7 +1754,7 @@ class TurnDriver:
                 ),
             )
 
-    async def _steer_deny_cause(self, event: Any) -> None:
+    async def _steer_deny_cause(self, event: Any) -> dict[str, str]:
         """Explain a host-caused denial to the model before the reject goes out.
 
         Reads the decider's ``last_deny_cause`` (see :data:`ApprovalDecider`).
@@ -1732,6 +1765,11 @@ class TurnDriver:
         model cannot act on. Best-effort and bounded through
         :func:`kiro_crew.deny_notice.steer_refusal_notice`; a failure there
         never blocks the reject that follows.
+
+        Returns the ``reject_tool`` keyword arguments for that reject: Crew's own
+        reason (:func:`~kiro_crew.deny_notice.host_reject_kwargs`) for a host
+        cause on a request that takes one, else ``{}``, so a human's Deny stays
+        the bare reject.
 
         Cancellation mid-steer (turn teardown) must still answer the wire: a
         stranded ``session/request_permission`` blocks the subprocess forever and
@@ -1744,12 +1782,13 @@ class TurnDriver:
         """
         cause = getattr(self.decider, "last_deny_cause", "") if self.decider is not None else ""
         if cause not in (DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE):
-            return
+            return {}
         reason = (
             "the tool-approval prompt went unanswered until its window closed"
             if cause == DENY_CAUSE_APPROVAL_TIMEOUT
             else "the tool-approval prompt could not be delivered to the channel"
         )
+        reject_kwargs = host_reject_kwargs(event, reason, cause=cause)
         await self._steer_host_deny(
             event,
             reason,
@@ -1758,9 +1797,13 @@ class TurnDriver:
             # cancellation here would skip that row, so the orphan reject
             # writes it.
             audited=False,
+            reason_sent=bool(reject_kwargs),
         )
+        return reject_kwargs
 
-    async def _steer_host_deny(self, event: Any, reason: str, *, cause: str, audited: bool) -> None:
+    async def _steer_host_deny(
+        self, event: Any, reason: str, *, cause: str, audited: bool, reason_sent: bool = False
+    ) -> None:
         """Tell the model, in-band, that the HOST denied this call -- not the person.
 
         The one steer spelling for every host deny in this driver, awaited
@@ -1792,7 +1835,9 @@ class TurnDriver:
         rejection that reached the wire but not the SEL trail is a gap in a
         security control. In the first case it must not: the ledger is
         append-only, and a decision already on it would gain a second row
-        nothing reconciles.
+        nothing reconciles. *reason_sent* is True when the caller's reject carries
+        :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (see
+        :func:`~kiro_crew.deny_notice.build_refusal_steer_notice`).
         """
         try:
             await steer_refusal_notice(
@@ -1801,6 +1846,7 @@ class TurnDriver:
                 _redact(reason),
                 cause=cause,
                 bound_secs=STEER_NOTICE_BOUND_SECS,
+                reason_sent=reason_sent,
             )
         except asyncio.CancelledError:
             reject = asyncio.ensure_future(self.provider.reject_tool(event.request_id))

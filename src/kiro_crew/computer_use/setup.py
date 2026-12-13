@@ -16,21 +16,27 @@ non-destructive: it lists windows, reads one accessibility tree, takes one
 capture inline and only measures it (no file is written), and confirms the
 runtime answers its health report. It never clicks or types.
 
-The native driver has no desktop check yet. Its ``ready`` means only that the
-keystone is on and the desktop session is supported; the macOS grants show on
-the Settings card. So its ``verify`` step is ``not_applicable`` in every
-outcome, its ``driver.healthy`` is false, and the ``verify`` and
-``restart_driver`` actions only return the document: they never build the
-supervisor or run a leftover upstream install.
+The built-in Linux driver runs a desktop check of its own (:mod:`desktop_check`):
+one permitted window's tree and one measured capture, recorded per desktop and
+Kiro Crew version in ``<data-home>/computer-use/desktop-check.json``
+(:mod:`check_record`). Its ``ready`` needs the keystone, a supported session and a
+passed record for the desktop the session names now. The built-in macOS and
+Windows drivers have no desktop check yet: their ``ready`` means only that the
+keystone is on and the desktop session is supported (the macOS grants show on the
+Settings card), and their ``verify`` step is ``not_applicable`` in every outcome.
+``driver.healthy`` is false on every native driver, and ``restart_driver``, like
+``verify`` outside native Linux, only returns the document there: neither ever
+builds the supervisor or runs a leftover upstream install.
 
-Progress (the last step, the last check's outcome) persists in
+Progress (the last step, the last upstream check's outcome) persists in
 ``<data-home>/computer-use/setup-state.json``; an install's failure or block is
 kept in memory for the gateway's life. Closing the dialog loses nothing.
 
 The upstream driver (Linux and Windows) walks ``install``, ``session``,
-``verify``, ``ready``; the native driver walks ``ready`` alone, and a native
-failure marks ``ready`` failed. The upstream driver is not offered on macOS
-yet: choosing it there reports ``unsupported``. The document carries no macOS
+``verify``, ``ready``; native Linux walks ``verify``, ``ready``; the other native
+drivers walk ``ready`` alone, and a native session failure marks ``ready``
+failed. The upstream driver is not offered on macOS:
+choosing it there reports ``unsupported``. The document carries no macOS
 grant readings: Settings shows the config route's out-of-process probe, so
 nothing here loads a macOS framework in the gateway.
 """
@@ -46,8 +52,8 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.atomic_write import replace_with_retry
+from kiro_crew.computer_use import check_record, desktop_session
 from kiro_crew.computer_use.driver_runtime import install as install_mod
-from kiro_crew.computer_use.driver_runtime import session as session_mod
 from kiro_crew.computer_use.driver_runtime.pin import DRIVER_VERSION, OS_MACOS, asset_for
 from kiro_crew.computer_use.types import (
     DRIVER_AUTO,
@@ -56,6 +62,7 @@ from kiro_crew.computer_use.types import (
     DRIVER_UPSTREAM,
     PLATFORM_LINUX,
     PLATFORM_MACOS,
+    PLATFORM_UNSUPPORTED,
     PLATFORM_WINDOWS,
     STATE_KEY_DRIVER,
 )
@@ -99,6 +106,13 @@ FAILURE_STATES: frozenset[str] = frozenset(
     }
 )
 
+#: The open-source driver's last limitation on Linux and Windows, where ``driver:
+#: upstream`` selects it: it is being retired, and ``auto`` is the way off it.
+LIMIT_UPSTREAM_RETIRING = (
+    "the open-source driver will be removed in a coming release: set the computer-use "
+    "driver to auto to use Kiro Crew's built-in driver, and report anything it cannot do"
+)
+
 PROBLEM_NO_NATIVE_DRIVER = "no_native_driver"
 PROBLEM_UNSUPPORTED_PLATFORM = "unsupported_platform"
 PROBLEM_NO_DESKTOP_SESSION = "no_desktop_session"
@@ -109,6 +123,8 @@ PROBLEM_LAUNCH_BLOCKED = "launch_blocked"
 PROBLEM_CRASH_LOOP = "crash_loop"
 PROBLEM_DRIVER_CHECK_FAILED = "driver_check_failed"
 PROBLEM_VERIFY_FAILED = "verify_failed"
+#: Native Linux: a supported desktop no check record can name, so none is kept for it.
+PROBLEM_UNNAMED_DESKTOP = "unnamed_desktop"
 PROBLEM_STATUS_UNREADABLE = "status_unreadable"
 PROBLEM_KEYSTONE_UNREADABLE = "keystone_unreadable"
 PROBLEM_ACTION_FAILED = "action_failed"
@@ -125,6 +141,7 @@ PROBLEM_CODES: tuple[str, ...] = (
     PROBLEM_CRASH_LOOP,
     PROBLEM_DRIVER_CHECK_FAILED,
     PROBLEM_VERIFY_FAILED,
+    PROBLEM_UNNAMED_DESKTOP,
     PROBLEM_STATUS_UNREADABLE,
     PROBLEM_KEYSTONE_UNREADABLE,
     PROBLEM_ACTION_FAILED,
@@ -167,10 +184,11 @@ def _home(home: "str | os.PathLike[str] | None") -> Path:
 
 
 def _platform() -> str:
-    os_id = install_mod.current_os()
-    return {"linux": PLATFORM_LINUX, "macos": PLATFORM_MACOS, "windows": PLATFORM_WINDOWS}.get(
-        os_id, "unknown"
-    )
+    """This OS as the document names it; ``unknown`` for one with no driver."""
+    from kiro_crew.computer_use import backend as backend_mod
+
+    platform = backend_mod.platform_id_for_current_os()
+    return "unknown" if platform == PLATFORM_UNSUPPORTED else platform
 
 
 def _os_of(platform: str) -> str:
@@ -185,24 +203,20 @@ def _keystone() -> dict:
     return enable_state.load_state()
 
 
-#: Platforms with a native (Kiro Crew's own) desktop driver; ``backend.select_default_backend``
-#: builds one only here.
-NATIVE_DRIVER_PLATFORMS: frozenset[str] = frozenset({PLATFORM_MACOS, PLATFORM_WINDOWS})
+#: Platforms where ``auto`` is the native (Kiro Crew's own) desktop driver.
+NATIVE_DRIVER_PLATFORMS: frozenset[str] = frozenset(
+    {PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS}
+)
 
 
-def effective_driver(platform: str, choice: str) -> str:
-    """``upstream`` or ``native`` for *platform* under the owner's *choice* (D3).
+def effective_driver(choice: str) -> str:
+    """``upstream`` or ``native`` under the owner's *choice*, on every platform.
 
-    Linux ``auto`` is the upstream driver (there is no native one); Windows and
-    macOS ``auto`` stay native. An explicit ``upstream`` stays ``upstream``
-    everywhere, so on macOS, where it is not offered, :func:`build_status`
-    reports it as ``unsupported``.
+    ``auto`` and ``native`` are the native driver. Only an explicit ``upstream``
+    selects the open-source driver, on Linux and Windows; on macOS, where it is
+    not offered, :func:`build_status` reports it as ``unsupported``.
     """
     if choice == DRIVER_UPSTREAM:
-        return DRIVER_UPSTREAM
-    if choice == DRIVER_NATIVE:
-        return DRIVER_NATIVE
-    if platform == PLATFORM_LINUX:
         return DRIVER_UPSTREAM
     return DRIVER_NATIVE
 
@@ -277,13 +291,18 @@ def build_status(
     locked: bool,
     install_state: install_mod.InstallState,
     install_progress: dict[str, Any],
-    session: session_mod.SessionInfo,
+    session: desktop_session.SessionInfo,
     progress: dict[str, Any],
     supervisor_status: "dict[str, Any] | None" = None,
     verifying: bool = False,
     has_asset: bool = True,
+    check: "check_record.CheckEntry | None" = None,
 ) -> dict[str, Any]:
-    """The D5 document from already-read inputs. Pure; every branch is unit-tested."""
+    """The setup document from already-read inputs. Pure; every branch is unit-tested.
+
+    *check* is native Linux's recorded desktop check for the desktop *session*
+    names, on this version, or ``None`` when it never ran there.
+    """
     sup_blocked = str((supervisor_status or {}).get("blocked") or "")
     install_blocked = (
         str(install_progress.get("blocked") or "")
@@ -293,7 +312,7 @@ def build_status(
     #: How the system stopped the upstream driver at launch (endpoint security
     #: software), from this gateway's supervisor or the failed install.
     blocked = sup_blocked or install_blocked
-    kind = effective_driver(platform, choice)
+    kind = effective_driver(choice)
     macos = platform == PLATFORM_MACOS
     sup = supervisor_status or {}
     # The install, its check and its supervisor belong to the upstream driver: a
@@ -316,7 +335,7 @@ def build_status(
         },
         "choice": choice,
         "session": session.as_dict(),
-        "capabilities": dict(session.capabilities) or dict(session_mod.NO_CAPS),
+        "capabilities": dict(session.capabilities) or dict(desktop_session.NO_CAPS),
         "limitations": list(session.limitations),
         "steps": [],
         "user_action": "",
@@ -324,7 +343,7 @@ def build_status(
         "progress": {"last_step": str(progress.get("last_step") or "")},
         "blocked": blocked,
     }
-    blocked_text = install_mod.blocked_message(blocked, _os_of(platform)) if blocked else ""
+    blocked_text = install_mod.blocked_message(blocked) if blocked else ""
     if install_progress.get("running"):
         doc["progress"]["install_stage"] = install_progress.get("stage", "")
         doc["progress"]["bytes_done"] = install_progress.get("bytes_done", 0)
@@ -381,37 +400,79 @@ def build_status(
         doc["steps"] = [_step(n, status_of[n]) for n in order]
         return doc
 
-    # The native driver has no install or driver-owned permission step here, and
-    # no desktop check yet: its verify step does not apply in any outcome, so a
-    # native failure is the ready step's.
+    # The native driver has no install or driver-owned permission step here, and a
+    # failed session is the ready step's. Only native Linux runs a desktop check;
+    # on macOS and Windows the verify step does not apply in any outcome.
     if kind == DRIVER_NATIVE:
+        checks = platform == PLATFORM_LINUX
         order = ["verify", "ready"]
-        status_of = {"verify": STEP_NA, "ready": STEP_PENDING}
-        if platform not in NATIVE_DRIVER_PLATFORMS:
-            # No native driver exists here (Linux, or an OS we do not know): the
-            # backend refuses every call, so setup must not report a working driver.
-            from kiro_crew.computer_use import backend as backend_mod
-
+        status_of = {"verify": STEP_PENDING if checks else STEP_NA, "ready": STEP_PENDING}
+        if checks and not (check is not None and check.passed):
+            # A check that never passed here was never done, whatever comes after it.
+            held.add("verify")
+        if platform not in NATIVE_DRIVER_PLATFORMS and not checks:
+            # No native driver exists for an OS we do not know: the backend refuses every call.
             doc["driver"]["installed"] = False
-            doc["capabilities"] = dict(session_mod.NO_CAPS)
-            reason = (
-                backend_mod.LINUX_REASON
-                if platform == PLATFORM_LINUX
-                else "This operating system has no built-in driver."
+            doc["capabilities"] = dict(desktop_session.NO_CAPS)
+            return finish(
+                UNSUPPORTED,
+                "This operating system has no built-in driver.",
+                failed="ready",
+                problem=PROBLEM_NO_NATIVE_DRIVER,
             )
-            return finish(UNSUPPORTED, reason, failed="ready", problem=PROBLEM_NO_NATIVE_DRIVER)
         doc["driver"]["installed"] = True
+        if platform == PLATFORM_WINDOWS:
+            # The session's capabilities and limitation describe the upstream driver,
+            # which delivers input in the background. ``doc["capabilities"]`` is a
+            # copy, so this write leaves the session's own mapping alone. The
+            # built-in Windows driver has no per-process input: a
+            # key press goes to the operator's keyboard focus, taken first for an
+            # addressed element (``WindowsBackend._focus``). So it never claims
+            # background input, and the upstream driver's background-click line is
+            # not its limit. The localized capability row carries the fact; no
+            # English line is added here.
+            doc["capabilities"]["background_input"] = False
+            doc["limitations"] = [
+                item
+                for item in doc["limitations"]
+                if item != desktop_session.LIMIT_WINDOWS_BACKGROUND_SURFACES
+            ]
         if locked:
             return finish(DISABLED, "Computer use is turned off by your organization's policy.")
         if not session.supported:
             # No desktop session: the native driver cannot work either.
-            unavailable = session.kind in (session_mod.KIND_SESSION0, session_mod.KIND_NONE)
+            unavailable = session.kind in (desktop_session.KIND_SESSION0, desktop_session.KIND_NONE)
             return finish(
                 TEMPORARILY_UNAVAILABLE if unavailable else UNSUPPORTED,
                 session.limitations[0] if session.limitations else session.detail,
                 failed="ready",
                 problem=PROBLEM_NO_DESKTOP_SESSION if unavailable else PROBLEM_UNSUPPORTED_SESSION,
             )
+        if checks and not session.check_identity:
+            from kiro_crew.computer_use import linux_session
+
+            # No record can name this desktop, so a check here would never be found
+            # again: setup asks for none and never says Ready. Check again re-reads.
+            return finish(
+                ERROR,
+                linux_session.LIMIT_UNNAMED_DESKTOP,
+                failed="verify",
+                problem=PROBLEM_UNNAMED_DESKTOP,
+            )
+        if checks:
+            # Ready means a passed check for this desktop on this version.
+            if verifying:
+                return finish(VALIDATING, "", current="verify")
+            if check is None:
+                return finish(NOT_CONFIGURED, "Run the desktop check.", current="verify")
+            if not check.passed:
+                return finish(
+                    ERROR,
+                    "Fix the reason above, then check again.",
+                    failed="verify",
+                    problem=PROBLEM_VERIFY_FAILED,
+                    detail=check.detail,
+                )
         if not keystone_enabled:
             return finish(
                 DISABLED, "Turn on Computer Use to let the agent use your desktop.", current="ready"
@@ -426,7 +487,7 @@ def build_status(
         order = ["verify", "ready"]
         status_of = {name: STEP_PENDING for name in order}
         doc["driver"].update(installed=False, healthy=False, version="")
-        doc["capabilities"] = dict(session_mod.NO_CAPS)
+        doc["capabilities"] = dict(desktop_session.NO_CAPS)
         return finish(
             UNSUPPORTED,
             backend_mod.MACOS_UPSTREAM_REASON,
@@ -434,20 +495,21 @@ def build_status(
             problem=PROBLEM_UNSUPPORTED_PLATFORM,
         )
     if not has_asset:
-        doc["capabilities"] = dict(session_mod.NO_CAPS)
+        doc["capabilities"] = dict(desktop_session.NO_CAPS)
         return finish(
             UNSUPPORTED,
             "This operating system has no driver for Computer Use.",
             failed="install",
             problem=PROBLEM_UNSUPPORTED_PLATFORM,
         )
+    doc["limitations"].append(LIMIT_UPSTREAM_RETIRING)
     if locked:
         return finish(DISABLED, "Computer use is turned off by your organization's policy.")
     # Session first: installing into a session that can never drive the desktop
     # would only add a step that cannot help.
     if not session.supported:
         first = "session"
-        if session.kind == session_mod.KIND_SESSION0 or session.kind == session_mod.KIND_NONE:
+        if session.kind in (desktop_session.KIND_SESSION0, desktop_session.KIND_NONE):
             return finish(
                 TEMPORARILY_UNAVAILABLE,
                 session.limitations[0] if session.limitations else session.detail,
@@ -532,6 +594,41 @@ def build_status(
     return finish(READY)
 
 
+def _native_linux_session() -> desktop_session.SessionInfo:
+    from kiro_crew.computer_use import linux_session
+
+    return linux_session.setup_session_info()
+
+
+def _session(platform: str, kind: str) -> desktop_session.SessionInfo:
+    """The desktop session on *platform* as the *kind* driver claims it."""
+    if kind == DRIVER_UPSTREAM:
+        from kiro_crew.computer_use.driver_runtime import backend as upstream_mod
+
+        return upstream_mod.detect_session(platform)
+    return desktop_session.detect(platform, linux=_native_linux_session)
+
+
+def _product_version() -> str:
+    """Kiro Crew's own version, which a recorded desktop check holds for."""
+    import kiro_crew
+
+    return kiro_crew.__version__
+
+
+def _check_dir(root: Path) -> Path:
+    return install_mod.runtime_root(root)
+
+
+def _native_check(
+    root: Path, platform: str, kind: str, session: desktop_session.SessionInfo
+) -> "check_record.CheckEntry | None":
+    """Native Linux's recorded check for the desktop *session* names, on this version."""
+    if kind != DRIVER_NATIVE or platform != PLATFORM_LINUX or not session.check_identity:
+        return None
+    return check_record.lookup(_check_dir(root), session.check_identity, _product_version())
+
+
 def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
     """The D5 setup document. Never raises; never starts the driver."""
     try:
@@ -548,18 +645,23 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
         # ``running``, so a read in the other order can catch the old disk state
         # with ``running`` already off and report a finished install as missing.
         install_progress = install_mod.PROGRESS.snapshot()
+        platform = _platform()
+        choice = enable_state.driver_choice(keystone)
+        kind = effective_driver(choice)
+        session = _session(platform, kind)
         return build_status(
-            platform=_platform(),
-            choice=enable_state.driver_choice(keystone),
+            platform=platform,
+            choice=choice,
             keystone_enabled=enable_state.is_enabled(keystone),
             locked=enable_state.locked_by_policy(),
             install_state=install_mod.install_state(root),
             install_progress=install_progress,
-            session=session_mod.detect(),
+            session=session,
             progress=load_progress(root),
             supervisor_status=sup_status,
             verifying=_verify_running.is_set(),
-            has_asset=asset_for(install_mod.current_os()) is not None,
+            has_asset=asset_for(_os_of(platform)) is not None,
+            check=_native_check(root, platform, kind, session),
         )
     except Exception as exc:  # noqa: BLE001 - the handler must always get a document
         logger.debug("computer-use setup status failed", exc_info=True)
@@ -567,8 +669,8 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
             "state": ERROR,
             "platform": _platform(),
             "driver": {"kind": "", "version": DRIVER_VERSION, "installed": False, "healthy": False},
-            "session": {"kind": session_mod.KIND_NONE, "detail": ""},
-            "capabilities": dict(session_mod.NO_CAPS),
+            "session": {"kind": desktop_session.KIND_NONE, "detail": ""},
+            "capabilities": dict(desktop_session.NO_CAPS),
             "limitations": [],
             "steps": [],
             "user_action": "Try again.",
@@ -714,6 +816,34 @@ def _verify(root: Path) -> dict[str, Any]:
     return verify
 
 
+def _native_verify(root: Path) -> None:
+    """Run the built-in Linux driver's desktop check and record what came of it.
+
+    The record is the only file written. A session the driver cannot use, or one
+    that names no desktop, records nothing: the document already says why.
+    """
+    from kiro_crew.computer_use import backend as backend_mod
+    from kiro_crew.computer_use import desktop_check, enable_state
+
+    session = _native_linux_session()
+    if not session.supported or not session.check_identity:
+        return
+    outcome = desktop_check.run(
+        backend_mod.get_shared_backend(),
+        enable_state.load_policy_config(),
+        # A session that claims no capture route (Wayland) is checked on its tree.
+        capture=session.capabilities.get("screenshot") is True,
+    )
+    check_record.record(
+        _check_dir(root),
+        session.check_identity,
+        _product_version(),
+        passed=outcome.passed,
+        detail=outcome.detail,
+        at=time.time(),
+    )
+
+
 def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) -> dict[str, Any]:
     """Run one owner setup action and return the new document. Never raises."""
     try:
@@ -767,10 +897,10 @@ def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) 
             install_mod.PROGRESS.error, install_mod.PROGRESS.blocked = "", ""
             install_mod.PROGRESS.stage = ""
         elif action == "use_builtin_driver":
-            # The upstream driver cannot run here (endpoint security software
-            # stopped it on Windows, or it is not offered on macOS): go back to
-            # ``auto``, which is the built-in driver on macOS and Windows. Only
-            # where a built-in driver exists; nothing is uninstalled.
+            # The upstream driver cannot run here (the system stopped it at launch,
+            # or it is not offered on macOS): go back to ``auto``, which is the
+            # built-in driver. Only where a built-in driver exists; nothing is
+            # uninstalled.
             if _platform() in NATIVE_DRIVER_PLATFORMS:
                 try:
                     set_driver_choice(DRIVER_AUTO)
@@ -784,12 +914,19 @@ def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) 
                     }
                     return doc
         elif action in ("verify", "restart_driver"):
-            # Both act on the upstream driver only. On the native driver a
-            # leftover upstream install must never be started by a direct POST.
-            native = (
-                effective_driver(_platform(), enable_state.driver_choice(_keystone()))
-                == DRIVER_NATIVE
-            )
+            # Both act on the upstream driver, except ``verify`` on the built-in
+            # Linux driver, which runs that driver's own desktop check. On the
+            # native driver a leftover upstream install must never be started by
+            # a direct POST.
+            platform = _platform()
+            native = effective_driver(enable_state.driver_choice(_keystone())) == DRIVER_NATIVE
+            if native and action == "verify" and platform == PLATFORM_LINUX:
+                _verify_running.set()
+                try:
+                    _native_verify(root)
+                finally:
+                    _verify_running.clear()
+                return get_setup_status(root)
             if native or not install_mod.install_state(root).installed:
                 return get_setup_status(root)
             if action == "restart_driver":

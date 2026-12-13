@@ -1,7 +1,7 @@
 /**
  * The trust gate names `permissions.pods` before the owner says yes.
  *
- * An app that declares it calls a running pod's API and hands the owner a pod's
+ * An app that declares it reads a running pod's API and hands the owner a pod's
  * sign-in link, each only for a pod running the checkout it names (App Kit seam
  * level 79). The prompt says so in its own box. Every entry point builds the gate's
  * target through `trustGrants`, which reads only the manifest's literal `true`. An

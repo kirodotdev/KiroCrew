@@ -15,14 +15,25 @@ import logging
 from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import session_memory_guard, session_memory_guard_oom
+from kiro_crew import session_memory_guard, session_memory_guard_hold, session_memory_guard_oom
 from kiro_crew.dashboard.chat_compaction_notice import deliver_channel_text
+from kiro_crew.dashboard.state import _displaying_slot
 from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew.resource_status import POSTURE_CRITICAL, POSTURE_TIGHT
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
+
+
+def _publish_guard_inputs(sessions: Any, status: Any) -> None:
+    """Keep the guard's lines, and while memory is tight or critical its inputs, for
+    the loop watchdog's off-loop step (``session_memory_guard_hold``). On the loop."""
+    lines = (float(status.pressure_gb), float(status.critical_gb))
+    tight = status.decision_posture in (POSTURE_TIGHT, POSTURE_CRITICAL)
+    inputs = session_memory_guard_hold.inputs_of(sessions) if tight and lines[1] > 0 else None
+    session_memory_guard_hold.publish(inputs, lines=lines)
 
 
 def wire_memory_guard(self: DashboardState) -> None:
@@ -36,6 +47,7 @@ def wire_memory_guard(self: DashboardState) -> None:
         notifier.kernel_oom = lambda kills, unnamed: session_memory_guard_oom.request(
             sessions, kills, unnamed
         )
+        notifier.guard_inputs = lambda status: _publish_guard_inputs(sessions, status)
 
     tasks: set[asyncio.Task[Any]] = set()
 
@@ -56,8 +68,14 @@ def wire_memory_guard(self: DashboardState) -> None:
         from kiro_crew import session_ledger
         from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 
+        # The ledger is keyed by the session. The notice goes to the tab showing it,
+        # which the key folded does not name for a result tab; a channel chat is
+        # read on its channel unless its own tab is open.
         slot_key = dashboard_slot_key(key)
-        slot = self.get_slot(slot_key) if slot_key else None
+        if is_channel_session_key(key):
+            slot = self.get_slot(slot_key) if slot_key else None
+        else:
+            slot = _displaying_slot(self, key)
         if slot is not None:
             try:
                 # Same delivery as the leftover-memory notice: a turn may be
@@ -73,7 +91,7 @@ def wire_memory_guard(self: DashboardState) -> None:
                     meta={"kind": "compaction", "notice": "memory_guard"},
                 )
             except Exception:
-                logger.exception("Failed to append memory-guard notice to slot %s", slot_key)
+                logger.exception("Failed to append memory-guard notice to slot %s", slot.key)
         elif is_channel_session_key(key):
             _spawn(_notify_channel(key, message))
         if summary is None:

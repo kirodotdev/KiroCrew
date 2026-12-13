@@ -1852,7 +1852,7 @@ class TestSendMessageToolChannelType:
         _post must not re-resolve leniently after a strict gate."""
         with _tool_mcp_core(lenient="dashboard:someone-else") as m:
             out = _call_tool({"text": "hi", "channel_type": "telegram"})
-            assert out == "Message sent to telegram target ."
+            assert out == "Message sent to the telegram conversation + notification."
             assert m["post"].call_args.kwargs["session_key"] == _TG_KEY
             assert m["post"].call_args.args[1]["channel_type"] == "telegram"
 
@@ -1880,6 +1880,12 @@ class TestSendMessageToolChannelType:
             assert out.startswith("Error:")
             assert "cannot be combined with" in out
             m["post"].assert_not_called()
+
+    def test_explicit_target_reply_names_the_target(self):
+        """The ``channel_type`` + ``target_id`` leg keeps its own reply."""
+        with _tool_mcp_core(post={"ok": True, "delivered_to": "telegram", "parts": 1}):
+            out = _call_tool({"text": "hi", "channel_type": "telegram", "target_id": "user:42"})
+            assert out == "Message sent to telegram target user:42."
 
     def test_channel_delivery_failure_is_reported_as_an_error(self):
         """ "Error:" prefix, not "Failed:": call_tool_with_logging classifies only

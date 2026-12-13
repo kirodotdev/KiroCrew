@@ -401,6 +401,10 @@ async def _generate_locked(
     # mtime, so `sig` alone cannot see it; the content-identity generation
     # can, and the write guard refuses the payload once it has moved.
     generation = await asyncio.to_thread(log.rotation_generation, key)
+    # And the transcript identity: a chat recreated under the same key starts
+    # at generation 0 and can share the mtime tick, so only this tells it apart
+    # ("" for a transcript with none, so its replacement is refused too).
+    transcript = await asyncio.to_thread(log.thread_transcript_identity, key) or ""
     if sig is None:
         # No transcript on disk yet means nothing to key a cache entry on.
         return False
@@ -512,7 +516,9 @@ async def _generate_locked(
         with log.publication_hold(key):
             if still_current is not None and not still_current():
                 return False
-            return log.set_cached_intent_summary(key, payload, sig, generation)
+            return log.set_cached_intent_summary(
+                key, payload, sig, generation, expected_created_at=transcript
+            )
 
     try:
         stored = await asyncio.to_thread(_publish_if_derivation_is_allowed)

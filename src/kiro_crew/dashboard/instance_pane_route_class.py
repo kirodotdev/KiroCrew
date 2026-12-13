@@ -200,6 +200,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         # pane does reach: either would hand a project file's live credential to
         # a capability holder.
         ("GET", "/api/file-download"),
+        # A deck's raw bytes for the owner's browser to draw. Its text screen
+        # matches what a drawn slide can show, not every byte of the package, so
+        # a relayed pane never reaches it and draws through the LibreOffice route.
+        ("GET", "/api/file-office-deck"),
         ("PUT", "/api/security/credential-redaction"),
         # The installed agent config, returned with its MCP servers' env and
         # headers as stored (only OAuth client secrets are masked).
@@ -238,6 +242,10 @@ _DENY_LISTED: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/secrets/usage"),
         ("POST", "/api/secrets"),
         ("DELETE", "/api/secrets/{name}"),
+        # An MCP server's OAuth client secret: saving one writes it to the
+        # secret store, clearing one removes it.
+        ("POST", "/api/mcp/client-secret"),
+        ("POST", "/api/mcp/client-secret/clear"),
         # Webhook bearer + signing secret.
         ("POST", "/api/webhooks/tokens"),
         ("PATCH", "/api/webhooks/tokens/{token_id}"),
@@ -352,8 +360,8 @@ _RELAYED_WRITE_SCOPES = (
 #: Writes inside those scopes that still administer the remote: a session's
 #: environment and its setup file, importing a session from a file, moving a
 #: chat's workspace or project root (the agent sandbox's scope), turning approvals
-#: off for a chat or for every session, registering a push endpoint the remote then posts to, and
-#: restarting the remote's sessions.
+#: off for a chat or for every session, ending YOLO for every session, registering a
+#: push endpoint the remote then posts to, and restarting the remote's sessions.
 _RELAYED_WRITE_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
     {
         ("PUT", "/api/chat/slots/{slot}/environment"),
@@ -364,6 +372,7 @@ _RELAYED_WRITE_EXCLUDED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/auto-mode"),
         ("POST", "/api/chat/slots/{slot}/approve-for-me"),
         ("POST", "/api/chat/mode"),
+        ("POST", "/api/chat/yolo-off"),
         ("POST", "/api/notifications/push/subscribe"),
         # Binding a chat to a Slack or other channel: the remote mirrors the chat
         # there until someone unlinks it, long after the capability lapsed.

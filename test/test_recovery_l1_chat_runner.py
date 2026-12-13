@@ -146,6 +146,16 @@ class TestHandleClassifies:
         h._handle_update(_tool_result("t1", "Permission denied: /etc/shadow"))
         assert h.last_infra_error is None
 
+    @pytest.mark.parametrize(
+        "text", ["MCP error -32001: Request timed out", "MCP error -32001: Session not found"]
+    )
+    def test_another_senders_32001_failure_is_not_infra(self, text):
+        """A timed-out call may already have run, so a capacity retry would repeat it."""
+        h = _handle()
+        h._handle_update(_tool_call("t1"))
+        h._handle_update(_tool_result("t1", text))
+        assert h.last_infra_error is None
+
     def test_a_new_turn_starts_clean(self):
         h = _handle()
         h._handle_update(_tool_call("t1"))
@@ -164,7 +174,7 @@ class TestHandleClassifies:
         [
             "src/kiro_crew/mcp_gateway/pool.py:41:class BackendGone(RuntimeError):",
             "docs/x.md:12: if the backend is gone, the stub retries",
-            "test.py:3: ERR = -32001",
+            "test.py:3: ERR = -32001  # MCP gateway at capacity",
         ],
     )
     @pytest.mark.parametrize("status", ["completed", "in_progress"])

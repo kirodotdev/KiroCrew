@@ -55,6 +55,7 @@ import { ErrorCard } from '../pages/chat/ErrorCard'
 import { decisionStripFieldOf } from '../pages/chat/decisionRecord'
 import { agentNoToolsAgent, resolveGatewayNotice } from '../pages/chat/gatewayNotice'
 import AgentNoToolsNotice from '../pages/chat/AgentNoToolsNotice'
+import McpClientSecretNeededNotice, { clientSecretNeededServer } from '../pages/chat/McpClientSecretNeededNotice'
 import StopEventCard from '../pages/chat/StopEventCard'
 import RecoveryCard, { resolveInjectCard } from '../pages/chat/RecoveryCard'
 import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
@@ -970,6 +971,19 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     },
   },
   {
+    // MCP servers that wait for a client secret, with a link to the first one's
+    // MCP Servers row, where the secret is entered.
+    id: 'mcp_client_secret_needed',
+    roles: ['notice'],
+    match: m => clientSecretNeededServer(m) !== null,
+    render: (m, ctx) => {
+      const notice = resolveGatewayNotice(m, ctx.messages, ctx.index)
+      return ctx.row(
+        <McpClientSecretNeededNotice content={notice?.text ?? m.content} server={clientSecretNeededServer(m) ?? ''} />,
+      )
+    },
+  },
+  {
     id: 'notice',
     roles: ['notice'],
     // A gateway notice row (empty response, model fallback) draws localized
@@ -1039,6 +1053,13 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     id: 'nudge',
     roles: ['nudge'],
     render: (m, ctx) => ctx.row(<NudgeCard message={m} disclosureKey={ctx.key} />),
+  },
+  {
+    // Claimed so ChatPage does not fall back to the bubble: markers stay hidden
+    // until the off-by-default showSectionMarkers setting can turn them on.
+    id: 'section_marker',
+    roles: ['section_marker'],
+    render: () => null,
   },
 ]
 

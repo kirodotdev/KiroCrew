@@ -643,7 +643,7 @@ _REPLACEMENT_SITES = [
     ("src/kiro_crew/session_compaction.py", "**allocation_identity(owner, key, session)"),
     (
         "src/kiro_crew/session_lifecycle_parts/teardown.py",
-        "self._respawn_as(key, allocation_identity(owner, key, session))",
+        "functools.partial(allocation_identity, owner, key, session)",
     ),
     (
         "src/kiro_crew/session_lifecycle_parts/turn_stop.py",

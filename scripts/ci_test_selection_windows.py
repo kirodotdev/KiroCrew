@@ -63,6 +63,7 @@ from typing import Any
 
 import ci_test_map as ctm
 import ci_test_os_tables as ost
+import git_names
 
 # A bundle older than this against the diff's head scores nothing: the tables
 # describe a tree the diff no longer sits on. The nightly rebuild makes 7 a
@@ -126,12 +127,22 @@ def glob_pattern(glob: str) -> re.Pattern[str]:
 
 
 def added_lines(diff: str) -> dict[str, str]:
-    """`git diff -U0` text -> {path: the lines the diff adds to it}."""
+    """`git diff -U0` text -> {path: the lines the diff adds to it}.
+
+    A file's `+++` line is read only in its header, before its first hunk, so an
+    added line whose text starts with `++ ` is never taken for one. Its path is
+    read as `git apply` reads it (`git_names.header_path`).
+    """
     found: dict[str, list[str]] = {}
     path: str | None = None
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[6:] if line.startswith("+++ b/") else None
+    in_header = True
+    for line in diff.split("\n"):  # not splitlines: a name can hold U+2028
+        if line.startswith("diff --git "):
+            path, in_header = None, True
+        elif in_header:
+            if line.startswith("+++ "):
+                path = git_names.header_path(line)
+            in_header = not line.startswith("@@")
         elif line.startswith("+") and path is not None:
             found.setdefault(path, []).append(line[1:])
     return {name: "\n".join(lines) + "\n" for name, lines in found.items()}
@@ -140,7 +151,9 @@ def added_lines(diff: str) -> dict[str, str]:
 def git_added_lines(base: str, head: str, root: Path) -> dict[str, str]:
     """`added_lines` of the `.py` files `base..head` changes."""
     out = subprocess.run(
-        ["git", "diff", "-U0", "--no-color", "--no-ext-diff", f"{base}..{head}", "--", "*.py"],
+        git_names.git_argv(
+            "diff", "-U0", "--src-prefix=a/", "--dst-prefix=b/", f"{base}..{head}", "--", "*.py"
+        ),
         cwd=root,
         check=True,
         capture_output=True,
@@ -148,6 +161,7 @@ def git_added_lines(base: str, head: str, root: Path) -> dict[str, str]:
         encoding="utf-8",
         errors="replace",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     ).stdout
     return added_lines(out)
 
@@ -155,13 +169,14 @@ def git_added_lines(base: str, head: str, root: Path) -> dict[str, str]:
 def commit_time(ref: str, root: Path) -> datetime:
     """When the commit `ref` names was committed."""
     out = subprocess.run(
-        ["git", "show", "-s", "--format=%cI", f"{ref}^{{commit}}"],
+        git_names.git_argv("show", "-s", "--format=%cI", f"{ref}^{{commit}}"),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=GIT_TIMEOUT_SECS,
+        env=git_names.git_env(),
     ).stdout
     return datetime.fromisoformat(out.strip())
 
@@ -312,7 +327,7 @@ def block(
         for path in paths:
             hit = next((glob for glob, pattern in patterns if pattern.fullmatch(path)), None)
             if hit is not None:
-                return full(f"windows_path: {path} is in the bucket ({hit})")
+                return full(f"windows_path: {git_names.shown(path)} is in the bucket ({hit})")
     for table in TABLES:
         if not bundle.get(table):
             return full(f"table_absent: {table}")
