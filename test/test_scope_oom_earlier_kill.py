@@ -1,10 +1,10 @@
-"""The gateway never stops an engine's scope when its root dies, as on main.
+"""An engine root's exit stops no scope, as on main.
 
-``OOMPolicy=continue`` leaves a scope's tree running when its root dies, and that
-scope is the operator's to stop (``kirocrew doctor`` lists it). ``memory.events``
+``OOMPolicy=continue`` leaves a scope's tree running when its root dies, and the exit
+itself stops nothing: the scope reaper's usual rules decide what follows. ``memory.events``
 counts every kernel OOM kill over the scope's life, so a tool killed an hour ago
 leaves ``oom_kill 1`` behind and says nothing about the death being handled now;
-even a root the kernel did kill is not the gateway's to stop. Preview on or off.
+even a root the kernel did kill stops nothing on its exit. Preview on or off.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import signal
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -34,7 +35,7 @@ _UNIT = "kirocrew-rt-00000000feedface.scope"
         ("", -signal.SIGKILL),  # the same, the preview off
     ],
 )
-async def test_a_dead_roots_scope_is_left_for_the_operator(
+async def test_a_dead_roots_exit_stops_no_scope(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fabric: str, returncode: int
 ) -> None:
     from kiro_crew import session_scope_reap
@@ -63,10 +64,13 @@ async def test_a_dead_roots_scope_is_left_for_the_operator(
     rt._scope_unit = _UNIT
 
     before = asyncio.all_tasks()
+    threads_before = set(threading.enumerate())
     await rt._retire_tracking_after_exit()
-    # Whatever the exit started on its own (a stop would run in a task of its own).
+    # Whatever the exit started on its own, in a task or a plain thread.
     started = asyncio.all_tasks() - before - {asyncio.current_task()}
     if started:
         await asyncio.wait(started, timeout=FALLBACK_TIMEOUT_SECS)
+    for thread in set(threading.enumerate()) - threads_before:
+        thread.join(FALLBACK_TIMEOUT_SECS)
 
     assert stops == []

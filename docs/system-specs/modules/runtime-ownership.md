@@ -799,12 +799,18 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_the_death_is_announced_exactly_once`,
 `test_a_tenant_asks_by_handle_never_by_pid`.
 
-**A root the kernel killed leaves its tree for the operator.** Agent scopes run with
+**A root the kernel killed stops nothing on its exit.** Agent scopes run with
 `OOMPolicy=continue` once the probe has answered yes
 ([resource-protection](../../architecture/resource-protection.md)), so a kernel kill of one
 tool leaves the engine and its sessions running, and a kill of the root leaves its tree
-running too. With the runtime fabric preview on, as on main, the gateway stops no such
-scope: it is the operator's to stop, and `kirocrew doctor` lists it
+running too. With the runtime fabric preview on or off, as on main, the root's exit stops
+no scope. While a session's pid line names a member, the scope reaper does not stop the
+scope and `kirocrew doctor` does not list it. Once none does, the reaper judges the scope by its usual
+rules ([session.md](session.md#reaping-abandoned-agent-scopes)). Among them, every member
+must be this install's, and a member must still be an agent runtime
+(`_is_agent_runtime_anchor`) or every member a marked credential helper. `kirocrew doctor`
+lists one older than ten minutes that the reaper keeps because no agent runtime is left in
+it or a member is not this install's, for the operator to stop
 ([decision 2026-11-10](../../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
 Pinned by `test_scope_oom_earlier_kill.py`.
 

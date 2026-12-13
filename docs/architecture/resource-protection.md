@@ -242,10 +242,14 @@ and soft enforcement boundary. Each scope has:
   minute. With the runtime fabric preview on, an engine start
   (`runtime_spawn_launch._launch_tools`) asks the probe itself each time the answer is
   still unknown, which can take up to 10 s.
-- **No gateway stop of a scope whose root the kernel killed**, with the runtime fabric
+- **No stop of its own for a scope whose root the kernel killed**, with the runtime fabric
   preview on or off, as on main. `OOMPolicy=continue` leaves a scope's tree running when the
-  kernel kills its root; that scope is the operator's to stop, and `kirocrew doctor` lists
-  it ([2026-11-10 decision](../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
+  kernel kills its root, and the root's exit stops nothing. The scope reaper then judges the
+  scope by its usual rules
+  ([session](../system-specs/modules/session.md#reaping-abandoned-agent-scopes)), and
+  `kirocrew doctor` lists one older than ten minutes that it keeps because no agent runtime
+  is left in it or a member is not this install's, for the operator to stop
+  ([2026-11-10 decision](../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
 - **`MemoryHigh`** = `memory.high`, default **90% of that scope's own `MemoryMax`**
   (`_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`, resolved by `_scope_memory_high_mb`; override via
   `resource_limits.scope_memory_high_pct`, accepted 1-100, `0` emits no `MemoryHigh` and

@@ -28,7 +28,6 @@ _LINUX_ONLY = pytest.mark.skipif(
     sys.platform != "linux", reason="cgroup v2 and oom_score_adj are Linux only"
 )
 _MIB = 1024 * 1024
-_UNIT = "kirocrew-rt-0123456789abcdef.scope"
 
 
 # ── lever 2: the slice leaves room outside it ────────────────────────────────
