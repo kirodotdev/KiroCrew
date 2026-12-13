@@ -218,3 +218,31 @@ def test_at_the_engine_ceiling_a_worker_start_waits_for_a_place(clock, monkeypat
     first, waited, got = asyncio.run(scenario())
     assert waited
     assert got.runtime is first[0].runtime and got.joined
+
+
+def test_a_persons_start_waits_on_no_background_start_in_flight(clock, monkeypatch):
+    """The wait for a place counts only engines of the start's own class: a person's
+    start never joins a background engine, so background starts in flight on one are
+    no reason for it to wait."""
+    from kiro_crew import cpu_lane
+
+    monkeypatch.setattr(ro, "burst_processes", lambda: 1)
+    spawn = _spawner()
+
+    async def as_person():
+        cpu_lane.PERSON_PLACEMENT.set(True)
+        return await ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-person-1", spawn, cap=16)
+
+    async def burst():
+        background = [
+            await ro.RUNTIME_OWNERSHIP.acquire("k", f"dashboard:chat-{i}-1", spawn, cap=16)
+            for i in range(ro.START_BURST)
+        ]
+        person = asyncio.ensure_future(as_person())
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert person.done(), "a person's start waited on background starts"
+        return background, person.result()
+
+    background, person = asyncio.run(burst())
+    assert person.runtime is not background[0].runtime

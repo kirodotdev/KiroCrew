@@ -330,9 +330,10 @@ waits for each other's starts (16 chats on one engine: first token at 55 s again
 session is up (`RuntimeOwnership.mark_started`, called by the cold start once
 `create_session` returns), or `START_BURST_WINDOW_SECS` (30 s) at most, and a
 release drops it too. A burst is spread across processes up to `burst_processes()`
-(`max(2, cpus // 4)`) of one key; past that an arrival waits, up to the window, for
+(`max(2, cpus // 4)`) of one key and class; past that an arrival waits, up to the window, for
 a place to free on one of them (`_wait_for_a_place`: woken by `mark_started`, a
-release or a founding's end) instead of founding one more process per four
+release or a founding's end; it counts only its own class's processes, so a person's
+start never waits on background starts) instead of founding one more process per four
 arrivals. A later arrival fills them up to the cap. A KAS
 key carries no spec, so the spec-decided admission (native sub-agents, a pinned
 tool surface) is read again after the acquisition by the same rule as before it

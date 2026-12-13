@@ -435,7 +435,7 @@ class RuntimeOwnership:
                 if launches:
                     founding = min(launches, key=lambda f: len(f.sessions))
             if founding is None:
-                if cap > 1 and await self._wait_for_a_place(key, cap=cap, clock=clock):
+                if cap > 1 and await self._wait_for_a_place(key, person, cap=cap, clock=clock):
                     continue
                 waited = 0.0 if held is None else AGENT_BUDGET.reading_at - held
                 overdue = waited >= self.FLOOR_HOLD_READINGS * LIMIT_TTL_SECS  # founds anyway
@@ -577,8 +577,11 @@ class RuntimeOwnership:
             if not waiter.done():
                 waiter.set_result(None)
 
-    async def _wait_for_a_place(self, key: Hashable, *, cap: int, clock: Any = None) -> bool:
-        """Park while this key's processes are all starting and the budget is spent.
+    async def _wait_for_a_place(
+        self, key: Hashable, person: bool, *, cap: int, clock: Any = None
+    ) -> bool:
+        """Park while this key's processes of *person*'s class are all starting and the
+        budget is spent: a start counts only the engines :meth:`_pick` could give it.
 
         True after a wait (look again); False to found a process now. The wait is
         bounded by :data:`START_BURST_WINDOW_SECS`, after which a start in flight
@@ -586,14 +589,14 @@ class RuntimeOwnership:
         """
         now = _now()
         open_entries = [
-            e for e in self._entries if e.key == key and e.has_room(cap) and self._alive(e)
+            e
+            for e in self._entries
+            if e.key == key and e.person == person and e.has_room(cap) and self._alive(e)
         ]
-        processes = len(open_entries) + sum(1 for f in self._foundings if f.key == key)
-        if processes < burst_processes():
+        foundings = [f for f in self._foundings if f.key == key and f.person == person]
+        if len(open_entries) + len(foundings) < burst_processes():
             return False
-        if not any(e.starting(now) for e in open_entries) and not any(
-            f.key == key for f in self._foundings
-        ):
+        if not any(e.starting(now) for e in open_entries) and not foundings:
             return False
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._place_waiters.append(waiter)
