@@ -60,10 +60,12 @@ from kiro_crew.config import live
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_skills import _session_touched_sensitive
-from kiro_crew.history_consolidation_span import (
+from kiro_crew.history_consolidation_span import (  # noqa: F401 - facade re-exports
     _CONSOLIDATION_DEFERRED,
     _CONSOLIDATION_EMPTY,
+    _CONSOLIDATION_META_KEYS,
     _CONSOLIDATION_STALE,
+    _CONSOLIDATION_SUBOFFSET_META_KEYS,
     AttemptedSpan,
     PrefsWindow,
     _LeaseLostMidRun,
@@ -1459,6 +1461,9 @@ _SURFACE = frozenset().union(globals(), *(vars(_sys.modules[o]) for o in _OWNERS
     for n, m in vars(HistoryConsolidator).items()
     if getattr(m, "__module__", None) in _MEMBER_OWNERS
 }
+# Callers import the class from ``kiro_crew.history``, the path it is named by; set here so
+# the name holds however the class is first imported (that facade loads this on first use).
+HistoryConsolidator.__module__ = "kiro_crew.history"
 _EXPORTS.update(
     _facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=(), surface=_SURFACE).served
 )
@@ -1525,10 +1530,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.history_consolidation_span import (  # noqa: F401
         _CONSOLIDATION_BUSY,
         _CONSOLIDATION_MAX_HEAD_SLICES,
-        _CONSOLIDATION_META_KEYS,
         _CONSOLIDATION_PROMPT_BUDGET_CHARS,
         _CONSOLIDATION_REFUSED,
-        _CONSOLIDATION_SUBOFFSET_META_KEYS,
         _consolidation_chunk,
         _consolidation_head_content,
         _ConsolidationNotDispatched,
