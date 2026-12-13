@@ -135,6 +135,8 @@ class OutputEvent:
     # done: the driver's empty-turn verdict (``driver.empty_turn_notice``) --
     # the sentence to post in place of a bare placeholder when the turn closed
     # with no assistant text, ``""`` when it produced text or was cancelled.
+    # prompt_choice: the high-risk line of a held irreversible cloud command
+    # (``person_ask.soft_card_line``), host-written; ``""`` for any other prompt.
     notice: str = ""
     # text_chunk: this text ENDS the text that came before the last tool call.
     # The driver's stream redactor holds a trailing run until it can see what
@@ -920,6 +922,10 @@ class Renderer(ABC):
     #: for that one call and cleared after it, so a later direct call cannot show
     #: another tool's server. Never model-authored, unlike ``tool_title``.
     prompt_mcp_identity: tuple[str, str] = ("", "")
+    #: The high-risk line of the prompt ``on_prompt_choice`` is rendering
+    #: (``OutputEvent.notice`` on ``PROMPT_CHOICE``), set and cleared like
+    #: :attr:`prompt_mcp_identity`; ``""`` for an ordinary prompt.
+    prompt_notice: str = ""
     #: The driver's empty-turn verdict for the turn being finalized
     #: (``OutputEvent.notice`` on ``DONE``), set by :meth:`dispatch` before
     #: ``on_done`` runs. Non-empty means the turn closed with no assistant text
@@ -1190,6 +1196,7 @@ class Renderer(ABC):
             await self.on_tool_title(event.tool_call_id, event.title, event.raw_title)
         elif event.kind == PROMPT_CHOICE:
             self.prompt_mcp_identity = (event.mcp_server, event.tool_name)
+            self.prompt_notice = event.notice
             try:
                 await self.on_prompt_choice(
                     event.options,
@@ -1200,6 +1207,7 @@ class Renderer(ABC):
                 )
             finally:
                 self.prompt_mcp_identity = ("", "")
+                self.prompt_notice = ""
         elif event.kind == COMPACTION:
             await self.on_compaction(event.context_usage_pct)
         elif event.kind == DONE:

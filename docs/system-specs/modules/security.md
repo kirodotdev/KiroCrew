@@ -4631,7 +4631,11 @@ me, native crew) steps aside and the call reaches the approval card. Decision:
   outcome `soft_confirm_unattended` and the row id (`soft_confirm.audit_unattended`).
   A relayed dashboard card (a sub-agent's, through `request_approval`) carries
   `soft_confirm` and `soft_confirm_why` on its coordinator record and draws the
-  high-risk line; Slack and channel cards hold the call but do not yet draw it.
+  high-risk line. A Slack card (the transport `build_approval_blocks`, the native
+  `_build_approval_blocks`, a relayed Slack prompt) and a channel card draw it as text
+  with the row's reason (`person_ask.soft_card_text`, `person_ask.soft_card_line`). The
+  Slack card a linked dashboard chat posts (`post_linked_approval`), a Slack Code channel
+  worker's card and the Telegram, Discord, Teams, Webex and WhatsApp prompts do not.
   Always allow is offered only on the owner's own dashboard chat. A harness that runs a shell call with no
   permission request, script crons, SDK calls and other wrappers are not covered.
 - **Always allow state.** `soft_confirm_off_ids` in the keystone

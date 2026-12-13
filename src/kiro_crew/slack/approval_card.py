@@ -87,3 +87,18 @@ def approval_detail_blocks(
             }
         )
     return blocks
+
+
+def approval_notice_blocks(notice: str) -> list[dict[str, Any]]:
+    """The host's warning line above the buttons (``Renderer.prompt_notice``); none for ``""``.
+
+    Host-written, never model text, so it takes only the mrkdwn escape.
+    """
+    if not notice:
+        return []
+    return [
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": f":warning: {escape_mrkdwn(notice)}"},
+        }
+    ]
