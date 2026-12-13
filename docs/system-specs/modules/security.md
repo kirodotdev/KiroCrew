@@ -8880,10 +8880,16 @@ are specified in [platform-compat](../common/platform-compat.md#windows-session-
 
 Codex sessions keep Crew's existing OS credential mask, read-only governance seals
 and namespace-escape filter. The harness enables the adapter's host-managed mode
-and writes `mode=external-sandbox` before prompting when the adapter advertises it;
-an adapter without it keeps the required `mode=read-only`. The mode uses Codex `externalSandbox` with `untrusted` approvals, so
+and writes `mode=external-sandbox` before prompting only when the adapter
+advertises it and the operator turned `agent.codex_external_sandbox` on (off by
+default, read only in `permission_value_for`); otherwise the session keeps the
+required `mode=read-only`. The mode uses Codex `externalSandbox` with `untrusted` approvals, so
 privileged commands and edits still route through the host gate without trying to
-mount a second sandbox inside Crew's seccomp boundary. Passive reads keep their
+mount a second sandbox inside Crew's seccomp boundary, while commands Codex counts
+as safe do not reach the gate. In both modes an approved command inherits Codex's
+read access, including its own sign-in file `~/.codex/auth.json`, which the mask
+leaves readable (`adapter_own_leaves`); the user docs advise against Trust mode in
+codex chats. Passive reads keep their
 existing mask-based compensation. This mode delegates filesystem and network
 isolation to Crew and does not promise a separate Codex read-only filesystem or
 network restriction. It never enables `sandbox_allow_unsandboxed_exec`, selects
