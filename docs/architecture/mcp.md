@@ -170,7 +170,9 @@ Onto that base:
    name without a `/` that no app and no scope global declares (a stub that only
    turns tools off declares nothing) has its `command`, `args` and `env` projected
    the same way: deleting the last argument or variable in the MCP tab's editor,
-   or switching to another program or to a URL, reaches the agent too.
+   or switching to another program or to a URL, reaches the agent too. A name
+   with a `/` takes an edited launch through the adoption of its mount (*A raw
+   store key adopts its own rendering* below).
    Edition-supplied names are skipped, and so is every name in a pass where a
    scope global file was ignored or held other keys but no `mcpServers` object,
    since that file says nothing about what it declares (an absent file or a
