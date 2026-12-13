@@ -87,10 +87,12 @@ export function paneLog(event: string, fields: Record<string, unknown> = {}): vo
 /**
  * A pane URL safe to journal: the `?token=` value is dropped while the fact a
  * token was present is kept, because a token the remote refused is the failure
- * worth diagnosing and its value never is.
+ * worth diagnosing and its value never is. A relayed pane's capability rides in
+ * the PATH (`/instance-pane/<capability>/...`) and is a bearer secret too, so
+ * that segment is masked the same way.
  */
 export function safePaneUrl(url: string | null | undefined): string {
-  const text = String(url || '')
+  const text = String(url || '').replace(/\/instance-pane\/[^/?#]+/, '/instance-pane/<capability>')
   if (!text) return '<empty>'
   const cut = text.indexOf('?')
   if (cut < 0) return text

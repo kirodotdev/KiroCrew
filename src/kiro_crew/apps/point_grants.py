@@ -334,6 +334,30 @@ def _slack_grant_entries(permissions: Any) -> dict[str, list[str]]:
 register_permission_grants(("slack",), _slack_grant_entries, explicit_only=True)
 
 
+def _pods_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.pods_grant import pods_grant_entries  # noqa: PLC0415
+
+    return pods_grant_entries(permissions)
+
+
+#: ``pods_grant.GRANT_FAMILY`` (``permissions.pods``), explicit-only like ``slack``
+#: above: an install approves it, an update that adds it waits for the owner.
+register_permission_grants(("pods",), _pods_grant_entries, explicit_only=True)
+
+
+def _pull_requests_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``browser_sites`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.pull_requests_grant import pull_requests_grant_entries  # noqa: PLC0415
+
+    return pull_requests_grant_entries(permissions)
+
+
+#: ``pull_requests_grant.GRANT_FAMILY`` (``permissions.pullRequests``), explicit-only like
+#: ``pods`` above: an install approves it, an update that adds it waits for the owner.
+register_permission_grants(("pullRequests",), _pull_requests_grant_entries, explicit_only=True)
+
+
 def _host_data_grant_entries(permissions: Any) -> dict[str, list[str]]:
     # Deferred, like ``aws_cli_operations`` above: off the MCP server's pre-list budget.
     from kiro_crew.apps.host_data_grants import host_data_grant_entries  # noqa: PLC0415
@@ -345,6 +369,23 @@ def _host_data_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: imports nothing. Explicit-only, so a stored set that never named an entry approves none,
 #: and an update that adds one holds it for the owner.
 register_permission_grants(("hostData",), _host_data_grant_entries, explicit_only=True)
+
+
+def _harness_requirements_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``host_data_grants`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.harness_requirements import (  # noqa: PLC0415
+        harness_requirements_grant_entries,
+    )
+
+    return harness_requirements_grant_entries(permissions)
+
+
+#: ``harness_requirements.GRANT_KEY`` (``permissions.harnessRequirements``), named here so
+#: registering it imports nothing. Explicit-only, like ``kiroOperations``: a stored set
+#: written before the family existed approves nothing in it.
+register_permission_grants(
+    ("harnessRequirements",), _harness_requirements_grant_entries, explicit_only=True
+)
 
 
 def _browser_recipe_grant_entries(permissions: Any) -> dict[str, list[str]]:
@@ -372,6 +413,18 @@ def _github_cli_grant_entries(permissions: Any) -> dict[str, list[str]]:
 #: registering it imports nothing. Explicit-only: a set stored before this host knew the
 #: key approves no command, because the owner was never shown one.
 register_permission_grants(("githubCli",), _github_cli_grant_entries, explicit_only=True)
+
+
+def _crew_api_grant_entries(permissions: Any) -> dict[str, list[str]]:
+    # Deferred, like ``github_cli_commands`` above: off the MCP server's pre-list budget.
+    from kiro_crew.apps.crew_api_grant import crew_api_grant_entries  # noqa: PLC0415
+
+    return crew_api_grant_entries(permissions)
+
+
+#: ``crew_api_grant.GRANT_FAMILY`` (``permissions.crewApi``). Explicit-only: a set stored
+#: before this host knew the key approves no scope, because the owner was never shown one.
+register_permission_grants(("crewApi",), _crew_api_grant_entries, explicit_only=True)
 
 
 def _workflows_grant_entries(permissions: Any) -> dict[str, list[str]]:

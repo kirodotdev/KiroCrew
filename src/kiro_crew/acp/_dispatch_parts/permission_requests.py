@@ -805,8 +805,8 @@ def _args_name_another_call(own: object, cached: object) -> bool:
     that is the cached one as a single shell-quoted word: codex-acp strips the
     ``bash -lc`` off the approval's command but leaves a script that needed mixed
     quoting quoted, and that word is the very script ``bash -lc`` runs. On Windows
-    it leaves the PowerShell that runs the script on the approval's command
-    (:func:`_is_cached_command`).
+    it leaves the PowerShell that runs the script on the approval's command, and a
+    frame it read as several actions caches the ``zsh -c`` line (:func:`_is_cached_command`).
     shortcut: a reused id whose arguments share no key with the cached ones is not
     caught here, nor is a non-string value (a seeded path list); closing those needs
     a gateway-minted call id.
@@ -826,18 +826,37 @@ def _args_name_another_call(own: object, cached: object) -> bool:
 
 #: The flags codex puts between the PowerShell it starts and ``-Command``.
 _POWERSHELL_WRAPPER_FLAGS = frozenset({"-nologo", "-noprofile"})
+#: The shells and flags codex runs a POSIX script as (``shell.rs`` ``derive_exec_args``).
+_POSIX_SHELLS = frozenset({"sh", "bash", "zsh"})
+_POSIX_SCRIPT_FLAGS = frozenset({"-c", "-lc"})
+
+
+def _posix_wrapped_script(command: str) -> str | None:
+    """The script of a whole ``zsh -c "<script>"`` line (shell, flag, script), else ``None``."""
+    words = _shell_words(command)
+    if not words or len(words) != 3 or words[1] not in _POSIX_SCRIPT_FLAGS:
+        return None
+    shell, name = words[0], words[0].rsplit("/", 1)[-1]
+    return words[2] if name in _POSIX_SHELLS and (shell == name or shell[0] == "/") else None
 
 
 def _is_cached_command(own: str, cached: str) -> bool:
     """Whether an approval's ``command`` is the *cached* script in the shell that runs it.
 
-    Two spellings, both the harness's own: the script as one shell-quoted word, and
-    on Windows the PowerShell codex starts for it, ``"<...>\\powershell.exe"
+    Three spellings, all the harness's own: the script as one shell-quoted word; on
+    Windows the PowerShell codex starts for it, ``"<...>\\powershell.exe"
     -Command "<script>"`` (measured on codex-acp 2.12.1, which strips ``bash -lc``
-    but not this). The last word must be the cached script itself, so a reused id
-    that names another script is still refused.
+    but not this); and, cached, the ``zsh -c "<script>"`` line codex ran, kept by a
+    tool_call frame codex-acp read as several actions while the approval's copy is
+    stripped of the shell (``CommandReporter.ts``, ``CommandUtils.ts``). Both sides are
+    split by :func:`_shell_words`, which reads every line shlex 1.3.0 writes exactly, the
+    adjacent-chunk form included. The last word, or that script, must be the cached
+    script itself, so a reused id that names another script is still refused.
     """
+    script = _posix_wrapped_script(cached)
     words = _shell_words(own)
+    if script is not None and (own == script or words == [script]):
+        return True
     if not words or words[-1] != cached:
         return False
     if len(words) == 1:

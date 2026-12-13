@@ -128,7 +128,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot: 'Any', slot_name: 'str', thread_ts: 'str', " "channel_id: 'str') -> 'None'",
+        "(self, slot: 'Any', slot_name: 'str', thread_ts: 'str', channel_id: 'str', "
+        "*, owner_dm_mark: 'str' = '') -> 'None'",
     ),
     "_notify_channel_compaction": (
         "function",
@@ -466,7 +467,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "function",
         False,
         False,
-        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str') -> 'None'",
+        "(self, slot_name: 'str', thread_ts: 'str', channel_id: 'str', "
+        "*, owner_dm_mark: 'str' = '') -> 'None'",
     ),
     "linked_session_busy": ("function", False, False, "(self, session_key: 'str') -> 'bool'"),
     "live_slot_count": ("function", False, False, "(self) -> 'int'"),
@@ -512,7 +514,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "(self, kind: 'str', title: 'str', body: 'str', *, meta: 'dict | None' = None, "
         "url: 'str | None' = None, actions: 'list[dict[str, Any]] | None' = None, channel: "
         "'str | None' = None, member: 'dict[str, str] | None' = None, publisher_session: "
-        "'str | None' = None, i18n: 'dict[str, Any] | None' = None) -> 'None'",
+        "'str | None' = None, i18n: 'dict[str, Any] | None' = None, dnd_exempt: 'bool' = "
+        "False) -> 'None'",
     ),
     "notify_dashboard_card": (
         "function",
@@ -650,7 +653,8 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "'str' = '', tool_purpose: 'str' = '', slot: 'str' = '', is_background: "
         "'bool' = False, run_task_id: 'str' = '', task_index: 'int | None' = None, "
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
-        "'bool' = False, aws_first_use: 'str' = '') -> 'bool'",
+        "'bool' = False, aws_first_use: 'str' = '', soft_confirm: 'str' = '', "
+        "soft_confirm_why: 'str' = '') -> 'bool'",
     ),
     "request_question": (
         "function",

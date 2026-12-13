@@ -904,6 +904,35 @@ def test_enriched_steer_echo_does_not_settle_a_wire_collision():
     assert rc.settle_steers(slot, [raw, wire], wire, settle_consumed_steers) == [raw, wire]
 
 
+@pytest.mark.parametrize(("finished", "output_chars"), [(3, 3200), (8, 3200), (40, 3200), (40, 10)])
+def test_a_long_paused_turn_keeps_its_opener_and_the_step_the_pause_cut(finished, output_chars):
+    """Past the bound, the oldest finished steps are the ones left out: the
+    opener and the newest steps, ending with the unfinished one, stay in order."""
+    slot = _ChatSlot("member-default")
+    slot.append("user", "Roll out the release")
+    for step in range(finished):
+        slot.append(
+            "tool",
+            f"Shell step {step}",
+            meta={"input": f"step {step}", "output": "o" * output_chars},
+        )
+    slot.append("tool", "Shell apply", meta={"input": "kubectl apply -f release.yaml"})
+    rows = rc._recovery_rows(slot)
+    assert rows[0] == {"role": "user", "content": "Roll out the release"}
+    assert rows[-1] == {
+        "role": "tool",
+        "content": "Shell apply",
+        "input": "kubectl apply -f release.yaml",
+        "status": "unfinished",
+    }
+    assert len(rows) <= 32
+    assert sum(len(v) for r in rows for v in r.values()) <= rc.RECOVERY_CHARS + 64
+    kept = [int(r["content"].split()[-1]) for r in rows[1:-1]]
+    assert kept == list(range(finished - len(kept), finished))
+    if finished == 3:
+        assert kept == [0, 1, 2]
+
+
 def test_recovery_anchor_keeps_original_task_after_a_consumed_steer():
     slot = _ChatSlot("member-default")
     opener = slot.append("user", "Original task")

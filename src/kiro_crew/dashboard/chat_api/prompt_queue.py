@@ -65,6 +65,10 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
     if content is None:
         return web.json_response({"error": "queue item not found"}, status=404)
     _remove_queued_by_id(slot.messages, queue_id)
+    # A requeued steer's row says it runs as its own message; cancelled, it never will.
+    from kiro_crew.dashboard import steer_retract
+
+    steer_retract.settle_cancelled_requeue(state, slot, _entry)
     slot.invalidate_source_links()
     # A cross-session delivery has a sender holding a "queued, will run later"
     # receipt, and the retracted card below is on this session, which the sender

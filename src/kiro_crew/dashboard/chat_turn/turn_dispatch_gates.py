@@ -30,8 +30,9 @@ from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.members import DM_SLOT_MODE
-from kiro_crew.metrics.feature_usage import record_context_composition
+from kiro_crew.metrics.feature_usage import record_approval_mode_turn, record_context_composition
 from kiro_crew.milestones import record_user_turn
+from kiro_crew.prompt_segments import SOURCE_USER, segments_of
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.decisions_hooks import (
         _jev_route_armed,
         _route_model_for_turn,
+        _turn_approval_mode,
     )
     from kiro_crew.dashboard.chat_turn.model_fallback import _probe_fallback_restore_for_slot
     from kiro_crew.dashboard.chat_turn.prompt_assembly import (
@@ -110,6 +112,18 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         )
         turn._request_prefix_context = _request_prefix_context
 
+    # What the person asked. A message its producer marked as partly context (an API
+    # request's earlier messages ahead of its last user message) is theirs only in its
+    # user segment, so nothing else in it expands a `$skill` or triggers a skill; a
+    # retry inside the same request carries that segment, as its text is plain. A
+    # package `@prompt` (typed words beside a mention) is read whole.
+    _asked = message
+    if isinstance(turn._carried_user_segment, str):
+        _asked = turn._carried_user_segment
+    elif turn._mention_typed_words is None:
+        _own = [text for source, text in segments_of(message) if source == SOURCE_USER]
+        _asked = _own[0] if len(_own) == 1 else message
+
     # ── $skill expansion: resolve $name tokens anywhere → load skill body ──
     # Operates ONLY on the user's typed message, never on @prompt-substituted
     # content: `prompt_expanded` is True when an @prompt body replaced `message`
@@ -120,7 +134,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     # path. Token is left literal; resolved bodies are appended. Skipped for a
     # chat option tap too (`_expansions_off`): the model wrote that label.
     if (
-        "$" in message
+        "$" in _asked
         and not is_slash
         and not prompt_expanded
         and _prompt_depth < 1
@@ -134,10 +148,9 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         # rather than introducing it, so the fix is to move the whole call
         # off the loop instead of narrowing what it may discover.
         expanded_message, _n_skills = await asyncio.to_thread(
-            _expand_dollar_skills, message, state, slot, session_key, _turn_project
+            _expand_dollar_skills, _asked, state, slot, session_key, _turn_project
         )
-        message, skill_context = _detach_appended_context(message, expanded_message)
-        turn.message = message
+        _asked, skill_context = _detach_appended_context(_asked, expanded_message)
         _request_prefix_context += skill_context
         turn._request_prefix_context = _request_prefix_context
         if _n_skills:
@@ -211,11 +224,11 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     _user_msg_for_mirror = message
     turn._user_msg_for_mirror = _user_msg_for_mirror
 
-    # What the PERSON asked, after `@prompt`/`$skill` expansion and before any
-    # prepend this runner authors -- no cancelled-turn preamble, no sub-agent
+    # What the PERSON asked (`_asked`, an API request's last user message), before
+    # any prepend this runner authors -- no cancelled-turn preamble, no sub-agent
     # failure text, no app context -- so the consented history budget is the only
     # prior transcript `model.route` can ever see.
-    _jev_route_text = message
+    _jev_route_text = _asked
     turn._jev_route_text = _jev_route_text
 
     # Per-turn injection breakdown, recorded on the usage row at turn end.
@@ -1005,6 +1018,9 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # Memory and lesson use, for the same reason: only an admitted turn's
     # composition reached the model. An in-memory add; never raises.
     record_context_composition(slot_ctx_blocks, slot_ctx_receipts)
+    # The approval mode this turn runs under, counted here for the same reason: a
+    # refused dispatch ran under none. Memory reads and an in-memory add; never raises.
+    record_approval_mode_turn(_turn_approval_mode(turn))
     # Which lessons this composition carried, for the same reason the composition
     # is written here: only an ADMITTED turn put them in front of the model. The
     # write goes to a worker thread, so this adds no suspension point either.
@@ -1108,6 +1124,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     turn._crew_log_turn_open = _crew_log_turn_open
     # And the cycle has a provider-backed reply to title and summarize.
     turn_exit.reached_provider = True
+    turn_exit.turn_no = _crew_log_turn_no
     # The turn's first model call, opened only once the turn is AUTHORIZED and
     # immediately before the stream. Written any earlier, every refused
     # dispatch would leave a step/started for a model call that never ran and

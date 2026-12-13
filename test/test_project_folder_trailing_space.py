@@ -21,6 +21,7 @@ from chat_test_helpers import _make_state
 
 from kiro_crew.dashboard import chat_persistence as cp
 from kiro_crew.dashboard.chat_utils import _history_key_for
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="Windows drops a trailing space from a folder name"
@@ -369,6 +370,7 @@ def test_the_git_panel_reports_the_spaced_repo_as_its_root(home, monkeypatch):
             check=True,
             capture_output=True,
             env=_git_env(),
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
     spaced = os.path.realpath(home / "proj ")
     state = MagicMock()

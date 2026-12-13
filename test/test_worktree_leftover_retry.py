@@ -37,6 +37,7 @@ import pytest
 from kiro_crew import platform_compat
 from kiro_crew.dashboard.handlers import worktree as wt
 from kiro_crew.testing.links import make_dir_link
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _LEFTOVERS = "kiro_crew.dashboard.handlers.worktree_leftovers"
 
@@ -1496,7 +1497,14 @@ class TestDeregisteringAKilledAddsRegistration:
         env["GIT_COMMITTER_NAME"], env["GIT_COMMITTER_EMAIL"] = "t", "t@example.invalid"
 
         def git(*args, cwd=root):
-            return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True)
+            return subprocess.run(
+                ["git", *args],
+                cwd=cwd,
+                env=env,
+                check=True,
+                capture_output=True,
+                timeout=FALLBACK_TIMEOUT_SECS,
+            )
 
         git("init", "-q", "-b", "main")
         git("commit", "-q", "--allow-empty", "-m", "init")

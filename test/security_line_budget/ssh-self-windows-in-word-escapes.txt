@@ -1,0 +1,6 @@
++3
+On Windows cmd drops a `^` and PowerShell a backtick inside a word, so a self connection
+spelled with one passed the ssh-to-self floor. `deny_gate.py` asks the ssh-to-self predicate,
+on Windows only, about the reading it already takes there, and about that reading with each
+such escape between two ASCII letters or digits dropped (the fold the deny-row views take).
+It adds refusals on Windows only.

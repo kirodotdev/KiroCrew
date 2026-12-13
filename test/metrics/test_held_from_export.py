@@ -12,6 +12,9 @@ real ``force_flush``:
 * the local sink still records it;
 * with the name taken out of the set, it goes through, so lifting the hold is
   one line.
+
+Nothing is held today, so each test holds a test-only name (``HELD``) for its own
+run; the last test pins the real set and what an empty one builds.
 """
 
 from __future__ import annotations
@@ -30,7 +33,11 @@ from kiro_crew.metrics.local_exporter import JsonlMetricExporter
 from kiro_crew.metrics.temporality import delta_preference
 from kiro_crew.platform.interfaces import OtlpDestination
 
-HELD = "kirocrew.feature.used"
+#: The set as the module defines it, read before any test patches it.
+_REAL_HELD = product_metrics.HELD_FROM_EXPORT
+
+#: A test-only name, held for each test by ``_hold`` below.
+HELD = "kirocrew.zz.held_probe"
 OTHER = "kirocrew.cron.fires"
 ALSO = "kirocrew.artifact.created"
 
@@ -81,6 +88,12 @@ class _Cfg:
     export_interval_seconds = 3600
     otlp_endpoint = ""
     otlp_endpoints: list = []
+
+
+@pytest.fixture(autouse=True)
+def _hold(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hold ``HELD`` for this test, as a reviewed change would hold a real name."""
+    _floor_monkeypatch.setattr(product_metrics, "HELD_FROM_EXPORT", frozenset({HELD}))
 
 
 @pytest.fixture
@@ -180,9 +193,12 @@ def test_taking_the_name_out_of_the_set_lets_it_through(tmp_path, exporters, mon
     assert _sent(exporters, 2) == {HELD}
 
 
-def test_the_held_set_is_the_feature_day_counter_and_is_on_no_export_list():
-    from kiro_crew.metrics.behavioral_metrics import BEHAVIORAL_METRICS
+def test_nothing_is_held_today_so_hold_back_wraps_nothing(monkeypatch):
+    """The real set is empty, and ``hold_back`` then hands each exporter back as is."""
+    from kiro_crew.metrics import destination_filter
 
-    assert product_metrics.HELD_FROM_EXPORT == frozenset({HELD})
-    assert not product_metrics.HELD_FROM_EXPORT & product_metrics.PRODUCT_METRICS
-    assert not product_metrics.HELD_FROM_EXPORT & BEHAVIORAL_METRICS
+    assert _REAL_HELD == frozenset()
+    assert "kirocrew.feature.used" in product_metrics.PRODUCT_METRICS
+    monkeypatch.setattr(product_metrics, "HELD_FROM_EXPORT", _REAL_HELD)
+    exporter = _Recording()
+    assert destination_filter.hold_back(exporter, "ops") is exporter

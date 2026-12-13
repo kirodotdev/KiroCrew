@@ -711,13 +711,13 @@ def _rewrite_single_spec(
         # for. Strip only the internal ``poolable`` hint, which is ours and not
         # kiro-cli's.
         #
-        # A spec-level ``poolable: true`` deliberately does NOT opt a server in
-        # any more. It cannot: the broker and the session's overlay are both
+        # A spec-level ``poolable: true`` deliberately does NOT opt a server
+        # in. It cannot: the broker and the session's overlay are both
         # gated on the config list, and teaching those gates to read agent specs
         # would put filesystem IO behind every ``KiroCrewConfig.load()`` (244
-        # call sites, uncached). Honouring it only in this function produced a
-        # stub nothing pointed at, and a dashboard row that read "stub" for a
-        # server that had none. One source of truth instead.
+        # call sites, uncached). Honouring it only in this function would produce
+        # a stub nothing points at, and a dashboard row that reads "stub" for a
+        # server that has none. One source of truth instead.
         # The name-wide decision already includes every declaration's vault facts.
         if _kept_per_chat(name, roots_excluded, stub_servers):
             new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}

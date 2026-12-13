@@ -1141,6 +1141,24 @@ def test_terminal_kas_sign_in_names_the_pod_home_inside_a_pod(
     assert host_auth.KAS_TERMINAL_SIGN_IN in host_auth.for_terminal(sentence)
 
 
+@pytest.mark.parametrize("quote", ["'", "\u2018", "\u2019", "\u201a", "\u201b"])
+def test_pod_sign_in_command_doubles_every_powershell_single_quote(
+    monkeypatch: pytest.MonkeyPatch, quote: str
+) -> None:
+    """PowerShell ends a single-quoted string on U+2018..U+201B as well as on ASCII
+    ', so a pod home such as ``O\u2019Brien`` must have each one doubled or the
+    pasted sign-in command stops at the path."""
+    home = f"C:\\Users\\O{quote}Brien\\pod"
+    env = {"KIROCREW_POD": "1", "KIROCREW_HOME": home}
+    with monkeypatch.context() as nt:
+        nt.setattr(host_auth.os, "name", "nt")
+        command = host_auth.pod_kas_login_command(env)
+    assert command == (
+        f"$prev=$env:KIROCREW_HOME; $env:KIROCREW_HOME='C:\\Users\\O{quote * 2}Brien\\pod'; "
+        "try { kirocrew kas login } finally { $env:KIROCREW_HOME=$prev }"
+    )
+
+
 def test_doctor_keeps_the_pod_sign_in_command_on_one_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

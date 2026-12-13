@@ -155,11 +155,14 @@ def digest_text(name: str, text: str, delimiter: str, *, partial: bool) -> str |
     """
 
     def read(source: str) -> list[list[str]]:
-        return list(csv.reader(io.StringIO(source, newline=""), delimiter=delimiter))
+        # Blank lines before the header are not rows: the header is the first
+        # non-blank record, the one _csv_delimiter reads.
+        reader = csv.reader(io.StringIO(source, newline=""), delimiter=delimiter)
+        return list(itertools.dropwhile(lambda row: not row, reader))
 
     try:
         counted = read(text)
-        if not counted or not counted[0]:
+        if not counted:
             return None
         rows = read(_redacted(text))
         read_note = f"first {MAX_READ_BYTES // 1024} KiB read"

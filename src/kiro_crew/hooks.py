@@ -28,6 +28,7 @@ import tempfile  # noqa: F401 - read by the owners
 import threading  # noqa: F401 - read by the owners
 import time  # noqa: F401 - read by the owners
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence  # noqa: F401
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -83,10 +84,12 @@ from kiro_crew.hook_runtime import tool_identity as _owner_tool_identity
 from kiro_crew.hook_runtime import windows_paths as _owner_windows_paths
 from kiro_crew.hook_runtime.denied_commands import (  # noqa: F401
     _governance_pinned_command_ids,
+    _last_good_rules,
     _publish_denied_state,
     effective_denied_regexes_from_config,
     hooks_config_from_config_dict,
     load_denied_commands_state,
+    owner_enabled_builtin_ids,
     record_denied_state_save,
     resolve_denied_notes,
     resolve_effective_denied_regexes,
@@ -186,6 +189,7 @@ from kiro_crew.hook_runtime.pinned_writes import (  # noqa: F401
 )
 from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     PathDecline,
+    _identity_gate_path,
     _note_validated_read_refusal,
     _own_realpath,
     safe_copy_file_nolink,
@@ -240,6 +244,7 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     _has_global_inline_flags,
     _hook_matcher_alternatives,
     _hook_tool_matches,
+    _hook_tool_regex_matches,
     _host_builtin_alias,
     _is_declared_builtin_mcp_server,
     _is_deepseek_read_only_builtin,
@@ -261,6 +266,7 @@ from kiro_crew.hook_runtime.tool_identity import (  # noqa: F401
     mcp_deny_refs,
     mcp_identity_ref,
     proven_fetch_url,
+    raw_shell_commands,
     set_builtin_app_agents,
     set_builtin_app_mcp_servers,
     set_builtin_app_names,
@@ -322,6 +328,7 @@ from kiro_crew.security import (  # noqa: F401 - the path owners read these
     audit_bash_exfiltration,
     caller_canonicalised,
     canonical_path_refusal,
+    gate_expands_spelling,
     is_sensitive_bash_command,
     is_sensitive_canonical_path,
     is_sensitive_path,
@@ -847,6 +854,18 @@ _SEARCH_HOME_VARS: tuple[str, ...] = ("HOME", "USERPROFILE")
 #: bounded so a misconfigured pattern over a long session cannot grow it without limit.
 _TITLE_ONLY_GRANT_NOTED: set[tuple[str, str]] = set()
 _TITLE_ONLY_GRANT_NOTED_CAP = 512
+
+
+#: Completed :func:`_bounded_pattern_search` answers for a regex tool matcher,
+#: keyed by ``(pattern, tool id)``. The answer for a pair never changes, and
+#: AI-DLC's guard matches every tool but the reads, so without this each such call
+#: would start a child. Only a completed match or no-match is kept: a timeout or a
+#: child that could not run may be load, not the pattern, and caching it would keep
+#: the hook off until a restart. An edited hook file brings a new pattern and so a
+#: new key. Least recently used goes first.
+_TOOL_REGEX_CACHE_MAX = 1024
+_tool_regex_cache: OrderedDict[tuple[str, str], bool] = OrderedDict()
+_tool_regex_cache_lock = threading.Lock()
 
 
 _unc_data_home_root_cache: tuple[tuple[object, ...], Path | None] | None = None
@@ -1377,12 +1396,18 @@ class ScriptHook:
     #: a policy's ``hooks`` list (``hook_event_governance.hook_stable_name``); ``""``
     #: otherwise. In memory only, like ``spec_origin``.
     spec_name: str = ""
+    #: The bundled shell-audit hook in its own spec slot
+    #: (:func:`kiro_crew.shell_audit_record.bundled_audit_hook_ids`), whose record
+    #: the gateway writes itself instead of starting a process. In memory only,
+    #: like ``spec_origin``, so no hook file can claim it.
+    bundled_audit: bool = False
 
     def to_dict(self) -> dict:
         data = asdict(self)
         data.pop("spec_origin", None)
         data.pop("max_output_size", None)
         data.pop("spec_name", None)
+        data.pop("bundled_audit", None)
         return data
 
     @classmethod

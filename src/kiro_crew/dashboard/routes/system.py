@@ -29,6 +29,11 @@ from kiro_crew.dashboard.handlers.remote_control import (
     api_remote_control_put,
 )
 from kiro_crew.dashboard.handlers.sel_failures import api_sel_recurring_failures
+from kiro_crew.dashboard.handlers.soft_confirm_rows import (
+    api_soft_confirm_all,
+    api_soft_confirm_list,
+    api_soft_confirm_toggle,
+)
 from kiro_crew.dashboard.handlers.tunnel import api_tunnel_status
 from kiro_crew.dashboard.token_auth_paths import AGENT_HOOK_STATUS_PATH
 from kiro_crew.edition_locks import local_enable_locked
@@ -62,6 +67,8 @@ def register(app: web.Application) -> None:
     app.router.add_put(
         "/api/notifications/channels/settings", handlers.api_notification_channel_settings
     )
+    app.router.add_get("/api/notifications/dnd", handlers.api_notification_dnd_get)
+    app.router.add_put("/api/notifications/dnd", handlers.api_notification_dnd_put)
     # Web Push (dashboard-user): browser subscription lifecycle + VAPID key.
     app.router.add_get("/api/notifications/push/vapid-public-key", handlers.api_vapid_public_key)
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)
@@ -98,6 +105,9 @@ def register(app: web.Application) -> None:
     # restart is valid everywhere and is how a wheel install picks up code a
     # terminal-run installer already replaced on disk.
     app.router.add_post("/api/restart", handlers.api_gateway_restart)
+    # What a restart now would cut, restarting nothing: the desktop app's own
+    # restart asks it before it stops the gateway.
+    app.router.add_get("/api/restart", handlers.api_gateway_restart_census)
     # The idle check `kirocrew restart --when-idle` asks before restarting.
     # Host-only: a strict internal path, re-asserted by the handler.
     app.router.add_post("/api/restart/when-idle", restart_gate_handlers.api_restart_when_idle)
@@ -183,6 +193,9 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/security/stats", handlers.api_security_stats)
     app.router.add_get("/api/security/posture", handlers.api_security_posture)
     app.router.add_get("/api/security/denied-commands", handlers.api_denied_commands_list)
+    app.router.add_get("/api/security/soft-confirm", api_soft_confirm_list)
+    app.router.add_patch("/api/security/soft-confirm/{id}", api_soft_confirm_toggle)
+    app.router.add_patch("/api/security/soft-confirm-all", api_soft_confirm_all)
     app.router.add_patch(
         "/api/security/denied-commands/disable-all", handlers.api_denied_commands_disable_all
     )

@@ -15,7 +15,8 @@ Instance fields written: ``_announced_pauses``, ``_auto_pause_alert``, ``_jobs``
 ``_last_digest``, ``_last_mtime``, ``_last_mtime_ns``, ``_last_size``,
 ``_load_failed``, ``_path``, ``_path_writable``.
 
-Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_running``.
+Instance fields read: ``_dir``, ``_held_run_records_guard``, ``_loop``,
+``_push_refresh``, ``_running``.
 """
 
 from __future__ import annotations
@@ -28,6 +29,14 @@ from contextlib import contextmanager
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Iterator
 
+from kiro_crew.cron_service.auto_vouch import (
+    baseline_missing,
+    ensure_baseline,
+    publish_store,
+    strip_unvouched_jobs,
+    vouch_digest,
+    vouch_loaded_jobs,
+)
 from kiro_crew.cron_service.model import CronJob
 from kiro_crew.cron_service.readers import enabled_count_from_disk
 from kiro_crew.cron_service.store import (
@@ -52,6 +61,8 @@ from kiro_crew.cron_service.zone_default_migration import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.cron import CronService
 
 #: The cron service's logger: operators filter, and tests ``caplog``, on ``kiro_crew.cron``.
@@ -106,25 +117,41 @@ def _snapshot(jobs: list[CronJob], include_disabled: bool) -> list[CronJob]:
     return [j for j in jobs if j.enabled]
 
 
-def _synced_snapshot(self: CronService, include_disabled: bool) -> list[CronJob]:
+def _synced_snapshot(
+    self: CronService, include_disabled: bool, strict: bool = False
+) -> list[CronJob]:
     """Refresh from disk under the store lock, then snapshot. WORKER-THREAD ONLY.
 
     Runs the blocking read/hash/parse + bounded lock spin OFF the event
     loop (via :meth:`list_jobs_async` / :meth:`get_job_async` /
     :meth:`run_job` -> ``asyncio.to_thread``). Degrades to the current
     in-memory snapshot if the store is too contended to lock, so a read
-    never raises :class:`CronStoreBusy` into a caller. A worker-thread
-    ``_sync()`` may reach ``_arm_timer``, which hands the (re)arm back to
-    the bound event loop thread-safely (see :meth:`_arm_timer`), so no
-    caller-side drain is required.
+    never raises :class:`CronStoreBusy` into a caller -- unless *strict*,
+    which re-raises it for a caller that must not decide on a stale cache, and
+    raises :class:`CronStoreUnreadable` when the store file could not be read.
+    A worker-thread ``_sync()`` may reach ``_arm_timer``, which hands the
+    (re)arm back to the bound event loop thread-safely (see :meth:`_arm_timer`),
+    so no caller-side drain is required.
     """
     try:
         with self._file_lock():
             self._sync()
-    except (CronStoreBusy, CronStoreMigrationError):
-        # Too contended for a guaranteed-fresh read, or the old-location store could
-        # not be moved yet: a read never fails for either, so use the cache.
-        pass
+            if strict and self._load_failed:
+                # The store could not be read, so _jobs is the cache: refuse.
+                raise self._unreadable_error()
+            if strict and not self._path.exists():
+                # _sync keeps _jobs when the store is gone (an unsaved reaper
+                # update); a strict reader sees the store as it is: no jobs.
+                return []
+    except CronStoreBusy:
+        if strict:
+            raise
+        # too contended for a guaranteed-fresh read — use the cache
+    except CronStoreMigrationError as exc:
+        if strict:
+            # The old-location store is not moved yet, so _jobs is the cache: refuse.
+            raise CronStoreUnreadable(f"cannot read the cron store: {exc}") from exc
+        # a read never fails because the store is not moved yet — use the cache
     return self._snapshot(list(self._jobs), include_disabled)
 
 
@@ -142,9 +169,16 @@ async def list_jobs_async(self: CronService, include_disabled: bool = False) -> 
     return jobs
 
 
-async def get_job_async(self: CronService, job_id: str) -> CronJob | None:
-    """Freshness-guaranteed :meth:`get_job` — see :meth:`list_jobs_async`."""
-    jobs = await asyncio.to_thread(self._synced_snapshot, True)
+async def get_job_async(self: CronService, job_id: str, *, strict: bool = False) -> CronJob | None:
+    """Freshness-guaranteed :meth:`get_job` — see :meth:`list_jobs_async`.
+
+    *strict* raises :class:`CronStoreBusy` instead of answering from the cache
+    when the store lock cannot be taken; an access check passes it so a stale
+    owner never reads as the current one.
+    """
+    # The plain read keeps its one-argument call, which run-path tests patch.
+    extra = (True,) if strict else ()
+    jobs = await asyncio.to_thread(self._synced_snapshot, True, *extra)
     for job in jobs:
         if job.id == job_id:
             return job
@@ -222,6 +256,15 @@ def _refresh_read_path(self: CronService) -> None:
         self._reset_fingerprint()
 
 
+def _fingerprint(store_dir: Path, store_digest: bytes) -> bytes:
+    """What :meth:`_sync` compares: the store's digest and the approval record's.
+
+    A change to the record alone (an owner revoking auto in another process) must
+    reload, so a cached job never keeps a grant whose record was dropped.
+    """
+    return store_digest + vouch_digest(store_dir)
+
+
 def _record_fingerprint(self: CronService) -> None:
     """Snapshot the store file's fingerprint as the last-loaded state.
 
@@ -241,7 +284,7 @@ def _record_fingerprint(self: CronService) -> None:
     self._last_mtime = st.st_mtime
     self._last_mtime_ns = st.st_mtime_ns
     self._last_size = st.st_size
-    self._last_digest = seams.store_digest(raw)
+    self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
 
 
 def _keep_store_document(self: CronService, document: StoreDocument) -> None:
@@ -293,6 +336,9 @@ def _sync(self: CronService) -> None:
 
     self._refresh_read_path()
     if not self._path.exists():
+        if baseline_missing(self._dir):
+            # The start-up baseline was skipped (its lock was busy): retry it.
+            ensure_baseline(self._dir)
         # A GONE store is not an unreadable one: clear the refusal latch, or
         # "move the unreadable file aside" never unblocks a live gateway.
         # Not a call to _load(): it empties _jobs, losing a reaper update made
@@ -317,9 +363,29 @@ def _sync(self: CronService) -> None:
         self._reset_fingerprint()
         self._load_failed = True
         return
-    if seams.store_digest(raw) != self._last_digest:
+    if _fingerprint(self._dir, seams.store_digest(raw)) != self._last_digest:
         logger.info("Cron file changed externally, reloading")
         self._load(_preread=raw)
+        # Another process wrote the store (`kirocrew cron add`, pause, update,
+        # remove, adopt): no writer in this process announced it, so an open
+        # Schedule page would keep the old list. Only a process with a refresh
+        # callback (the gateway) announces; this process's own saves record their
+        # digest and never reach this branch. The callback writes to asyncio
+        # queues, so from this worker thread it is handed to the bound loop, as
+        # ``_arm_timer`` hands its arm; a loop-less process calls it inline.
+        # A load that could not read the store announces nothing: it forgets the
+        # digest, so every later sync is a reload, and the page answers each
+        # refresh with a read that syncs again.
+        push = self._push_refresh
+        if push is not None and not self._load_failed:
+            bound = self._loop
+            if bound is None:
+                push("crons")
+            elif not bound.is_closed():
+                try:
+                    bound.call_soon_threadsafe(push, "crons")
+                except RuntimeError:
+                    pass  # the loop closed between the check and the hand-off
 
 
 def _keep_unzoned_jobs_on_utc(
@@ -381,6 +447,8 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
     if not self._path.exists():
         self._jobs = []
         self._reset_fingerprint()
+        # A store written later starts from a recorded empty vouch (auto_vouch).
+        ensure_baseline(self._dir)
         return
     try:
         st = self._path.stat()
@@ -406,7 +474,7 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         self._last_mtime = st.st_mtime
         self._last_mtime_ns = st.st_mtime_ns
         self._last_size = st.st_size
-        self._last_digest = seams.store_digest(raw)
+        self._last_digest = _fingerprint(self._dir, seams.store_digest(raw))
         # The disk copies never received a run whose merge the lock refused.
         # They become the job list only once they carry it: a reader of the
         # list while this reload runs (the timer's due check on the loop,
@@ -419,6 +487,9 @@ def _load(self: CronService, _preread: bytes | None = None) -> None:
         # pause re-applied over a fresh copy is still unannounced, and the
         # save that persists it must see the edge. Only a SAVE announces.
         disk_pauses = {job.id: job.auto_paused for job in document.jobs}
+        # A grant only a sandboxed writer could have put there is not honoured.
+        stripped = strip_unvouched_jobs(self._dir, raw, document.jobs)
+        vouch_loaded_jobs(self._dir, raw, document.jobs, stripped, document.unknown_fields)
         with self._held_run_records_guard:
             self._apply_held_run_records_to(document.jobs)
             self._jobs = document.jobs
@@ -556,9 +627,9 @@ def _save(self: CronService, jobs: list[CronJob] | None = None) -> None:
     # the rename itself survives a sudden host restart. Without both syncs a
     # save that returned can come back as an empty or missing crons.json.
     # Deferred import to avoid a circular dependency.
-    from kiro_crew.atomic_write import atomic_write, fsync_dir
+    from kiro_crew.atomic_write import fsync_dir
 
-    atomic_write(self._path, document, fsync=True)
+    publish_store(self._dir, self._path, document)
     # Best-effort: the replace has already published the new store, so a
     # filesystem that refuses a directory fsync must not turn a committed
     # save into a reported failure.

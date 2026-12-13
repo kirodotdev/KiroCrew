@@ -94,20 +94,26 @@ def err(msg):
     sys.stderr.write(msg + "\n")
 
 
-def run(args, cwd=None):
+def run(args, cwd=None, env=None):
     argv, refused = _tool_argv.resolve(args)
     if refused:
         return refused
     try:
         p = subprocess.run(
-            argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace"
+            argv,
+            cwd=cwd,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         return p.returncode, p.stdout.strip(), p.stderr.strip()
     except OSError:
         return 127, "", ""
 
 
-def _git(root, *args):
+def _git(root, *args, env=None):
     """``git -C root ...`` with ``root`` as the child's working directory too.
 
     ``-C`` already scopes git to the repository; ``cwd`` keeps the child from
@@ -118,7 +124,7 @@ def _git(root, *args):
     reports as 127 -- the same "no answer" every caller already handles.
     """
     where = os.path.abspath(root)
-    return run(["git", "-C", where, *args], cwd=where)
+    return run(["git", "-C", where, *args], cwd=where, env=env)
 
 
 def find_repo_root(start):
@@ -266,10 +272,18 @@ def _ref_read(root, base_ref, rel):
 
 def _ref_ls(root, base_ref, reldir):
     """Repo-relative blob paths under ``reldir`` at ``base_ref`` ([] when absent)."""
-    rc, out, _ = _git(root, "ls-tree", "--name-only", base_ref, reldir.rstrip("/") + "/")
+    # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
+    # a backslash, a control character or a non-ASCII byte. ls-tree refuses a path
+    # under the glob or icase pathspec mode, so a caller's export of either is dropped.
+    where = os.path.abspath(root)
+    env = _tool_argv.git_output_env(os.environ)
+    argv = _tool_argv.git_output(
+        ["git", "-C", where, "ls-tree", "-z", "--name-only", base_ref, reldir.rstrip("/") + "/"]
+    )
+    rc, out, _ = run(argv, cwd=where, env=env)
     if rc != 0 or not out:
         return []
-    return [line.strip() for line in out.splitlines() if line.strip()]
+    return [name for name in out.split("\0") if name]
 
 
 class TreeReader:
@@ -357,9 +371,13 @@ def _base_commit_profile(root, base_sha, pinned):
     the running copy through. The blob is read by its id, which needs no history and no
     path lookup.
     """
-    rc, listed, _ = _git(root, "ls-tree", "--full-tree", base_sha, "--", _KIROCREW_PROFILE)
+    listing = ["git", "ls-tree", "-z", "--full-tree", base_sha, "--", _KIROCREW_PROFILE]
+    rc, listed, _ = _git(
+        root, *_tool_argv.git_output(listing)[1:], env=_tool_argv.git_output_env(os.environ)
+    )
     if rc != 0:
         raise RuntimeError("cannot list {} to compare the profile with it".format(pinned))
+    listed = listed.rstrip("\0")
     if not listed:
         return None
     entry, _, path = listed.partition("\t")

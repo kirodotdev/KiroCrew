@@ -60,7 +60,10 @@ Other chats and the sessions the Bot starts keep their own picks.
 
 ## The roster
 
-The member list on the left is ordered by most recent activity, or by name. It
+The member list on the left is ordered by most recent activity, or by name.
+Under either sort your starred Bots come first, under a small **Starred**
+label, in the same order as the left dock. Drag a starred row (on a wider
+screen) or press Alt+ArrowUp/Down to move it among the starred rows. It
 lists the Bots whose thread holds a message, the ones you starred, and Bot;
 every other Bot stays one search away, and the list ends by naming the ones
 it hides (up to three, the ones you made first, then how many more), which the
@@ -91,6 +94,13 @@ is the first switch under [Proactive](#proactive) on the Bot's
 is doing (working, needs you, last turn failed, on watch), with the state named
 when you point at it. The choice is saved on this browser only.
 
+On a wide screen, opening a chat on the Bots page folds the roster into the
+switcher at the top of the thread. **Show the full roster** in that switcher
+brings the column back beside the chat for that browser tab. To keep it open in
+every tab and window of the browser, choose **Always keep it open** under it. It
+turns on Settings → Display → Sidebar →
+**Keep the roster open on the Bots page**, where you can turn it off again.
+
 ## The standing thread
 
 Opening a Bot opens one durable, pinned thread with it — not a new chat.
@@ -117,7 +127,10 @@ Links on the page do not open from the saved file: the page runs with the same
 limits it has in the tab, where links open through the dashboard, and a saved
 file has no dashboard. The Artifacts list is not offered here, though an artifact
 a link opens shows as its own panel tab; Terminal, Browser and
-the other views open from the panel's **+** menu.
+the other views open from the panel's **+** menu. The Preview tab shows the
+live browser of the Bot's workers too: it opens on the session browsing now,
+and a Sessions row whose worker is browsing offers **Live** to show that
+browser there.
 
 The identity pill in the thread header opens the Bot's **Profile** card,
 with four tabs: **Profile**, **Schedules**, **Sessions** (the ones it is driving)
@@ -346,11 +359,9 @@ Bot's own settings only, not to your MCP config. A worker that is already
 running is reloaded with it, keeping its conversation, as soon as it is idle;
 adding one yourself in the Bot's advanced settings does the same.
 
-Asking for tools this way is a preview, off by default for each Bot. While
-it is off, the Bot asks you once, on a card marked **Preview**, whether it
-may ask you for tools its worker needs. Turning it on only lets it ask: each tool
-still needs your approval on its own card. If you decline, it does not ask again,
-and you add what its worker needs in its advanced settings.
+Every Bot can ask for tools this way; there is no switch to turn on first.
+Each tool still needs your approval on its own card, and you can always add
+what its worker needs in its advanced settings instead.
 
 ### Conversation starters
 
@@ -491,6 +502,12 @@ restart. The copy's row counts what was copied, what was already there and
 what the other Bot kept as its own. **Undo** removes only the copies that are
 still unchanged. A copy stops if the other Bot's memory is restored from a
 backup or the Bot is deleted.
+
+A chat can also offer a set of its memories to another Bot on a card (the
+`memory.send` kind of `propose_change`, up to 100 rows). Every row starts
+ticked; untick what should stay, then press **Send** to run the same copy. A row
+edited after the card showed it is not copied. When the copy ends, the other
+Bot is told once, with counts only. **Undo** is the copy's own.
 
 ## Three things called "crew"
 

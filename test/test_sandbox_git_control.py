@@ -35,6 +35,7 @@ from kiro_crew.sandbox_plan import (
 )
 from kiro_crew.sandbox_workspace import _literal_ancestor_guards, _resolution_entries
 from kiro_crew.security import is_sensitive_write_path
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _POSIX_ONLY = pytest.mark.skipif(sys.platform == "win32", reason="POSIX path layout")
 
@@ -45,6 +46,7 @@ def _git(*args: str, cwd: Path) -> None:
         cwd=cwd,
         check=True,
         capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
 
 

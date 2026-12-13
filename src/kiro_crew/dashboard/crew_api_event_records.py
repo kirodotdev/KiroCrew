@@ -208,8 +208,8 @@ class EventLog:
     _promised: set[str] = field(default_factory=set)
     #: The newest number and the size of each stream file as this process last wrote it.
     _ends: dict[str, tuple[int, int]] = field(default_factory=dict)
-    #: How many requests are held open for an event now; the route counts them.
-    waits: int = 0
+    #: How many requests each caller holds open for an event now; the route counts them.
+    waits: dict[str, int] = field(default_factory=dict)
     #: What ends at the next event of a conversation, by conversation. Event-loop only.
     _waiting: dict[str, set[asyncio.Future[None]]] = field(default_factory=dict)
     _loop: asyncio.AbstractEventLoop | None = None
@@ -232,6 +232,10 @@ class EventLog:
         return self._dir() / (conversation_id + _OPEN)
 
     # ── the records ─────────────────────────────────────────────────────────
+
+    def _is_key(self, stem: str) -> bool:
+        """Whether *stem*, a file name before its first dot, names a stream."""
+        return is_conversation_id(stem)
 
     def _believe(self, raw: Any, key: str, after: int) -> dict[str, Any]:
         """A stored line of the stream *key*, or ``ValueError``."""
@@ -556,7 +560,7 @@ class EventLog:
             return 0
         for name in names:
             stem, dot, _suffix = name.partition(".")
-            if not dot or not is_conversation_id(stem):
+            if not dot or not self._is_key(stem):
                 continue
             try:
                 with RETENTION_LOCK:

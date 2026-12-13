@@ -139,6 +139,7 @@ from kiro_crew.crew_log.emit_runtime import (  # noqa: F401
     _queue_tail_repair,
     _reap_child_origin,
     _relay_feed,
+    _release_landed_handle,
     _remember,
     _repair_superseded,
     _report,

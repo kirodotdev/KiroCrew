@@ -193,9 +193,14 @@ def test_a_teammate_never_gets_the_raw_model_context(monkeypatch) -> None:
     import inspect
 
     from kiro_crew.dashboard import session_export
+    from kiro_crew.dashboard.handlers import source_providers
 
     source = inspect.getsource(session_export)
-    assert "and is_host_owner_dashboard_request(request)" in source
+    # The owner-view seam, which reads the machine owner (and no relayed pane).
+    assert "and owner_view_for_request(request)" in source
+    assert "is_host_owner_dashboard_request(request)" in inspect.getsource(
+        source_providers.owner_view_for_request
+    )
     assert "is_owner_dashboard_request(" not in source.replace(
         "is_host_owner_dashboard_request(", ""
     )
@@ -215,7 +220,17 @@ def test_every_unmasked_view_asks_the_machine_owner(module_attr: str) -> None:
         "agents": agents.api_kirocrew_agents,
         "agent_catalog": agent_catalog.api_agent_catalog,
     }[module_attr]
-    assert "is_host_owner_dashboard_request(request)" in inspect.getsource(fn)
+    from kiro_crew.dashboard.handlers import source_providers
+
+    # Either the machine-owner predicate itself or the owner-view seam built on it.
+    body = inspect.getsource(fn)
+    assert (
+        "is_host_owner_dashboard_request(request)" in body
+        or "owner_view_for_request(request)" in body
+    )
+    assert "is_host_owner_dashboard_request(request)" in inspect.getsource(
+        source_providers.owner_view_for_request
+    )
 
 
 def test_a_teammates_outbox_download_is_scanned() -> None:

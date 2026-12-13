@@ -14,7 +14,7 @@ import hashlib
 import logging
 from typing import Any
 
-from kiro_crew import mcp_apps_render, session_directive
+from kiro_crew import mcp_apps_render, session_directive, spawn_call_receipts
 from kiro_crew.acp import kas_mcp_apps
 from kiro_crew.acp._dispatch_parts.surfaced_text import (
     _dumps_degraded,
@@ -39,6 +39,16 @@ from kiro_crew.security.credential_sources import tool_output_fingerprints
 
 # Logs under the facade's name, which operators and tests filter on.
 logger = logging.getLogger("kiro_crew.acp._dispatch")
+
+#: ``kirocrew-core``'s ``spawn_sub_agents`` as a trusted tool name spells it: bare,
+#: or server-qualified the two ways ``session_directive.match_tool`` reads.
+_SPAWN_SUB_AGENTS_NAMES = frozenset(
+    {
+        "spawn_sub_agents",
+        f"{session_directive.CORE_MCP_SERVER}___spawn_sub_agents",
+        f"mcp__{session_directive.CORE_MCP_SERVER}__spawn_sub_agents",
+    }
+)
 
 
 def _mcp_content_text(payload: dict[str, Any]) -> str | None:
@@ -74,6 +84,26 @@ def _mcp_content_text(payload: dict[str, Any]) -> str | None:
     if not parts:
         return None
     return "\n".join(parts)
+
+
+def _image_only_envelope(payload: Any) -> bool:
+    """True for an MCP tool-result envelope whose every block is an image.
+
+    :func:`_mcp_content_text` skips an image beside text, so the row shows the
+    text. Images ALONE leave no text, and the envelope is not a structured
+    payload either: serialising it would hand the base64 to the redactor, the
+    digest and the row. It shows no output, as an image-only ``content`` block
+    already does. A ``structuredContent`` beside the images is data, so that
+    envelope is still serialised.
+    """
+    if not isinstance(payload, dict) or payload.get("structuredContent") is not None:
+        return False
+    blocks = payload.get("content")
+    return (
+        isinstance(blocks, list)
+        and bool(blocks)
+        and all(isinstance(b, dict) and b.get("type") == "image" for b in blocks)
+    )
 
 
 # ACP tool-call ``content`` entry types this parser understands: ``content``
@@ -369,7 +399,7 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
                             _mcp_text = _mcp_content_text(j)
                             if _mcp_text is not None:
                                 output_parts.append(_mcp_text)
-                            else:
+                            elif not _image_only_envelope(j):
                                 output_parts.append(_dumps_degraded(j, default=str))
             # Path 3: an object that is not that envelope at all. ``rawOutput``
             # is unstructured passthrough, so ``items[]`` is ONE producer's
@@ -393,14 +423,13 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
                 # Codex returns the MCP response inside result/error. Preserve
                 # its text framing; attribution still comes from the call.
                 mcp_result = raw_output.get("result")
-                mcp_text = (
-                    _mcp_content_text(mcp_result)
-                    if isinstance(mcp_result, dict) and raw_output.get("error") is None
-                    else None
-                )
-                output_parts.append(
-                    mcp_text if mcp_text is not None else _dumps_degraded(raw_output, default=str)
-                )
+                if not isinstance(mcp_result, dict) or raw_output.get("error") is not None:
+                    mcp_result = None
+                mcp_text = _mcp_content_text(mcp_result) if mcp_result is not None else None
+                if mcp_text is not None:
+                    output_parts.append(mcp_text)
+                elif not _image_only_envelope(mcp_result):
+                    output_parts.append(_dumps_degraded(raw_output, default=str))
     tool_status = str(update.get("status") or "")
     # KAS names an app on the terminal update; only a completed call renders one.
     mcp_app = kas_mcp_apps.parse_mcp_app(update) if tool_status == "completed" else None
@@ -567,3 +596,51 @@ def parse_todo_snapshot(
         "description": _redact(description)[:TODO_TEXT_MAX],
         "tasks": tasks,
     }
+
+
+def _mcp_result_text(update: dict[str, Any]) -> str | None:
+    """The text of the MCP result a terminal ``tool_call_update`` carries, raw, or
+    None: kiro-cli forwards it as ``rawOutput.items[].Json``, the shape
+    ``test/fixtures/acp_frames/kiro/spec-servers-off-wire-live.jsonl`` captured."""
+    raw_output = update.get("rawOutput")
+    items = raw_output.get("items") if isinstance(raw_output, dict) else None
+    if not isinstance(items, list) or not items:
+        return None
+    texts: list[str] = []
+    for item in items:
+        envelope = item.get("Json") if isinstance(item, dict) else None
+        text = _mcp_content_text(envelope) if isinstance(envelope, dict) else None
+        if text is None:
+            return None
+        texts.append(text)
+    return "\n".join(texts)
+
+
+def note_spawn_call_receipt(
+    update: dict[str, Any],
+    mcp_server_name_cache: dict[str, str] | None,
+    tool_name_cache: dict[str, str] | None,
+    cache_scope: str = "",
+) -> None:
+    """Note how a ``kirocrew-core`` ``spawn_sub_agents`` call ended, under this
+    session's scope (:mod:`kiro_crew.spawn_call_receipts`): the MCP result text of a
+    ``completed`` call, or nothing for any other ending.
+
+    A pooled ``kirocrew-core``'s relayed mark carries the digest of the reply it
+    wrote, so this report is what confirms it. The call is identified by the
+    trusted ``_meta`` pair its ``tool_call`` frame cached, since a result frame
+    carries none. The text is the raw MCP result, before redaction and the display
+    cut, so its digest equals the backend's only when kiro-cli received the reply
+    unchanged.
+    """
+    status = update.get("status")
+    tool_call_id = update.get("toolCallId")
+    if status not in TERMINAL_TOOL_STATUSES or not isinstance(tool_call_id, str):
+        return
+    key = scoped_tool_cache_key(cache_scope, tool_call_id)
+    server = (mcp_server_name_cache or {}).get(key, "")
+    tool = (tool_name_cache or {}).get(key, "")
+    if server != session_directive.CORE_MCP_SERVER or tool not in _SPAWN_SUB_AGENTS_NAMES:
+        return
+    text = _mcp_result_text(update) if status == "completed" else None
+    spawn_call_receipts.note_terminal(cache_scope, tool_call_id, text)

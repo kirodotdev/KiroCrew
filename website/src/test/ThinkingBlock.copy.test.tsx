@@ -16,6 +16,7 @@ vi.mock('../utils/clipboard', async (orig) => ({
 }))
 
 import ThinkingBlock from '../pages/chat/ThinkingBlock'
+import en from '../i18n/locales/en.json'
 
 const toggle = () => screen.getByRole('button', { name: /model reasoning$/i })
 const copyButton = () => screen.queryByRole('button', { name: /^Copy/ })
@@ -35,17 +36,32 @@ describe('ThinkingBlock copy button', () => {
 
     fireEvent.click(toggle())
 
-    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy reasoning' })).toBeTruthy()
   })
 
   it('sits after the toggle as its sibling, never inside it', () => {
     render(<ThinkingBlock content="some reasoning" />)
     fireEvent.click(toggle())
 
-    const copy = screen.getByRole('button', { name: 'Copy' })
+    const copy = screen.getByRole('button', { name: 'Copy reasoning' })
     expect(toggle().contains(copy)).toBe(false)
     expect(toggle().parentElement).toBe(copy.parentElement)
     expect(toggle().compareDocumentPosition(copy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('names the idle button for the reasoning, not as the message rows\' plain Copy', () => {
+    render(<ThinkingBlock content="some reasoning" />)
+    fireEvent.click(toggle())
+
+    // The control is the toggle's next sibling, so it is picked by position
+    // and not by the label under test.
+    const copy = toggle().nextElementSibling as HTMLElement
+    const rowsLabel = en.pages.chat.userMessage.copy
+    expect(rowsLabel).toBe('Copy')
+    expect(copy.getAttribute('aria-label')).toBe('Copy reasoning')
+    expect(copy.getAttribute('title')).toBe('Copy reasoning')
+    expect(copy.getAttribute('aria-label')).not.toBe(rowsLabel)
+    expect(copy.getAttribute('title')).not.toBe(rowsLabel)
   })
 
   it('copies the whole raw content while the smoothed text still trails it', async () => {
@@ -58,7 +74,7 @@ describe('ThinkingBlock copy button', () => {
     // Smoothing is still revealing the burst: the screen has not caught up.
     expect(body.textContent!.length).toBeLessThan(burst.length)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy reasoning' }))
     await flush()
 
     expect(copyToClipboard).toHaveBeenCalledTimes(1)
@@ -71,18 +87,18 @@ describe('ThinkingBlock copy button', () => {
     render(<ThinkingBlock content={text} />)
     fireEvent.click(toggle())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy reasoning' }))
     await flush()
 
     expect(copyToClipboard).toHaveBeenCalledWith(text)
   })
 
-  it('shows the copied state and reverts to Copy afterwards', async () => {
+  it('shows the copied state and reverts to Copy reasoning afterwards', async () => {
     vi.useFakeTimers()
     render(<ThinkingBlock content="some reasoning" />)
     fireEvent.click(toggle())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy reasoning' }))
     await flush()
 
     expect(screen.getByRole('button', { name: 'Copied' })).toBeTruthy()
@@ -90,7 +106,7 @@ describe('ThinkingBlock copy button', () => {
 
     act(() => { vi.runOnlyPendingTimers() })
 
-    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy reasoning' })).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
   })
 
@@ -100,7 +116,7 @@ describe('ThinkingBlock copy button', () => {
     render(<ThinkingBlock content="some reasoning" />)
     fireEvent.click(toggle())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy reasoning' }))
     await flush()
 
     expect(screen.getByRole('button', { name: 'Copy failed' })).toBeTruthy()
@@ -108,7 +124,7 @@ describe('ThinkingBlock copy button', () => {
 
     act(() => { vi.runOnlyPendingTimers() })
 
-    expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Copy reasoning' })).toBeTruthy()
   })
 
   it('shows the failure state when the write rejects', async () => {
@@ -116,7 +132,7 @@ describe('ThinkingBlock copy button', () => {
     render(<ThinkingBlock content="some reasoning" />)
     fireEvent.click(toggle())
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy reasoning' }))
     await flush()
 
     expect(screen.getByRole('button', { name: 'Copy failed' })).toBeTruthy()
@@ -125,7 +141,7 @@ describe('ThinkingBlock copy button', () => {
   describe('a refused copy is reported through ErrorNotice', () => {
     const NOTICE = 'Copy failed. Select the text and copy it manually.'
     const press = async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Copy reasoning' }))
       await flush()
     }
 
@@ -160,7 +176,7 @@ describe('ThinkingBlock copy button', () => {
 
       act(() => { vi.runOnlyPendingTimers() })
 
-      expect(screen.getByRole('button', { name: 'Copy' })).toBeTruthy()
+      expect(screen.getByRole('button', { name: 'Copy reasoning' })).toBeTruthy()
       expect(screen.getByRole('alert')).toBeTruthy()
 
       fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
@@ -198,7 +214,7 @@ describe('ThinkingBlock copy button', () => {
     fireEvent.click(toggle())
     const before = toggle().getAttribute('aria-label')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Copy reasoning' }))
     await flush()
 
     expect(toggle().getAttribute('aria-expanded')).toBe('true')
@@ -214,7 +230,7 @@ describe('ThinkingBlock copy button', () => {
 
     toggle().focus()
     await user.tab()
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Copy' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Copy reasoning' }))
 
     await user.keyboard('{Enter}')
     await flush()
@@ -228,7 +244,7 @@ describe('ThinkingBlock copy button', () => {
     render(<ThinkingBlock content="space text" />)
     fireEvent.click(toggle())
 
-    screen.getByRole('button', { name: 'Copy' }).focus()
+    screen.getByRole('button', { name: 'Copy reasoning' }).focus()
     await user.keyboard(' ')
     await flush()
 

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew import memory_v2
 from kiro_crew.vector_memory_constants import _MAX_EPISODIC_RETIRED_PER_WRITE
+from kiro_crew.vector_memory_runtime import episodic_search as _episodic_search
 
 if TYPE_CHECKING:
     from kiro_crew.vector_memory import VectorMemoryStore
@@ -24,9 +25,19 @@ logger = logging.getLogger("kiro_crew.vector_memory")
 
 
 def retire_one_episodic(
-    store: VectorMemoryStore, mem_id: str, text: str, superseded_by: str
+    store: VectorMemoryStore, mem_id: str, text: str, superseded_by: str | None
 ) -> None:
     """Tombstone one episode as superseded, recording enough to undo it.
+
+    Both versions' supersession retirement (:func:`retire_stale_episodic` and
+    :func:`retire_stale_episodic_v1`) goes through here: the tombstone, its
+    ``supersede`` revision and its ``conflict_retire`` event are written
+    together, and the caller commits them once for the whole write (rolling back
+    on an error), so a retired episode's record history shows the retirement
+    when it happens and a restart's reconcile never finds an unbooked tombstone
+    of this binary. An event that comes back unwritten raises, so the tombstone
+    rolls back with it instead of committing an episode the retired listing
+    cannot show.
 
     Takes ``_db_lock`` itself rather than relying on the caller's hold. The lock is
     an ``RLock`` precisely so a locked section can call a helper that re-acquires,
@@ -38,7 +49,8 @@ def retire_one_episodic(
     own delete, so both spellings are part of the contract rather than log text.
 
     *superseded_by* — the semantic KEY whose new value triggered this — goes in the
-    event's ``new_value``, which these events otherwise leave empty.
+    event's ``new_value``, which these events otherwise leave empty. Global V1
+    passes None, keeping its original audit values.
     ``memory_key`` has to be the EPISODE's id for the recovery listing to join on
     it, so without this the record says a row was superseded and never says by
     what: the one question a reader deciding whether to restore it actually asks.
@@ -59,9 +71,20 @@ def retire_one_episodic(
             metadata={"status": "superseded"},
             operation="supersede",
         )
-    store._log_event(
-        "conflict_retire", "episodic", mem_id, text[:200], superseded_by, "semantic_update"
+    event_id = store._log_event(
+        "conflict_retire",
+        "episodic",
+        mem_id,
+        text[:200],
+        superseded_by,
+        "semantic_update",
+        commit=False,
     )
+    if event_id is None:
+        raise RuntimeError(
+            f"episode {mem_id!r}: the conflict_retire event INSERT failed "
+            "(the database error is logged at debug level)"
+        )
 
 
 def retire_stale_episodic(
@@ -90,12 +113,12 @@ def retire_stale_episodic(
         return
     # No embedding/similarity can prove a contradiction. Require the old
     # value in an assertion about this key, then keep an undoable audit row.
-    with store._db_lock:
+    retired = 0
+    with store._db_lock, store.db:
         rows = store.db.execute(
             "SELECT id, text FROM episodic_memories WHERE is_deleted = 0 "
             "ORDER BY created_at DESC, id"
         ).fetchall()
-        retired = 0
         for row in rows:
             if not memory_v2.superseded_value_is_asserted(row["text"], key, old_value):
                 continue
@@ -103,8 +126,9 @@ def retire_stale_episodic(
             retired += 1
             if retired >= _MAX_EPISODIC_RETIRED_PER_WRITE:
                 break
+        # Inside the lock, before the commit: no reader serialized on the lock
+        # sees the committed tombstones through the old scoring set.
         if retired:
-            store.db.commit()
             store._invalidate_episodic_scoring()
 
 
@@ -150,7 +174,7 @@ def retire_stale_episodic_v1(
         emb = None
     else:
         emb = store._try_embed(query)
-    with store._db_lock:
+    with store._db_lock, store.db:
         if emb is not None:
             # mmr=False: internal write-path caller that applies its own cosine
             # threshold below, so the MMR diversity rerank buys nothing here and
@@ -165,50 +189,31 @@ def retire_stale_episodic_v1(
                     break
                 if r.get("cosine_sim", 0) > 0.7 and r["id"] not in seen:
                     seen.add(r["id"])
-                    store.db.execute(
-                        f"UPDATE {store._epi_rel} SET is_deleted = 1 WHERE id = ?{store._epi_guard}",
-                        (r["id"],),
-                    )
-                    store._log_event(
-                        "conflict_retire",
-                        "episodic",
-                        r["id"],
-                        r["text"][:200],
-                        None,
-                        "semantic_update",
-                    )
+                    store._retire_one_episodic(r["id"], r["text"], None)
 
         # Text fallback: exact phrase matching. The rows the vector arm just
         # tombstoned are already is_deleted=1 on this connection, so the
         # ``seen`` check only guards the two patterns against each other.
-        patterns = [f"%{key_suffix}: {old_value}%", f"%{key_suffix} {old_value}%"]
+        suffix = _episodic_search._like_literal(key_suffix)
+        value = _episodic_search._like_literal(old_value)
+        patterns = [f"%{suffix}: {value}%", f"%{suffix} {value}%"]
         for pat in patterns:
             remaining = _MAX_EPISODIC_RETIRED_PER_WRITE - len(seen)
             if remaining <= 0:
                 break
             for r in store.db.execute(
                 "SELECT id, text FROM episodic_memories WHERE is_deleted = 0 AND text LIKE ? "
-                "ORDER BY created_at DESC, id LIMIT ?",
+                "ESCAPE '\\' ORDER BY created_at DESC, id LIMIT ?",
                 (pat, remaining),
             ).fetchall():
                 if r["id"] not in seen:
                     seen.add(r["id"])
-                    store.db.execute(
-                        f"UPDATE {store._epi_rel} SET is_deleted = 1 WHERE id = ?{store._epi_guard}",
-                        (r["id"],),
-                    )
-                    store._log_event(
-                        "conflict_retire",
-                        "episodic",
-                        r["id"],
-                        r["text"][:200],
-                        None,
-                        "semantic_update",
-                    )
+                    store._retire_one_episodic(r["id"], r["text"], None)
 
+        # Inside the lock, before the commit, as in :func:`retire_stale_episodic`.
         if seen:
-            store.db.commit()
             store._invalidate_episodic_scoring()
+
     if seen:
         logger.info("Retired %d stale episodic entries for key %r", len(seen), key)
 

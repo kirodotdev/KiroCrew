@@ -263,7 +263,7 @@ class TestWhatReachesTheWire:
         assert kiro["customAgents"][0]["tools"] == ["fs_read"]
 
     def test_a_session_that_states_no_mode_leaves_the_request_as_it_was(self):
-        # Given: a session that states no memory mode, as a cloud session does.
+        # Given: a session that states no memory mode.
         agents = [{"id": "kirocrew", "prompt": "p", "tools": ["fs_read"]}]
         # When: its session/new params are built.
         params = build_session_new_params("/w", mcp_servers=[], kas_custom_agents=agents)
@@ -544,23 +544,6 @@ class TestTheRealSessionNewRequest:
         with pytest.raises(AcpRuntimeError, match="memory policy"):
             await runtime.create_session(cwd=tmp_path, mcp_servers=[], kas_memory_mode=requested)
         teardown.assert_awaited_once_with("sid-1")
-
-    @pytest.mark.parametrize("requested", ["", "disabled", "read_only"])
-    @pytest.mark.asyncio
-    async def test_cloud_requests_never_carry_the_preview_policy(
-        self, runtime, tmp_path, monkeypatch, requested
-    ):
-        from kiro_crew.acp.harness import SessionExtras
-
-        runtime.set_cloud_sandbox()
-        runtime._agent_capabilities = {"_meta": {"kiro": {"executionTargets": ["cloud-sandbox"]}}}
-        monkeypatch.setattr(runtime, "_kas_custom_agents", AsyncMock(return_value=SessionExtras()))
-        send = AsyncMock(return_value={"sessionId": "sid-1"})
-        monkeypatch.setattr(runtime, "_send_and_await", send)
-        await runtime.create_session(cwd=tmp_path, mcp_servers=[], kas_memory_mode=requested)
-        params = send.await_args.args[1]
-        assert "settings" not in params.get("_meta", {}).get("kiro", {})
-        assert "customAgents" not in params.get("_meta", {}).get("kiro", {})
 
     @pytest.mark.asyncio
     async def test_a_late_unconfirmed_recall_is_torn_down_without_adoption(
@@ -1026,34 +1009,6 @@ class TestAllocationRecordsTheActualSessionMode:
         finally:
             await manager.close_all()
 
-    @pytest.mark.parametrize("enabled", [False, True])
-    @pytest.mark.asyncio
-    async def test_cloud_placement_keeps_the_sid_without_a_memory_grant(self, monkeypatch, enabled):
-        from kiro_crew.coder.session_launch import SessionEnvironmentChoices
-
-        monkeypatch.setattr(
-            "kiro_crew.session_environment.session_environments_enabled", lambda: True
-        )
-        monkeypatch.setattr(
-            SessionEnvironmentChoices,
-            "resolve_choice",
-            lambda _self, _key: ("cloud", OWNER_CHAT, "kiro_cloud"),
-        )
-        provider, started_modes = _resumable_provider("unused")
-        manager = SessionManager(
-            self._config(enabled=enabled), provider_factory=MagicMock(return_value=provider)
-        )
-        manager._session_map.set(OWNER_CHAT, "cloud-sid", provider="kas", kas_memory="read_only")
-        try:
-            _, _, resumed = await manager.get_or_create(OWNER_CHAT)
-            assert resumed is True
-            assert started_modes == [("", "")]
-            assert manager._session_map.mapped_sid(OWNER_CHAT) == "cloud-sid"
-            assert manager._session_map.get_kas_memory(OWNER_CHAT) == ""
-            manager.release(OWNER_CHAT)
-        finally:
-            await manager.close_all()
-
     @pytest.mark.asyncio
     async def test_a_remote_workspace_with_a_local_engine_can_recall(self, monkeypatch):
         from kiro_crew.coder.session_launch import SessionEnvironmentChoices
@@ -1144,18 +1099,16 @@ class TestLoadFallbackUsesTheNewSessionMode:
 
 class TestNativeMemoryInitialization:
     @pytest.mark.parametrize(
-        "backend,cloud",
-        [(ACP_BACKEND_KAS, False), (ACP_BACKEND_KAS, True), (ACP_BACKEND_CODEX, False)],
+        "backend",
+        [ACP_BACKEND_KAS, ACP_BACKEND_CODEX],
     )
     @pytest.mark.asyncio
     async def test_safe_defaults_are_local_kas_only_and_preserve_other_settings(
-        self, monkeypatch, tmp_path, backend, cloud
+        self, monkeypatch, tmp_path, backend
     ):
         from kiro_crew.acp.runtime import AcpRuntime
 
         runtime = AcpRuntime(work_dir=str(tmp_path), acp_backend=backend)
-        if cloud:
-            runtime.set_cloud_sandbox()
         capabilities = {"_meta": {"kiro": {"settings": {"toolSearch": {"enabled": False}}}}}
         original = copy.deepcopy(capabilities)
         send = AsyncMock(return_value={})
@@ -1167,7 +1120,7 @@ class TestNativeMemoryInitialization:
         settings = send.await_args.args[1]["clientCapabilities"]["_meta"]["kiro"]["settings"]
         assert settings["toolSearch"] == {"enabled": False}
         assert capabilities == original
-        if backend == ACP_BACKEND_KAS and not cloud:
+        if backend == ACP_BACKEND_KAS:
             assert settings["memory"] == {"mode": "disabled", "reflection": False}
         else:
             assert "memory" not in settings

@@ -13,6 +13,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from kiro_crew.dashboard.chat_folder_order import next_folder_order
 from kiro_crew.dashboard.chat_folders_icons import _is_single_emoji, _is_valid_folder_color
 from kiro_crew.dashboard.chat_folders_paths import (
     _folder_project_overlap_denied,
+    _resolve_project_dir,
     _validate_project_dir,
     _validate_steering_dirs,
 )
@@ -42,6 +44,7 @@ from kiro_crew.executors import discovery_executor
 from kiro_crew.instances.crew_ref import clean_crew_ref
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
+from kiro_crew.search_folder_scope import FolderScope
 from kiro_crew.sel import sel
 from kiro_crew.slack.features import folder_project_dir
 
@@ -202,16 +205,42 @@ def chat_folder_subtree_ids(state: DashboardState, folder_id: str) -> frozenset[
 
 
 def live_slot_names_in_folders(state: DashboardState, folder_ids: frozenset[str]) -> set[str]:
-    """Names of the open chat slots filed in any of *folder_ids*.
+    """Names of the open chat slots filed in any of *folder_ids*, and their linked sessions.
+
+    A slot whose turns run on a linked session (a scheduled job's ``cron-<id>``
+    tab runs on ``cron:<id>``) saves under that key, so it is listed too.
 
     Reads the live slot table, so it runs on the event loop that mutates it.
     """
     slots = getattr(state, "_slots", None)
     if not folder_ids or not isinstance(slots, dict):
         return set()
-    return {
-        str(name) for name, slot in list(slots.items()) if _slot_home_folder_id(slot) in folder_ids
-    }
+    names: set[str] = set()
+    for name, slot in list(slots.items()):
+        if _slot_home_folder_id(slot) in folder_ids:
+            names.add(str(name))
+            if linked := getattr(slot, "linked_session_key", ""):
+                names.add(linked)
+    return names
+
+
+def folder_search_scope(
+    state: DashboardState, folder_id: str, names_of: Callable[[Any], Iterable[str]]
+) -> FolderScope:
+    """The scope of a session search asked for *folder_id*: it and every folder under it.
+
+    An open tab is judged by the folder it is filed in now, which reaches its
+    transcript only on the tab's next save; *names_of* gives every transcript key
+    and stem a tab could be reading. An unknown folder gives an empty scope, which
+    matches nothing. Reads the live slot table, so it runs on the event loop that
+    mutates it.
+    """
+    return FolderScope.with_open_tabs(
+        chat_folder_subtree_ids(state, folder_id),
+        list(state._slots.values()),
+        names_of,
+        _slot_home_folder_id,
+    )
 
 
 def archived_session_names_in_folders(
@@ -576,6 +605,7 @@ async def create_folder_record(
     steering_dirs: list[str] | None = None,
     unique_project_dir: bool = False,
     require_resolved_project_dir: bool = False,
+    project_dir_resolved: bool = False,
     refuse_duplicate_name: bool = False,
     home_slot: Any = None,
     created_by_session: str = "",
@@ -610,6 +640,10 @@ async def create_folder_record(
     ``require_resolved_project_dir`` refuses a ``project_dir`` that resolves
     elsewhere than named (``folder_project_dir_moved``): for the scaffold, a moved
     resolution means a component was swapped (often for a symlink) after its scan.
+    It implies ``project_dir_resolved``, which marks a ``project_dir`` the gateway
+    resolved itself or stored earlier: it is checked again without the Windows
+    network-share refusal a typed or sent value gets (a mapped drive resolves to
+    its share).
 
     ``home_slot`` (see :func:`caller_home_slot`) lets a non-person principal nest
     under the folder its own session is filed in; its ``folder_id`` is read under
@@ -642,7 +676,9 @@ async def create_folder_record(
     # Off-loop: realpath + isdir + the sensitive-path scan touch the filesystem,
     # and the scaffold calls this once per folder in a loop, so a slow or
     # network-mounted directory would otherwise stall every other request.
-    project_dir, err = await asyncio.to_thread(_validate_project_dir, requested_dir)
+    resolved = require_resolved_project_dir or project_dir_resolved
+    validate = _resolve_project_dir if resolved else _validate_project_dir
+    project_dir, err = await asyncio.to_thread(validate, requested_dir)
     if err:
         raise FolderCreateError(err)
     if require_resolved_project_dir and project_dir != requested_dir:

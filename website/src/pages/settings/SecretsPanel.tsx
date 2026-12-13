@@ -487,11 +487,13 @@ function ItemForm({
             name="rotateBy"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{i18nT('settings.secrets.rotate_by_label')}</FormLabel>
+                <div className="flex items-center gap-1.5">
+                  <FormLabel>{i18nT('settings.secrets.rotate_by_label')}</FormLabel>
+                  <InfoTip text={i18nT('settings.secrets.rotate_by_hint')} placement="top" />
+                </div>
                 <FormControl>
                   <Input {...field} type="date" className="w-full font-mono" />
                 </FormControl>
-                <p className="text-[12.5px] text-muted">{i18nT('settings.secrets.rotate_by_hint')}</p>
                 <RotateByNote name={name} rotateBy={values.rotateBy || undefined} preview />
               </FormItem>
             )}
@@ -943,27 +945,22 @@ function ItemPane({
           </FieldRow>
           {pub && (
             <>
-              {pub.urls.length === 0 ? (
-                <FieldRow label={i18nT('settings.secrets.websites_label')}>
-                  <span className="text-muted">{i18nT('settings.secrets.websites_none')}</span>
+              {/* No row at all for a login with no websites: the gap says it. */}
+              {pub.urls.map((href, i) => (
+                <FieldRow
+                  key={href}
+                  label={i === 0 ? i18nT('settings.secrets.websites_label') : undefined}
+                  mono
+                  actions={
+                    <IconButton aria-label={i18nT('settings.secrets.open_website', { href })} onClick={() => window.open(href, '_blank', 'noopener,noreferrer')}>
+                      <ExternalLink className="lucide-inline" aria-hidden />
+                    </IconButton>
+                  }
+                >
+                  <Globe className="lucide-inline shrink-0 text-muted" aria-hidden />
+                  <span className="truncate text-[13px]">{href}</span>
                 </FieldRow>
-              ) : (
-                pub.urls.map((href, i) => (
-                  <FieldRow
-                    key={href}
-                    label={i === 0 ? i18nT('settings.secrets.websites_label') : undefined}
-                    mono
-                    actions={
-                      <IconButton aria-label={i18nT('settings.secrets.open_website', { href })} onClick={() => window.open(href, '_blank', 'noopener,noreferrer')}>
-                        <ExternalLink className="lucide-inline" aria-hidden />
-                      </IconButton>
-                    }
-                  >
-                    <Globe className="lucide-inline shrink-0 text-muted" aria-hidden />
-                    <span className="truncate text-[13px]">{href}</span>
-                  </FieldRow>
-                ))
-              )}
+              ))}
             </>
           )}
           </FieldRows>

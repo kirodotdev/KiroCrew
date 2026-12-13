@@ -67,7 +67,8 @@ def propose_hook(name: str, args: dict[str, Any]) -> str:
     )
     if not session:
         return refusal
-    body = {k: args[k] for k in ("name", "does", "matcher", "command", "reason") if k in args}
+    keys = ("name", "does", "matcher", "command", "block_message", "reason")
+    body = {k: args[k] for k in keys if k in args}
     result = mcp_core._post(REQUEST_HOOK_PATH, body, session_key=session)
     if not isinstance(result, dict):
         return "Error: unexpected gateway answer"

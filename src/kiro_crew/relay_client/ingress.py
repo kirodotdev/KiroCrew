@@ -221,6 +221,14 @@ class CrewIngress(Protocol):
 
     async def open_websocket(self, request: RelayedWebSocket) -> IngressWebSocket: ...
 
+    async def probe(self, timeout: float) -> Optional[str]:
+        """Why no hand-off can work now, or ``None`` when one could.
+
+        Checks the hand-off is bound and the web server accepts a connection
+        within *timeout* seconds.
+        """
+        ...
+
     async def aclose(self) -> None: ...
 
 
@@ -375,6 +383,8 @@ class LoopbackIngress:
         if not 0 < port < 65536:
             raise ValueError(f"not a TCP port: {port!r}")
         bracketed = f"[{host}]" if ":" in host else host
+        self._host = host
+        self._port = port
         self._base = f"http://{bracketed}:{port}"
         # The hand-off dials the address the gateway bound, but names the canonical
         # loopback host of its family: the gateway's Host check allows 127.0.0.1 and
@@ -561,6 +571,24 @@ class LoopbackIngress:
         except _HANDOFF_FAILURES as exc:
             raise IngressUnreachable(_unreachable(exc)) from exc
         return _LoopbackWebSocket(ws)
+
+    async def probe(self, timeout: float) -> Optional[str]:
+        if not self._gateway.enabled:
+            return "the dashboard's relay ingress is off"
+        if self._gateway.binding is None:
+            return "no host connection is bound to the hand-off"
+        try:
+            _reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(self._host, self._port), timeout=timeout
+            )
+        except (OSError, asyncio.TimeoutError) as exc:
+            return f"the Crew's web server did not accept a connection ({type(exc).__name__})"
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+        return None
 
     async def aclose(self) -> None:
         if self._session is not None and not self._session.closed:

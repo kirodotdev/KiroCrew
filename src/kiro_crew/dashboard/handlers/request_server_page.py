@@ -22,6 +22,7 @@ from aiohttp import web
 
 from kiro_crew.change_card_mcp_server import (
     ACTION_ADD,
+    ACTION_CHANGE,
     ACTIONS,
     KIND_MCP_SERVER,
     OPTION_USE_NOW,
@@ -93,6 +94,63 @@ def server_state(name: str, params: dict[str, Any] | None = None) -> dict[str, A
         "disabled": mcp_entry_is_muted(stored),
         **sharing,
     }
+
+
+def missing_command(entry: Any, *, server: str | None = None) -> str:
+    """The command of stdio *entry* when the spec rebuild would drop it as not found, else ``""``.
+
+    Judged by ``emit_mcp_entry`` with gatewayd's resolver, as card comparisons
+    judge it (``mcp_gateway.launch_resolve``). A remote or malformed entry is
+    not judged. Blocking: filesystem stats.
+    """
+    if not isinstance(entry, dict) or entry.get("url"):
+        return ""
+    command, env = entry.get("command"), entry.get("env")
+    if not isinstance(command, str) or not command.strip():
+        return ""
+    if env is not None and not (
+        isinstance(env, dict) and all(isinstance(v, str) for v in env.values())
+    ):
+        return ""
+    from kiro_crew.agent import emit_mcp_entry
+    from kiro_crew.mcp_gateway.rewriter_launch import _resolve_target_command
+
+    # Stripped as the store saves it (``mcp_custom._clean_spec``), which is what the
+    # rebuild then resolves.
+    command = command.strip()
+    emitted, _ = emit_mcp_entry(
+        {**entry, "command": command},
+        lambda cmd, spec_env: (_resolve_target_command(cmd, spec_env or {}, None), ""),
+        server=server,
+    )
+    return command if emitted is None else ""
+
+
+def _new_missing_command(action: str, name: Any, entry: Any) -> str:
+    """:func:`missing_command` for a request's entry, when it brings that command in.
+
+    An add always does. A change is judged on the spec it would store, so a kept
+    (redacted) ``env.PATH`` counts as the stored value, and only when its command
+    differs from the stored one, so a server whose program is missing can still
+    have its other fields changed. A change the store would refuse is left to the
+    card's own refusal. Blocking.
+    """
+    server = name if isinstance(name, str) else None
+    if action == ACTION_ADD or server is None:
+        return missing_command(entry, server=server)
+    from kiro_crew.dashboard.handlers.mcp import _get_kirocrew_entry
+    from kiro_crew.dashboard.handlers.mcp_custom import _build_update_spec
+    from kiro_crew.mcp_provenance import MARKER_KEY
+
+    stored = _get_kirocrew_entry(server)
+    if not isinstance(stored, dict):
+        return missing_command(entry, server=server)
+    # The entry the card itself previews against (``server_state``).
+    stored = {k: v for k, v in stored.items() if k not in ("disabled", MARKER_KEY)}
+    after, _refusal = _build_update_spec(entry, stored)
+    missing = missing_command(after, server=server) if after is not None else ""
+    before = stored.get("command")
+    return "" if isinstance(before, str) and before.strip() == missing else missing
 
 
 def _has_other_declaration(name: str) -> bool:
@@ -271,6 +329,24 @@ async def request_page_change(
     for key in ("entry", PARAM_USES_CHAT_FOLDER, PARAM_TARGET):
         if key in body:
             params[key] = body[key]
+    # A project-target entry goes to the chat folder's own MCP file and starts from that
+    # folder; the Crew-store rebuild never resolves it, so it is not checked here.
+    if (
+        action in (ACTION_ADD, ACTION_CHANGE)
+        and "entry" in body
+        and body.get(PARAM_TARGET) != TARGET_PROJECT
+    ):
+        missing = await asyncio.to_thread(
+            _new_missing_command, action, body.get("server"), body["entry"]
+        )
+        if missing:
+            _audit(sk, operation, "denied", "command_not_found")
+            return _deny(
+                400,
+                "command_not_found",
+                f"`{missing[:200]}` is not on this computer, so this server cannot start. "
+                "Install it, then ask again.",
+            )
     if body.get(PARAM_TARGET) == TARGET_PROJECT and action == ACTION_ADD:
         place = await asyncio.to_thread(project_place, request.app["state"], sk)
         if isinstance(place, str):

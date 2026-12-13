@@ -78,6 +78,10 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedUnattended = app?.unattendedGrant?.staged === true
   // And one that added `permissions.slack` (its own messages in configured channels).
   const stagedSlack = app?.slackGrant?.staged === true
+  // And one that added `permissions.pods` (a pinned pod's API and its sign-in link).
+  const stagedPods = app?.podsGrant?.staged === true
+  // And one that added `permissions.pullRequests` (reads of a pull request and its checks).
+  const stagedPullRequests = app?.pullRequestsGrant?.staged === true
   const stagedUserSessionReach = app?.userSessionReachGrant?.staged || []
   const stagedDesktopCapabilities = knownDesktopCapabilities(app?.desktopCapabilitiesGrant?.staged)
   // Framed sites (`ui.frameSources`) an update or an edit added wait the same way.
@@ -92,6 +96,7 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedConnectionCalls = (app?.connectionCallsGrant?.staged || []).filter(e => connectionCallSelectable(app?.connectionCallsGrant, e))
   // gh commands an install did not approve, or an update added.
   const stagedGithubCli = app?.githubCliGrant?.staged || []
+  const stagedCrewApi = app?.crewApiGrant?.staged || []
   // AWS CLI operations an update added, or that a set stored before the key holds back.
   const stagedAwsCli = app?.awsCliGrant?.staged || []
   // Workflows an install did not approve, or an update added.
@@ -103,8 +108,8 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedBrowser = knownBrowserVerbs(app?.browserGrant?.staged)
   // Agent tools an install or update holds back; the ones the owner turned off are not here.
   const stagedAgentTools = app?.agentToolsGrant?.staged || []
-  const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedConnectionCalls.length + stagedGithubCli.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
-  const stagedFlag = stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers || stagedUnattended || stagedSlack
+  const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedConnectionCalls.length + stagedGithubCli.length + stagedCrewApi.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
+  const stagedFlag = stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers || stagedUnattended || stagedSlack || stagedPods || stagedPullRequests
   const hasStagedGrants = stagedCount > 0 || stagedFlag
   // Only Kiro operations wait, and none was ever approved: this is the first approval
   // (an install approves none), not an update asking for more.
@@ -125,7 +130,7 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   return {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
-    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval,
+    stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods, stagedPullRequests,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedConnectionCalls, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval,
   }
 }

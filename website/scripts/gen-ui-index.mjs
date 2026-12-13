@@ -89,15 +89,20 @@ import {
   collectRouteTable,
   collectNavItemPaths,
   collectTabPanels,
+  drawingEdges,
   GUIDE_CAUTION_IDS,
   GUIDE_DENY_IDS,
   makeRouteLabel,
   mergeLocationAreas,
   parseSource,
+  resolveReexports,
   resolveSiteLabel,
   scanCandidates,
   scanImports,
   scanMarkerSource,
+  shownOnArrival,
+  trustRootFileSet,
+  serializeGuideIndex,
   serializeGuidePlans,
   serializeIndex,
   SHELL_SURFACE,
@@ -111,6 +116,7 @@ const REPO = path.resolve(ROOT, '..')
 const SRC = path.join(ROOT, 'src')
 const OUT = path.join(REPO, 'src/kiro_crew/docs/ui-index.generated.json')
 const PLANS_OUT = path.join(SRC, 'uiLocations/guidePlans.gen.ts')
+const GUIDE_INDEX_OUT = path.join(SRC, 'uiLocations/guideIndex.gen.ts')
 
 const args = process.argv.slice(2)
 const CHECK = args.includes('--check')
@@ -437,6 +443,7 @@ const autoDigest = createHash('sha256')
   .update(`${committedDigest}\0auto\0${JSON.stringify(autoPlan.candidates.map(({ page, pages, tab, key, kind, siteId, primitive, spread, danger, inContainer, trustRoot }) => [page, pages ?? null, tab, key, kind, siteId, primitive, spread, danger, inContainer, trustRoot]))}\0`)
   .digest('hex')
 const planBytes = serializeGuidePlans(built.index)
+const guideIndexBytes = serializeGuideIndex(built.index)
 const guidable = built.index.locations.filter((l) => l.guide_plan).length
 const counts = built.stats.counts
 const tiers = built.stats.tiers
@@ -476,7 +483,7 @@ if (REPORT_PATH) writeReport(REPORT_PATH)
 
 if (CHECK) {
   const stale = []
-  for (const [file, want] of [[OUT, bytes], [PLANS_OUT, planBytes]]) {
+  for (const [file, want] of [[OUT, bytes], [PLANS_OUT, planBytes], [GUIDE_INDEX_OUT, guideIndexBytes]]) {
     const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8') : null
     if (current !== want) stale.push({ file: path.relative(REPO, file), missing: current === null })
   }
@@ -496,7 +503,8 @@ if (CHECK) {
 } else {
   fs.writeFileSync(OUT, bytes)
   fs.writeFileSync(PLANS_OUT, planBytes)
-  console.log(`gen-ui-index: wrote ${path.relative(REPO, OUT)} and ${path.relative(REPO, PLANS_OUT)} — ${summary}`)
+  fs.writeFileSync(GUIDE_INDEX_OUT, guideIndexBytes)
+  console.log(`gen-ui-index: wrote ${path.relative(REPO, OUT)}, ${path.relative(REPO, PLANS_OUT)} and ${path.relative(REPO, GUIDE_INDEX_OUT)} — ${summary}`)
 }
 // Last, so a failing --check never leaves a fresh auto tier behind (its
 // base_input_digest would not match the shipped index anyway). Under
@@ -617,10 +625,15 @@ function planAutoCandidates(index) {
     const out = []
     for (const e of s.edges) {
       const to = resolveSpec(f, e.spec)
-      if (to && to !== f) out.push({ to, binds: e.binds, imported: e.imported ?? {} })
+      if (to && to !== f) out.push({ to, binds: e.binds, imported: e.imported ?? {}, ...(e.reexport !== undefined && { reexport: e.reexport }) })
     }
     graph.set(f, out)
   }
+  // What each file draws: every barrel followed by name (a page that imports
+  // one tab from `./overview` does not draw the others it lists), and only
+  // the imports that can draw (drawingEdges). `graph` keeps the edges as
+  // written, for the audited-primitive check.
+  const drawGraph = drawingEdges(resolveReexports(graph, { keepFrom: (f) => f.startsWith('src/apps/') }))
   const APP = 'src/App.tsx'
   const MAIN = 'src/main.tsx'
   const routeSpans = collectRouteElementSpans(sources.get(APP).sf)
@@ -629,7 +642,7 @@ function planAutoCandidates(index) {
 
   // The files each route's element renders, for makeRouteLabel's twin rule.
   const routeFiles = new Map()
-  for (const e of graph.get(APP)) {
+  for (const e of drawGraph.get(APP)) {
     for (const r of e.binds.flatMap((b) => [...(appUses.get(b) ?? [])])) {
       if (!r.startsWith('route:')) continue
       const p = r.slice('route:'.length)
@@ -656,7 +669,7 @@ function planAutoCandidates(index) {
     }
     if (tabs.size === 0) continue
     const roots = new Set()
-    for (const e of graph.get(APP)) {
+    for (const e of drawGraph.get(APP)) {
       for (const r of e.binds.flatMap((b) => [...(appUses.get(b) ?? [])])) {
         if (r.startsWith('route:') && routeLabel(r.slice(6)) === p.id) roots.add(e.to)
       }
@@ -667,14 +680,27 @@ function planAutoCandidates(index) {
       tabHosts.set(root, { page: p.id, tabs, spans, uses: classifyUses(sources.get(root).sf, namesOf(root), spans) })
     }
   }
-  const { byFile, owners, tabFiles } = buildPageMap({
-    graph, appRel: APP, mainRel: MAIN, appUses, routeLabel, tabHosts,
+  const { byFile, owners, starts, placeOn } = buildPageMap({
+    graph: drawGraph, appRel: APP, mainRel: MAIN, appUses, routeLabel, tabHosts,
     isAppFile: (f) => f.startsWith('src/apps/'),
   })
 
+  // Whether a file is on screen when its page (or the shell) opens: not only
+  // inside content that opens later (a closed container, a keyed panel map).
+  const shown = shownOnArrival({ graph: drawGraph, starts, blocked: new Set([APP, MAIN]), sfOf: (f) => sources.get(f)?.sf })
+  // The parent a page gives a file, and whether a guide may walk there: the
+  // page itself or its one proven tab, and drawn on arrival there.
+  const parentOn = (f, page) => {
+    const at = placeOn(f, page)
+    return { parent: at === '*' || at === null ? page : at, proven: at !== null && shown(f, page) }
+  }
   // Files a tab of the agent's own ceiling draws (Security, Computer Use,
-  // Secrets), through that tab's panel, whoever else draws them too.
-  const trustRootFiles = new Set(TRUST_ROOT_PARENTS.flatMap((t) => [...(tabFiles.get(t) ?? [])]))
+  // Secrets), through that tab's panel, whoever else draws them too. From
+  // the full import graph: a narrowed edge must never lose a deny.
+  const trustRootFiles = trustRootFileSet({
+    graph, appRel: APP, mainRel: MAIN, appUses, routeLabel, tabHosts,
+    isAppFile: (f) => f.startsWith('src/apps/'),
+  })
   const stats = { mapped: 0, withTab: 0, shell: 0, shared: 0, nonPage: 0, unreached: 0, sharedFiles: new Map() }
   const candidates = []
   for (const [f, s] of [...sources].sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -688,7 +714,7 @@ function planAutoCandidates(index) {
       if (!m && o?.has(SHELL_SURFACE) && pages.length === 0) {
         // Drawn only by the app shell (the rail, the top bar): on every page.
         stats.shell++
-        candidates.push({ page: SHELL_SURFACE, tab: null, key: c.keys[0], kind: candidateKind(c), rel: f, ...siteFacts(f, c) })
+        candidates.push({ page: SHELL_SURFACE, tab: null, key: c.keys[0], kind: candidateKind(c), rel: f, ...siteFacts(f, c, shown(f, SHELL_SURFACE)) })
         continue
       }
       if (!m && (pages.length > 1 || (pages.length === 1 && o.has(SHELL_SURFACE)))) {
@@ -697,14 +723,20 @@ function planAutoCandidates(index) {
         // page's to decide (the only one visible there).
         stats.shared++
         stats.sharedFiles.set(f, (stats.sharedFiles.get(f) ?? 0) + 1)
-        const under = o.has(SHELL_SURFACE) ? [...pages, SHELL_SURFACE] : pages
-        candidates.push({ page: null, pages: under, tab: null, key: c.keys[0], kind: candidateKind(c), rel: f, ...siteFacts(f, c) })
+        // Under each page's one proven tab; a page that cannot prove where it
+        // shows the file still lists it, but then no guide walks there.
+        const on = pages.map((p) => parentOn(f, p))
+        const under = [...on.map((x) => x.parent), ...(o.has(SHELL_SURFACE) ? [SHELL_SURFACE] : [])]
+        const proven = on.every((x) => x.proven) && (!o.has(SHELL_SURFACE) || shown(f, SHELL_SURFACE))
+        candidates.push({ page: null, pages: under, tab: null, key: c.keys[0], kind: candidateKind(c), rel: f, ...siteFacts(f, c, proven) })
         continue
       }
       if (!m && pages.length === 1) {
         // One indexed page plus an app or an unindexed route: that page.
         stats.mapped++
-        candidates.push({ page: pages[0], tab: null, key: c.keys[0], kind: candidateKind(c), rel: f, ...siteFacts(f, c) })
+        const on = parentOn(f, pages[0])
+        const tab = on.parent === pages[0] ? null : on.parent
+        candidates.push({ page: pages[0], tab, key: c.keys[0], kind: candidateKind(c), rel: f, ...siteFacts(f, c, on.proven) })
         continue
       }
       if (!m) {
@@ -713,28 +745,35 @@ function planAutoCandidates(index) {
         continue
       }
       let tab = m.tab
+      // No tab and not on the bare page: two tabs draw it, so no one place.
+      let proven = shown(f, m.page) && (tab !== null || placeOn(f, m.page) !== null)
       const host = tabHosts.get(f)
       if (host && host.page === m.page) {
         const span = host.spans.find((sp) => c.pos >= sp.start && c.pos < sp.end)
         tab = span ? host.tabs.get(span.key) : null
+        proven = true
       }
       stats.mapped++
       if (tab) stats.withTab++
-      candidates.push({ page: m.page, tab, key: c.keys[0], kind: candidateKind(c), rel: f, ...siteFacts(f, c) })
+      candidates.push({ page: m.page, tab, key: c.keys[0], kind: candidateKind(c), rel: f, ...siteFacts(f, c, proven) })
     }
   }
   // Every candidate's render-site id, from the one shared function.
   autoSiteIds(candidates).forEach((id, i) => { candidates[i].siteId = id })
   return { candidates, stats, owners }
 
-  /** What the policy and the marker step need of one candidate's site. */
-  function siteFacts(f, c) {
+  /**
+   * What the policy and the marker step need of one candidate's site. A site
+   * whose place is not proven (`proven` false) counts as in a closed
+   * container: found by search, never walked to.
+   */
+  function siteFacts(f, c, proven) {
     // An audited primitive is that tag imported from its own module under its own name.
     const home = Object.hasOwn(AUDITED_PRIMITIVES, c.tag) ? AUDITED_PRIMITIVES[c.tag] : null
     const primitive = home && graph.get(f).some((e) => e.to === home && e.imported?.[c.tag] === c.tag) ? c.tag : null
     return {
       line: c.line, pos: c.pos, tagEnd: c.tagEnd, openEnd: c.openEnd, tag: c.tag,
-      spread: c.spread, danger: c.danger, inContainer: c.inContainer, primitive,
+      spread: c.spread, danger: c.danger, inContainer: c.inContainer || !proven, primitive,
       trustRoot: trustRootFiles.has(f),
     }
   }

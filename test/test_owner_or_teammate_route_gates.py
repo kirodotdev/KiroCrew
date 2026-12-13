@@ -316,6 +316,7 @@ FOLLOWUP_ACTIONS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/lessons"),
         ("DELETE", "/api/lessons"),
         ("PATCH", "/api/lessons"),
+        ("PUT", "/api/lessons/trigger"),
         # cron reads and folders
         ("GET", "/api/crons"),
         ("GET", "/api/crons/history"),
@@ -371,6 +372,7 @@ FOLLOWUP_OWNER_DATA: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/api/hooks"),
         ("GET", "/api/webhooks"),
         ("GET", "/api/security/denied-commands"),
+        ("GET", "/api/security/soft-confirm"),
         ("GET", "/api/security/tool-grants"),
         ("GET", "/api/security/posture"),
         ("GET", "/api/governance/policy"),
@@ -600,6 +602,7 @@ async def test_a_strict_path_cookie_caller_must_be_the_owner(local_only: bool) -
 NAMED_ROUTES: frozenset[tuple[str, str]] = frozenset(
     {
         ("PUT", "/api/notifications/channels/settings"),
+        ("PUT", "/api/notifications/dnd"),
         ("POST", "/api/upload"),
         ("POST", "/api/stt/prepare"),
         ("POST", "/api/stt/prewarm"),

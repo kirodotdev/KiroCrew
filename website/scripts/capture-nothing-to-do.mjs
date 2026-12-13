@@ -234,10 +234,9 @@ async function crewmateShot(name, rows) {
   }
   await stubDashboardApi(page, { theme: 'dark', extra, localStorageEntries: { 'mc-lang': 'en' } })
   await page.goto(`${base}/members?member=radar`, { waitUntil: 'domcontentloaded' })
-  await page.getByTestId('member-roster').waitFor({ state: 'visible', timeout: 30000 })
-  // Dispatched on the node: the roster row animates on mount, so Playwright's
-  // stability wait can outlast the timeout while the React onClick is fine.
-  await page.locator('#main-content li button', { hasText: 'radar' }).first().evaluate(el => el.click())
+  // `?member=radar` opens radar's thread itself, and an open thread folds the
+  // roster column into the header's switcher, so there is no roster row to wait
+  // for or click here.
   // Text presence, not Playwright visibility: the crewmate bubble fades in on
   // mount and the visibility wait can outlast the timeout on the fade.
   await page.waitForFunction(() => document.body.innerText.includes('Both PRs are green'), null, { timeout: 20000 })

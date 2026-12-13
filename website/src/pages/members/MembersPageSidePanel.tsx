@@ -43,7 +43,9 @@ import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { AnimatePresence, motion } from 'framer-motion'
 import { isSidePanelHidden, shouldMountSidePanel, sidePanelDockMotion } from '../chat/sidePanelMount'
-import SidePanel, { SIDE_PANEL_MIN_W, type SidePanelLeadingTab, type SidePanelWithholdable } from '../chat/SidePanel'
+import { BOTS_SIDE_PANEL_WIDTH_KEY } from '../chat/sidePanelWidth'
+import type { SidePanelLeadingTab, SidePanelWithholdable } from '../chat/SidePanel'
+import SidePanel, { SIDE_PANEL_MIN_W } from '../chat/LazySidePanel'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { useAnyLiveAppTab, usePanelTabs, type ViewKind } from '../../hooks/usePanelTabs'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -796,6 +798,10 @@ export function MembersPageSidePanel({
     // its last good key through a refusal, and that key now belongs to
     // another session, whose remembered size a drag here must not take.
     persistSlot: confirmedSlot,
+    // The width, though, is the page's own, whatever thread the bot is on: a
+    // wake or a check-in starts a new thread, and a drag in a Sessions chat
+    // must not resize this panel.
+    widthKey: BOTS_SIDE_PANEL_WIDTH_KEY,
     hiddenViews,
     viewTitles,
     browserFollowKeys,

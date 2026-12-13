@@ -17,6 +17,10 @@ import { NavigationLeaveGuardProvider, useMayLeaveForNavigation } from '../compo
 import { api } from '../api/client'
 import { MobileRosterBarContext } from '../components/MobileNavRailContext'
 import MembersPage from '../pages/members/MembersPage'
+// Loaded up front: the page draws its side panel through LazySidePanel, and a
+// chunk already in the module graph resolves at once, so no test waits on a
+// cold transform of it.
+import '../pages/chat/SidePanel'
 
 /** The page's own memory key (mirrors `LAST_MEMBER_KEY` in useMembersPageNavigation.ts). */
 export const LAST_MEMBER_KEY = 'mc-members-last-member'

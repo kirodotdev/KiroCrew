@@ -14,7 +14,7 @@ from conftest_guards import per_test_guard
 #: Module -> the dicts and ordered maps it fills from a test's own data home, session ids and
 #: slots. Each is a memo or a bounded note: dropping it costs a re-read, never an answer.
 _MAPS = {
-    "kiro_crew.crew_log.eager": ("_published",),
+    "kiro_crew.crew_log.eager": ("_published", "_session_published"),
     "kiro_crew.crew_log.projection_readers": ("_NEWEST_UNITS", "_WORKERS_REVISIONS"),
     "kiro_crew.crew_log.projection_session_memo": ("_session_memos",),
     "kiro_crew.crew_log.projection_slot_memo": ("_oversize_slot_cells", "_slot_memos"),

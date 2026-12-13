@@ -173,7 +173,8 @@ def vault_identity(machine: object = engine_sign_in.CONFIGURED) -> str:
     through: :func:`engine_sign_in.engine_sign_in`'s ``identity``. A stored sign-in
     gives the vault identity fingerprint; on a workload-identity host it is the
     workload's own key, and the vault is not read. A pod with no sign-in of its own
-    uses its host socket's key (``pod_host_sign_in.catalog_identity``).
+    uses the host account its last lend named, ``""`` before one
+    (``pod_host_sign_in.catalog_identity``).
 
     In KAS machine mode (``agent_sdk/kas_machine.py``) the rows are keyed by the token
     file, first, as the spawn gives machine mode precedence on any host. The

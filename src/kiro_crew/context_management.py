@@ -164,6 +164,18 @@ def apply_completion_keep(text: str, mode: str, max_chars: int) -> str:
     return text[:max_chars]
 
 
+#: Follows the kept text of a run that keeps no transcript when the keep cut it.
+KEPT_ANSWER_CUT_NOTE = (
+    "[This answer was cut to the completion keep. This run keeps no transcript, "
+    "so the rest cannot be read.]"
+)
+
+
+def kept_answer(result: str, *, truncated: bool) -> str:
+    """*result* as a run with no ``result.txt`` delivers it: named cut when the keep cut it."""
+    return f"{result}\n\n{KEPT_ANSWER_CUT_NOTE}" if truncated and result else result
+
+
 def summarize_result(result: str, result_path: str, words: int = RESULT_SUMMARY_WORDS) -> str:
     """Build a completion-event body that points at the full transcript on disk.
 

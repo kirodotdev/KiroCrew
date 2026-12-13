@@ -162,6 +162,8 @@ class TestWidenedPermissions:
             "members",
             "unattended",
             "slack",
+            "pods",
+            "pullRequests",
         ],
     )
     def test_a_trust_prompt_switch_turned_on_is_a_widening(self, grant):
@@ -954,6 +956,7 @@ class TestUpdateNotifyHandOff:
         return {
             "name": name,
             "installed": True,
+            "enabled": True,
             "updateAvailable": True,
             "lifecycle": "gateway",
             "version": "1.1.0",

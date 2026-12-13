@@ -860,6 +860,8 @@ class Permissions:
     #: family: an install approves them, an update that adds one waits for the owner.
     #: Shown at the trust prompt.
     githubCli: list[str] = field(default_factory=list)  # noqa: N815
+    #: The Crew API scopes of the App's installed grant (``apps/crew_api_grant.py``); staged.
+    crewApi: list[str] = field(default_factory=list)  # noqa: N815
     #: The AWS CLI operations ``ctx.aws_cli`` may run (``apps/aws_cli_sdk.py``), each
     #: ``"<service> <operation>"`` from the frozen table in ``apps/aws_cli_operations.py``:
     #: the gateway's chokepoint, a window on a staging directory the gateway cut, and paid
@@ -889,6 +891,14 @@ class Permissions:
     #: A staged grant family (``apps/slack_grant.py``): shown at
     #: the trust prompt, held on an update that adds it, read on every call.
     slack: bool = False
+    #: May read a running pod's API, and mint the pod's sign-in token for the owner's own
+    #: request, each only for a pod pinned to the checkout it names, through ``ctx.pods``
+    #: (``apps/pods_sdk.py``). A staged grant family (``apps/pods_grant.py``): shown at
+    #: the trust prompt, held on an update that adds it, read on every call.
+    pods: bool = False
+    #: May read a pull request and its checks through ``ctx.source`` (``apps/source_sdk.py``).
+    #: A staged grant family like ``pods`` (``apps/pull_requests_grant.py``).
+    pullRequests: bool = False  # noqa: N815
     #: The gateway's own records the app reads or edits, each an entry of the frozen
     #: table in ``apps/host_data_grants.py`` (the deploy profile registry, the artifact
     #: library). An explicit-only staged family; read on every call; shown at the trust
@@ -896,6 +906,12 @@ class Permissions:
     hostData: list[str] = field(default_factory=list)  # noqa: N815
     #: ``hostData`` present but not a list of strings. Not serialized.
     bad_host_data: bool = False
+    #: The harness guarantees the app's runs may require (``ctx.spawn.run(require=)``,
+    #: ``apps/harness_requirements.py``). An explicit-only staged family, shown at the
+    #: trust prompt; an unknown name is kept here and grants nothing.
+    harnessRequirements: list[str] = field(default_factory=list)  # noqa: N815
+    #: ``harnessRequirements`` present but not a list of strings. Not serialized.
+    bad_harness_requirements: bool = False
     # WS cross-app visibility opt-in: app names (or ["*"]) allowed to use
     # slots:app:<this-app> / subagent:app:<this-app> declarations to observe
     # this app's slots and subagents. Empty list = no cross-app visibility.
@@ -961,6 +977,8 @@ class Permissions:
             d["mcpInventory"] = True
         if self.githubCli:
             d["githubCli"] = list(self.githubCli)
+        if self.crewApi:
+            d["crewApi"] = list(self.crewApi)
         if self.awsCli:
             d["awsCli"] = list(self.awsCli)
         if self.workflows:
@@ -971,8 +989,14 @@ class Permissions:
             d["unattended"] = True
         if self.slack:
             d["slack"] = True
+        if self.pods:
+            d["pods"] = True
+        if self.pullRequests:
+            d["pullRequests"] = True
         if self.hostData:
             d["hostData"] = list(self.hostData)
+        if self.harnessRequirements:
+            d["harnessRequirements"] = list(self.harnessRequirements)
         if self.exposeToApps:
             d["exposeToApps"] = self.exposeToApps
         return d
@@ -1006,6 +1030,7 @@ class Permissions:
         from kiro_crew.apps.app_workflows import declared_workflows
         from kiro_crew.apps.browser_sdk import declared_verbs as browser_verbs
         from kiro_crew.apps.chat_launch import parse_chat_launch
+        from kiro_crew.apps.crew_api_grant import declared_scopes as crew_api_scopes
         from kiro_crew.apps.github_cli_commands import declared_commands as github_cli_commands
 
         raw_sites = data.get("browserSites", [])
@@ -1018,6 +1043,8 @@ class Permissions:
         aws_ok = isinstance(raw_aws, list) and all(isinstance(e, str) for e in raw_aws)
         raw_host = data.get("hostData", [])
         host_ok = isinstance(raw_host, list) and all(isinstance(e, str) for e in raw_host)
+        raw_reqs = data.get("harnessRequirements", [])
+        reqs_ok = isinstance(raw_reqs, list) and all(isinstance(e, str) for e in raw_reqs)
         raw_recipes = data.get("browserRecipes", [])
         recipes_ok = isinstance(raw_recipes, list)
         return cls(
@@ -1054,14 +1081,19 @@ class Permissions:
             bots=_bot_scopes(data.get("bots")),
             mcpInventory=data.get("mcpInventory") is True,  # noqa: N815
             githubCli=github_cli_commands(data.get("githubCli")),  # noqa: N815
+            crewApi=crew_api_scopes(data.get("crewApi")),  # noqa: N815
             awsCli=list(raw_aws) if aws_ok else [],  # noqa: N815
             bad_aws_cli=not aws_ok,
             workflows=declared_workflows(data.get("workflows")),
             members=data.get("members") is True,
             unattended=data.get("unattended") is True,
             slack=data.get("slack") is True,
+            pods=data.get("pods") is True,
+            pullRequests=data.get("pullRequests") is True,  # noqa: N815
             hostData=list(raw_host) if host_ok else [],  # noqa: N815
             bad_host_data=not host_ok,
+            harnessRequirements=list(raw_reqs) if reqs_ok else [],  # noqa: N815
+            bad_harness_requirements=not reqs_ok,
             exposeToApps=_granted_list(data.get("exposeToApps")),  # noqa: N815
         )
 

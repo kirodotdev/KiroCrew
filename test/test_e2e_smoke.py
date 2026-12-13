@@ -519,6 +519,63 @@ def test_headless_cli_conductor_until_done(acp_gateway, tmp_path):
     assert result["transcript"].endswith(f"dashboard_{slot['key']}.jsonl")
 
 
+def test_headless_cli_detach_leaves_the_run_to_the_gateway(acp_gateway, tmp_path):
+    """``--detach`` exits 0 once the seed's turn has started, and closes nothing.
+
+    The CLI opens a Trust conductor chat, seeds it and exits with ``status:
+    detached``. After it is gone the chat is still listed, still in Trust, its
+    turn answers, and a later send to it runs another turn: the run is the
+    gateway's, as a dashboard chat is.
+    """
+    import subprocess
+    import sys
+
+    from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+
+    env = dict(
+        os.environ,
+        KIROCREW_HOME=str(acp_gateway.home),
+        KIROCREW_PORT=str(acp_gateway.port),
+        KIROCREW_HEADLESS_POLL_SECS="1",
+    )
+
+    def _rows():
+        rows = _api_get(acp_gateway, "/api/chat/slots?crew=all")
+        return {r["key"]: r for r in (rows.get("slots", []) if isinstance(rows, dict) else rows)}
+
+    before = set(_rows())
+    _await_identity_record(acp_gateway)
+    argv = [sys.executable, "-m", "kiro_crew", "chat", "--headless", "-m", "ping"]
+    argv += ["--mode", "conductor", "--approval-mode", "trust", "--detach", "--json"]
+    done = subprocess.run(
+        argv,
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
+    assert done.returncode == 0, f"{done.stdout[-2000:]}\n{done.stderr[-2000:]}"
+    result = json.loads(done.stdout.strip().splitlines()[-1])
+    assert result["status"] == "detached" and result["exit_code"] == 0 and result["started"]
+    key = result["slot"]
+    assert key not in before and result["mode"] == "conductor"
+    # The CLI is gone; the chat it opened is not.
+    rows = _rows()
+    assert key in rows and rows[key].get("trust") and rows[key].get("crew_mode_agent")
+    _await_assistant_reply(acp_gateway, key)
+    follow_up = {"message": "pong", "slot": key, "agent": rows[key].get("agent", "")}
+    _api_post(acp_gateway, "/api/chat?ws=1", follow_up)
+
+    def _second_answer():
+        msgs = _api_get(acp_gateway, f"/api/chat/slots/{key}").get("messages", [])
+        return sum(1 for m in msgs if m.get("role") == "assistant" and m.get("content")) >= 2
+
+    wait_until(_second_answer, describe=lambda: f"no second answer in {key}")
+    assert key in _rows()
+
+
 def _plant_usage_row(home, cwd, slot: str, credits: float) -> float:
     """Write one billed turn of *credits* for *slot* into the gateway's usage store, now.
 

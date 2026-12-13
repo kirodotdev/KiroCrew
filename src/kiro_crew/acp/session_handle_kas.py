@@ -3,7 +3,7 @@
 Its hooks requests (list, session start, execute), the checkpoint rewind of an
 unanswered prompt, the verbs behind a person's ``/context``, ``/knowledge`` and
 ``/code`` (``kas_command_call``), and its own session-update discriminants (mode,
-session info).
+session info, an observed turn's boundaries).
 
 Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` method: the
 class binds it by name, so it reads and writes the session's own state on the instance,
@@ -91,9 +91,11 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     without it KAS keeps the failed copy and the model reads both. Sends
     nothing (False) when no row was recorded (only the KAS update branch
     records one, so every other harness stops here), when the engine did not
-    announce checkpoints, when a turn is running, or when a later turn started
+    announce checkpoints, when a turn is running, when a later turn started
     on this handle since that prompt, so another prompt's row is never the one
-    rewound. One shot.
+    rewound, or once the engine answered that prompt (text, a tool call, a
+    sub-agent's dispatch or activity, or the turn's end) or its consumer left
+    the turn: ``session_handle_turn`` forgets the row then. One shot.
     """
     row = self._kas_prompt_row
     self._kas_prompt_row = None
@@ -394,6 +396,20 @@ def _handle_kas_update(
         _keep_kas_advertised_commands(self, update)
         return []
     # Any other KAS discriminant falls through to the shared parser.
+    return None
+
+
+def _observed_turn_boundary(self: AcpSessionHandle, msg: JsonRpcMessage) -> tuple[str, str] | None:
+    """This session's own engine turn boundary in *msg*, for an observed turn.
+
+    Only a frame that names THIS session and was routed to it (not fanned out
+    to every co-tenant) counts: a child's or a co-tenant's ``turn_end`` says
+    nothing about the turn being observed here.
+    """
+    if self._runtime.acp_backend == ACP_BACKEND_KAS and not msg.fanout_no_owner:
+        params = msg.params if isinstance(msg.params, dict) else {}
+        if str(params.get("sessionId") or "") == self._session_id:
+            return kas_wire.turn_boundary(params.get("update"))
     return None
 
 

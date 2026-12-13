@@ -17,7 +17,7 @@ from agent_capabilities_helpers import _accepting_kiro_cli  # noqa: F401
 
 from kiro_crew import agent
 from kiro_crew import context as ctx
-from kiro_crew import crewmate_dynamic_capabilities, member_mate_tools
+from kiro_crew import member_mate_tools
 from kiro_crew.context_assembly import member as member_ctx
 from kiro_crew.dashboard import goal_setup, mate_welcome
 
@@ -79,18 +79,13 @@ def test_the_identity_sentence_names_the_tools_only_when_they_are_there() -> Non
 
 
 @pytest.mark.parametrize(
-    ("has_tools", "dynamic", "expected"),
-    [
-        (True, True, "_MATE_TOOLS_IDENTITY"),
-        (True, False, "_MATE_TOOLS_IDENTITY_MANUAL"),
-        (False, True, "_NO_MATE_TOOLS_IDENTITY"),
-        (False, False, "_NO_MATE_TOOLS_IDENTITY"),
-    ],
+    ("has_tools", "expected"),
+    [(True, "_MATE_TOOLS_IDENTITY"), (False, "_NO_MATE_TOOLS_IDENTITY")],
 )
-def test_the_desk_hears_the_identity_sentence_its_tools_and_preview_pick(
-    monkeypatch, tmp_path, has_tools, dynamic, expected
+def test_the_desk_hears_the_identity_sentence_its_tools_pick(
+    monkeypatch, tmp_path, has_tools, expected
 ) -> None:
-    """Without the tools, the page sentence, whatever the crewmate's preview says."""
+    """Without the tools, the page sentence."""
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
     cfg = ctx.KiroCrewConfig()
     cfg.agents["Ada"] = SimpleNamespace(
@@ -98,13 +93,8 @@ def test_the_desk_hears_the_identity_sentence_its_tools_and_preview_pick(
     )
     monkeypatch.setattr(ctx.KiroCrewConfig, "load", staticmethod(lambda *a, **k: cfg))
     monkeypatch.setattr(member_mate_tools, "binding_has_mate_tools", lambda *a, **k: has_tools)
-    # Scoped to the one call: an autouse fixture holds ``_override``, and an unscoped
-    # patch is undone after that fixture's restore, re-installing the fixture's value
-    # for every later test on the worker.
-    with monkeypatch.context() as scoped:
-        scoped.setattr(crewmate_dynamic_capabilities, "_override", dynamic)
-        text = member_ctx.build_member_section("Ada")
-    names = ("_MATE_TOOLS_IDENTITY", "_MATE_TOOLS_IDENTITY_MANUAL", "_NO_MATE_TOOLS_IDENTITY")
+    text = member_ctx.build_member_section("Ada")
+    names = ("_MATE_TOOLS_IDENTITY", "_NO_MATE_TOOLS_IDENTITY")
     assert [name for name in names if getattr(member_ctx, name) in text] == [expected]
 
 

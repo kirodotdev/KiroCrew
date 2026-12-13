@@ -48,7 +48,7 @@ _SID = "sA"
 class _Engine:
     """The runtime half these tests need: real wire and registry code over a stub write."""
 
-    def __init__(self, *, cloud: bool = False) -> None:
+    def __init__(self) -> None:
         self.queue: asyncio.Queue = asyncio.Queue()
         self.prompt_sent = asyncio.Event()
         self.answers_prompt = False
@@ -59,7 +59,6 @@ class _Engine:
         rt = MagicMock()
         rt.is_alive.return_value = True
         rt.acp_backend = ""
-        rt.is_cloud_sandbox = cloud
         rt._dead = False
         rt._process = MagicMock(returncode=None)
         rt._native_skill_projection = None
@@ -145,8 +144,14 @@ class _FakeOwner:
     async def _send_abort_for_session(self, key: str, session) -> None:
         self.abort_calls.append(key)
 
-    async def reset(self, key: str, *, stop_shared_children: bool = False) -> None:
+    async def reset(
+        self, key: str, *, expect_session: object = None, stop_shared_children: bool = False
+    ) -> bool:
         self.reset_calls.append((key, stop_shared_children))
+        if expect_session is not None and self._sessions.get(key) is not expect_session:
+            return False
+        self._sessions.pop(key, None)
+        return True
 
 
 async def _stop(owner: _FakeOwner) -> str:
@@ -358,18 +363,3 @@ async def test_a_runtime_that_dies_during_the_wait_is_an_error():
     outcome = await _chat_provider(handle, engine.rt).cancel(wait_ack_timeout=0.0)
 
     assert outcome == "error"
-
-
-@pytest.mark.asyncio
-async def test_a_cloud_turn_is_not_cancelled_as_untracked(monkeypatch):
-    """A Kiro Cloud turn runs off this process (``turn_survives_disconnect``): a local
-    reset would not end it, so the untracked path leaves it as main did."""
-    monkeypatch.setattr(session_lifecycle, "allocation_identity", lambda o, k, s: {})
-    engine = _Engine(cloud=True)
-    handle = await _run_to_unacked_end(engine)
-
-    owner = _FakeOwner(_chat_provider(handle, engine.rt))
-    outcome = await _stop(owner)
-
-    assert outcome == "idle"
-    assert owner.reset_calls == []

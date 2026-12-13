@@ -11,6 +11,9 @@ Two jobs, and the second is security-critical:
    automation actually drove something else. Everything here answers "what did we
    really touch", not "what were we asked for".
 
+It also owns :func:`is_frontmost`, the one question here the window list cannot
+answer: the active app is not always the owner of the front window.
+
 **Never a process-name search.** Not ``pgrep``, not ``ps``, not a name scan of
 any kind — the string does not appear in this module and a test asserts that.
 The reason is a reproduced failure, not a style preference: ``pgrep -n "Google
@@ -47,10 +50,18 @@ import os
 import plistlib
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from kiro_crew.computer_use import enable_state, macos_ffi
-from kiro_crew.computer_use.policy import title_is_denied as _denied_title
+from kiro_crew.computer_use import enable_state, floors, macos_ffi
+
+# The real-pointer confinement verdict has its own module; this stays its import path.
+from kiro_crew.computer_use.point_guard_macos import (
+    PointVerdict,
+    on_screen_windows,
+    point_verdict,
+    sharing_indicator_ids,
+    window_above_target,
+)
 from kiro_crew.computer_use.types import (
     ERR_APP_NOT_FOUND,
     TOOL_LIST_APPS,
@@ -82,6 +93,12 @@ MAX_INFO_PLIST_BYTES = 512 * 1024
 # monotonically through a large space) while still covering a whole turn.
 IDENTITY_CACHE_TTL_SECS = 60.0
 MAX_CACHED_IDENTITIES = 64
+
+# The application attribute that says whether an app is the active one.
+AX_FRONTMOST = "AXFrontmost"
+#: A modal-panel window narrower or shorter than this, in points, is not a dialog a
+#: person could read: AppKit's helper surfaces on that layer are a few points across.
+MIN_MODAL_PANEL_EDGE = 40.0
 
 
 @dataclass(frozen=True)
@@ -133,45 +150,91 @@ def list_apps() -> tuple[AppRef, ...]:
     still kept when the app has no titled one at all (a splash screen, a bare
     alert) — the app is genuinely showing that.
 
+    The window-sharing indicator macOS lists as a small layer-0 window of a captured
+    app goes after every other window (``point_guard_macos.sharing_indicator_ids``):
+    its tree holds one control, not the app's content.
+
     Non-zero layers are dropped: menu bars, the Dock, tooltips, notification
     banners and window shadows all live there, they are not addressable
     application windows, and their owning pid is frequently a system agent whose
-    tree is empty.
+    tree is empty. The agent cursor's own window is layer 0 too, and is never
+    listed (see ``point_guard_macos.on_screen_windows``).
+
+    **One exception: an app-modal dialog** (:func:`_is_modal_panel`). While an app
+    runs an alert or an open panel modally, that window sits on the modal-panel
+    layer and the app's other windows take no input, so it is the app's window and
+    is kept first, ahead of the titled ones. It counts only for a pid that also owns
+    a layer-0 window, which keeps out a modal panel another process draws for the
+    app (the open and save panel service of a sandboxed app) and an app that shows
+    nothing else. Element actions reach it through its accessibility window, and no
+    gesture at a point does: :func:`window_bounds` reports it no rect, which
+    :func:`is_modal_dialog` explains in the refusal, and :func:`point_verdict` awards a
+    point only to a layer-0 window. The layer holds only while the app is frontmost:
+    with the app in the background AppKit shows the dialog as an untitled layer-0
+    window, which the titled-first order ranks behind the app's titled window.
     """
-    seen: dict[int, AppRef] = {}
-    bot_name = enable_state.dashboard_bot_name()
-    for info in macos_ffi.window_list():
+    windows = on_screen_windows()
+    indicators = sharing_indicator_ids(windows)
+    with_normal = {w.pid for w in windows if w.layer == macos_ffi.CG_WINDOW_LAYER_NORMAL}
+    modal_ids: set[int] = set()
+    by_pid: dict[int, list[AppRef]] = {}
+    for info in windows:
         if info.layer != macos_ffi.CG_WINDOW_LAYER_NORMAL:
-            continue
+            if not (info.pid in with_normal and _is_modal_panel(info)):
+                continue
+            modal_ids.add(info.window_id)
         if info.pid <= 0 or not info.owner_name:
             continue
-        existing = seen.get(info.pid)
-        if existing is not None and _denied_title(existing.window_title, bot_name):
-            # Already holding a window whose TITLE trips the denylist. Never
-            # replace it: input is delivered per-PID (``CGEventPostToPid``), so if
-            # ANY window of this process is our own dashboard the whole process must
-            # refuse. Keeping the innocuous first window would let a second Chrome
-            # window hosting KiroCrew slip past the title rule entirely.
-            continue
-        if existing is not None and not _denied_title(info.title, bot_name):
-            if existing.window_title or not info.title:
-                # Already have a window for this app, and either it is titled (good
-                # enough) or this candidate is not an improvement.
-                continue
-        identity = resolve_identity(info.pid)
-        seen[info.pid] = AppRef(
-            # The window list's owner name is the process name; the bundle's
-            # CFBundleName is usually the nicer one ("Chrome" vs "Google
-            # Chrome"), but the process name is what the operator sees in
-            # Activity Monitor and what the denylist's name substrings match, so
-            # it stays authoritative for ``name``.
-            name=info.owner_name,
-            pid=info.pid,
-            bundle_id=identity.bundle_id,
-            window_id=info.window_id,
-            window_title=info.title,
+        by_pid.setdefault(info.pid, []).append(
+            AppRef(
+                # The window list's owner name is the process name; the bundle's
+                # CFBundleName is usually the nicer one ("Chrome" vs "Google
+                # Chrome"), but the process name is what the operator sees in
+                # Activity Monitor and what the denylist's name substrings match, so
+                # it stays authoritative for ``name``.
+                name=info.owner_name,
+                pid=info.pid,
+                window_id=info.window_id,
+                window_title=info.title,
+            )
         )
-    return tuple(seen.values())
+    bot_name = enable_state.dashboard_bot_name()
+    apps: list[AppRef] = []
+    for pid, refs in by_pid.items():
+        # A modal panel first, then titled windows, each group still front to back,
+        # and the sharing indicator after every other window. A window whose TITLE
+        # trips the denylist then stands for the whole process
+        # (``floors.representative_window``): input is delivered per pid
+        # (``CGEventPostToPid``), so if ANY window of this process is our own
+        # dashboard the whole process must refuse, and a second Chrome window
+        # hosting it must not slip past the title rule. A denied title is never
+        # empty, and every window is still handed over, so the ordering cannot
+        # hide one; the indicator going last only changes the fallback.
+        ordered = sorted(
+            refs,
+            key=lambda ref: (
+                ref.window_id not in modal_ids,
+                ref.window_id in indicators,
+                not ref.window_title,
+            ),
+        )
+        chosen = floors.representative_window(ordered, bot_name=bot_name) or ordered[0]
+        apps.append(replace(chosen, bundle_id=resolve_identity(pid).bundle_id))
+    return tuple(apps)
+
+
+def _is_modal_panel(info: "macos_ffi.WindowInfo") -> bool:
+    """True for a window on the modal-panel layer that a person can see and read.
+
+    Drawn (an alpha read and above 0) and at least :data:`MIN_MODAL_PANEL_EDGE` on
+    each edge. An entry whose alpha or bounds cannot be read is not one.
+    """
+    if info.layer != macos_ffi.CG_WINDOW_LAYER_MODAL_PANEL:
+        return False
+    if info.alpha is None or info.alpha <= 0 or info.bounds is None:
+        return False
+    _left, _top, width, height = info.bounds
+    return width >= MIN_MODAL_PANEL_EDGE and height >= MIN_MODAL_PANEL_EDGE
 
 
 def resolve_app(query: str) -> AppRef:
@@ -352,13 +415,31 @@ def bundle_identity_at(bundle: str) -> tuple[str, str]:
     return bundle_id, display
 
 
+def bundle_of(pid: int) -> str:
+    """The ``.app`` directory *pid* runs from, read now and never cached, or ``""``.
+
+    For a caller that needs the bundle's own files rather than the identity the gate
+    reads: :mod:`menu_bar_macos` asks whether the app ships the Electron framework and
+    which bundle id its ``Info.plist`` names. ``""`` for a plain binary, a dead pid or
+    any exception. Never raises.
+    """
+    try:
+        executable = macos_ffi.executable_path(int(pid))
+    except Exception:
+        logger.debug("proc_pidpath failed for pid %s", pid, exc_info=True)
+        return ""
+    return _enclosing_bundle(executable) if executable else ""
+
+
 def _enclosing_bundle(executable: str) -> str:
     """The nearest ancestor directory ending in ``.app``, or ``""``.
 
     Bounded by the path's own depth: the loop terminates when ``dirname`` stops
-    changing, so a malformed or relative path cannot spin.
+    changing, so a malformed or relative path cannot spin. ``proc_pidpath`` reports an
+    absolute path, and :func:`os.path.dirname` keeps its spelling, so a ``/`` path stays
+    one on any host.
     """
-    current = os.path.abspath(executable)
+    current = executable
     while True:
         parent = os.path.dirname(current)
         if parent == current:
@@ -440,7 +521,8 @@ def _read_info_plist(path: str) -> dict:
 
 
 def window_bounds(window_id: int, pid: int) -> "tuple[float, float, float, float] | None":
-    """Screen rect of *window_id*, or ``None`` if it is gone or not owned by *pid*.
+    """Screen rect of *window_id*, or ``None`` if it is gone, not owned by *pid*, or
+    not a layer-0 window.
 
     ``(left, top, width, height)`` in the package's top-left convention. Needed by
     ``sky_click``, which routes by a WINDOW-LOCAL point and therefore has to convert
@@ -451,12 +533,20 @@ def window_bounds(window_id: int, pid: int) -> "tuple[float, float, float, float
     id can name a different app's window, and sky_click's whole purpose is clicking
     something the operator cannot see (a mis-aimed click there is invisible).
     Returns ``None`` on any error so the caller refuses rather than guessing a rect.
+
+    Layer 0 only, the rule :func:`point_verdict` applies to the ``global`` path: an
+    app-modal dialog that :func:`list_apps` hands over is reached by element actions,
+    and no pointer path addresses it by its window id.
     """
     try:
         for info in macos_ffi.window_list():
             if info.window_id != int(window_id):
                 continue
-            if info.pid != int(pid) or info.bounds is None:
+            if (
+                info.pid != int(pid)
+                or info.bounds is None
+                or info.layer != macos_ffi.CG_WINDOW_LAYER_NORMAL
+            ):
                 return None
             return info.bounds
     except Exception:
@@ -464,114 +554,69 @@ def window_bounds(window_id: int, pid: int) -> "tuple[float, float, float, float
     return None
 
 
-def pid_owns_point(pid: int, x: float, y: float) -> bool:
-    """Does *pid* own the topmost on-screen window containing ``(x, y)``?
+def is_modal_dialog(window_id: int, pid: int) -> bool:
+    """Is *window_id* an app-modal dialog of *pid*, by the rule :func:`list_apps` admits one?
 
-    THE confinement check for the real-pointer click path, and the reason it has
-    to exist: ``CGWarpMouseCursorPosition`` + a global ``CGEventPost`` deliver to
-    whatever is under that pixel, with no pid in the call. Every other input path
-    is app-scoped (``CGEventPostToPid``), so the resolved app identity IS the
-    authorization boundary — ``policy.check_app`` ran the denylist against THAT
-    app. Without this check, naming an allowed app and passing coordinates over a
-    denied one (KiroCrew's own window) would sail through: the policy check passes
-    on app A while the click lands on app B.
-
-    Topmost, not merely "inside": the window list is front-to-back z-order, so the
-    FIRST layer-0 entry whose rect contains the point is the window that would
-    actually receive the click. Testing "any window of *pid* contains the point"
-    would wrongly permit a click that visually lands on a denied app overlapping
-    the allowed one.
-
-    Fails CLOSED (``False``) when the point belongs to nobody, when the owning
-    window carries no readable bounds, or on any error — refusing a legitimate
-    click costs the model one clear refusal, while permitting a mis-aimed one is
-    an irreversible action in an app the operator never authorized.
+    The question :func:`window_bounds` leaves open when it answers ``None``, so a coordinate
+    gesture on the dialog is refused with the element route named, rather than as a
+    window that is gone. ``False`` for a window that is gone, owned by another pid or on
+    another layer, and on any error. Never raises.
     """
     try:
         for info in macos_ffi.window_list():
-            bounds = info.bounds
-            if bounds is None:
-                # Cannot place this window, so cannot prove it does NOT cover the
-                # point. Refuse rather than look past it.
-                return False
-            left, top, width, height = bounds
-            if not (left <= x < left + width and top <= y < top + height):
-                continue
-            # FIRST containing window in z-order wins, whatever its layer. A
-            # non-normal window is NOT skipped here, which is the opposite of what
-            # ``list_apps`` does and deliberately so: this function answers "what
-            # would a physical click at this pixel hit?", and a notification banner,
-            # a menu-bar extra or an open menu sitting above the authorized app
-            # really would receive that click. Skipping those layers let the app
-            # UNDERNEATH grant permission for a click the operator's own overlay was
-            # about to swallow — the very confinement this function exists to
-            # provide. ``list_apps`` skips them for the unrelated reason that they
-            # are not addressable TARGETS.
-            #
-            # This includes the Dock's full-screen layer-20 backing window when it
-            # is present: "rectangle contains point" is a STAND-IN
-            # for the window server's hit test, and that window is where the two
-            # diverge — it is reported as covering the whole display yet a physical
-            # click passes through it everywhere but the Dock strip. Looking past it
-            # would need two facts only a real Mac can establish (that this specific
-            # window is genuinely click-through, and that no INTERACTIVE Dock-owned
-            # surface — Launchpad, Mission Control — shares its level and geometry);
-            # neither is observable from the window list or on CI. Rather than widen
-            # the real-cursor boundary on an unverified premise, the guard stays
-            # closed over it: a false refusal costs one recoverable error and the
-            # app-scoped paths (``app_post``, ``sky_click``) still deliver, while a
-            # mis-looked-past click moves the operator's real pointer onto a surface
-            # they never authorized. ``topmost_window_label`` names the winning
-            # window so that refusal is diagnosable from the tool result.
-            return info.pid == pid and info.layer == macos_ffi.CG_WINDOW_LAYER_NORMAL
-        return False
+            if info.window_id == int(window_id):
+                return info.pid == int(pid) and _is_modal_panel(info)
     except Exception:
-        logger.debug("point ownership check failed; refusing", exc_info=True)
-        return False
+        logger.debug("modal dialog lookup failed for %s", window_id, exc_info=True)
+    return False
 
 
-def topmost_window_label(x: float, y: float) -> str:
-    """Name the window a hit-test by rectangle awards the point ``(x, y)``.
+def is_frontmost(pid: int) -> "bool | None":
+    """Is *pid* the active app, the one the operator's keystrokes go to?
 
-    Diagnosability only — it grants nothing and changes no decision. When
-    ``pid_owns_point`` refuses, the model and operator otherwise cannot tell a
-    genuinely-covered point from the case where the Dock's
-    full-screen layer-20 backing window is reported first in z-order even though a
-    physical click passes through it. This returns a short ``'<owner>' (layer N,
-    WxH)`` label for the first on-screen window whose rectangle contains the
-    point, so the refusal text can say which window won instead of leaving the
-    operator to reimplement the window walk.
+    The one frontmost probe in the package. The keyboard verbs ask it whether their
+    focus write took the operator's own focus, the Cmd shortcut caveat asks whether
+    macOS will route the shortcut, and ``sky_click`` asks whether the target already
+    has focus. One probe means the three can never disagree in one reply.
 
-    Returns ``""`` when nothing contains the point or the window list cannot be
-    read, so the caller falls back to its plain wording rather than asserting a
-    window that is not there.
+    Read from the app's own ``AXFrontmost``, a public Accessibility answer that needs
+    no AppKit. Never from the window order: the owner of the front normal window is
+    not the active app when the active app shows no normal window (the desktop was
+    clicked, so Finder is active) or when its front window belongs to another process
+    (a sandboxed open panel).
+
+    ``None`` when the answer cannot be read: any AX error (a busy app past the
+    messaging timeout answers ``kAXErrorCannotComplete``), a missing or non-boolean
+    value, or an exception. It is never folded into either answer, because the safe
+    side differs per reader: ``sky_click`` must not flip the focus of an app that may
+    be in front, the keyboard verbs must not deny a focus take that may have happened,
+    and the Cmd caveat must not claim a shortcut was routed.
     """
     try:
-        for info in macos_ffi.window_list():
-            bounds = info.bounds
-            if bounds is None:
-                continue
-            left, top, width, height = bounds
-            if not (left <= x < left + width and top <= y < top + height):
-                continue
-            name = info.owner_name or "?"
-            return f"'{name}' (layer {info.layer}, {int(width)}x{int(height)})"
+        with macos_ffi.ax_application(int(pid)) as app_elem:
+            return macos_ffi.ax_bool_opt(app_elem, AX_FRONTMOST)
     except Exception:
-        logger.debug("topmost-window label lookup failed", exc_info=True)
-    return ""
+        logger.debug("frontmost probe failed", exc_info=True)
+    return None
 
 
 __all__ = [
     "AppIdentity",
     "IDENTITY_CACHE_TTL_SECS",
     "MAX_INFO_PLIST_BYTES",
+    "PointVerdict",
     "bundle_identity_at",
+    "bundle_of",
     "identity_for",
+    "is_frontmost",
+    "is_modal_dialog",
     "list_apps",
-    "pid_owns_point",
+    "on_screen_windows",
+    "point_verdict",
     "read_bundle_plist",
     "reset_identity_cache",
     "resolve_app",
     "resolve_identity",
-    "topmost_window_label",
+    "sharing_indicator_ids",
+    "window_above_target",
 ]

@@ -20,7 +20,7 @@
  */
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Workflow, Wrench } from 'lucide-react'
+import { Bot, Cloud, Code2, Cpu, EyeOff, GitBranch, GitPullRequest, Globe, KeyRound, Loader2, MessagesSquare, Monitor, MousePointerClick, Plug, RotateCcw, Server, ShieldAlert, Terminal, Webhook, Workflow, Wrench } from 'lucide-react'
 import { recipeLines } from './browserRecipes'
 import { BrowserRecipeList } from './BrowserRecipeList'
 
@@ -36,6 +36,7 @@ import TrustAppDesktopBox from './TrustAppDesktopBox'
 import TrustAppHostDataBox from './TrustAppHostDataBox'
 import type { DesktopRequest } from './desktopRequest'
 import { i18nT } from '../../i18n/t'
+import { CrewApiScopeList } from './crewApiScopes'
 import { findReport, isGatewayConnected, subscribeGatewayConnected } from '../../utils/errorReport'
 import { safeHref } from '../../utils/safeHref'
 import { sourceLabel, type RegistryApp } from './types'
@@ -107,6 +108,8 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   sandboxedChildren?: boolean
   /** The `permissions.githubCli` commands: the `gh` commands the gateway runs for it with your gh login. */
   githubCli?: string[]
+  /** The `permissions.crewApi` scopes: what its installed grant may call on the Crew API. */
+  crewApi?: string[]
   /** The `permissions.awsCli` operations: the AWS commands it runs with the person's AWS profiles. */
   awsCli?: string[]
   /** The `permissions.workflows` ids: the workflows it ships and runs as itself. */
@@ -117,6 +120,10 @@ export type TrustAppTarget = Pick<RegistryApp, 'name' | '_registry' | 'origin'> 
   unattended?: boolean
   /** The app declares `permissions.slack`: its own messages in the Slack channels you set up. */
   slack?: boolean
+  /** The app declares `permissions.pods`: a pod's API, and its sign-in link, for a checkout it names. */
+  pods?: boolean
+  /** The app declares `permissions.pullRequests`: reads of a pull request and its checks under the owner's code site sign-in. */
+  pullRequests?: boolean
   /** The `permissions.hostData` entries: the person's own records the gateway reads or edits for it. */
   hostData?: string[]
   /**
@@ -726,6 +733,7 @@ export default function TrustAppModal({
   const kiroOperations = Array.isArray(app?.kiroOperations) ? app.kiroOperations.filter(op => typeof op === 'string') : []
   const connectionCalls = Array.isArray(app?.connectionCalls) ? app.connectionCalls.filter(e => typeof e === 'string') : []
   const githubCli = Array.isArray(app?.githubCli) ? app.githubCli.filter(cmd => typeof cmd === 'string') : []
+  const crewApi = Array.isArray(app?.crewApi) ? app.crewApi.filter(scope => typeof scope === 'string') : []
   const awsCli = Array.isArray(app?.awsCli) ? app.awsCli.filter(op => typeof op === 'string') : []
   const workflows = Array.isArray(app?.workflows) ? app.workflows.filter(id => typeof id === 'string') : []
   const browserRecipes = recipeLines(app?.browserRecipes)
@@ -1047,6 +1055,17 @@ export default function TrustAppModal({
               <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.github_cli_note')}</p>
             </div>
           )}
+          {/* `permissions.crewApi`: every Crew API scope its installed grant gets, in plain words. */}
+          {crewApi.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-crew-api">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Terminal size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.crew_api_heading')}</span>
+              </div>
+              <CrewApiScopeList scopes={crewApi} testId="trust-crew-api-scopes" />
+              <p className="text-muted leading-relaxed">{i18nT('components.appstore.trustAppModal.crew_api_note')}</p>
+            </div>
+          )}
           {/* `permissions.workflows`: every workflow the app ships and runs as itself, by id. */}
           {workflows.length > 0 && (
             <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-workflows">
@@ -1180,6 +1199,30 @@ export default function TrustAppModal({
               </div>
               <p className="text-text leading-relaxed">
                 {i18nT('components.appstore.trustAppModal.slack_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: a running pod's API, and its sign-in link for the owner. */}
+          {app.pods && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-pods">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <Server size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.pods_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pods_desc')}
+              </p>
+            </div>
+          )}
+          {/* Declared too: reads of a pull request and its checks under the owner's sign-in. */}
+          {app.pullRequests && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-[color-mix(in_srgb,var(--card)_88%,transparent)] px-3.5 py-3" data-testid="trust-pull-requests">
+              <div className="flex items-center gap-2 font-semibold text-text">
+                <GitPullRequest size={14} className="shrink-0" />
+                <span>{i18nT('components.appstore.trustAppModal.pull_requests_heading')}</span>
+              </div>
+              <p className="text-text leading-relaxed">
+                {i18nT('components.appstore.trustAppModal.pull_requests_desc')}
               </p>
             </div>
           )}

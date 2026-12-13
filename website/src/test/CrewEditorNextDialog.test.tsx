@@ -1336,6 +1336,19 @@ describe('CrewEditorNextDialog — General edits, footer, danger', () => {
     )
   })
 
+  it('shows the stored description under About on General and saves a changed one', async () => {
+    mockApi.kirocrewAgents.mockResolvedValue({ ...AGENTS_RESPONSE, agents: [DEFAULT_CREW, { ...OTHER_CREW, description: 'Watches the queue.' }] })
+    const dialog = await openNew()
+    const input = within(dialog).getByRole('textbox', { name: 'About' })
+    await waitFor(() => expect(input).toHaveValue('Watches the queue.'))
+    fireEvent.change(input, { target: { value: 'Watches the on-call queue and files what it finds.' } })
+    expect(within(dialog).getByRole('button', { name: 'Save changes' })).toBeEnabled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', expect.objectContaining({ description: 'Watches the on-call queue and files what it finds.' })),
+    )
+  })
+
   it('clears the stored session colour and saves the empty value', async () => {
     mockApi.kirocrewAgents.mockResolvedValue({ ...AGENTS_RESPONSE, agents: [DEFAULT_CREW, { ...OTHER_CREW, session_color: '#ef4444' }] })
     const dialog = await openNew()
@@ -1474,7 +1487,7 @@ describe('CrewEditorNextDialog — Memory', () => {
     const dialog = await openNew()
     fireEvent.click(within(dialog).getByTestId('next-rail-memory'))
     expect(await within(dialog).findByTestId('next-memory-status')).toHaveTextContent(
-      'This member’s configured memory store belongs to another member. It cannot be used here. Inspect the cause on the gateway: kirocrew doctor',
+      'This bot’s configured memory store belongs to another bot. It cannot be used here. To see why, run kirocrew doctor on the gateway host. The gateway owner can open a terminal there from the Terminal panel when it is on.',
     )
     expect(within(dialog).queryByTestId('next-memory-tab-memories')).toBeNull()
     expect(within(dialog).queryByTestId('next-memory-profile')).toBeNull()
@@ -1488,7 +1501,7 @@ describe('CrewEditorNextDialog — Memory', () => {
     // Another session re-owns the store; the editor's config read refetches.
     mockApi.kirocrewConfig.mockResolvedValue({ memory_stores: { default: {}, 'oncall-mem': { memory_version: 2, owner_member: 'someone-else' } } })
     await act(async () => { await lastQc!.refetchQueries({ queryKey: ['kirocrewConfig'] }) })
-    expect(await within(dialog).findByText(/belongs to another member/)).toBeInTheDocument()
+    expect(await within(dialog).findByText(/belongs to another bot/)).toBeInTheDocument()
     const kept = within(dialog).getByRole('textbox', { name: 'Preferences' })
     expect(kept).toHaveValue('typed but not saved')
     expect(kept).toBeDisabled()

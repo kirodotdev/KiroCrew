@@ -14,8 +14,8 @@ of WARM workflow sessions alive and reuse them across calls:
   * **Warm reuse** — a *sequential* task reuses an idle worker after a cheap
     clean-slate reset (``provider.new_conversation()`` — fresh ``session/new`` on
     the same live process, skipping spawn + ``initialize``). No cold start on a
-    backend on the shared runtime or in ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION``
-    (claude); any other backend on its own ``AcpClient`` is reset by kill and respawn.
+    backend on the shared runtime or in ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION``;
+    any other backend on its own ``AcpClient`` is reset by kill and respawn.
   * **Self-healing** — a worker whose process died is retired and replaced.
   * **Bounded** — at most ``max_workers`` live sessions; startup throttled to
     ``max_starting`` concurrent spawns (matches the workflow concurrency cap).
@@ -137,7 +137,7 @@ async def _run_step(
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         max_turns=_MAX_TURNS_PER_STEP,
         on_complete=watch.on_complete,
-        on_event=step_on_event(key, refusals, opts, provider),
+        on_event=watch.observe(step_on_event(key, refusals, opts, provider)),
         spec_hooks=SessionSpecGate(provider, key),
         **step_gate_app_kwargs(app),
     )

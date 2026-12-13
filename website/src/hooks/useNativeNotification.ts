@@ -33,7 +33,7 @@
  */
 import { useEffect, useRef } from 'react'
 import { shallowEqual } from 'react-redux'
-import { useAppSelector } from '../store'
+import { useAppSelector, useAppStore } from '../store'
 // Shared with the tab-title attention count rather than kept file-local: two
 // attention surfaces that spell this rule separately can drift apart, and the
 // backend states it once for all of them.
@@ -53,6 +53,7 @@ import { isWindowAway } from './windowAway'
 // embedded instance pane (where Notification.permission is denied by design).
 import { nativeNotificationPermitted, postNativeNotification } from '../lib/nativeNotify'
 import { i18nT } from '../i18n/t'
+import { quietsWorkerNote } from './quietWorkerChats'
 
 /** An unread note this hook may toast. A quiet replacement is left out: it is
  *  a keyed note moving along its lifecycle, which lands in the bell unannounced. */
@@ -66,6 +67,9 @@ export function useNativeNotification(botName: string, avatar: string) {
     (s) => s.notifications.items.filter(announcesToOs),
     shallowEqual,
   )
+  // Read off the store when a note arrives, not subscribed: the root calls
+  // this hook, and the slot list changes on every websocket frame.
+  const store = useAppStore()
 
   // A note toasts the first time it is seen, not when the count rises: a keyed
   // replacement swaps one unread note for another, so the count holds steady
@@ -74,7 +78,13 @@ export function useNativeNotification(botName: string, avatar: string) {
   // again is announced again, as a rising count announced it before.
   const seen = useRef<Set<string>>(new Set())
   useEffect(() => {
+    // With "Silence chats opened by Bots and scheduled jobs" on, a note a
+    // worker chat published stays in the bell and raises no OS toast. Decided once, when the note is first
+    // seen: the worker's row can leave the slot list later, and a note judged
+    // again then would toast as new.
+    const slots = store.getState().dashboard.slots
     const unseen = announcingNotes.filter((note) => !seen.current.has(note.ts))
+      .filter((note) => !quietsWorkerNote(slots, note))
     seen.current = new Set(announcingNotes.map((note) => note.ts))
     if (unseen.length > 0) {
       // Store order runs oldest to newest, so the last unseen note is the
@@ -132,5 +142,5 @@ export function useNativeNotification(botName: string, avatar: string) {
         Notification.requestPermission()
       }
     }
-  }, [announcingNotes, botName, avatar])
+  }, [announcingNotes, store, botName, avatar])
 }

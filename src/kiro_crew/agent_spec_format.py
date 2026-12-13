@@ -484,22 +484,32 @@ def parse_markdown_spec(text: str) -> dict[str, Any]:
     return spec
 
 
-def parse_agent_spec_text(text: str, path: str | Path) -> Any:
+def parse_agent_spec_text(text: str, path: str | Path, *, as_written: bool = False) -> Any:
     """Parse *text* as the spec form *path*'s suffix names.
 
     Returns whatever the document holds -- callers reject a non-dict exactly as
     they did for JSON -- and raises ``ValueError`` for either form's syntax
     errors, so one ``except ValueError`` covers both. A path with neither
     suffix is parsed as JSON, the historical behaviour of every caller.
+
+    *as_written* skips the ``excludedTools`` reading below, for a checker that
+    reports the shape the file holds (``kirocrew agent validate``).
     """
-    if is_markdown_spec(path):
-        return parse_markdown_spec(text)
-    return loads_user_json(text)
+    spec = parse_markdown_spec(text) if is_markdown_spec(path) else loads_user_json(text)
+    if not as_written and isinstance(spec, dict) and isinstance(spec.get("excludedTools"), str):
+        # A hand-written ``"excludedTools": "@server"`` is a deny list in the wrong
+        # shape. Every reader takes a non-list as "nothing excluded", so it would
+        # silently grant what the operator meant to withhold. Read it as the
+        # comma-separated list the markdown ``tools`` string already is. The key
+        # stays even when empty: kiro-cli tells the v3 format by the key alone.
+        # It is still a mistake: validate reports it, and kiro-cli reads the file.
+        spec["excludedTools"] = [t.strip() for t in spec["excludedTools"].split(",") if t.strip()]
+    return spec
 
 
-def parse_agent_spec_bytes(raw: bytes, path: str | Path) -> Any:
+def parse_agent_spec_bytes(raw: bytes, path: str | Path, *, as_written: bool = False) -> Any:
     """:func:`parse_agent_spec_text` over UTF-8 bytes; ``UnicodeDecodeError`` propagates."""
-    return parse_agent_spec_text(raw.decode("utf-8"), path)
+    return parse_agent_spec_text(raw.decode("utf-8"), path, as_written=as_written)
 
 
 # MCP env keys whose VALUE a launcher re-stamps on every launch (a per-launch

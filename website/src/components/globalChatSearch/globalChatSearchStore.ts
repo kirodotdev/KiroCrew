@@ -4,9 +4,16 @@
  *  sidebar button) need no dispatch and the dialog mounted once in the shell
  *  reads one flag. */
 import { useSyncExternalStore } from 'react'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 const listeners = new Set<() => void>()
 let open = false
+
+/** Test seam: the dialog is closed, as at load. */
+function __resetGlobalChatSearchForTests(): void {
+  open = false
+}
+registerModuleStateReset(__resetGlobalChatSearchForTests)
 
 function set(next: boolean) {
   if (open === next) return

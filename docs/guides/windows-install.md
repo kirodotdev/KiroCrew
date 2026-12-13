@@ -119,23 +119,32 @@ Current status:
 - **An update never meets a file the old uninstaller cannot move** — an update
   runs the previous version's uninstaller, which moves every installed file into
   `%TEMP%\nsXXXX.tmp\old-install`, a path about 11 characters longer than the
-  installed one. Before it runs, `KiroClearUnmovableFiles` in
-  `website/electron/build/installer.nsh` measures every installed file against
-  that limit. A too-deep bytecode cache (a `.pyc` in `__pycache__`) is deleted,
+  installed one; it also cannot move a file whose installed path passes 259
+  characters, which in an install folder nested a few levels deep
+  (`...\Programs\KiroCrew\KiroCrew\...`) is the longer of the two. Before it
+  runs, `KiroClearUnmovableFiles` in `website/electron/build/installer.nsh`
+  measures every installed file by the longer of the two, and tests and deletes
+  it through the extended-length (`\\?\`) form, which reaches past that
+  limit. A too-deep bytecode cache (a `.pyc` in `__pycache__`) is deleted,
   since Python compiles the module from its source, and so is a too-deep file of
   the bundled engine's Node distribution (`resources\backend-dist\kas\<version>\node`),
   since the engine runs only its `node.exe` (never deleted, nor the `LICENSE`
   beside it). Any other too-deep file stops
   the installer with exit code 2 before anything moves, naming the file: the
   installed version keeps working, and uninstalling then installing again (which
-  keeps your sessions and settings) gets the update. The release build also drops
+  keeps your sessions and settings) gets the update, except in a folder nested
+  five or more levels deep (see below). The release build also drops
   over-budget caches and fails on any other over-budget file
   (`packaging/check_windows_path_budget.py --prune-caches`), and measures the
   staged engine the same way; a file also counts as over budget when its
   directory is. The budget leaves room for a profile folder name of up to 32
   characters in `%TEMP%`. An install of an earlier release that ships the
   sketch-pad fonts keeps them deeper, so its first update with a name of 27
-  characters or more still stops as above.
+  characters or more still stops as above, and so does one installed five or
+  more folders deep. There, uninstalling leaves those long-path files behind and
+  the next install would go one folder deeper, so after uninstalling delete what
+  is left of `%LOCALAPPDATA%\Programs\KiroCrew` (`rd /s /q
+  "\\?\%LOCALAPPDATA%\Programs\KiroCrew"` reaches the long paths), then install.
 - **Uninstall removes the app and its caches, and keeps your data.** Removed:
   the install directory, the Start Menu shortcut, the uninstall registry key,
   and any “start with Windows” Run entry left by an earlier custom installer,
@@ -515,7 +524,7 @@ on native Windows.
 | MCP gateway (opt-in, OFF by default) | works — a named-pipe transport replaces the AF_UNIX socket, and the peer check uses `GetNamedPipeClientProcessId` + a SID comparison in place of `SO_PEERCRED`. Still opt-in: set `mcp_gateway.enabled` to turn it on |
 | Papyrus (LaTeX editor, App Store app) | works, and compiling and git run unconfined under this platform's default — unlike official Kiro, these processes have no proven internal sandbox, so `wrap_argv` applies the ordinary Windows no-backend policy, which permits them. With `sandbox_allow_unsandboxed_exec=false` declared, compile and clone/commit/push/pull answer a clear 422 (`compiler_sandbox_unavailable` / `git_sandbox_unavailable`) naming the remedy rather than a bare "internal error". The managed Tectonic compiler is Windows-pinned (`x86_64-pc-windows-msvc`); Windows-on-ARM has no upstream asset and keeps the manual install path |
 | Computer use — **reading** (`computer_list_apps`, `computer_get_state`) | works, still behind the operator's one keystone opt-in (Settings → Computer Use). Reads the UI Automation tree of a window and can attach a `PrintWindow` screenshot. Two Windows-specific limits: a **non-elevated gateway cannot see an elevated window** (UIPI, and the secure desktop is unreachable to any application — a security property, not a gap), and a window drawn on a swapchain surface **cannot be captured**, so WindowsTerminal returns a tree with no screenshot rather than a blank image. Walking is also markedly slower than macOS — a large Chromium window costs hundreds of milliseconds at the node budget — so raise `max_tree_nodes` deliberately |
-| Computer use — **input** (click, drag, type, key, set value, scroll, action) | works, behind the same keystone opt-in. **Element-addressed actions touch neither your cursor nor your focus** — they go through UI Automation control patterns, so the provider performs them inside the target application; prefer them, and they are what `click_method: "auto"` resolves to. The exceptions are forced by the platform: Windows has no per-process input delivery (no `CGEventPostToPid` analogue), so `type_text` / `press_key` TAKE your keyboard focus (the result says so), and a coordinate click needs `click_method: "global"` named explicitly because it moves your real cursor — `auto` refuses to resolve onto it. Every pointer gesture is confined to the authorized window first, comparing top-level handles rather than pids (one broker process fronts many packaged apps), and a drag confines every point of its path since the release is where a drop lands |
+| Computer use: **input** (click, drag, type, key, set value, scroll, action) | works, behind the same keystone opt-in. **Element-addressed actions touch neither your cursor nor your focus**: they go through UI Automation control patterns, so the provider performs them inside the target application; prefer them, and they are what `click_method: "auto"` resolves to. The exceptions are forced by the platform: Windows has no per-process input delivery (no `CGEventPostToPid` analogue), so `type_text` / `press_key` TAKE your keyboard focus (the result says so). An `auto` left click at a point presses the control UI Automation finds there, or is refused, and never moves your cursor; only `click_method: "global"`, named explicitly, moves your real cursor, and `auto` never resolves onto it. Every pointer gesture is confined to the authorized window first, comparing top-level handles rather than pids (one broker process fronts many packaged apps), and a drag confines every point of its path since the release is where a drop lands |
 | Remote dispatch (feature preview, OFF by default) | works, except the **CPU-load** check — the headroom reading takes CPU load from the Unix load average (`os.getloadavg`), which Windows does not have, so `GET /api/chat/headroom` answers `load_per_cpu: null` here. A missing reading never refuses, so a work-item create on a Windows crew is refused `crew_busy` naming `cpu` only when the running agents already fill the execution cap, and a hub never skips a Windows crew for CPU load. The memory and disk checks are unaffected |
 
 The not-yet items are tracked as Windows feature-parity follow-ups.
@@ -1181,7 +1190,8 @@ is `desktop-update.log` in the data home.
   names which `node.exe` that is for each KAS route.
 - **Desktop gateway recovery refuses to force-stop the port** - the Electron
   launcher uses `netstat -ano` to identify the listener, PowerShell
-  (`Get-CimInstance`) with a WMIC fallback to read its command line, and
+  (a cmdlet-free `[wmisearcher]` query of `Win32_Process`) with a WMIC
+  fallback to read its command line, and
   `taskkill /F /PID` only after confirming a Kiro Crew executable or
   `python -m kiro_crew` process. Localized listener-state text is ignored.
   SSH forwards and unrelated processes are never terminated, and a failed or

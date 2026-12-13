@@ -70,6 +70,7 @@ from kiro_crew.messaging.display_safety import (
     redact_for_display,
     safe_split_offset,
     severs_a_credential,
+    telegram_fallback_fence_text,
     telegram_fallback_heading_text,
 )
 from kiro_crew.messaging.outbound_files import (
@@ -343,9 +344,13 @@ def _md_to_telegram_html(text: str) -> str:
         stash.append(fragment)
         return f"\x00{len(stash) - 1}\x00"
 
-    text = TELEGRAM_FALLBACK_FENCE.sub(
-        lambda m: _keep(f"<pre>{html.escape((m.group(1) or '').rstrip(chr(10)))}</pre>"), text
-    )
+    def _keep_fence(m: re.Match[str]) -> str:
+        inner = telegram_fallback_fence_text(m)
+        if m.group(1) is None:  # ```x``` on one line is a code span, not an empty block
+            return _keep(f"<code>{html.escape(inner)}</code>") if inner else ""
+        return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
+
+    text = TELEGRAM_FALLBACK_FENCE.sub(_keep_fence, text)
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
         lambda m: _keep(f"<code>{html.escape(m.group(1))}</code>"), text
     )
@@ -494,7 +499,7 @@ def _strip_md(text: str) -> str:
     display-safety screen's own objects and replacements, in the order its
     ``_plain_reading`` applies them. The bullet pass keeps a visible bullet
     between surrounding text and remains this renderer's own."""
-    text = TELEGRAM_FALLBACK_FENCE.sub(lambda m: m.group(1) or "", text)
+    text = TELEGRAM_FALLBACK_FENCE.sub(telegram_fallback_fence_text, text)
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(lambda m: m.group(1), text)
     text = TELEGRAM_FALLBACK_HEADING.sub(telegram_fallback_heading_text, text)
     text = TELEGRAM_FALLBACK_BOLD_STAR.sub(lambda m: m.group(1), text)
@@ -1237,8 +1242,10 @@ class TelegramRenderer(Renderer):
         self._materialize_chip()  # chip lands only if real post-steer text exists
         # Extract the trailing [OPTIONS:] BEFORE length rotation: if the body
         # overflows, rotation would otherwise seal the options text into an
-        # earlier message and the keyboard would never attach.
-        body_raw, opts = _extract_options(strip_control_comments("".join(self._buf)))
+        # earlier message and the keyboard would never attach. The seal is sent
+        # once and no frame follows it, so this reads the buffered default: an
+        # unclosed [OPTIONS: tail is the assistant's own text and is kept.
+        body_raw, opts = split_options_trailer(strip_control_comments("".join(self._buf)))
         # Trailing control-tag lines are protocol on either side of the trailer;
         # complete tags only -- a partial tail at the seal is prose.
         body_raw = strip_control_comments(body_raw)

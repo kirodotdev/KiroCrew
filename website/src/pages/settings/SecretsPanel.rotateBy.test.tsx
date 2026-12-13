@@ -197,8 +197,9 @@ describe('SecretsPanel rotate-by dates', () => {
     const user = userEvent.setup()
     mount()
     await user.click(await screen.findByRole('option', { name: /Add secret/ }))
+    // The explanation sits in the field label's info button.
     expect(
-      await screen.findByText(
+      await screen.findByTitle(
         'Shows “Rotation due” after this date. To change or remove the date later, enter the value again and save.',
       ),
     ).toBeInTheDocument()
@@ -254,7 +255,7 @@ describe('SecretsPanel rotate-by dates', () => {
     await user.click(await screen.findByRole('button', { name: 'Edit' }))
     fireEvent.change(screen.getByLabelText('Rotate by (optional)'), { target: { value: '2998-01-02' } })
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
-    expect(screen.getByText(/enter the value again and save/)).toBeInTheDocument()
+    expect(screen.getByTitle(/enter the value again and save/)).toBeInTheDocument()
     expect(screen.queryByText('Rotation due')).not.toBeInTheDocument()
     await user.type(screen.getByLabelText('Secret value'), 'synthetic-value')
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled())

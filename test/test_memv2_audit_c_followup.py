@@ -72,6 +72,12 @@ async def test_missing_or_stale_stamp_heals_without_operator_action(
         "model_download_manager",
         lambda: SimpleNamespace(status={"step": "idle", "error": "", "attempt": 0}),
     )
+    # ``server_healthy`` also reads the native runtime's import result, an
+    # lru_cache shared by the whole worker. An earlier test on the same xdist
+    # worker can leave it cached as None, and then the healed status reads
+    # unhealthy although the stamp healed. This test is about the stamp, so it
+    # pins the runtime as importable instead of reading the worker's cache.
+    monkeypatch.setattr(handlers, "_load_llama_class", lambda: object)
     emb._model_content_digest.cache_clear()
     hashing, release = threading.Event(), threading.Event()
     digest = emb._sha256_file
@@ -205,6 +211,31 @@ def test_bulk_shared_cache_retries_after_explicit_deadline(tmp_path, monkeypatch
     try:
         assert emb._shared_sync_embed("retry", priority=emb.PRIORITY_BULK) == [1.0, 0.0]
         assert calls == ["retry"]
+    finally:
+        backend.close()
+
+
+def test_expired_work_still_reads_a_cached_vector(tmp_path, monkeypatch):
+    """A cache hit waits for nothing, so the deadline only refuses new inference."""
+    backend = emb.LlamaCppEmbedder(model_path=tmp_path / "model.gguf", dim=2)
+    calls = []
+
+    def infer(texts):
+        calls.extend(texts)
+        return {"data": [{"embedding": [1.0, 0.0]} for _ in texts]}
+
+    backend._llm = SimpleNamespace(create_embedding=infer)
+    monkeypatch.setattr(emb, "get_shared_embedder", lambda: backend)
+    try:
+        assert emb._shared_sync_embed("cached") == [1.0, 0.0]
+        previous = emb.embedding_work.get()
+        emb.embedding_work.set(emb.EmbeddingWork(deadline=0))
+        try:
+            assert emb._shared_sync_embed("cached") == [1.0, 0.0]
+            assert emb._shared_sync_embed("new") is None
+        finally:
+            emb.embedding_work.set(previous)
+        assert calls == ["cached"]
     finally:
         backend.close()
 

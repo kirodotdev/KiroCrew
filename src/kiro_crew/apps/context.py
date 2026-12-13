@@ -49,6 +49,7 @@ from kiro_crew.apps.lifecycle_sdk import AppLifecycleSDK
 from kiro_crew.apps.mcp_inventory_sdk import McpInventorySDK
 from kiro_crew.apps.scrub_sdk import ScrubSDK
 from kiro_crew.apps.sealed_record_sdk import SealedRecordSDK
+from kiro_crew.apps.seams_sdk import SeamsSDK
 from kiro_crew.apps.spawn_sdk import SpawnSDK
 from kiro_crew.apps.untrusted_text_sdk import UntrustedTextSDK
 from kiro_crew.apps.webhook_source_sdk import WebhookSourceSDK
@@ -58,7 +59,9 @@ if TYPE_CHECKING:
     from kiro_crew.apps.app_members_sdk import AppMembersSDK
     from kiro_crew.apps.backend_sdk.children import SandboxedChild
     from kiro_crew.apps.github_cli_sdk import GithubCliSDK
+    from kiro_crew.apps.pods_sdk import AppPodsSDK
     from kiro_crew.apps.slack_sdk import AppSlackSDK
+    from kiro_crew.apps.source_sdk import AppSourceSDK
     from kiro_crew.apps.workflows_sdk import AppWorkflowsSDK
 
 
@@ -138,9 +141,10 @@ class AppContext:
     audit: AuditSDK | None = None
     # `| None` for the same reason as `audit`: it answers for one app, and a
     # default instance would have to invent which. `build_app_context` always
-    # populates it. See lifecycle_sdk.AppLifecycleSDK: the app's own switch, and
-    # admission under its own lifecycle lock, bounded so the app cannot keep its
-    # own disable waiting.
+    # populates it, as the name the gateway gave the app. See
+    # lifecycle_sdk.AppLifecycleSDK: the app's own switch, admission under its own
+    # lifecycle lock, bounded so the app cannot keep its own disable waiting, and the
+    # owner's card for its own missing host-exec grant.
     lifecycle: AppLifecycleSDK | None = None
     # The gateway's own aiohttp Application, for an app whose background work has
     # to be anchored on it -- a poller that reads the dashboard state its request
@@ -224,6 +228,16 @@ class AppContext:
     # declares ``permissions.slack``; every call re-reads that declaration, the owner's
     # approval and the owner's enable.
     slack: AppSlackSDK | None = None
+    # A running pod's API, and the owner's sign-in token for it, each only for a pod
+    # pinned to the checkout the app names (seam level 79, ``pods_sdk``). None unless
+    # the manifest declares ``permissions.pods``; every call re-reads that declaration,
+    # the owner's approval and the owner's enable.
+    pods: AppPodsSDK | None = None
+    # A pull request, and its checks, read through core's own provider cache for a URL
+    # the app names (seam level 97, ``source_sdk``). None unless the manifest declares
+    # ``permissions.pullRequests``; every call re-reads that declaration, the owner's
+    # approval and the owner's enable.
+    source: AppSourceSDK | None = None
     # The gateway's untrusted-text screen, neutralizer and fences. Unconditional,
     # like `scrub`, and built from `name` so its audit rows name this app.
     untrusted: UntrustedTextSDK = field(init=False)
@@ -238,11 +252,17 @@ class AppContext:
     # reads and writes that app's own record and no other, from code that already runs
     # in the gateway.
     sealed_record: SealedRecordSDK = field(init=False)
+    # This app's provider for a seam core declares and asks (seam level 66,
+    # ``seams_sdk``), under its own id and for this load only. Unconditional, like
+    # `sealed_record`: built from `name`, it narrows what in-process code can already
+    # do through the private registry, and its refusals are the registry's own.
+    seams: SeamsSDK = field(init=False)
 
     def __post_init__(self) -> None:
         self.untrusted = UntrustedTextSDK(self.name)
         self.appearance_packs = AppearancePacks(self.data_dir)
         self.sealed_record = SealedRecordSDK(self.name)
+        self.seams = SeamsSDK(self.name)
 
     @property
     def browser(self) -> BrowserSDK | None:
@@ -274,6 +294,19 @@ class AppContext:
         from kiro_crew.dashboard.token_auth import issue_in_process_app_token
 
         return await asyncio.to_thread(issue_in_process_app_token, self.name)
+
+    async def crew_api_token(self) -> str:
+        """A 5-minute Crew API access token of this app's installed grant, or ``""``.
+
+        The token the exchange gives for ``{"audience": "crew-api"}``: it calls the
+        ``/v1`` routes with the scopes the owner approved in ``permissions.crewApi``.
+        ``""`` when the owner has not enabled the app, it has no grant, or the grant is
+        paused. Ask again when it runs out; there is no refresh token.
+        """
+        from kiro_crew.dashboard.app_crew_api_token import issue_in_process_crew_api_token
+
+        origin = self.gateway_origin()
+        return await asyncio.to_thread(issue_in_process_crew_api_token, self.name, origin)
 
     def gateway_origin(self) -> str:
         """The gateway's origin for this app's own calls to it, or ``""``.
@@ -318,8 +351,10 @@ class AppContext:
         """Start *argv* as a long-lived sandboxed child of this app (seam level 29).
 
         ``backend_sdk.children.start_child`` for this context's own ``name``, with the
-        same keywords as ``backend_sdk.start_sandboxed_child``. The child runs in the
-        ``standard`` (or ``strict``) sandbox under the host's fixed resource ceiling;
+        same keywords as ``backend_sdk.start_sandboxed_child`` (``hide_data_home`` may
+        also be this context). The child runs in the ``standard`` (or ``strict``, or the
+        install's own tier for ``INSTALL_SANDBOX_MODE``) sandbox under the host's fixed
+        resource ceiling;
         the handle reads its redacted output a bounded line at a time, and its
         ``stop()`` ends only the child's own process tree. It has no pid, no signal and
         no port. Granted by ``permissions.sandboxedChildren`` (shown at install), read
@@ -752,6 +787,20 @@ def build_app_context(
 
         slack = AppSlackSDK(app_name, http_app=turn_host or http_app)
 
+    pods = None
+    if perms.get("pods") is True:
+        # Deferred: only an app that declares the grant imports the pod seam.
+        from kiro_crew.apps.pods_sdk import AppPodsSDK
+
+        pods = AppPodsSDK(app_name)
+
+    source = None
+    if perms.get("pullRequests") is True:
+        # Deferred: only an app that declares the grant imports the pull request seam.
+        from kiro_crew.apps.source_sdk import AppSourceSDK
+
+        source = AppSourceSDK(app_name)
+
     return AppContext(
         name=app_name,
         data_dir=data_dir,
@@ -767,7 +816,7 @@ def build_app_context(
         # Both unconditional: see the fields' comments on AppContext.
         scrub=ScrubSDK(),
         audit=AuditSDK(app_name, named_by_gateway=True),
-        lifecycle=AppLifecycleSDK(app_name),
+        lifecycle=AppLifecycleSDK(app_name, named_by_gateway=True),
         http_app=http_app,
         turns=turns,
         chat_slots=chat_slots,
@@ -783,4 +832,6 @@ def build_app_context(
         chat_launch=chat_launch,
         host_exports=host_exports,
         slack=slack,
+        pods=pods,
+        source=source,
     )

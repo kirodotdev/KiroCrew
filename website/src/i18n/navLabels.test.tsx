@@ -101,7 +101,7 @@ describe('Settings tab labels', () => {
     expect(i18next.t('settings.tabs.security.label')).toMatch(/[一-鿿]/)
   })
 
-  it('has a label AND description for every tab in both languages', async () => {
+  it('has a label for every tab in every language', async () => {
     const keys = [
       'general', 'usage', 'chat', 'display', 'voice', 'notifications',
       'shortcuts', 'channels', 'browser', 'instances', 'security', 'developer', 'about',
@@ -111,7 +111,7 @@ describe('Settings tab labels', () => {
     for (const lng of SUPPORTED_CODES) {
       await i18next.changeLanguage(lng)
       for (const k of keys) {
-        for (const field of ['label', 'description']) {
+        for (const field of ['label']) {
           const v = i18next.t(`settings.tabs.${k}.${field}`)
           expect(v, `settings.tabs.${k}.${field} in ${lng}`).toBeTruthy()
           expect(v, `settings.tabs.${k}.${field} in ${lng} is a raw key`)

@@ -96,6 +96,11 @@ _STREAMS_WS_KEY = "_non_owner_streams"
 #: A card withheld so stays withheld on the socket until its done frame.
 _MAX_STREAMS_PER_SOCKET = 64
 
+#: The most characters of running cards' text one join seeds, some 50 ms of the loop:
+#: four cards with a full 40 000-character tail. A card whose text does not fit what is
+#: left is marked withheld, as at :data:`_MAX_STREAMS_PER_SOCKET`.
+_MAX_SEED_CHARS_PER_JOIN = 160_000
+
 #: The frames redacted most recently, ``text -> (shown, slot whose streams it ends)``,
 #: so one fan-out to N non-owner sockets costs one redaction. A frame whose text and
 #: redacted copy together pass :data:`_MAX_FRAME_CHARS` is not kept, so the memo holds
@@ -147,12 +152,13 @@ def request_audience(request: web.Request) -> str:
         if request.get("internal_auth") is True and not request.get("app"):
             return redaction_seams.MODEL
         from kiro_crew.dashboard.handlers.source_providers import (
-            is_host_owner_dashboard_request,
+            owner_view_for_request,
         )
 
         # The machine owner alone: a Shared Crew teammate passes the owner gate, but
-        # the owner's OFF covers only what the owner sees.
-        if is_host_owner_dashboard_request(request):
+        # the owner's OFF covers only what the owner sees; a request the pane relay
+        # forwarded for a capability holder is no owner view either.
+        if owner_view_for_request(request):
             return redaction_seams.OWNER_DASHBOARD
     except Exception:
         logger.debug("redaction audience: owner check failed; read as non-owner", exc_info=True)
@@ -406,16 +412,18 @@ def seed_card_streams(ws: Any, cards: Any) -> None:
     *cards* is what ``DashboardState.native_subagent_snapshots()`` returns: a running
     card's ``streaming`` is the raw tail of what its slices carried. Only while the
     setting is off, and only for a card with text that *ws* holds neither a stream nor
-    a mark for; at the bound the card is marked withheld instead
-    (:func:`_start_card_stream`). Each tail is fed in full, its output discarded. A
-    malformed card is skipped, and a socket that holds no state is left alone. Called
-    as a socket that does not read as the owner joins (``WebSocketHub.register_ws``).
+    a mark for; at the bound, or past :data:`_MAX_SEED_CHARS_PER_JOIN` of text seeded
+    by this join, the card is marked withheld instead (:func:`_start_card_stream`).
+    Each tail is fed in full, its output discarded. A malformed card is skipped, and a
+    socket that holds no state is left alone. Called as a socket that does not read as
+    the owner joins (``WebSocketHub.register_ws``).
 
     Costs: every running card is seeded whatever the socket's scope, so on an app
     socket a card it never receives keeps its stream until the socket closes, and past
     the bound such cards withhold the app's own later ones. Each seed is one full pass
-    over a tail of up to 40 000 characters, some 20-40 ms on the loop, per such join. A
-    single value longer than that tail that began before the join is not read whole.
+    over a tail of up to 40 000 characters, some 12 ms on the loop; the budget caps a
+    join at about four such passes. A single value longer than that tail that began
+    before the join is not read whole.
     """
     if not redaction_seams.published_off():
         return
@@ -429,11 +437,16 @@ def seed_card_streams(ws: Any, cards: Any) -> None:
     withheld = _socket_streams(ws, _CARD_WITHHELD_WS_KEY) if running else None
     if streams is None or withheld is None:
         return
+    left = _MAX_SEED_CHARS_PER_JOIN
     for key, text in running:
         if key in streams or key in withheld:
             continue
+        if len(text) > left:
+            withheld[key] = True
+            continue
         stream = _start_card_stream(streams, withheld, key)
         if stream is not None:
+            left -= len(text)
             _in_full(stream.feed, text)
 
 

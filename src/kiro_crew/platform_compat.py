@@ -27,6 +27,7 @@ import re  # noqa: F401
 import shutil  # noqa: F401
 import signal  # noqa: F401
 import site  # noqa: F401
+import socket  # noqa: F401
 import stat  # noqa: F401
 import struct  # noqa: F401
 import subprocess  # noqa: F401
@@ -315,18 +316,37 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     )
     from kiro_crew.platform_compat_identity import (  # noqa: F401
         _ANCESTRY_MAX_DEPTH,
+        _EVERY_UID,
+        _NS_GET_PARENT,
         _OWN_START_TIME,
         _PYTHON_INTERPRETER_NAME,
+        _SO_PEERPIDFD,
+        _SO_PEERPIDFD_OTHER_NUMBERING,
         _START_TIME_PS_TIMEOUT,
+        _UCRED_FORMAT,
+        _UID_MAP_READ_LIMIT,
         _WINDOWS_EXIT_FILETIME_POLL_SECS,
         _WINDOWS_EXIT_FILETIME_TIMEOUT_SECS,
+        USER_NAMESPACE_WALK_LIMIT,
         ProcessIdentitySource,
+        UserNamespaceRelation,
         _bracketed_namespace_identities,
         _exec_supervisor_walk,
         _is_python_interpreter_path,
         _linux_boot_id,
+        _maps_every_uid,
+        _namespace_id,
+        _namespace_parent,
+        _open_user_namespace,
         _own_identity_token,
+        _own_user_namespace,
+        _pin_by_pidfd,
+        _pin_process,
         _process_lstart,
+        _read_uid_map,
+        _still_pinned,
+        _unopened_relation,
+        _walk_user_namespaces,
         _win_process_image_name,
         _windows_process_handle_identity,
         effective_uid,
@@ -354,6 +374,10 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         process_owner_uid,
         process_start_id_for_source,
         process_start_time,
+        unix_socket_peer_credentials,
+        unix_socket_peer_pidfd,
+        unix_socket_peer_uid,
+        user_namespace_relation,
     )
     from kiro_crew.platform_compat_kill import (  # noqa: F401
         _POST_KILL_DRAIN_SECS,
@@ -480,7 +504,11 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WIN_AC_OFFLINE,
         _WIN_AC_ONLINE,
         ENGINE_MALLOC_ARENA_MAX,
+        ENGINE_MALLOC_MMAP_THRESHOLD,
         GATEWAY_MALLOC_ARENA_MAX,
+        HEAP_TRIM_IDLE_CPU_CORES,
+        HEAP_TRIM_IDLE_RSS_THRESHOLD_BYTES,
+        HEAP_TRIM_IDLE_SECONDS,
         HEAP_TRIM_INTERVAL_SECONDS,
         HEAP_TRIM_LOG_THRESHOLD_BYTES,
         HEAP_TRIM_RSS_THRESHOLD_BYTES,
@@ -497,6 +525,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         SubtreeSample,
         _darwin_memsize_bytes,
         _glibc_mallopt,
+        _idle_heap_trim,
         _linux_available_mib,
         _linux_current_rss_bytes,
         _linux_peak_rss_bytes,

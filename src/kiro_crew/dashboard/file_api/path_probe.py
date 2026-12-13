@@ -43,7 +43,7 @@ def _unc_path_refused(raw: str) -> bool:
     return platform_compat.IS_WINDOWS and is_unc_shape(raw) and not unc_probe_allowed(raw)
 
 
-def _validate_dashboard_path(raw: str) -> str | None:
+def _validate_dashboard_path(raw: str, *, canonical_gate: bool = False) -> str | None:
     """Validate a file path through hooks.py enforcement layer.
 
     Refuses a control character in the RAW path first. ``FILE_READ_SCHEMA``
@@ -71,11 +71,17 @@ def _validate_dashboard_path(raw: str) -> str | None:
     Windows, walks the path's ancestors with one ``lstat`` each. Callers reach it
     through :func:`_probe_request_path` on a worker thread rather than calling it
     from an ``async def`` body.
+
+    *canonical_gate* is :func:`kiro_crew.hooks.validate_file_path`'s keyword, for a
+    caller on a worker thread that judges the returned path again itself.
     """
     from kiro_crew.hooks import validate_file_path  # noqa: F811
 
     if _CONTROL_CHARS_RE.search(raw):
         return None
+    # Passed only when set: a default call keeps the one-argument shape stand-ins take.
+    if canonical_gate:
+        return validate_file_path(raw, canonical_gate=True)
     return validate_file_path(raw)
 
 

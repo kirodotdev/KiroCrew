@@ -1095,9 +1095,9 @@ test("the update runtime loads without Electron and without load-time effects", 
   const runtimeDir = nodePath.join(electronDir, "runtime", "update");
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
   assert.deepStrictEqual(owners, [
-    "armed-apply.js", "feed-lane.js", "found-notice.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
-    "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "policy-channel.js", "policy-source.js",
-    "startup-apply.js", "state-reporter.js", "update-arm.js",
+    "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
+    "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "overnight.js", "policy-channel.js",
+    "policy-source.js", "startup-apply.js", "state-reporter.js", "update-arm.js",
   ]);
   // Who composes whom: the facade composes the two lanes and the reporter; the
   // feed lane composes its own freshness gate, which the facade never sees; the
@@ -1117,9 +1117,8 @@ test("the update runtime loads without Electron and without load-time effects", 
     "armed-apply.js": { file: nodePath.join(runtimeDir, "managed-lane.js"), path: "./armed-apply" },
     "startup-apply.js": { file: updateFiles[0], path: "./runtime/update/startup-apply" },
     "gateway-arm.js": { file: nodePath.join(electronDir, "ipc-registrar.js"), path: "./runtime/update/gateway-arm" },
-    // The IPC registrar builds the update-found notification and stores the
-    // reminders switch that keeps it quiet.
-    "found-notice.js": { file: nodePath.join(electronDir, "ipc-registrar.js"), path: "./runtime/update/found-notice" },
+    // The IPC registrar builds the overnight update over the lane it made.
+    "overnight.js": { file: nodePath.join(electronDir, "ipc-registrar.js"), path: "./runtime/update/overnight" },
     // main.js builds the start-time gateway probe and the install window; the
     // start-time apply reads the policy file through the policy source.
     "gateway-probe.js": { file: nodePath.join(electronDir, "main.js"), path: "./runtime/update/gateway-probe" },
@@ -1203,7 +1202,7 @@ test("every lane hands back the handle shape its callers read", () => {
     { keys: stub, disabled: "externally-managed" });
   assert.deepStrictEqual(keys({ isPackaged: false }), { keys: stub, disabled: "dev" });
   assert.deepStrictEqual(keys({ osPlatform: "freebsd" }), { keys: stub, disabled: "platform" });
-  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "flags"]);
+  assert.deepStrictEqual(keys({ appVersion: "1.0.0" }).keys, ["check", "download", "install", "relaunch", "getInfo", "isReady", "pendingVersion", "flags"]);
 
   const restoreTimers = (() => {
     const originalSetTimeout = global.setTimeout;
@@ -1218,7 +1217,7 @@ test("every lane hands back the handle shape its callers read", () => {
   try {
     assert.deepStrictEqual(
       keys({ externallyManaged: { managedBy: "m", updateCommand: "apply", checkCommand: "check" } }),
-      { keys: ["check", "download", "install", "relaunch", "getInfo"], disabled: undefined },
+      { keys: ["check", "download", "install", "relaunch", "pendingVersion", "getInfo"], disabled: undefined },
     );
   } finally {
     restoreTimers();

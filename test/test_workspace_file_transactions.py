@@ -22,6 +22,7 @@ from conftest import make_dir_link
 from kiro_crew import platform_lock_compat
 from kiro_crew.platform.governance import WORKSPACE_TOOL_KINDS, classify_tool_args
 from kiro_crew.remote_session import workspace_tools as wt
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def _call(ident, name, **arguments):
@@ -260,7 +261,12 @@ _IDENT = ("-c", "user.email=a@b.c", "-c", "user.name=a")
 
 
 def _git(where, *args):
-    subprocess.run(["git", *_IDENT, "-C", str(where), *args], check=True, capture_output=True)
+    subprocess.run(
+        ["git", *_IDENT, "-C", str(where), *args],
+        check=True,
+        capture_output=True,
+        timeout=FALLBACK_TIMEOUT_SECS,
+    )
 
 
 @needs_git

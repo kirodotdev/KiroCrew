@@ -162,7 +162,7 @@ class FakeSessions:
     async def close_all(self):
         pass
 
-    async def remove(self, key):
+    async def remove(self, key, *, forget_unused_start=False):
         pass
 
     async def destroy(self, key):

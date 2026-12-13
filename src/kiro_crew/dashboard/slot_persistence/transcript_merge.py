@@ -24,7 +24,7 @@ import marshal
 import os
 import re
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from kiro_crew.chat_attachments import same_text_modulo_images
 from kiro_crew.config.loader import KiroCrewConfig
@@ -996,6 +996,16 @@ def _frozen_prefix_and_foreign_appends(
     )
 
 
+class _DiskMsg(NamedTuple):
+    """One parsed on-disk window-region message line."""
+
+    norm: str
+    ts: object
+    role: object
+    content: object
+    mid: str | None
+
+
 def _scan_foreign(
     slot: _ChatSlot,
     path,
@@ -1081,9 +1091,7 @@ def _scan_foreign(
 
     # Parse the on-disk window-region lines once (skipping blank/corrupt/transient
     # lines exactly as before), so the matching passes share one parse.
-    disk_msgs: list[tuple[str, object, object, object, str | None]] = (
-        []
-    )  # (norm, ts, role, content, mid)
+    disk_msgs: list[_DiskMsg] = []
     for ln in region:
         if not ln.strip():
             continue
@@ -1097,7 +1105,15 @@ def _scan_foreign(
         if role is None or role in _TRANSIENT_ROLES:
             continue
         norm = ln if ln.endswith("\n") else ln + "\n"
-        disk_msgs.append((norm, entry.get("ts"), role, entry.get("content", ""), row_mid(entry)))
+        disk_msgs.append(
+            _DiskMsg(
+                norm=norm,
+                ts=entry.get("ts"),
+                role=role,
+                content=entry.get("content", ""),
+                mid=row_mid(entry),
+            )
+        )
 
     # Pass 0 — ``meta.mid``: id-first identity, resolved across ALL disk lines
     # before any heuristic tier so a greedy lower-confidence match can never

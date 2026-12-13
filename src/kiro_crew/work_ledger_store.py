@@ -79,7 +79,11 @@ _UNDELIVERED_DIR = "undelivered"
 #: Per-item records of what the hub last learnt about a REMOTE worker's slot
 #: (:mod:`kiro_crew.work_ledger_remote`). A gateway observation, like the above.
 _REMOTE_DIR = "remote"
-RESERVED_ROOT_DIRS: frozenset[str] = frozenset({_BINDINGS_DIR, _UNDELIVERED_DIR, _REMOTE_DIR})
+#: Worker guidance bodies a dispatch ran with, by content hash (:mod:`kiro_crew.worker_guidance`).
+_GUIDANCE_DIR = "guidance"
+RESERVED_ROOT_DIRS: frozenset[str] = frozenset(
+    {_BINDINGS_DIR, _UNDELIVERED_DIR, _REMOTE_DIR, _GUIDANCE_DIR}
+)
 
 
 def mint_item_id() -> str:
@@ -102,7 +106,7 @@ def _require_item_id(item_id: str) -> str:
     each caller, because a caller-level check protects only the callers someone
     remembered.
     """
-    if not _ITEM_ID_RE.match(item_id or ""):
+    if not _ITEM_ID_RE.fullmatch(item_id or ""):
         raise WorkLedgerError(f"invalid item id {item_id!r}", code=CODE_INVALID_VALUE)
     return item_id
 
@@ -239,6 +243,11 @@ def _item_lock_path(slot_key: str, item_id: str) -> Path:
 
 def bindings_dir() -> Path:
     return _work_ledger_root() / _BINDINGS_DIR
+
+
+def guidance_dir() -> Path:
+    """Where dispatched worker guidance bodies are kept, one file per content hash."""
+    return _work_ledger_root() / _GUIDANCE_DIR
 
 
 def binding_path(worker_slot_key: str) -> Path:
@@ -794,7 +803,7 @@ def _walk_items(directory: Path) -> list[WorkItem]:
         # The glob is a prefix match; only a full ``it_<8 hex>`` stem is an item.
         # A stray ``it_bad.json`` is corruption in the directory, and corruption
         # reads as absent here too rather than crashing every listing.
-        if not _ITEM_ID_RE.match(stem):
+        if not _ITEM_ID_RE.fullmatch(stem):
             continue
         path = os.path.join(key, name)
         try:

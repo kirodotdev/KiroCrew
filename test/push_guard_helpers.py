@@ -224,9 +224,10 @@ def _bless(clone_dir: str, since: str = "refs/remotes/origin/main") -> None:
     For tests whose subject is another check, on commits made with plain git:
     this is the record ``--commit`` would have left for HEAD.
     """
-    paths = _git(clone_dir, "diff-tree", "-r", "--name-only", "--no-renames", since, "HEAD")
+    # `-z`: a whitespace split would cut a name holding a space in two.
+    paths = _git(clone_dir, "diff-tree", "-r", "-z", "--name-only", "--no-renames", since, "HEAD")
     git_dir = _git(clone_dir, "rev-parse", "--absolute-git-dir")
-    _PG.record_built(git_dir, _rev(clone_dir, "HEAD"), {p.encode() for p in paths.split()})
+    _PG.record_built(git_dir, _rev(clone_dir, "HEAD"), {p.encode() for p in paths.split("\0") if p})
 
 
 def _land_on_main(clone_dir: str, files: dict[str, str | None], message: str) -> None:

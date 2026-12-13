@@ -124,7 +124,9 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
     # rewritten by every stop (removed when no chat runs).
     from kiro_crew.dashboard import restart_resume
 
-    await restart_resume.record_running_slots(self.dashboard_state, stop=True)
+    # A stop the desktop app sent before its relaunch is a planned restart.
+    restarting = getattr(self.dashboard_state, "_shutdown_is_restart", False) is True
+    await restart_resume.record_running_slots(self.dashboard_state, stop=not restarting)
     self._memory_repair_stop.set()
     if self._memory_repair_task is not None:
         self._memory_repair_task.cancel()
@@ -418,6 +420,10 @@ async def _stop_services_and_sessions(
         cleanup_tasks.append(self._dashboard_runner.cleanup())
     if self._socket_client:
         cleanup_tasks.append(asyncio.wait_for(self._socket_client.close(), timeout=1.0))
+    if getattr(self, "_slack_relay_door", None) is not None:
+        from kiro_crew.slack.relay_inbound import close_relay_door
+
+        close_relay_door(self)
     # A reconnect the config applier scheduled must not race the close below
     # by starting a fresh transport into a gateway that is going away.
     for restart in list(self._channel_restart_tasks):

@@ -12,6 +12,7 @@ from source_providers_helpers import _mock_source_sel_fixture  # noqa: F401
 from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F401
 
 from kiro_crew.dashboard.handlers import source_providers as source
+from kiro_crew.dashboard.source_providers.cache import _CacheEntry
 
 
 @pytest.mark.asyncio
@@ -98,7 +99,7 @@ async def test_fetch_pull_request_serves_a_terminal_payload_past_the_open_ttl(mo
     monkeypatch.setattr(source, "_gh_conditional_get", AsyncMock(side_effect=AssertionError))
     stale_for_open = source.time.monotonic() - source._CACHE_TTL_SECS - 5
     cached = {"state": "merged", "url": url, "marker": "cached"}
-    source._CACHE[url] = (stale_for_open, 10, cached)
+    source._CACHE[url] = _CacheEntry(stale_for_open, 10, cached)
     try:
         assert await source.fetch_pull_request(url) is cached
         fetch.assert_not_awaited()
@@ -122,10 +123,14 @@ async def test_closed_payload_ages_on_the_closed_clock_without_a_conditional_rea
     monkeypatch.setattr(source, "_fetch_gitlab", fetch)
     cached = {"state": "closed", "marker": "cached"}
     try:
-        source._CACHE[url] = (source.time.monotonic() - source._CLOSED_TTL_SECS + 60, 10, cached)
+        source._CACHE[url] = _CacheEntry(
+            source.time.monotonic() - source._CLOSED_TTL_SECS + 60, 10, cached
+        )
         assert await source.fetch_pull_request(url) is cached
         fetch.assert_not_awaited()
-        source._CACHE[url] = (source.time.monotonic() - source._CLOSED_TTL_SECS - 1, 10, cached)
+        source._CACHE[url] = _CacheEntry(
+            source.time.monotonic() - source._CLOSED_TTL_SECS - 1, 10, cached
+        )
         assert (await source.fetch_pull_request(url)).get("marker") is None
         fetch.assert_awaited_once()
     finally:
@@ -154,7 +159,7 @@ async def test_expired_terminal_github_payload_is_revalidated_with_the_issue_pro
     source._REVALIDATORS[url] = source._Revalidator('"i"', "", "", "a" * 40, 1.0)
     stale_for_open = source.time.monotonic() - source._CACHE_TTL_SECS - 5
     cached = {"state": "MERGED", "headSha": "a" * 40, "marker": "cached"}
-    source._CACHE[url] = (stale_for_open, 10, cached)
+    source._CACHE[url] = _CacheEntry(stale_for_open, 10, cached)
     try:
         assert await source.fetch_pull_request(url) is cached
         fetch.assert_not_awaited()
@@ -167,7 +172,7 @@ async def test_expired_terminal_github_payload_is_revalidated_with_the_issue_pro
             source._ConditionalRead(304, '"c"'),
         )
         monkeypatch.setattr(source, "_gh_conditional_get", moved)
-        source._CACHE[url] = (stale_for_open, 10, cached)
+        source._CACHE[url] = _CacheEntry(stale_for_open, 10, cached)
         assert (await source.fetch_pull_request(url)).get("marker") == "fresh"
         fetch.assert_awaited_once()
         assert set(moved.sent) == {"issue"}
@@ -185,7 +190,7 @@ async def test_fetch_pull_request_refetches_an_open_payload_past_the_open_ttl(mo
     fetch = AsyncMock(return_value={"state": "OPEN", "checks": []})
     monkeypatch.setattr(source, "_fetch_github", fetch)
     stale_for_open = source.time.monotonic() - source._CACHE_TTL_SECS - 5
-    source._CACHE[url] = (stale_for_open, 10, {"state": "OPEN", "marker": "cached"})
+    source._CACHE[url] = _CacheEntry(stale_for_open, 10, {"state": "OPEN", "marker": "cached"})
     try:
         result = await source.fetch_pull_request(url)
         assert result.get("marker") is None
@@ -203,7 +208,7 @@ async def test_terminal_payload_re_reads_once_past_its_own_ttl(monkeypatch) -> N
     fetch = AsyncMock(return_value={"state": "merged", "checks": []})
     monkeypatch.setattr(source, "_fetch_gitlab", fetch)
     expired = source.time.monotonic() - source._TERMINAL_TTL_SECS - 5
-    source._CACHE[url] = (expired, 10, {"state": "merged", "marker": "cached"})
+    source._CACHE[url] = _CacheEntry(expired, 10, {"state": "merged", "marker": "cached"})
     try:
         result = await source.fetch_pull_request(url)
         assert result.get("marker") is None
@@ -222,8 +227,8 @@ async def test_write_sweep_keeps_a_terminal_entry_older_than_the_open_ttl(monkey
     open_pr = "https://github.com/acme/repo/pull/31"
     written = "https://github.com/acme/repo/pull/32"
     stale_for_open = source.time.monotonic() - source._CACHE_TTL_SECS - 5
-    source._CACHE[merged] = (stale_for_open, 10, {"state": "MERGED"})
-    source._CACHE[open_pr] = (stale_for_open, 10, {"state": "OPEN"})
+    source._CACHE[merged] = _CacheEntry(stale_for_open, 10, {"state": "MERGED"})
+    source._CACHE[open_pr] = _CacheEntry(stale_for_open, 10, {"state": "OPEN"})
     try:
         await source.fetch_pull_request(written)
         assert merged in source._CACHE
@@ -618,7 +623,7 @@ async def test_validators_from_a_200_are_committed_only_after_the_fanout_succeed
     monkeypatch.setattr(source, "_gh_conditional_get", probes)
     stale = source.time.monotonic() - source._CACHE_TTL_SECS - 5
     cached = {"state": "OPEN", "headSha": "a" * 40, "marker": "cached"}
-    source._CACHE[url] = (stale, 10, cached)
+    source._CACHE[url] = _CacheEntry(stale, 10, cached)
     fetch = AsyncMock(side_effect=source.SourceProviderError("gh: HTTP 503"))
     monkeypatch.setattr(source, "_fetch_github", fetch)
     try:
@@ -629,7 +634,7 @@ async def test_validators_from_a_200_are_committed_only_after_the_fanout_succeed
         # The same probe answer followed by a fanout that lands commits them.
         fetch = AsyncMock(return_value={"state": "OPEN", "headSha": "a" * 40, "marker": "fresh"})
         monkeypatch.setattr(source, "_fetch_github", fetch)
-        source._CACHE[url] = (stale, 10, cached)
+        source._CACHE[url] = _CacheEntry(stale, 10, cached)
         assert (await source.fetch_pull_request(url)).get("marker") == "fresh"
         assert source._REVALIDATORS[url].issue_etag == 'W/"i2"'
     finally:
@@ -656,7 +661,9 @@ async def test_revalidation_forces_a_full_read_past_the_max_age(monkeypatch) -> 
     fetch = AsyncMock(return_value={"state": "OPEN", "headSha": "a" * 40, "marker": "fresh"})
     monkeypatch.setattr(source, "_fetch_github", fetch)
     stale = now - source._CACHE_TTL_SECS - 5
-    source._CACHE[url] = (stale, 10, {"state": "OPEN", "headSha": "a" * 40, "marker": "cached"})
+    source._CACHE[url] = _CacheEntry(
+        stale, 10, {"state": "OPEN", "headSha": "a" * 40, "marker": "cached"}
+    )
     try:
         assert (await source.fetch_pull_request(url)).get("marker") == "fresh"
         fetch.assert_awaited_once()
@@ -684,7 +691,7 @@ async def test_all_304_carries_read_at_forward_and_a_full_read_resets_it(monkeyp
     )
     stale = now - source._CACHE_TTL_SECS - 5
     cached = {"state": "OPEN", "headSha": "a" * 40, "marker": "cached"}
-    source._CACHE[url] = (stale, 10, cached)
+    source._CACHE[url] = _CacheEntry(stale, 10, cached)
     fetch = AsyncMock(return_value={"state": "OPEN", "headSha": "a" * 40, "marker": "fresh"})
     monkeypatch.setattr(source, "_fetch_github", fetch)
     try:
@@ -698,7 +705,7 @@ async def test_all_304_carries_read_at_forward_and_a_full_read_resets_it(monkeyp
                 source._ConditionalRead(200, 'W/"i2"'), source._ConditionalRead(304, '"c"')
             ),
         )
-        source._CACHE[url] = (stale, 10, cached)
+        source._CACHE[url] = _CacheEntry(stale, 10, cached)
         assert (await source.fetch_pull_request(url)).get("marker") == "fresh"
         read_at = source._REVALIDATORS[url].read_at
         assert read_at is not None and read_at >= now
@@ -725,7 +732,7 @@ async def test_expired_open_payload_is_served_when_probes_answer_304(monkeypatch
     source._REVALIDATORS[url] = source._Revalidator('"i"', '"c"', '"s"', "a" * 40, 1.0)
     stale_at = source.time.monotonic() - source._CACHE_TTL_SECS - 5
     cached = {"state": "OPEN", "headSha": "a" * 40, "marker": "cached"}
-    source._CACHE[url] = (stale_at, 10, cached)
+    source._CACHE[url] = _CacheEntry(stale_at, 10, cached)
     try:
         assert await source.fetch_pull_request(url) is cached
         fanout.assert_not_awaited()
@@ -754,7 +761,9 @@ async def test_expired_open_payload_falls_through_to_the_fanout_on_a_change(monk
     )
     source._REVALIDATORS[url] = source._Revalidator('"i"', '"c"', '"s"', "a" * 40, 1.0)
     stale_at = source.time.monotonic() - source._CACHE_TTL_SECS - 5
-    source._CACHE[url] = (stale_at, 10, {"state": "OPEN", "headSha": "a" * 40, "marker": "cached"})
+    source._CACHE[url] = _CacheEntry(
+        stale_at, 10, {"state": "OPEN", "headSha": "a" * 40, "marker": "cached"}
+    )
     try:
         result = await source.fetch_pull_request(url)
         assert result["marker"] == "fresh"
@@ -779,7 +788,7 @@ async def test_refresh_and_cold_reads_never_probe(monkeypatch) -> None:
         cold = await source.fetch_pull_request(url)  # cold
         assert cold["headSha"] == "a" * 40
         assert source._CACHE[url][2]["headSha"] == "a" * 40, "the cold read was cached"
-        source._CACHE[url] = (
+        source._CACHE[url] = _CacheEntry(
             source.time.monotonic() - source._CACHE_TTL_SECS - 5,
             10,
             {"state": "OPEN", "headSha": "a" * 40},
@@ -803,7 +812,7 @@ async def test_revalidation_does_not_restamp_an_entry_a_mutation_dropped(monkeyp
     source._CACHE.clear()
     source._REVALIDATORS.clear()
     ref = source.parse_source_url(url)
-    cached_entry = (0.0, 10, {"state": "OPEN", "headSha": "a" * 40})
+    cached_entry = _CacheEntry(0.0, 10, {"state": "OPEN", "headSha": "a" * 40})
 
     async def probes_then_mutation(*_args, **_kwargs):
         source._FULL_FETCH_GENERATIONS[url] = 7

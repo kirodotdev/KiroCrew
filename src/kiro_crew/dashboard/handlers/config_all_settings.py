@@ -79,12 +79,15 @@ READONLY_REASONS: dict[str, str] = {
     "skills.generate_scripts": WHY_SAFETY,
     "skills.approval_required": WHY_SAFETY,
     "dashboard.terminal.shell": WHY_SAFETY,
-    # Reads, a new chat runs read-only commands without asking. Its own Settings row
+    # Reads or Trust, a new chat runs tools without asking. Its own Settings row
     # links here; kept read-only too so a missing registry cannot make it a generic write.
     "dashboard.default_approval_mode": WHY_SAFETY,
     # Sign-ins, credentials and governance.
     # The browser spec keeps the live view's password cover on, with no control.
     "browser.live.mask_passwords": WHY_SIGN_IN,
+    # On, pages in Kiro's Chromium reach private-network addresses; its switch is
+    # Settings -> Security -> Browser.
+    "browser.local_network_access": WHY_REACH,
     "agent.kas_api_key_sign_in": WHY_SIGN_IN,
     "agent.kas_refuse_plain_http_mcp_headers": WHY_SIGN_IN,
     # Which credential Crew's engine runs on (machine mode reads a host token file).
@@ -123,6 +126,7 @@ READONLY_REASONS: dict[str, str] = {
     # Which direct messages share one session: one person's DM could read another's.
     "messaging.dm_scope": WHY_REACH,
     "instances.crew_reads_enabled": WHY_REACH,
+    "instances.pane_relay": WHY_REACH,
     "mcp_gateway.enabled": WHY_REACH,
     "mcp_gateway.forward_declared_env": WHY_REACH,
     "tunnel.enabled": WHY_REACH,
@@ -590,7 +594,7 @@ def _sso_region_error(value: str) -> str | None:
     """Refuse a region outside the AWS region-name grammar; ``""`` clears it."""
     from kiro_crew.auth.service import _REGION_RE
 
-    if value == "" or _REGION_RE.match(value):
+    if value == "" or _REGION_RE.fullmatch(value):
         return None
     return "must be an AWS region name such as us-east-1"
 

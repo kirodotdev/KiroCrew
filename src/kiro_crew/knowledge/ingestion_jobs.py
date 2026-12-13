@@ -1,4 +1,4 @@
-"""Startup upkeep for source-ingest job rows.
+"""Source-ingest job rows: the startup sweep, and what a committed row's error says.
 
 Every ingest writes its ``ingestion_jobs`` row as 'processing' before any work and
 settles it on the way out, failure included. A gateway that stops mid-ingest (a
@@ -6,12 +6,18 @@ restart, a crash, a kill) settles nothing, and without this sweep the row would 
 'processing' for good. The corpus rebuild sweeps its own leftovers in
 ``start_rebuild_job``; this module is the same sweep for the rows that carry a
 ``source_id``.
+
+A job can also complete with chunks whose extraction call failed: they are stored,
+searchable and marked (``items.extraction_failed_at``), and the row's ``error`` says
+how many (``record_failed_extractions``) while its status stays 'completed'.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 from typing import TYPE_CHECKING
+
+from .extractor import extraction_failed
 
 if TYPE_CHECKING:
     from .store import KnowledgeStore
@@ -39,3 +45,27 @@ def reclaim_interrupted_ingest_jobs(store: KnowledgeStore, *, created_before: st
     )
     store.db.commit()
     return cur.rowcount
+
+
+#: Leads the ``error`` of a completed job that stored chunks from failed extraction
+#: calls. The status stays 'completed': every chunk is stored and searchable.
+EXTRACTION_INCOMPLETE_PREFIX = "entity extraction failed for "
+
+
+def record_failed_extractions(
+    store: KnowledgeStore, job_id: str, extractions: list[dict], processed: int, kept: bool
+) -> None:
+    """Write how many of a committed job's chunks are marked to its row's ``error``.
+
+    Only when every chunk was stored and this read's group is the one the source
+    holds: a rolled-back write stored nothing, and a kept old group is not this
+    read's. No commit; it runs inside the caller's finalize hop.
+    """
+    if processed != len(extractions) or kept:
+        return
+    failed = sum(map(extraction_failed, extractions))
+    if failed:
+        store.db.execute(
+            "UPDATE ingestion_jobs SET error = ? WHERE id = ?",
+            (f"{EXTRACTION_INCOMPLETE_PREFIX}{failed} of {len(extractions)} chunks", job_id),
+        )

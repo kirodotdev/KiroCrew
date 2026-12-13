@@ -329,7 +329,13 @@ def test_a_grant_record_does_not_grow_with_rotations(store, clock, tmp_path):
     assert grant["refresh_n"] == 200
     # Only the counter's own digits grow: "1" became "200".
     assert _grant_bytes(path, tokens["grant_id"]) == after_one + 2
-    assert not any(isinstance(value, list) and value != grant["scopes"] for value in grant.values())
+    # The only lists are the ones the owner gave, which no rotation changes.
+    assert grant["entitlements"] == []
+    assert not any(
+        isinstance(value, list) and value != grant["scopes"]
+        for key, value in grant.items()
+        if key != "entitlements"
+    )
 
 
 def test_a_revoked_grant_keeps_only_what_refuses_it(store, clock, tmp_path):
@@ -508,11 +514,13 @@ def test_grants_lists_what_works_now_oldest_first_and_no_secret(store, clock, tm
     assert [g["grant_id"] for g in listed] == [first["grant_id"], second["grant_id"]]
     assert listed[0] == {
         "grant_id": first["grant_id"],
+        "kind": "local",
         "namespace": "default",
         "client_id": "notely-desktop",
         "client_name": listed[1]["client_name"],
         "scopes": ["conversations:read"],
         "bots": {"mode": "selected", "ids": []},
+        "entitlements": [],
         "memory": None,
         "chat_titles": None,
         "status": "active",
@@ -988,7 +996,7 @@ async def test_an_app_goes_from_request_to_token_over_http(client, store, clock)
     metadata = await (await client.get("/.well-known/oauth-authorization-server")).json()
     assert metadata["code_challenge_methods_supported"] == ["S256"]
     assert metadata["token_endpoint"].endswith("/oauth/token")
-    assert metadata["scopes_supported"] == list(la.SCOPES)
+    assert metadata["scopes_supported"] == [*la.SCOPES, *la.ENTITLED_SCOPES]
 
     json_only = {"Accept": "application/json"}
     asked = await client.get("/oauth/authorize", params=ASK, headers=json_only)
@@ -1413,3 +1421,42 @@ async def test_a_sweep_that_raises_does_not_change_the_revokes_answer(client, st
     assert (
         await client.post("/oauth/revoke", data={"token": tokens["refresh_token"]})
     ).status == 200
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("client_id", "notely-desktop\n"),
+        ("client_name", "Notely\n"),
+        ("code_challenge", CHALLENGE + "\n"),
+    ],
+)
+def test_authorize_rejects_trailing_newline_in_client_or_challenge(
+    store: la.LocalAuthorization, field: str, value: str
+) -> None:
+    with pytest.raises(la.AuthError) as exc_info:
+        store.authorize({**ASK, field: value})
+    assert exc_info.value.error == "invalid_request"
+
+
+def test_exchange_code_rejects_trailing_newline_in_code_verifier(
+    store: la.LocalAuthorization, clock: Clock
+) -> None:
+    verifier_with_nl = VERIFIER + "\n"
+    challenge_for_nl = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier_with_nl.encode("utf-8")).digest())
+        .rstrip(b"=")
+        .decode("ascii")
+    )
+    request_id = _pending(store, code_challenge=challenge_for_nl)
+    store.decide(request_id, True, caller=SUBJECT)
+    clock.now += la.POLL_INTERVAL_SECS
+    kind, location = store.authorize(
+        {**ASK, "code_challenge": challenge_for_nl, "request_id": request_id}
+    )
+    assert kind == "redirect"
+    code = parse_qs(urlsplit(location).query)["code"][0]
+
+    with pytest.raises(la.AuthError) as exc_info:
+        store.exchange_code("notely-desktop", code, REDIRECT, verifier_with_nl, ISSUER)
+    assert exc_info.value.error == "invalid_grant"
