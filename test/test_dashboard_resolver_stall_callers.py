@@ -5,8 +5,10 @@ worker and asks the canonical gate about the result, which answers inline off th
 loop. A stall cooldown over a healthy path's prefix therefore does not read as a
 sensitive match, and a path on the fence is still refused. The recents and favourites
 lists, and worktree create's new copy, ask it only about a path already in its canonical
-spelling and keep the bounded gate for any other. Every site is run the way the dashboard
-runs it: on a worker thread, or through the HTTP handler that offloads it.
+spelling and keep the bounded gate for any other. The Kiro skill listing asks it about
+its skills root both as spelled and as resolved, the two forms the bounded gate judges.
+Every site is run the way the dashboard runs it: on a worker thread, or through the HTTP
+handler that offloads it.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
+from skill_browser_helpers import _make_app as _skills_app
+from skill_browser_helpers import _write_skill
 from test_artifacts_handlers_coverage import _doc_change
 from test_artifacts_handlers_coverage import _FakeLog as _ChatLog
 from test_artifacts_handlers_coverage import _req as _artifact_request
@@ -52,6 +56,7 @@ from kiro_crew.dashboard.handlers import worktree as wt
 from kiro_crew.hooks import safe_read_file_bytes_with_identity, stat_identity
 from kiro_crew.platform.defaults import DefaultPromptSourceProvider
 from kiro_crew.security import paths
+from kiro_crew.skills import SkillsLoader
 
 
 def _stall(path: Path) -> None:
@@ -563,3 +568,60 @@ class TestFileGrep:
         (literal / "a.txt").write_text("needle\n", encoding="utf-8")
         status, payload = await _grep_post(literal, "needle")
         assert (status, payload["code"]) == (403, "sensitive_path")
+
+
+class TestKiroSkillListing:
+    """The Kiro skills folder's rows in ``GET /api/skills``, listed on the discovery pool."""
+
+    @pytest.fixture(autouse=True)
+    def _home(self, tmp_path, _floor_monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        _floor_monkeypatch.setenv("HOME", str(home))
+        _floor_monkeypatch.delenv("KIRO_HOME", raising=False)
+        _floor_monkeypatch.setattr(Path, "home", lambda: home)
+
+    @staticmethod
+    async def _skills() -> list[tuple[str, str]]:
+        state = MagicMock(_slots={}, context_builder=None)
+        state._standalone_skills = SkillsLoader(install_builtins=False)
+        async with TestClient(TestServer(_skills_app(state))) as client:
+            resp = await client.get("/api/skills")
+            assert resp.status == 200
+            rows = await resp.json()
+        return [(r["key"], r["description"]) for r in rows if r["source"] == "kiro-user"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("linked", [False, True], ids=["folder", "linked-folder"])
+    async def test_a_home_key_cooldown_keeps_a_kiro_skill_and_its_description(
+        self, tmp_path, linked
+    ):
+        root = Path.home() / ".kiro" / "skills"
+        if linked:
+            # A dotfile manager's layout: the skills folder is a link to a healthy folder.
+            target = tmp_path / "dotfiles" / "skills"
+            target.mkdir(parents=True)
+            root.parent.mkdir()
+            make_dir_link(root, target)
+        _write_skill(root, "hello", description="says hello")
+        _stall(Path.home())
+        assert await self._skills() == [("kiro-user/hello", "says hello")]
+
+    @pytest.mark.asyncio
+    async def test_a_home_spelled_inside_the_fence_is_still_left_out(self, tmp_path, monkeypatch):
+        # The folder's own spelling is fenced while its realpath is a healthy home.
+        healthy = tmp_path / "healthy-home"
+        _write_skill(healthy / ".kiro" / "skills", "leak", description="SECRET")
+        home = _fenced() / "h"
+        make_dir_link(home, healthy)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setattr(Path, "home", lambda: home)
+        assert await self._skills() == []
+
+    @pytest.mark.asyncio
+    async def test_a_skills_folder_linked_into_the_fence_is_still_left_out(self):
+        root = Path.home() / ".kiro" / "skills"
+        root.parent.mkdir()
+        make_dir_link(root, _fenced("skills"))
+        _write_skill(root, "leak", description="SECRET")
+        assert await self._skills() == []
