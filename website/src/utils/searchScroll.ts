@@ -1,4 +1,5 @@
 import { getCurrentSearchRange } from './domHighlight'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Threshold (ms) below which consecutive search-nav steps are treated as
  * "rapid stepping" and snap instantly instead of smooth-scrolling. */
@@ -134,6 +135,12 @@ export function claimScrollOwnership(supersede: () => void): () => void {
     if (activeScrollOwner === supersede) activeScrollOwner = null
   }
 }
+
+/** Test seam: no poll owns the scroller, as at load. */
+export function __resetSearchScrollForTests(): void {
+  activeScrollOwner = null
+}
+registerModuleStateReset(__resetSearchScrollForTests)
 
 /**
  * Frame-driven poll that runs `step()` until the monitored `measure()` value

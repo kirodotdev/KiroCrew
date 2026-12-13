@@ -54,6 +54,7 @@ from kiro_crew.providers.base import (
     LLMEvent,
 )
 from kiro_crew.subagent import SubagentInfo, SubagentManager
+from kiro_crew.subagent_manager import limit_bail
 
 _GENERIC = "User denied tool execution"
 _TAG = "[Kiro Crew host notice]"
@@ -451,13 +452,15 @@ async def test_an_approvers_no_gets_no_notice():
 
 @pytest.mark.asyncio
 async def test_a_turn_limit_bail_gets_no_notice():
-    # The run ends here: there is no continuing turn for a notice to correct.
+    # The run ends here: there is no continuing turn for a notice to correct. The one
+    # steer is the turn-limit warning, sent before the first call is approved.
     provider = _SubagentProvider([_request(request_id="r1"), _request(request_id="r2")])
     info = await _run_subagent(
         provider, turn_limit=1, on_tool_approval=AsyncMock(return_value=True)
     )
-    assert provider.calls == ["approve", "reject"], provider.calls
-    assert provider.steered == [] and info.error == "turn_limit:1"
+    assert provider.calls == ["steer", "approve", "reject"], provider.calls
+    assert provider.steered == [limit_bail.turn_limit_warning(1, 1)]
+    assert info.error == "turn_limit:1"
 
 
 @pytest.mark.asyncio

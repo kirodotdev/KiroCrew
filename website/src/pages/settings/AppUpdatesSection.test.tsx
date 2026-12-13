@@ -85,7 +85,10 @@ describe('AppUpdatesSection', () => {
     expect(mode.getAttribute('aria-checked')).toBe('false')
     expect(screen.getAllByRole('switch')).toHaveLength(1)
     expect(screen.queryByRole('combobox')).toBeNull()
-    expect(screen.getByText(i18nT('pages.settings.appUpdates.mode_hint'))).toBeTruthy()
+    // The explanation sits in the info button, not in the row's body.
+    expect(screen.queryByText(i18nT('pages.settings.appUpdates.mode_hint'))).toBeNull()
+    expect(screen.getByRole('button', { name: i18nT('components.infoTip.more_information') })
+      .getAttribute('title')).toBe(i18nT('pages.settings.appUpdates.mode_hint'))
   })
 
   it('reads a saved on as checked', async () => {

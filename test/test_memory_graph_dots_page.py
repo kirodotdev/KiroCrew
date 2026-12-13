@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
-from pathlib import Path
 
 import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
+from memory_graph_upkeep import settle
 
 from kiro_crew import memory_graph_service
 from kiro_crew.dashboard.handlers import memory_graph_layout_api as api
@@ -31,7 +30,7 @@ async def _get(env, store, **query):
 
 async def _ready(env, store):
     tier = env.tiers[store]
-    for _ in range(2):
+    for _ in range(3):
         body = json.loads(
             (
                 await api.api_memory_graph_overview(
@@ -39,10 +38,10 @@ async def _ready(env, store):
                 )
             ).text
         )
-        if body["status"] == memory_graph_service.STATUS_READY:
+        if body["status"] == memory_graph_service.STATUS_READY and "catchup" not in body:
             return
-        graph = memory_graph_service.graph_for(Path(tier._db_path))
-        await asyncio.to_thread(graph.wait_for_build, 50)
+        # The build, then its adoption and catch-up, run apart from the request.
+        await settle(tier._db_path)
     raise AssertionError("the layout never became ready")
 
 

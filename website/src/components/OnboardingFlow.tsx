@@ -13,6 +13,7 @@ import { LIQUID_GLASS_STORAGE_KEY, liquidGlassSeeded, markLiquidGlassSeeded } fr
 import { LookPreview } from './LookPreview'
 import ErrorNotice from './ErrorNotice'
 import OnboardingChapterShell, { OnboardingShellContext } from './OnboardingChapterShell'
+import { apiErrorCode, CONFIG_UNREADABLE_CODE, configUnreadableAnswersMessage, saveFailureText } from '../api/apiError'
 import { api, type KasBundleStatus } from '../api/client'
 import { capRoleOther, clampRoleOther } from '../lib/userProfile'
 import { ROLE_SLUGS, TECH_SLUGS } from '../lib/profileOptions'
@@ -290,6 +291,9 @@ export default function OnboardingFlow({
   const [techLevel, setTechLevel] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
   const [profileSaveError, setProfileSaveError] = useState(false)
+  // The first refusal of the last failed save: its code picks the notice's
+  // sentence (a config.json that does not parse says so and links the note).
+  const profileSaveFailure = useRef<unknown>(null)
   // Armed after a dismissal-save fails; the next Skip/Escape discards
   // explicitly. Reset on reopen and on any successful save.
   const skipDiscardArmed = useRef(false)
@@ -368,10 +372,12 @@ export default function OnboardingFlow({
     if (jobs.length === 0) return true
     const results = await Promise.allSettled(jobs.map(j => j.p))
     let ok = true
+    profileSaveFailure.current = null
     results.forEach((r, i) => {
       if (r.status === 'fulfilled') {
         initialProfile.current = { ...initialProfile.current, [jobs[i].key]: jobs[i].value }
       } else {
+        if (ok) profileSaveFailure.current = r.reason
         ok = false
       }
     })
@@ -619,6 +625,9 @@ export default function OnboardingFlow({
       const ok = await persistProfile()
       setSavingProfile(false)
       if (!ok) {
+        // The notice now on screen says Continue retries and Skip all leaves
+        // without saving, so one Skip all must leave, as after a failed Skip.
+        skipDiscardArmed.current = true
         setProfileSaveError(true)
         return
       }
@@ -852,7 +861,12 @@ export default function OnboardingFlow({
         {profileSaveError && (
           <ErrorNotice
             className="mt-3 text-[12.5px]"
-            message={i18nT('components.onboardingFlow.couldn_t_save_your_answers_press_next_to_retry_o').replace(/\s+/g, ' ')}
+            message={apiErrorCode(profileSaveFailure.current) === CONFIG_UNREADABLE_CODE
+              ? configUnreadableAnswersMessage()
+              : saveFailureText(
+                profileSaveFailure.current,
+                i18nT('components.onboardingFlow.couldn_t_save_your_answers_press_next_to_retry_o').replace(/\s+/g, ' '),
+              )}
             testId="onboarding-profile-save-error"
           />
         )}

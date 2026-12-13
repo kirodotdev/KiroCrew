@@ -268,6 +268,7 @@ def _dispatcher(sessions, client):
         sessions=sessions,
         ctx_builder=_Ctx(),
         cfg=_cfg(),
+        allowed_emails={_EMAIL},
         agent=None,
         conv_log=None,
         approval_mode="interactive",

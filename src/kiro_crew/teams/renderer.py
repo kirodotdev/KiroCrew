@@ -300,6 +300,10 @@ class TeamsRenderer(Renderer):
         # Buffered: see ``streaming=False`` in TEAMS_CAPABILITIES.
         self._buf.append(text)
 
+    async def retract_text(self) -> None:
+        # Buffered (the progress message shows tools, never text): nothing was sent.
+        self._buf.clear()
+
     async def on_thinking(self, text: str) -> None:
         # Teams does not surface reasoning inline: the edit budget is spent on tool
         # progress and the answer.

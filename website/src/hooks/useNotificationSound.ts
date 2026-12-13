@@ -603,11 +603,13 @@ export const themeCategoryTrigger = (cat: Exclude<SoundCategory, 'all'>): string
 
 /**
  * Which active-theme trigger plays a notification of `kind` instead of the
- * built-in tone, or null when the built-in tone plays. A category the user
- * set explicitly in Settings keeps its own sound, so the theme stays silent
- * for it. Otherwise the theme's sound for that category wins, then its
- * generic `notification` sound. The `all` fallback is not treated as a
- * choice: a stored value cannot be told apart from the default.
+ * built-in tone, or null when the built-in resolution (`presetForKind`)
+ * decides, silence included. A category the user set explicitly in Settings
+ * keeps its own sound, so the theme stays silent for it. An `all` of `none`
+ * silences every other category, so the theme stays silent for those too.
+ * Otherwise the theme's sound for that category wins, then its generic
+ * `notification` sound. Any other `all` value is not treated as a choice,
+ * because a stored `chime` cannot be told apart from the default.
  */
 export function themeTriggerForNotification(
   kind: string | undefined,
@@ -617,6 +619,7 @@ export function themeTriggerForNotification(
   if (available.size === 0) return null
   const cat = kind && kind !== 'all' && VALID_CATEGORIES.has(kind) ? (kind as Exclude<SoundCategory, 'all'>) : undefined
   if (cat && settings.perCategory[cat] !== undefined) return null
+  if (settings.perCategory.all === 'none') return null
   if (cat && available.has(themeCategoryTrigger(cat))) return themeCategoryTrigger(cat)
   return available.has('notification') ? 'notification' : null
 }

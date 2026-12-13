@@ -1,0 +1,393 @@
+"""Assembles a :class:`Snapshot` from one AT-SPI walk and one X11 window.
+
+The walk (``atspi_tree.AtspiClient.walk``) has already decided what is secure;
+this module only shapes the result for the renderer and the index:
+
+* **Structure without noise.** A wrapper role (panel, filler, section and the
+  like) with no name, no action, no text and no value is dropped, and its
+  children take its depth, so the tree the model reads is the controls. The
+  frame and every secure node are always kept: a dropped secure node would hide
+  why the screenshot is withheld.
+* **Dense indices in pre-order.** Index ``i`` of the snapshot is entry ``i`` of
+  the :class:`WalkRefs`, which is how a later action finds the same accessible
+  and re-checks it by role and name.
+* **A secure node shows nothing of itself** but its kind: no name, no value, no
+  actions, no geometry. It keeps ``focused`` and ``enabled``, which say where
+  typing would go without saying what is there.
+* **Frames are window-local**, relative to the X window's client area, which is
+  what ``window_bounds`` publishes and what a screenshot crops. A GTK 4 walk is read
+  in GTK's own window coordinates, which measure from the window widget's origin
+  rather than the X window's corner: the frame's own extents give that offset,
+  ``_GTK_FRAME_EXTENTS`` the shadow around it, and when the frame's size does not
+  then match the X window, every frame is withheld rather than guessed.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+
+from kiro_crew.computer_use.atspi_actions import vocabulary
+from kiro_crew.computer_use.atspi_tree import (
+    CONDITIONAL_TEXT_ROLES,
+    ELIDABLE_ROLES,
+    ROLE_ALERT,
+    ROLE_CHECK_BOX,
+    ROLE_CHECK_MENU_ITEM,
+    ROLE_COLUMN_HEADER,
+    ROLE_COMBO_BOX,
+    ROLE_DIALOG,
+    ROLE_DOCUMENT_FRAME,
+    ROLE_DOCUMENT_WEB,
+    ROLE_ENTRY,
+    ROLE_FRAME,
+    ROLE_HEADING,
+    ROLE_IMAGE,
+    ROLE_LABEL,
+    ROLE_LINK,
+    ROLE_LIST,
+    ROLE_LIST_BOX,
+    ROLE_LIST_ITEM,
+    ROLE_MENU,
+    ROLE_MENU_BAR,
+    ROLE_MENU_ITEM,
+    ROLE_PAGE_TAB,
+    ROLE_PAGE_TAB_LIST,
+    ROLE_PARAGRAPH,
+    ROLE_PASSWORD_TEXT,
+    ROLE_POPUP_MENU,
+    ROLE_PROGRESS_BAR,
+    ROLE_PUSH_BUTTON,
+    ROLE_PUSH_BUTTON_MENU,
+    ROLE_RADIO_BUTTON,
+    ROLE_RADIO_MENU_ITEM,
+    ROLE_SCROLL_BAR,
+    ROLE_SCROLL_PANE,
+    ROLE_SLIDER,
+    ROLE_SPIN_BUTTON,
+    ROLE_SPLIT_PANE,
+    ROLE_STATUS_BAR,
+    ROLE_SWITCH,
+    ROLE_TABLE_CELL,
+    ROLE_TABLE_COLUMN_HEADER,
+    ROLE_TABLE_ROW,
+    ROLE_TEXT,
+    ROLE_TOGGLE_BUTTON,
+    ROLE_TOOL_BAR,
+    ROLE_TREE,
+    ROLE_TREE_ITEM,
+    ROLE_TREE_TABLE,
+    ROLE_WINDOW,
+    STATE_CHECKED,
+    STATE_EDITABLE,
+    STATE_ENABLED,
+    STATE_EXPANDED,
+    STATE_FOCUSED,
+    STATE_PRESSED,
+    STATE_READ_ONLY,
+    STATE_SELECTED,
+    STATE_SENSITIVE,
+    TEXT_INPUT_ROLES,
+    Node,
+    Walk,
+    WalkRefs,
+    extents_are_window_relative,
+)
+from kiro_crew.computer_use.types import (
+    TRAIT_EDITABLE,
+    TRAIT_EXPANDED,
+    TRAIT_SELECTED,
+    AppRef,
+    ElementRec,
+    Snapshot,
+    SnapshotRequest,
+)
+from kiro_crew.computer_use.x11_capture import CaptureResult
+from kiro_crew.computer_use.x11_windows import X11Window
+
+#: AT-SPI role number to the compact role the renderer prints. A role not here
+#: prints as its AT-SPI name with the spaces taken out.
+ROLE_COMPACT: dict[int, str] = {
+    ROLE_FRAME: "window",
+    ROLE_WINDOW: "window",
+    ROLE_DIALOG: "dialog",
+    ROLE_ALERT: "alert",
+    ROLE_PUSH_BUTTON: "button",
+    ROLE_PUSH_BUTTON_MENU: "menubutton",
+    ROLE_TOGGLE_BUTTON: "togglebutton",
+    ROLE_CHECK_BOX: "checkbox",
+    ROLE_RADIO_BUTTON: "radiobutton",
+    ROLE_CHECK_MENU_ITEM: "menuitem",
+    ROLE_RADIO_MENU_ITEM: "menuitem",
+    ROLE_MENU_ITEM: "menuitem",
+    ROLE_MENU_BAR: "menubar",
+    ROLE_POPUP_MENU: "menu",
+    ROLE_MENU: "menu",
+    ROLE_TOOL_BAR: "toolbar",
+    ROLE_PAGE_TAB: "tab",
+    ROLE_PAGE_TAB_LIST: "tablist",
+    ROLE_COMBO_BOX: "combobox",
+    ROLE_SPIN_BUTTON: "spinbutton",
+    ROLE_TEXT: "textfield",
+    ROLE_ENTRY: "textfield",
+    ROLE_PASSWORD_TEXT: "textfield",
+    ROLE_TABLE_CELL: "cell",
+    ROLE_TABLE_ROW: "row",
+    ROLE_COLUMN_HEADER: "columnheader",
+    ROLE_TABLE_COLUMN_HEADER: "columnheader",
+    ROLE_LIST_ITEM: "listitem",
+    ROLE_LIST_BOX: "list",
+    ROLE_LIST: "list",
+    ROLE_TREE_ITEM: "treeitem",
+    ROLE_TREE_TABLE: "treetable",
+    ROLE_TREE: "tree",
+    ROLE_SCROLL_PANE: "scrollarea",
+    ROLE_SCROLL_BAR: "scrollbar",
+    ROLE_SPLIT_PANE: "splitgroup",
+    ROLE_STATUS_BAR: "statusbar",
+    ROLE_DOCUMENT_WEB: "webarea",
+    ROLE_DOCUMENT_FRAME: "document",
+    ROLE_LINK: "link",
+    ROLE_LABEL: "label",
+    ROLE_SLIDER: "slider",
+    ROLE_SWITCH: "switch",
+    ROLE_PROGRESS_BAR: "progressbar",
+    ROLE_IMAGE: "image",
+    ROLE_HEADING: "heading",
+    ROLE_PARAGRAPH: "paragraph",
+}
+
+#: Roles whose value is their on or off state.
+TOGGLE_ROLES: frozenset[int] = frozenset(
+    {
+        ROLE_CHECK_BOX,
+        ROLE_RADIO_BUTTON,
+        ROLE_TOGGLE_BUTTON,
+        ROLE_CHECK_MENU_ITEM,
+        ROLE_RADIO_MENU_ITEM,
+        ROLE_SWITCH,
+    }
+)
+
+#: A role name that is not in the table comes from the app (``GetRoleName``), so
+#: it is cut to a short run of letters and digits before it is printed.
+_MAX_ROLE_CHARS = 32
+_UNKNOWN_ROLE = "unknown"
+
+
+def compact_role(node: Node) -> str:
+    """The role the renderer prints for *node*."""
+    compact = ROLE_COMPACT.get(node.role)
+    if compact:
+        return compact
+    name = "".join(ch for ch in node.role_name.lower() if ch.isascii() and ch.isalnum())
+    return name[:_MAX_ROLE_CHARS] or _UNKNOWN_ROLE
+
+
+def _elidable(node: Node) -> bool:
+    return (
+        node.role in ELIDABLE_ROLES
+        and not node.name
+        and not node.text
+        and node.value is None
+        and not node.secure
+        and not vocabulary(node)
+    )
+
+
+def _value(node: Node) -> str:
+    if node.role in TOGGLE_ROLES:
+        return "1" if node.states & {STATE_CHECKED, STATE_PRESSED} else "0"
+    if node.text:
+        return node.text
+    if node.value is not None:
+        return f"{node.value:g}"
+    return ""
+
+
+def _traits(node: Node) -> tuple[str, ...]:
+    states = node.states
+    traits: list[str] = []
+    if STATE_SELECTED in states:
+        traits.append(TRAIT_SELECTED)
+    if STATE_EXPANDED in states:
+        traits.append(TRAIT_EXPANDED)
+    if (
+        STATE_EDITABLE in states
+        and STATE_READ_ONLY not in states
+        and (node.role in TEXT_INPUT_ROLES or node.role in CONDITIONAL_TEXT_ROLES)
+    ):
+        traits.append(TRAIT_EDITABLE)
+    return tuple(traits)
+
+
+#: How far, in pixels, a GTK 4 frame's size may differ from its X window's (less the
+#: shadow) and still be taken for the window the X window holds. GTK floors each level.
+FRAME_SIZE_SLACK_PX = 2
+
+Frame = tuple[float, float, float, float]
+
+
+def _frame(node: Node, origin: tuple[int, int]) -> Frame | None:
+    if node.extents is None:
+        return None
+    ex, ey, ew, eh = node.extents
+    if ew <= 0 or eh <= 0:
+        return None
+    return (float(ex - origin[0]), float(ey - origin[1]), float(ew), float(eh))
+
+
+def _placement(
+    win: X11Window, walk: Walk, frame_extents: tuple[int, int, int, int] | None
+) -> Callable[[Node], Frame | None]:
+    """How a node's extents become a window-local frame, for this walk in this window.
+
+    GTK 4 window coordinates add up every ancestor's bounds, the window widget's
+    own included, and those are measured from the widget's origin: the frame's own
+    extents ``(fx, fy)`` are the X window's corner in that system, negated. So the
+    frame itself sits at the shadow's ``(left, top)``, and a descendant at
+    ``x - 2 * fx + left``. The frame's size is the check: it must be the X window's
+    less the shadow, or the offset is not known and no node gets a frame.
+    """
+    bx, by, bw, bh = win.bounds
+    if not extents_are_window_relative(walk.toolkit):
+        return lambda node: _frame(node, (bx, by))
+    root = walk.nodes[0].extents if walk.nodes else None
+    left, right, top, bottom = frame_extents or (0, 0, 0, 0)
+    if (
+        root is None
+        or abs(root[2] - (bw - left - right)) > FRAME_SIZE_SLACK_PX
+        or abs(root[3] - (bh - top - bottom)) > FRAME_SIZE_SLACK_PX
+    ):
+        return lambda node: None
+    fx, fy = root[0], root[1]
+    own = (fx - left, fy - top)
+    inner = (2 * fx - left, 2 * fy - top)
+    return lambda node: _frame(node, own if node.parent < 0 else inner)
+
+
+def _record(
+    node: Node,
+    index: int,
+    depth: int,
+    *,
+    focused: bool,
+    place: Callable[[Node], Frame | None],
+) -> ElementRec:
+    enabled = STATE_ENABLED in node.states or STATE_SENSITIVE in node.states
+    role = compact_role(node)
+    if node.secure:
+        return ElementRec(
+            index=index,
+            role=role,
+            subrole=node.secure_reason,
+            depth=depth,
+            secure=True,
+            enabled=enabled,
+            focused=focused,
+        )
+    value = _value(node)
+    # A label whose text is its name would print the same words twice. A text
+    # field keeps it: there the text is what the field holds.
+    if (
+        node.text
+        and value == node.name
+        and node.role not in TEXT_INPUT_ROLES
+        and node.role not in TOGGLE_ROLES
+    ):
+        value = ""
+    return ElementRec(
+        index=index,
+        role=role,
+        subrole=node.role_name,
+        title=node.name,
+        value=value,
+        actions=vocabulary(node),
+        depth=depth,
+        enabled=enabled,
+        frame=place(node),
+        traits=_traits(node),
+        focused=focused,
+    )
+
+
+def build_snapshot(
+    app: AppRef,
+    win: X11Window,
+    walk: Walk,
+    req: SnapshotRequest,
+    *,
+    captured_at: float,
+    frame_extents: tuple[int, int, int, int] | None = None,
+) -> tuple[Snapshot, WalkRefs]:
+    """The snapshot of *walk* in *win*, and the refs a later action re-checks against.
+
+    *frame_extents* is the window's ``_GTK_FRAME_EXTENTS`` ``(left, right, top,
+    bottom)``, read only for a walk in window coordinates.
+    """
+    nodes = walk.nodes
+    depths: list[int] = []
+    dropped: list[bool] = []
+    kept: list[tuple[Node, int]] = []
+    for i, node in enumerate(nodes):
+        parent = node.parent
+        if 0 <= parent < i:
+            depth = depths[parent] + (0 if dropped[parent] else 1)
+        else:
+            depth = 0
+        depths.append(depth)
+        drop = i > 0 and _elidable(node)
+        dropped.append(drop)
+        if not drop:
+            kept.append((node, depth))
+    # At most one record is the focused one; the deepest focused node is the
+    # specific control, where a container may also report FOCUSED.
+    focus_at = -1
+    for at, (node, _depth) in enumerate(kept):
+        if STATE_FOCUSED in node.states:
+            focus_at = at
+    place = _placement(win, walk, frame_extents)
+    elements = tuple(
+        _record(node, at, depth, focused=at == focus_at, place=place)
+        for at, (node, depth) in enumerate(kept)
+    )
+    focused_secure = focus_at >= 0 and kept[focus_at][0].secure
+    bx, by, bw, bh = win.bounds
+    snap = Snapshot(
+        app=app,
+        elements=elements,
+        window_title=win.title,
+        captured_at=captured_at,
+        truncated=walk.truncated,
+        depth_truncated=walk.depth_truncated,
+        has_secure=any(rec.secure for rec in elements),
+        window_bounds=(float(bx), float(by), float(bw), float(bh)),
+        selected_text="" if focused_secure else walk.selected_text,
+        walk_budget=req,
+    )
+    refs = WalkRefs(
+        window_key=app.window_key,
+        refs=tuple(node.ref for node, _depth in kept),
+        roles=tuple(node.role for node, _depth in kept),
+        names=tuple(node.name for node, _depth in kept),
+        toolkit=walk.toolkit,
+        captured_at=captured_at,
+    )
+    return snap, refs
+
+
+def attach_capture(snap: Snapshot, cap: CaptureResult) -> Snapshot:
+    """*snap* with the capture's JPEG, or with the reason there is none."""
+    if cap.jpeg:
+        return replace(snap, image_jpeg=cap.jpeg, image_width=cap.width, image_height=cap.height)
+    return replace(snap, image_omitted=cap.omitted)
+
+
+__all__ = [
+    "FRAME_SIZE_SLACK_PX",
+    "ROLE_COMPACT",
+    "TOGGLE_ROLES",
+    "attach_capture",
+    "build_snapshot",
+    "compact_role",
+]

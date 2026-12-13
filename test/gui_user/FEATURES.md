@@ -146,7 +146,7 @@ Priorities: P0 10 · P1 37 · P2 152 · P3 56. Deduped from 387 raw records.
 
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
-| P2 | `shell-update-overlay-and-pill` | As a user, I want clear update progress, so that I know when the gateway is restarting. | `/chat` | minimal | nightly | 3 |
+| P2 | `shell-update-overlay-and-pill` | As a user, I want to see an update is out without anything popping up, so that my work is not interrupted. | `/chat` | minimal | nightly | 3 |
 | P2 | `topbar-feedback-pill-request-feature` | As a user, I want a one-click feature request, so that the agent files it for me. | `/chat` | minimal | nightly | 2 |
 | P2 | `topbar-readout-capsule-metrics-usage` | As a user, I want CPU/mem/disk and credit usage in the header, so that I can watch resource pressure while working. | `/chat` | minimal | nightly | 4 |
 

@@ -23,12 +23,31 @@ Rules below.
 - **Use** when styled HTML genuinely helps comprehension — Chart.js graphs,
   color-coded comparison tables, status cards, before/after previews, small
   interactive probes.
-- **Don't use** for content markdown already handles well — plain prose,
-  bullet lists, fenced code, simple tables. Widget iframes cost more to render
-  and add more context than markdown; default to markdown.
-- **Save to file** for anything large. `<mcwidget>` bodies fit comfortably
-  up to a few KB; beyond that, write an HTML file and return the absolute
-  path so the dashboard shows a thumbnail / link instead.
+- **Skip it** when markdown already says it: plain prose, a bullet list,
+  code, a simple table.
+- **Save to file** past about 50 KB: write an HTML file and return its
+  absolute path so the dashboard shows a thumbnail / link instead.
+
+## Make it look designed
+
+These hold in any style; the look itself is the user's or yours.
+
+- **One subject.** Decide what the reader sees first and make it the
+  largest, strongest thing. Detail is smaller and quieter around it.
+- **One spacing scale** (4, 8, 12, 16, 24, 32 px). Related things sit closer
+  than unrelated ones; the subject gets room.
+- **Three or four type sizes**: title, body, label, maybe one big number.
+  Size and weight show rank.
+- **A grid.** Parts share edges and centres; equal things get equal size and
+  gaps.
+- **Readable in every state.** Every word reads in light and dark, dimmed
+  states too: dim with `var(--muted)` or a quieter fill, not text opacity
+  below 0.6.
+- **Labels beside, never on.** A label sits in clear space next to what it
+  names, never on a line, an arrow or another label.
+- **Colour has a job.** `var(--accent)` marks what matters now and status
+  colours mean status; everything else stays neutral.
+- **Right before rich.** Nothing clips at 390 px wide.
 
 ## Theme-aware styling (critical)
 

@@ -182,6 +182,17 @@ ACP_BACKENDS_PERMISSION_KIND_FROM_TOOL_CALL: FrozenSet[str] = frozenset({ACP_BAC
 # reads as a built-in and would get the built-in's five-minute bound.
 ACP_BACKENDS_TOOL_SILENCE_TIMER: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO, ACP_BACKEND_KAS})
 
+# Backends whose ACP stream reports a stubbed ``kirocrew-core`` ``spawn_sub_agents``
+# call the way a relayed mark is confirmed (``kiro_crew.spawn_call_receipts``): the
+# ``tool_call`` frame names the server and tool in ``_meta.kiro.mcpServerName`` and
+# ``_meta.kiro.toolName``, and the terminal ``tool_call_update`` under the same
+# ``toolCallId`` carries the MCP result text in ``rawOutput``
+# (``acp_frames/kiro/spec-servers-off-wire-live.jsonl``). Only a member's parent holds
+# a brokered reply's relayed mark. KAS is not a member: it names the server in
+# ``_meta.kiro.serverName`` and its result frames were not checked. On any other
+# harness a brokered reply's completions are delivered, as before.
+ACP_BACKENDS_SPAWN_CALL_RECEIPTS: FrozenSet[str] = frozenset({ACP_BACKEND_KIRO})
+
 # Backends whose sub-agent calls the direct ``AcpClient`` tells apart from the
 # parent's (``acp.client_permissions._is_child_permission_frame``): a frame under a
 # foreign ``sessionId`` (kiro-cli's sub-agents run in their own session), or a
@@ -731,7 +742,10 @@ ACP_BACKEND_PROMPT_COMMAND_ALLOWLIST: dict = {
 #: session there if the HARNESS moves itself, which is why a member here is watched
 #: for the whole session (``AcpClient._tripwire_session_config``): a
 #: ``config_option_update`` reporting the permission option off its required value,
-#: or a ``current_mode_update`` naming one of these modes, stops the harness. Copilot
+#: or a ``current_mode_update`` naming one of these modes, stops the harness. For a
+#: member whose permission option IS ``mode`` (Antigravity), a ``current_mode_update``
+#: naming any mode other than the required one stops it, so this row is not what
+#: decides there. Copilot
 #: CLI 1.0.100's ``autopilot`` mode is described by the harness as one that "enables
 #: allow-all and runs until task completion without user interaction", and a
 #: ``mode`` write of it was measured turning ``allow_all`` on. Crew never writes a
@@ -754,14 +768,25 @@ def session_config_drift_issue(backend: str, update: object) -> str:
     if forbidden is None or not isinstance(update, dict):
         return ""
     kind = update.get("sessionUpdate")
+    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     if kind == "current_mode_update":
         mode = update.get("currentModeId")
+        if option_id == "mode":
+            # The routed value IS a session mode, so every other mode id is drift: an
+            # allowlist of one. A list of the modes known to approve tools would pass a
+            # mode a later release adds or renames (the agy CLI calls its auto-approve
+            # modes ``accept-edits`` and ``auto``).
+            if mode != required:
+                return (
+                    f"the harness switched itself to mode {mode!r}; "
+                    f"Kiro Crew requires {required!r}"
+                )
+            return ""
         if isinstance(mode, str) and mode in forbidden:
             return f"the harness switched itself to mode {mode!r}, which approves tools on its own"
         return ""
     if kind != "config_option_update":
         return ""
-    option_id, required = ACP_BACKEND_PERMISSION_CONFIG.get(backend, ("", ""))
     options = update.get("configOptions")
     if not option_id or not isinstance(options, list):
         return ""

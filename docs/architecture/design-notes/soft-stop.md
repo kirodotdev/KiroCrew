@@ -148,7 +148,9 @@ The sequence:
    they are parked (bounded per key by `PARKED_QUEUE_MAX`, across keys by
    `PARKED_QUEUE_TOTAL_MAX`, keys by `STOP_DECLINED_KEY_MAX_CHARS`, each entry's
    message id, text and kwargs by `PARKED_ENTRY_*_MAX_CHARS`; refusals and evictions counted
-   and logged) rather than dropped, and the next session registered or claimed
+   and logged) rather than dropped, ahead of anything `stop_turn` parked during the
+   stop, so they keep the order a successor that starts gets (the oldest is still the
+   one a bound evicts), and the next session registered or claimed
    under the key adopts them (`adopt_parked_queue`, called from the allocation
    layer), so the hard stop's respawn or any later ordinary start delivers them.
    With `preserve_queue`, `stop_turn` parks whatever landed on the session after
@@ -184,8 +186,7 @@ engine itself was never told, or never answered. `cancel` therefore does not ans
 answer (`AcpRuntime.session_prompt_unanswered`). The runtime keeps a prompt's
 routed request id until the engine's answer arrives, and the reader pops it before
 it queues that answer, so the reading turns False at a real terminal whatever the
-consumer is still doing, and stays True through every synthetic one. A Kiro Cloud
-turn (`turn_survives_disconnect`) never counts: it runs off this process. When the
+consumer is still doing, and stays True through every synthetic one. When the
 engine owes an answer, the session's `session/cancel` goes out and the engine has
 the Stop budget (`agent.soft_stop_budget_secs`) to answer: `"acked"` when it does,
 so `stop_turn` settles a soft stop; `"timeout"` when it is still running, so
@@ -379,7 +380,10 @@ than new CSS keyframes.
 `on_hard` callbacks that post a thread reply on resolution: a soft "Execution
 stopped." or a hard "Execution stopped, session reset." If `stop_turn` returns
 `"idle"` neither callback fires, so the caller explicitly dismisses the stale
-"Stopping" ephemeral with "Nothing running."
+"Stopping" ephemeral. While the session is still held, most often by a turn still
+building its prompt that the recorded Stop ends, the reply is "⏹ Execution
+stopped."; once the session is released it is "Nothing running." The Stop button
+and the inline Stop button answer the same way.
 
 The resolution reply is a normal thread message, not ephemeral, so the audit trail
 is visible to other thread participants and to the context builder.

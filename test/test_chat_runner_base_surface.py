@@ -444,7 +444,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_persist_abnormal_turn_usage",
             "async function",
-            "(slot: \"'_ChatSlot'\", client: 'object', session_key: 'str', *, elapsed_ms: 'int', stop_reason: 'str', since: 'object' = <object object>, usage: 'TurnUsage | None' = None, delivered: 'bool | None' = None) -> 'bool'",
+            "(slot: \"'_ChatSlot'\", client: 'object', session_key: 'str', *, elapsed_ms: 'int', stop_reason: 'str', since: 'object' = <object object>, usage: 'TurnUsage | None' = None, delivered: 'bool | None' = None, reasoning_effort: 'str' = '') -> 'bool'",
         ),
     ),
     "turn_failures": (
@@ -477,7 +477,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_steer_policy_notice",
             "async function",
-            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy') -> 'bool'",
+            "(client: 'Any', title: 'str', reason: 'str', notices: 'list[str]', slot: 'Any' = None, state: 'Any' = None, *, cause: 'str' = 'policy', hook_name: 'str' = '', reason_sent: 'bool' = False) -> 'bool'",
         ),
         (
             "_reject_attributed",
@@ -487,7 +487,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_reject_hook_blocked",
             "async function",
-            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None) -> 'None'",
+            "(client: 'Any', slot: 'Any', event: 'Any', *, session_key: 'str', pre_hook_results: 'Any', refusal_reasons: 'list[tuple[str, str]]', refusal_notices: 'list[str] | None', metadata: 'dict | None' = None, refusal_causes: 'dict[tuple[str, str], str] | None' = None) -> 'None'",
         ),
         (
             "_reject_invalid_tool",
@@ -678,11 +678,18 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_RESERVED", "value", "object"),
         ("_entry_arm_generation", "function", "(value: 'object') -> 'float'"),
         ("_prewarm_allowance", "function", "() -> 'int'"),
+        ("_prewarm_start_allowance", "function", "() -> 'int'"),
+        ("prewarms_beyond", "function", "(allowance: 'int') -> 'bool'"),
+        (
+            "trim_prefetches_for_pressure",
+            "async function",
+            "(sessions: 'Any', allowance: 'int') -> 'int'",
+        ),
         ("_pressure_hold_blocks_prewarm", "function", "(state: \"'DashboardState'\") -> 'bool'"),
         (
             "_evict_prefetches_beyond",
             "async function",
-            "(sessions: 'Any', limit: 'int', *, keep: 'str | None' = None, up_to_generation: 'float | None' = None) -> 'bool'",
+            "(sessions: 'Any', limit: 'int', *, keep: 'str | None' = None, up_to_generation: 'float | None' = None, ended: 'list[str] | None' = None) -> 'bool'",
         ),
         (
             "_admit_prefetch",

@@ -23,6 +23,19 @@ would over-report by the downscale factor (verified: a 1676x1320 window encodes 
 1280x1008), and a wrong size in the result would make a model reason about a
 resolution it is not going to get.
 
+A frame whose pixels show one colour, or nothing at all, is dropped before it is
+encoded (:mod:`blank_frame`, the check every driver shares) and omitted as
+``OMITTED_BLANK_FRAME``.
+
+The window is re-read around every capture (:mod:`capture_identity`): its owner,
+layer and bounds just before and just after, through
+:func:`macos_ffi.window_identity`. A frame whose window moved, changed size, closed or
+changed owner in between, or could not be read, is not kept; the round is tried once
+more and then the frame is omitted as ``OMITTED_WINDOW_CHANGED``, so a window that
+changes while it is captured attaches no frame of it. The two reads are compared with
+each other, not with the walk, so a change between the walk and the capture is not
+seen.
+
 The encoded frame has exactly one other consumer: :mod:`screencast`, called from
 ``service.snapshot`` through ``floors.emit_live_frame``, relays these
 same bytes to the dashboard's floating live view. It is a relay, not a second
@@ -47,13 +60,17 @@ import time
 from dataclasses import replace
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import floors, macos_ffi
+from kiro_crew.computer_use import capture_identity, floors, macos_ffi
+from kiro_crew.computer_use.blank_frame import BlankFrame
+from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.types import (
     DEFAULT_SCREENSHOT_JPEG_QUALITY,
     DEFAULT_SCREENSHOT_MAX_PX,
     MAX_SCREENSHOT_MAX_PX,
     MIN_SCREENSHOT_MAX_PX,
+    OMITTED_BLANK_FRAME,
     OMITTED_CAPTURE_FAILED,
+    OMITTED_WINDOW_CHANGED,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
     SCREENSHOT_KEEP,
@@ -127,10 +144,15 @@ def capture_snapshot_image(
     * the window id is unknown.
 
     A capture that is ATTEMPTED and attaches nothing returns the snapshot with
-    ``image_omitted`` set to ``OMITTED_CAPTURE_FAILED`` instead, so the renderer
-    can say so: the capture or encode produced no bytes (a closed window yields a
-    NULL image — verified, not a crash), or persisting failed. The same retry-loop
-    reasoning as the secure note applies to a failure the model cannot see.
+    ``image_omitted`` set instead, so the renderer can say so:
+    ``OMITTED_WINDOW_CHANGED`` when the window read before the capture was not the
+    snapshot app's, or the read after it differed, in both tries;
+    ``OMITTED_BLANK_FRAME`` when the captured pixels showed one colour or nothing at
+    all (:mod:`blank_frame`);
+    ``OMITTED_CAPTURE_FAILED`` when the capture or encode produced no bytes (a closed
+    window yields a NULL image, verified, not a crash), or persisting failed. The
+    same retry-loop reasoning as the secure note applies to a failure the model
+    cannot see.
 
     Never raises. The accessibility tree is the primary channel, so a capture
     failure must degrade the result rather than fail the observation.
@@ -142,9 +164,16 @@ def capture_snapshot_image(
     if not floors.screenshot_permitted(snap):
         return snap
 
-    raw, width, height = _encode_window(snap.app, max_px=max_px, quality=quality)
-    if not raw:
-        return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
+    frame = capture_identity.capture_unchanged(
+        lambda: _window_identity(snap.app.window_id),
+        lambda: _encode_window(snap.app, max_px=max_px, quality=quality),
+        pid=snap.app.pid,
+    )
+    if frame is None:
+        return replace(snap, image_omitted=OMITTED_WINDOW_CHANGED)
+    raw, width, height, omitted = frame
+    if omitted:
+        return replace(snap, image_omitted=omitted)
 
     path = persist_jpeg(raw)
     if not path:
@@ -170,8 +199,20 @@ def capture_snapshot_image(
     return captured
 
 
-def _encode_window(app: AppRef, *, max_px: int, quality: int) -> tuple[bytes, int, int]:
-    """Capture + encode one window. Returns ``(bytes, width, height)``.
+def _window_identity(window_id: int) -> "WindowIdentity | None":
+    """The window's owner, layer and bounds now, or ``None`` when they cannot be read."""
+    try:
+        return macos_ffi.window_identity(window_id)
+    except Exception:
+        logger.debug("could not re-read window %s around its capture", window_id, exc_info=True)
+        return None
+
+
+def _encode_window(app: AppRef, *, max_px: int, quality: int) -> tuple[bytes, int, int, str]:
+    """Capture + encode one window. Returns ``(bytes, width, height, omitted)``.
+
+    *omitted* is the ``OMITTED_*`` code when there are no bytes: a blank frame, or any
+    other failure, and ``""`` with an image.
 
     Clamps *max_px* and *quality* here rather than trusting the caller: the MCP
     schemas validate agent input, but this function is also reachable from config,
@@ -181,12 +222,16 @@ def _encode_window(app: AppRef, *, max_px: int, quality: int) -> tuple[bytes, in
     clamped_px = max(MIN_SCREENSHOT_MAX_PX, min(int(max_px), MAX_SCREENSHOT_MAX_PX))
     clamped_quality = max(1, min(int(quality), 100)) / _QUALITY_SCALE
     try:
-        return macos_ffi.capture_window_jpeg(
+        raw, width, height = macos_ffi.capture_window_jpeg(
             app.window_id, max_px=clamped_px, quality=clamped_quality
         )
+    except BlankFrame:
+        logger.debug("window capture of %s produced a blank frame", app.label)
+        return b"", 0, 0, OMITTED_BLANK_FRAME
     except Exception:
         logger.debug("window capture failed for %s", app.label, exc_info=True)
-        return b"", 0, 0
+        return b"", 0, 0, OMITTED_CAPTURE_FAILED
+    return raw, width, height, "" if raw else OMITTED_CAPTURE_FAILED
 
 
 def persist_jpeg(raw: bytes) -> str:

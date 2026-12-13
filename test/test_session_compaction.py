@@ -25,6 +25,7 @@ from kiro_crew.acp_backends import ACP_BACKEND_DEEPSEEK
 from kiro_crew.agent_sdk.backend_identity import ACP_BACKEND_CLAUDE
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.session import SessionManager
+from kiro_crew.session_map import COMPACTED_FLAG, SessionMap
 from kiro_crew.testing.wait import await_until
 
 #: What a claude session's provider reports: it keeps its native session across
@@ -1100,6 +1101,8 @@ class TestCompactTimeout:
         # The abandoned /compact can still finish, so the next prompt carries
         # the startup context again.
         assert mgr.consume_needs_reinjection("k1") is True
+        # On disk too, so a restart before the next prompt still owes it.
+        assert SessionMap().get_flag("k1", COMPACTED_FLAG) is True
         await mgr.close_all()
 
     @pytest.mark.asyncio
@@ -1118,6 +1121,7 @@ class TestCompactTimeout:
 
         provider.compact.assert_not_awaited()
         assert mgr.consume_needs_reinjection("k1") is False
+        assert mgr._session_map.get_flag("k1", COMPACTED_FLAG) is not True
         mgr.release("k1")
         await mgr.close_all()
 

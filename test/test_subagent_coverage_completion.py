@@ -18,7 +18,10 @@ import pytest
 from subagent_coverage_helpers import _info, _manager, _sessions
 
 from kiro_crew import subagent as sa
+from kiro_crew.context_management import KEPT_ANSWER_CUT_NOTE
 from kiro_crew.subagent import SubagentDelivery, SubagentInfo, SubagentManager
+
+pytestmark = pytest.mark.usefixtures("close_subagent_managers")
 
 # Ceiling for a wait on an announce task the test ends itself: far above what the
 # in-memory work needs, so a regression that keeps it running fails at the wait by
@@ -61,6 +64,91 @@ class TestNotifyInjectionFailed:
         await asyncio.sleep(0)
         assert seen and seen[0]["slot"] == "slot-1"
         assert "Result saved at" in seen[0]["failure_msg"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("memory_mode", ["incognito", "temporary"])
+    @pytest.mark.parametrize("claimed", [False, True], ids=["completed", "stop unconfirmed"])
+    @pytest.mark.parametrize("truncated", [False, True], ids=["whole", "cut"])
+    async def test_a_transient_finished_answer_travels_in_the_notice(
+        self, memory_mode: str, claimed: bool, truncated: bool
+    ) -> None:
+        """A run that keeps no result.txt names no path; its finished answer is the notice."""
+        from kiro_crew.testing.wait import async_wait_until
+
+        seen: list[dict] = []
+
+        async def _on_event(_etype: str, _info: SubagentInfo, extra: dict) -> None:
+            seen.append(extra)
+
+        mgr = _manager(on_event=_on_event)
+        info = _info(
+            parent_session_key="dash:1",
+            done=True,
+            result="THE KEPT ANSWER " * 40,
+            result_path="/runs/never-written/result.txt",
+            memory_mode=memory_mode,
+            **({"error": "kill failed: not confirmed"} if claimed else {}),
+        )
+        info._ending_claimed = claimed
+        info.result_truncated = truncated
+        with patch("kiro_crew.dashboard.chat_utils.dashboard_slot_key", return_value="slot-1"):
+            mgr.notify_injection_failed(info)
+        await async_wait_until(lambda: seen, describe=lambda: "no failure notice was queued")
+        message = seen[0]["failure_msg"]
+        assert "/runs/never-written" not in message
+        assert "This run keeps no result file; its answer:\n" + "THE KEPT ANSWER " * 40 in message
+        assert (KEPT_ANSWER_CUT_NOTE in message) is truncated
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("memory_mode", ["incognito", "temporary"])
+    @pytest.mark.parametrize(
+        ("ending", "outcome_line"),
+        [
+            ({"user_stopped": True}, "The run was stopped before it completed."),
+            (
+                {
+                    "error": "the reaper — the run was stopped as it finished its answer",
+                    "_deadline_ending": True,
+                },
+                "The agent failed before a result could be delivered.",
+            ),
+        ],
+        ids=["stopped", "reaped"],
+    )
+    async def test_a_transient_answer_a_stop_got_to_first_travels_in_the_notice(
+        self, memory_mode: str, ending: dict[str, object], outcome_line: str
+    ) -> None:
+        """A whole answer whose stop recorded the ending still reaches the parent.
+
+        The tail marks it ``_answer_finished`` and claims no ending, so the record
+        reads stopped or failed; the completion and the wave line deliver it too.
+        """
+        from kiro_crew.testing.wait import async_wait_until
+
+        seen: list[dict] = []
+
+        async def _on_event(_etype: str, _info: SubagentInfo, extra: dict) -> None:
+            seen.append(extra)
+
+        mgr = _manager(on_event=_on_event)
+        info = _info(
+            parent_session_key="dash:1",
+            done=True,
+            result="THE FINISHED ANSWER",
+            memory_mode=memory_mode,
+            _exec_started=123.0,
+            _answer_finished=True,
+            **ending,
+        )
+        assert info.outcome != "completed" and not info._ending_claimed
+        with patch("kiro_crew.dashboard.chat_utils.dashboard_slot_key", return_value="slot-1"):
+            mgr.notify_injection_failed(info)
+        await async_wait_until(lambda: seen, describe=lambda: "no failure notice was queued")
+        message = seen[0]["failure_msg"]
+        assert "This run keeps no result file; its answer:\nTHE FINISHED ANSWER" in message
+        # The outcome line still reads the stop's record and never claims a completion.
+        assert outcome_line in message
+        assert "The agent finished" not in message
 
     @pytest.mark.asyncio
     async def test_unreadable_result_path_omits_size(self, tmp_path: Path) -> None:

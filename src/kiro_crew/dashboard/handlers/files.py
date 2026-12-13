@@ -100,6 +100,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     drained_to_thread,
     effective_session_key,
     run_config_write,
+    slot_history_key,
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     default_session_folder_choosable,
@@ -179,6 +180,7 @@ from kiro_crew.dashboard.file_api.git_panel import (  # noqa: F401
 from kiro_crew.dashboard.file_api.grep import (  # noqa: F401
     _grep_doc_segments,
     _grep_docs,
+    _grep_fenced,
     _grep_hit,
     _grep_pdf_segments,
     _grep_python,
@@ -353,6 +355,10 @@ from kiro_crew.dashboard.handlers.prompts_paths import (  # noqa: F401 - owner: 
     _is_path_too_long_error,
 )
 from kiro_crew.dashboard.origin import is_direct_local_request  # noqa: F401
+from kiro_crew.dashboard.session_files import (  # noqa: F401 - owner: git_panel
+    _read_rows as _read_session_file_rows,
+)
+from kiro_crew.dashboard.session_files import rows_omit_files  # noqa: F401 - owner: git_panel
 from kiro_crew.dashboard.session_folders import (  # noqa: F401
     SESSION_FOLDER_ROOT_MAX_CHARS,
     validate_session_folder_root,
@@ -406,6 +412,7 @@ from kiro_crew.memory_stores import MEMORY_DB_FILE  # noqa: F401 - owner: pinned
 from kiro_crew.messaging.display_safety import redact_for_display  # noqa: F401
 from kiro_crew.messaging.outbound_files import OutboundFile  # noqa: F401
 from kiro_crew.messaging.raster import SNIFF_BYTES, sniff_raster_mime  # noqa: F401
+from kiro_crew.notifications.config_syntax_note import ring_for_refused_save  # noqa: F401
 from kiro_crew.owner_only_files import (  # noqa: F401 - owner: uploads, pinned_io
     OWNER_ONLY_FILE_MODE,
     SQLITE_SIDECAR_SUFFIXES,
@@ -436,6 +443,7 @@ from kiro_crew.security import (  # noqa: F401
     _STREAM_HOLDBACK_MAX,
     BINARY_MIME_ALLOWLIST,
     _stall_prefix,
+    gate_expands_spelling,
     is_sensitive_canonical_path,
     is_sensitive_path,
     is_sensitive_resolved_path,
@@ -647,6 +655,11 @@ _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB per file
 #: Largest file ``/api/file-download`` reads whole into memory. A larger one is
 #: streamed in bounded chunks. The route is owner-only and does not scan content.
 _DOWNLOAD_SCAN_MAX_BYTES = _MAX_UPLOAD_BYTES
+#: The byte count of a ``/api/file-download`` body, sent beside Content-Length.
+#: A proxy that re-frames the body, such as an HTTP/2 tunnel, drops
+#: Content-Length and keeps this header, and the dashboard reads it to choose
+#: between buffering the file in the page and the browser's own download.
+_FILE_SIZE_HEADER = "X-File-Size"
 #: How long one chunk read of an unscanned download may take before the
 #: response is dropped. A healthy disk answers a chunk in milliseconds; a hung
 #: network mount never does, and the read must not hold the response open.
@@ -1137,7 +1150,7 @@ _PATH_COMPLETE_MAX_SCAN = 5000
 # same question in a separate process with its own allow-root model; the row
 # shape is shared with it (``file``/``line``/``preview``; see `_grep_hit` for why
 # there is no column) but nothing is shared at runtime -- gating here goes through this module's
-# ``_validate_dashboard_path`` / ``is_sensitive_path`` chokepoint.
+# ``_validate_dashboard_path`` / ``_grep_fenced`` chokepoint.
 
 #: Wall-clock budget for ONE request, shared by the text and document passes.
 #: The rail queries on a keystroke debounce, so a partial answer that SAYS it is

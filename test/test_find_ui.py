@@ -372,10 +372,28 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 ("无痕模式在哪里", "zh-CN", "chat.memory-mode"),
             ],
         ),
+        # The side panel's Context breakdown row, by its label and by the words for
+        # the "Steering in this chat" list it opens.
+        *named_cases(
+            "test_the_per_chat_steering_list_is_found",
+            ("query", "lang", "target"),
+            [
+                ("Context breakdown", "en", "chat.side-panel.context"),
+                ("Steering in this chat", "en", "chat.side-panel.context"),
+                ("is my project steering loaded", "en", "chat.side-panel.context"),
+                ("上下文构成", "zh-CN", "chat.side-panel.context"),
+                ("此聊天中的 Steering", "zh-CN", "chat.side-panel.context"),
+            ],
+        ),
     ],
 )
 def test_newcomer_words_find_their_target(query: str, lang: str, target: str) -> None:
     assert _top(ui_index.find_ui(query, lang))["id"] == target
+
+
+def test_steering_files_names_the_tab_then_the_per_chat_list() -> None:
+    ids = [r["id"] for r in ui_index.find_ui("Steering files", "en")["results"]]
+    assert ids[:2] == ["tab.capabilities.steering", "chat.side-panel.context"]
 
 
 def test_every_setting_has_english_search_words() -> None:

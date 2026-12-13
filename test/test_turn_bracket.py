@@ -230,6 +230,8 @@ _WARM = (False, False)
         pytest.param([_RESUME, _WARM], True, True, id="replay-landed-warm-after-resume"),
         pytest.param([_RESUME, _FRESH], True, False, id="replay-landed-fresh-after-resume"),
         pytest.param([_WARM], False, False, id="warm-claim-owes-nothing"),
+        pytest.param([_FRESH], False, True, id="fresh-never-landed"),
+        pytest.param([_FRESH], True, False, id="fresh-landed"),
     ],
 )
 def test_a_slim_resume_that_did_not_land_re_arms(
@@ -237,10 +239,47 @@ def test_a_slim_resume_that_did_not_land_re_arms(
 ) -> None:
     bracket, sessions, _ctx = _bracket(armed=False)
     for is_new, resumed in claims:
-        bracket.owe_resume(is_new=is_new, resumed=resumed)
+        bracket.owe_resume(None, is_new=is_new, resumed=resumed)
         bracket.take_reinjection()
     bracket.landed(landed)
 
     bracket.settle()
 
     assert sessions.reinjection_armed is rearmed
+
+
+@pytest.mark.parametrize(
+    ("live_provider", "rearmed"),
+    [
+        pytest.param("claimed", True, id="claimed-runtime-still-live"),
+        pytest.param("successor", False, id="reset-successor-starts-fresh-itself"),
+    ],
+)
+def test_an_unlanded_fresh_start_is_owed_only_on_the_runtime_it_claimed(
+    live_provider: str, rearmed: bool
+) -> None:
+    claimed, successor = object(), object()
+    bracket, sessions, _ctx = _bracket(armed=False)
+    live = claimed if live_provider == "claimed" else successor
+    sessions._sessions = {KEY: SimpleNamespace(provider=live)}  # type: ignore[attr-defined]
+    bracket.owe_resume(claimed, is_new=True, resumed=False)
+
+    bracket.settle()
+
+    assert sessions.reinjection_armed is rearmed
+
+
+def test_a_first_turn_given_back_owes_no_re_injection() -> None:
+    provider = object()
+    bracket, sessions, _ctx = _bracket(armed=False)
+    handed_back: list[bool] = []
+    sessions.rearm_first_turn = lambda _key, _prov, *, resumed: handed_back.append(  # type: ignore[attr-defined]
+        resumed
+    )
+    bracket.owe_resume(provider, is_new=True, resumed=False)
+
+    bracket.give_back_first_turn(provider, is_new=True, resumed=False)
+    bracket.settle()
+
+    assert handed_back == [False]
+    assert sessions.reinjection_armed is False

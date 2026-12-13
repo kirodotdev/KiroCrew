@@ -422,7 +422,7 @@ async def build(
     """Snapshot, normalize, redact, probe, and (unless *dry_run*) write the eval set."""
     import asyncio
 
-    if not _EVALSET_ID.match(evalset_id):
+    if not _EVALSET_ID.fullmatch(evalset_id):
         raise ValueError("bad eval set id")
     root = evalsets_dir() / evalset_id
     try:
@@ -530,7 +530,7 @@ def _remove_tree(root: Path) -> None:
 
 
 def delete(evalset_id: str) -> bool:
-    if not _EVALSET_ID.match(evalset_id):
+    if not _EVALSET_ID.fullmatch(evalset_id):
         return False
     root = evalsets_dir() / evalset_id
     existed = root.exists()
@@ -540,7 +540,7 @@ def delete(evalset_id: str) -> bool:
 
 def read(evalset_id: str) -> tuple[dict[str, Any], ItemCorpus] | None:
     """The header and the eval set as a one-unit corpus, or ``None`` if absent."""
-    if not _EVALSET_ID.match(evalset_id):
+    if not _EVALSET_ID.fullmatch(evalset_id):
         return None
     try:
         raw = (evalsets_dir() / evalset_id / "evalset.jsonl").read_text(encoding="utf-8")
@@ -589,7 +589,7 @@ def list_evalsets() -> list[dict[str, Any]]:
     except OSError:
         return []
     for root in roots:
-        if not _EVALSET_ID.match(root.name):
+        if not _EVALSET_ID.fullmatch(root.name):
             continue
         try:
             first = (root / "evalset.jsonl").open(encoding="utf-8").readline()

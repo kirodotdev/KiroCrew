@@ -520,6 +520,7 @@ async def _handle_compact(
         else:
             await self._reply(chat_id, "No active session to compact.", thread=thread)
         return
+    self._compacting.add(target_key)
     try:
         provider = self.sessions.get_provider(target_key)
         if provider is None:
@@ -584,4 +585,5 @@ async def _handle_compact(
     finally:
         # Always release the semaphore we took. No-op if the except path
         # already tore the session down (release() looks up by key).
+        self._compacting.discard(target_key)
         self.sessions.release(target_key)

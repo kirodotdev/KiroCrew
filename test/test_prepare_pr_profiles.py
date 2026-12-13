@@ -695,6 +695,19 @@ def test_the_backend_test_gate_runs_the_whole_tree_guards():
     assert entries[0].endswith("run_scoped_tests.py --surface backend --tree-scans"), entries[0]
 
 
+def test_the_frontend_test_gate_runs_the_directory_listing_specs():
+    """The floor's frontend gate runs the tree-scan tier, as its backend gate does.
+
+    A spec that lists a directory names no changed file (`settingsConfigKey.test.ts`
+    holds every panel under `website/src` to a baseline), so without the tier a panel
+    change passes every floor gate and then fails that spec in CI.
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    entries = [g for g in data["gates"] if "run_scoped_tests.py --surface frontend" in g]
+    assert len(entries) == 1, entries
+    assert entries[0].endswith("run_scoped_tests.py --surface frontend --tree-scans"), entries[0]
+
+
 def test_scoped_frontend_gate_keeps_the_lanes_npm_test_used_to_carry():
     """A reduced frontend run must not silently drop jscpd or the Electron specs.
 

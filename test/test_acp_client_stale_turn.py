@@ -1226,3 +1226,143 @@ def test_provider_conversion_keeps_the_watchdog_idle_time(idle_secs):
     event = AcpEvent(kind=EVENT_COMPLETE, synthetic_completion=True, stale_idle_secs=idle_secs)
 
     assert _to_llm_event(event).stale_idle_secs == idle_secs
+
+
+class TestStaleTurnRetryableProviderLine:
+    """A retryable provider error the backend logged on stderr ends a silent turn as that error.
+
+    Antigravity retries a 503 inside its own process and only logs it, so the
+    stale-turn cutoff would otherwise end the turn as an empty success, or, before
+    any text, leave it waiting for the prompt deadline.
+    """
+
+    _LINE = (
+        "System step error (HTTP 503): Encountered retryable error from model provider: "
+        'Agent execution terminated due to error. ("Error 503, Message: No capacity '
+        'available for model m-test on the server, Status: UNAVAILABLE")'
+    )
+
+    def _client(self, tmp_path, monkeypatch, *, stale_eligible, memory_mode="persistent"):
+        clock = ManualClock()
+        clock.install(monkeypatch, acp_client)
+        client = AcpClient(work_dir=tmp_path, session_key="subagent:run-1")
+        client.memory_mode = memory_mode
+        client._is_process_alive = MagicMock(return_value=True)
+        client._stale_eligible = stale_eligible
+        client._last_activity = clock.monotonic()
+        client._consult_liveness_model_wait = AsyncMock(
+            return_value=(VERDICT_UNKNOWN, "established-but-flat")
+        )
+        client._session_id = "sess-1"
+        proc = MagicMock()
+        proc.stdin = MagicMock()
+        proc.stdin.write = MagicMock()
+        proc.stdin.drain = AsyncMock()
+        client._process = proc
+        return client, clock
+
+    @staticmethod
+    async def _drain(client, line):
+        reader = asyncio.StreamReader()
+        reader.feed_data(line.encode() + b"\n")
+        reader.feed_eof()
+        await client._drain_stderr(reader)
+
+    @staticmethod
+    def _cancels_written(client):
+        import json
+
+        frames = [
+            json.loads(c.args[0].decode()) for c in client._process.stdin.write.call_args_list
+        ]
+        return [f for f in frames if f.get("method") == "session/cancel"]
+
+    def _reads(self, client, clock, script):
+        """Each read costs 20 ms; ``script[n]`` runs on the n-th read (``"stderr"`` or a frame)."""
+        calls = {"n": 0}
+
+        async def read(*_args, **_kwargs):
+            clock.advance(0.02)
+            step = script.get(calls["n"])
+            calls["n"] += 1
+            if step == "stderr":
+                await self._drain(client, self._LINE)
+                return None
+            return step
+
+        client._read_message = AsyncMock(side_effect=read)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stale_eligible", [True, False], ids=["after-text", "before-text"])
+    async def test_a_newer_retryable_line_cancels_and_raises_it(
+        self, tmp_path, caplog, monkeypatch, stale_eligible
+    ):
+        client, clock = self._client(tmp_path, monkeypatch, stale_eligible=stale_eligible)
+        self._reads(client, clock, {0: "stderr"})
+
+        with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 0.05):
+            with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+                with pytest.raises(acp_client.AcpError) as raised:
+                    async for _action, _msg in client._prompt_loop(
+                        req_id=21, timeout=FALLBACK_TIMEOUT_SECS
+                    ):
+                        pass
+
+        err = raised.value
+        assert err.transient is True
+        assert err.server_error is True
+        assert "No capacity available" not in str(err)
+        assert "No capacity available" in err.raw_detail
+        assert len(self._cancels_written(client)) == 1
+        assert "Treating as complete" not in caplog.text
+        assert "on session subagent:run-1" in caplog.text
+        assert "System step error (HTTP 503)" in caplog.text
+
+    _FRAME = acp_client.JsonRpcMessage(
+        method="session/update",
+        params={"sessionId": "sess-1", "update": {"sessionUpdate": "usage_update"}},
+    )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stale_eligible", [True, False], ids=["after-text", "before-text"])
+    @pytest.mark.parametrize(
+        "case",
+        ["older-than-a-frame", "non-retryable", "incognito", "temporary", "earlier-turn"],
+    )
+    async def test_the_cutoff_is_unchanged_without_a_newer_retryable_line(
+        self, tmp_path, caplog, monkeypatch, case, stale_eligible
+    ):
+        mode = case if case in ("incognito", "temporary") else "persistent"
+        client, clock = self._client(
+            tmp_path, monkeypatch, stale_eligible=stale_eligible, memory_mode=mode
+        )
+        # Read 30 (0.6 s, past the 0.05 s cutoff) answers the prompt itself, so a
+        # turn that reaches it was not cut.
+        done = acp_client.JsonRpcMessage(id=22, result={"stopReason": "end_turn"})
+        script = {0: "stderr", 30: done}
+        if case == "older-than-a-frame":
+            # The line is followed by a stdout frame inside the cutoff.
+            script[1] = self._FRAME
+        elif case == "non-retryable":
+            self._LINE = "Error 503, Message: No capacity available for model m-test"
+        elif case == "earlier-turn":
+            await self._drain(client, self._LINE)
+            clock.advance(0.02)
+            del script[0]
+        self._reads(client, clock, script)
+
+        actions = []
+        with patch("kiro_crew.acp.client._STALE_TURN_TIMEOUT", 0.05):
+            with caplog.at_level("WARNING", logger="kiro_crew.acp.client"):
+                async for action, _msg in client._prompt_loop(
+                    req_id=22, timeout=FALLBACK_TIMEOUT_SECS
+                ):
+                    actions.append(action)
+
+        assert self._cancels_written(client) == []
+        if stale_eligible:
+            assert "Treating as complete" in caplog.text
+        else:
+            # Before any text nothing arms the cutoff: the turn runs to its own end.
+            assert "Stale turn" not in caplog.text
+            assert actions[-1] == "complete"

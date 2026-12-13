@@ -725,6 +725,15 @@ class SelVerification(NamedTuple):
     history_verifiable: bool
     reason: str
 
+    @property
+    def status(self) -> str:
+        """``unverifiable``, ``empty``, ``intact`` or ``tampered``: what a reader may say of the chain."""
+        if not self.history_verifiable:
+            return "unverifiable"
+        if not self.total:
+            return "empty"
+        return "intact" if self.total == self.valid else "tampered"
+
 
 # Named by the path callers import them from: a repr, a pickle or a traceback names a
 # class as ``module.qualname``, and that text names ``kiro_crew.sel``.

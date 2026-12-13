@@ -217,6 +217,32 @@ def _cached_head(
     return None
 
 
+def _has_user_content(log: object, row: dict, *, indexed: bool = False) -> bool:
+    """True when *row* has something a reader could resume: a title or a message.
+
+    The one test of a never-used session: Older Sessions lists only rows that pass
+    it, and search neither matches nor weighs a row that fails it.
+
+    ``list_sessions`` titles a session from its metadata or its first user
+    message, and falls back to the key itself. A titled row is kept without a
+    read, even when it has no messages: a title is a user signal. Only a row
+    whose title IS its key pays for a check. *indexed* says the row came from
+    ``list_sessions_indexed``: the listing index's answer is then used with no
+    ``stat``, as current as the row itself.
+    """
+    key = row.get("key", "")
+    if row.get("title", key) != key:
+        return True
+    try:
+        answer = log.indexed_has_messages(key) if indexed else None  # type: ignore[attr-defined]
+        if answer is not None:
+            return bool(answer)
+        return bool(log.listing_has_messages(key))  # type: ignore[attr-defined]
+    except OSError:
+        # Unreadable is not empty: never hide what could not be read.
+        return True
+
+
 def listing_row(
     log: "ConversationLog",
     path: str,
@@ -258,7 +284,10 @@ def listing_row(
         return ListingRow("link", None, False, None, None, True)
     meta: dict = {
         "key": key,
+        # A size estimate, not a count: a row holding tool output runs far past 200
+        # bytes. ``size_bytes`` is what a listing prints.
         "messages": max(1, int(stat.st_size / 200)),
+        "size_bytes": stat.st_size,
         "modified": stat.st_mtime,
         "created": datetime.fromtimestamp(stat.st_mtime).isoformat(),
     }

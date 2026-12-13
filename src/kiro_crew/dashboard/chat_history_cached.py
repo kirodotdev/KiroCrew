@@ -236,8 +236,7 @@ def _pinned_rows(conn: Any, where: str, params: list, pinned: chs.Pinned | None)
 
 
 def _hit(static: str, shown: str, html_files: int, labels: list[str], query: Any) -> dict[str, Any]:
-    hit = json.loads(static)
-    hit["snippet"] = chs.hit_snippet(shown, query)
+    hit = chs.with_snippet(json.loads(static), shown, query)
     return chs.with_html_labels(hit, html_files, labels)
 
 

@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
+import KeyboardChatViewport from './chat-input/KeyboardChatViewport'
 import { conductorDefaultPicker, crewApprovalDecidableHere, crewModeRoot, crewRootOf, showsAsCrewMode } from '../lib/crewMode'
 import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
 import MateWorkerQuestions from './crew/MateWorkerQuestions'
@@ -117,6 +118,7 @@ import { slotRowByKey } from '../store/slotIndex'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
 import { platformShortcut } from '../utils/platform'
+import { showsSubagentWork } from '../pages/chat/sessionLane'
 
 export type { PaneLeading } from './ChatPaneProps'
 // Side Chat runs the same upload flow under a key of its own.
@@ -465,7 +467,7 @@ export default function ChatPane({
   // keep resolving one moment from one seam.
   const liveActivity = useSlotActivity(crewmate ? slotKey : '', {
     running: crewmateLive,
-    delegatedOnly: (!!paneSlot?.subagents_running || paneQueued) && !paneSlot?.running,
+    delegatedOnly: (showsSubagentWork(paneSlot) || paneQueued) && !paneSlot?.running,
     stopping: !!paneSlot?.stopping,
   })
   // The host declares the conversation surface; only the gateway decides
@@ -952,7 +954,7 @@ export default function ChatPane({
 
   return (
     <SlotProvider slotId={slotKey}>
-      <div
+      <KeyboardChatViewport
         ref={paneRootRef}
         onMouseDownCapture={onFocus}
         /* Focus capture keeps the grid's focused-pane state true under
@@ -1680,7 +1682,7 @@ export default function ChatPane({
 
         <ChatPaneProjectMenu paneSlot={paneSlot} models={pickerModels} actions={pickerActions} />
 
-      </div>
+      </KeyboardChatViewport>
     </SlotProvider>
   )
 }

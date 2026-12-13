@@ -31,6 +31,9 @@ counter                                        one increment per
                                                ``duration``)
 ``kirocrew.channel.message.received``          inbound channel message, once
                                                admission has decided
+``kirocrew.approval_mode.turns``               admitted dashboard chat turn
+                                               (``mode``: the approval mode in
+                                               force for it)
 ``kirocrew.ui.control.clicked``                click on an agent-rendered control
 ``kirocrew.onboarding.step``                   first-run step a person finished
                                                (``step``, ``action``)
@@ -89,6 +92,7 @@ APP_PRESENT = "kirocrew.app.present"
 APP_OPENED = "kirocrew.app.opened"
 APP_FOREGROUND_TIME = "kirocrew.app.foreground_time"
 CHANNEL_MESSAGE_RECEIVED = "kirocrew.channel.message.received"
+APPROVAL_MODE_TURNS = "kirocrew.approval_mode.turns"
 UI_CONTROL_CLICKED = "kirocrew.ui.control.clicked"
 ONBOARDING_STEP = "kirocrew.onboarding.step"
 TIPS_FEEDBACK = "kirocrew.tips.feedback"
@@ -739,6 +743,25 @@ def record_channel_message(session_key: object, *, admitted: bool, automation: b
     )
     if admitted and not automation:
         _feature_day("channel_message")
+
+
+# -- approval_mode.turns ------------------------------------------------------
+
+#: The approval mode a dashboard chat turn runs under: the ids the picker and
+#: ``approval_mode_policy`` use. A turn whose mode could not be read is ``other``.
+APPROVAL_MODE_VALUES: tuple[str, ...] = (
+    "normal",
+    "trust_reads",
+    "approve_for_me",
+    "trust",
+    "yolo",
+    OTHER,
+)
+
+
+def record_approval_mode_turn(mode: object) -> None:
+    """One admitted dashboard chat turn that ran under *mode*."""
+    _emit(APPROVAL_MODE_TURNS, {"mode": _closed(mode, APPROVAL_MODE_VALUES)})
 
 
 # -- ui.control.clicked -------------------------------------------------------

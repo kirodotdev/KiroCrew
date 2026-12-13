@@ -18,7 +18,6 @@ Instance fields read: ``pool_key``, ``stdin``.
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 import time
 from typing import TYPE_CHECKING, Any
@@ -31,6 +30,7 @@ from kiro_crew.mcp_gateway.apps import (
     strip_model_hidden_tools,
     write_spool,
 )
+from kiro_crew.mcp_gateway.backend_log import logger
 from kiro_crew.mcp_gateway.backend_wire import (
     INTERNAL_STUB_PREFIXES,
     _PendingRequest,
@@ -41,9 +41,6 @@ from kiro_crew.sel import SecurityEventLog
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.backend import Backend
-
-#: The facade's logger: log capture and filters select this code's records by that name.
-logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
 
 # MCP Apps (SEP-1865): extension key + MIME profile the gateway advertises to

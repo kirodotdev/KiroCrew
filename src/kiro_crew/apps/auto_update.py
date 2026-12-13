@@ -771,6 +771,15 @@ async def update_one(state: Any, candidate: Candidate) -> str:
     if status < 400 and body.get("ok", True):
         from kiro_crew.apps.registry_pipeline.catalog import _version_newer
 
+        try:
+            from kiro_crew.dashboard.crew_api_response_cancel import stop_ended_grant_turns
+
+            await stop_ended_grant_turns(state)
+        except Exception as exc:
+            logger.warning(
+                "app auto-update: could not stop ended grant turns (%s)", type(exc).__name__
+            )
+
         # The files were replaced. A mounted page of the app keeps running, since
         # nobody asked for this update; the next page that opens the app loads them.
         _announce_app_ui_changed_to(state, candidate.name, unattended=True)

@@ -70,9 +70,11 @@ export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof u
   if (!available) return null
   return (
     <>
-      <div className="flex items-center justify-between gap-3 mt-2.5 pt-2.5 border-t border-border"
+      {/* The button names the action, so it stands alone at the row's start.
+          A restart stops replies in progress, so that cost stays visible
+          under the button. The line is already short, so no info button. */}
+      <div className="mt-2.5 pt-2.5 border-t border-border"
         data-testid="desktop-gateway-restart-row">
-        <span className="text-sm text-muted">{i18nT('pages.settings.aboutPanel.desktop_restart_row_note')}</span>
         <div className="shrink-0">
           <RestartGatewayButton
             pending={pending}
@@ -81,6 +83,9 @@ export function DesktopGatewayRestartRow({ state }: { state: ReturnType<typeof u
             testId="gateway-restart-desktop"
           />
         </div>
+        <p className="mt-1 text-[12px] text-muted" data-testid="desktop-gateway-restart-row-note">
+          {i18nT('pages.settings.aboutPanel.desktop_restart_row_note')}
+        </p>
       </div>
       {/* askAgent on, as on the browser row: nothing on this card is a draft. */}
       <ErrorNotice message={error} askAgent testId="desktop-gateway-restart-error" />

@@ -61,6 +61,7 @@ if TYPE_CHECKING:
         grant_own_trust,
         hook_gate_busy,
         hook_gate_kwargs,
+        host_reject_kwargs,
         is_allowed_user,
         is_session_trusted,
         is_shared_listed,
@@ -253,15 +254,18 @@ async def _answer_permission_request(
         )
         # A hook deny is a HOST verdict on the call, not the
         # person's: tell the model so in-band before the reject
-        # hands it kiro-cli's "User denied tool execution".
+        # hands it kiro-cli's "User denied tool execution", and send
+        # Crew's own reason with the reject where the request takes one.
+        reject_kwargs = host_reject_kwargs(event, _deny_reason)
         await _steer_host_deny(
             client,
             event,
             _deny_reason,
             cause=DENY_CAUSE_POLICY,
             audited=True,
+            reason_sent=bool(reject_kwargs),
         )
-        await client.reject_tool(event.request_id)
+        await client.reject_tool(event.request_id, **reject_kwargs)
         Stats().inc_tool_denial()
         # event.title is LLM-authored — redact before posting.
         _blocked_title, _ = redact_exfiltration_urls(event.title)
@@ -499,7 +503,7 @@ async def _reject_orphaned_tool(
 
 
 async def _steer_host_deny(
-    provider: Any, event: Any, reason: str, *, cause: str, audited: bool
+    provider: Any, event: Any, reason: str, *, cause: str, audited: bool, reason_sent: bool = False
 ) -> None:
     """Tell the model, in-band, that the HOST denied this call -- not the person.
 
@@ -534,7 +538,9 @@ async def _steer_host_deny(
     caller audits both outcomes once the request is answered). The orphan
     reject audits only in the second case: the SEL ledger is append-only,
     and a decision already on it must not gain a second row nothing
-    reconciles.
+    reconciles. *reason_sent* is True when the caller's reject carries
+    :func:`~kiro_crew.deny_notice.host_reject_kwargs`'s reason (see
+    :func:`~kiro_crew.deny_notice.build_refusal_steer_notice`).
     """
     safe_reason, _ = redact_exfiltration_urls(reason or "")
     safe_reason, _ = redact_credentials(safe_reason)
@@ -545,6 +551,7 @@ async def _steer_host_deny(
             safe_reason,
             cause=cause,
             bound_secs=_STEER_NOTICE_BOUND_SECS,
+            reason_sent=reason_sent,
         )
     except asyncio.CancelledError:
         reject = asyncio.ensure_future(
@@ -609,6 +616,8 @@ async def _request_approval(
         # cause. The finally pop is idempotent, and a late click hits the
         # already-resolved path.
         claimed = _pending_approvals.pop(key, None) is not None
+        _why = f"the Slack approval prompt went unanswered for {max(1, round(approval_timeout))}s"
+        reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_APPROVAL_TIMEOUT)
         # Steer FIRST, reject SECOND: while the permission request is still
         # unanswered the turn is provably in flight, so the notice is queued
         # rather than dropped, and the model learns the denial was an expired
@@ -625,13 +634,13 @@ async def _request_approval(
             await _steer_host_deny(
                 provider,
                 event,
-                "the Slack approval prompt went unanswered for "
-                f"{max(1, round(approval_timeout))}s",
+                _why,
                 cause=DENY_CAUSE_APPROVAL_TIMEOUT,
                 # The caller audits this outcome after the wire is answered;
                 # a cancellation here would skip that row, so the orphan
                 # reject writes it.
                 audited=False,
+                reason_sent=bool(reject_kwargs),
             )
         if claimed:
             # Only the claim winner answers the wire. A lost claim means a
@@ -640,7 +649,7 @@ async def _request_approval(
             # cancelled outcome cancels the WHOLE turn. The click's own wire
             # failure cannot strand the request either: handle_interaction
             # answers the wire itself when its approve/reject raises.
-            await provider.reject_tool(event.request_id)
+            await provider.reject_tool(event.request_id, **reject_kwargs)
             Stats().inc_tool_denial()
         else:
             # A click beat the deadline and owns the answer. The future was

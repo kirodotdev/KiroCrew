@@ -365,11 +365,19 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
         return await coro
     # Imported here: turn_dispatch loads the ACP client, which test_package_import_ratchet
     # keeps out of a fresh import of the dashboard state.
-    from kiro_crew.dashboard.turn_dispatch import BackgroundTurnAbandoned, mark_turn_unstarted
+    from kiro_crew.dashboard.turn_dispatch import (
+        BackgroundTurnAbandoned,
+        hold_turn_limit,
+        mark_turn_unstarted,
+    )
 
     sema = self._background_turn_sema()
     queued = sema.locked()
+    start_limit = None
     if queued:
+        # The turn has not started while it waits, so the wait spends none of its
+        # time limit: the limit counts in full from the permit.
+        start_limit = hold_turn_limit()
         self._bg_turns_waiting += 1
         # info, not debug: this is the difference between "the fleet is
         # throttled" and "a worker is hung", and it is the only signal a
@@ -406,6 +414,13 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
             self._bg_turns_waiting -= 1
     self._bg_turns_running += 1
     try:
+        if start_limit is not None:
+            try:
+                start_limit()
+            except BaseException:
+                coro.close()
+                mark_turn_unstarted(slot)
+                raise
         return await coro
     finally:
         self._bg_turns_running -= 1
@@ -827,6 +842,7 @@ def notify(
     member: dict[str, str] | None = None,
     publisher_session: str | None = None,
     i18n: dict[str, Any] | None = None,
+    dnd_exempt: bool = False,
 ) -> None:
     """Validate and deliver a legacy notification without raising.
 
@@ -835,6 +851,7 @@ def notify(
     ``member`` attributes the note to the crewmate that published it.
     ``publisher_session`` is the attested session publishing it; its mute applies.
     ``i18n`` names the dashboard copy the bell renders in the reader's language.
+    ``dnd_exempt`` marks a note Do Not Disturb must not hold; a session mute still applies.
     """
     _notifications_for(self).notify(
         self,
@@ -848,6 +865,7 @@ def notify(
         member=member,
         publisher_session=publisher_session,
         i18n=i18n,
+        dnd_exempt=dnd_exempt,
     )
 
 

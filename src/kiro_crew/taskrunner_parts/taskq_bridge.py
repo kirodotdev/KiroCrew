@@ -14,20 +14,16 @@ Instance fields read: ``_run_session_keys``, ``_runs``.
 from __future__ import annotations
 
 import asyncio
-import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew.task_models import PROGRESS_FILE, Project, Task
+from kiro_crew.taskrunner_log import logger
 from kiro_crew.taskrunner_parts.workflow_port import WorkflowInitializing, await_workflow_attachment
 
 if TYPE_CHECKING:
     from kiro_crew.taskq.adapters import runner as _runner_adapter
     from kiro_crew.taskrunner import TaskRunner
-
-
-# The facade's logger: records keep the name ``kiro_crew.taskrunner``.
-logger = logging.getLogger("kiro_crew.taskrunner")
 
 
 def end_recovery_wait(self: TaskRunner) -> None:
@@ -119,7 +115,7 @@ async def adopt_task_rows(self: TaskRunner) -> "_runner_adapter.AdoptReport | No
         # The row's own ``params.task_id`` names its run, as ``_resume`` reads it: the
         # id ends in ``~N`` for a resumed or retried run, and a spec stem may hold a
         # ``~`` too, so parsing the id is only the fallback for a row without one: the
-        # exact id, then ``owner_of``, which drops the ``~N`` but cuts at the first ``~``.
+        # exact id, then ``owner_of``, which drops the ``:task<N>`` and ``~N`` suffixes.
         try:
             rec = await store.run(store.get, rec_id)
         except TaskStoreUnavailable:

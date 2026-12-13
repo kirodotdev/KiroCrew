@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Lock } from 'lucide-react'
@@ -24,37 +24,51 @@ const ComputerUseSetupDialog = lazy(() =>
 const QK = ['computer-use-config']
 /** The locked-by-policy note under the enable, which the switch's description points at. */
 const LOCKED_NOTE_ID = 'computer-use-locked-note'
+/** The locked-by-policy note under Keep the screen awake. */
+const KEEP_AWAKE_LOCKED_NOTE_ID = 'keep-screen-awake-locked-note'
 
 const GRANTED = 'granted'
 const DARWIN = 'macos'
 const WINDOWS = 'windows'
 
-/** Permission states the backend calls TERMINAL: re-probing cannot change them.
- *  `granted` is done; `unsupported` means there is no TCC to grant on this
- *  platform; `unknown` means the probe itself could not run (framework load
- *  failure), which a retry in 5s will not fix. Only `missing` is worth polling —
- *  and even that is not authoritative, since macOS attributes a grant to the
- *  process that launched Kiro Crew. */
-const TERMINAL_PERM_STATES = new Set([GRANTED, 'unsupported', 'unknown'])
+/** Grant states a re-probe cannot change: `granted` is done, and `unsupported`
+ *  means there is nothing to grant on this host. `missing` flips when the user
+ *  allows the app in System Settings, and `unknown` (a probe that timed out or
+ *  could not run) can answer on the next try, so both are polled inside the
+ *  bound. No reading is authoritative: macOS attributes a grant to the process that
+ *  launched Kiro Crew. */
+const TERMINAL_PERM_STATES = new Set([GRANTED, 'unsupported'])
+
+/** The two macOS grants the card shows a row for. */
+const POLLED_GRANTS = ['accessibility', 'screen_recording'] as const
 
 /** Permission poll cadence, and the cap on how long it runs.
  *  Bounded because the poll spawns a permission-probe child process on every
  *  tick: an unbounded poll on a host that never reports `granted`
  *  (the documented-normal case) spawns a subprocess every 5s forever, for as long
  *  as the Settings page stays open. 3 minutes is far longer than the round trip
- *  through System Settings, and the row still updates on any manual refetch. */
+ *  through System Settings, and each Open click starts it again. */
 const PERM_POLL_MS = 5000
 const PERM_POLL_MAX_MS = 180_000
 
-/** Decide the next poll delay from the query state. Exported so the bound is
- *  testable without driving 36 fake-timer ticks through the whole panel. */
+/** Decide the next poll delay from the config payload. Exported and pure so each
+ *  rule is asserted directly, beside the fake-clock tests that drive the panel.
+ *
+ *  macOS only: there the user grants in System Settings while this page is open.
+ *  The Windows probe answers `granted` or `unsupported`, and `unknown` after a
+ *  timeout, so polling it would only spawn a probe child every 5s for the bound.
+ *  A supported driver only: the unsupported view shows no grant row, and a Mac
+ *  whose frameworks did not load reads `unknown` on every probe. Switching the
+ *  driver re-reads the payload on its own, so `supported` needs no poll. */
 export function permissionPollInterval(
-  state: string | undefined,
-  firstFetchedAt: number,
+  cfg: Pick<ComputerUseConfigData, 'platform' | 'supported' | 'permissions'> | undefined,
+  since: number,
   now: number,
 ): number | false {
-  if (state === undefined || TERMINAL_PERM_STATES.has(state)) return false
-  if (firstFetchedAt > 0 && now - firstFetchedAt >= PERM_POLL_MAX_MS) return false
+  if (!cfg?.supported || cfg.platform !== DARWIN || !cfg.permissions) return false
+  const { permissions } = cfg
+  if (POLLED_GRANTS.every(grant => TERMINAL_PERM_STATES.has(permissions[grant]))) return false
+  if (since > 0 && now - since >= PERM_POLL_MAX_MS) return false
   return PERM_POLL_MS
 }
 
@@ -155,25 +169,22 @@ export function ComputerUsePanel() {
     setSearchParams(next, { replace: true })
   }, [setupRequested, searchParams, setSearchParams])
 
-  // Mount time, for the poll's wall-clock bound. A ref (not state) so reading it
-  // never re-renders and the deadline survives every refetch.
-  const mountedAt = useRef(Date.now())
+  // Start of the poll's wall-clock bound: mount, then each Open click. State, not a
+  // ref, so a click after the poll stopped re-renders, and react-query re-reads
+  // `refetchInterval` and arms the poll again. A click while it runs leaves the
+  // interval as it is, so it adds no probe.
+  const [pollSince, setPollSince] = useState(() => Date.now())
 
   const cfgQ = useQuery<ComputerUseConfigData>({
     queryKey: QK,
     queryFn: api.getComputerUseConfig,
-    // Poll ONLY while a grant is genuinely outstanding, so flipping the switch in
-    // System Settings updates the row without a reload — and stop for the states
-    // that a retry cannot change (see TERMINAL_PERM_STATES) or once the bound
-    // elapses. Each tick spawns a permission-probe child process, so an
+    // Poll ONLY on a supported Mac while a grant is still outstanding, so flipping
+    // either switch in System Settings updates its row without a reload, and stop
+    // for the states that a retry cannot change (see TERMINAL_PERM_STATES) or once
+    // the bound elapses. Each tick spawns a permission-probe child process, so an
     // unbounded poll on a host that legitimately never reports `granted` would
     // spawn one every 5s for as long as the page stays open.
-    refetchInterval: q =>
-      permissionPollInterval(
-        q.state.data?.permissions?.accessibility,
-        mountedAt.current,
-        Date.now(),
-      ),
+    refetchInterval: q => permissionPollInterval(q.state.data, pollSince, Date.now()),
   })
 
   const saveMut = useMutation({
@@ -213,6 +224,8 @@ export function ComputerUsePanel() {
   const locked = cfg?.locked_by_policy === true
   // No policy term can lift the lock: the note names the edition, not a policy.
   const editionLock = locked && cfg?.locked_by_edition === true
+  // A policy can forbid keeping the screen awake while Computer Use stays allowed.
+  const keepAwakeLocked = cfg?.keep_screen_awake_locked_by_policy === true
   const save = (patch: Partial<ComputerUseConfigSave>) => {
     setSaveError('')
     saveMut.mutate(patch)
@@ -412,6 +425,23 @@ export function ComputerUsePanel() {
             {cfg.platform === WINDOWS && (
               <p className="m-0 pb-2 text-[13px] text-muted">{i18nT('pages.settings.computerUsePanel.on_windows_keystrokes_take_your_keyboard_focus')}</p>
             )}
+            {/* Owner-only, default off: it also holds off the screen saver and its lock. */}
+            {/* no-config-key: keystone computer_use.json field, not a config path */}
+            <SettingsToggle
+              label={i18nT('pages.settings.computerUsePanel.keep_the_screen_awake_while_computer_use_runs')}
+              description={i18nT('pages.settings.computerUsePanel.keeps_the_display_on_while_the_agent_drives_your_summary')}
+              hint={i18nT('pages.settings.computerUsePanel.keeps_the_display_on_while_the_agent_drives_your')}
+              checked={cfg.keep_screen_awake}
+              onChange={v => save({ keep_screen_awake: v })}
+              disabled={busy || keepAwakeLocked}
+              describedBy={keepAwakeLocked ? KEEP_AWAKE_LOCKED_NOTE_ID : undefined}
+            />
+            {keepAwakeLocked && (
+              <div id={KEEP_AWAKE_LOCKED_NOTE_ID} className="flex items-center gap-2 pb-2 text-[12px] text-muted" data-testid="keep-screen-awake-locked-note">
+                <LockedByPolicyBadge />
+                <span>{lockedNote()}</span>
+              </div>
+            )}
             {/* Purely visual, and only where it can draw (macOS). */}
             {cfg.cursor_motion_supported && (
               <SettingsToggle
@@ -442,7 +472,12 @@ export function ComputerUsePanel() {
               onBlur={() => commit('screenshot_max_px', draftWidth, () => setDraftWidth(null))}
               disabled={busy}
             />
-            <ComputerUseSetupStatus part="details" onOpenSetup={() => setSetupOpen(true)} permissions={cfg.permissions} />
+            <ComputerUseSetupStatus
+              part="details"
+              onOpenSetup={() => setSetupOpen(true)}
+              onOpenSystemSettings={() => setPollSince(Date.now())}
+              permissions={cfg.permissions}
+            />
           </div>
         </SettingsCard>
       </SettingsSection>

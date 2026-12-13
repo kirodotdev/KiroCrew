@@ -41,6 +41,7 @@ REASONS = frozenset(
         "deadline",
         "process_exit",
         "transport_closed",
+        "error_response",
         "unknown",
     }
 )
@@ -59,6 +60,18 @@ def heartbeat_recycle_reason(state: str, returncode: Optional[int]) -> str:
     if state == "wedged":
         return "deadline"
     return "process_exit" if returncode is not None else "transport_closed"
+
+
+def error_code_field(error: object) -> str:
+    """`` error_code=<n>`` when a JSON-RPC ``error`` object has an integer ``code``, else ``""``.
+
+    The server's own code sits beside the bounded ``reason``: a reader sees
+    why a backend refused ``initialize`` without parsing the error text.
+    """
+    code = error.get("code") if isinstance(error, dict) else None
+    if isinstance(code, int) and not isinstance(code, bool):
+        return f" error_code={code}"
+    return ""
 
 
 def new_lifecycle_id() -> str:

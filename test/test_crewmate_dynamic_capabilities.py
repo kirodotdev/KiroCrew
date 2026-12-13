@@ -519,7 +519,7 @@ def test_per_crewmate_hand_off_summary(roster, monkeypatch):
     )
     monkeypatch.setattr(catalog_mod, "worker_spec", lambda m: {})
     monkeypatch.setattr(
-        catalog_mod, "dispatch_summary", lambda spec, cat, report: "worker has: jira"
+        catalog_mod, "dispatch_summary", lambda spec, cat, report, member="": "worker has: jira"
     )
     for name, want in (("Atlas", "worker has: jira"), ("Briar", "")):
         monkeypatch.setattr(crewmate_approval, "crewmate_name_for", lambda cfg, e, n=name: n)

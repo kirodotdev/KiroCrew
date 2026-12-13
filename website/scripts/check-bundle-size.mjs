@@ -62,8 +62,14 @@ export const DEFAULT_BUDGET_BYTES = 500 * KB
  * Lowered on main @ b3decb4fbc plus the change that loads KaTeX on demand (the
  * first message that holds math fetches it): 11 chunks, 8,758,427 B (main alone
  * 9,017,692 B). Ceiling = 8,758,427 B * 1.05, rounded up to whole KB.
+ *
+ * Lowered on main @ 89dafe12a8 plus the change that keeps the English keys the
+ * first load does not name off it (scripts/lib/enCatalogSplit.mjs) and drops the
+ * unused main-thread highlight.js: 11 chunks, 7,995,050 B (main alone 8,878,590 B;
+ * chunk sizes from the Bundle Size Gate build log). Ceiling = 7,995,050 B * 1.05,
+ * rounded up to whole KB.
  */
-export const FIRST_LOAD_BUDGET_BYTES = 8981 * KB
+export const FIRST_LOAD_BUDGET_BYTES = 8198 * KB
 
 /**
  * Explicit ceilings for the chunks that are already known-large, keyed by
@@ -109,6 +115,13 @@ export const CHUNK_BUDGETS = {
   // lazy-loaded per language; size is fixed by the grammar, not our code.
   'emacs-lisp': 810 * KB, // measured 772 KB
   cpp: 806 * KB, // measured 767 KB
+
+  // @silurus/ooxml's prebuilt presentation engine (0.91.1), reached ONLY
+  // through officeDeckRender.ts's lazy `import()` when a deck opens in the file
+  // panel; it is not on the first load. The name and size are the vendor's and
+  // change only with an ooxml upgrade -- re-measure and rename this entry then,
+  // the same contract as the mermaid entry below.
+  'presentation-CEIzNIP1': 700 * KB, // measured 663 KB
 
   // The oniguruma regex engine WASM payload backing those grammars
   // (PR #4072); a single prebuilt binary, loaded on demand.
@@ -178,7 +191,11 @@ export const CHUNK_BUDGETS = {
   // Lowered on main @ f9a384458e, same 5% rule: the lucide icon namespace left
   // the first load (scripts/lib/lucideDeepImports.mjs), taking the chunk from
   // 3,144,631 B to 2,641,273 B.
-  'first-load-shared': 2709 * KB, // measured 2,641,273 B
+  //
+  // Lowered on main @ 89dafe12a8, same 5% rule: only the English keys the first
+  // load names stay here (scripts/lib/enCatalogSplit.mjs), taking the chunk from
+  // 2,540,660 B to 1,725,550 B.
+  'first-load-shared': 1770 * KB, // measured 1,725,550 B
   // The dashboard's own first-load code, cut by import depth into four parts of
   // near-equal size; `main` is the top part, holding the entry. Because the cut
   // is by size, growth anywhere in it raises all four by about a quarter each.
@@ -217,6 +234,14 @@ export const CHUNK_BUDGETS = {
   // (#43195): it was 338 B over its 1410 KB ceiling, its headroom spent by
   // first-load growth across many features since 666d93c742.
   main: 1481 * KB, // measured 1,444,178 B
+
+  // The English keys the first load does not name (scripts/lib/enCatalogSplit.mjs),
+  // loaded with the first lazy component, never on the first load. Catalog copy,
+  // so it grows with every English string a lazy page adds, like the language
+  // chunks above (+7 KB between two main commits a few hours apart), and it takes
+  // a ceiling well above its size for their reason: a 5% one would fail open PRs
+  // within days. A key moving here from the first load also lands here.
+  'en-rest': 1024 * KB, // measured 791,210 B
 
   // `heic-to/csp`: libheif and its HEVC decoder compiled to plain JavaScript,
   // which is why one decoder is this large. `utils/heicImage.ts`

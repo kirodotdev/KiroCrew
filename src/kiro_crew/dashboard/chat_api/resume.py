@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         carry_provenance,
         close_in_flight,
         close_metadata_under_lock,
+        default_row_cls,
         durable_row_count,
         effective_session_key,
         logger,
@@ -183,6 +184,7 @@ def _materialise_slot_from_history(
     broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
+    first_row_at: str | None = None,
 ) -> _ChatSlot:
     """Build and hydrate a slot from a persisted history snapshot, UNPUBLISHED.
 
@@ -330,6 +332,7 @@ def _materialise_slot_from_history(
             broadcast_rows=broadcast_rows,
             mint_missing_mids=mint_missing_mids,
             keeps_mode=keeps_mode,
+            first_row_at=first_row_at,
         )
         read = disk_meta_observed and bool(meta or all_messages)
         mark_cron_run_read_only(slot, history_key=history_key, app=app, transcript_read=read)
@@ -379,6 +382,7 @@ def _hydrate_slot_from_history(
     broadcast_rows: bool = True,
     mint_missing_mids: bool = False,
     keeps_mode: bool = True,
+    first_row_at: str | None = None,
 ) -> None:
     """Apply persisted metadata to *slot* and hydrate its message window.
 
@@ -412,6 +416,7 @@ def _hydrate_slot_from_history(
             disk_meta_observed=disk_meta_observed,
             history_key=slot_history_key(slot),
             keeps_mode=keeps_mode,
+            first_row_at=first_row_at,
         ),
     )
     disk_total = len(all_messages)
@@ -452,7 +457,7 @@ def _hydrate_slot_from_history(
         # ``is_stop_event_row``), so a resumed session dropping it reads the
         # user's deliberate Stop as an interrupted turn. Import rows carry none
         # and fall through to the role default as before.
-        cls = m.get("cls") or ("msg msg-u" if role == "user" else "msg msg-a")
+        cls = m.get("cls") or default_row_cls(role)
         content = m.get("content", "")
         slot.append(
             role,
@@ -1140,6 +1145,7 @@ async def _resume_slot_from_history_noted(
     # loop, before the synchronous construction below.
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
+    from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
 
     restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
         lambda: (
@@ -1147,6 +1153,12 @@ async def _resume_slot_from_history_noted(
             _has_validated_effort_marker(_prefetched_effort),
             resume_keeps_mode(meta.get("mode")),
         )
+    )
+    # A line with no creation time takes its first row's, read off the loop too.
+    first_row_at = (
+        await asyncio.to_thread(first_row_time, state.conversation_log, history_key, meta)
+        if meta and not meta.get("created_at")
+        else ""
     )
     # Re-check after the await: a concurrent resume can publish the slot while we
     # are suspended, and the publish below would skip the ownership gate above.
@@ -1534,6 +1546,7 @@ async def _resume_slot_from_history_noted(
         # would describe a session that never appears.
         broadcast_rows=not reserved,
         keeps_mode=keeps_mode,
+        first_row_at=first_row_at,
     )
     if _member_binding is None:
         # Restore the protected choice read before construction, not the
@@ -1595,11 +1608,19 @@ async def _resume_slot_from_history_noted(
             # refuses the linked build discards the slot and the mark with it.
             note_crew_log_class(state, slot)
             relinked = True
-        # A job's tab (its own ``cron:`` link) is never a channel's, whatever the line says.
-        from kiro_crew.dashboard.slot_persistence.restore_inputs import is_cron_link
+        # A job's tab (its own ``cron:`` link) and a task's review tab (its own
+        # ``taskrunner:`` link, line names no app) are never a channel's, whatever the line says.
+        from kiro_crew.dashboard.slot_persistence.restore_inputs import (
+            is_cron_link,
+            is_task_review_link,
+        )
 
-        cron_tab = is_cron_link(getattr(slot, "linked_session_key", "") or "")
-        if not cron_tab and (fresh_link or post_read_meta.get("channel_origin")):
+        own_link = getattr(slot, "linked_session_key", "") or ""
+        # An app's review tab keeps the mark. This reopen takes the slot's app from the
+        # request, not from the line, so the mark is what keeps that chat off the chat list.
+        review_tab = is_task_review_link(own_link) and not post_read_meta.get("app")
+        unattended_tab = is_cron_link(own_link) or review_tab
+        if not unattended_tab and (fresh_link or post_read_meta.get("channel_origin")):
             slot.channel_origin = True
     except BaseException:
         state.end_slot_construction(slot.key)

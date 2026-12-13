@@ -14,6 +14,7 @@ import itertools
 
 import pytest
 from denied_commands_security_helpers import _NAME
+from named_cases_helpers import named_cases
 
 from kiro_crew import security
 from kiro_crew.security import is_denied
@@ -84,16 +85,6 @@ class TestStopFamilyDoesNotOverRefuse:
     )
     def test_an_unrelated_subcommand_or_a_plain_mention_stays_allowed(self, command):
         assert _floor_rule(command) is None
-
-
-class TestTheStopRefusalCanBeShown:
-    # The refusal names the supported way to stop the gateway; that sentence, quoted
-    # back, must not itself be refused or redacted when an agent relays it.
-    @pytest.mark.parametrize("command", [f"{_NAME} stop", f"{_NAME} service uninstall"])
-    def test_the_refusal_text_is_safe_to_display(self, command):
-        verdict = is_denied(command)
-        assert verdict is not None
-        assert is_denied(verdict) is None
 
 
 _SYSTEMCTL_DOWN_VERBS = (
@@ -280,8 +271,19 @@ class TestAKillThroughAManagerStaysRefused:
 
 
 class TestTheServiceManagerRefusalCanBeShown:
+    # The refusal names the supported way to stop the gateway; that sentence, quoted
+    # back, must not itself be refused or redacted when an agent relays it.
     @pytest.mark.parametrize(
-        "command", [f"systemctl --user stop {_NAME}", f"launchctl bootout gui/501/{_LABEL}"]
+        "command",
+        [
+            f"systemctl --user stop {_NAME}",
+            f"launchctl bootout gui/501/{_LABEL}",
+            *named_cases(
+                "TestTheStopRefusalCanBeShown",
+                "command",
+                [f"{_NAME} stop", f"{_NAME} service uninstall"],
+            ),
+        ],
     )
     def test_the_refusal_text_is_safe_to_display(self, command):
         verdict = is_denied(command)

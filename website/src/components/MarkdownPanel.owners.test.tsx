@@ -47,6 +47,7 @@ describe('MarkdownPanel module boundary', () => {
       'markdownPanelPrint.ts',
       'markdownPanelSourcePos.ts',
       'useMarkdownPanelDisk.ts',
+      'useMarkdownPanelEditAtLine.ts',
       'useMarkdownPanelFileState.ts',
       'useMarkdownPanelFind.ts',
     ])

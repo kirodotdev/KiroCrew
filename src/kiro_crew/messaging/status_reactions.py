@@ -284,6 +284,10 @@ class PhaseReactionLadder:
             self._reset_stall_watchdog()
             return
 
+        if phase == self._pending_phase and self._debounce_handle is not None:
+            # A repeat is not a transition. Restarting the wait on every
+            # streamed chunk would hold the phase back for the whole answer.
+            return
         self._pending_phase = phase
         self._cancel_debounce()
         self._debounce_handle = self._loop.call_later(self._timings.debounce, self._fire_debounce)
@@ -362,6 +366,7 @@ class PhaseReactionLadder:
 
     def _fire_debounce(self) -> None:
         """Timer callback: bridge into the async swap."""
+        self._debounce_handle = None
         self._spawn(self._apply_pending())
 
     async def _apply_pending(self) -> None:

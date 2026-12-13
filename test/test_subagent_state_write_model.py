@@ -79,12 +79,20 @@ _WRITE_SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         "kiro_crew/subagent_persistence_state.py",
         "create_agent_folder",
         "update_execution_context",
-    ): (1, "on loop; the one acquire that can wait, bounded by the spawn and admission path"),
+    ): (
+        1,
+        "off loop from its one event-loop caller (_log_spawned, through queue_record_write); "
+        "serialized by the callee's unconditional lock",
+    ),
     (
         "kiro_crew/subagent_persistence_state.py",
         "create_agent_folder",
         "_atomic_write(state.json)",
-    ): (1, "creation path; writes the initial file before any writer can race"),
+    ): (
+        1,
+        "creation path, off loop under the per-agent lock; the run waits for it "
+        "(_await_spawn_record) before any writer of its own starts",
+    ),
     (
         "kiro_crew/subagent_persistence_tombstones.py",
         "write_finished_result",

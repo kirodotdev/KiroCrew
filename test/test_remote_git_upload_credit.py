@@ -110,6 +110,7 @@ def test_an_answer_while_waiting_for_credit_reaches_git_and_ends_the_body(
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX guest proxy")
 def test_git_going_away_while_waiting_for_credit_sends_cancel(proxy, monkeypatch):  # noqa: F811
     monkeypatch.setattr(git_proxy, "CREDIT_POLL_SECS", 0.05)
+    calls = _count_credit_waits(proxy, monkeypatch)
     size = git_proxy.CHUNK * (WINDOW + 4)
     conn = socket.create_connection(("127.0.0.1", proxy.port), timeout=WAIT)
     try:
@@ -121,6 +122,11 @@ def test_git_going_away_while_waiting_for_credit_sends_cancel(proxy, monkeypatch
         )
         conn.sendall(head.encode() + b"p" * (git_proxy.CHUNK * (WINDOW + 1)))
         req, *_ = _frames_until(proxy, 1 + WINDOW)
+        # Parked on credit, the uploader has read every byte git sent. macOS acts on
+        # a reset only when it owes git no acknowledgement, and it owes one for bytes
+        # the uploader has not read yet: a reset sent sooner is dropped, and the
+        # proxy never learns that git went away.
+        wait_until(lambda: _parked_after_window(calls), describe=lambda: f"credit waits: {calls}")
     finally:
         # A reset, as a killed git leaves it.
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))

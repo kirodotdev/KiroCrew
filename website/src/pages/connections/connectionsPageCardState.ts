@@ -62,6 +62,10 @@ export type Feedback = {
   report?: ErrorReport
   revoke?: { href: string; provider: string }
   help?: { href: string }
+  /** The line a card shows instead of `text` when turning MCP sign-in by Kiro
+   *  Crew on would serve it (`crewSignInOffered`), followed by the link to that
+   *  switch. */
+  crewSignIn?: { text: string }
 }
 export type OAuthState = {
   completed: boolean

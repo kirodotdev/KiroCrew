@@ -120,6 +120,16 @@ def test_a_pooled_waited_server_is_waited_for_and_goes_right_after_crews_own():
     assert waited_start_secs({"mcpServers": array}) == 150.0, "the agent block's default"
 
 
+def test_crews_two_longest_lists_start_last_of_crews_own():
+    """A Bot chat's seven: dashboard and panel arrive pooled ahead of the rest, and KAS
+    would start dashboard and core in its first four slots without the rank."""
+    names = ["dashboard", "panel", "core", "cron", "guide", "mate", "work"]
+    crew = [{"name": f"kirocrew-{n}", "command": "kc", "args": [], "env": []} for n in names]
+    _agents, array = _hoist_raw({}, session_servers=[_stub("aa"), *crew])
+    order = ["panel", "cron", "guide", "mate", "work", "dashboard", "core"]
+    assert [e["name"] for e in array] == [*(f"kirocrew-{n}" for n in order), "aa"]
+
+
 def test_a_pooled_waited_server_the_active_agent_does_not_load_holds_nothing_back():
     from kiro_crew.acp.kas_agents_session_hoist import waited_start_secs
 

@@ -1541,6 +1541,11 @@ class TelegramClient:
             if key == "document" and isinstance(msg.get("animation"), dict):
                 continue
             if key in msg and isinstance(msg[key], dict):
+                if key == "video_note":
+                    # The Bot API's VideoNote carries no mime_type (nor file_name),
+                    # and a round video message is always MPEG-4. Without a type it
+                    # reaches the agent as an unknown ``file.bin``.
+                    msg[key].setdefault("mime_type", "video/mp4")
                 attachments.append(msg[key])
         # Stickers are intentionally excluded — they are decorative, not
         # content the model should ingest.

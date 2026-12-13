@@ -104,6 +104,10 @@ class IMessageRenderer(Renderer):
         # once, at the end.
         self._buf.append(text)
 
+    async def retract_text(self) -> None:
+        # Buffered only, so nothing of it was sent.
+        self._buf.clear()
+
     async def on_thinking(self, text: str) -> None:
         # Reasoning is not surfaced inline (parity with Webex/WeCom).
         return None

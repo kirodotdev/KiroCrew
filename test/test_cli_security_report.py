@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import stat
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from kiro_crew import cli_security_report, platform_compat
 from kiro_crew.platform import context as ctx_mod
 from kiro_crew.platform import governance_profiles, policy_distribution
 from kiro_crew.security import builtin_denied_rules
+from kiro_crew.sel import SelVerification
 from kiro_crew.testing.links import make_dir_link
 
 _FACT_NAMES = {"policy", "retention", "audit_chain", "denied_rules", "app_trust"}
@@ -38,6 +40,13 @@ def test_report_holds_every_fact_and_a_manifest_that_matches_it():
     assert len(report["summary"]) == len(_FACT_NAMES)
     body["facts"]["retention"]["telemetry_days"] = 1  # an edited fact changes the whole digest
     assert report["manifest"]["whole"] != cli_security_report._digest(body)
+
+
+def test_the_manifest_digest_is_the_sha256_of_the_compact_sorted_body():
+    report = cli_security_report.build_report()
+    body = {key: value for key, value in report.items() if key != "manifest"}
+    text = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    assert report["manifest"]["whole"] == hashlib.sha256(text).hexdigest()
 
 
 @pytest.mark.parametrize(("tier", "source"), [("home", "local"), ("central", "central")])
@@ -137,9 +146,7 @@ def test_it_prints_without_out(tmp_path, capsys, monkeypatch):
 def test_the_audit_chain_state_follows_the_verification_result(
     monkeypatch, total, valid, verifiable, state
 ):
-    result = SimpleNamespace(
-        total=total, valid=valid, history_verifiable=verifiable, reason="rotated segment missing"
-    )
+    result = SelVerification(total, valid, verifiable, "rotated segment missing")
     log = SimpleNamespace(verify_integrity=lambda detailed: result)
     monkeypatch.setattr("kiro_crew.sel.sel", lambda: log)
     fact = cli_security_report.build_report()["facts"]["audit_chain"]
@@ -150,10 +157,12 @@ def test_the_audit_chain_state_follows_the_verification_result(
 
 def test_a_rule_pinned_only_by_an_unused_profile_is_not_counted_as_on(tmp_path, monkeypatch):
     rule = next(r for r in builtin_denied_rules() if r["id"] == "credential-exfil-s3-cp")
-    off = json.dumps({"disabled_ids": [rule["id"]]})
+    # The owner turned every rule on, then this one off.
+    on = [r["id"] for r in builtin_denied_rules()]
+    off = json.dumps({"enabled_ids": on, "disabled_ids": [rule["id"]]})
     (tmp_path / "home" / "denied_commands.json").write_text(off, encoding="utf-8")
     pin = rule["pattern"]
     monkeypatch.setattr(governance_profiles, "all_profile_pinned_commands", lambda: (pin,))
     fact = cli_security_report.build_report()["facts"]["denied_rules"]
     assert fact["enabled"] == fact["builtin_total"] + fact["edition_total"] - 1  # off, as saved
-    assert fact["profile_pinned"] == 1 and fact["locked_by_policy"] == 1
+    assert fact["profile_pinned"] == 1 and fact["locked_by_policy"] == 0

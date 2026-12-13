@@ -12,6 +12,7 @@ and kept local. A comment on the published copy (one a publish provider mirrored
 or one the user shared to it) is not the app's to read, and neither is a reply in a
 thread whose root is such a one; the machine owner reads every one.
 The owner is told who wrote each; an app is told only the kind, never a login.
+A listed reply reads the status of the comment its ``thread_id`` names, when one does.
 
 A comment an app adds carries its grant (:attr:`ArtifactComment.created_by_grant`)
 and the fixed author ``app``, from the credential token auth verified; no request
@@ -42,6 +43,7 @@ from typing import Any, Final
 
 from aiohttp import web
 
+from kiro_crew.artifact_store.comments import thread_root
 from kiro_crew.artifact_store.model import (
     ArtifactComment,
     ArtifactNotFoundError,
@@ -115,15 +117,20 @@ def _author(comment: ArtifactComment, grant_id: str | None) -> dict[str, str]:
     return author
 
 
-def _served(comment: ArtifactComment, grant_id: str | None) -> dict[str, Any]:
-    """The contract's ``Comment`` for *comment*, as the caller of *grant_id* reads it."""
+def _served(
+    comment: ArtifactComment, grant_id: str | None, status: str | None = None
+) -> dict[str, Any]:
+    """The contract's ``Comment`` for *comment*, as the caller of *grant_id* reads it.
+
+    *status* is its thread's, when the caller looked the root up; else its own.
+    """
     row: dict[str, Any] = {
         "id": comment.id,
         # Stored raw; redacted on the way out, as the dashboard's list does.
         "text": _redact(comment.body),
         "parent_id": comment.parent_id if isinstance(comment.parent_id, str) else None,
         "author": _author(comment, grant_id),
-        "status": comment.status,
+        "status": comment.status if status is None else status,
         "created_at": _unix(comment.created_at),
     }
     return row
@@ -145,10 +152,13 @@ def _list_page(
     by_id = {
         c.id: c
         for c in comments
-        if _readable(c, grant_id) and _readable(every.get(c.thread_id or c.id, c), grant_id)
+        if _readable(c, grant_id) and _readable(thread_root(c, every), grant_id)
     }
     page, has_more = _page(list(by_id), after, limit)
-    return [_served(by_id[cid], grant_id) for cid in page], has_more
+    # Each comment is served the status of the comment its thread_id names.
+    return [
+        _served(c, grant_id, thread_root(c, every).status) for c in (by_id[cid] for cid in page)
+    ], has_more
 
 
 async def _list(request: web.Request) -> web.Response:

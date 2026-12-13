@@ -39,6 +39,7 @@ import { usePressActivation } from '../hooks/usePressActivation'
 import { isTouchDevice } from '../utils/isTouchDevice'
 import { focusComposerAfterPick as pickerFocusAfterPick } from './chat-input/pickerFocus'
 import ErrorNotice from './ErrorNotice'
+import StatusNotice from './StatusNotice'
 import PromptLengthNotice from './PromptLengthNotice'
 import RunInTerminalConfirm from './RunInTerminalConfirm'
 import { useTerminalCommand } from '../hooks/useTerminalCommand'
@@ -725,10 +726,16 @@ function ChatInput({
     onDragLeave,
     onDrop: typingLocked ? undefined : onDrop,
   })
+  // A host with no upload route (the crew window, whose upload would land on
+  // this machine and not the crew's) still answers a pasted file: it says the
+  // file was not attached, for the session it was pasted into.
+  const [pasteRefusedSlot, setPasteRefusedSlot] = useState<string | null | undefined>(undefined)
+  const refusePastedFiles = useCallback(() => setPasteRefusedSlot(slotId), [slotId])
+  const pastedFilesTo = onUploadFiles ?? refusePastedFiles
   const {
     mirrorRef, hoverRef, pastePreviewPanelId, setPastePreviewPanelId, rawPasteRef, noteKeyDown,
     handleTokenKey, handlePaste, handleTextareaClick, handleSelectSnap, handleCopy, handleCut,
-  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
+  } = usePasteTokens({ value, onChange, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
   // The textarea's Cmd/Ctrl+Shift+Enter optimize chord, for the Lexical
   // composer. Unset when the host opted out of the optimizer, so the chord
   // falls through to the send rules there too.
@@ -1214,6 +1221,15 @@ function ChatInput({
           />
         </Glass>
       )}
+      {!onUploadFiles && pasteRefusedSlot === slotId && (
+        <Glass variant="chip" thickness="thick" radius={8} className="m-1.5">
+          <StatusNotice
+            testId="paste-files-refused"
+            message={i18nT(sessionOnPeer ? 'components.chatInput.paste_files_refused_on_crew' : 'components.chatInput.paste_files_refused')}
+            onDismiss={() => setPasteRefusedSlot(undefined)}
+          />
+        </Glass>
+      )}
       {optimizeBusy && (
         <Glass variant="chip" thickness="thick" radius={8} role="status" data-testid="optimize-busy" className="m-1.5 px-4 py-2 text-muted text-[13px]">{optimizeBusy}</Glass>
       )}
@@ -1518,7 +1534,7 @@ function ChatInput({
                 fencePastedCode={fencePastedCode}
                 onSend={sendOrOptimize}
                 onOptimizeChord={lexicalOptimizeChord}
-                onUploadFiles={onUploadFiles}
+                onUploadFiles={pastedFilesTo}
                 controlRef={lexicalControlRef}
                 onReady={markLexicalReady}
                 onSelectionChange={publishLexicalSelection}

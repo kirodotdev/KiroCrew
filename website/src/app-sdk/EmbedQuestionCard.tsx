@@ -44,6 +44,7 @@ interface EmbedQuestion {
   header?: string
   options: { label: string; description?: string }[]
   multiSelect?: boolean
+  choicesOnly?: boolean
 }
 
 /** One entry of `GET /api/chat/slots/{slot}/question`.

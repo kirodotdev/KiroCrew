@@ -727,6 +727,21 @@ class TestInitSocketMode:
         assert len(orch._socket_client.socket_mode_request_listeners) == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("proxy", ["socks5://proxy.example:1080", "ftp://proxy.example:21"])
+    async def test_gateway_boot_does_not_resolve_the_web_api_proxy_on_main(
+        self, monkeypatch, proxy
+    ):
+        # PR A changes the shared resolver, but current main's init_socket_mode
+        # does not call it. Explicit Web API wiring and its refusal handling
+        # belong to the later Slack/Telegram split.
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        orch = _socket_orch()
+        with _SocketPatches():
+            await ev.init_socket_mode(orch, ev.SeenCache())
+        assert orch._slack_enabled is True
+        assert orch._socket_client is not None
+
+    @pytest.mark.asyncio
     async def test_boot_retires_stale_shared_agent_marks_once(self, monkeypatch):
         from kiro_crew.config.loader import KiroCrewConfig, config_path
         from kiro_crew.slack import handler, shared_channel_agent

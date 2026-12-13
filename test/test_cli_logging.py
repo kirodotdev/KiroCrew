@@ -16,6 +16,7 @@ import ast
 import contextlib
 import errno
 import io
+import json
 import logging
 import os
 import signal
@@ -44,7 +45,7 @@ from kiro_crew.cli_log_files import boot_log_dir, boot_log_paths, older_boot_log
 from kiro_crew.cli_logging import _chat_console_filter
 from kiro_crew.cli_logging import _fd_is_regular_file as _real_fd_is_regular_file
 from kiro_crew.cli_logging import _rotate_boot_logs, _start_gateway_log_after_lock
-from kiro_crew.config import config_dir, loader_credentials, loader_pipeline
+from kiro_crew.config import KiroCrewConfig, config_dir, loader_credentials, loader_pipeline
 from kiro_crew.dashboard import token_secret
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -1355,6 +1356,36 @@ class TestDoctorConsoleShowsErrorsOnly(_ReportConsole):
         assert "kc-sandbox-warn" in console
         assert "kc-mcp-warn" in console
         assert capsys.readouterr().out == ""
+
+
+class TestSupersededDefaultsNoticeStaysOffShortLivedTerminals(_ReportConsole):
+    """The stored-defaults notice describes the install, so a short-lived command's
+    terminal does not repeat it on every run; ``-v`` and the gateway still show it."""
+
+    _NOTICE = "still hold a superseded default"
+
+    @pytest.fixture(autouse=True)
+    def _drifted_config(self):
+        from kiro_crew.config import migration
+
+        migration._REPORTED_SUPERSEDED_KEYS.clear()
+        (config_dir() / "config.json").write_text(
+            json.dumps({"agent": {"subagent_spawn_stagger_secs": 2.0}}), encoding="utf-8"
+        )
+        yield
+        migration._REPORTED_SUPERSEDED_KEYS.clear()
+
+    @pytest.mark.parametrize("command", ["update", "status", "doctor", "config"])
+    def test_a_short_lived_command_keeps_it_off_the_terminal(self, command):
+        _setup_cli_logging(command, 0)
+        KiroCrewConfig.load()  # the command's own load, after logging is set up
+        assert self._NOTICE not in self.console.getvalue()
+
+    @pytest.mark.parametrize("command, verbose", [("status", 1), ("gateway", 0)])
+    def test_v_and_the_gateway_still_show_it(self, command, verbose):
+        _setup_cli_logging(command, verbose)
+        KiroCrewConfig.load()
+        assert self._NOTICE in self.console.getvalue()
 
 
 class TestCloudConsoleShowsErrorsOnly(_ReportConsole):

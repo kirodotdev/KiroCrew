@@ -15,6 +15,7 @@ import { STANDALONE_REOPEN_KEY, isStandaloneDisplay } from '../../lib/standalone
 import { REVERSE_TRACKPAD_SWIPE_KEY, shellNaturalScrolling } from '../../lib/scrollTouch'
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { TouchLayoutSetting } from './TouchLayoutSetting'
+import { saveFailureText } from '../../api/apiError'
 
 /** Why the tray icon switch is locked on, which the switch's description points at. */
 const TRAY_ICON_LOCKED_NOTE_ID = 'tray-icon-locked-note'
@@ -76,7 +77,7 @@ export function GeneralSettings() {
     path: () => 'dashboard.command_bar_enabled',
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as GeneralCfg, 'dashboard.command_bar_enabled', value),
-    onFailure: () => setCommandBarError(i18nT('pages.settings.displayPanel.command_bar_save_failed')),
+    onFailure: (err: unknown) => setCommandBarError(saveFailureText(err, i18nT('pages.settings.displayPanel.command_bar_save_failed'))),
     onSupersede: () => setCommandBarError(null),
   }))
 
@@ -94,7 +95,7 @@ export function GeneralSettings() {
     path: () => 'dashboard.milestones_enabled',
     displayValue: v => v,
     applyToCache: (cached, value) => setConfigPathValue(cached as GeneralCfg, 'dashboard.milestones_enabled', value),
-    onFailure: () => setMilestonesError(i18nT('pages.settings.displayPanel.milestones_save_failed')),
+    onFailure: (err: unknown) => setMilestonesError(saveFailureText(err, i18nT('pages.settings.displayPanel.milestones_save_failed'))),
     onSupersede: () => setMilestonesError(null),
   })
   const milestonesMut = useMutation({

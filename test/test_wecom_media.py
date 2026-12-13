@@ -400,6 +400,22 @@ class TestDownloadIsPinnedToTheVettedAddress:
         assert answers[0]["host"] == "8.8.8.8"
         assert answers[0]["hostname"] == "cdn.example", "SNI and Host keep the real name"
 
+    def test_an_unusable_proxy_is_reported_as_a_media_error_before_any_request(
+        self, monkeypatch
+    ) -> None:
+        # The refusal belongs to the download's own error type, and nothing is sent.
+        monkeypatch.setattr(
+            "kiro_crew.http_proxy.urllib.request.proxy_bypass_environment", lambda _host: False
+        )
+        pinned = _Pinned(monkeypatch)
+        caller = _FakeSession()
+        with pytest.raises(WeComMediaError, match="ProxyUnavailable") as caught:
+            self._run(caller, proxy="socks5://user:secret@proxy.example:1080")
+
+        assert "user:secret" not in str(caught.value)
+        assert caller.calls == []
+        assert pinned.session_kwargs == {}
+
     def test_a_proxy_keeps_the_caller_session_and_builds_no_connector(self, monkeypatch) -> None:
         # Under a proxy aiohttp never resolves the host, so a pin would be
         # unconsulted -- and split-horizon DNS means our answer may not even match

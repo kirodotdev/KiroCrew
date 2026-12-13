@@ -343,6 +343,30 @@ async def test_undocumented_keys_and_values_are_dropped(fake: FakeSetup) -> None
     assert len(body["user_action"]) == setup_api.MAX_TEXT
 
 
+@pytest.mark.parametrize(
+    ("state", "ready_status"),
+    [("ready", "done"), ("disabled", "current"), ("temporarily_unavailable", "failed")],
+)
+async def test_a_native_verify_step_reaches_the_browser_as_not_applicable(
+    fake: FakeSetup, state: str, ready_status: str
+) -> None:
+    # The native driver runs no desktop check: shaping must keep that, never
+    # turn it into a pending check the rail would show as still to run.
+    steps = [
+        {"id": "verify", "status": "not_applicable"},
+        {"id": "ready", "status": ready_status},
+    ]
+    fake.status = _doc(
+        state,
+        driver={"kind": "native", "version": "", "installed": True, "healthy": False},
+        steps=steps,
+    )
+    async with TestClient(TestServer(_owner_app())) as client:
+        body = await (await client.get("/api/computer-use/setup")).json()
+    assert body["steps"] == steps
+    assert body["driver"]["kind"] == "native" and body["driver"]["healthy"] is False
+
+
 async def test_an_invented_state_becomes_error(fake: FakeSetup) -> None:
     fake.status = _doc("almost_ready")
     async with TestClient(TestServer(_owner_app())) as client:

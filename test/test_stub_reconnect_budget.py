@@ -247,6 +247,37 @@ async def test_reconnect_keeps_retrying_past_the_old_budget_and_reattaches(
     assert attempt_times[-1] >= 300.0
 
 
+@pytest.mark.asyncio
+async def test_a_reconnect_marks_its_register_and_records_no_metric(monkeypatch) -> None:
+    """The daemon counts the reconnect from the mark; the stub itself must not
+    reach the metrics provider, which would build a whole recorder and its
+    exporting thread inside a process that runs once per session per server."""
+    clock = _install_clock(monkeypatch)
+    inner = _absent_until(clock, back_at=0.0)
+    payloads: list[dict] = []
+
+    async def _hs(socket_path: str, payload: dict):
+        payloads.append(dict(payload))
+        return await inner(socket_path, payload)
+
+    recorder_calls: list[tuple] = []
+
+    def _no_recorder(*args, **kwargs):  # noqa: ANN002, ANN003, ANN202
+        recorder_calls.append((args, kwargs))
+        raise AssertionError("a reconnecting stub reached the metrics recorder")
+
+    monkeypatch.setattr("kiro_crew.metrics.provider.get_recorder", _no_recorder)
+    monkeypatch.setattr(stub_mod, "handshake", _hs)
+    session = _session_with_captured_init()
+
+    attached = await _run_reconnect(session)
+
+    assert attached is not None
+    assert [p.get("reconnect") for p in payloads] == [True]
+    assert recorder_calls == [], "the stub built a metrics recorder on reconnect"
+    assert session.reconnects == 1
+
+
 # --- (c) but the budget is still finite --------------------------------------
 
 

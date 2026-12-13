@@ -82,7 +82,8 @@ function createShutdown({
    */
   // `userStop` is true only for a Quit the user chose: the gateway then ends the
   // YOLO and chat trust it keeps across every other exit (an update, a restart).
-  async function stopGatewayGracefully({ timeoutMs = 15000, userStop = false } = {}) {
+  // `restart` is true when the app relaunches right after this stop.
+  async function stopGatewayGracefully({ timeoutMs = 15000, userStop = false, restart = false } = {}) {
     const gateway = getGatewayProcess();
     if (!gateway || gateway.exitCode !== null) {
       // The gateway this app spawned is already gone (a crash not yet relaunched,
@@ -105,6 +106,7 @@ function createShutdown({
       kirocrewHome: currentHome,
       timeoutMs,
       userStop,
+      restart,
       // 3s PowerShell + 2s WMIC + 5s taskkill fits inside the 18s hard
       // shutdown deadline. The tree sweep is awaited because taskkill can emit
       // the parent's exit while descendants are still being reaped.
@@ -143,11 +145,14 @@ function createShutdown({
    * it but not exited, or started again by a service manager. The lane then
    * refuses the swap instead of running it.
    */
+  // `restart`: the app relaunches after the install (the overnight update, a
+  // Restart now), so the gateway records the chats it cuts for the next start.
   async function stopGatewayForUpdate({
     timeoutMs = 15000,
     adoptedTimeoutMs = ADOPTED_UPDATE_STOP_TIMEOUT_MS,
+    restart = false,
   } = {}) {
-    await stopGatewayGracefully({ timeoutMs });
+    await stopGatewayGracefully({ timeoutMs, restart });
     if (!getRunLocalGateway()) return;
     if (getGatewayOwnership() !== "reused-local" && getGatewayOwnership() !== "reused-service") return;
     if (!(await isCurrentBundleGateway())) return;
@@ -162,6 +167,7 @@ function createShutdown({
       httpMod: http,
       fsMod: fs,
       pathMod: path,
+      restart,
     });
     if (!accepted && pid && processObj.platform === "linux" && (await sameHomeGatewayPid()) === pid) {
       glog(`update: :${PORT} did not accept /api/shutdown — using the pid-pinned stop for pid ${pid}`);

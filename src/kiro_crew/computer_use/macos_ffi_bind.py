@@ -141,6 +141,8 @@ CG_WINDOW_OWNER_PID = "kCGWindowOwnerPID"
 CG_WINDOW_OWNER_NAME = "kCGWindowOwnerName"
 CG_WINDOW_NAME = "kCGWindowName"
 CG_WINDOW_LAYER = "kCGWindowLayer"
+# How opaque the window is drawn, 0.0 (invisible) to 1.0.
+CG_WINDOW_ALPHA = "kCGWindowAlpha"
 # The window rect, as a CFDictionary of {X, Y, Width, Height} in TOP-LEFT screen
 # coordinates (CoreGraphics' own convention for this key).
 CG_WINDOW_BOUNDS = "kCGWindowBounds"
@@ -151,6 +153,11 @@ CG_BOUNDS_H = "Height"
 # Only layer 0 is a real application window; menu bars, the Dock, tooltips and
 # shadows live on other layers and their owning pid is often a system agent.
 CG_WINDOW_LAYER_NORMAL = 0
+# ``kCGModalPanelWindowLevel``: where AppKit puts an app-modal dialog (an alert run
+# modally, a modal open or save panel) while its app is frontmost; in the background
+# it shows the dialog on layer 0. ``apps_macos.list_apps`` admits one of these on
+# strict conditions; nothing else on this layer is an app window.
+CG_WINDOW_LAYER_MODAL_PANEL = 8
 
 # ── CoreGraphics event ABI constants ──
 # ``kCGEventSourceStatePrivate``. NEVER pass NULL: an event built from the default
@@ -233,11 +240,10 @@ MOUSE_EVENT_TYPES: dict[str, tuple[int, int, int, int]] = {
     ),
 }
 
-# kCGMouseEventClickState. A double click is NOT two down/up pairs — it is a pair
-# whose click state is 2, and AppKit ignores the repetition otherwise (verified
-# behaviour of every Cocoa control: ``NSEvent.clickCount`` is read from this
-# field). So the count is written onto each event rather than expressed by
-# posting more of them.
+# kCGMouseEventClickState. A double click is two down/up pairs, and the second
+# pair's events carry click state 2: AppKit reads ``NSEvent.clickCount`` from this
+# field, so the repetition alone does not make a double click. The Nth pair of a
+# multi-click carries N (``macos_ffi._click_plan``).
 K_CG_MOUSE_EVENT_CLICK_STATE = 1
 
 # kCGHIDEventTap — the destination ``CGEventPost`` delivers to. Bound (and used)
@@ -338,6 +344,9 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFArrayGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFArrayGetCount", c_long, [c_void_p]),
     (LIB_CF, "CFArrayGetValueAtIndex", c_void_p, [c_void_p, c_long]),
+    # No callbacks: the array holds raw ``CGWindowID`` values, not CF objects, which is
+    # the shape ``CGWindowListCreateDescriptionFromArray`` reads.
+    (LIB_CF, "CFArrayCreate", c_void_p, [c_void_p, POINTER(c_void_p), c_long, c_void_p]),
     # ── CoreFoundation: dictionaries ──
     (LIB_CF, "CFDictionaryGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFDictionaryGetValue", c_void_p, [c_void_p, c_void_p]),
@@ -376,9 +385,20 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_AX, "AXUIElementSetMessagingTimeout", c_int32, [c_void_p, c_float]),
     # ── CoreGraphics: window list + capture ──
     (LIB_CG, "CGWindowListCopyWindowInfo", c_void_p, [c_uint32, c_uint32]),
+    # One window's entry by id, on screen or not: the re-check around a capture.
+    (LIB_CG, "CGWindowListCreateDescriptionFromArray", c_void_p, [c_void_p]),
     (LIB_CG, "CGWindowListCreateImage", c_void_p, [CGRect, c_uint32, c_uint32, c_uint32]),
     (LIB_CG, "CGImageGetWidth", c_size_t, [c_void_p]),
     (LIB_CG, "CGImageGetHeight", c_size_t, [c_void_p]),
+    # The captured image's pixel layout and bytes, for the blank-frame check.
+    # ``CGBitmapInfo`` is a uint32; the data provider follows the Get Rule (not
+    # owned), and the CFData ``CGDataProviderCopyData`` returns is released.
+    (LIB_CG, "CGImageGetBytesPerRow", c_size_t, [c_void_p]),
+    (LIB_CG, "CGImageGetBitsPerComponent", c_size_t, [c_void_p]),
+    (LIB_CG, "CGImageGetBitsPerPixel", c_size_t, [c_void_p]),
+    (LIB_CG, "CGImageGetBitmapInfo", c_uint32, [c_void_p]),
+    (LIB_CG, "CGImageGetDataProvider", c_void_p, [c_void_p]),
+    (LIB_CG, "CGDataProviderCopyData", c_void_p, [c_void_p]),
     (LIB_CG, "CGImageRelease", _VOID, [c_void_p]),
     # Preflight ONLY. ``CGRequestScreenCaptureAccess`` pops a system dialog from
     # whatever process asks, which from a background sidecar is an unexplained
@@ -430,7 +450,10 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
 
 # Symbols that are bound if present and simply absent otherwise. Same
 # ``argtypes``-mandatory discipline; the only difference is that a missing symbol
-# is not a failure.
+# is not a failure. A private-but-stable lookup lives only here: its row, and the
+# accessor its caller reads the bound function through (:func:`ax_get_window_function`).
+# ``test_computer_use_skylight.py`` pins each private symbol, and each name here that
+# holds one, to this file.
 #
 # ``_AXUIElementGetWindow`` is the only way to learn which CoreGraphics window an
 # ``AXUIElement`` corresponds to, and correlating the two is a correctness
@@ -443,8 +466,9 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
 # and every accessibility client uses it); it is optional here so a future macOS
 # that removes it degrades to the title/AXMain fallback in ``snapshot_macos``
 # rather than breaking the feature.
+_SYM_AX_GET_WINDOW = "_AXUIElementGetWindow"
 _OPTIONAL_FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
-    (LIB_AX, "_AXUIElementGetWindow", c_int32, [c_void_p, POINTER(c_uint32)]),
+    (LIB_AX, _SYM_AX_GET_WINDOW, c_int32, [c_void_p, POINTER(c_uint32)]),
 )
 
 
@@ -497,6 +521,8 @@ class WindowInfo:
     # usable ``kCGWindowBounds``. Needed to answer "which app owns this pixel?",
     # which is what confines a real-pointer click to the authorized application.
     bounds: "tuple[float, float, float, float] | None" = None
+    # ``kCGWindowAlpha``, or ``None`` when the entry carried none it could read.
+    alpha: "float | None" = None
 
 
 _libs: "Libs | None" = None
@@ -607,6 +633,16 @@ def _frameworks() -> Libs:
 def frameworks() -> Libs:
     """Public accessor for the bound framework bundle (see :func:`_frameworks`)."""
     return _frameworks()
+
+
+def ax_get_window_function() -> Any:
+    """``_AXUIElementGetWindow`` as the bind pass declared it, or ``None`` without it.
+
+    Read here, beside its optional row, so the private symbol's name and its ABI stay
+    in this one file. ``None`` is the documented fallback: a macOS that drops the
+    symbol makes the caller match windows by title and ``AXMain`` instead.
+    """
+    return getattr(_frameworks().ax, _SYM_AX_GET_WINDOW, None)
 
 
 def type_ids() -> TypeIds:

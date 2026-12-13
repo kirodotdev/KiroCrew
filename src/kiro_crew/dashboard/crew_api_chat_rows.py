@@ -234,9 +234,9 @@ def build(
 
 def transcript_created(row: Mapping[str, Any], slot: Any) -> object:
     """When the chat's transcript was created: the time the slot read from or wrote to
-    its file, else, for a chat not saved yet, the slot's own time, which its first
-    save writes. A slot's own time can be its tab's, which moves when a tab closes
-    and opens again on the same transcript."""
+    its file, else the slot's own time, which its first save writes. For a line saved
+    before creation times were stored, that is its transcript's first row's time
+    (``metadata_values.first_row_created_at``), so it holds across reopens and restarts."""
     on_disk = getattr(slot, "_disk_meta_created_at", "")
     return on_disk if isinstance(on_disk, str) and on_disk else row.get("created")
 
