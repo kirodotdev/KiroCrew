@@ -1142,8 +1142,9 @@ def test_a_process_another_session_leases_is_no_survivor_to_kill() -> None:
             return rt
 
         handle = ProcessHandle(pid=rt.pid, start_id=None, pgid=None, child_pids={})
-        assert _leased_by_another_tenant(handle) is False
+        assert _leased_by_another_tenant(handle, "cron:job") is False
         asyncio.run(ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-1", spawn, cap=10))
-        assert _leased_by_another_tenant(handle) is True
+        assert _leased_by_another_tenant(handle, "cron:job") is True
+        assert _leased_by_another_tenant(handle, "dashboard:chat-1") is False
     finally:
         ro._reset_for_tests()

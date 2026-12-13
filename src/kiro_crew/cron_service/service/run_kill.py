@@ -385,11 +385,13 @@ async def _reset_and_kill_once(
         targets, missing = kill_set(handles, popped, seen=seen)
         # Off the loop: the scan walks every recorded child.
         # A process another session still leases is a shared one this reset left on
-        # purpose: it outlives this run's session, and is no kill failure.
+        # purpose: it outlives this run's session, and is no kill failure. The run's
+        # own lease (a teardown still before its shutdown) spares nothing.
         survivors = [
             handle
             for handle in targets
-            if not _leased_by_another_tenant(handle) and await process_survived_async(handle)
+            if not _leased_by_another_tenant(handle, session_key)
+            and await process_survived_async(handle)
         ]
         if survivors:
             logger.warning(
@@ -400,12 +402,12 @@ async def _reset_and_kill_once(
     return failure, [session for session, _handle in popped]
 
 
-def _leased_by_another_tenant(handle: ProcessHandle) -> bool:
-    """Whether *handle*'s process is a shared runtime another session still leases."""
+def _leased_by_another_tenant(handle: ProcessHandle, session_key: str) -> bool:
+    """Whether *handle*'s process is a shared runtime a session other than *session_key* leases."""
     from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
     pid = getattr(handle, "pid", None)
-    return isinstance(pid, int) and RUNTIME_OWNERSHIP.leases_on_pid(pid) > 0
+    return isinstance(pid, int) and bool(RUNTIME_OWNERSHIP.lease_keys_on_pid(pid) - {session_key})
 
 
 async def _sigkill_sessions(
