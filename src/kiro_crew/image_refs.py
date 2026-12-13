@@ -502,6 +502,32 @@ def mask_user_literal_text(message: str) -> str:
     return "".join(pieces)
 
 
+def last_token_path_start(text: str, start: int, end: int) -> int | None:
+    """Where the span *text*[start:end]'s last token starts, when that token is a path.
+
+    The grammar admits a space or tab inside a path (``Screen Shot 2024.png``), so a
+    span can run from a path-like word in prose to a picture: "check /var/log and
+    /tmp/a.png" spans both. When the span's last token is a path on its own, THAT is
+    the reference. It has to be the whole token, bar an opening delimiter the token
+    is written inside ("why (/tmp/a.png) is broken"); a match further in is only the
+    tail of a longer name ("photos (1)/img.png" matches from "/img.png"). Any
+    sub-match ends where the span does: the grammar is non-greedy, so the span's own
+    suffix is the only one it holds.
+
+    Both readers of a spaced span apply this one rule: the replay scrubber, which
+    has no file to ask, replaces this token rather than the span, and the prompt
+    builder reads it when the whole span is not a file it may read. None when the
+    span holds no space or tab, or its last token is not a path on its own.
+    """
+    spaced = max(text.rfind(" ", start, end), text.rfind("\t", start, end)) + 1
+    if not spaced:
+        return None
+    last = _PATH_RE.search(text, spaced, end)
+    if last is None or not _OPENERS_RE.fullmatch(text, spaced, last.start(1)):
+        return None
+    return last.start(1)
+
+
 def _bare_path_spans(text: str) -> list[tuple[int, int]]:
     """Spans of *text* holding a standalone local image path, in order."""
     # Deferred: see this module's IMPORT RULE. kiro_crew.messaging.__init__
@@ -528,17 +554,12 @@ def _bare_path_spans(text: str) -> list[tuple[int, int]]:
         start, end = match.span(1)
         spaced = max(masked.rfind(" ", start, end), masked.rfind("\t", start, end)) + 1
         if spaced:
-            # The span's last token can be a path on its own -- "check /var/log
-            # and /tmp/a.png" spans both -- and then THAT is the reference. It
-            # has to be the whole token, bar an opening delimiter the token is
-            # written inside ("why (/tmp/a.png) is broken"); a match further in
-            # is only the tail of a longer name ("photos (1)/img.png" matches
-            # from "/img.png"), and the full span stays the candidate. Any
-            # sub-match ends where the span does: the grammar is non-greedy, so
-            # the span's own suffix is the only one it holds.
-            last = _PATH_RE.search(masked, spaced, end)
-            if last is not None and _OPENERS_RE.fullmatch(masked, spaced, last.start(1)):
-                start, spaced = last.start(1), 0
+            # The span's last token can be a path on its own, and then THAT is
+            # the reference (see last_token_path_start); otherwise the full span
+            # stays the candidate.
+            last = last_token_path_start(masked, start, end)
+            if last is not None:
+                start, spaced = last, 0
         if start > 0 and not _STANDALONE_LEAD_RE.match(text[start - 1]):
             continue
         raw = text[start:end]
