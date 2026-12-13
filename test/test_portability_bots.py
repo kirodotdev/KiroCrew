@@ -602,6 +602,8 @@ class TestTemplateWarning:
         assert crew_template_refs(cfg) == []
         overlay.write_text('{"agents": {"n": {"kiro_agent": "t9"}}}')
         assert crew_template_refs(cfg) == [("n", "t9")]
+        cfg.write_text("{not json")  # a config.json that does not parse still lets the overlay in
+        assert crew_template_refs(cfg) == [("n", "t9")]
 
     def test_a_crew_only_the_overlay_names_gets_the_template_warning(self, tmp_path, monkeypatch):
         from kiro_crew import portability_templates as pt
