@@ -325,6 +325,7 @@ def _audited(monkeypatch) -> list[dict]:
     return rows
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_child_minted_after_its_creators_turn_ended_keeps_its_trust(tmp_path, monkeypatch):
     """A batch dispatch starts its workers after the conductor's turn returned: the edge
     is written under the creator's mapped session, so a crash before the worker's
@@ -361,6 +362,38 @@ def test_a_creator_with_no_session_id_records_no_edge_and_says_so(tmp_path, monk
     # The child itself is as before: created, attributed, holding its creator's posture.
     slot = state.get_slot(child)
     assert slot._created_by == caller.key and slot._trust is True
+
+
+def _made_by(state, caller, child: str, lineage: set[str]) -> bool:
+    """Main's starter fence for *child*, asked by *caller* holding *lineage*."""
+    from kiro_crew.dashboard.handlers.pinned_memory import _made_by as fence
+
+    return fence(child, state.get_slot(child), caller.key, frozenset(lineage))
+
+
+def test_off_a_mint_between_turns_stamps_no_creator_session_as_main(tmp_path, monkeypatch):
+    """With the Runtime Fabric off no map is read: the stamp is main's empty one, so
+    the starter fence answers as main and refuses."""
+    state = _make_state(tmp_path)
+    caller = _creator(state, trust=True)
+    _agent_resolves(monkeypatch, "default")
+    _between_turns(state, caller, CREATOR_SID)
+    child = _create(state, caller)
+    assert state.get_slot(child)._created_by_sid == ""
+    state.sessions.mapped_sid.assert_not_called()
+    assert _made_by(state, caller, child, {CREATOR_SID}) is False
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_on_a_mint_between_turns_stamps_the_mapped_session_and_fences_by_it(tmp_path, monkeypatch):
+    state = _make_state(tmp_path)
+    caller = _creator(state, trust=True)
+    _agent_resolves(monkeypatch, "default")
+    _between_turns(state, caller, CREATOR_SID)
+    child = _create(state, caller)
+    assert state.get_slot(child)._created_by_sid == CREATOR_SID
+    assert _made_by(state, caller, child, {CREATOR_SID}) is True
+    assert _made_by(state, caller, child, {"acp-sess-other"}) is False
 
 
 def test_an_in_turn_mint_uses_the_live_handles_session(tmp_path, monkeypatch):

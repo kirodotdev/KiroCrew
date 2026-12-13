@@ -37,11 +37,12 @@ def creator_sid_at_mint(state: Any, creator: Any) -> str:
     dropped (``_turn_release_handles``) while its session and log stay, so a create the
     gateway runs for it then (a batch dispatch's starts) takes the id the session map
     holds for the key its turns run on: the same log, read off the same authorized slot,
-    not off anything a caller passes. ``""`` when neither names one. An id past
+    not off anything a caller passes; with the Runtime Fabric off, as on main, no map
+    is read and such a create stamps ``""``. ``""`` when neither names one. An id past
     ``MAX_ACP_SESSION_ID_LEN`` is dropped, not truncated, as every store of one is.
     """
     sid = crew_log_emit.session_id_of(getattr(creator, "_acp_client", None))
-    if not sid:
+    if not sid and runtime_fabric_on():
         try:
             mapped = state.sessions.mapped_sid(effective_session_key(creator))
         except Exception:  # noqa: BLE001 - an unreadable map names no log
