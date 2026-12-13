@@ -212,6 +212,23 @@ def test_shown_quotes_only_a_name_with_a_control_character() -> None:
     assert names.shown(FORGED) == '"src/kiro_crew/x\\n::error::forged_migration.py"'
 
 
+def test_shown_never_prints_two_names_alike() -> None:
+    """A name spelled as git's quoted form of another name is quoted itself, so a
+    printed line names one file only."""
+    names = _load("scripts/git_names.py", "git_names_collision")
+    docs_only = _load(".github/scripts/docs_only.py", "docs_only_collision")
+    sibling = _load(".github/scripts/sibling_list_check.py", "sibling_list_check_collision")
+    signals = load_skill_script(
+        "prepare_pr_diff_signals_collision", PREPARE_PR / "scripts" / "diff_signals.py"
+    )
+    spelled = names.shown("new\nline.py")
+    assert spelled == '"new\\nline.py"'
+    for module in (names, docs_only, sibling, signals):
+        assert module.shown(spelled) != spelled
+        assert names.unquote(module.shown(spelled)) == spelled
+    assert names.shown('"lead.py') == '"\\"lead.py"'
+
+
 @pytest.mark.parametrize(
     ("separator", "octets"),
     [("\x85", "\\302\\205"), ("\u2028", "\\342\\200\\250"), ("\u2029", "\\342\\200\\251")],
