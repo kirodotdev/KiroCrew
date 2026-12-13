@@ -2438,7 +2438,9 @@ before the turn binds. No goal, title, acceptance or other ledger text.
 key is the header's `goal_id` (minted with the board and by each `new_goal`) or
 `<generation>.<goal_items_base>` on a header from before it. The conductor's turns join
 the anchor; each item open in the round has a `work_item <item id>` anchor under it,
-keyed `(item id, generation, goal key, round)`, and its worker's turns join that. A
+keyed `(item id, generation, goal key, round)`, and its worker's turns join that; a turn
+taken once the item's `closed_at` is at or before the current round's `round_started_at`
+(both whole seconds) roots itself, as no later round re-emits a closed item. A
 round's anchor links to the previous round's. `bind_turn` finds the anchor by reading
 the board header (the worker's through its binding) on a worker thread, so nothing is
 kept open and a restart re-derives the same ids; a turn a delivered run joins (a
