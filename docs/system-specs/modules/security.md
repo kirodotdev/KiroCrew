@@ -4578,6 +4578,13 @@ me, native crew) steps aside and the call reaches the approval card. Decision:
   case-insensitively, and rows are a dict keyed by `(cli, service words)`. A regex
   on the program word runs first; only a hit parses, off the event loop. A command
   the reader cannot read is not held.
+- **What is read** (`soft_confirm.event_command`): the event's own shell command,
+  or, for a call that is not a shell event and names no MCP server, its own
+  `command`/`cmd` argument, the same source the deny tier judges
+  (`tool_identity.raw_shell_commands`). The DeepSeek Harness sends its `bash` as kind
+  `other`, so this is what gives it the card and the unattended audit row Kiro
+  has. It only adds a card or a row; it grants nothing. Pinned by
+  `test_soft_confirm_non_shell_kind.py`.
 - **Who asks.** A caller passes `soft_confirm=True` to `person_ask` only where a
   person can answer and YOLO does not reach the chat: the dashboard turn
   (`chat_turn/tool_approval.py`) on a turn a person drives (an app's unattended

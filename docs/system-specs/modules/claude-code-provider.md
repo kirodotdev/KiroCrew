@@ -290,6 +290,25 @@ seed carries them and its inline settings do not; the envelope adds none to a ze
 session, which mounts no file tool. Pinned
 by `test/test_claude_write_protected_ask_rules.py`.
 
+Claude's shell, file-write and web-fetch tools ask on every session but one that
+requested Claude's own `auto` mode. The seed carries, right after the scheduler rules, a
+`permissions.ask` rule for `Bash`, `Edit`, `MultiEdit`, `NotebookEdit`, `Write` and
+`WebFetch` (`_CLAUDE_GATE_ASK_RULES` in `acp/client_claude_session.py`, skipping one a
+spec allowlist already added), and so does the envelope of a session that mounts more
+than the read built-ins. An `ask` rule outranks an `allow` rule such as `Bash(*)` in the
+user's or a project's settings, and the `bypassPermissions`, `acceptEdits` and `auto`
+modes (measured with Claude Code 2.1.346 through `claude -p`, where an ask with no
+prompter is a refusal), so every such call arrives as `session/request_permission` and
+reaches the denied commands, the floors, soft confirm and the exfiltration and
+sensitive-path checks. Crew's approval mode answers it as on Kiro: a card in Normal, none
+in Trust or YOLO, the floors applied in every mode. `dontAsk` turns an ask into a
+refusal, so `_pin_claude_starting_mode` moves a session that carries these rules and
+starts or resumes in `dontAsk` to `default` before its first prompt, whether or not
+`KIROCREW_CC_PIN_INHERITED_MODE` is on; a zero-tool or Side Chat session is not moved. A
+requested-`auto` session carries none of its own, so its classifier decides as before;
+pinned by `test/test_claude_gate_ask_rules.py`. `Read`, `Glob`, `Grep` and an MCP tool an
+allow rule names still run unasked, as described below.
+
 **The envelope names the flag as the delivery.** Every session envelope sends
 `settingsDelivery: "argv"` (`harness.claude.name_settings_delivery`), so the SDK passes
 `settings` in the CLI's `--settings` flag on every adapter release, the delivery the
@@ -2044,7 +2063,7 @@ its first prompt, on an adapter at or above `CLAUDE_ACP_SETTING_SOURCES_MIN_VERS
 MCP array, the session keeps that mode. `permissions.allow` entries **merge** rather
 than being overridden, and the setting leaves them alone — so a user whose global settings pre-approve a tool family gets those
 calls auto-approved by Claude's own engine, which never calls `canUseTool` and so
-never reaches Crew's gate. A project's own `settings.local.json` is not part of
+never reaches Crew's gate. The shell, file-write and web-fetch asks above take those tools out of it: an ask outranks the allow and the inherited mode, so only `Read`, `Glob`, `Grep` and an MCP tool an allow rule names still run unasked. A project's own `settings.local.json` is not part of
 this gap: a session that carries Crew's tools either governs a Crew seed (authored or
 shared) or excludes the project tier from its setting sources. Its checked-in `.claude/settings.json` is part of the
 gap only for a session whose file Crew authored. Both are the same hazard the "no gate on pre-approved calls"
