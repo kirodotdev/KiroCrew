@@ -619,7 +619,6 @@ from conftest_resets_restart_resume import (  # noqa: E402,F401 -- bound for pyt
 from conftest_resets_run_scope import _fresh_run_cleanups_in_flight  # noqa: E402,F401
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
-    _forget_scope_stops,
     _forget_slice_memory_high_restore,
     _forget_slice_reclaim_episode,
     _hide_host_session_bus_from_plans,

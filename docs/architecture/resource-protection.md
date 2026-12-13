@@ -242,19 +242,10 @@ and soft enforcement boundary. Each scope has:
   minute. With the runtime fabric preview on, an engine start
   (`runtime_spawn_launch._launch_tools`) asks the probe itself each time the answer is
   still unknown, which can take up to 10 s.
-- **The gateway's own stop of an engine scope whose root the kernel killed**, with the
-  runtime fabric preview on (`edition_locks.runtime_fabric_on`). `OOMPolicy=continue`
-  leaves a scope's tree running when the kernel kills its root, where systemd's default,
-  `stop`, ended the scope. For an `AcpRuntime` engine's scope (prefix `kirocrew-rt-`,
-  named by `acp/runtime_spawn_launch.py`), on the confirmed exit
-  (`AcpRuntime._retire_tracking_after_exit`), when the scope still exists and its
-  `memory.events` counts an `oom_kill`, the gateway runs the reaper's `systemctl --user
-  stop` (`session_scope_reap._systemctl_stop`) in a worker thread. This is not the reaper,
-  and it stops only scopes the default policy stopped. Every other exit is left as before
-  ([2026-11-10 decision](../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
-  Every other scope kind (AcpClient engines, cron scripts, app backends and installs, MCP
-  backends, hooks, helpers) carries the policy too and gets no such stop, as on main. With
-  the preview off this stop is not scheduled, and every scope carries main's policy.
+- **No gateway stop of a scope whose root the kernel killed**, with the runtime fabric
+  preview on or off, as on main. `OOMPolicy=continue` leaves a scope's tree running when the
+  kernel kills its root; that scope is the operator's to stop, and `kirocrew doctor` lists
+  it ([2026-11-10 decision](../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
 - **`MemoryHigh`** = `memory.high`, default **90% of that scope's own `MemoryMax`**
   (`_CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT`, resolved by `_scope_memory_high_mb`; override via
   `resource_limits.scope_memory_high_pct`, accepted 1-100, `0` emits no `MemoryHigh` and

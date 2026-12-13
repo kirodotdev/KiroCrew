@@ -1,30 +1,22 @@
 """Memory levers on the agent cgroup scopes and slice.
 
 1. A kernel kill of one process in an AcpRuntime engine's scope leaves the engine
-   and its other sessions running (main's ``OOMPolicy=continue``, on every scope);
-   with the runtime fabric on, a kernel kill of an engine scope's root still ends
-   that scope, as systemd's default did.
+   and its other sessions running (main's ``OOMPolicy=continue``, on every scope).
 2. The slice's default ``memory.max`` leaves a fixed room outside it on a small
    host, and a scope's default line never sits above the slice's.
 """
 
 from __future__ import annotations
 
-import asyncio
 import os
 import shutil
 import subprocess
 import sys
-import threading
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
-from test_update_provider import _UNALLOCATABLE_PID
 
-from kiro_crew.acp import runtime_liveness
-from kiro_crew.acp.runtime import AcpRuntime
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = [
     pytest.mark.usefixtures("runtime_fabric_on"),  # the fabric's own behaviour
@@ -108,116 +100,13 @@ def _scope_argv() -> list[str]:
 
 def test_each_test_starts_with_the_probe_answered_no():
     """The test floor (``conftest_resets_sandbox``) resets the once-per-process state,
-    so no test sees another's probe answer or scope stop."""
+    so no test sees another's probe answer."""
     import kiro_crew.sandbox as sb
 
     assert sb._SCOPE_OOM_POLICY_OK is False
-    assert not runtime_liveness._SCOPE_STOPS
-
-
-# ── lever 1b: a scope whose root the kernel killed is still stopped ──────────
-
-
-def _instance_dir(tmp_path: Path, oom_kill: str | None, nested: bool = False) -> Path:
-    scope = tmp_path / ("kirocrew-agents-abc-p1.slice" if nested else "") / _UNIT
-    if oom_kill is not None:
-        scope.mkdir(parents=True)
-        (scope / "memory.events").write_text(
-            f"low 0\nhigh 0\nmax 4\noom 1\noom_kill {oom_kill}\noom_group_kill 0\n",
-            encoding="utf-8",
-        )
-    return tmp_path
-
-
-@pytest.mark.parametrize(
-    "oom_kill, nested, stopped",
-    [("1", False, True), ("2", True, True), ("0", False, False), (None, False, False)],
-)
-def test_only_a_scope_that_saw_an_oom_kill_is_stopped(
-    tmp_path, monkeypatch, oom_kill, nested, stopped
-):
-    from kiro_crew import session_scope_reap
-
-    base = _instance_dir(tmp_path, oom_kill, nested)
-    stops: list[str] = []
-    monkeypatch.setattr(session_scope_reap, "_instance_scope_dir", lambda: (base, ""))
-    monkeypatch.setattr(
-        session_scope_reap, "_systemctl_stop", lambda unit: stops.append(unit) or True
-    )
-    runtime_liveness._stop_scope_if_oom_killed(_UNIT)
-    assert stops == ([_UNIT] if stopped else [])
-
-
-def _runtime(returncode: int) -> tuple[AcpRuntime, MagicMock]:
-    rt = AcpRuntime(work_dir="/tmp")
-    proc = MagicMock()
-    proc.stdout = asyncio.StreamReader()
-    proc.stdin = MagicMock()
-    proc.returncode = None
-    proc.pid = _UNALLOCATABLE_PID
-    proc.wait = AsyncMock(return_value=returncode)
-    rt._process, rt._pid, rt._initialized = proc, _UNALLOCATABLE_PID, True
-    rt._scope_unit = _UNIT
-    return rt, proc
-
-
-@pytest.fixture
-def held_stop(monkeypatch):
-    """The stop, held open until the test releases it, as an 8 s teardown would be."""
-    release = threading.Event()
-    calls: list[str] = []
-
-    def stop(unit: str) -> None:
-        calls.append(unit)
-        assert release.wait(30)
-
-    monkeypatch.setattr(runtime_liveness, "_stop_scope_if_oom_killed", stop)
-    try:
-        yield release, calls
-    finally:
-        release.set()
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="the stop is Linux only")
-@pytest.mark.asyncio
-@pytest.mark.parametrize("caller", ["exit_watch", "reader_eof"])
-async def test_the_stop_runs_once_beside_its_caller(held_stop, caller):
-    release, calls = held_stop
-    rt, proc = _runtime(1)
-    proc.returncode = 1
-    if caller == "reader_eof":
-        proc.stdout.feed_eof()
-        task = asyncio.ensure_future(rt._reader_loop())
-    else:
-        task = asyncio.ensure_future(rt._exit_watch_loop())
-    # The caller finishes while the stop is still held: it neither waits for it
-    # nor is cancelled by it.
-    await await_until(task)
-    assert not task.cancelled()
-    await rt._retire_tracking_after_exit()
-    stops = set(runtime_liveness._SCOPE_STOPS)
-    assert len(stops) == 1
-    await await_until(asyncio.ensure_future(asyncio.to_thread(lambda: len(calls) == 1 or None)))
-    release.set()
-    await await_until(asyncio.ensure_future(asyncio.gather(*stops)))
-    assert calls == [_UNIT]
-    assert not runtime_liveness._SCOPE_STOPS
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="the stop is Linux only")
-@pytest.mark.asyncio
-async def test_an_expected_death_schedules_no_stop(held_stop):
-    _release, calls = held_stop
-    rt, proc = _runtime(0)
-    rt._mark_dead("killed (provider shutdown)", expected=True)
-    proc.returncode = 0
-    await rt._retire_tracking_after_exit()
-    assert not runtime_liveness._SCOPE_STOPS
-    assert calls == []
 
 
 # ── real scopes (needs a systemd user session) ───────────────────────────────
-# Two scopes, one per scenario: the kernel kills a tool in one and the root in the other.
 
 
 def _run_in_scope(rng, real_slice: str, script: str, *props: str) -> tuple[int, str]:
@@ -273,35 +162,6 @@ def test_a_tool_killed_by_the_kernel_leaves_its_engine_running(
     rc, unit = _run_in_scope(seeded_rng, sb._agents_slice_name(), f"{_GROW}; echo tool=$?", policy)
     _stop_unit(unit)
     assert rc == 0  # the engine (sh) outlived its killed tool and exited on its own
-
-
-@_LINUX_ONLY
-@pytest.mark.parametrize(
-    "script, stopped",
-    [
-        (f"sleep 600 & exec {_GROW}", True),  # the root itself OOM-killed, a child left
-        ("sleep 600 & kill -9 $$", False),  # killed -9 by someone else: no OOM kill
-        ("sleep 600 & exit 1", False),  # a plain exit with a child left
-    ],
-)
-def test_a_scope_is_stopped_only_when_the_kernel_killed_its_root(
-    real_user_session, monkeypatch, seeded_rng, script, stopped
-):
-    import kiro_crew.sandbox as sb
-    from kiro_crew import session_scope_reap
-
-    stops: list[str] = []
-    monkeypatch.setattr(
-        session_scope_reap, "_systemctl_stop", lambda unit: stops.append(unit) or True
-    )
-    _rc, unit = _run_in_scope(
-        seeded_rng, sb._agents_slice_name(), script, _policy_or_skip(monkeypatch)
-    )
-    try:
-        runtime_liveness._stop_scope_if_oom_killed(unit)
-    finally:
-        _stop_unit(unit)
-    assert stops == ([unit] if stopped else [])
 
 
 def _answering_probe(monkeypatch, runs: list[list[str]]) -> None:

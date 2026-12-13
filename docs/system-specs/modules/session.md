@@ -2926,14 +2926,9 @@ against sweep completeness, and are torn down at `close_all`.
   member that is not this install's: what is left can be a server an agent was
   asked to keep running, so ending it is the operator's call
   ([decision](../../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
-  One stop happens outside this reaper and is not part of it: a scope runs with
-  `OOMPolicy=continue` once the probe has answered yes, so when the kernel kills an engine scope's root the gateway itself stops
-  that scope on the confirmed exit, and only when the scope's `memory.events`
-  counts an `oom_kill` ([runtime-ownership.md](runtime-ownership.md), "A death is a
-  process event"). systemd's default policy stopped every such scope, so this stops
-  nothing the default did not. It covers an `AcpRuntime` engine's scope only, and runs only
-  with the runtime fabric preview on (`edition_locks.runtime_fabric_on`); off, every scope
-  still takes that policy, as on main, and this stop does not run.
+  With the runtime fabric preview on, as on main, the gateway does not stop a scope
+  whose root the kernel killed either: `OOMPolicy=continue` leaves its tree for the
+  operator, and `kirocrew doctor` lists the scope.
   Each member's `/proc/<pid>/stat` is read as
   BYTES through `platform_compat.read_proc_stat`; it, `environ` and `cmdline` are
   read lazily and at most once per pid per evaluation, and the reclaim reuses

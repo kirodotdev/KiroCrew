@@ -34,26 +34,6 @@ def _forget_sandbox_exec_failure():
 
 
 @per_test_guard
-def _forget_scope_stops():
-    """Start each test with no scope stop held.
-
-    ``runtime_liveness._SCOPE_STOPS`` holds the stop tasks a root's exit started. The
-    scope ``OOMPolicy`` answer is pinned by :func:`_pin_scope_oom_policy_answer`.
-    """
-
-    def clear():
-        liveness = sys.modules.get("kiro_crew.acp.runtime_liveness")
-        if liveness is not None:
-            liveness._SCOPE_STOPS.clear()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@per_test_guard
 def _forget_slice_memory_high_restore():
     """Start each test with no slice ``MemoryHigh`` restore logged yet.
 

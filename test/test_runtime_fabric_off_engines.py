@@ -3,7 +3,7 @@
 Each test runs with the fabric off (the default for a test) and pins main's
 answer for one behaviour the fabric changes: no hibernation, the slice and scope
 memory lines with no host room, main's ``OOMPolicy`` property and nothing more, the
-same CPU weight for every engine, no scope stop after an OOM-killed root, a
+same CPU weight for every engine, a
 consult on every wake, and a person's ``/clear`` respawn left a background start.
 The fabric-on side is pinned by each behaviour's own suite.
 """
@@ -23,10 +23,9 @@ from test_acp_tool_working_consult_pace import (  # noqa: F401 - fixtures used b
     clock,
     proc,
 )
-from test_scope_oom_levers import _defaults_for, _runtime, held_stop  # noqa: F401
+from test_scope_oom_levers import _defaults_for
 from test_session_hibernate import KEY, TIMEOUT, _idle_for, _manager, _turn
 
-from kiro_crew.acp import runtime_liveness
 from kiro_crew.acp.liveness import VERDICT_WORKING
 from kiro_crew.session_idle_clock import AUTOMATED_HIBERNATE_AFTER_SECS, HIBERNATE_AFTER_SECS
 
@@ -125,18 +124,6 @@ def test_a_background_engine_takes_every_engines_cpu_weight():
 
     argv = _scope_argv()
     assert sb.background_scope_argv(argv) == argv
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="the stop is Linux only")
-@pytest.mark.asyncio
-async def test_an_oom_killed_root_schedules_no_scope_stop(held_stop):  # noqa: F811
-    """Red before the gate: the gateway scheduled a stop of the dead root's scope."""
-    _release, calls = held_stop
-    rt, proc_ = _runtime(1)
-    proc_.returncode = 1
-    await rt._retire_tracking_after_exit()
-    assert not runtime_liveness._SCOPE_STOPS
-    assert calls == []
 
 
 @pytest.mark.asyncio

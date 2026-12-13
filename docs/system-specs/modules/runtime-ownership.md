@@ -799,31 +799,14 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 `test_the_death_is_announced_exactly_once`,
 `test_a_tenant_asks_by_handle_never_by_pid`.
 
-**A root the kernel OOM-killed still ends its scope.** Agent scopes run with
+**A root the kernel killed leaves its tree for the operator.** Agent scopes run with
 `OOMPolicy=continue` once the probe has answered yes
-([resource-protection](../../architecture/resource-protection.md)), so a kernel kill of one tool leaves the engine and its sessions running. A kill of
-the root leaves its tree running too, where systemd's default `stop` used to end it.
-So on the confirmed exit (`AcpRuntime._retire_tracking_after_exit`, reached from the
-reader's EOF and from `_exit_watch_loop`), an unexpected death on Linux whose scope
-still exists and counts an `oom_kill` in `memory.events` has that scope stopped with
-`session_scope_reap._systemctl_stop`, in a task of its own on a worker thread: the
-caller neither waits for it nor is cancelled with it, and the unit name is taken once,
-so it runs once. `kill()` is not called there, because `_kill_inner` cancels and awaits
-the very tasks it would be called from. Every other exit is left as before: a crash,
-a `kill -9` or a plain exit stops nothing
+([resource-protection](../../architecture/resource-protection.md)), so a kernel kill of one
+tool leaves the engine and its sessions running, and a kill of the root leaves its tree
+running too. With the runtime fabric preview on, as on main, the gateway stops no such
+scope: it is the operator's to stop, and `kirocrew doctor` lists it
 ([decision 2026-11-10](../../decisions/2026-11-10-a-runtime-scope-with-no-agent-runtime-left-is-the-operators-to-stop.md)).
-The stop runs only with the runtime fabric preview on (`edition_locks.runtime_fabric_on`);
-off, every scope still carries the property once the probe has answered yes, as on main, and no stop is scheduled. Every
-agent scope carries `OOMPolicy=continue` once the probe has answered yes (main's
-`sandbox_slice.cgroup_scope_argv`), and
-this stop covers an `AcpRuntime` engine's scope only: a cron, app, MCP backend or
-AcpClient scope whose root the kernel killed keeps its tree running, as on main. The check keys on the scope's lifetime `oom_kill` counter:
-a tool killed earlier and a later unrelated root exit also stop the scope, which the
-default policy had already stopped at the tool kill. After a tool OOM, the gateway's own
-expected kill of the root runs no check, so a survivor its process-group kill missed stays
-(the default had stopped the scope at the tool kill). Both are fewer stops than systemd's
-default, never more.
-Pinned by `test_scope_oom_levers.py`.
+Pinned by `test_scope_oom_earlier_kill.py`.
 
 ## Reconciliation: the kernel against the registry
 
