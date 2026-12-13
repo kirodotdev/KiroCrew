@@ -22,7 +22,8 @@ What is NOT editable here, and why each is a rule rather than a gap:
 * a **package** template (``<Package>-<name>.json``): the package rewrites the
   file on its next install, so an edit would be silently reverted -- duplicate
   it to own a copy;
-* a **runtime** template (``kirocrew*.json`` in ``OWNED_KIRO_AGENT_FILES``): the
+* a **runtime** template (``kirocrew*.json`` in ``OWNED_KIRO_AGENT_FILES``, or a
+  spec Kiro Crew generates for its own use, ``is_internal_agent_spec``): the
   runtime refreshes these; the same reversal applies;
 * a **markdown** spec: one hand-authored document that a JSON round-trip would
   lose fields from (the detail PATCH already refuses it);
@@ -54,7 +55,7 @@ import logging
 import re
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from aiohttp import web
 
@@ -67,6 +68,7 @@ from kiro_crew.agent_discovery import (
     _global_agent_info,
     _read_agent_spec,
     clear_list_agents_cache,
+    is_internal_agent_spec,
     iter_agent_spec_files,
     list_agents,
 )
@@ -100,7 +102,7 @@ from kiro_crew.dashboard.handlers.agent_templates_unlisted import (
     unlisted_spec_files,
     unreadable_spec_at,
 )
-from kiro_crew.dashboard.side_readonly_spec import _home_relative
+from kiro_crew.dashboard.side_readonly_spec import _home_relative, is_readonly_spec_description
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.sel import sel
@@ -121,10 +123,16 @@ MAX_TEMPLATE_TOOLS = 200
 #: tens of characters; the cap keeps the list's total size bounded by count.
 MAX_TEMPLATE_TOOL_CHARS = 256
 
-#: ``(folder_id, folder_name, default_agent)`` for one chat folder, read from
-#: the folder store on the loop (the roster snapshots it; the delete guard
-#: holds the store lock while it checks, see ``api_agent_template_delete``).
-FolderPin = tuple[str, str, str]
+
+class FolderPin(NamedTuple):
+    """One chat folder's agent pin, read from the folder store on the loop (the
+    roster snapshots it; the delete guard holds the store lock while it checks,
+    see ``api_agent_template_delete``)."""
+
+    folder_id: str
+    folder_name: str
+    default_agent: str
+
 
 #: The spec keys the templates tab may write through the detail PATCH, beyond the
 #: ``model`` and ``skills`` the crew pane already writes. ``resources`` and
@@ -154,6 +162,8 @@ def template_read_only_reason(info: AgentInfo) -> str | None:
     if info.source == "package":
         return _READ_ONLY_PACKAGE
     if info.kirocrew_owned or info.filename in OWNED_KIRO_AGENT_FILES:
+        return _READ_ONLY_RUNTIME
+    if is_internal_agent_spec(info):  # a side turn's ``<agent>--readonly``, regenerated
         return _READ_ONLY_RUNTIME
     if is_markdown_spec(info.filename):
         return _READ_ONLY_MARKDOWN
@@ -244,7 +254,11 @@ def template_references(
 def _folder_pins_of(folders: list[dict[str, Any]]) -> list[FolderPin]:
     """The agent pins among *folders* (the store's committed list)."""
     return [
-        (str(f.get("id", "")), str(f.get("name", "")), str(f.get("default_agent") or ""))
+        FolderPin(
+            folder_id=str(f.get("id", "")),
+            folder_name=str(f.get("name", "")),
+            default_agent=str(f.get("default_agent") or ""),
+        )
         for f in folders
         if f.get("default_agent")
     ]
@@ -812,6 +826,11 @@ async def api_agent_template_create(request: web.Request) -> web.Response:
                         data["name"] = name
                         if description or not source:
                             data["description"] = description
+                        elif is_readonly_spec_description(source.get("description")):
+                            # A copy of a generated spec is the user's own
+                            # template: its owner marker would make the copy
+                            # read-only, hidden and refused like the source.
+                            data["description"] = ""
                         dest = agents_dir / f"{name}.json"
                         agent_state.prune(name)
                         agent_state.lift_and_strip_bookkeeping(data, name)

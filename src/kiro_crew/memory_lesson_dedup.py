@@ -311,6 +311,7 @@ def _add_ids(db: "sqlite3.Connection", log: DedupLog, now: datetime, session_key
     if _kind_log._read(db, RULES_VERSION_KEY) != str(RULES_VERSION):
         _kind_log._upsert(db, RULES_VERSION_KEY, str(RULES_VERSION), stamp)
         _kind_log._upsert(db, SHADOW_STARTED_KEY, stamp, stamp)
+    _trace.open_window(db, _META_PREFIX, stamp)
     started = _kind_log._parse_instant(_kind_log._read(db, SHADOW_STARTED_KEY))
     if started is None:
         started = now

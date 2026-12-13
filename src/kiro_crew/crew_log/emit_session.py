@@ -23,6 +23,7 @@ from kiro_crew.crew_log.emit_runtime import (
     _hand_over,
     _handle,
     _queue_tail_repair,
+    _release_landed_handle,
     _remember,
     _report,
     _submit,
@@ -411,11 +412,16 @@ def on_open_tab_unrestored(
     """
     if not session_id:
         return
+    # No session serves a tab that did not come back, so no ``session/closed`` will
+    # release the handle this write opens. Kept, it holds the unit's write lease until
+    # the handle cache evicts it or the process exits, and History's permanent delete
+    # answers ``owned`` and leaves the conversation's log on disk.
     _write(
         session_id,
         "session/unrestored",
         {"listed": int(listed), "restored": int(restored), "kept": int(kept)},
         src=_SRC_GATEWAY,
+        on_settled=functools.partial(_release_landed_handle, session_id),
     )
 
 
@@ -439,6 +445,7 @@ def on_session_opened(
     previous_sid: str = "",
     previous_undecided: bool | None = None,
     session_key: str = "",
+    minted: bool = False,
 ) -> None:
     """Create the crew log if this session has none, then echo its header.
 
@@ -559,6 +566,11 @@ def on_session_opened(
     (:func:`kiro_crew.session_ledger.ledger_carry_units`); a unit whose opening states no
     key is not carried at all, since its carry could not know that join. Empty writes no
     key.
+
+    ``minted`` is the caller's statement that the provider's live handle got this id from
+    its own ``session/new`` (``kas_record_retirement.minted_session``). Written only when
+    True; a chat delete reads it back (``store_units.unit_opened_minted``) as the proof
+    that the engine record is this conversation's to delete.
     """
     if not session_id or not enabled():
         return
@@ -770,6 +782,8 @@ def on_session_opened(
             # The spelling a ledger caller in this unit is keyed by, for the slot carry
             # to join (``unit_opened_session_key``). Absent means not stated.
             data["session_key"] = session_key
+        if minted is True:
+            data["minted"] = True
         if superseded:
             # No ``slot`` inside: it is the slot in ``data.slot``, and repeating it
             # would invite a reader to trust a second copy of one fact.

@@ -331,8 +331,6 @@ async def _ask_one(
         logger.debug("skills.select: the call would start past the deadline")
         return None, None
     keys = [row["key"] for row in batch]
-    if not keys:
-        return None, None
     state = build_state_rows(text, batch, history_rows)
     questions: list[Question] = [
         Choice(

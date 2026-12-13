@@ -72,20 +72,29 @@ never their values. Keep keys in your own AWS files instead.
 
 ## What is refused, and why
 
+Two kinds of control refuse a command. The credential files, the trust root, the
+very deep nesting and long repeated variable limits, and a handful of
+self-protection floors (restarting, stopping, updating or uninstalling Kiro Crew,
+and a push whose target branch cannot be read) are always on. Every other row
+below is a **built-in denied-command rule**, and each one ships **off**: it
+refuses nothing until you turn it on in **Settings → Security** (see
+[Adjusting the rules](#adjusting-the-rules)), unless your organization's policy
+pins it.
+
 | Class | Examples | Why |
 |---|---|---|
 | Credential files | `~/.aws`, `~/.ssh`, `~/.gnupg`, `~/.netrc`, `~/.npmrc`, `~/.git-credentials`, `~/.config/gcloud`, `~/.azure`, `~/.docker/config.json`, `~/.kube/config` | The bytes are a bearer credential. An agent that can read them can act as you anywhere they are accepted. |
 | Enterprise SSO session | the SSO cookie store on a corporate host | A live session token. Fenced for reading as well as writing, so it cannot be copied into a cookie jar either. |
 | The governance trust root | `security_policy.json`, `profiles/`, `admission_policy.json`, `denied_commands.json` | This is the ceiling the agent is governed by. File tools and the tool gate refuse these files, and the OS sandbox makes them read-only to agent code, so the agent cannot write (and so cannot disable) its own ceiling. Reading them is allowed by design. |
 | Exfiltration shapes | `curl -d @file`, `wget --post-file`, `/dev/tcp/` redirects | Reading a local file into an outbound request body is indistinguishable from exfiltration, whatever the destination. |
-| Destructive operations | `rm -rf /`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These are disable-able if you want them (see below); the credential ones are not. The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
+| Destructive operations | `rm -rf /`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These rules are off until you turn them on (see below). The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
 | Self-protection | minting a dashboard token, killing the gateway, an inline interpreter that imports Kiro Crew | Prevents the agent from escalating its own access or shutting down its supervisor. |
-| ssh to this machine | `ssh` to `localhost`, `scp`/`sftp`/`rsync` to a loopback address or one of this host's own names; `git` or `tar` over an ssh transport to the same targets (`git clone localhost:repo`, `git fetch ssh://127.0.0.1/repo`, `tar -cf localhost:out.tar dir`, or a `GIT_SSH_COMMAND`/`core.sshCommand`/`ext::`/`--rsh-command` value that dials this host) | sshd runs outside the agent sandbox, so a connection back to this host is an unsandboxed login shell. A target not yet classified as remote is refused too. Local `git` work, a clone of a local path or an http(s) URL, a fetch from another host and a local `tar` archive are not affected. |
+| ssh to this machine | `ssh` to `localhost`, `scp`/`sftp`/`rsync` to a loopback address or one of this host's own names; `git` or `tar` over an ssh transport to the same targets (`git clone localhost:repo`, `git fetch ssh://127.0.0.1/repo`, `tar -cf localhost:out.tar dir`, or a `GIT_SSH_COMMAND`/`core.sshCommand`/`ext::`/`--rsh-command` value that dials this host) | sshd runs outside the agent sandbox, so a connection back to this host is an unsandboxed login shell. A target not yet classified as remote is refused too. A loopback port you listed as a tunnel to another machine is allowed (see below). Local `git` work, a clone of a local path or an http(s) URL, a fetch from another host and a local `tar` archive are not affected. |
 | Very deep nesting | a command with more than 32 `$( )`, `<( )` or `>( )` substitutions open inside each other | Each rule re-reads every nested body, so the cost grows with the depth; past 32 no rule can read the command in bounded time. The refusal says `substitution nesting deeper than 32` and asks for a flatter command. No session override waives it. Backticks and plain `( )` groups do not count. |
 | Very long repeated variables | a command whose same-line variables, once their values are put in for every use, add more than 20 KiB of text, such as a long quoted value assigned once and then used hundreds of times | The rules read the command as the shell runs it, with every value put in, so such a command takes them seconds to minutes. The refusal says `variable substitutions adding more than 20480 characters` and asks you to write the value out or split the command. No session override waives it. A command wrapped in `bash -c '...'` is read more than once and counts more. |
 
-The full built-in rule list, with a human-readable description per rule, is in
-the dashboard under **Settings → Security**.
+The full built-in rule list, with a human-readable description per rule and
+whether each one is on, is in the dashboard under **Settings → Security**.
 
 ## What this tier cannot see
 
@@ -143,6 +152,86 @@ One refusal is the exception that IS retried: an ssh-family command refused as
 for a new dotted hostname, this machine's address list still loading, a large
 hosts file still being read). The agent is told to wait a few seconds and retry
 the exact command; it runs once the target is classified as remote.
+
+### A loopback port that is a tunnel to another machine
+
+A port on `localhost` can be one end of a port-forward tunnel you hold open to
+another machine, for example a GPU dev box reached through a port-forward tunnel
+(`ssh -p 1053 user@localhost`) or a reverse tunnel. Nothing in the command tells
+that port from this machine's own sshd, so the ssh-to-this-machine rule refuses
+it. You can list such ports yourself, from your own terminal:
+
+```bash
+kirocrew security ssh-ports add 1053
+kirocrew security ssh-ports list
+kirocrew security ssh-ports remove 1053
+```
+
+A listed port is allowed only when the command is a single `ssh`, `scp`, `sftp`
+or `rsync` call to `localhost`, `127.0.0.1` or `::1` that names the port itself
+(`-p`, `-P` for scp and sftp, `-o Port=`, or `rsync -e "ssh -F none -p 1053"`),
+every port it names is listed, and it carries exactly one `-F none` (or
+`-F /dev/null`) so ssh reads no configuration file:
+
+```bash
+ssh -F none -p 1053 -i /home/me/.ssh/devbox_key me@localhost 'nvidia-smi'
+```
+
+`~/.ssh/config` and `/etc/ssh/ssh_config` can give `localhost` a
+`ProxyCommand`, `ProxyJump` or `Hostname` that connects to this machine's own
+sshd whatever port the command names, and Kiro Crew does not read those files.
+With `-F none`, put the user, key and other settings on the command line
+(`user@`, `-i`, `-o`). The port applies to every remote operand.
+These stay refused:
+
+- a command with no port, or an unlisted port;
+- a command without `-F none` or `-F /dev/null`, with another `-F` file, or
+  with more than one `-F`;
+- any other loopback address, such as `127.0.0.2`, `127.1` or
+  `::ffff:127.0.0.1`: your tunnel listens on `127.0.0.1` or `::1`, and the same
+  port on another loopback address could belong to any program on this machine;
+- an `ssh://`, `scp://`, `sftp://` or `rsync://` URL, whatever its port: OpenSSH
+  reads the user part of a URL up to its first `@`, path included, so a URL can
+  connect to a different host from the one it seems to name. Use `-p` or `-P`
+  instead (`ssh -F none -p 1053 user@localhost`);
+- a second command, or a word the shell rewrites: `$VAR`, `${...}`, `$'...'`,
+  `$"..."`, a backquote or backslash, or an unquoted `*`, `?`, `[`, `~`, `#` or
+  `!` (quote a bracketed address: `'[::1]'`, and write key paths out in full
+  instead of `~/.ssh/...`); a `^` or `%` outside single quotes, or a word that
+  starts with `@` (put a remote command such as `date +%s` in single quotes);
+- a custom rule of your own with the same pattern as this built-in rule: it
+  keeps refusing, because the list narrows only the built-in rule;
+- an option that changes where ssh connects (`-J`, `-S`, `-W`,
+  `-o ProxyCommand`, `-o Hostname`);
+- any port forward: `-L`, `-R`, `-D`, `-o LocalForward`, `-o RemoteForward`,
+  `-o DynamicForward`;
+- an option after the host or first operand. For ssh this includes the remote
+  command's own flags, so quote the remote command as one word
+  (`ssh -F none -p 1053 user@localhost 'ls -la'`);
+- for rsync, a second `-e`/`--rsh` or `--rsync-path`, or an option Kiro Crew
+  does not know (such as `--log-file-format` or `--usermap`), because it may take
+  the next word as its value;
+- for rsync, a remote shell (`-e`/`--rsh`) that is not plain words separated by
+  spaces: a tab, a line break or any other whitespace, a quote or a backslash in
+  it refuses, because rsync splits that string on spaces only and ssh could get
+  different words (write `-e 'ssh -F none -p 1053'`);
+- an operand whose path, not its host, names a loopback address: in
+  `user@otherhost:p@localhost:f` the host is `otherhost`.
+
+On Windows the list has no effect: commands there run under cmd.exe or
+PowerShell, which read `^`, `%VAR%`, `&` and quotes differently, so Kiro Crew
+cannot tell which words ssh gets and keeps refusing as if the list were empty.
+You can still add ports on a Windows machine, but they change nothing there.
+
+Port 22 cannot be listed. Each allowed call is written to the security event log
+before it runs; if that write fails, the call stays refused.
+List only ports whose tunnel you started, and remove a port once you no longer use
+its tunnel: while a tunnel is down, any program on this machine could listen on
+that port.
+
+The agent cannot change this list: the command refuses to run inside the agent
+sandbox, the list lives in `denied_commands.json`, which the sandbox holds
+read-only, and no agent tool writes it.
 
 If the agent ever claims you denied something, that is a bug worth reporting:
 the block came from the host, not from you.
@@ -264,8 +353,12 @@ third compares the file's hash with the manifest's.
 
 ## Adjusting the rules
 
-**Settings → Security** lets you disable individual built-in rules, disable them
-all, and add, edit and sort your own patterns. When you add your own rule, fill
+Every built-in rule ships off. **Settings → Security** lets you turn individual
+built-in rules on and off, turn them all off at once, and add, edit and sort your
+own patterns; your own patterns apply as soon as you add them. You can also turn
+a built-in rule on by hand: add its id to the `enabled_ids` list in
+`denied_commands.json` in your data home. An id in that file's `disabled_ids`
+list, or `"disable_all": true`, keeps a rule off even when `enabled_ids` names it. When you add your own rule, fill
 in the **note** field: that note is what the agent is shown when your rule fires,
 instead of a raw regex it has to guess the intent of.
 
@@ -275,10 +368,16 @@ Two limits are deliberate:
   which is what stops a prompt-injected agent from rewriting its own ceiling.
 - On a host with an enterprise governance policy, every built-in rule that
   policy pins (a `commands`-scope deny whose pattern is the rule's own regex, for
-  example credential, self-protection or git-publish rules) is **pinned** and
-  cannot be disabled — including by "disable all". Which rules are pinned is the
+  example credential, self-protection or git-publish rules) is **pinned**: it is
+  on whether or not you turned it on, and cannot be turned off, including by
+  "disable all". Which rules are pinned is the
   policy's choice, and `kirocrew policy show` lists them. Your organization's
   policy composes with your settings on a tightest-wins basis.
+- A rule pinned only by a governance profile applies only to the sessions bound
+  to that profile. Settings → Security shows it as you set it: you can turn it on
+  to deny it in every session, and once on it cannot be turned off while the
+  profile still pins it. If the profile stops pinning it, the row stays listed
+  as you left it, and you can turn it off.
 
 Both are about what you may change. What the rules can *see* is a separate
 limit, and the tighter one: see **What this tier cannot see** above before you

@@ -8,7 +8,11 @@ is staged, and whether a staged cutover can be cancelled. The gateway answers th
 at its core route ``GET /api/gateway/live-target``, and holds the removal leases at
 ``POST``/``PUT``/``DELETE /api/gateway/live-target/removal-lease``; this module is
 the client of both, installed as :func:`live.install_pointer_provider` and
-:func:`live.install_removal_lease_client` by ``server.main``.
+:func:`live.install_removal_lease_client` by ``server.main``, and of Dev Fleet's own
+``POST /api/apps/dev-fleet/pod-relay``, installed as
+:func:`service_manager.install_relay`: Kiro Crew's sandbox does not let the backend
+reach the user service manager pods run under, so its pod reads and its pinned
+teardowns run in the gateway.
 
 Authentication is the App Kit exchange every app backend already has the material
 for: ``KIROCREW_PROXY_SECRET`` (the same ``.app_secret`` the gateway signs proxied
@@ -41,6 +45,8 @@ logger = logging.getLogger("kirocrew.app.dev-fleet.broker")
 #: The gateway's core routes this client calls.
 POINTER_ROUTE = "/api/gateway/live-target"
 LEASE_ROUTE = f"{POINTER_ROUTE}/removal-lease"
+#: Dev Fleet's own in-gateway route that runs one relayed service-manager call.
+POD_RELAY_ROUTE = "/api/apps/dev-fleet/pod-relay"
 #: Same display TTL the gateway-local resolver uses, so the badge is never staler
 #: through the broker than it was when the backend read the file itself.
 _CACHE_TTL_SECS = live._LIVE_TTL
@@ -70,6 +76,8 @@ class GatewayPointerBroker:
         #: gateway gave no ``expires_in``, which leaves only the 401/403 re-exchange.
         self._token_due = math.inf
         self._cached: live.PointerState | None = None
+        #: The ``service`` object of the last pointer read (App Kit level 78), or None.
+        self._service: dict[str, Any] | None = None
         self._cached_at = 0.0
         self._lock = asyncio.Lock()
         self._session: aiohttp.ClientSession | None = None
@@ -122,7 +130,20 @@ class GatewayPointerBroker:
                 ) from exc
             if payload is None:
                 raise live.PointerUnavailable("gateway refused the dev-fleet app token")
-        return _parse_state(payload)
+        state = _parse_state(payload)
+        service = payload.get("service")
+        self._service = service if isinstance(service, dict) else None
+        return state
+
+    async def service_facts(self, fresh: bool = False) -> dict[str, Any] | None:
+        """The gateway's service facts from its pointer read, cached as that read is.
+
+        ``{manager, active, start_id, reason, manual_restart_command}``, or ``None``
+        when the gateway's answer carried none. Raises
+        :class:`live.PointerUnavailable` when the gateway cannot be read.
+        """
+        await self(fresh)
+        return self._service
 
     async def _ensure_token(self) -> str:
         # Wall-clock time, the clock the gateway on this same host judges ``exp`` by.
@@ -170,6 +191,47 @@ class GatewayPointerBroker:
         if not isinstance(data, dict):
             raise live.PointerUnavailable("gateway live-target route returned a non-object")
         return data
+
+    # -- service-manager relay ----------------------------------------------
+    async def pod_relay(self, op: str, args: dict[str, Any], timeout: int) -> dict[str, Any]:
+        """Run one relayed service-manager call in the gateway: its JSON answer.
+
+        The gateway's ``POST /api/apps/dev-fleet/pod-relay`` answers ``{ok, value}``
+        or ``{ok: false, error_type, error}``. A call the gateway could not run, or
+        did not answer, comes back as ``error_type: "relay"``, which
+        :mod:`service_manager` raises as a pod error, never as "no service manager".
+        """
+        url = f"{self._base}{POD_RELAY_ROUTE}"
+        for attempt in (0, 1):
+            try:
+                app_token = await self._ensure_token()
+                async with self._client().post(
+                    url,
+                    params={"token": app_token},
+                    json={"op": op, "args": args},
+                    timeout=aiohttp.ClientTimeout(total=timeout),
+                ) as resp:
+                    if resp.status in (401, 403) and attempt == 0:
+                        self._token = None
+                        continue
+                    data = await resp.json(content_type=None)
+                    status = resp.status
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
+                return _relay_failure(f"the gateway's pod relay is unreachable: {exc}")
+            except live.PointerUnavailable as exc:
+                return _relay_failure(f"the gateway's pod relay is unreachable: {exc}")
+            if status != 200 or not isinstance(data, dict) or not isinstance(data.get("ok"), bool):
+                # A refusal from the route itself (disabled app, bad request) is never
+                # read as the service manager's own answer.
+                error = data.get("error") if isinstance(data, dict) else None
+                return _relay_failure(
+                    f"the gateway's pod relay answered HTTP {status}"
+                    + (f": {error}" if isinstance(error, str) and error else "")
+                )
+            if not data["ok"] and data.get("error_type") not in ("absent", "pod", "error"):
+                return _relay_failure(str(data.get("error") or "the gateway's pod relay failed"))
+            return data
+        return _relay_failure("the gateway refused the dev-fleet app token")
 
     # -- removal leases ------------------------------------------------------
     async def acquire_removal_lease(self, path: str) -> str | None:
@@ -220,6 +282,10 @@ class GatewayPointerBroker:
                 raise live.PointerUnavailable("gateway removal-lease route returned a non-object")
             return data
         raise live.PointerUnavailable("gateway refused the dev-fleet app token")
+
+
+def _relay_failure(error: str) -> dict[str, Any]:
+    return {"ok": False, "error_type": "relay", "error": error}
 
 
 def _parse_state(payload: dict[str, Any]) -> live.PointerState:
@@ -279,6 +345,7 @@ def unconfigured_lease_client(reason: str) -> live.RemovalLeaseClient:
 
 __all__ = (
     "LEASE_ROUTE",
+    "POD_RELAY_ROUTE",
     "POINTER_ROUTE",
     "GatewayPointerBroker",
     "unconfigured_lease_client",

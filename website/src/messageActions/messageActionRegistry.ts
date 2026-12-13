@@ -15,6 +15,7 @@
  */
 import { appDisplayName } from '../components/appstore/appManifest'
 import { i18nT } from '../i18n/t'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Mirrors the caps in `apps/manifest_contributes.py`. */
 export const MAX_MESSAGE_ACTIONS_PER_APP = 2
@@ -179,3 +180,11 @@ export function setMessageActionOpener(open: ((req: MessageActionRequest) => voi
 export function openMessageAction(req: MessageActionRequest): void {
   opener?.(req)
 }
+
+/** Test seam: no actions, no load error and no opener, as at load. */
+export function __resetMessageActionsForTests(): void {
+  current = []
+  loadRetry = null
+  opener = null
+}
+registerModuleStateReset(__resetMessageActionsForTests)

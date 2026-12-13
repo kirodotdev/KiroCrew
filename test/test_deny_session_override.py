@@ -37,6 +37,7 @@ from dashboard_approval_helpers import (
     _patch_stats,
     _set_stream,
 )
+from denied_builtins_on import manager_with_builtins_on
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import session_control, session_deliver
@@ -54,8 +55,6 @@ from kiro_crew.dashboard.deny_override import (
 from kiro_crew.hooks import (
     HOOK_EVENT_PRE_TOOL_USE,
     TOOL_DENY,
-    HookManager,
-    HooksConfig,
     ToolHookResult,
 )
 from kiro_crew.providers.base import EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK, LLMEvent
@@ -187,7 +186,7 @@ class TestIsDeniedWaiver:
 class TestGovernancePinnedNeverWaived:
     def test_gate_drops_pinned_key(self, restore_context, audit_ok):
         _pin_ceiling([_RM_ROOT])
-        mgr = HookManager(HooksConfig())
+        mgr = manager_with_builtins_on()
         result = mgr.on_tool_call(
             "rm -rf /", command="rm -rf /", is_shell=True, deny_waivers=frozenset({_RM_ROOT})
         )
@@ -201,7 +200,7 @@ class TestGovernancePinnedNeverWaived:
         key = "git-publish-push-protected-branch-name"
         _pin_ceiling([_GIT_PUBLISH_FLOOR_BY_ID[key]])
         push = "git " + "push origin main"
-        result = HookManager(HooksConfig()).on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             push, command=push, is_shell=True, deny_waivers=frozenset({key})
         )
         assert result.action == TOOL_DENY
@@ -213,14 +212,14 @@ class TestGovernancePinnedNeverWaived:
             "kiro_crew.security.pinned_builtin_command_ids_for_snapshot",
             lambda: {"local-destructive-rm-rf-root"},
         )
-        result = HookManager(HooksConfig()).on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             "rm -rf /", command="rm -rf /", is_shell=True, deny_waivers=frozenset({_RM_ROOT})
         )
         assert result.action == TOOL_DENY
         assert audit_ok == []
 
     def test_gate_applies_unpinned_key(self, audit_ok):
-        mgr = HookManager(HooksConfig())
+        mgr = manager_with_builtins_on()
         denied = mgr.on_tool_call("rm -rf /", command="rm -rf /", is_shell=True)
         assert denied.action == TOOL_DENY
         waived = mgr.on_tool_call(
@@ -261,7 +260,7 @@ class TestSelfGuardNeverOverridden:
     @pytest.mark.parametrize("command", _SELF_GUARD_COMMANDS)
     def test_the_gate_ignores_the_waiver(self, audit_ok, command):
         key = deny_reason_key(is_denied(command) or "")
-        result = HookManager(HooksConfig()).on_tool_call(
+        result = manager_with_builtins_on().on_tool_call(
             command, command=command, is_shell=True, deny_waivers=frozenset({key})
         )
         assert (result.action, result.tier) == (TOOL_DENY, "deny-rules")
@@ -470,13 +469,14 @@ class TestOverrideIsNeverRelayedToACodeChannel:
 
 class TestDashboardOverrideCard:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("mode", ["normal", "trust", "yolo"])
-    async def test_card_shown_in_every_mode(self, tmp_path, monkeypatch, mode):
+    @pytest.mark.parametrize("mode", ["normal", "trust"])
+    async def test_card_shown_without_a_live_yolo(self, tmp_path, monkeypatch, mode):
+        """A held rule shows its card without YOLO, and under a Trust (here one the
+        owner did not set). A live YOLO answers it with no card
+        (``test_grant_answers.py``)."""
         _no_pins(monkeypatch)
         state, client = _make_state(tmp_path, context_builder=_scripted_gate([_RM_ROOT]))
         slot = _make_slot(trust=(mode == "trust"))
-        if mode == "yolo":
-            state.enable_yolo()
         _set_stream(client, _stream())
 
         await _run_answered(state, slot, "deny_override_once")
@@ -495,17 +495,22 @@ class TestDashboardOverrideCard:
         assert slot._deny_waivers == set()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("mode", ["normal", "yolo"])
-    async def test_an_unanswered_card_names_the_rule_not_yolo(self, tmp_path, monkeypatch, mode):
-        """The override card is left unanswered past a 0.05 s window, with and without
-        YOLO on; its timeout card names the matched rule and does not advise YOLO mode,
-        since only the owner's click approves an override card."""
+    @pytest.mark.parametrize("policy_permits_yolo", [True, False])
+    async def test_an_unanswered_card_advises_yolo_only_when_yolo_would_answer(
+        self, tmp_path, monkeypatch, policy_permits_yolo
+    ):
+        """A held rule's override card is left unanswered past a 0.05 s window. A
+        live YOLO answers a held rule too, so the timeout card advises it; under a
+        policy that does not permit YOLO it names the matched rule instead."""
+        from kiro_crew import safety_override_grant
+
         _no_pins(monkeypatch)
+        if not policy_permits_yolo:
+            monkeypatch.setattr(safety_override_grant, "_yolo_policy_resolved", True)
+            monkeypatch.setattr(safety_override_grant, "_yolo_policy_permitted", False)
         state, client = _make_state(tmp_path, context_builder=_scripted_gate([_RM_ROOT]))
         state.approval_timeout_for = MagicMock(return_value=0.05)
         slot = _make_slot()
-        if mode == "yolo":
-            state.enable_yolo()
         _set_stream(client, _stream())
 
         with _patch_stats():
@@ -520,18 +525,21 @@ class TestDashboardOverrideCard:
                 "the chat turn completing",
             )
 
-        assert _permission_rows(slot), f"{mode}: no override card was shown"
+        assert _permission_rows(slot), "no override card was shown"
         client.approve_tool.assert_not_called()
         [card] = [
             m["content"]
             for m in slot.messages
             if m.get("role") == "error" and "nothing came back within" in m["content"]
         ]
-        assert "turn on YOLO mode" not in card
-        assert (
-            f"YOLO mode does not cover this call: it matched the security rule "
-            f"{deny_key_note_label(_RM_ROOT)}, which only you can allow." in card
-        )
+        if policy_permits_yolo:
+            assert card.endswith("or turn on YOLO mode first for an unattended run.")
+        else:
+            assert "turn on YOLO mode" not in card
+            assert (
+                f"YOLO mode does not cover this call: it matched the security rule "
+                f"{deny_key_note_label(_RM_ROOT)}, which only you can allow." in card
+            )
 
     @pytest.mark.asyncio
     async def test_an_override_card_gets_no_chat_app_buttons(self, tmp_path, monkeypatch):
@@ -1193,7 +1201,7 @@ class TestOverlayNeverWaived:
         assert audit_ok == []
 
     def test_the_gate_drops_an_overlay_waiver(self, overlay_context, audit_ok):
-        mgr = HookManager(HooksConfig())
+        mgr = manager_with_builtins_on()
         denied = mgr.on_tool_call(_OVERLAY_COMMAND, command=_OVERLAY_COMMAND, is_shell=True)
         assert denied.action == TOOL_DENY
         assert deny_reason_key(denied.reason or "") == _OVERLAY_GLOB
@@ -1290,6 +1298,8 @@ class TestSessionScope:
         assert slot_b._deny_waivers == set()
         assert slot_deny_waivers(slot_b, _shell_event()) == frozenset()
         cb.hooks.on_tool_call.reset_mock()
+        # A live YOLO would answer slot b's card too; off, the card shows and is refused.
+        state.disable_yolo()
         _set_stream(client, _stream())
         await _run_answered(state, slot_b, "rejected")
         assert "deny_waivers" not in cb.hooks.on_tool_call.call_args.kwargs

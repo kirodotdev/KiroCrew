@@ -136,6 +136,14 @@ def _model_unentitled_meta(exc: BaseException) -> dict[str, object] | None:
     return {"kind": MODEL_UNENTITLED_KIND}
 
 
+def _is_start_failure(exc: BaseException) -> bool:
+    """A start that failed (timeout, oversize reply) or that a runtime death cut short."""
+    return (
+        getattr(exc, "session_start_failed", False) is True
+        or getattr(exc, "session_start_died", False) is True
+    )
+
+
 def _note_cycle_start_failure(slot_key: str, exc: BaseException, *, self_wake: bool) -> None:
     """Report a cycle that never obtained a model session to its nudge loop.
 
@@ -144,27 +152,28 @@ def _note_cycle_start_failure(slot_key: str, exc: BaseException, *, self_wake: b
     only that may spend its stand-down budget, or a human turn that happened to be
     starved on a slot that also carries a loop would stop one the human never drove.
 
-    Only a start that TIMED OUT or whose reply was dropped as oversize carries the
-    tag: the ``session/new`` and ``session/load`` arms in ``acp/runtime`` and the
-    dedicated client's awaited-request timeout set it, and nothing else does. A
-    shared runtime dying during a session start takes neither arm -- ``_mark_dead``
-    fails the pending request with an untagged ``AcpRuntimeDead``, and the
-    ``AcpProcessDied`` the provider translates it to is untagged too -- so a death
-    is charged to no loop's streak: not the loop whose start it interrupted, and
-    not a sibling loop on the same process. There is nothing to attribute, because
-    the tag that would be attributed is absent.
+    A start that TIMED OUT or whose reply was dropped as oversize carries
+    ``session_start_failed``. A shared-runtime death wakes every pending request
+    with one untagged ``AcpRuntimeDead``; ``session/new`` alone raises a
+    request-local copy tagged ``session_start_died``, which every caller of
+    ``create_session`` re-raises untranslated into the generic terminal arm. So
+    the loop whose own start was interrupted is charged, and a loop behind a
+    non-start sibling request on that process is not. ``session_start_died`` is
+    read only here and in ``_note_cycle_failure``: the row meta and the Continue
+    endpoint do not see it, so a human chat's card and Resume stay as on main. A
+    death during ``session/load`` stays untagged on purpose.
 
-    The tag is read with ``getattr`` because the two ACP exception families carry
-    it independently and share no base -- which is also why this is a helper
-    rather than one inline block: a session start on the shared runtime raises an
-    ``AcpRuntimeError`` subclass and lands in a different terminal branch from an
-    ``AcpError``, and a report present in only one of them misses whichever
-    population the other serves.
+    The tags are read with ``getattr`` because the two ACP exception families
+    carry them independently and share no base -- which is also why this is a
+    helper rather than one inline block: a session start on the shared runtime
+    raises an ``AcpRuntimeError`` subclass and lands in a different terminal
+    branch from an ``AcpError``, and a report present in only one of them misses
+    whichever population the other serves.
 
     Best-effort: a monitoring convenience never changes how this turn's failure is
     reported.
     """
-    if not self_wake or getattr(exc, "session_start_failed", False) is not True:
+    if not self_wake or not _is_start_failure(exc):
         return
     try:
         from kiro_crew.autonudge import (
@@ -208,8 +217,9 @@ async def _note_cycle_failure(
       not spend the loop's stand-down budget. Same marker
       ``_note_cycle_start_failure`` relies on.
     * NOT a session-start failure -- that has its own streak
-      (``notify_cycle_start_failed``); the ``session_start_failed`` tag is read
-      with ``getattr`` because the two ACP families carry it independently.
+      (``notify_cycle_start_failed``); the ``session_start_failed`` and
+      ``session_start_died`` tags are read with ``getattr`` because the two ACP
+      families carry them independently.
     * NOT a structural rejection -- that is one deterministic turn with its own
       terminal stop (``structural_terminal`` tag); counting it here would
       double-charge the same fault.
@@ -239,7 +249,7 @@ async def _note_cycle_failure(
     """
     if not self_wake:
         return
-    if getattr(exc, "session_start_failed", False) is True:
+    if _is_start_failure(exc):
         return
     if getattr(exc, "structural_terminal", False):
         return
@@ -269,38 +279,40 @@ async def _note_cycle_failure(
 def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
     """Row-level kind for a terminal ACP error, or None for a plain error row.
 
-    Twelve structural tags, read here without looking at the prose. Four are set
+    Thirteen structural tags, read here without looking at the prose. Five are set
     by ``_raise_acp_error`` from the raw frame: a model-entitlement rejection
     (``rejected_model`` / ``advertised``), a sign-in failure (``auth_required``),
-    a spent plan allowance (``usage_limit``) and a context overflow
+    a spent plan allowance (``usage_limit``), a context overflow
     (``context_overflow``, whose fix is a fresh conversation, not a retry on
-    any model). The entitlement verdict wins
+    any model) and a request the model service could not parse
+    (``malformed_request``, which shares the overflow's row kind for the same
+    fix). The entitlement verdict wins
     when it is set, because its fix (pick a served model) is the one the prose
-    describes; the other two are exclusive at raise time. A fifth,
+    describes; the other two are exclusive at raise time. A sixth,
     ``image_dimension_wedge``, is set from the raw frame when an image already in
     native history exceeds the provider's 2000px many-image cap; it ranks ABOVE
     ``context_overflow`` because its fix is more specific and loses no turns
     (downscale the oversized images in place rather than reset), and the two are
-    mutually exclusive at raise time. The sixth,
+    mutually exclusive at raise time. The seventh,
     ``session_start_failed``, is set at the ACP session-start timeout raise
     sites on BOTH exception families (``AcpError`` on the dedicated client,
     ``AcpRequestTimeout`` on the shared runtime, which share no base -- hence
     ``getattr``) and ranks below them: a start that failed because the process is
-    signed out has a fix, and that fix is what the card should show. The seventh,
+    signed out has a fix, and that fix is what the card should show. The eighth,
     ``agent_unavailable``, is set by the session start that finds no definition
     for its agent (``AcpAgentUnavailable``); its row is the app-agent refusal,
     because a retry finds the same missing definition and the prose names the fix.
-    The eighth, ``kiro_cli_missing``, is set where the kiro-cli binary is not
+    The ninth, ``kiro_cli_missing``, is set where the kiro-cli binary is not
     found at spawn (``AcpKiroCliMissing`` on the runtime path, ``AcpError`` on the
     dedicated client); its row lets a feature-request chat offer the form. The
-    ninth, ``windows_spawn_blocked``, is set where Windows policy refused the
+    tenth, ``windows_spawn_blocked``, is set where Windows policy refused the
     agent binary at spawn (``AcpSpawnBlocked``); its row carries a notice token
-    naming the file. The tenth, ``install_removed``, is set where an update removed
+    naming the file. The eleventh, ``install_removed``, is set where an update removed
     the folder this gateway runs from (``AcpInstallRemoved``); its row carries a
-    notice token naming the missing interpreter. The eleventh,
+    notice token and whether a restart from this gateway can run. The twelfth,
     ``mcp_readiness_timeout``, is set where Crew's managed MCP servers missed the
     KAS readiness deadline; its row carries a notice token so the card reads
-    plainly. The twelfth, ``model_unavailable``,
+    plainly. The thirteenth, ``model_unavailable``,
     ranks last: it is a capacity or rollout refusal of a served model, so every
     more specific verdict wins over it.
 
@@ -371,7 +383,13 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         return {"kind": USAGE_LIMIT_KIND, **_limit_reset_meta(exc)}
     if getattr(exc, "image_dimension_wedge", False) is True:
         return {"kind": IMAGE_REPAIR_KIND}
-    if getattr(exc, "context_overflow", False) is True:
+    # A request the model service could not parse takes the overflow's card: the
+    # same history is refused on every retry and by ``/compact``, and the card's
+    # fresh session, seeded from the transcript's text, is the way past it.
+    if (
+        getattr(exc, "context_overflow", False) is True
+        or getattr(exc, "malformed_request", False) is True
+    ):
         return {"kind": CONTEXT_OVERFLOW_KIND}
     if getattr(exc, "session_start_failed", False) is True:
         return {"kind": SESSION_START_FAILED_KIND}
@@ -391,14 +409,14 @@ def _terminal_error_meta(exc: BaseException) -> dict[str, object] | None:
         )
     if getattr(exc, "install_removed", False) is True:
         # An update removed the folder this gateway runs from (``AcpInstallRemoved``):
-        # the token words the card, naming the missing interpreter, in the reader's
-        # language.
+        # the token words the card in the reader's language, and ``restart``
+        # says whether a restart from this process can run, so the card offers
+        # its restart button only then.
         from kiro_crew.dashboard import gateway_notice as gn
 
-        path = getattr(exc, "executable", "")
         return gn.gateway_notice_meta(
             gn.GATEWAY_NOTICE_INSTALL_REMOVED,
-            path=path if isinstance(path, str) else "",
+            restart=1 if getattr(exc, "restart_available", False) is True else 0,
         )
     if getattr(exc, "mcp_readiness_timeout", False) is True:
         from kiro_crew.dashboard import gateway_notice as gn
@@ -526,7 +544,7 @@ def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key
 
 
 async def _discard_unanswered_attempt(client: Any, slot_key: str) -> None:
-    """Drop a throttled attempt's prompt from the backend's history before re-sending it.
+    """Drop a failed attempt's prompt from the backend's history before re-sending it.
 
     Without it KAS keeps the failed copy and the model reads every attempt as
     another queued request. Fail-soft: when the backend cannot or will not, the
@@ -535,10 +553,10 @@ async def _discard_unanswered_attempt(client: Any, slot_key: str) -> None:
     try:
         discarded = await client.discard_unanswered_prompt() is True
     except Exception:
-        logger.info("Could not drop the throttled prompt in slot %s", slot_key, exc_info=True)
+        logger.info("Could not drop the failed prompt in slot %s", slot_key, exc_info=True)
         return
     if discarded:
-        logger.info("Dropped the throttled prompt from slot %s before re-sending it", slot_key)
+        logger.info("Dropped the failed prompt from slot %s before re-sending it", slot_key)
 
 
 def _count_turn_retry(slot: _ChatSlot, exc: BaseException) -> None:

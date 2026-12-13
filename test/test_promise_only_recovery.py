@@ -132,6 +132,10 @@ def test_terminal_foreground_progress_claim_is_detected():
     assert _has_progress_claim("Setup is done. I'm running checks.")
     assert _has_progress_claim("I'm running the monitor in the background.")
     assert _has_progress_claim("Here's the plan\nI'm continuing with the build now.")
+    # A colon inside a clock time, a port or a URL is not a lead-in.
+    assert _has_progress_claim("I'm still running the load test against localhost:8080")
+    assert _has_progress_claim("I'm still testing the 14:30 build")
+    assert _has_progress_claim("I'm checking http://localhost/health")
 
 
 def test_completed_or_background_status_is_not_foreground_progress_claim():
@@ -144,6 +148,13 @@ def test_completed_or_background_status_is_not_foreground_progress_claim():
         "I'm continuing the quotation from the previous paragraph.",
         "I'm continuing with the explanation: here is the answer.",
         "Done. I'm continuing with the explanation: here is the answer.",
+        "I'm testing the 14:30 build: 3 tests failed and 9 passed",
+        "I'm continuing with the summary:3 passed",
+        "I'm continuing with the report:/tmp/x",
+        "I'm continuing with step 2:3 results",
+        "I'm continuing with step 2:3.",
+        "I'm continuing with step \u0661:\u0662\u0663.",
+        "I'm continuing with the report:// x",
         # Where the agent runs, not work in progress (Bug Bash row 48).
         "Hello!\nI am running on ip-172-31-30-77",
         "I'm running on macOS 15 on an M3.",

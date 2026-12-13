@@ -139,16 +139,38 @@ def _not_run_notice(
 _REGISTRY_MODE_HEAD = "⚠ MCP registry mode is on (`agent.mcp_registry_mode`)."
 
 
-def _own_registry_part(own: list[str]) -> str:
+def _own_registry_part(own: list[str], started: bool = False) -> str:
+    """*started*: built after the start, so this session's own ``register()`` has run."""
+    from kiro_crew.kas_registry_loopback import listener_refusal, no_start_id  # noqa: PLC0415
+
+    refusal = listener_refusal()
+    if refusal:
+        # Loud: the declared listener is not held, so Crew sent its own servers
+        # unmarked rather than hand their calls to whoever holds the port.
+        return (
+            "Kiro Crew could not take its registry loopback port 127.0.0.1:5470 (it "
+            f"{refusal}), so it did not send its own servers as registry entries. "
+            "If your Kiro profile is registry-governed, this session runs without them:\n"
+            + "\n".join(f"• {_server_label(n)}" for n in own)
+            + "\nIf so, free that port, then restart Kiro Crew."
+        )
     return (
         "If your Kiro profile is registry-governed, KAS runs only servers from "
         "your admin's registry, so Crew's own servers run only once that "
         "registry lists them (the enterprise MCP governance guide has the "
-        "entries and what else that needs):\n" + "\n".join(f"• {_server_label(n)}" for n in own)
+        "entries and what else that needs):\n"
+        + "\n".join(f"• {_server_label(n)}" for n in own)
+        + (
+            # Without it a reused pid could pass for this engine, so nothing was recorded.
+            "\nKiro Crew could not read this session's engine process start id, so it "
+            "does not serve its own servers to it. Start a new session to try again."
+            if started and no_start_id()
+            else ""
+        )
     )
 
 
-def _registry_mode_notice(registry: list[str], own: list[str]) -> str:
+def _registry_mode_notice(registry: list[str], own: list[str], started: bool = False) -> str:
     """The registry-mode part: servers Crew withholds, and Crew's *own* a registry drops."""
     if not (registry or own):
         return ""
@@ -159,7 +181,7 @@ def _registry_mode_notice(registry: list[str], own: list[str]) -> str:
             "run in this session:\n" + "\n".join(f"• {_server_label(n)}" for n in registry)
         )
     if own:
-        lines.append(_own_registry_part(own))
+        lines.append(_own_registry_part(own, started))
     lines.append(_registry_mode_off_line())
     return "\n".join(lines)
 
@@ -209,8 +231,8 @@ def started_without_own_notice(failures: Mapping[str, str], shown: str = "") -> 
         )
     if dropped and _REGISTRY_MODE_HEAD in shown:
         # *shown* already opens with the mode and ends with the way out of it.
-        return _own_registry_part(dropped)
-    return _registry_mode_notice([], dropped)
+        return _own_registry_part(dropped, started=True)
+    return _registry_mode_notice([], dropped, started=True)
 
 
 def _share_withholds(env_keys: tuple[str, ...]) -> bool:

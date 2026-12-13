@@ -594,7 +594,7 @@ export default function PromptsTab() {
                   {items.map(renderRow)}
                 </div>
               ))}
-              {allFiltered.length === 0 && <div className="text-muted/70 text-[12px] italic px-2 py-2">{i18nT('pages.overview.promptsTab.no_prompts_match_query', { query: filter })}</div>}
+              {allFiltered.length === 0 && <div className="text-muted text-[12px] italic px-2 py-2">{i18nT('pages.overview.promptsTab.no_prompts_match_query', { query: filter })}</div>}
             </div>
           </div>}
 

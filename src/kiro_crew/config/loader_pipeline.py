@@ -98,6 +98,7 @@ from kiro_crew.config.resolution import (
 )
 from kiro_crew.config.section_builders import (
     _build_computer_use_config,
+    _build_cron_config,
     _build_cron_history_config,
     _build_discord_config,
     _build_feishu_config,
@@ -248,9 +249,15 @@ def workspace_dir_for(workspace: str | None = None) -> Path:
     ws = workspace or ""
     configured_default = ""
     try:
-        cfg = KiroCrewConfig.load()
-        mapping = cfg.workspaces
-        configured_default = cfg.default_workspace
+        from kiro_crew.config import load_memo
+
+        # The table and the default name are read from the memo while the config files
+        # are unchanged; the caller only reads the table and never keeps it.
+        mapping, configured_default = load_memo.memoized(
+            "config.workspace_table",
+            KiroCrewConfig.load,
+            lambda c: (c.workspaces, c.default_workspace),
+        )
         ws = workspace or configured_default
     except Exception:
         logger.warning(
@@ -955,6 +962,7 @@ def build_config(
     agent_data = _coerced_section(data, "agent", _degraded)
     session_data = _coerced_section(data, "session", _degraded)
     taskrunner_data = _coerced_section(data, "taskrunner", _degraded)
+    cron_data = _coerced_section(data, "cron", _degraded)
     cron_history_data = _coerced_section(data, "cron_history", _degraded)
     memory_data = _coerced_section(data, "memory", _degraded)
     hooks_data = _coerced_section(data, "hooks", _degraded)
@@ -1308,6 +1316,7 @@ def build_config(
         agent=_build_agent_config(agent_data),
         session=_build_session_config(session_data),
         taskrunner=_build_taskrunner_config(taskrunner_data),
+        cron=_build_cron_config(cron_data),
         cron_history=_build_cron_history_config(cron_history_data),
         messaging=_build_messaging_config(messaging_data),
         # watchdog is advertised in config-baseline.json, served by
@@ -1371,6 +1380,13 @@ def build_config(
             top.default("auto_update")
             if "auto_update" not in data
             else _coerce_bool(data.get("auto_update"), False)
+        ),
+        # The same reading for the same reason: this key decides whether an
+        # unattended restart onto a new version runs.
+        overnight_update=(
+            top.default("overnight_update")
+            if "overnight_update" not in data
+            else _coerce_bool(data.get("overnight_update"), False)
         ),
         connections_ui=top.read("connections_ui", _safe_bool),
         app_updates=app_updates,

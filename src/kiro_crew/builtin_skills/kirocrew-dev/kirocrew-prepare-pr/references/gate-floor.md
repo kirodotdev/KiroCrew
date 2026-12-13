@@ -262,6 +262,13 @@ both read the tier from `run_scoped_tests.tree_scan_tier`), because the floor is
 the run before a push: a guard it skips fails the branch in CI after every gate
 passed, as `test_channel_turn_structure.py`'s pinned interface does on a new
 import into the gateway facade.
+For a change under `website/` the same flag adds every frontend spec that lists a
+directory (node's fs directory readers, a glob, `import.meta.glob`, or a `website/`
+module that uses one, found by `run_scoped_tests.frontend_tree_scan_targets`). Such a spec
+reads files it never names: `settingsConfigKey.test.ts` holds every `.tsx` under
+`website/src` to a baseline and imports none of them, so a panel-only diff never
+selects it. The floor's frontend gate passes the flag too
+(`run_scoped_tests.py --surface frontend --tree-scans`).
 `scripts/leaf_test_scope.py` is unchanged in contract: CI consumes its verdict to
 skip the matrix, so it must stay SOUND and its escalations still mean "CI runs
 the full suite" — which is exactly where the full suite belongs.

@@ -273,6 +273,8 @@ class WebexDispatcher:
         # space), because the agent is part of the session key.
         self._agent_picks: ChannelAgentPicks[str] = ChannelAgentPicks()
         self._turn_rooms = TurnPlaces()  # the room a held turn answers in
+        # Session keys whose compaction prompt `_compact_provider` is running.
+        self._compacting: set[str] = set()
 
     # ── Turn dispatch (transport's dispatch callback) ──────────────────────
 
@@ -682,6 +684,8 @@ class WebexDispatcher:
                     # Read per request, not captured here, so a grant taken or
                     # revoked mid-turn takes effect on the next tool.
                     auto_approve_session=lambda: safety_override().is_active(),
+                    # The grant is the owner's: another allow-listed sender is denied.
+                    honor_auto_approve=self._is_owner(inbound.person_email),
                     origin_conversation=self._origin_mirror_link(room_id),
                     bind_provider=_bind_provider,
                     persist=lambda user_text, reply, is_new: self._persist_turn(
@@ -708,6 +712,7 @@ class WebexDispatcher:
                 before=_pick_before,
             )
         finally:
+            self._conv.record_turn_end(route, time.time())
             self._turn_rooms.release(session_key, _answering)
             # A reservation the driver never awaited (the prompt rendered, then the
             # turn failed before the decider) would otherwise outlive this turn and
@@ -756,6 +761,14 @@ class WebexDispatcher:
         # instead — even under an explicit ``/steer`` — so the files reach the
         # agent one turn later rather than never.
         if inbound.file_urls:
+            mode = "queue"
+        # Only the owner's message steers: the running turn may hold the owner's
+        # auto-approve grants. Anyone else's message queues and runs as its own turn.
+        if not self._is_owner(inbound.person_email):
+            mode = "queue"
+        # A compaction (this dispatcher's or Crew's automatic one) runs a prompt that
+        # answers nothing, so a message steered into it is never answered.
+        if session_key in self._compacting or compaction_in_flight(self.sessions, session_key):
             mode = "queue"
         if mode != "queue":
             provider = self.sessions.get_provider(session_key)
@@ -1425,7 +1438,7 @@ class WebexDispatcher:
                 return
         if pct >= hard_pct:
             self._conv.clear_awaiting(route)
-            ok, detail = await self._compact_provider(provider)
+            ok, detail = await self._compact_provider(session_key, provider)
             await self._reply(
                 inbound,
                 (
@@ -1443,11 +1456,15 @@ class WebexDispatcher:
                 "to compress it, or `/new` to start fresh.",
             )
 
-    async def _compact_provider(self, provider: Any, focus: str = "") -> tuple[bool, str]:
+    async def _compact_provider(
+        self, session_key: str, provider: Any, focus: str = ""
+    ) -> tuple[bool, str]:
         """Compact in place and report what actually happened.
 
         *focus* is the cleaned text after a typed ``/compact``; empty calls
         ``provider.compact()`` with no argument, as the automatic path does.
+        *session_key* stays in ``_compacting`` until the compaction ends, so a
+        message sent meanwhile queues instead of steering into it.
 
         Returns ``(ok, detail)`` where *detail* explains a failure. The result is
         READ rather than assumed: the ACP client synthesizes a completion event
@@ -1460,6 +1477,7 @@ class WebexDispatcher:
         Bounded because the provider's own prompt deadline is measured in hours,
         and the caller holds the session semaphore for the whole wait.
         """
+        self._compacting.add(session_key)
         try:
             await asyncio.wait_for(
                 provider.compact(focus) if focus else provider.compact(),
@@ -1474,6 +1492,8 @@ class WebexDispatcher:
         except Exception:
             logger.warning("Webex: compaction failed", exc_info=True)
             return False, "failed"
+        finally:
+            self._compacting.discard(session_key)
         kind = str(result.get("type") or "") if isinstance(result, dict) else ""
         if kind in _COMPACT_FAILURE_TYPES:
             logger.warning("Webex: compaction reported %s", kind)
@@ -1511,7 +1531,7 @@ class WebexDispatcher:
             if unsupported:
                 await self._reply(inbound, compact_unsupported_reply(unsupported))
                 return
-            ok, detail = await self._compact_provider(provider, focus)
+            ok, detail = await self._compact_provider(session_key, provider, focus)
             await self._reply(
                 inbound,
                 (

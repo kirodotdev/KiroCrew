@@ -121,6 +121,15 @@ class StopClass:
     def is_terminal_failure(self) -> bool:
         return self.name == STOP_CLASS_FAILED
 
+    @property
+    def kept(self) -> bool:
+        """The backend kept this turn in its transcript: a success, or a turn cut at
+        its token or step cap, whose steps already ran."""
+        return self.is_success or self.stop_reason in (
+            STOP_REASON_MAX_TURN_REQUESTS,
+            STOP_REASON_MAX_TOKENS,
+        )
+
 
 def classify_stop_reason(
     stop_reason: str | None,

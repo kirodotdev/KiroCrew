@@ -945,7 +945,7 @@ describe('ChatPanel — Sessions', () => {
   it.each([
     ['History Expanded', 'historyExpanded', false],
     ['Confirm Before Closing Session', 'confirmCloseSession', true],
-    ['Open Sidebar Sessions in a Session Tab', 'sidebarClickOpensTab', true],
+    ['Open Sessions in Their Own Tab', 'sidebarClickOpensTab', true],
   ])('stores %s locally when flipped', async (label, key, expected) => {
     wrap('sessions')
     fireEvent.click(await screen.findByRole('switch', { name: label }))
@@ -1584,7 +1584,7 @@ describe('ChatPanel — Optimize prompt model and effort', () => {
     fireEvent.change(box, { target: { value: 'Custom rules.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled())
-    fireEvent.click(screen.getByRole('button', { name: 'Reset to default' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Fill with default text' }))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(patchConfigMock).toHaveBeenLastCalledWith('agent.optimizer_instructions', ''))
   })

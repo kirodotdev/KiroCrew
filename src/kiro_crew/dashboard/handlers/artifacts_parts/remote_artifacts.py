@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import OrderedDict
-from typing import Any
+from typing import Any, NamedTuple
 
 from aiohttp import web
 
@@ -436,20 +436,29 @@ _REMOTE_COMMENT_TTL_SECS = 300
 # count: without a bound, every distinct provider:external_id ever opened would
 # live for the process lifetime (a slow leak on long-running gateways).
 _REMOTE_COMMENT_CACHE_MAX = 256
-# key "provider:external_id" -> (fetched_at_monotonic, serialized_comments)
-_remote_comment_cache: "OrderedDict[str, tuple[float, list[dict[str, Any]]]]" = OrderedDict()
+
+
+class _CachedComments(NamedTuple):
+    fetched_at: float  # time.monotonic()
+    comments: list[dict[str, Any]]  # serialized
+
+
+# key "provider:external_id" -> its comments as last fetched
+_remote_comment_cache: "OrderedDict[str, _CachedComments]" = OrderedDict()
 
 
 def _remote_cache_sweep(now: float) -> None:
     """Evict entries older than the TTL so cache size tracks active artifacts."""
     stale = [
-        k for k, (ts, _) in _remote_comment_cache.items() if now - ts >= _REMOTE_COMMENT_TTL_SECS
+        k
+        for k, entry in _remote_comment_cache.items()
+        if now - entry.fetched_at >= _REMOTE_COMMENT_TTL_SECS
     ]
     for k in stale:
         _remote_comment_cache.pop(k, None)
 
 
-def _remote_cache_put(key: str, value: "tuple[float, list[dict[str, Any]]]") -> None:
+def _remote_cache_put(key: str, value: _CachedComments) -> None:
     """Insert/refresh an entry LRU-style and evict the oldest past the cap."""
     _remote_comment_cache.pop(key, None)  # move-to-end on refresh
     _remote_comment_cache[key] = value
@@ -522,8 +531,10 @@ async def api_remote_artifact_comments(request: web.Request) -> web.Response:
     now = time.monotonic()
     _remote_cache_sweep(now)
     cached = _remote_comment_cache.get(cache_key)
-    if cached and (now - cached[0]) < _REMOTE_COMMENT_TTL_SECS:
-        return _json_response({"comments": cached[1], "remote_sync_error": None, "cached": True})
+    if cached and (now - cached.fetched_at) < _REMOTE_COMMENT_TTL_SECS:
+        return _json_response(
+            {"comments": cached.comments, "remote_sync_error": None, "cached": True}
+        )
 
     comments: list[dict[str, Any]] = []
     remote_sync_error: str | None = None
@@ -542,7 +553,7 @@ async def api_remote_artifact_comments(request: web.Request) -> web.Response:
             comments = [
                 _serialize_remote_comment(rc, provider_name) for rc in remote if not rc.deleted
             ]
-            _remote_cache_put(cache_key, (time.monotonic(), comments))
+            _remote_cache_put(cache_key, _CachedComments(time.monotonic(), comments))
     except asyncio.TimeoutError:
         # Bounded provider read (CWE-400). This view degrades rather than 500s
         # (docstring contract), so a hung provider becomes a non-empty

@@ -47,11 +47,11 @@ _MENTION = re.compile(r"(?<![\w.])@([A-Za-z][\w.-]{1,30})")
 _DIGIT = re.compile(r"\d")
 _VOWEL = re.compile(r"[aeiouy]", re.IGNORECASE)
 #: A clause ends at a sentence mark, a colon or semicolon before whitespace, at a
-#: spaceless mark whatever follows, at a spaced dash or at a comma (a CJK one
-#: needs no space after it).
+#: spaceless mark whatever follows, at a line break, at a spaced dash or at a comma
+#: (a CJK one needs no space after it).
 _CLAUSE = re.compile(
     rf"(?<=[.;:!?{SPACED_SENTENCE_ENDS}])\s+|(?<=[{SPACELESS_SENTENCE_ENDS}])\s*(?=\S)"
-    r"|\s[\u2014\u2013-]\s|,\s|[\u3001\uff0c]\s*"
+    r"|\n|\s[\u2014\u2013-]\s|,\s|[\u3001\uff0c]\s*"
 )
 _LEADING_STAMP = re.compile(
     r"^(?:\d[\d\-/:.,T ]*(?:\s?(?:[AP]M|UTC|GMT|Z|[A-Z][DS]T))?\s*[:\u2014\u2013-]?\s+)+"
@@ -242,12 +242,17 @@ def _cut(word: str) -> str:
     return word[:end]
 
 
+def _one_gap(gap: re.Match[str]) -> str:
+    """A run of whitespace as one line break when it holds one, else as one space."""
+    return "\n" if "\n" in gap.group() else " "
+
+
 def memory_title(text: str, names: AbstractSet[str] = frozenset()) -> str:
     """A short title from a memory's text: the first :data:`TITLE_WORDS` words
     of its first clause that carry meaning (no stop words, handles, ids or
     names), in any script, a leading date or time skipped. A first clause too
     short to title it (:func:`_has_words`) gives way to the next."""
-    flat = re.sub(r"\s+", " ", text or "").strip()
+    flat = re.sub(r"\s+", _one_gap, text or "").strip()
     body = _LEADING_STAMP.sub("", flat) or flat
     clause = next((p.strip() for p in _CLAUSE.split(body) if _has_words(p)), body)
     words = [_cut(w) for w in _title_words(clause) if _carries_meaning(w, names)]

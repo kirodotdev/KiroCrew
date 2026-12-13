@@ -41,6 +41,10 @@ export interface ComputerUseConfigData {
   cursor_motion: boolean
   /** False off macOS, where there is no overlay to draw — the row is hidden. */
   cursor_motion_supported: boolean
+  /** Keep the screen awake while Computer Use acts. Owner-only, default off. */
+  keep_screen_awake: boolean
+  /** True when a policy pins `capabilities.keep_screen_awake` off: the toggle is locked. */
+  keep_screen_awake_locked_by_policy?: boolean
   allowed_apps: string[]
   extra_denied_apps: string[]
   /** Non-empty ONLY when the keystone's policy could not be parsed. The two lists
@@ -69,6 +73,7 @@ export interface ComputerUseConfigSave {
   screenshot_max_px: number
   screenshot_jpeg_quality: number
   cursor_motion: boolean
+  keep_screen_awake: boolean
   allowed_apps: string[]
   extra_denied_apps: string[]
 }

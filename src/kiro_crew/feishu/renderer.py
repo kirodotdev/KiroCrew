@@ -97,6 +97,11 @@ class FeishuRenderer(Renderer):
         self._buf.append(text)
         self._tool = ""  # text resumed -> clear transient tool footer
 
+    async def retract_text(self) -> None:
+        # Nothing was sent mid-turn (single-shot reply), so dropping the buffer is
+        # all it takes.
+        self._buf.clear()
+
     async def on_thinking(self, text: str) -> None:
         # Feishu v1 does not surface reasoning inline.
         return None

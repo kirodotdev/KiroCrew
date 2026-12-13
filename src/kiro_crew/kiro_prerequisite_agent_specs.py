@@ -366,10 +366,12 @@ async def repair_agent_specs(self: KiroPrerequisiteService, caller: str = "") ->
             result["agent_spec_repair_error"] = error
             return result
         error = await self._repair_agent_specs()
-        if not error and AGENT_FILENAME in rejected_before:
+        if not error and rejected_before:
             # Acceptance is only re-answerable by the binary, and the overlay
             # cannot ask it. Re-probe so a rewrite that actually fixed the
-            # rejection clears the card instead of leaving stale state up.
+            # rejection clears the card instead of leaving stale state up. Any
+            # latched rejection counts, not only the main spec's: the rebuild
+            # rewrites the lite spec too (``_install_aim_capabilities``).
             # Affordable and in-policy here: this is the explicit-action half
             # of the probe's boot-and-explicit-action budget.
             try:

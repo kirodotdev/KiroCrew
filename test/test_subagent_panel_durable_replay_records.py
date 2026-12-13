@@ -860,8 +860,12 @@ class TestTheCarryForwardReadIsNeverOnTheLoop:
                 for node in ast.walk(fn):
                     if not isinstance(node, ast.Call):
                         continue
-                    if getattr(node.func, "attr", "") == "to_thread" and node.args:
-                        first = node.args[0]
+                    # ``_write_record_in_order(runs, writer, ...)`` offloads its
+                    # writer too, behind the runs' earlier record writes.
+                    offload = getattr(node.func, "attr", "")
+                    at = {"to_thread": 0, "_write_record_in_order": 1}.get(offload)
+                    if at is not None and len(node.args) > at:
+                        first = node.args[at]
                         nm = getattr(first, "id", None) or getattr(first, "attr", None)
                         if nm:
                             off.add(nm)
@@ -929,22 +933,27 @@ class TestTheCarryForwardReadIsNeverOnTheLoop:
                 for node in ast.walk(fn):
                     if not isinstance(node, ast.Call):
                         continue
-                    if getattr(node.func, "attr", "") != "to_thread" or not node.args:
+                    offload = getattr(node.func, "attr", "")
+                    at = {"to_thread": 0, "_write_record_in_order": 1}.get(offload)
+                    if at is None or len(node.args) <= at:
                         continue
-                    first = node.args[0]
+                    first = node.args[at]
                     nm = getattr(first, "id", None) or getattr(first, "attr", None)
                     if nm not in self.WRITERS:
                         continue
-                    module = getattr(node.func.value, "id", "")
-                    assert module == "asyncio", (
-                        f"{rel}:{node.lineno} offloads {nm} via {module!r};"
-                        " an _impl method resolves 'asyncio' only"
-                    )
+                    if offload == "to_thread":
+                        module = getattr(node.func.value, "id", "")
+                        assert module == "asyncio", (
+                            f"{rel}:{node.lineno} offloads {nm} via {module!r};"
+                            " an _impl method resolves 'asyncio' only"
+                        )
                     checked += 1
-        # Seven offloads live in _impl methods: the delivery path, the leaked
-        # delivery's mark, the two gateway_restart writes, the digest-hold
-        # settlement, and the drained queue's two (the delivered mark, and a
-        # restart orphan's carried record), the pattern the others follow.
+        # Seven offloads live in _impl methods. Four write a ``delivered``
+        # tombstone through the runs' writer queue (``_write_record_in_order``):
+        # the delivery path, the leaked delivery's mark, the digest-hold
+        # settlement and the drained queue's delivered mark. Three go straight to
+        # ``asyncio.to_thread``: the two gateway_restart writes and a restart
+        # orphan's carried record, whose runs have no live writer here.
         assert checked == 7, f"expected 7 _impl offloads, found {checked}"
 
     def test_the_source_reads_do_not_depend_on_the_working_directory(self, tmp_path, monkeypatch):
@@ -1242,12 +1251,15 @@ class TestADetachedSettleBatchSurvivesCancellation:
             node
             for node in ast.walk(settle)
             if isinstance(node, ast.Call)
-            and getattr(node.func, "attr", "") == "to_thread"
+            and getattr(node.func, "attr", "") in ("to_thread", "_write_record_in_order")
             and node.args
         ]
         assert len(offloads) == 1, f"expected one offload, found {len(offloads)}"
         (offload,) = offloads
-        assert getattr(offload.args[0], "id", "") == "settle_delivered_batch", (
+        # Through the members' writer queue: its first argument is the runs, its
+        # second the write it hands to one worker.
+        assert getattr(offload.func, "attr", "") == "_write_record_in_order"
+        assert getattr(offload.args[1], "id", "") == "settle_delivered_batch", (
             "the settle offloads something other than the batch helper, so a"
             " cancellation could abandon part of a detached batch"
         )

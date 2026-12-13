@@ -142,6 +142,22 @@ def _scoring_row_tokens(scoring: _SemanticScoringSet):
     return row_tokens
 
 
+def _scoring_value_text(value_json: object) -> str:
+    """The lowercased text of a stored ``value_json`` the V1 scorer reads words from.
+
+    ``json.dumps`` writes a line break, a tab or a control character as an escape,
+    so the stored text holds ``alpha\\nbravo`` and its words read ``alpha`` and
+    ``nbravo``. Each escape is decoded in place; every other character of the JSON
+    text (quotes, brackets, object keys, numbers) stays where it is, so a value's
+    words are its own words and nothing else changes. The scoring loop, the term
+    index build and the patched term index all read a value through here.
+    """
+    text = str(value_json)
+    if "\\" in text:
+        text = memory_v2.decode_json_escapes(text)
+    return text.lower()
+
+
 def _scoring_term_index(store: VectorMemoryStore, scoring: _SemanticScoringSet, identities):
     """``(index, key texts)`` for the set, built on first use; ``None`` without one.
 
@@ -175,7 +191,7 @@ def _scoring_term_index(store: VectorMemoryStore, scoring: _SemanticScoringSet, 
                 )
                 key_texts.append(label.replace("_", " ").replace(".", " "))
                 texts.append(key_texts[-1])
-                texts.append(str(raw["value_json"]).lower())
+                texts.append(_scoring_value_text(raw["value_json"]))
             seed = derived.pop("term_index_seed", None)  # set by _install_scoring_set
             index = _term_index.RowTermIndex.build(texts, vm.np, previous=seed)
             derived["term_index"] = None if index is None else (index, tuple(key_texts))
@@ -310,7 +326,7 @@ def validate_key(store: VectorMemoryStore, key: str) -> str | None:
     """Validate key format. Returns error message or None if valid."""
     if not key or len(key) > _MAX_KEY_LEN:
         return f"Key length must be 1-{_MAX_KEY_LEN}, got {len(key)}"
-    if not _KEY_PATTERN.match(key):
+    if not _KEY_PATTERN.fullmatch(key):
         return f"Key must match {_KEY_PATTERN.pattern}"
     if ".." in key:
         return "Key must not contain consecutive dots"
@@ -469,6 +485,11 @@ _V1_SEMANTIC_COLUMNS = (
     "key, value_json, confidence, source, created_at, updated_at, is_deleted, embedding"
 )
 
+#: The columns a consolidation pass reads from its snapshot of the table: the key,
+#: what the prompt shows (``value_json``, ``confidence``) and what the newest-first
+#: cut ranks by (``updated_at``). Every relation ``get_all_semantic`` reads has them.
+_CONSOLIDATION_SEMANTIC_COLUMNS = "key, value_json, confidence, updated_at"
+
 
 def get_all_semantic(
     store: VectorMemoryStore,
@@ -478,6 +499,7 @@ def get_all_semantic(
     q: str = "",
     after_key: str | None = None,
     exclude_lessons: bool = False,
+    consolidation_columns: bool = False,
 ) -> list[dict]:
     """Get active semantic memory entries.
 
@@ -499,22 +521,29 @@ def get_all_semantic(
     index and stops at ``limit``, instead of collecting every live row through
     the ``is_deleted`` or ``kind`` index and sorting them all to keep a page
     The rows and their order are the same either way.
+
+    ``consolidation_columns`` reads only :data:`_CONSOLIDATION_SEMANTIC_COLUMNS`, for
+    a consolidation pass's snapshot: the stored embedding and the other columns
+    are most of a row's bytes and the pass reads none of them.
     """
     query = _text_scoring._normalize_memory_search_query(q)
     keyed = after_key is not None or exclude_lessons
     live = "+is_deleted = 0" if keyed else "is_deleted = 0"
-    sql = f"SELECT * FROM semantic_memory WHERE {live}"
+    columns = _CONSOLIDATION_SEMANTIC_COLUMNS if consolidation_columns else "*"
+    sql = f"SELECT {columns} FROM semantic_memory WHERE {live}"
     if keyed and store.algorithm_version != "v2" and store._sem_rel != "semantic_memory":
         # A v1 store on the crew schema reads ``semantic_memory`` as a VIEW over
         # ``memory_items`` whose ``kind IN (...)`` test steers the plan onto the kind
         # index. Read the table itself, in the view's columns, with that test unindexed.
-        sql = (
-            f"SELECT {_V1_SEMANTIC_COLUMNS} FROM {store._sem_rel} WHERE {live}{store._sem_guard}"
-        ).replace(" AND kind ", " AND +kind ")
+        if not consolidation_columns:
+            columns = _V1_SEMANTIC_COLUMNS
+        sql = (f"SELECT {columns} FROM {store._sem_rel} WHERE {live}{store._sem_guard}").replace(
+            " AND kind ", " AND +kind "
+        )
     elif store.algorithm_version == "v2":
         # Compatibility views intentionally omit facets. Private lifecycle readers
         # need the canonical row so an explicit copy keeps its visible provenance.
-        sql = f"SELECT * FROM {store._sem_rel} WHERE {live}{store._sem_guard}"
+        sql = f"SELECT {columns} FROM {store._sem_rel} WHERE {live}{store._sem_guard}"
         if keyed:
             # The kind guard is an IN test too, and would steer the plan onto the
             # kind index the same way the liveness test does.
@@ -951,7 +980,7 @@ def semantic_candidates_v1(
             val_words = hits.matched(2 * i + 1)
         else:
             key_words = row_tokens(key_text)
-            val_words = row_tokens(raw["value_json"].lower())
+            val_words = row_tokens(_scoring_value_text(raw["value_json"]))
         key_overlap = len(query_words & key_words)
         val_overlap = len(query_words & val_words)
         kw_raw = key_overlap * 3 + val_overlap
@@ -1211,7 +1240,9 @@ def _install_scoring_set(
         derived={"used_bytes": used, "max_bytes": max_bytes},
     )
     # The first term-index build here reuses the replaced set's ids for unchanged texts.
-    built.derived["term_index_seed"] = _term_index.seed_from(store._semantic_scoring)
+    built.derived["term_index_seed"] = _term_index.seed_from(
+        store._semantic_scoring, _scoring_value_text
+    )
     store._semantic_scoring_refused = None
     store._semantic_scoring = built
     return built
@@ -1362,7 +1393,7 @@ def semantic_candidates_v2(
         blob = row.get("embedding")
         comparable = query_embedding is not None and blob and len(blob) == len(query_embedding) * 4
         cosine = round(similarity(row), 4) if comparable else None
-        visible_value = memory_v2.visible_json(row["value_json"])
+        visible_value = memory_v2.visible_text(row["value_json"])
         if row["key"] in identities:
             row["identity"] = identities[row["key"]]
         text = f"{store._fact_label(row).replace('.', ' ').replace('_', ' ')} {visible_value}"

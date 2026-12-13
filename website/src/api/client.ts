@@ -26,6 +26,7 @@ import {
 import { edgeChallengeMessage, noteEdgeAuthChallenge } from './edgeAuthChallenge'
 import { flattenCrewApiError } from './crewApiError'
 import { AUTH_BANNER_BUTTON_CSS, AUTH_BANNER_CSS } from './authBannerStyles'
+import { announceCallerChange, openCallerChannel } from './callerChannel'
 import { isCameraPermissionDenied, qrScanSupported, scanQrCode } from './qrScan'
 import { beginArtifactWrite, endArtifactWrite } from '../lib/artifactWrites'
 import { withDeadline } from '../lib/withDeadline'
@@ -1070,8 +1071,6 @@ export interface SessionEnvironmentProfile {
   workdir: string
   /** Template name, what tells two profiles apart; older gateways omit it. */
   template?: string
-  /** Kiro Cloud profiles only: the repositories its cloud sandbox opens. */
-  repositories?: string[]
 }
 
 export interface RemoteDirListing {
@@ -1505,10 +1504,9 @@ function callerMayHaveChanged(): void {
  * document listens from load, announces itself as it loads and after a banner
  * exchange, and treats every announcement it hears as a possible caller change.
  */
-const callerChanged: BroadcastChannel | null =
-  typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('kirocrew-caller-changed')
+const callerChanged = openCallerChannel() // null in an opaque-origin relayed pane (callerChannel.ts)
 if (callerChanged) callerChanged.onmessage = callerMayHaveChanged
-callerChanged?.postMessage(null)
+announceCallerChange(callerChanged)
 
 /** Hands back *r* once a permission refusal in it is kept, so the next ask sees it. */
 async function keepIfRefused(input: string, r: Response, generation: number): Promise<Response> {

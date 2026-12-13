@@ -28,6 +28,7 @@ from kiro_crew.apps import host_exec_grants, manager
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 from kiro_crew.apps.builtin_adoption_checks import widening_refusal
 from kiro_crew.apps.context import build_app_context
+from kiro_crew.apps.github_cli_ownership import OWNED_PULL_COMMANDS
 from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
@@ -593,6 +594,10 @@ _ENDPOINTS = {
     "POST repos/{owner}/{repo}/actions/runs/{id}/rerun-failed-jobs": (
         "repos/o/r/actions/runs/99/rerun-failed-jobs"
     ),
+    "POST repos/{owner}/{repo}/pulls": "repos/o/r/pulls",
+    "POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers": (
+        "repos/o/r/pulls/7/requested_reviewers"
+    ),
 }
 _REPOSITORY = ["-F", "owner=o", "-F", "name=r"]
 _GRAPHQL = {
@@ -630,6 +635,12 @@ _GRAPHQL = {
     "GRAPHQL mutation disablePullRequestAutoMerge": [
         "-f",
         "query=" + catalog._DISABLE_AUTO_MERGE,
+        "-F",
+        "pr=PR_kwDOAbc",
+    ],
+    "GRAPHQL mutation markPullRequestReadyForReview": [
+        "-f",
+        "query=" + catalog._MARK_READY,
         "-F",
         "pr=PR_kwDOAbc",
     ],
@@ -681,8 +692,12 @@ def test_every_shape_has_a_sample() -> None:
     )
 
 
-@pytest.mark.parametrize("command_id", catalog.COMMAND_IDS)
+@pytest.mark.parametrize(
+    "command_id", [c for c in catalog.COMMAND_IDS if c not in OWNED_PULL_COMMANDS]
+)
 def test_gh_runs_the_argv_the_check_accepted(granted, rows, spawned, command_id) -> None:
+    # The pull request writes run only after their ownership check, which
+    # test_app_github_cli_ownership.py drives end to end.
     command = catalog.COMMANDS[command_id]
     args = _sample(command_id)
     matched = catalog.match(args, [command_id])

@@ -10,10 +10,14 @@ exactly why the module refuses instead of guessing. Pinned here:
   before the split or the key part comes back empty;
 * the implied-shift resolutions (``$`` -> Shift+4, ``A`` -> Shift+a) and their
   agreement with the explicit ``shift+`` spelling;
-* ``char_keystroke``'s two refusals (empty string, unreachable character).
+* ``char_keystroke``'s two refusals (empty string, unreachable character);
+* ``shifted_glyph``, which hands a live-layout driver the glyph ``parse_spec``
+  folds onto its US base key.
 """
 
 from __future__ import annotations
+
+import string
 
 import pytest
 
@@ -27,11 +31,13 @@ from kiro_crew.computer_use.keymap import (
     MODIFIER_ALIASES,
     MODIFIER_NAMES,
     MODIFIERS,
+    SHIFTED_CHARS,
     canonical_key,
     canonical_modifier,
     char_keystroke,
     parse_key,
     parse_spec,
+    shifted_glyph,
 )
 from kiro_crew.computer_use.types import KeyParseError
 
@@ -356,3 +362,55 @@ class TestCharKeystroke:
 
     def test_uppercase_character_carries_the_shift_flag(self) -> None:
         assert char_keystroke("Z") == (KEYCODES["z"], FLAG_SHIFT)
+
+
+class TestShiftedGlyph:
+    @pytest.mark.parametrize(
+        ("spec", "glyph"),
+        [
+            ("@", "@"),
+            ("ctrl+@", "@"),
+            ("shift+@", "@"),
+            (" ctrl + # ", "#"),
+            ("+", "+"),
+            ("ctrl++", "+"),
+            ('"', '"'),
+            ("shift+2", None),
+            ("A", "A"),
+            ("ctrl+I", "I"),
+            ("shift+i", None),
+            ("a", None),
+            ("'", None),
+            ("return", None),
+            ("cmd+shift+a", None),
+        ],
+    )
+    def test_the_glyph_the_key_token_names(self, spec: str, glyph: str | None) -> None:
+        assert shifted_glyph(spec) == glyph
+
+    def test_the_glyph_and_parse_spec_agree_on_the_us_base_key(self) -> None:
+        bases = {**SHIFTED_CHARS, **{c: c.lower() for c in string.ascii_uppercase}}
+        for glyph, base in bases.items():
+            spec = parse_spec(f"ctrl+{glyph}")
+            assert shifted_glyph(f"ctrl+{glyph}") == glyph
+            assert spec == parse_spec(f"ctrl+shift+{base}")
+
+    def test_never_raises_for_a_spec_parse_spec_accepts(self) -> None:
+        shifted = frozenset(SHIFTED_CHARS) | frozenset(string.ascii_uppercase)
+        for name in sorted(KEY_NAMES | shifted):
+            for spec in (name, f"ctrl+{name}", f"alt+shift+{name}"):
+                try:
+                    parse_spec(spec)
+                except KeyParseError:
+                    continue  # the bare space key strips to an empty spec
+                glyph = shifted_glyph(spec)
+                assert glyph in (None, *shifted)
+                if name.strip():
+                    assert glyph == (name if name in shifted else None)
+
+    @pytest.mark.parametrize("spec", ["", "   "])
+    def test_refuses_what_parse_spec_refuses(self, spec: str) -> None:
+        with pytest.raises(KeyParseError):
+            parse_spec(spec)
+        with pytest.raises(KeyParseError):
+            shifted_glyph(spec)

@@ -187,7 +187,7 @@ describe('SteeringTab', () => {
     }
     mockApi.steeringFiles.mockResolvedValue({ ...FILES, files: [outside, FILES.files[1]] })
     renderTab()
-    await waitFor(() => expect(screen.getByText('context/probe.md', { selector: '[role="listbox"] span' })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('context/probe.md', { selector: '[role="group"] span' })).toBeInTheDocument())
     expect(screen.getByText('Steering (2)')).toBeInTheDocument()
     expect(screen.getByTestId('steering-linked-chip')).toHaveAttribute('title', NOT_SHOWN)
     await waitFor(() => expect(screen.getByText(NOT_SHOWN)).toBeInTheDocument())
@@ -250,7 +250,7 @@ describe('SteeringTab', () => {
     // room, and the mode is the document's own property.
     renderTab()
     await waitFor(() => expect(screen.getByText('personal.md')).toBeInTheDocument())
-    const list = screen.getByRole('listbox', { name: 'Steering files' })
+    const list = screen.getByRole('group', { name: 'Steering files' })
     expect(within(list).queryByText('always')).not.toBeInTheDocument()
     expect(screen.getAllByText('always').length).toBe(1)
   })
@@ -674,7 +674,7 @@ describe('SteeringTab', () => {
     const dialog = await screen.findByRole('dialog')
     expect(dialog).toHaveTextContent('personal.md')
     fireEvent.click(screen.getByText('api.md'))
-    await waitFor(() => expect(within(screen.getByRole('listbox', { name: 'Steering files' })).getByRole('button', { name: /api.md/ })).toHaveAttribute('aria-current', 'true'))
+    await waitFor(() => expect(within(screen.getByRole('group', { name: 'Steering files' })).getByRole('button', { name: /api.md/ })).toHaveAttribute('aria-current', 'true'))
     await confirmAction('Delete')
     await waitFor(() => expect(mockApi.deleteSteering).toHaveBeenCalledWith('user/personal.md', undefined, 'pk-listed'))
   })
@@ -857,7 +857,7 @@ describe('SteeringTab', () => {
 
     const trigger = screen.getByRole('button', { name: 'Scope' })
     fireEvent.click(trigger)
-    // Named, not bare: the file list on the page behind the dialog is a listbox too.
+    // Named, not bare: a bare query would match any other listbox on the page behind the dialog.
     await screen.findByRole('listbox', { name: 'Scope' })
 
     // Still LISTED — the point of a per-option disabled over dropping the row is

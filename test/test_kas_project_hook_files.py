@@ -1169,6 +1169,65 @@ def test_a_changed_command_list_while_off_shows_the_new_list(layout, monkeypatch
     assert any(c["command"] == "echo more" for c in rows.meta[-1]["project_hooks_commands"])
 
 
+def test_turn_on_saves_only_the_hooks_its_row_was_drawn_from(layout, monkeypatch):
+    """Turn on sends its row's fingerprint. Once the folder's hooks change, even
+    ones the row does not list or after a Turn off in the same card, nothing is
+    saved and the chat's next turn draws a row for them, whose Turn on saves. A
+    request with no fingerprint saves the folder's current hooks."""
+    from kiro_crew.dashboard.handlers import project_hooks_consent as route
+
+    monkeypatch.setattr(route, "is_owner_dashboard_request", lambda _request: True)
+    rows = _Rows(layout, monkeypatch)
+    consent.set_choice(rows.checkout, False)
+    chat = _Chat()
+
+    class _Put(dict):
+        def __init__(self, body: dict) -> None:
+            super().__init__(user="owner")
+            self.app = {"state": SimpleNamespace(_slots={chat.key: chat})}
+            self._body = body
+
+        async def json(self) -> dict:
+            return self._body
+
+    def click(enabled: bool = True, **body):
+        put = _Put({"folder": str(rows.checkout), "enabled": enabled, "chat": chat.key, **body})
+        return asyncio.run(route.api_project_hooks_consent_put(put))
+
+    def listed() -> list[str]:
+        return [c["command"] for c in rows.meta[-1]["project_hooks_commands"]]
+
+    rows.turn(chat, is_new=True)
+    assert rows.take() == ["off"]
+    shown = rows.meta[-1].get("project_hooks_fingerprint")
+    assert shown == consent.hooks_fingerprint(consent.folder_key(rows.checkout))
+    _hook_file(rows.checkout, "guard.json", [_prompt_hook("echo swapped")])
+    refused = click(fingerprint=shown)
+    assert refused.status == 409
+    assert json.loads(refused.body)["code"] == "project_hooks_consent_changed"
+    assert consent.crew_choice(rows.checkout) == consent.OFF
+    rows.turn(chat)
+    assert rows.take() == ["off"] and "echo swapped" in listed()
+    before = listed()
+    other = rows.checkout / ".kiro" / "agents" / "helper.json"
+    other.write_text(json.dumps({"name": "helper", "hooks": _AGENT_HOOKS}), encoding="utf-8")
+    assert click(fingerprint=rows.meta[-1]["project_hooks_fingerprint"]).status == 409
+    rows.turn(chat)
+    assert rows.take() == ["off"] and listed() == before
+    assert click(fingerprint=rows.meta[-1]["project_hooks_fingerprint"]).status == 200
+    assert consent.crew_choice(rows.checkout) == consent.ON
+    rows.turn(chat)
+    assert click(enabled=False).status == 200
+    _hook_file(rows.checkout, "guard.json", [_prompt_hook("echo again")])
+    rows.turn(chat)
+    assert rows.take() == []  # the card's own Turn off already shows "off"
+    assert click(fingerprint=rows.meta[-1]["project_hooks_fingerprint"]).status == 409
+    rows.turn(chat)
+    assert rows.take() == ["off"] and "echo again" in listed()
+    assert click().status == 200
+    assert consent.crew_choice(rows.checkout) == consent.ON
+
+
 def test_turn_off_while_blocked_unblocks_and_its_chat_adds_no_row(layout, monkeypatch):
     rows = _Rows(layout, monkeypatch)
     chat = _Chat()

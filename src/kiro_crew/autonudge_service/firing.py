@@ -800,9 +800,12 @@ async def _finish_fire_cycle(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if loop.id in self._loops:
         self._emit("fired", loop)
     # POST-DELIVERY budget check: the budget gates when turns START, so a
-    # slow in-flight turn can overshoot it (bounded by the transport's
-    # per-turn ceiling, constants.CHAT_TURN_TIMEOUT — this service must
-    # not cancel a running turn; see the mid-fire contracts above). But
+    # slow in-flight turn can overshoot it (bounded by the turn's time
+    # limit, which counts from its background-turn permit, so a fire that
+    # queued for one can run for the queue wait (at most
+    # DashboardState._BACKGROUND_QUEUE_WAIT_SECS) plus that limit — this
+    # service must not cancel a running turn; see the mid-fire contracts
+    # above). But
     # once the turn HAS finished, a spent budget must take effect NOW —
     # deactivating here instead of on the next idle timer closes the
     # window where notify_turn_complete arms another full idle cycle for

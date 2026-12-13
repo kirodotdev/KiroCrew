@@ -1,7 +1,7 @@
 """The crew-image publish path must stay usable, and must stay out of the fork lane.
 
 ``cloud/fargate/taskdef.py`` requires ``<repository>@sha256:<64 hex>``, which exists only
-after a push; the aws-control app's ``crew/scripts/publish_crew_base_image.sh`` makes it.
+after a push; core's ``crew_image/scripts/publish_crew_base_image.sh`` makes it.
 Pinned: the repository has no default, the reference matches ``taskdef``'s pattern at
 the push, and the fork lane names no secret and never calls this script.
 
@@ -26,8 +26,8 @@ from kiro_crew.cloud.fargate.taskdef import _DIGEST_REF_RE
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "src/kiro_crew/apps/builtins/aws_control/crew/scripts/publish_crew_base_image.sh"
-PRODUCER = ROOT / "src/kiro_crew/apps/builtins/aws_control/crew/scripts/build_crew_base_image.sh"
+SCRIPT = ROOT / "src/kiro_crew/crew_image/scripts/publish_crew_base_image.sh"
+PRODUCER = ROOT / "src/kiro_crew/crew_image/scripts/build_crew_base_image.sh"
 FORK_LANE = ROOT / ".github" / "workflows" / "crew-image-build.yml"
 
 #: A repository with no account id and no real namespace, so the fixture cannot

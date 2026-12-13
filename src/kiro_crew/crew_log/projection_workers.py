@@ -21,7 +21,8 @@ the crew log already writes:
 * ``message/received`` (the first from the user is the task) and ``message/sent`` (the
   last line of the newest is what it last said);
 * ``work/recorded`` with ``actor: worker``: its own report, when it filed one;
-* ``session/closed`` and ``session/released``: it stopped, or its creator let it go;
+* ``session/closed`` and ``session/released``: it stopped, or its creator let it go (a
+  ``reset`` close between turns is a process recycle the session outlives, not a stop);
 * ``session/adopted`` naming another parent: another session took it over, so it reads
   ``released`` too.
 
@@ -195,6 +196,18 @@ def _last_line(value: Any) -> str:
     return ""
 
 
+def _open_line(text: str) -> str:
+    """The unfinished last line of *text*, which a later part of the same reply joins.
+
+    ``""`` when *text* ends its line. Kept as much as :func:`_clip` can still show of
+    it: collapsed, one character past the limit, and a space where it ended in one.
+    """
+    lines = text.splitlines()
+    line = lines[-1] if lines and text.endswith(lines[-1]) else ""
+    head = " ".join(line[: WORKERS_TEXT_LIMIT * 8].split())[: WORKERS_TEXT_LIMIT + 1]
+    return head + " " if head and line[-1].isspace() else head
+
+
 def _workers_start() -> dict[str, Any]:
     return {"slot": "", "rows": {}, "unit_slot": "", "omitted": 0, "dropped": {}}
 
@@ -324,10 +337,23 @@ def _worker_step(state: dict[str, Any], entry: Entry) -> None:
         # Not this worker's unit, or let go: what the slot does next is not the work
         # its creator gave it.
         return
+    if (
+        entry.type == "session/closed"
+        and _as_str(data.get("reason")) == "reset"
+        and state.get("turn_state") != STATE_RUNNING
+    ):
+        # ``SessionManager.reset`` between turns (``END_REASON_RESET``) recycles the
+        # process while the session goes on -- the idle sweep, a provider reload, a
+        # model switch: the worker did not stop, its tab is open and its next turn
+        # runs it again, so the row stays where its turns and reports put it, and the
+        # recycle is not activity of the worker's own.
+        return
     row["last_ms"] = max(_as_int(row["last_ms"]), entry.time)
     if entry.type == "turn/started":
         row["state"] = state["turn_state"] = STATE_RUNNING
         row["turns"] = _as_int(row["turns"]) + 1
+        # A turn run again reuses its turn and step numbers: its reply joins no earlier one.
+        row["said_step"] = 0
     elif entry.type == "turn/completed":
         stop = _as_str(data.get("stop_reason"))
         row["stop_reason"] = stop
@@ -346,8 +372,27 @@ def _worker_step(state: dict[str, Any], entry: Entry) -> None:
     elif entry.type == "message/sent":
         # Always the newest reply: one too long for a single entry carries ``chunks``
         # and no inline ``text``, and an older line kept in its place would read as
-        # what the worker said last.
-        row["last_said"] = _last_line(data.get("text"))
+        # what the worker said last. The parts of ONE model call (same turn, same step
+        # above 0) are its reply joined in order, as the ``outline`` fold's rule 2a
+        # joins them: at a tool call the runner logs the row without the run the stream
+        # redactor still holds (a URL, a path, a sha), then that run under the row's
+        # step. A call with any part stored as chunks stays "" for the whole call.
+        #
+        # The call and its unfinished line ride on the row, which ``_workers_render``
+        # reads by name: a new top-level key would make ``carried_state`` refuse every
+        # carried ``worker`` state written before it.
+        text = data.get("text")
+        turn, step = _as_int(data.get("turn")), _as_int(data.get("step"))
+        if step <= 0 or (turn, step) != (row.get("said_turn"), row.get("said_step")):
+            row.update(said_turn=turn, said_step=step, said_line="", said_unreadable=False)
+            row["last_said"] = ""
+        if row["said_unreadable"] or not isinstance(text, str) or not text:
+            row["said_unreadable"] = True
+            row["last_said"] = row["said_line"] = ""
+        else:
+            joined = row["said_line"] + text
+            row["last_said"] = _last_line(joined) or row["last_said"]
+            row["said_line"] = _open_line(joined)
     elif entry.type == "work/recorded":
         if _as_str(data.get("actor")) != "worker" or _as_str(data.get("by")) != own:
             return

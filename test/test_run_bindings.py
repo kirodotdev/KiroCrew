@@ -122,6 +122,31 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "(self, info: 'SubagentInfo', what: 'str', writer: \"'asyncio.Future[Any]'\") -> 'None'",
         "run_records",
     ),
+    "_write_tombstone_off_loop_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', cause: 'str', *, leaked_process: 'bool' = False) -> 'None'",
+        "run_records",
+    ),
+    "_tombstone_landed_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo', writer: 'Any') -> 'None'",
+        "run_records",
+    ),
+    "_write_record_in_order_impl": (
+        "coroutine",
+        "(self, infos: \"'Iterable[SubagentInfo]'\", write: \"'Callable[..., Any]'\", /, *args: 'Any', **fields: 'Any') -> 'Any'",
+        "run_records",
+    ),
+    "_await_record_writer_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo') -> 'None'",
+        "run_records",
+    ),
+    "_await_spawn_record_impl": (
+        "coroutine",
+        "(self, info: 'SubagentInfo') -> 'None'",
+        "run_records",
+    ),
     "_cap_unclaimed_result_impl": (
         "coroutine",
         "(self, info: 'SubagentInfo') -> 'None'",
@@ -152,7 +177,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     ),
     "_record_reap_ending_impl": (
         "function",
-        "(self, info: 'SubagentInfo', unfinished: 'str') -> 'None'",
+        "(self, info: 'SubagentInfo', unfinished: 'str') -> \"'asyncio.Future[Any] | None'\"",
         "run_lifecycle",
     ),
     "_leave_for_next_start_impl": (
@@ -830,13 +855,15 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
 
 
 def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/`` and the builtin apps' test modules and conftests."""
+    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
+    and the crew image."""
     files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    builtins_root = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-    for path in sorted(builtins_root.rglob("*.py")):
-        rel = path.relative_to(builtins_root).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            files.append(path)
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
+        for path in sorted(tree_root.rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                files.append(path)
     return files
 
 

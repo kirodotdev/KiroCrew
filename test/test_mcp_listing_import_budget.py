@@ -226,14 +226,43 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``kiro_crew.lesson_tiers``, which ``validation_parts.input_bounds`` reads so a relayed list
 #: loads none of the lesson-validation chain. ``lesson_validation`` imports the leaf, so the
 #: module count rose by that one file and nothing new loads. The other servers had room.
+#: Raised by 1 for ``mcp-core`` (526 to 527): ``ComputerUseConfig`` and its parse live in
+#: the new owner ``kiro_crew.config.sections_computer_use`` instead of
+#: ``config.integration_sections``, which the config facade imports with the other
+#: sections; the module count rose by that one file and nothing new loads. The other
+#: servers had room.
+#: Raised by 1 for ``mcp-core`` (527 to 528): the ssh floor's nested readings take their
+#: words as written from the new owner ``security.argv_floor_ssh_written``
+#: (``security.argv_floor_ssh`` sits at the line-cap target), which the facade imports with
+#: the rest of its owners; the module count rose by that one file and nothing new loads. The
+#: other servers had room.
+#: Raised by 1 for ``mcp-core`` (528 to 529): ``kiro_crew.apps.manifest_guide_targets``, the
+#: owner of the manifest's ``contributes.guideTargets`` block, which ``manifest_contributes``
+#: imports beside the other block owners; it imports nothing of the package.
+#: Raised by 1 for ``mcp-core`` (529 to 530): the Python inert-body classifier the heredoc
+#: data view asks lives in the new owner ``security.argv_floor_self_python``
+#: (``security.argv_floor_self`` sits at the line cap), which ``argv_floor_self`` imports;
+#: the module count rose by that one file, which imports only ``ast``. The other servers had
+#: room.
+#: Raised by 1 for ``mcp-core`` (530 to 531): the per-verb CLI subcommand floor predicates
+#: live in the new owner ``security.argv_floor_self_subcommand`` (``security.argv_floor_self``
+#: sits at the line cap), which the facade imports with the rest of its owners; the module
+#: count rose by that one file and nothing new loads. ``mcp-dashboard`` loads the same
+#: facade and had no room left, so it rose by the same one file (384 to 385). The other
+#: servers had room.
+#: Raised by 1 for ``mcp-core`` (531 to 532) and ``mcp-dashboard`` (385 to 386): the
+#: credential plan's NFKC and joined readings live in the new owner
+#: ``security.redaction_structured.readings``, which ``redaction_structured.compat`` imports;
+#: the module count rose by that one file, which imports only ``string``, ``unicodedata`` and
+#: ``kiro_crew.default_ignorable``. The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 526,
+    "mcp-core": 532,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,
     "mcp-work": 382,
     "mcp-panel": 457,
-    "mcp-dashboard": 384,
+    "mcp-dashboard": 386,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

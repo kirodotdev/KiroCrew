@@ -185,8 +185,35 @@ def _bar(start: float, end: float, t0: float, total: float, fill: str) -> str:
     return " " * first + fill * (last - first) + " " * (_BAR_WIDTH - last)
 
 
+def _one_per_id(spans: list[Span]) -> list[Span]:
+    """*spans* with one span per id: ids are derived, so a run that starts again writes
+    the same id twice. The copy that started first stands for it."""
+    first: dict[str, Span] = {}
+    for s in spans:
+        kept = first.get(s.span_id)
+        if kept is None or (s.start, s.end) < (kept.start, kept.end):
+            first[s.span_id] = s
+    return list(first.values())
+
+
+class _SpanRow(NamedTuple):
+    """A span waiting to be drawn, at its tree depth."""
+
+    span: Span
+    depth: int
+
+
+class _GapRow(NamedTuple):
+    """An idle stretch between a span's children, drawn as a ``gap`` row."""
+
+    depth: int
+    start: float
+    end: float
+
+
 def render(spans: list[Span]) -> list[str]:
     """The waterfall of one trace's *spans*, one string per row."""
+    spans = _one_per_id(spans)
     by_id = {s.span_id for s in spans}
     kids: dict[str, list[Span]] = {}
     for s in sorted(spans, key=lambda s: (s.start, s.end)):
@@ -196,20 +223,19 @@ def render(spans: list[Span]) -> list[str]:
     gap_min = max(0.001, total * 0.02)
     stamp = datetime.fromtimestamp(t0, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     rows = [f"trace {spans[0].trace_id}  {len(spans)} spans  {_duration(total)}  {stamp}"]
-    # Explicit stack: a span is (Span, depth); a gap is (None, depth, start, end).
-    stack: list[tuple[Any, ...]] = [(s, 0) for s in reversed(kids.get("", []))]
+    stack: list[_SpanRow | _GapRow] = [_SpanRow(s, 0) for s in reversed(kids.get("", []))]
     drawn = 0
     while stack and len(rows) <= MAX_ROWS:
         item = stack.pop()
-        pad = "  " * min(item[1], MAX_DEPTH)
-        if item[0] is None:
-            _, _, start, end = item
+        pad = "  " * min(item.depth, MAX_DEPTH)
+        if isinstance(item, _GapRow):
+            start, end = item.start, item.end
             label = f"{pad}· gap {_duration(end - start)}"
             rows.append(
                 f"{label:<{_NAME_WIDTH}} {_duration(start - t0):>7}  {_bar(start, end, t0, total, '.')}"
             )
             continue
-        span = item[0]
+        span = item.span
         drawn += 1
         label = safe_terminal_line(f"{pad}{span.name}")[:_NAME_WIDTH]
         tail = f"  ! {safe_terminal_line(span.error)}" if span.error else ""
@@ -217,15 +243,15 @@ def render(spans: list[Span]) -> list[str]:
             f"{label:<{_NAME_WIDTH}} {_duration(span.start - t0):>7} {_duration(span.end - span.start):>7}  "
             f"{_bar(span.start, span.end, t0, total, '#')}{tail}"
         )
-        pending: list[tuple[Any, ...]] = []
+        pending: list[_SpanRow | _GapRow] = []
         reach = span.start
         for child in kids.get(span.span_id, []):
             if child.start - reach >= gap_min:
-                pending.append((None, item[1] + 1, reach, child.start))
-            pending.append((child, item[1] + 1))
+                pending.append(_GapRow(item.depth + 1, reach, child.start))
+            pending.append(_SpanRow(child, item.depth + 1))
             reach = max(reach, child.end)
         if kids.get(span.span_id) and span.end - reach >= gap_min:
-            pending.append((None, item[1] + 1, reach, span.end))
+            pending.append(_GapRow(item.depth + 1, reach, span.end))
         stack.extend(reversed(pending))
     if stack:
         rows.append(f"... {len(spans) - drawn} more spans not shown")

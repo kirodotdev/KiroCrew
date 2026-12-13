@@ -315,7 +315,9 @@ async def on_interaction(self: DiscordDispatcher, itx: "DiscordInteraction") -> 
         body = data[2:]
         head, _, flag = body.rpartition(":")
         rid, _, nonce = head.rpartition(":")
-        approved = flag == "1"
+        # Only the owner approves a tool; anyone else's press is a Deny. In a
+        # shared thread the owner's own prompt is visible to every member.
+        approved = flag == "1" and self._is_owner(itx.user_id)
         key = DiscordApprovalDecider.key(
             self._inbound_session_key(itx.user_id, itx.channel_id, thread_id),
             rid,

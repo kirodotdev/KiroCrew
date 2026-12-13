@@ -1311,7 +1311,10 @@ def test_every_tombstone_cause_has_a_terminal_state() -> None:
                     and getattr(node.args[0], "id", "") == "write_tombstone"
                 ):
                     name = "write_tombstone"
-                if name == "_write_tombstone" and len(node.args) >= 2:
+                if (
+                    name in ("_write_tombstone", "_write_tombstone_off_loop")
+                    and len(node.args) >= 2
+                ):
                     causes |= _strings(node.args[1])
                 elif name in ("write_tombstone", "_force_reap", "force_reap"):
                     for kw in node.keywords:

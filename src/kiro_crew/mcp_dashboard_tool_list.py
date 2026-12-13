@@ -1304,6 +1304,16 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                     **_TRIGGER_SKILLS_PROPERTY,
                     "description": "As session_create takes it.",
                 },
+                "guidance": {
+                    "type": "string",
+                    "description": (
+                        "A worker guidance name this chat allows (your turn lists "
+                        "them), for agent=kirocrew-worker with agent_kind omitted or "
+                        "template only: the worker gets that file's text after its prompt. "
+                        "Omitted: the chat's default guidance, if any. Any other "
+                        "name is refused and nothing is created."
+                    ),
+                },
             },
             "required": ["title", "acceptance", "agent", "seed"],
         },
@@ -1742,8 +1752,10 @@ def _list_tools() -> list[dict[str, Any]]:
     ``crew_list`` tool, advertised only while ``work_ledger.remote_dispatch`` is
     on, and ``backend`` on
     ``session_create`` / ``work_dispatch``, only while the ``session_harness``
-    feature preview is on.
+    feature preview is on, and ``guidance`` on ``work_dispatch``, only while the
+    ``conductor_worker_guidance`` preview is on.
     """
+    from kiro_crew import worker_guidance
     from kiro_crew.remote_dispatch import remote_dispatch_enabled
     from kiro_crew.session_harness_preview import session_harness_enabled, with_backend_schema
 
@@ -1751,7 +1763,8 @@ def _list_tools() -> list[dict[str, Any]]:
     tools = with_crew_list(
         with_crew_schema(with_titles(SERVER_NAME, _tool_definitions()), crew), crew
     )
-    return with_backend_schema(tools, session_harness_enabled())
+    tools = with_backend_schema(tools, session_harness_enabled())
+    return worker_guidance.with_guidance_schema(tools, worker_guidance.enabled())
 
 
 def _redeem_pickup() -> None:

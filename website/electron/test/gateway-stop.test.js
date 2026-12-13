@@ -114,7 +114,9 @@ test("postShutdown says user_stop only for a stop the user chose", async () => {
     const backendUrl = `http://127.0.0.1:${port}`;
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, userStop: true }), true);
     assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home }), true);
-    assert.deepStrictEqual(bodies, ['{"user_stop":true}', ""]);
+    // A stop before the app's own relaunch says so, so the chats it cuts resume.
+    assert.strictEqual(await postShutdown({ backendUrl, kirocrewHome: home, restart: true }), true);
+    assert.deepStrictEqual(bodies, ['{"user_stop":true}', "", '{"restart":true}']);
   } finally { server.close(); fs.rmSync(home, { recursive: true, force: true }); }
 });
 

@@ -3,7 +3,7 @@
 import type { UiGuidePlan } from './types'
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:6e535763f73192084c6009753cd6a3965bd73ec286a79d40308c01d3012c3b73"
+export const GUIDE_BUILD_DIGEST = "sha256:46306c01c70d8f5288a9a16ca1d0250a84a6894fe0a0e7404d94d7f38ce2b9f7"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -54,6 +54,7 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "chat.side-panel-open",
   "chat.side-panel.add",
   "chat.side-panel.browser",
+  "chat.side-panel.context",
   "chat.start-new-chat",
   "composer.add-menu",
   "composer.add-menu.reference-file",
@@ -108,6 +109,8 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "members.switcher.unread-more",
   "memory.audit-tab",
   "memory.more-actions",
+  "memory.settings-tab",
+  "memory.summarize-now",
   "memory.test-recall",
   "notifications.clear-all",
   "notifications.detail.mark-unread",
@@ -320,6 +323,10 @@ export const GUIDE_REVEAL_SCOPES = {
   "tab:agents.section-model": {
     "kind": "tab",
     "revealer": "agents.section-model"
+  },
+  "tab:memory.settings-tab": {
+    "kind": "tab",
+    "revealer": "memory.settings-tab"
   }
 } as const
 
@@ -1092,6 +1099,58 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
             "id": "mobile:chat.side-panel.browser",
             "location": "chat.side-panel.browser",
             "label_key": "pages.chat.sidePanel.menu_browser"
+          }
+        ]
+      }
+    ]
+  },
+  "chat.side-panel.context": {
+    "version": 2,
+    "label_key": "pages.chat.sidePanel.menu_context",
+    "placements": [
+      {
+        "id": "desktop",
+        "route": "/chat",
+        "viewport": "desktop",
+        "steps": [
+          {
+            "id": "desktop:chat.side-panel-open",
+            "location": "chat.side-panel-open",
+            "label_key": "pages.chatPage.open_activity_panel",
+            "when": "side_panel_closed",
+            "scope": "chat.side-panel",
+            "requires": [
+              "full_dashboard"
+            ]
+          },
+          {
+            "id": "desktop:chat.side-panel.add",
+            "location": "chat.side-panel.add",
+            "label_key": "pages.chat.sidePanel.open_side_panel_tab",
+            "scope": "menu:chat.side-panel.add"
+          },
+          {
+            "id": "desktop:chat.side-panel.context",
+            "location": "chat.side-panel.context",
+            "label_key": "pages.chat.sidePanel.menu_context"
+          }
+        ]
+      },
+      {
+        "id": "mobile",
+        "route": "/chat",
+        "viewport": "mobile",
+        "steps": [
+          {
+            "id": "mobile:chat.side-panel.add",
+            "location": "chat.side-panel.add",
+            "label_key": "pages.chat.sidePanel.open_side_panel_tab",
+            "scope": "menu:chat.side-panel.add"
+          },
+          {
+            "id": "mobile:chat.side-panel.context",
+            "location": "chat.side-panel.context",
+            "label_key": "pages.chat.sidePanel.menu_context"
           }
         ]
       }
@@ -2564,6 +2623,46 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
       }
     ]
   },
+  "memory.settings-tab": {
+    "version": 2,
+    "label_key": "memoryPage.tab_settings",
+    "placements": [
+      {
+        "id": "any",
+        "route": "/settings/memory?store=default",
+        "steps": [
+          {
+            "id": "any:memory.settings-tab",
+            "location": "memory.settings-tab",
+            "label_key": "memoryPage.tab_settings"
+          }
+        ]
+      }
+    ]
+  },
+  "memory.summarize-now": {
+    "version": 2,
+    "label_key": "pages.overview.memoryTab.summarize_now",
+    "placements": [
+      {
+        "id": "any",
+        "route": "/settings/memory?store=default",
+        "steps": [
+          {
+            "id": "any:memory.settings-tab",
+            "location": "memory.settings-tab",
+            "label_key": "memoryPage.tab_settings",
+            "scope": "tab:memory.settings-tab"
+          },
+          {
+            "id": "any:memory.summarize-now",
+            "location": "memory.summarize-now",
+            "label_key": "pages.overview.memoryTab.summarize_now"
+          }
+        ]
+      }
+    ]
+  },
   "memory.test-recall": {
     "version": 2,
     "label_key": "memoryPage.test_recall",
@@ -3390,7 +3489,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
   },
   "sessions.row-menu.rename": {
     "version": 2,
-    "label_key": "components.sessionActionsMenu.rename",
+    "label_key": "components.sessionActionsMenu.title_menu",
     "placements": [
       {
         "id": "desktop",
@@ -3428,7 +3527,7 @@ export const GUIDE_PLANS: Readonly<Record<string, UiGuidePlan>> = {
           {
             "id": "desktop:sessions.row-menu.rename",
             "location": "sessions.row-menu.rename",
-            "label_key": "components.sessionActionsMenu.rename"
+            "label_key": "components.sessionActionsMenu.title_menu"
           }
         ]
       }

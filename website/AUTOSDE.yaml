@@ -434,6 +434,70 @@ custom-rules:
       </div>
       ```
 
+  - id: ui-copy-shows-not-describes
+    blocking: true
+    file-patterns:
+      - "src/**/*.tsx"
+      - "src/i18n/locales/en.json"
+      - "src/i18n/locales/en.manual.json"
+    rule: |
+      A line of UI copy the diff ADDS or CHANGES stays on the screen only if a
+      user would make a real mistake without it. The label and the control
+      carry the meaning, with their state, the heading and the placement.
+
+      Why: agent-written screens explain themselves. They add a subtitle under
+      each heading, a paragraph under each toggle and a status line that
+      repeats the control. A reader has to read past that prose before they
+      can act. The full list of questions is
+      website/docs/frontend-conventions.md, "UI copy: show, don't describe".
+
+      Do NOT flag, and do not ask to hide, what must stay visible:
+      - An error and the step that fixes it. It renders through `ErrorNotice`
+        and is outside this rule.
+      - Each consequence the user must know before acting: a cost, data that
+        leaves the machine, a required restart, an action that cannot be
+        undone.
+      - A lock the user cannot change, with who controls it.
+      - Copy that a recorded decision in docs/decisions/ pins.
+
+      Flag each of these, quoting the string:
+      - A subtitle under a tab, page or section heading that restates its name
+        or lists the controls below it.
+      - A `description` that says what the control is or does. Make the label
+        say it, or move it to `hint` (an `InfoTip`).
+      - A line that repeats a state the control already shows to every reader.
+      - A line about internals, unless it says data leaves the machine: where
+        a value is stored, what syncs, what runs in the background, a config
+        key, a process name.
+      - A sentence that tells the user where to go to turn something on, when
+        the button or link could sit there instead.
+      - More than one visible sentence of optional detail on one row.
+
+      Block only on the patterns above. Other added copy is at most a Notes
+      bullet.
+
+      Applies to what the diff ADDS or CHANGES. Copy that is already on the
+      base branch is grandfathered, also when it is only moved or re-keyed with
+      the same English text, but an edit to its text must meet this rule.
+      The fix is to delete the line, make the label say it, or move it to
+      `hint`. Never fix a finding by hiding a must-stay-visible line.
+
+      Bad:
+      ```tsx
+      <SettingsToggle
+        label={t('...auto_update')}
+        description={t('...auto_update_desc')} // "Checks for a new version in the background and installs it. You can turn this off at any time."
+      />
+      ```
+
+      Good:
+      ```tsx
+      <SettingsToggle
+        label={t('...auto_update')}
+        hint={t('...auto_update_hint')} // "Installs a new version overnight."
+      />
+      ```
+
   - id: use-react-query
     blocking: false
     file-patterns:

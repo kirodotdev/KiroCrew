@@ -15,13 +15,14 @@ from __future__ import annotations
 import ctypes
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
-from typing import Any, Iterator, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterator, Sequence
 
-from kiro_crew.computer_use.types import ComputerUseUnsupported
+from kiro_crew.computer_use.types import ComputerUseError, ComputerUseUnsupported
 from kiro_crew.computer_use.windows_ffi_com import (
     E_ACCESSDENIED,
     S_OK,
+    UIA_E_TIMEOUT,
     VARIANT,
     VT_ARRAY_R8,
     VT_BOOL,
@@ -47,6 +48,7 @@ from kiro_crew.computer_use.windows_ffi_com import (
     UIA_IsExpandCollapsePatternAvailablePropertyId,
     UIA_IsInvokePatternAvailablePropertyId,
     UIA_IsPasswordPropertyId,
+    UIA_IsScrollPatternAvailablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId,
     UIA_IsTogglePatternAvailablePropertyId,
     UIA_LegacyIAccessiblePatternId,
@@ -60,12 +62,39 @@ from kiro_crew.computer_use.windows_ffi_com import (
     UIA_ValuePatternId,
     UIA_ValueValuePropertyId,
     _libraries,
-    automation,
+    held_automation,
     logger,
     release,
     release_all,
     vcall,
 )
+
+# ── Timeouts ──
+
+
+class UiaTimedOut(ComputerUseError):
+    """A read into a provider got no answer before the client's timeout.
+
+    Only a client with the timeouts (:func:`windows_ffi_com.automation`) returns
+    ``UIA_E_TIMEOUT``, so on the ``CUIAutomation`` client nothing raises this.
+
+    Raised by the reads an action or a walk makes BEFORE it sends anything: resolving
+    the window, a cache refresh, a live property, a pattern lookup, a point click's hit
+    test and its climb, and the read-only, enabled and scroll-position pre-reads. The
+    caller refuses the call as not responding, because nothing was sent. The one read
+    after an action that can raise it, a scroll's position read after its pages, is
+    caught by the scroll, which reports that the app stopped answering. An action's own
+    HRESULT is never raised: an action that times out may have landed, so its
+    ``UIA_E_TIMEOUT`` is returned like any other verdict.
+    """
+
+
+def _answered(hr: int, what: str) -> int:
+    """*hr*, unless it is :data:`UIA_E_TIMEOUT`, which raises :class:`UiaTimedOut`."""
+    if hr == UIA_E_TIMEOUT:
+        raise UiaTimedOut(f"{what} got no answer within the UI Automation timeout")
+    return hr
+
 
 # ── VARIANT / BSTR ──
 
@@ -178,6 +207,8 @@ def prop_value_ex(elem: Any, prop_id: int) -> "tuple[int, int, Any]":
     unsupported boolean is indistinguishable from ``False``. Only this form can
     tell them apart, by returning the reserved not-supported sentinel — which is
     why the secure decision uses it.
+
+    Raises :class:`UiaTimedOut` when the provider does not answer in time.
     """
     with _variant() as var:
         hr = int(
@@ -185,6 +216,7 @@ def prop_value_ex(elem: Any, prop_id: int) -> "tuple[int, int, Any]":
                 elem, prop_id, True, ctypes.byref(var)
             )
         )
+        _answered(hr, "a property read")
         return hr, int(var.vt), (variant_value(var) if hr == S_OK else None)
 
 
@@ -214,9 +246,15 @@ def is_secure_element(elem: Any) -> bool:
     ``-webkit-text-security`` input and a ``contenteditable`` div both report
     plain while exposing their contents, so the content-based redaction
     downstream stays mandatory.
+
+    A read that times out raises :class:`UiaTimedOut` rather than answering: the
+    caller refuses the whole call as not responding, which sends nothing and so is
+    at least as closed as "secure".
     """
     try:
         hr, vt, value = prop_value_ex(elem, UIA_IsPasswordPropertyId)
+    except UiaTimedOut:
+        raise
     except Exception:
         logger.debug("secure-flag read raised; treating as secure", exc_info=True)
         return True
@@ -240,6 +278,10 @@ def pattern(elem: Any, pattern_id: int) -> "Any | None":
     expected answer — it is what makes the action ladder a ladder — so an
     unsupported pattern is not an error and is not logged as one. The caller owns
     the returned reference and must :func:`release` it.
+
+    A lookup that times out raises :class:`UiaTimedOut` instead. Read as
+    "unsupported" it would send the ladder on to a different gesture on a provider
+    that never said it lacks this one.
     """
     out = ctypes.c_void_p()
     try:
@@ -251,6 +293,7 @@ def pattern(elem: Any, pattern_id: int) -> "Any | None":
     except Exception:
         logger.debug("GetCurrentPattern(%d) raised", pattern_id, exc_info=True)
         return None
+    _answered(hr, "a pattern lookup")
     if hr != S_OK or not out:
         return None
     return out
@@ -264,24 +307,22 @@ def pattern_action(elem: Any, pattern_id: int, iface: str, method: str) -> "int 
     two must not collapse: a failed invoke that looked unsupported would fall
     through and perform a DIFFERENT gesture than the one the caller asked for.
 
-    **There is NO duration bound on this call, and unlike macOS that is a platform
-    limit rather than an omission.** ``macos_ffi`` caps every AX call at
-    ``AX_MESSAGING_TIMEOUT_SECS`` because ctypes releases the GIL for the duration of a
-    C call, so an unresponsive target parks the calling worker thread with no
-    interruption path — not even a signal handler runs. The same hazard applies here: a
-    provider that pumps a modal inside ``Invoke`` retires one pooled worker until that
-    dialog closes. UIA's equivalent knob lives on ``IUIAutomation2``
-    (``put_TransactionTimeout``), and it is not reachable from this client: measured on
-    Windows 11, ``QueryInterface`` for ``IUIAutomation2`` returns ``E_NOINTERFACE`` from
-    both ``CLSID_CUIAutomation`` and ``CLSID_CUIAutomation8`` — while the same
-    ``CUIAutomation8`` returns plain ``IUIAutomation`` with ``S_OK``, so the class
-    exists and only the derived interface is absent.
+    **The call is bounded by the client's transaction timeout, where the system's
+    client supports it.** ctypes releases the GIL for the duration of a C call, so an
+    unresponsive target parks the calling worker with no interruption path. There the
+    client (``windows_ffi_com.automation``) is ``CUIAutomation8`` asked for
+    ``IUIAutomation2`` with ``put_TransactionTimeout`` set, so a provider that stops
+    answering returns ``UIA_E_TIMEOUT`` after ``UIA_TRANSACTION_TIMEOUT_MS``; on the
+    fallback ``CUIAutomation`` client it holds the worker until it answers. Whether the
+    timeout also ends an ``Invoke`` whose provider pumps a modal inside it has not been
+    measured; such a call would hold its worker until the dialog closed. The HRESULT
+    is returned like any other, never raised: the provider may have performed the
+    action before it stopped answering, so the driver reports the call as done and
+    unconfirmed rather than refused.
 
-    What contains it instead: the executor is bounded and every verb is one call, so a
-    wedged provider costs a worker rather than the loop, and the gateway keeps serving.
-    Do NOT paper over this with a watchdog thread that abandons the call — an abandoned
-    COM call still holds its apartment, so the thread never returns and the "timeout"
-    would only hide the leak.
+    Do NOT add a watchdog thread that abandons the call: an abandoned COM call still
+    holds its apartment, so the thread never returns and the "timeout" would only hide
+    the leak.
     """
     pat = pattern(elem, pattern_id)
     if pat is None:
@@ -351,6 +392,7 @@ def set_element_value(elem: Any, value: str) -> "int | None":
                 pat, ctypes.byref(read_only)
             )
         )
+        _answered(hr, "the read-only check")
         if hr == S_OK and read_only.value:
             return E_ACCESSDENIED
         # A REAL BSTR, allocated by the OS. ``SetValue`` takes a length-prefixed
@@ -384,6 +426,7 @@ def expand_collapse_state(elem: Any) -> "int | None":
                 "get_CurrentExpandCollapseState",
             )(pat, ctypes.byref(out))
         )
+        _answered(hr, "the expand state read")
         return int(out.value) if hr == S_OK else None
     finally:
         release(pat)
@@ -427,9 +470,45 @@ def scroll_element(elem: Any, *, horizontal: int, vertical: int) -> "int | None"
             wanted = "get_CurrentHorizontalScrollPercent"
         percent = ctypes.c_double()
         hr = int(vcall(pat, "IUIAutomationScrollPattern", wanted)(pat, ctypes.byref(percent)))
+        _answered(hr, "the scroll position read")
         if hr == S_OK and percent.value == UIA_ScrollPatternNoScroll:
             return E_ACCESSDENIED
         return int(vcall(pat, "IUIAutomationScrollPattern", "Scroll")(pat, horizontal, vertical))
+    finally:
+        release(pat)
+
+
+def scroll_percent(elem: Any, *, horizontal: bool) -> "tuple[int, float] | None":
+    """``ScrollPattern``'s current percent on one axis, as ``(HRESULT, percent)``.
+
+    ``None`` when *elem* answers that it implements no ``ScrollPattern`` (``S_OK`` with
+    no pattern). A pattern fetch that FAILS is a failed read, ``(HRESULT,
+    UIA_ScrollPatternNoScroll)``, not "no pattern" as :func:`pattern` reports it: an
+    element torn down or timing out says nothing about whether it scrolls, and the
+    caller must not pass over a scroller it could not read. The percent is 0 to 100,
+    or :data:`UIA_ScrollPatternNoScroll` for an axis that does not scroll, and means
+    something only when the HRESULT is ``S_OK``. A read, so it changes nothing. Either
+    call timing out raises :class:`UiaTimedOut`.
+    """
+    pat = ctypes.c_void_p()
+    hr = int(
+        vcall(elem, "IUIAutomationElement", "GetCurrentPattern")(
+            elem, UIA_ScrollPatternId, ctypes.byref(pat)
+        )
+    )
+    _answered(hr, "the scroll pattern lookup")
+    if hr != S_OK:
+        return hr, UIA_ScrollPatternNoScroll
+    if not pat:
+        return None
+    try:
+        wanted = "get_CurrentVerticalScrollPercent"
+        if horizontal:
+            wanted = "get_CurrentHorizontalScrollPercent"
+        percent = ctypes.c_double()
+        hr = int(vcall(pat, "IUIAutomationScrollPattern", wanted)(pat, ctypes.byref(percent)))
+        _answered(hr, "the scroll position read")
+        return hr, float(percent.value)
     finally:
         release(pat)
 
@@ -447,6 +526,10 @@ def element_has_focus(elem: Any) -> bool:
     this element has focus", which is not "it does". ``SendInput`` follows whatever
     holds focus, so a wrong answer here delivers keystrokes to a control the policy
     check never inspected.
+
+    A read that times out answers False too, and is not raised: this read follows the
+    ``SetFocus`` request, which may already have moved focus, so the caller must
+    report that rather than a refusal that says nothing was sent.
     """
     try:
         hr, vt, value = prop_value_ex(elem, UIA_HasKeyboardFocusPropertyId)
@@ -476,15 +559,21 @@ def element_from_hwnd(hwnd: int) -> Any:
     The handle crosses as ``c_void_p``: a bare Python int is marshalled as a
     32-bit C int and truncated. A NULL or failed result is a hard error rather
     than a fallback to the desktop root — a desktop-scoped element would walk
-    every application's tree while looking like it worked.
+    every application's tree while looking like it worked. Where the client has the
+    timeouts (:func:`windows_ffi_com.automation`), a window that does not answer ends
+    the call at the connection timeout: ``UIA_E_TIMEOUT`` raises :class:`UiaTimedOut`,
+    and any other failure (``HRESULT_FROM_WIN32(ERROR_TIMEOUT)`` was also measured)
+    raises :class:`ComputerUseUnsupported`. On the ``CUIAutomation`` client the call
+    waits until the window answers.
     """
-    auto = automation()
     out = ctypes.c_void_p()
-    hr = int(
-        vcall(auto, "IUIAutomation", "ElementFromHandle")(
-            auto, ctypes.c_void_p(int(hwnd)), ctypes.byref(out)
+    with held_automation() as auto:
+        hr = int(
+            vcall(auto, "IUIAutomation", "ElementFromHandle")(
+                auto, ctypes.c_void_p(int(hwnd)), ctypes.byref(out)
+            )
         )
-    )
+    _answered(hr, f"window 0x{int(hwnd):X}")
     if hr != S_OK or not out:
         raise ComputerUseUnsupported(
             f"could not resolve window 0x{int(hwnd):X} (0x{hr & 0xFFFFFFFF:08X})"
@@ -526,6 +615,7 @@ CACHED_WALK_PROPERTIES: tuple[int, ...] = (
     UIA_IsTogglePatternAvailablePropertyId,
     UIA_IsSelectionItemPatternAvailablePropertyId,
     UIA_IsExpandCollapsePatternAvailablePropertyId,
+    UIA_IsScrollPatternAvailablePropertyId,
 )
 
 
@@ -547,9 +637,9 @@ def create_cache_request(
     measured 4.4s against 0.75s cached for the identical 1294 nodes — and a
     mutating action walks the tree twice.
     """
-    auto = automation()
     out = ctypes.c_void_p()
-    hr = int(vcall(auto, "IUIAutomation", "CreateCacheRequest")(auto, ctypes.byref(out)))
+    with held_automation() as auto:
+        hr = int(vcall(auto, "IUIAutomation", "CreateCacheRequest")(auto, ctypes.byref(out)))
     if hr != S_OK or not out:
         raise ComputerUseUnsupported(f"CreateCacheRequest failed (0x{hr & 0xFFFFFFFF:08X})")
     # Every HRESULT here is checked, and a failure RAISES rather than returning a
@@ -613,6 +703,10 @@ class WalkResult:
     #: incomplete) so a diagnostic can tell "this provider is wedged" apart from "the
     #: model asked for a small budget".
     time_truncated: bool = False
+    #: Each element's parent, as its position in ``elements``, or ``None`` for a child
+    #: of the walk's root (which is not in ``elements``). Breadth-first, so a parent's
+    #: position is always below its child's.
+    parents: "list[int | None]" = field(default_factory=list)
 
 
 def walk_bounded(
@@ -622,6 +716,7 @@ def walk_bounded(
     max_nodes: int,
     max_depth: int,
     max_children_per_node: int,
+    stop: "Callable[[Any], bool] | None" = None,
 ) -> WalkResult:
     """Breadth-first walk of *root*, stopping at the caller's budgets.
 
@@ -645,6 +740,19 @@ def walk_bounded(
     notice. Hitting it sets ``truncated``, because the tree really is incomplete and
     the screenshot gate must see that.
 
+    ``stop``, when given, is called on each element right after the walk appends it,
+    so it sees ``elements`` in order. A True answer ends the walk there: that element
+    stays the last one in ``elements``, the rest of its parent's children are
+    released, and ``truncated`` is set, because a stopped walk did not reach the whole
+    tree and nothing may read it as complete. The walk stays eager rather than
+    yielding as it goes, so both truncation flags are final when it returns. A
+    ``stop`` that raises, and a cache refresh that times out (:class:`UiaTimedOut`),
+    have every reference the walk holds released before the exception leaves, since
+    the caller never receives them.
+
+    ``parents`` is filled as children are read, so a caller can follow an element up
+    to the window through the walk's own references, with no extra call.
+
     Every returned reference is owned by the caller, who must
     :func:`release_all` both ``elements`` and any it adds. Parent handles fetched
     only to reach their children are released here.
@@ -652,6 +760,9 @@ def walk_bounded(
     result = WalkResult(elements=[], depths=[])
     scratch: list[Any] = []
     frontier: list[Any] = [root]
+    # Each frontier element's own position in ``elements``, recorded as its children's
+    # parent. The root is not in ``elements``.
+    frontier_at: "list[int | None]" = [None]
     depth = 0
     # ``monotonic``, never wall clock: a clock adjustment mid-walk must not
     # retroactively expire or extend the deadline.
@@ -670,7 +781,8 @@ def walk_bounded(
                     result.truncated = True
                 break
             next_frontier: list[Any] = []
-            for parent in frontier:
+            next_frontier_at: "list[int | None]" = []
+            for parent, parent_at in zip(frontier, frontier_at):
                 if len(result.elements) >= max_nodes:
                     result.truncated = True
                     break
@@ -702,11 +814,28 @@ def walk_bounded(
                         break
                     result.elements.append(child)
                     result.depths.append(depth + 1)
+                    result.parents.append(parent_at)
                     next_frontier.append(child)
+                    next_frontier_at.append(len(result.elements) - 1)
+                    if stop is None:
+                        continue
+                    try:
+                        halt = stop(child)
+                    except BaseException:
+                        # ``result.elements`` is released by the handler below.
+                        release_all(children[position + 1 :])
+                        raise
+                    if halt:
+                        release_all(children[position + 1 :])
+                        result.truncated = True
+                        return result
             if result.truncated and len(result.elements) >= max_nodes:
                 break
-            frontier = next_frontier
+            frontier, frontier_at = next_frontier, next_frontier_at
             depth += 1
+    except BaseException:
+        release_all(result.elements)
+        raise
     finally:
         release_all(scratch)
     return result
@@ -730,6 +859,10 @@ def _cached_children(
     reported "no children AND nothing cut off" would let a subtree that was never
     scanned pass the screenshot gate, so ``walk_bounded`` marks the walk truncated
     on it. The caller fails closed, matching the node/depth caps.
+
+    A refresh the provider does not answer in time raises :class:`UiaTimedOut`
+    rather than marking one subtree failed: every later refresh into the same window
+    would wait out the same timeout.
     """
     updated = ctypes.c_void_p()
     hr = int(
@@ -737,6 +870,7 @@ def _cached_children(
             parent, cache, ctypes.byref(updated)
         )
     )
+    _answered(hr, "a cache refresh")
     if hr != S_OK or not updated:
         return [], False, True
     scratch.append(updated)

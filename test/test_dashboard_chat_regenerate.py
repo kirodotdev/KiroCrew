@@ -964,7 +964,6 @@ class TestRegenerateWithAStoredPlaceholder:
         slot = state.get_or_create_slot("s1")
         slot.append("user", "hi")
         slot.append("assistant", "real reply A")
-        slot.append("nudge", "Patrol check: anything new?", "msg msg-nudge", meta={"nudge": {}})
         slot.append("assistant", PLACEHOLDER)
         slot.drain()
         captured: list[dict] = []

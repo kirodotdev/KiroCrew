@@ -1,19 +1,19 @@
 ---
 title: Decision models an edition adds
-status: draft
+status: implemented
 author: saisrinivas26
 created: 2026-12-04
-last-audited: 2026-12-04
-audited-at: c118aae124
+last-audited: 2026-12-08
+audited-at: e082b5db19
 doc-pr: 47484
-implementation-prs: []
+implementation-prs: [47485]
 tracking-issues: [47435]
 supersedes: []
 superseded-by: []
 ---
 # RFC: Decision models an edition adds
 
-- Status: draft. Nothing of it is on main. Answers [#47435](https://github.com/kirodotdev/KiroCrew/issues/47435); acceptance requested from a maintainer. A working branch exists and is the source of every number below.
+- Status: implemented. The document was approved by a maintainer (bolichen97) and merged on 2026-12-08, and the design is on main at `e082b5db19`: the `decision_models` platform slot with an empty default registry (`src/kiro_crew/decision_models.py`, `platform/context.py`), the `edition://<id>` address the pick writes (`dashboard/handlers/decisions_entries.py`), and the gate that reads the entry's provider on each decision (`decisions/provider.py`, `decisions/gate.py`). Answers [#47435](https://github.com/kirodotdev/KiroCrew/issues/47435). The numbers below were measured on the working branch before it merged.
 - Created: 2026-12-04
 
 ## Summary

@@ -16,6 +16,7 @@ import re
 import string
 import token
 import tokenize
+import unicodedata
 
 from .call_views import once_per_call
 from .shell_normalizer import (
@@ -30,6 +31,7 @@ from .shell_normalizer import (
     _shell_tokens,
     _stdin_program_text,
 )
+from .shell_normalizer_escapes import escape_views
 from .vocabulary import _SELF_NAME_RE
 
 # A cheap trigger, not a verdict. Include stdlib base64 aliases before the floor
@@ -102,7 +104,6 @@ _LOADER_ARG_DELIMITERS_RE = re.compile(
     r"""^\s*(?:[rbfu]{1,2})?(?:\"\"\"|'''|[\"'])|(?:\"\"\"|'''|[\"'])\s*$"""
 )
 _MINT_VERB_RE = re.compile(r"(?<![a-z0-9])(?:token|secret)(?![a-z0-9])")
-_PLAIN_LITERAL_RE = re.compile(r"""(["'])([^"'\\\n]*)\1""")
 #: A decoder's input after folding. Surrounding parentheses are accepted because
 #: a constant span excludes them: ``b64decode(('a' 'b'))`` folds to a literal
 #: still inside the call's own parens, and the group is balanced by the parse.
@@ -275,32 +276,70 @@ def _fold_inline_literals(payload: str) -> str:
     return b"".join(out).decode("utf-8", "replace")
 
 
+def _literal_value(source: str) -> str | None:
+    """The value of one string or bytes literal token, or ``None`` to leave it alone.
+
+    The token is a single literal, so evaluating it runs nothing. Any prefix but ``f``
+    is read as Python reads it (``b``, ``r``, ``u`` and their pairs, escapes, triple
+    quotes); bytes decode as latin-1, like :func:`_constant_text`. A value with a line
+    break or both quote characters stays as written, for the reason the AST fold gives.
+    """
+    if "f" in source[: len(source) - len(source.lstrip("rbfuRBFU"))].lower():
+        return None
+    try:
+        value = ast.literal_eval(source)
+    except (ValueError, SyntaxError, MemoryError, RecursionError):
+        return None
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    if not isinstance(value, str) or "\n" in value or "\r" in value:
+        return None
+    if '"' in value and "'" in value:
+        return None
+    # A lone surrogate (a ``\ud800`` escape) cannot be encoded: U+FFFD, as in the AST fold.
+    return value.encode("utf-8", "surrogatepass").decode("utf-8", "replace")
+
+
 def _fold_literals_lexically(payload: str) -> str:
-    """Join plain adjacent literals without touching nested string delimiters.
+    """Join adjacent literals without touching nested string delimiters.
 
     Only whitespace or a plus may join tokens. Joining each run in one operation
     avoids both repeated passes and quadratic concatenation of growing strings.
+    Every literal form the AST fold reads is read here too (prefixes, escapes), so a
+    payload that does not parse folds the same way as one that does. A piece that would
+    put both quote characters into one run starts a new run, so the run before it
+    still folds (``'kiro_' 'crew.cli' '"' "'"`` reads ``'kiro_crew.cli"' "'"``).
     """
     view = payload
     out: list[str] = []
     pieces: list[str] = []
+    run_quotes: set[str] = set()
     start = end = cursor = 0
-    quote = "'"
+
+    def flush() -> None:
+        text = "".join(pieces)
+        if (len(text) - len(text.rstrip("\\"))) % 2:
+            text += "\\"  # an odd trailing run would escape the closing quote
+        quote = "'" if "'" not in text else '"'
+        out.extend((view[cursor:start], f"{quote}{text}{quote}"))
+
     for item, left, right in _lex(view):
-        literal = _PLAIN_LITERAL_RE.fullmatch(item.string) if item.type == token.STRING else None
-        if literal is None:
+        value = _literal_value(item.string) if item.type == token.STRING else None
+        if value is None:
             continue
-        if pieces and view[end:left].strip() not in ("", "+"):
-            out.extend((view[cursor:start], quote, "".join(pieces), quote))
+        quotes = {q for q in "'\"" if q in value}
+        if pieces and (view[end:left].strip() not in ("", "+") or len(run_quotes | quotes) == 2):
+            flush()
             cursor = end
             pieces = []
+            run_quotes = set()
         if not pieces:
             start = left
-            quote = literal.group(1)
-        pieces.append(literal.group(2))
+        pieces.append(value)
+        run_quotes |= quotes
         end = right
     if pieces:
-        out.extend((view[cursor:start], quote, "".join(pieces), quote))
+        flush()
         cursor = end
     out.append(view[cursor:])
     return "".join(out)
@@ -724,6 +763,8 @@ def _decode_call_literal_sources(view: str) -> tuple[tuple[str, str], ...]:
             continue
         resolved[name] = (end + 1, text, source)
         decoded.append((source, text.lower()))
+        # The decoded program is source text too: read its escapes before lowercasing.
+        decoded.extend((source, view.lower()) for view in escape_views(text))
     return tuple(decoded)
 
 
@@ -846,14 +887,55 @@ def _inline_payload_reaches_cli(
     for source, decoded in decoded_literals:
         if source not in carried:
             continue
-        if _SELF_NAME_RE.search(decoded) and _MINT_VERB_RE.search(decoded):
-            return True
+        for text in {decoded, identifier_view(decoded)}:  # both already lowercase
+            if _SELF_NAME_RE.search(text) and _MINT_VERB_RE.search(text):
+                return True
         if _names_the_mint(decoded):
             return True
     return False
 
 
+def identifier_view(text: str) -> str:
+    """*text* with each character Python reads as an ASCII name character written as it.
+
+    CPython NFKC-normalizes identifiers before it binds or imports them (Language
+    Reference, "Lexical analysis", section "Identifiers and keywords": all identifiers
+    are converted into the normal form NFKC while parsing), so ``import \uff4biro_crew``
+    imports ``kiro_crew``. The name checks match ASCII text, so a mint is judged as
+    written AND through this view. Only a character whose NFKC form is one or more ASCII
+    letters, digits or underscores is replaced: quotes, backslashes and other shell
+    punctuation keep their written form, so the view has the shell structure the written
+    text has, and it is at most 4 times as long. A view only adds refusals, so every
+    ASCII text keeps its verdict (it is returned as is).
+    """
+    if text.isascii():
+        return text
+    seen: "dict[str, str]" = {}
+    out: list[str] = []
+    for ch in text:
+        if ch.isascii():
+            out.append(ch)
+            continue
+        folded = seen.get(ch)
+        if folded is None:
+            # lower() AFTER NFKC: the callers match lowercased text, and a character such as
+            # U+1D40A (mathematical bold K) has no lowercase of its own but folds to "K".
+            nfkc = unicodedata.normalize("NFKC", ch).lower()
+            ascii_name = nfkc.isascii() and all(c.isalnum() or c == "_" for c in nfkc)
+            folded = seen[ch] = nfkc if ascii_name else ch
+        out.append(folded)
+    return "".join(out)
+
+
 def _names_the_mint(view: str) -> bool:
+    """``_names_the_mint_as_written`` on *view* as written and as Python reads its names."""
+    if _names_the_mint_as_written(view):
+        return True
+    read = identifier_view(view)
+    return read != view and _names_the_mint_as_written(read)
+
+
+def _names_the_mint_as_written(view: str) -> bool:
     """Check each disjoint loader region without recursive descendant rescans.
 
     Recursive all-loader rescans grow exponentially with nesting. Keeping only

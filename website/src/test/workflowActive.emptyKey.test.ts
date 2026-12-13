@@ -9,7 +9,7 @@ import type { RootState } from '../store'
 import { selectSidebarWorkflowActive, selectSidebarWorkflowActiveKeys } from '../store/chatSlice'
 
 function stateWith(runs: Record<string, { run_id: string; status: string; sessionKey?: string; name?: string }>): RootState {
-  return { chat: { workflowRuns: runs } } as unknown as RootState
+  return { chat: { workflowRuns: runs }, dashboard: { slots: [] } } as unknown as RootState
 }
 
 describe('selectSidebarWorkflowActive', () => {

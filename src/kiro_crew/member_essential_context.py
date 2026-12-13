@@ -20,7 +20,7 @@ from kiro_crew.agent_discovery import (
     project_agent_files,
 )
 from kiro_crew.agent_sdk.drivers import acp as acp_driver
-from kiro_crew.config import KiroCrewConfig, config_dir
+from kiro_crew.config import KiroCrewConfig, config_dir, load_memo
 from kiro_crew.config.loader import workspace_dir_for
 from kiro_crew.config.paths import project_agents_dir
 from kiro_crew.file_uri import file_uri_path_text, is_windows_drive_uri
@@ -229,7 +229,7 @@ def _managed_root_table(*, refuse_unverifiable: bool = False) -> _RootTable:
     With *refuse_unverifiable*, a root the path screen cannot admit raises
     :class:`_ManagedEssentialSourceError` instead of keeping its lexical spelling.
     """
-    cfg = KiroCrewConfig.load()
+    cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     roots = [config_dir(), Path.home() / ".kiro/crew", Path.home() / ".kirocrew"]
     workspaces = [config_dir() / "workspace"]
     workspaces.extend(workspace_dir_for(name) for name in cfg.workspaces)
@@ -344,7 +344,7 @@ def member_context_identity(member: str, *, member_is_id: bool = True) -> tuple[
         return "", ""
     from kiro_crew.execution_context import member_config_for_id
 
-    cfg = KiroCrewConfig.load()
+    cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     member_id = member
     if not member_is_id:
         configured = cfg.agents.get(member)

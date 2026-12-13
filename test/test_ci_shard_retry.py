@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import coverage
 import pytest
 
 from kiro_crew.platform_compat_kill import stdlib_run_killing_tree_on_timeout
@@ -90,6 +91,14 @@ GROUPED_PARAMS = (
     "@pytest.mark.parametrize('p', ['a', 'a]@b'], ids=['a', 'a]@b'])\n"
     "def test_x(p):\n"
     "    assert p == 'a'\n"
+)
+# `first` runs only in the first session, `retried` only on test_flaky's retry.
+MEASURED = "def first():\n    return 1\n\n\ndef retried():\n    return 2\n"
+MEASURED_TESTS = (
+    "import mod\n"
+    + FLAKY
+    + "    assert mod.retried() == 2\n"
+    + "def test_fine():\n    assert mod.first() == 1\n"
 )
 # Fails in the first session and is not collected by the retry pass.
 ONLY_FIRST_SESSION = (
@@ -229,6 +238,22 @@ SCENARIOS: dict[str, tuple[dict[str, str], list[str], dict[str, str], bool]] = {
         {"test_a.py": FLAKY + PASSING},
         [],
         {"PYTEST_ADDOPTS": "--junit-xml report.xml"},
+        True,
+    ),
+    # Measured as a Linux shard measures: xdist, a coverage source, no report,
+    # and parallel data files, which pytest-cov erases when a run starts. Test
+    # contexts are added: the retry records them only with no distribution mode.
+    "coverage": (
+        {
+            ".coveragerc": "[run]\nparallel = true\n",
+            "mod.py": MEASURED,
+            "test_a.py": MEASURED_TESTS,
+        },
+        [
+            *("-p", "xdist", "-n", "2", "--dist", "loadgroup"),
+            *("-p", "pytest_cov", "--cov=.", "--cov-report=", "--cov-context=test"),
+        ],
+        {},
         True,
     ),
     # CHANGED is the list of paths the pull request changed.
@@ -1045,6 +1070,20 @@ def test_the_retry_pass_leaves_the_first_sessions_report_whole(runs: Runs, name:
     report = (root / "report.xml").read_text(encoding="utf-8")
     # The retry pass ran test_flaky alone: a report it rewrote would lack test_fine.
     assert 'name="test_fine"' in report and 'name="test_flaky"' in report
+
+
+def test_a_flaky_pass_adds_its_lines_to_the_sessions_coverage_data(runs: Runs) -> None:
+    done, record, root = runs["coverage"]
+    assert done.returncode == 0, done.stdout
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
+    data = coverage.CoverageData(str(root / ".coverage"))
+    data.read()
+    files = {Path(name).name: name for name in data.measured_files()}
+    contexts = data.contexts_by_lineno(files["mod.py"]) if "mod.py" in files else {}
+    # Line 2 ran in the first session only and line 6 on the retry only, which
+    # records its test's context as the session's xdist workers do.
+    assert {2, 6} <= set(contexts), contexts
+    assert "test_a.py::test_flaky|run" in contexts[6], contexts
 
 
 def test_printable_keeps_one_line_of_ascii_cut_to_the_limit() -> None:

@@ -49,6 +49,54 @@ _INJECTED_PREFIXES = (
     "[system]",
 )
 
+# The ``meta.steerState`` of a requeued steer whose own drained turn has since
+# written a fresh row with the same text (``STEER_STATE_SUPERSEDED`` in the
+# dashboard's chat delivery; spelled here because this module does not import the
+# dashboard, and a test pins the two together). The text ran as that turn, so
+# reading the old row too counts one message as two user turns.
+_STEER_STATE_SUPERSEDED = "superseded"
+
+
+def _hidden_superseded_steers(records: list[dict]) -> set[int]:
+    """Indexes of the superseded ``user`` steer rows whose successor is in *records*.
+
+    The chat's own rule (``supersededSuccessorIdx`` in the website's
+    ``groupDisplayItems.ts``): the row named by ``meta.supersededBy``, or a later
+    row with no ``mid``, that has the same role and text and is not a steer. A view
+    that cuts the successor off (a fork made above it) keeps the old row, the only
+    copy of the text there, so the summary reads it too.
+
+    One backward pass: *later* holds ``(text, mid)`` of each non-steer ``user`` row
+    below the current one, ``""`` standing for no ``mid``.
+    """
+    hidden: set[int] = set()
+    later: set[tuple[str, str]] = set()
+    for i in range(len(records) - 1, -1, -1):
+        rec = records[i]
+        if not isinstance(rec, dict) or rec.get("role") != "user":
+            continue
+        content = rec.get("content")
+        if not isinstance(content, str):
+            continue
+        meta = rec.get("meta")
+        meta = meta if isinstance(meta, dict) else {}
+        steer, mid = meta.get("steer"), meta.get("mid")
+        if not steer:
+            if not mid or isinstance(mid, str):
+                later.add((content, mid or ""))
+            continue
+        successor = meta.get("supersededBy")
+        if (
+            steer is True
+            and meta.get("steerState") == _STEER_STATE_SUPERSEDED
+            and isinstance(successor, str)
+            and successor
+            and ((content, successor) in later or (content, "") in later)
+        ):
+            hidden.add(i)
+    return hidden
+
+
 # A pasted stack trace or log dump under role "user" is not a goal either, but
 # it is only recognizable by shape. Cap user text so one paste cannot crowd out
 # the rest of the session; intent survives truncation, volume does not help.
@@ -119,17 +167,20 @@ def extract_turns(
 ) -> list[TranscriptTurn]:
     """Reduce raw transcript *records* to the rows a summarization pass reads.
 
-    Reads ``role``, ``content`` and ``ts`` only. Every other field -- notably the
-    ``meta`` blob on assistant rows, which can be most of a transcript's bytes --
-    is ignored rather than excerpted, because none of it reaches the model.
+    Reads ``role``, ``content`` and ``ts``; ``meta`` only to skip a whole row (a
+    warm task brief, or a superseded steer whose text also sits on the row of the
+    turn that ran it). Every other field -- notably the ``meta`` blob on assistant
+    rows, which can be most of a transcript's bytes -- is ignored rather than
+    excerpted, because none of it reaches the model.
     """
     turns: list[TranscriptTurn] = []
     user_count = 0
     last_user_text: str | None = None
     last_user_index: int | None = None
+    hidden = _hidden_superseded_steers(records)
 
-    for rec in records:
-        if not isinstance(rec, dict):
+    for i, rec in enumerate(records):
+        if not isinstance(rec, dict) or i in hidden:
             continue
         if is_warm_task_brief_message(rec):
             continue
@@ -148,7 +199,9 @@ def extract_turns(
             repeat_of = None
             if not injected:
                 user_count += 1
-                normalized = " ".join(text.split())
+                # The whole message, not the capped head: a long prompt sent again
+                # with a new ending is a new request, not a resend.
+                normalized = " ".join(content.split())
                 if last_user_text is not None and normalized == last_user_text:
                     repeat_of = last_user_index
                 last_user_text = normalized
@@ -190,16 +243,18 @@ def count_user_turns_in_records(records: list[dict]) -> int:
     """Count genuine user turns straight from raw transcript *records*.
 
     Same rule as :func:`extract_turns` plus :func:`count_user_turns` -- notably
-    the same ``_is_injected`` test, so a cron or subagent injection is not
-    mistaken for a person typing -- without building excerpted turns.
+    the same ``_is_injected`` and ``_hidden_superseded_steers`` tests, so a cron
+    or subagent injection is not mistaken for a person typing and a requeued
+    steer is not counted twice -- without building excerpted turns.
 
     The panel endpoint needs only the count, on every mount, from the capped
     in-memory ``slot.messages`` window; building TranscriptTurns would allocate a
     string per assistant message for a yes/no answer.
     """
     total = 0
-    for rec in records:
-        if not isinstance(rec, dict) or rec.get("role") != "user":
+    hidden = _hidden_superseded_steers(records)
+    for i, rec in enumerate(records):
+        if not isinstance(rec, dict) or rec.get("role") != "user" or i in hidden:
             continue
         content = rec.get("content")
         if not isinstance(content, str) or not content.strip():
@@ -233,6 +288,10 @@ def render_input(turns: list[TranscriptTurn]) -> str:
                 lines.append(turn.text)
             else:
                 label = f"USER (turn {turn.user_turn})"
+                if turn.truncated:
+                    # Say the cap cut it, as ASSISTANT [excerpt] does: a log pasted
+                    # before its question otherwise reads as a message that asked nothing.
+                    label += f" [first {len(turn.text)} characters of a longer message]"
                 if turn.repeat_of is not None:
                     label += f" [resend of turn {turn.repeat_of}, not a new request]"
                 if turn.ts:

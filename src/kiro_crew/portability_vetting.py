@@ -178,16 +178,13 @@ def _sanitize_imported_crons(
     *crons_path* atomically when it changes anything; a missing file, or a directory
     at that name, is left alone.
 
-    The store is read and written as UTF-8, never through the locale codepage.
-    Cron job names are operator-authored text and routinely non-ASCII — the same
-    reason ``snapshot._merge_crons``, which merges this very file a few lines
-    later in ``apply_import_zip``, pins ``encoding="utf-8"`` on both ends. A bare
-    ``read_text()`` here decodes the archive's UTF-8 with the host codepage, and
-    both outcomes are wrong: a codepage that cannot decode the bytes raises
-    ``UnicodeDecodeError``, which IS a ``ValueError`` and therefore lands in the
-    recovery arm below — replacing a perfectly good backup with an empty store
-    and reporting it as unreadable — while a codepage that decodes most bytes
-    (cp1252) yields mojibake that the rewrite below then persists to disk.
+    The store is parsed from its bytes, as the scheduler parses it (``decode_store``),
+    never through the locale codepage: UTF-8 with or without a byte-order mark,
+    UTF-16 and UTF-32 all load there, so a store the scheduler runs is never read here
+    as unreadable. Cron job names are operator-authored text and routinely non-ASCII:
+    a host codepage either fails to decode them, which would replace a good backup
+    with an empty store, or yields mojibake the rewrite would persist. The rewrite is
+    plain UTF-8 JSON, as every other writer of the store produces.
 
     Four rules, each closing a different way an archive can act on the host:
 
@@ -237,26 +234,16 @@ def _sanitize_imported_crons(
                 os.path.realpath(crons_path.parent), what="imported cron store", refusal=OSError
             )
         try:
-            text = _read_staged_cron_store(crons_path, dir_fd)
+            raw = _read_staged_store_bytes(crons_path, dir_fd)
         except FileNotFoundError:
             return [], [], []
         except IsADirectoryError:
             # Not a file at all: left alone exactly as the by-name `is_file()` did.
             return [], [], []
-        return _sanitize_cron_text(text, crons_path, dir_fd, drop_malformed=drop_malformed)
+        return _sanitize_cron_text(raw, crons_path, dir_fd, drop_malformed=drop_malformed)
     finally:
         if dir_fd is not None:
             os.close(dir_fd)
-
-
-def _read_staged_cron_store(crons_path: Path, dir_fd: int | None) -> str | None:
-    """:func:`_read_staged_store_bytes` decoded as UTF-8; ``None`` when it is not UTF-8."""
-    data = _read_staged_store_bytes(crons_path, dir_fd)
-    try:
-        # UTF-8, never the locale codepage: see _sanitize_imported_crons.
-        return None if data is None else data.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
 
 
 def _read_staged_store_bytes(crons_path: Path, dir_fd: int | None) -> bytes | None:
@@ -309,7 +296,7 @@ def _publish_staged_cron_store(crons_path: Path, dir_fd: int | None, data: objec
 
 
 def _sanitize_cron_text(
-    text: str | None, crons_path: Path, dir_fd: int | None, *, drop_malformed: bool = True
+    raw: bytes | None, crons_path: Path, dir_fd: int | None, *, drop_malformed: bool = True
 ) -> tuple[list[str], list[str], list[str]]:
     """Apply the four rules of :func:`_sanitize_imported_crons` to the bytes read once."""
     # Imported here, as the create doors do: a module-scope import would bind the
@@ -317,9 +304,9 @@ def _sanitize_cron_text(
     from kiro_crew.mcp_cron import _command_cron_platform_refusal
 
     try:
-        if text is None:
+        if raw is None:
             raise ValueError("the staged cron store is not one regular file")
-        data = json.loads(text)
+        data = json.loads(raw)
     except (ValueError, RecursionError):  # a deeply nested document cannot be parsed either
         if not drop_malformed:
             return [], [], []

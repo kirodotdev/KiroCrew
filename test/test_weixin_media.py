@@ -256,11 +256,22 @@ class TestCdnDownload:
         self, monkeypatch: pytest.MonkeyPatch, bypassed: bool, expected: str | None
     ) -> None:
         """On a proxy-only host the CDN is unreachable directly; a bypassed host stays direct."""
-        monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": _PROXY})
+        # The resolver reads the OS settings through its own seam, not getproxies().
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", lambda: {"https": _PROXY})
         monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: bypassed)
         session = _FakeSession(PNG_MAGIC)
         asyncio.run(download_media(session, encrypt_query_param="param", aes_key_b64=""))
         assert session.proxies == [expected]
+
+    @pytest.mark.parametrize("proxy", [_PROXY, "https://proxy.invalid:8443"])
+    def test_an_http_or_https_environment_proxy_reaches_the_download(
+        self, monkeypatch: pytest.MonkeyPatch, proxy: str
+    ) -> None:
+        monkeypatch.setenv("HTTPS_PROXY", proxy)
+        monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+        session = _FakeSession(PNG_MAGIC)
+        asyncio.run(download_media(session, encrypt_query_param="param", aes_key_b64=""))
+        assert session.proxies == [proxy]
 
     def test_missing_query_param_is_refused_before_any_request(self) -> None:
         session = _FakeSession(b"never")
