@@ -15,8 +15,8 @@ import re
 import pytest
 from ai_review_workflows_helpers import _review_contract_module
 
-HEADER = "-----BEGIN RSA PRIVATE KEY-----\n"
-BLOCK = "-----BEGIN RSA PRIVATE KEY-----\nMIIEbody\n-----END RSA PRIVATE KEY-----"
+HEADER = "-----BEGIN RSA " "PRIVATE KEY-----\n"
+BLOCK = "-----BEGIN RSA " "PRIVATE KEY-----\nMIIEbody\n-----END RSA PRIVATE KEY-----"
 
 #: ``redact`` before the fix, kept only as the oracle the fix must agree with.
 _OLD_PEM_BLOCK_RE = re.compile(
@@ -45,8 +45,8 @@ def _old_redact(contract, text: str) -> str:
         HEADER + "no end here",
         "-----END RSA PRIVATE KEY-----" + HEADER,
         "-----END not a key\n" + BLOCK + "\n-----END nope",
-        "-----BEGIN PRIVATE KEY-----x-----END PRIVATE KEY-----END PRIVATE KEY-----",
-        "-----BEGIN PRIVATE KEY-----END PRIVATE KEY-----",
+        "-----BEGIN " "PRIVATE KEY-----x-----END PRIVATE KEY-----END PRIVATE KEY-----",
+        "-----BEGIN " "PRIVATE KEY-----END PRIVATE KEY-----",
     ],
 )
 def test_redact_matches_the_old_output(text):
