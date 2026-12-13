@@ -875,10 +875,8 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 if name in edition_names and mcp_entry_names_launch(spec):
                     _claims.setdefault(name, (scope_global, spec))
 
-    # ~/.kiro/crew/mcp.json overrides kiro mcp.json for the kirocrew agent —
-    # kirocrew-specific config wins in a tie.
-    # Uses update() to merge into existing specs, preserving user-set fields
-    # like autoApprove while letting kirocrew's command/args/env win.
+    # ~/.kiro/crew/mcp.json outranks the scope globals for the kirocrew agent: update()
+    # keeps user-set fields like autoApprove while the store's command/args/env win.
     # Skip managed servers for the same reason as above.
     kirocrew_store = agent_mod._user_dir() / "mcp.json"
     kirocrew_mcp, store_answered = _load_scope(kirocrew_store)
@@ -922,12 +920,13 @@ def merge_mcp_sources(config: dict) -> McpSources:
                     if name in edition_names
                     else spec
                 )
+                # A key the store dropped leaves what no source claimed: a modifier (_stale), and,
+                # once every scope was read, a launch key of a server only the store declares.
                 if name in _stale:
-                    # No earlier source claimed the name in this pass, so the
-                    # entry is the previous rebuild's and the store is the only
-                    # source of its modifier keys: one the store dropped (a tool
-                    # switched back on, a removed timeout) leaves the spec too.
                     _project_modifier_keys(mcps[name], spec)
+                if answered and _declares_server(spec) and name in _unclaimed - edition_names:
+                    for key in {"command", *_COMMAND_UNIT_KEYS}.difference(spec):
+                        mcps[name].pop(key, None)
                 # mcps[name] is a private copy (globals were copied in above),
                 # so update() does not mutate any source dict.
                 mcps[name].update(own)
