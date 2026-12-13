@@ -305,14 +305,26 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: and 387 + 1 = 388 for ``mcp-dashboard``, measured on the merged tree. The other
 #: servers had no room left there, so each rose by that one file too: ``mcp-cron`` 389,
 #: ``mcp-guide`` 383, ``mcp-mate`` 387, ``mcp-work`` 384, ``mcp-panel`` 460.
+#: Raised by 2 for every server: ``computer_use.types`` imports its tool vocabulary and its
+#: cursor motion numbers from the new owners ``computer_use.types_tools`` and
+#: ``computer_use.types_cursor_motion`` (``types`` sat at the line-cap target) and re-exports
+#: them; the module count rose by those two files, which import nothing of the package, and
+#: nothing new loads.
+#: At the top-up onto main ad60e5ee4a6 main's raise by 2 holds on every server. Measured on
+#: the merged tree with the switch off and with ``KIROCREW_RUNTIME_FABRIC=1`` handed to the
+#: server, as a gateway started with it on does (off / on): ``mcp-core`` 539 / 548,
+#: ``mcp-cron`` 391 / 391, ``mcp-guide`` 385 / 385, ``mcp-mate`` 389 / 389, ``mcp-work``
+#: 386 / 387, ``mcp-panel`` 462 / 462, ``mcp-dashboard`` 390 / 391. Each ceiling is the
+#: larger count. On, core loads the sharing decision's nine modules named above, and
+#: ``mcp-work`` and ``mcp-dashboard`` load ``kiro_crew.fabric_texts``.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 537,
-    "mcp-cron": 389,
-    "mcp-guide": 383,
-    "mcp-mate": 387,
-    "mcp-work": 384,
-    "mcp-panel": 460,
-    "mcp-dashboard": 388,
+    "mcp-core": 548,
+    "mcp-cron": 391,
+    "mcp-guide": 385,
+    "mcp-mate": 389,
+    "mcp-work": 387,
+    "mcp-panel": 462,
+    "mcp-dashboard": 391,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
@@ -501,11 +513,16 @@ def test_the_live_hint_readers_are_inside_cores_budget(
 #: Raised by 1 for ``mcp-cron`` (321 to 322) at the top-up onto main b938e1cb56f: main's
 #: new owner ``security.argv_floor_self_subcommand`` loads with the handlers; 322 measured
 #: on the merged tree.
+#: At the top-up onto main ad60e5ee4a6 main's two new owners ``computer_use.types_tools``
+#: and ``computer_use.types_cursor_motion`` load with these handlers too, which main had room
+#: for and this line did not: ``mcp-computer``, ``mcp-crew-log`` and ``mcp-debug`` 319 to
+#: 321, ``mcp-cron`` 322 to 324. The same with the switch off and on, measured on the merged
+#: tree.
 HANDLER_MODULE_CEILING = {
-    "mcp-computer": 320,
-    "mcp-cron": 322,
-    "mcp-crew-log": 320,
-    "mcp-debug": 320,
+    "mcp-computer": 321,
+    "mcp-cron": 324,
+    "mcp-crew-log": 321,
+    "mcp-debug": 321,
     "mcp-guide": 351,
     "mcp-mate": 351,
     "mcp-panel": 371,
