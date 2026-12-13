@@ -573,6 +573,15 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
     if startup_refusal is not None:
         return startup_refusal
 
+    # The Ollama provider wins over memory.embed_model_path and over
+    # KIROCREW_EMBED_MODEL_PATH, so a model applied here would never serve, and
+    # its reconcile would compare it against the server's space and fail. It is
+    # checked before the env override, because unsetting the variable alone
+    # would leave this apply refused.
+    ollama_refusal = await _ollama_provider_refusal()
+    if ollama_refusal is not None:
+        return ollama_refusal
+
     # KIROCREW_EMBED_MODEL_PATH wins over memory.embed_model_path for the PATH,
     # but resolve_custom_model() always reads memory.embedding_dim from CONFIG.
     # So applying a model here while the env override is set would persist THIS
@@ -590,12 +599,6 @@ async def api_memory_embedding_model(request: web.Request) -> web.Response:
             },
             status=409,
         )
-    # The Ollama provider wins over memory.embed_model_path, so a model applied
-    # here would never serve, and its reconcile would compare it against the
-    # server's space and fail. Refuse it like the env override above.
-    ollama_refusal = await _ollama_provider_refusal()
-    if ollama_refusal is not None:
-        return ollama_refusal
 
     prog = reembed_progress()
 
