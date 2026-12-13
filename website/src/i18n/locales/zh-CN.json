@@ -8284,8 +8284,11 @@
       "high_risk": "高风险：此云命令无法撤销。“允许一次”只放行这一次调用。",
       "manage_link": "在设置中选择哪些云命令需要先询问",
       "always_allow": "始终允许",
-      "always_hint": "在所有聊天中不再询问此命令。你可以在设置中重新开启。",
-      "always_failed": "无法关闭此命令的询问。未批准任何操作。"
+      "always_failed": "无法保存此允许。未批准任何操作。",
+      "always_exact": "立即运行，并始终允许此完整命令",
+      "always_root": "立即运行，并始终允许此命令（任意参数）",
+      "always_rule": "立即运行，并始终允许以下所有命令",
+      "always_hint": "你可以随时在设置中移除允许。"
     }
   },
   "hooks": {
@@ -18099,7 +18102,12 @@
           "all_off_body": "之后这 {{number}} 个命令在所有聊天中都会直接运行，不再显示卡片，普通和信任模式也一样。你可以在这里逐行重新开启，或用“全部开启”一次恢复。",
           "cancel": "取消",
           "all_off_notice": "已全部关闭：这些命令运行时不显示卡片。可在下方逐行重新开启，或使用“全部开启”。",
-          "switch_label": "先询问"
+          "switch_label": "先询问",
+          "allows_title": "你已允许",
+          "allow_exact": "仅此完整命令",
+          "allow_root": "任意参数",
+          "remove_allow": "移除",
+          "remove_allow_label": "移除对“{{command}}”的允许"
         }
       },
       "shortcutsPanel": {

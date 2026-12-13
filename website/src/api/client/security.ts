@@ -21,10 +21,24 @@ export interface SoftConfirmRow {
   enabled: boolean
 }
 
+/** How far a narrower Always allow reaches: `exact` = this command as run,
+ *  `root` = the program, service and verb with any arguments. */
+export type SoftConfirmAllowScope = 'exact' | 'root'
+
+/** One narrower allow the owner made. `words` are the parser's; `label` is how it reads. */
+export interface SoftConfirmAllow {
+  scope: SoftConfirmAllowScope
+  rule: string
+  words: string[]
+  label: string
+}
+
 export interface SoftConfirmData {
   rows: SoftConfirmRow[]
   /** Settings' Turn all off is in force: every row is off unless turned back on one by one. */
   all_off: boolean
+  /** The narrower allows the owner made from a card; absent reads as none. */
+  allows?: SoftConfirmAllow[]
 }
 
 /** A built-in denied-command rule as returned by GET /api/security/denied-commands. */
@@ -592,6 +606,12 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
     /** Turn all on (`true`) or Turn all off (`false`) in one write. */
     setSoftConfirmAll: (enabled: boolean) =>
       patch('/api/security/soft-confirm-all', { enabled }).then(j) as Promise<SoftConfirmData>,
+    /** Always allow this exact command or this root command. The server parses
+     *  `command` itself; the stored words are never the caller's. */
+    addSoftConfirmAllow: (add: { scope: SoftConfirmAllowScope; rule: string; command: string }) =>
+      patch('/api/security/soft-confirm-allows', { add }).then(j) as Promise<SoftConfirmData>,
+    removeSoftConfirmAllow: (remove: { scope: SoftConfirmAllowScope; rule: string; words: string[] }) =>
+      patch('/api/security/soft-confirm-allows', { remove }).then(j) as Promise<SoftConfirmData>,
     toggleBuiltinDeniedCommand: (id: string, enabled: boolean) =>
       patch('/api/security/denied-commands/builtins/' + encodeURIComponent(id), { enabled }).then(j) as Promise<DeniedCommandsData>,
     setDeniedCommandsDisableAll: (value: boolean) =>

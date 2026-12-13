@@ -9,7 +9,12 @@ passes ``soft_confirm=False`` to ``person_ask`` while YOLO reaches the chat.
 
 The owner turns a row off for good with the card's "Always allow" or in Settings >
 Security; the ids live under :data:`OFF_IDS_KEY` in the keystone
-``denied_commands.json``, which the deny-rule routes leave untouched. A surface
+``denied_commands.json``, which the deny-rule routes leave untouched. The card's
+narrower tiers allow one parsed command (:data:`SCOPE_EXACT`) or one root command
+with any arguments (:data:`SCOPE_ROOT`, ``aws s3 rb``); those live under
+:data:`ALLOWS_KEY` in the same file. Both compare parsed words, never raw text,
+and a global option that takes a value (``--region``, ``--profile``) is not part
+of either. A surface
 with nobody to ask (a headless sub-agent, the task runner, a cron agent turn, a
 workflow step) runs the call as before and writes one audit row
 (:func:`audit_unattended`).
@@ -45,13 +50,22 @@ logger = logging.getLogger(__name__)
 TERM = "soft_confirm"
 #: The held limit as a prompt or a refusal words it.
 HELD_PHRASE = "this cloud command cannot be undone, so a person confirms it once"
-CARD_NOTICE = "High risk: this cloud command cannot be undone. Allow applies to this one call only."
+CARD_NOTICE = (
+    "High risk: this cloud command cannot be undone. Allow once applies to this one call only."
+)
 #: The keystone ``denied_commands.json`` key holding the rows the owner turned off.
 OFF_IDS_KEY = "soft_confirm_off_ids"
 #: The one flag "Turn all off" sets: every row is off unless :data:`ON_IDS_KEY` names it.
 OFF_ALL_KEY = "soft_confirm_off_all"
 #: The rows the owner turned back on, one by one, while :data:`OFF_ALL_KEY` holds.
 ON_IDS_KEY = "soft_confirm_on_ids"
+#: The owner's narrower allows: ``{"scope", "rule", "words"}`` entries.
+ALLOWS_KEY = "soft_confirm_allows"
+#: This exact command (the program and its arguments, global value options dropped).
+SCOPE_EXACT = "exact"
+#: This root command (program, service, verb) with any arguments.
+SCOPE_ROOT = "root"
+SCOPES = (SCOPE_EXACT, SCOPE_ROOT)
 #: The audit outcome for a matched call on a surface with nobody to ask.
 UNATTENDED_OUTCOME = "soft_confirm_unattended"
 #: Set on an event once its unattended row is written.
@@ -85,6 +99,22 @@ _VALUE_FLAGS: dict[str, frozenset[str]] = {
         " --cli-input-json --cli-sign-version".split()
     ),
 }
+#: The only global value options an exact allow ignores: they pick the account,
+#: project, location or output, never what the command does. Every other word,
+#: an options file (``--flags-file``, ``--cli-input-json``) included, stays in it.
+_EXACT_IGNORED: dict[str, frozenset[str]] = {
+    "aws": frozenset("--region --profile --output --query --color".split()),
+    "az": frozenset("--subscription --output -o --query".split()),
+    "gcloud": frozenset(
+        "--project --account --configuration --format --verbosity --billing-project".split()
+    ),
+    "oci": frozenset("--region --profile --output --query".split()),
+    "aliyun": frozenset("--profile -p --region --language --output -o".split()),
+}
+#: CLIs that read flags from places the words do not show wherever they stand
+#: (absl's ``--flagfile`` and ``--bigqueryrc``, ``gsutil -I`` on stdin): an exact
+#: allow never names a line of theirs.
+_NO_EXACT = frozenset({"gsutil", "bq"})
 #: A leading release track the CLI skips before the service word.
 _RELEASE_TRACKS: dict[str, frozenset[str]] = {"gcloud": frozenset({"alpha", "beta", "preview"})}
 #: CLIs whose service and verb words compare case-insensitively.
@@ -130,6 +160,24 @@ class Row:
     require_flags: tuple[str, ...]
     why: str
     source: str
+
+
+@dataclass(frozen=True)
+class Hit:
+    """One command of a line that runs *row*, with the words its allows compare.
+
+    *root* is the program, service and verb words (``aws s3 rb``); *exact* is the
+    program and every argument as run, less the global options that take a value,
+    and empty unless the line is one plain command (:func:`_pinnable`), which no
+    exact allow then names.
+    """
+
+    row: Row
+    root: tuple[str, ...]
+    exact: tuple[str, ...]
+
+    def words(self, scope: str) -> tuple[str, ...]:
+        return self.exact if scope == SCOPE_EXACT else self.root
 
 
 @dataclass(frozen=True)
@@ -369,12 +417,28 @@ def _starts(cat: _Catalog, cli: str, maybe_value: list[bool]) -> list[tuple[int,
     return pairs
 
 
-def _row_for(cat: _Catalog, cli: str, args: list[str]) -> Row | None:
+def _exact_args(cli: str, args: list[str]) -> tuple[str, ...]:
+    """*args* less each :data:`_EXACT_IGNORED` option and its value."""
+    flags = _EXACT_IGNORED.get(cli, frozenset())
+    kept: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in flags:
+            skip = True
+        elif not (arg.startswith("-") and arg.split("=", 1)[0] in flags):
+            kept.append(arg)
+    return tuple(kept)
+
+
+def _row_for(cat: _Catalog, cli: str, args: list[str]) -> Hit | None:
     if any(word in _NEVER_RUNS for word in args):
         return None
     words, maybe_value = _positional(cli, args)
     for lead, size in _starts(cat, cli, maybe_value):
-        for row in cat.by_service.get((cli, tuple(words[lead : lead + size])), ()):
+        service = tuple(words[lead : lead + size])
+        for row in cat.by_service.get((cli, service), ()):
             after = words[lead + size :]
             hit = next((v for v in row.verbs if tuple(after[: len(v)]) == v), None)
             if hit is None and row.verb_prefix and after and after[0].startswith(row.verb_prefix):
@@ -385,7 +449,7 @@ def _row_for(cat: _Catalog, cli: str, args: list[str]) -> Row | None:
                 continue
             if row.require_flags and not any(_flag_present(s, args) for s in row.require_flags):
                 continue
-            return row
+            return Hit(row, (cli, *service, *hit), (cli, *_exact_args(cli, args)))
     return None
 
 
@@ -399,15 +463,64 @@ def _shell_payload(args: list[str]) -> str | None:
     return None
 
 
-def _match(command: str, depth: int) -> list[Row]:
+#: A word an exact allow may pin: plain characters the shell passes through as
+#: written. Quotes, ``$``, a backtick, ``~``, glob and brace characters, ``\\``,
+#: ``<``, ``>``, ``|``, ``;``, ``&`` and parentheses are not in it.
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_./:=,@+-]+")
+#: Option names that read their value from somewhere else (a file, a document,
+#: a URL, a config): ``--flags-file``, ``--flagfile``, ``--cli-input-json``.
+_INPUT_OPTION_WORDS = ("file", "json", "yaml", "url", "input", "config")
+#: URL schemes that name a cloud resource itself, not a document the CLI fetches.
+_RESOURCE_SCHEMES = frozenset({"s3", "gs"})
+
+
+def _names_input(cli: str, raw: str) -> bool:
+    """Whether *raw* names an input the words do not hold, so an allow would pin
+    the name and not what it holds: standard input, a descriptor or device, an
+    ``@file``, a URL other than a cloud resource (``file://``, ``https://``), or
+    an option that reads its value from elsewhere (:data:`_INPUT_OPTION_WORDS`)."""
+    if raw == "-" or "/dev/" in raw or "/proc/" in raw or "@" in raw:
+        return True
+    name = raw.split("=", 1)[0].lower()
+    ignored = name in _EXACT_IGNORED.get(cli, frozenset())  # ``--profile`` is not a file
+    if raw.startswith("-") and not ignored and any(w in name for w in _INPUT_OPTION_WORDS):
+        return True
+    value = raw.split("=", 1)[1] if raw.startswith("-") and "=" in raw else raw
+    return "://" in value and value.split("://", 1)[0].lower() not in _RESOURCE_SCHEMES
+
+
+def _pinnable(lone: bool, cmd: Any, cli: str, depth: int) -> bool:
+    """Whether *cmd*'s words are exactly what runs, so an exact allow may name them.
+
+    shortcut: an allowlist, not a model of the shell. Only a line that is this one
+    command, typed directly (no wrapper, assignment, ``bash -c``, pipe, list,
+    redirect or nested command), whose every word is plain text
+    (:data:`_PLAIN_WORD`) and none names an input (:func:`_names_input`), is
+    pinned. Anything else still asks and offers the root and whole-rule tiers.
+    Widen it only with a reader that keeps the shell's own word values.
+    """
+    if cli in _NO_EXACT:
+        return False
+    if depth or not lone or cmd.redirects or cmd.separator:
+        return False
+    raws = [word.raw for word in cmd.argv]
+    if raws[0] != cli:
+        return False
+    return all(_PLAIN_WORD.fullmatch(r) and not _names_input(cli, r) for r in raws)
+
+
+def _match(command: str, depth: int) -> list[Hit]:
     from . import shell_commands
     from .shell_normalizer_walk import _fold_line_continuations
 
     cat = catalog()
-    rows: list[Row] = []
+    rows: list[Hit] = []
     # A backslash-newline is folded where the shell folds it, and ``heredocs=True``
     # reads on past a here-document, whose body stays data.
-    for cmd in shell_commands.read_commands(_fold_line_continuations(command), heredocs=True):
+    cmds = list(shell_commands.read_commands(_fold_line_continuations(command), heredocs=True))
+    # Counted once: a per-hit scan of the line would make a long chain quadratic.
+    lone = sum(1 for c in cmds if c.argv) == 1
+    for cmd in cmds:
         words = [_dequote(word.raw) for word in cmd.argv]
         cli, args = _program(words)
         if cli in _SHELLS:
@@ -417,12 +530,15 @@ def _match(command: str, depth: int) -> list[Row]:
             continue
         row = _row_for(cat, cli, args) if cli else None
         if row is not None:
+            if not _pinnable(lone, cmd, cli, depth):
+                # The words read are not what runs, so they pin no exact allow.
+                row = Hit(row.row, row.root, ())
             rows.append(row)
     return rows
 
 
-def matching_rows(command: str) -> tuple[Row, ...]:
-    """Every catalog row *command* runs, in order. Fails toward none on a read error.
+def matching_hits(command: str) -> tuple[Hit, ...]:
+    """Every catalog hit *command* runs, in order. Fails toward none on a read error.
 
     Only a command up to :data:`_CACHED_COMMAND_LEN` characters is kept in the
     cache, so the cache holds at most 512 entries of that size; a longer one is
@@ -433,16 +549,21 @@ def matching_rows(command: str) -> tuple[Row, ...]:
     return _cached_rows(command)
 
 
-#: The longest command :func:`matching_rows` keeps in its cache.
+def matching_rows(command: str) -> tuple[Row, ...]:
+    """Every catalog row *command* runs, in order."""
+    return tuple(hit.row for hit in matching_hits(command))
+
+
+#: The longest command :func:`matching_hits` keeps in its cache.
 _CACHED_COMMAND_LEN = 4096
 
 
 @functools.lru_cache(maxsize=512)
-def _cached_rows(command: str) -> tuple[Row, ...]:
+def _cached_rows(command: str) -> tuple[Hit, ...]:
     return _read_rows(command)
 
 
-def _read_rows(command: str) -> tuple[Row, ...]:
+def _read_rows(command: str) -> tuple[Hit, ...]:
     cat = catalog()
     if cat.prefilter is None or not cat.prefilter.search(command):
         return ()
@@ -467,9 +588,72 @@ class OffState:
     all_off: bool
     off_ids: frozenset[str]
     on_ids: frozenset[str]
+    #: ``(scope, rule id, words)`` of each narrower allow (:data:`ALLOWS_KEY`).
+    allows: frozenset[tuple[str, str, tuple[str, ...]]] = frozenset()
 
     def is_off(self, row_id: str) -> bool:
         return row_id not in self.on_ids if self.all_off else row_id in self.off_ids
+
+    def lets_run(self, hit: Hit) -> bool:
+        """Whether *hit* runs with no card: its row is off, or an allow names it."""
+        return self.is_off(hit.row.id) or any(
+            hit.words(scope) and (scope, hit.row.id, hit.words(scope)) in self.allows
+            for scope in SCOPES
+        )
+
+
+def allow_entries(raw: Any) -> list[dict[str, Any]]:
+    """The well-formed entries of a stored :data:`ALLOWS_KEY` list; junk is dropped."""
+    entries: list[dict[str, Any]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get("scope") not in SCOPES:
+            continue
+        rule, words = item.get("rule"), item.get("words")
+        if not (isinstance(rule, str) and rule and isinstance(words, list) and words):
+            continue
+        # An argument may be empty (``--exclude ''``); the program word may not.
+        if all(isinstance(w, str) for w in words) and words[0]:
+            entries.append({"scope": item["scope"], "rule": rule, "words": list(words)})
+    return entries
+
+
+def allow_for(scope: str, rule_id: str, command: str) -> dict[str, Any] | None:
+    """The :data:`ALLOWS_KEY` entry allowing *command*'s run of *rule_id* at *scope*.
+
+    For :data:`SCOPE_EXACT`, *command* is parsed as any held call is, so the stored
+    words are the parser's, never the caller's. For :data:`SCOPE_ROOT`, *command*
+    is the root itself (``aws s3 rb``), checked against the row's own program,
+    service and verbs. None when *command* does not run *rule_id*.
+    """
+    if scope == SCOPE_ROOT:
+        return _root_allow(rule_id, command)
+    if scope not in SCOPES:
+        return None
+    hit = next((h for h in matching_hits(command) if h.row.id == rule_id), None)
+    words = hit.words(scope) if hit else ()
+    return {"scope": scope, "rule": rule_id, "words": list(words)} if words else None
+
+
+def _root_allow(rule_id: str, command: str) -> dict[str, Any] | None:
+    """The root entry for *command* when it is *rule_id*'s program, service and one verb."""
+    row = next((r for r in catalog().rows if r.id == rule_id), None)
+    words = command.split()
+    if row is None or not words or words[0].lower() != row.cli:
+        return None
+    head = (row.cli, *row.service)
+    folded = tuple(_fold(row.cli, w) for w in words[1:])
+    if folded[: len(row.service)] != row.service:
+        return None
+    verb = folded[len(row.service) :]
+    matches = verb in row.verbs or (
+        bool(row.verb_prefix) and len(verb) == 1 and verb[0].startswith(row.verb_prefix)
+    )
+    return {"scope": SCOPE_ROOT, "rule": rule_id, "words": [*head, *verb]} if matches else None
+
+
+def allow_label(scope: str, words: Any) -> str:
+    """How an allow reads: ``aws s3 rb s3://b`` exact, ``aws s3 rb`` for a root (any arguments)."""
+    return shlex.join(words) if scope == SCOPE_EXACT else " ".join(words)
 
 
 def _ids(raw: Any) -> frozenset[str]:
@@ -489,6 +673,9 @@ def off_state() -> OffState:
         all_off=_coerce_bool(state.get(OFF_ALL_KEY, False), default=False),
         off_ids=_ids(state.get(OFF_IDS_KEY)),
         on_ids=_ids(state.get(ON_IDS_KEY)),
+        allows=frozenset(
+            (e["scope"], e["rule"], tuple(e["words"])) for e in allow_entries(state.get(ALLOWS_KEY))
+        ),
     )
 
 
@@ -518,14 +705,14 @@ def event_command(event: Any) -> str:
     return extract_bash_command(tool_input) if isinstance(tool_input, str) else ""
 
 
-def held_row(event: Any) -> Row | None:
-    """The first row *event* runs that the owner has not turned off, or None. Reads the keystone."""
+def held_hit(event: Any) -> Hit | None:
+    """The first hit *event* runs that the owner has not let run, or None. Reads the keystone."""
     command = event_command(event)
-    rows = matching_rows(command) if command else ()
-    if not rows:
+    hits = matching_hits(command) if command else ()
+    if not hits:
         return None
     off = off_state()
-    return next((row for row in rows if not off.is_off(row.id)), None)
+    return next((hit for hit in hits if not off.lets_run(hit)), None)
 
 
 def _may_match(event: Any) -> bool:
@@ -534,11 +721,16 @@ def _may_match(event: Any) -> bool:
     return bool(command and cat.prefilter is not None and cat.prefilter.search(command))
 
 
-async def _held_row(event: Any) -> Row | None:
-    """:func:`held_row` off the event loop, the catalog's first load included."""
+async def _held_hit(event: Any) -> Hit | None:
+    """:func:`held_hit` off the event loop, the catalog's first load included."""
     if not await asyncio.to_thread(_may_match, event):
         return None
-    return await asyncio.to_thread(held_row, event)
+    return await asyncio.to_thread(held_hit, event)
+
+
+async def _held_row(event: Any) -> Row | None:
+    hit = await _held_hit(event)
+    return hit.row if hit is not None else None
 
 
 async def held(event: Any) -> str:
@@ -550,6 +742,32 @@ async def card_mark(event: Any) -> dict[str, str]:
     """The card fields naming the held row, so the card can offer Always allow."""
     row = await _held_row(event)
     return {"soft_confirm": row.id, "soft_confirm_why": row.why} if row is not None else {}
+
+
+def rule_label(row: Row) -> str:
+    """Every command *row* covers, as Settings lists them (``aws s3 rb, rm``)."""
+    verbs = [" ".join(v) for v in row.verbs] + ([f"{row.verb_prefix}*"] if row.verb_prefix else [])
+    return " ".join([row.cli, *row.service, ", ".join(verbs)])
+
+
+async def tier_labels(event: Any) -> dict[str, str]:
+    """How each Always allow tier reads on the owner's card.
+
+    The whole-rule and root tiers name catalog words only, so they are always
+    offered; the exact tier is left out unless the line pins it (:func:`_pinnable`).
+    """
+    hit = await _held_hit(event)
+    if hit is None:
+        return {}
+    # The row id lets the caller check these labels name the row its card holds.
+    labels = {
+        "soft_confirm": hit.row.id,
+        "soft_confirm_rule": rule_label(hit.row),
+        "soft_confirm_root": allow_label(SCOPE_ROOT, hit.root),
+    }
+    if hit.exact:
+        labels["soft_confirm_exact"] = allow_label(SCOPE_EXACT, hit.exact)
+    return labels
 
 
 async def audit_unattended(event: Any, *, session_key: str, agent: str, surface: str) -> None:

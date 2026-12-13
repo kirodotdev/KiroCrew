@@ -8606,8 +8606,11 @@
       "high_risk": "Risque élevé : cette commande cloud est irréversible. Autoriser une fois ne laisse passer que cet appel.",
       "manage_link": "Choisir dans les paramètres quelles commandes cloud demandent d'abord",
       "always_allow": "Toujours autoriser",
-      "always_hint": "Ne plus demander pour cette commande dans aucune conversation. Tu peux la réactiver dans les paramètres.",
-      "always_failed": "Impossible de désactiver cette commande. Rien n'a été approuvé."
+      "always_failed": "Impossible d'enregistrer cette autorisation. Rien n'a été approuvé.",
+      "always_exact": "Exécuter maintenant et toujours autoriser cette commande exacte",
+      "always_root": "Exécuter maintenant et toujours autoriser cette commande avec n'importe quels arguments",
+      "always_rule": "Exécuter maintenant et toujours autoriser toutes ces commandes",
+      "always_hint": "Tu peux retirer une autorisation plus tard dans les paramètres."
     }
   },
   "hooks": {
@@ -19027,7 +19030,12 @@
           "all_off_body": "Ces {{number}} commandes s'exécuteront alors sans carte dans toutes les conversations, y compris en modes Normal et Confiance. Tu peux réactiver les lignes ici une par une, ou toutes d'un coup avec Tout activer.",
           "cancel": "Annuler",
           "all_off_notice": "Tout est désactivé : ces commandes s'exécutent sans carte. Réactive une ligne ci-dessous, ou utilise Tout activer.",
-          "switch_label": "Demander d'abord"
+          "switch_label": "Demander d'abord",
+          "allows_title": "Autorisés par toi",
+          "allow_exact": "Cette commande exacte",
+          "allow_root": "N'importe quels arguments",
+          "remove_allow": "Retirer",
+          "remove_allow_label": "Retirer l'autorisation de « {{command}} »"
         }
       },
       "shortcutsPanel": {

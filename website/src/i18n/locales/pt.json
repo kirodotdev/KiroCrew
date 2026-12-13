@@ -8606,8 +8606,11 @@
       "high_risk": "Risco alto: este comando de nuvem não pode ser desfeito. Permitir uma vez libera só esta chamada.",
       "manage_link": "Escolha nas Configurações quais comandos de nuvem perguntam antes",
       "always_allow": "Sempre permitir",
-      "always_hint": "Pare de perguntar sobre este comando em todos os chats. Você pode reativá-lo nas Configurações.",
-      "always_failed": "Não foi possível desativar este comando. Nada foi aprovado."
+      "always_failed": "Não foi possível salvar esta permissão. Nada foi aprovado.",
+      "always_exact": "Executar agora e sempre permitir este comando exato",
+      "always_root": "Executar agora e sempre permitir este comando com quaisquer argumentos",
+      "always_rule": "Executar agora e sempre permitir todos estes comandos",
+      "always_hint": "Você pode remover uma permissão a qualquer momento nas Configurações."
     }
   },
   "hooks": {
@@ -19027,7 +19030,12 @@
           "all_off_body": "Esses {{number}} comandos passarão a ser executados sem cartão em todos os chats, também nos modos Normal e Confiança. Você pode reativar as linhas aqui uma a uma, ou todas de uma vez com Ativar todos.",
           "cancel": "Cancelar",
           "all_off_notice": "Todos desativados: esses comandos são executados sem cartão. Reative uma linha abaixo ou use Ativar todos.",
-          "switch_label": "Perguntar antes"
+          "switch_label": "Perguntar antes",
+          "allows_title": "Permitidos por você",
+          "allow_exact": "Este comando exato",
+          "allow_root": "Quaisquer argumentos",
+          "remove_allow": "Remover",
+          "remove_allow_label": "Remover a permissão de “{{command}}”"
         }
       },
       "shortcutsPanel": {
