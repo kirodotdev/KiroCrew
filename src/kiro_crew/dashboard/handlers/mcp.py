@@ -699,7 +699,8 @@ async def api_mcp_toggle(request: web.Request) -> web.Response:
 async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
     """POST /api/mcp/toggle-tool — enable or disable a specific tool in an MCP server.
 
-    Updates ``disabledTools`` in ``~/.kiro/settings/mcp.json``.
+    Updates ``disabledTools`` in ``~/.kiro/settings/mcp.json``. A data home that does
+    not own the shared agent specs is refused with 409 ``agent_home_not_owned``.
     """
     # Body-scope import, like the sibling gates in this package
     # (``connections.py``, ``mcp_apps.py``, ``files.py``): ``source_providers``
@@ -728,6 +729,11 @@ async def api_mcp_toggle_tool(request: web.Request) -> web.Response:
             {"error": "server and tool are required", "code": "server_and_tool_required"},
             status=400,
         )
+
+    # Ownership BEFORE the write, as /toggle does: the owning home's sessions read this list.
+    not_owned = await asyncio.to_thread(_agent_home_not_owned, server)
+    if not_owned is not None:
+        return not_owned
 
     async with _get_mcp_lock():
         try:
