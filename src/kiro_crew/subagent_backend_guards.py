@@ -295,6 +295,7 @@ def _configured_for(session_key: str, config: Any) -> str | None:
             config.agent.member_acp_backend,
             config.agent.acp_backend,
             crew_backend=crewmate_backend_pin(config, session_key),
+            required_pick=None,
         )
     except Exception:  # noqa: BLE001 - a backend that cannot start is no configured one
         logger.debug("configured backend of %s unknown", session_key, exc_info=True)
