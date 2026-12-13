@@ -2222,7 +2222,8 @@ runs three stages in `config/loader_pipeline.py`, each callable on its own:
 
 A `ConfigDocument` carries what the read tells the later stages: the ticket, the
 path, `data`, whether a file `loaded`, the content digest, `base_unreadable`, the
-overlay's `base_shadow`, the `overlay` as read, the `adoptable` defaults and the
+overlay's `base_shadow` and `overlay_keys` (its top-level keys, kept on a cache hit
+too), the `overlay` as read, the `adoptable` defaults and the
 `legacy_lazy_stamp`; the one other input of the build is the process-wide sticky
 degraded set. `data` is the read stage's output, not raw file content: the
 overlay is merged, the read-stage repairs are applied (a quoted `"false"` on an

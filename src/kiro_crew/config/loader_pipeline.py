@@ -53,6 +53,7 @@ from kiro_crew.config.loader_document import (
     _SIDECAR_AGENTS_REPAIRED,
     _SIDECAR_BASE_SHADOW,
     _SIDECAR_BASE_UNREADABLE,
+    _SIDECAR_OVERLAY_KEYS,
     _SIDECAR_OVERLAY_UNREADABLE,
     PendingEditBlocksSave,
     _config_fingerprint,
@@ -389,7 +390,11 @@ class ConfigDocument:
     #: The base document's copy of each top-level section the overlay touched.
     base_shadow: dict = field(default_factory=dict)
     #: ``config.local.json`` as this read parsed it; ``{}`` on a cache hit.
+    #: ``overlay_keys`` names its top-level keys on every path.
     overlay: dict = field(default_factory=dict)
+    #: The top-level keys ``config.local.json`` set. Rides the cache entry, so a hit
+    #: too can tell which top-level keys of ``data`` the overlay set.
+    overlay_keys: frozenset[str] = frozenset()
     #: Superseded defaults this read found adoptable; only a disk read finds any.
     adoptable: list[SupersededDefault] = field(default_factory=list)
     #: The 0.6.x-or-older writer stamp when the legacy ``skills.lazy_load`` rewrite is due.
@@ -456,6 +461,7 @@ def read_config_document() -> ConfigDocument:
             base_unreadable=bool(sidecar.get(_SIDECAR_BASE_UNREADABLE, False)),
             overlay_unreadable=bool(sidecar.get(_SIDECAR_OVERLAY_UNREADABLE, False)),
             base_shadow=sidecar.get(_SIDECAR_BASE_SHADOW, {}),
+            overlay_keys=sidecar.get(_SIDECAR_OVERLAY_KEYS, frozenset()),
             agents_repaired=bool(sidecar.get(_SIDECAR_AGENTS_REPAIRED, False)),
         )
 
@@ -786,6 +792,7 @@ def read_config_document() -> ConfigDocument:
             pre_read_fp,
             {
                 _SIDECAR_BASE_SHADOW: base_shadow,
+                _SIDECAR_OVERLAY_KEYS: frozenset(local_data),
                 _SIDECAR_BASE_UNREADABLE: base_unreadable,
                 _SIDECAR_OVERLAY_UNREADABLE: overlay_unreadable,
                 _SIDECAR_AGENTS_REPAIRED: agents_repaired,
@@ -804,6 +811,7 @@ def read_config_document() -> ConfigDocument:
         overlay_unreadable=overlay_unreadable,
         base_shadow=base_shadow,
         overlay=local_data,
+        overlay_keys=frozenset(local_data),
         adoptable=adoptable,
         legacy_lazy_stamp=legacy_lazy_stamp,
         disk_read=True,
@@ -1554,10 +1562,16 @@ def persist_write_back(cfg: KiroCrewConfig, doc: ConfigDocument) -> None:
         connections_migrating = False
         if not connections_marker.exists():
             if data.get("connections_ui") is False:
-                # In-memory half: this very load must already serve the
-                # launch default — the strip below is the on-disk echo.
-                cfg.connections_ui = True
-                pending.add(MIGRATE_CONNECTIONS_UI)
+                # ``data`` is the merged view. A false that config.local.json sets
+                # is served as it is, and config.json's own value is then the copy
+                # ``base_shadow`` keeps. Both come from the read that made ``doc``.
+                pinned = "connections_ui" in doc.overlay_keys
+                if not pinned:
+                    # In-memory half: this very load must already serve the
+                    # launch default — the strip below is the on-disk echo.
+                    cfg.connections_ui = True
+                if not pinned or doc.base_shadow.get("connections_ui") is False:
+                    pending.add(MIGRATE_CONNECTIONS_UI)
             connections_migrating = True
 
         # Adopt the auto-adopting superseded defaults. The in-memory half is
