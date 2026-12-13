@@ -468,11 +468,11 @@ class _Recovery:
         del self.due[name]
         if slot is None or self.state._slots.get(name) is not slot:
             return slot is None
-        if self.stop_turns.get(name) == getattr(slot, "_turns_started", 0):
-            # A Stop on this turn that found no wait to drop: told here, never sent.
-            told = asyncio.get_running_loop().create_task(
-                self._resume(name, "stopped", _last_error_text(slot))
-            )
+        stopped = self.stop_turns.get(name) == getattr(slot, "_turns_started", 0)
+        if stopped or not auto_resume_on():  # read again: the switch may be off since
+            # A Stop on this turn that found no wait to drop, or off: told here, never sent.
+            why = ("stopped", _last_error_text(slot)) if stopped else picked[1:]
+            told = asyncio.get_running_loop().create_task(self._resume(name, *why))
             _track(self.state, told)
             return False
         return True

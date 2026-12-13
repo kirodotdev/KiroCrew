@@ -955,3 +955,41 @@ def test_a_stop_that_found_no_wait_still_stops_the_resume_scheduled_after_it(mon
     asyncio.run(main())
     assert resumed == [] and worker.key not in rec.due
     assert rung == ["chat_stopped_error"] and len(filed) == 1
+
+
+def test_the_switch_turned_off_while_the_resume_waits_starts_no_turn(monkeypatch) -> None:
+    """``work_ledger.auto_resume`` is read again at the dispatch: turned off during the
+    resume's awaits, it starts no turn, and the death is told as off."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    worker = _Slot(WORKER.split(":")[-1])
+    slots = {worker.key: worker, "c": _Slot(CONDUCTOR.split(":")[-1])}
+    resumed, filed = _resume_harness(monkeypatch, slots)
+    rung: list[str] = []
+    _patch_ring(monkeypatch, rung)
+    monkeypatch.setattr(ch, "_is_interrupted", lambda _slot: True)
+    monkeypatch.setattr(ch, "_has_conversation", lambda _slot: True)
+    rec = wr._Recovery(SimpleNamespace(_slots=slots))
+    switch = [True]
+    monkeypatch.setattr(wr, "auto_resume_on", lambda: switch[0])
+
+    async def dispatch(state, slot, *, prepare_dispatch=None, before_dispatch=None, **_kw):
+        await prepare_dispatch()
+        switch[0] = False  # turned off during the resume's awaits
+        before_dispatch()
+        resumed.append(slot.key)
+
+    monkeypatch.setattr(ch, "continue_slot_turn", dispatch)
+
+    async def main() -> None:
+        picked = rec.due[worker.key] = (float("inf"), "restart", "")
+        await rec._resume(worker.key, "restart", "", picked)
+        here = asyncio.current_task()
+        await finished(
+            asyncio.gather(*[t for t in asyncio.all_tasks() if t is not here]), "the tell"
+        )
+
+    asyncio.run(main())
+    assert resumed == [] and worker.key not in rec.due
+    assert rung == ["chat_stopped_error"] and len(filed) == 1

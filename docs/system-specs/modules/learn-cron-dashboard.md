@@ -531,7 +531,8 @@ worker while it waits (a due resume, a held throttle retry, the sign-in wait) go
 finds no wait, as before the resume is scheduled (a gateway start still reading the items,
 or a dead turn still being read). The dispatch check (`_Recovery._claim`) reads that mark:
 a resume of the stopped turn starts nothing and tells the Stop instead, so every await
-before the dispatch is covered by that one check. A due resume stays in `due` from the moment the
+before the dispatch is covered by that one check. It reads `work_ledger.auto_resume` again too: turned
+off during those awaits, it starts no turn and the death is told as off. A due resume stays in `due` from the moment the
 loop picks it (its time set to infinity, so it is not picked twice) through the pace sleep,
 the resume's own reads and its trace write (`_trace`), until its dispatch takes it
 (`_Recovery._claim`, in `continue_slot_turn`'s synchronous `before_dispatch` right before
