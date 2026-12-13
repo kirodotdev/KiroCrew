@@ -91,6 +91,7 @@ legacy metadata do not override a canonical execution.
 | `messaging/split.py` | `split_markdown_safe` — the shared fence-safe markdown splitter (its first-party dependencies are `messaging.display_safety` and the grapheme rule `messaging.graphemes.joins_previous`). Prefix-stable without a redactor or with `stable=True`, so streaming callers can send sealed chunks and keep only the last as a live buffer. Also exports `repaired_for_delivery` and `bounded_for_delivery`. `split_markdown_bytes` wraps it for a byte-capped platform, measuring the produced chunks and shrinking the character budget until they fit, with the `chunk_utf8_bytes` primitive as the floor. Also exports `iter_fence_spans`, the same fence machine viewed as character spans over a whole message, `rebalance_fenced_cuts`, which seals a caller's own source-slice cuts through a fence the way the splitter seals its own, and `split_markdown_safe_with_tier`, which additionally declares whether the split entered the context-degrading tier (a cut that leaves a dirty remainder, so the deferred text can read as a delimiter the source line never contained). |
 | `messaging/graphemes.py` | `joins_previous` — where a text may be cut without splitting a grapheme cluster (a flag, a ZWJ emoji, a mark on its base, a keycap). Channel-neutral, so the shared splitter, `imessage/plaintext.py` (iMessage text, notifications, chat titles, computer-use output) and any later cutter share one rule set. |
 | `messaging/outbound_files.py` | `extract_local_refs` (+ `extract_local_refs_off_loop`) — pulls local markdown image references out of an outbound reply into `OutboundFile` payloads carrying the validated bytes, with `Rejection` reasons for everything refused. Also `iter_local_refs` / `hide_local_refs`, the text-only scan a streaming channel uses to keep the markup off live frames. Channel-neutral; the upload stays per-transport |
+| `messaging/literal_markers.py` | What markdown text is literal, shared by the outbound marker reader and the prompt image scan: `is_code_indent` and `list_content_lines` (a four-column line right after a list item's line is that item's content, not indented code) and `_MarkerReader`, whether an image marker is literal (escaped, fenced, indented code or inline code) |
 | `messaging/part_local_refs.py` | `hide_part_local_refs`: the image cut for a text shown once that a later text may continue (a Slack step's narration): complete local references go, an opener that cannot become an image stays, and markup a later text may still complete, or a `![…](` with no valid destination, takes the live-frame cut (see [Outbound file extraction](#outbound-file-extraction-outbound_filespy)) |
 | `messaging/raster.py` | `sniff_raster_mime`: what counts as a raster, decided by leading bytes. Dependency-free (no `kiro_crew` imports) so both the inbound sniff and the outbound extractor can share it, and so app backends can too: `apps.backend_sdk.media` delegates to it ([app-kit-platform §40](app-kit-platform.md#40-the-backend-sdk-public-host-controls-for-an-apps-own-python-seam-level-7)), and a spawned backend reaches that name without loading the gateway's security stack only while this module imports nothing from `kiro_crew` |
 | `messaging/tables.py` | `render_tables` + the `off`/`cards`/`grid`/`native`/`auto` policy contract and `display_width` — outbound Markdown-table rendering for a target that shows a pipe table as literal pipes (stdlib-only, pure) |
@@ -1567,7 +1568,11 @@ Five properties are load-bearing:
   even on an install with no Slack client, where the body may already be
   Markdown — accepted, because the converter passes Markdown constructs
   through and only single-delimiter emphasis (`*x*`, mrkdwn bold) changes
-  weight. Every delivery leg still sends the caller's own bytes.
+  weight. Every delivery leg still sends the caller's own bytes. The bell draws
+  no widget, so a parsed `[OPTIONS:]` trailer's choices are numbered into its
+  copy through `format_overflow`, as on the channel legs, after the body and
+  ahead of a cron's session-closed sentence: on a bare send the note is the
+  question's only copy (`test_proactive_send_bell_keeps_option_choices.py`).
 - **A named channel is not a Slack fallback.** `channel_type` suppresses the
   Slack leg outright, including the cron-to-owner-DM default. A failed channel
   delivery falling through to Slack would post the message to an audience the
@@ -6214,7 +6219,8 @@ existed. `max_buttons` stays `0` because no tappable widget is rendered. WeCom
 keeps its own `_render_options_as_text` rather than the shared
 `render_options_as_text` for one reason, and the contract test names it: WeCom
 STREAMS, so an unterminated `[OPTIONS…` tail there really may be a marker
-mid-flight and is hidden, where the buffer-and-send-once channels keep it as prose.
+mid-flight and is hidden from its live frames; its sealed frame keeps it as prose,
+as the buffer-and-send-once channels do.
 That difference is expressed as `split_options_trailer(..., hide_partial=True)`
 rather than as a second copy of the parse — only the folding into `format_overflow`
 stays local.
@@ -6242,8 +6248,14 @@ parameter rather than a baked-in policy:
   can still become the trailer is held back — `[OPTIONS` as the final bytes, or
   `[OPTIONS:` with content still open. Any other byte after `[OPTIONS` is
   grammar-dead (the trailer opens `[OPTIONS:`), so the fragment is quoted prose
-  and is kept: when no `]` ever arrives, the sealed frame re-trims too, so cutting
-  it would be the permanent loss below wearing a streaming excuse.
+  and is kept: when no `]` ever arrives, a sealed frame read this way re-trims
+  too, so cutting it would be the permanent loss below wearing a streaming excuse.
+  Telegram's and Discord's final seal, Teams' answer and WeCom's `finish=true`
+  frame (each sent once, from `on_done`) are not such frames: no frame follows
+  them, so they read `False`, and an unclosed `[OPTIONS:` line still there is kept
+  as text while a complete marker still becomes buttons (on WeCom, its numbered
+  list). Their live frames and steer seals keep `True`
+  (`test_channel_sealed_unclosed_options.py`).
 - **`False` — a buffered surface that sends once** (Webex's final answer and the
   zero-widget path). Such a caller cannot tell a live fragment from prose, and
   cutting prose is permanent: a reply ending `see the [OPTIONS section` keeps its

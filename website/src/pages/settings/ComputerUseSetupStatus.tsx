@@ -6,7 +6,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import type { ComputerUsePermissions, ComputerUseSetupDoc } from '../../api/client'
 import { i18nT } from '../../i18n/t'
 import { useComputerUseSetupAction, useComputerUseSetupQuery } from '../../hooks/useComputerUseSetup'
-import { blockedKey, openSystemSettings, problemText, readinessFor, sessionKindKey, type Readiness, type SetupPane } from './computerUseSetup'
+import { blockedKey, openSystemSettings, problemText, readinessFor, runsDesktopCheck, sessionKindKey, type Readiness, type SetupPane } from './computerUseSetup'
 
 const READINESS_KEY: Record<Readiness, string> = {
   off: 'pages.settings.computerUseSetup.readiness_off',
@@ -137,8 +137,8 @@ export function ComputerUseSetupStatus({
         ? 'pages.settings.computerUseSetup.continue_setup'
         : null
   const canRestart = doc.driver.installed && doc.driver.kind === 'upstream' && doc.state !== 'disabled'
-  // Run check exercises the upstream driver; the native driver has no such check.
-  const canVerify = (readiness === 'ready' || doc.problem?.code === 'verify_failed') && doc.driver.kind === 'upstream'
+  // Run check exercises the driver's desktop check, where that driver has one.
+  const canVerify = (readiness === 'ready' || doc.problem?.code === 'verify_failed') && runsDesktopCheck(doc)
   // The rows are the last ones read. The More card (`details`) shows no notice: the
   // summary beside it carries it. Hand-off follows `handoff`, as for every notice here.
   const rereadFailed = setupQ.isError && summary ? (

@@ -1973,9 +1973,6 @@
           "display_name": {
             "type": "string"
           },
-          "dynamic_capabilities": {
-            "type": "boolean"
-          },
           "has_dm_message": {
             "type": "boolean"
           },
@@ -6326,7 +6323,7 @@
         "x-crew-tier": "public"
       },
       "post": {
-        "description": "The content is stored as sent. Amendments, accepted by a maintainer on 2026-12-03: (1) An app credential may create text and json only, and kind defaults to text for it; any other kind is 400 invalid_request and nothing is stored, because the dashboard opens html and widget in a frame that runs scripts, draws svg into its own page, and runs a widget block inside markdown in such a frame. The machine owner may create every ArtifactKind, and kind defaults to markdown for it. (2) An artifact an app credential creates gets an id the gateway draws at random, never one made from its name. (3) The body takes name, content, kind, description and tags only; any other field is 400 invalid_request. content is at most 25 MiB in UTF-8, the artifact store's limit, and is 413 payload_too_large above it. A body without a Content-Length is 400 invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read. name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the artifact store's limits; past them, 400 invalid_request. The answer carries no content.",
+        "description": "The content is stored as sent. Amendments, accepted by a maintainer on 2026-12-03: (1) An app credential may create text and json only, and kind defaults to text for it; any other kind is 400 invalid_request and nothing is stored, because the dashboard opens html and widget in a frame that runs scripts, draws svg into its own page, and runs a widget block inside markdown in such a frame. The machine owner may create every ArtifactKind, and kind defaults to markdown for it. (2) An artifact an app credential creates gets an id the gateway draws at random, never one made from its name. (3) The body takes name, content, kind, description and tags only; any other field is 400 invalid_request. content is at most 25 MiB in UTF-8, the artifact store's limit, and is 413 payload_too_large above it. A body without a Content-Length is 400 invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read. name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the artifact store's limits; past them, 400 invalid_request. The answer carries no content. Amendment, 2026-12-13, proposed: while an app credential's grant keeps 1,000 artifacts, this request is 403 permission_error artifact_limit_reached, carries no Retry-After, and nothing is written. A delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. The machine owner has no such limit.",
         "operationId": "createArtifact",
         "parameters": [
           {

@@ -26,7 +26,7 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.computer_use import effect
+from kiro_crew.computer_use import effect, lookup_drift
 from kiro_crew.computer_use import snapshot_windows as S
 from kiro_crew.computer_use import windows_driver
 from kiro_crew.computer_use import windows_ffi as ffi
@@ -403,7 +403,9 @@ class TestRefusals:
         rec = _rec("Body")
         root.children = [_scroller("Edit", "Other", v=0.0)]
         result = WindowsBackend().scroll(_APP, rec, "down", 1)
-        assert result.ok is False and "no longer in" in result.text
+        assert result.ok is False
+        fact = lookup_drift.fact_of(result)
+        assert fact is not None and fact.now.title == "Other"
         assert com.scrolled == []
         assert com.leaked() == [] and com.faults == []
 

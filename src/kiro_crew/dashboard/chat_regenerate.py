@@ -50,7 +50,11 @@ from kiro_crew.dashboard.slot_ownership import (
 )
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
 from kiro_crew.dashboard.system_notices import is_system_notice
-from kiro_crew.history_schema import HUMAN_TURN_META_KEY
+from kiro_crew.history_schema import (
+    CHANNEL_ORIGIN_META_KEY,
+    HUMAN_TURN_META_KEY,
+    PERSON_AUTHORITY_WITHHELD_META_KEY,
+)
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.messaging.alternation_echo import is_stored_echo_row
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -177,7 +181,7 @@ def _turn_opening_inject_kind(row: dict) -> str | None:
     if row.get("role") != "inject" or not isinstance(meta, dict):
         return None
     kind = meta.get("injectKind")
-    return kind if kind in TURN_OPENING_INJECT_KINDS else None
+    return kind if isinstance(kind, str) and kind in TURN_OPENING_INJECT_KINDS else None
 
 
 def _opens_wake_turn(row: dict) -> bool:
@@ -426,6 +430,14 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
             _request_meta.get(TURN_ACTOR_META_KEY, "") not in ("", "user")
             and _request_meta.get(HUMAN_TURN_META_KEY) is not True
         )
+        # The row's first run recorded that it had no such authority, whatever its
+        # other marks say (``turn_entry._record_withheld_person_authority``). A row
+        # written before that record existed is told apart by its marks alone.
+        _first_run_withheld = _request_meta.get(PERSON_AUTHORITY_WITHHELD_META_KEY) is True
+        # A row whose text came through a messaging channel re-runs as that channel's
+        # turn, so every check that reads channel origin holds on the Regenerate too.
+        if _request_meta.get(CHANNEL_ORIGIN_META_KEY) is True:
+            _regen_kwargs["_directive_channel_origin"] = True
         # A row whose first run had commands or mentions off reruns the same way: the
         # mark is what a session reopened from History still holds (a local grant's).
         for _off, _kwarg in (
@@ -452,6 +464,7 @@ async def api_chat_slot_regenerate(request: web.Request) -> web.Response:
                     not bool(request.get("app", ""))
                     and not _card_row
                     and not _sent_by_another_actor
+                    and not _first_run_withheld
                     and (not _text_injected or _person_sent)
                 ),
                 # A regenerated row is not new typed text (it may be an API

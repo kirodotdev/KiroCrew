@@ -594,6 +594,12 @@ class SlotProjection:
             }
             if record.get("aws_first_use") == "1":
                 pending_approval_info["aws_first_use"] = "1"
+            if record.get("soft_confirm"):
+                # A held irreversible cloud command (``security.soft_confirm``).
+                pending_approval_info["soft_confirm"] = str(record["soft_confirm"])
+                pending_approval_info["soft_confirm_why"] = str(
+                    record.get("soft_confirm_why") or ""
+                )
             if record.get("tool_purpose"):
                 # Import after state initialization: chat_utils itself imports state.
                 from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field

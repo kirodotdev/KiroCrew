@@ -1467,7 +1467,9 @@ _SPEC_ENV_DENIED_PREFIXES: tuple[str, ...] = (
 _SPEC_ENV_RESERVED_PREFIXES: tuple[str, ...] = ("KIROCREW_",)
 
 
-def sanitize_spec_env(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
+def sanitize_spec_env(
+    pairs: Iterable[tuple[str, str]], *, pinned: Mapping[str, str] | None = None
+) -> dict[str, str]:
     """Drop loader-injection and reserved-namespace keys from a spec env.
 
     For paths that let a config-declared ``env`` reach a child process. Two
@@ -1522,7 +1524,15 @@ def sanitize_spec_env(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
     reason -- not policy but type. The signature promises ``str -> str`` and
     every caller builds ``pairs`` from parsed JSON, so without this the
     ill-typed value reaches an emitted spec whose schema is a string map.
+
+    *pinned* is the env Crew writes on its own managed entries
+    (``agent._managed_mcp_env``). A reserved entry equal to one of those pairs,
+    in key spelling and value, is still dropped, but without the WARNING: it is
+    Crew's own value read back (the ``KIROCREW_HOME`` pin the last rebuild
+    wrote), not a config declaring the namespace. Only the log differs; the
+    returned mapping is the same with or without *pinned*.
     """
+    pinned = pinned or {}
     out: dict[str, str] = {}
     for key, value in pairs:
         # Honor this function's own str -> str signature. Every caller builds
@@ -1549,6 +1559,8 @@ def sanitize_spec_env(pairs: Iterable[tuple[str, str]]) -> dict[str, str]:
             logger.warning("dropping spec env key %r: loader/interpreter injection channel", key)
             continue
         if any(folded.startswith(p) for p in _SPEC_ENV_RESERVED_PREFIXES):
+            if pinned.get(key) == value:
+                continue
             # Distinct message on purpose: reporting a forged KIROCREW_CLI as a
             # "loader injection channel" would send the next reader looking for a
             # sandbox-escape that is not there, and hide the one that is.

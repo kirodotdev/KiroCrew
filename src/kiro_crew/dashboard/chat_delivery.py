@@ -54,6 +54,7 @@ from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_super
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
     STEER_STATE_RETRACTED,
+    first_run_provenance_marks,
     is_retracted_steer_row,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -1212,6 +1213,8 @@ async def steer_into_running_turn(
         # ``session_send`` peer path, where an agent steers another session: that
         # text has no human author and must not advance the ranking stamp.
         meta[HUMAN_TURN_META_KEY] = True
+    # No turn opens on a steer, so its row records its own first run for a Regenerate.
+    meta.update(first_run_provenance_marks(person_sent=user_origin, channel_origin=channel_origin))
     if decision_strip:
         # The same field the assistant row's strip rides on, read by the same
         # frontend reader. Stamped at APPEND time rather than written afterwards,

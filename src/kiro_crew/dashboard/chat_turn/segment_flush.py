@@ -751,12 +751,16 @@ def _append_command_reply(slot: _ChatSlot, text: str) -> None:
     the row's ``meta`` on the same ``slot.append`` call, so the live frame
     carries them too (see :func:`_segment_row_meta`). The segment's raw copy,
     message id and decision strip are left alone: they belong to the model's
-    turn, not to a command answered without one.
+    turn, not to a command answered without one. ``meta.localCommand`` marks the
+    row as a command's reply, so the cancelled-turn restore does not read the
+    command as the turn a Stop cut off.
     """
     pending: dict[str, str] = {}
     redacted, redactions = _redact_segment_text(slot, text, _reveal_pending=pending)
     _commit_reveals(slot, redactions, pending)
-    meta = {"redactions": redactions} if redactions else None
+    meta: dict = {"localCommand": True}
+    if redactions:
+        meta["redactions"] = redactions
     row = slot.append("assistant", redacted, "msg msg-a", meta=meta)
     # A Regenerate whose message is a command replaces its previous reply with
     # this row at the turn's end, as it does with a model reply.

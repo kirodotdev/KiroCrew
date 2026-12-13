@@ -137,6 +137,9 @@ async def _timer(self: AutoNudgeService, loop: NudgeLoop, delay: float | None = 
 
 async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     """Run one admitted post-sleep callback through durable bookkeeping."""
+    # Reset first: a held tick is never a pushed one (pushes are exempt from the hold),
+    # and a mark left by an earlier tick would make a cancel of this one owe a push.
+    self._pushed_running.discard(loop.id)
     # Ahead of everything else: a held tick re-arms itself and must leave the push
     # marks and the owed boot replay below for the tick that does run.
     if await holds_for_critical_memory(self, loop):
@@ -148,8 +151,6 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     if loop.id in self._pushed_ticks:
         self._pushed_ticks.discard(loop.id)
         self._pushed_running.add(loop.id)
-    else:
-        self._pushed_running.discard(loop.id)
     # A tick has started: it settles any boot replay this loop owed.
     self._boot_replays.discard(loop.id)
     # Reached before either dispatch: a fire settles through the same refused writer,

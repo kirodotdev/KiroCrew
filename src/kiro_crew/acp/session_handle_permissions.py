@@ -57,6 +57,7 @@ from kiro_crew.acp.client import AcpError, AcpToolGateUnroutable, _loggable_requ
 from kiro_crew.acp.client_permissions import (
     _bridged_servers,
     _is_child_permission_frame,
+    answered_once,
     once_for_always,
 )
 from kiro_crew.acp.kas_engine_features import engine_shell_loads_no_profile
@@ -218,15 +219,15 @@ async def approve_tool(
             ) or resolved_id
     if resolved_id is None:
         resolved_id = OPTION_ALLOW_ONCE
-    if capability.once_only:
-        # An allow-always would stop the harness asking about this Connection
-        # tool, and the gateway proxy refuses every call no approval was minted
-        # for. Crew keeps its own approval memory; the harness is answered once.
+    # An allow-always would stop the harness asking about this Connection tool, and
+    # the gateway proxy refuses every call no approval was minted for; a harness
+    # ``answered_once`` names would stop asking about every call it covers. Crew
+    # keeps its own approval memory; the harness is answered once.
+    once_only = capability.once_only or answered_once(self._runtime.acp_backend)
+    if once_only:
         resolved_id = once_for_always(resolved_id, recorded or {})
     # A canonical literal no recorded id replaced is answered with the offered id of its kind.
-    offered_id = offered_allow_id(
-        resolved_id, gate_event, always=wants_always and not capability.once_only
-    )
+    offered_id = offered_allow_id(resolved_id, gate_event, always=wants_always and not once_only)
     if offered_id is None:
         logger.warning(
             "approve_tool: req=%s offers no allow of the kind asked for; refusing",

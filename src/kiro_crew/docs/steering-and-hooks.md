@@ -449,7 +449,7 @@ A hook's fields:
 |---|---|
 | `event` | one of the twelve above |
 | `matcher` | what the hook filters on; empty means every call, or every message |
-| `matcher_mode` | `glob` (default), `regex`, or `contains` — read only for the message events, never for a tool matcher |
+| `matcher_mode` | `glob` (default), `regex`, or `contains` — read only for the message events, never for a tool matcher (a hook file's tool matcher written as a regular expression is read as one, see below) |
 | `command` | the shell line |
 | `skills` | skill keys to inject instead of running a command |
 | `timeout` | seconds, 1 to 300, default 30 |
@@ -647,7 +647,11 @@ tools are not affected. With no `hooks` list every hook runs. The list only deci
 hook runs: a listed hook still meets the blocked-commands list and the sandbox,
 as in a chat. The number is the hook's place in the spec, so reordering the
 spec's hooks changes which one a name means. A `PreCompact`, `PostCompact` or
-`SubagentStop` hook, which Kiro Crew does not fire, takes no number. The list applies where Kiro Crew
+`SubagentStop` hook, which Kiro Crew does not fire, takes no number. A hook
+file's hooks are numbered the same way, under `userfile:<name>` for
+`~/.kiro/hooks/<name>.json` and `projectfile:<name>` for a project's, except that a
+tool hook whose matcher is read as a regular expression takes its number after
+the file's other hooks. The list applies where Kiro Crew
 fires the hooks (Kiro Agent, goose, opencode, Strands); on the kiro-cli
 backend kiro-cli runs them itself.
 
@@ -765,6 +769,48 @@ format `kiro-cli chat --agent-engine v3` runs) run in a folder you trusted in
 kiro-cli, or once you press **Turn on** on the project hooks notice in a chat in
 that folder. After a Turn on, editing, adding or renaming a file turns off all
 of that folder's project hooks, its agent file's included, until you press it again.
+
+In those files, and in your own `~/.kiro/hooks/*.json` files, a `PreToolUse` or
+`PostToolUse` matcher written as a regular expression runs as one, the way the
+engine reads it (`^(?!(?:read|grep)$)` for every tool but those two). A matcher
+with regex syntax (`^ $ ( ) [ ] { } | + \`) that is not a plain tool name or glob
+is kept instead of being dropped. It must compile, fit on one line and be at most
+512 characters. On any other event such a matcher is still dropped.
+
+The matcher is tested against the one tool id the Kiro Agent states for the call
+(`fs_write`, `read_file`, `invoke_sub_agent`, `remote_web_search`, an MCP tool's
+id), never against other names for the tool. So `^(?!web_search$)` meets a
+`remote_web_search` call, as it does in the engine. When the call states no tool
+id, a `PreToolUse` hook runs (its exit code decides) and a `PostToolUse` hook does
+not. The agent states a built-in tool's id only when it asks permission, so a
+`PostToolUse` hook skips a built-in call the agent approved on its own, which the
+engine would run it on. A shell command it approved on its own is the exception:
+Crew names it `run_command`, the agent's shell tool, and tests the matcher
+against that.
+
+Each test runs in a separate process that is stopped after 2 seconds, so such a
+hook can add up to 2 seconds to a call. A pattern that does not finish or cannot
+be evaluated counts as no match, the hook does not run for that call, and the log
+says so. A timed-out answer is not kept, so the next call tries again.
+
+While a `PreToolUse` hook with such a matcher is on, Crew treats it as covering
+every tool, so calls the agent would approve on its own ask for permission and the
+hook runs at that gate. Under normal approval those calls ask you, and a task run
+without run trust can be refused. One in `~/.kiro/hooks` does this in every Kiro
+Agent session, in every folder, and runs with no ask, as that file's other hooks
+do.
+
+Such a hook takes its number after its file's other hooks and fires after them,
+before the next file's hooks. When the files hold more hooks than the 64 that
+run, every other hook is kept before it.
+
+A project folder turned on before Crew read these matchers asks once more when
+one of its hook files holds one, whichever backend the chat uses, and its project
+hooks wait for that Turn on. A folder you trusted only in kiro-cli runs them with
+no ask in Crew, as kiro-cli does.
+
+The engine also reads a plain name or glob as a regular expression (`read` meets
+`fs_read` there); Crew keeps reading those as names and globs.
 
 ## `register_hook` is a different thing
 

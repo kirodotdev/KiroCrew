@@ -629,7 +629,10 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
 from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     transcripts_share_file,
 )
-from kiro_crew.dashboard.chat_utils_injected_rows import MENTION_TYPED_WORDS_META_KEY
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    CARRIED_USER_SEGMENT_META_KEY,
+    MENTION_TYPED_WORDS_META_KEY,
+)
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
     resolve_default_session_folder,
 )
@@ -913,6 +916,8 @@ _SESSION_RELOAD_NOTICE = (
 #: over session directives (``chat_regenerate``), so only the API route writes it.
 #: ``MENTION_TYPED_WORDS_META_KEY`` is the gateway's record, on a retry's queue
 #: entry, of where the person's words start in an @mention's expansion.
+#: ``CARRIED_USER_SEGMENT_META_KEY`` is the gateway's record, on a retry's queue
+#: entry, of an API request's last user message, which its skill expansion reads.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -941,6 +946,7 @@ RESERVED_ROW_META_KEYS = frozenset(
         TEXT_INJECTED_META_KEY,
         PERSON_REQUEST_META_KEY,
         MENTION_TYPED_WORDS_META_KEY,
+        CARRIED_USER_SEGMENT_META_KEY,
         "steer",
         "steerState",
         # Redirects a pin or link on a superseded row (`_retire_superseded_steer_row`).

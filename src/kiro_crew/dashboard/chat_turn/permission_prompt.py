@@ -385,6 +385,7 @@ async def _on_permission_prompt(
                 always_allow_tool.card_fields,
                 event,
                 resolved_agent=read_effective_agent(client),
+                session_key=session_key,
             )
         )
     if event.takes_rejection_reason and _override_offer is None:
@@ -414,6 +415,15 @@ async def _on_permission_prompt(
         perm_meta[person_ask.CARD_META_KEY] = "1"
         person_ask.strip_standing_grants(turn._web_ask, perm_meta)
         perm_meta.update(person_ask.aws_card_mark(turn._web_ask))
+        if _override_offer is None:
+            # A deny-rule override card keeps its own actions: a soft-confirm allow
+            # would be read as a refusal there (``deny_override.override_decision``).
+            perm_meta.update(await person_ask.soft_card_mark(turn._web_ask, event))
+        from kiro_crew.dashboard.deny_override import slot_is_owners, turn_is_owners
+
+        if "soft_confirm" in perm_meta and slot_is_owners(slot) and turn_is_owners(slot):
+            # Always allow writes the owner's keystone: only the owner's own chat offers it.
+            perm_meta["soft_confirm_always"] = "1"
     # A decline known before the row exists is born into the row. Spec:
     # docs/system-specs/modules/app-notifications.md, "Sound events" (permission row).
     if tool_approval_timeout_secs() <= 0:

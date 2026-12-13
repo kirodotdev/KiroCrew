@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Settings2 } from 'lucide-react'
+import { Info, Settings2 } from 'lucide-react'
 
 import { api } from '../../api/client'
 import type { WorkerGuidanceState, WorkItemGuidance } from '../../api/crewBoard'
@@ -201,9 +201,14 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
             {data.rules.length === 0
               ? <span className="block text-muted">{i18nT('components.workerGuidance.rules_none', rulesDirs)}</span>
               : <ul className="list-none p-0 m-0">{data.rules.map(path => <li key={path} className="text-muted break-all">{path}</li>)}</ul>}
-            {/* Steering reaches every chat; its own per-chat list lives in the
-                Context breakdown tab, so this points there rather than copying it. */}
-            <p className="mt-1 text-muted leading-snug" data-testid="worker-guidance-steering">
+          </div>
+        )}
+        {/* Steering reaches every chat; its own per-chat list lives in the
+            Context breakdown tab, so this points there rather than copying it. */}
+        {data && (
+          <div className="mt-3" data-testid="worker-guidance-steering">
+            <span className="block font-medium text-text">{i18nT('components.workerGuidance.steering_label')}</span>
+            <p className="m-0 text-muted leading-snug">
               {i18nT('components.workerGuidance.steering_note')}
               {onOpenSteering && (
                 <>
@@ -225,7 +230,11 @@ function WorkerGuidanceChipOn({ conductor, onOpenSteering }: { conductor: string
         {data && data.omitted > 0 && (
           <p className="mt-2 text-muted" data-testid="worker-guidance-omitted">{i18nT('components.workerGuidance.omitted', { n: fmtNumber(data.omitted) })}</p>
         )}
-        <p className="mt-2 text-muted leading-snug">{i18nT('components.workerGuidance.edit_by_hand')}</p>
+        {/* A note about every section above, so it sits apart below them. */}
+        <p className="mt-3 mb-0 flex items-start gap-1.5 rounded-md bg-bg-hover/60 px-2 py-1.5 text-text leading-snug" data-testid="worker-guidance-edit-note">
+          <Info size={13} aria-hidden="true" className="mt-px shrink-0 text-muted" />
+          <span>{i18nT('components.workerGuidance.edit_by_hand')}</span>
+        </p>
         </div>
       </PopoverContent>
     </Popover>

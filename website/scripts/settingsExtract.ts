@@ -159,6 +159,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SecurityPanelPosture.tsx': 'security',
   'SecurityPanelApprovals.tsx': 'security',
   'SecurityPanelDeniedCommands.tsx': 'security',
+  'SecurityPanelSoftConfirm.tsx': 'security',
   'SecurityPanelTailnet.tsx': 'security',
   'SecurityPanelTrust.tsx': 'security',
   'SecurityPanelRedaction.tsx': 'security',

@@ -74,6 +74,7 @@ import { AppPanelTabBody, AppPanelTabsErrorNotice, McpAppTabBody, TabBody } from
 import { useSidePanelSize } from './useSidePanelSize'
 import { slotHasWorkflowRun } from './workflowRunsPoll'
 import { slotRowByKey } from '../../store/slotIndex'
+import { requestSteeringReveal } from '../../lib/chatSteeringReveal'
 import { crewModeRoot, crewRootOf } from '../../lib/crewMode'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { pathBasename, stripTrailingSeparators } from '../../utils/pathBasename'
@@ -629,18 +630,21 @@ export default function SidePanel({
   // bodies). Held here rather than in the Files tab, which that fallback takes
   // out of view.
   const [externalTerminalNote, setExternalTerminalNote] = useState<ExternalTerminalFallbackNote | null>(null)
-  const openMenuItem = useCallback((kind: AddMenuKind) => {
+  // *then* runs once the item opened, never when the leave confirmation is declined.
+  const openMenuItem = useCallback((kind: AddMenuKind, then?: () => void) => {
     const run = () => {
       if (kind === 'terminal') openProjectTerminal()
       else if (kind === 'search') onOpenHistorySearch?.()
       else openView(kind)
+      then?.()
     }
     const ask = leavingHook()
     if (!ask) { run(); return }
     void Promise.resolve(ask()).then(ok => { if (ok) run() })
   }, [openProjectTerminal, openView, leavingHook, onOpenHistorySearch])
-  // The worker guidance popover's link to this chat's "Steering in this chat" list.
-  const openContextTab = useCallback(() => openMenuItem('context'), [openMenuItem])
+  // The worker guidance popover's link to this chat's "Steering in this chat" list:
+  // the list sits at the foot of the Context breakdown tab, so it is brought into view.
+  const openContextTab = useCallback(() => openMenuItem('context', () => { if (slot) requestSteeringReveal(slot) }), [openMenuItem, slot])
   // The side-terminal chord (#15174): hide the panel when a terminal is showing
   // (the tab and its shell stay), else focus this session's terminal or open one.
   const isHereTerminal = useCallback((t?: PanelTab) =>

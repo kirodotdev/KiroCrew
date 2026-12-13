@@ -50,6 +50,7 @@ import ctypes
 import struct
 
 import pytest
+from computer_use_point_guard_helpers import FakeHitTest
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import macos_ffi, snapshot_macos
@@ -779,7 +780,7 @@ class _FakeProc:
 
 
 class _Fakes:
-    """The five fakes plus the shared heap, as one fixture object."""
+    """The five fakes, the shared heap and the point guard's symbols, as one object."""
 
     def __init__(self) -> None:
         self.heap = _Heap()
@@ -788,6 +789,7 @@ class _Fakes:
         self.cg = _FakeCG(self.heap, self.cf)
         self.io = _FakeIO(self.heap, self.cf)
         self.proc = _FakeProc()
+        self.hit = FakeHitTest(self.ax, self.cg)
 
     def by_name(self, path: str):
         """Route a ``CDLL(path)`` call to the matching fake."""

@@ -130,10 +130,13 @@ async def _settle_live_session(
     # started on; when that differs from what the slot inherits now, queue the
     # same reset a model pick queues. The consume below runs it with
     # ``skip_if_busy``, so a turn another surface is streaming on the session is
-    # never cut: the flag stays armed and lands at a later consume. An empty
-    # stamp is unknown, not stale, and is left alone. An engine fallback moves
-    # the live session without moving its stamp, so it triggers nothing here:
-    # the session stays on the engine's model until its next fresh start.
+    # never cut: the flag stays armed and lands at a later consume. A chat's
+    # empty stamp means its session was allocated with no model, on Auto, and it
+    # takes the same reset. The stamp names only the start model, so a session
+    # Auto or an in-place pick had already put on the inherited model restarts
+    # once too, as one with a recorded start model does. An engine fallback
+    # moves the live session without moving its stamp, so it triggers nothing
+    # here: the session stays on the engine's model until its next fresh start.
     # A slot created on a harness whose live session runs another one takes the
     # same reset, and the claim after this starts it on its pick. So does a slot
     # whose live session runs another agent than the turn resolved, so the chat
@@ -305,8 +308,8 @@ def _live_session_off_chat(
 
     The model is the one the chat inherits (*default_model*, else *agent_model* when the
     chat pins none) against the one the session's allocation stamp says it started on;
-    an empty stamp is unknown, not a difference. Each check that finds a difference
-    logs it.
+    an empty stamp is a session started on Auto, so it differs too. Each check that
+    finds a difference logs it.
     """
     off = False
     inherited = default_model or ("" if slot.model else agent_model)
@@ -315,7 +318,6 @@ def _live_session_off_chat(
         stamped = state.sessions.allocation_requested_model(live_key)
         if (
             isinstance(stamped, str)
-            and stamped
             and stamped != inherited
             and state.sessions.get_provider(live_key) is not None
         ):
@@ -324,7 +326,7 @@ def _live_session_off_chat(
                 "resetting it onto the new model",
                 slot.key,
                 inherited,
-                stamped,
+                stamped or "Auto",
             )
             off = True
     if _live_session_off_slot_backend(state, slot):

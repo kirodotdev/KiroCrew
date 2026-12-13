@@ -79,6 +79,8 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
         try:
             providers = state.sessions.active_providers()
             names = work_holders.provider_names(state.sessions, slot_names)
+            # A sub-agent run's own session is sub-agent work, not a chat turn.
+            runs = work_holders.subagent_providers(state.sessions)
             for provider in providers:
                 checker = getattr(provider, "has_active_turn", None)
                 if not callable(checker):
@@ -86,9 +88,8 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
                     continue
                 try:
                     if checker():
-                        held.append(
-                            Holder(work_holders.TURN, names.get(id(provider), ""), turn=True)
-                        )
+                        kind = work_holders.SUBAGENT if id(provider) in runs else work_holders.TURN
+                        held.append(Holder(kind, names.get(id(provider), ""), turn=True))
                 except Exception:
                     logger.warning("in-flight count: provider turn state failed", exc_info=True)
                     unreadable("provider")
@@ -429,9 +430,10 @@ def _unresumable_work(self: GatewayOrchestrator) -> int:
 
     An allowlist, not a list of the kinds that are lost: every holder the
     in-flight census counts (chat turns of every kind, channel turns and
-    handlers, sub-agent work, workflow runs, script crons, the TaskRunner, update
-    builds, callbacks, and anything the census cannot read) counts here, less
-    only the turns of the dashboard chats ``restart_resume.cut_slots`` records
+    handlers, workflow runs, script crons, the TaskRunner, update builds,
+    callbacks, and anything the census cannot read) counts here, less only
+    sub-agent work, which counts as ``restart_unresumable_count`` says, and
+    the turns of the dashboard chats ``restart_resume.cut_slots`` records
     for the next start to resume. Those are proven only while the next start's
     restore budget (``RESTORE_SLOT_BUDGET``) can rebuild every open tab: past it
     no chat is subtracted. Every cron fire (``_cron_fires_in_flight``, a
@@ -472,8 +474,19 @@ def _unresumable_work(self: GatewayOrchestrator) -> int:
     count = lost + sum(
         holder.count
         for holder in self._in_flight_work_census()
-        if not (holder.kind == work_holders.TURN and holder.name and holder.name in resumed)
+        if holder.kind != work_holders.SUBAGENT
+        and not (holder.kind == work_holders.TURN and holder.name and holder.name in resumed)
     )
+    # Sub-agent work, the census's holders aside: a running run the next start
+    # resumes or announces to its parent is cut, and every other item of
+    # sub-agent work still waits. An unreadable count waits.
+    subagents = getattr(self, "subagent_mgr", None)
+    if subagents is not None:
+        try:
+            count += max(0, int(subagents.restart_unresumable_count))
+        except Exception:
+            logger.warning("unresumable count: subagent state failed", exc_info=True)
+            count += 1
     # Every cron fire for its whole span (a reminder's send included), and a
     # message run's task: a restart cancels them and nothing reruns them.
     fires = {

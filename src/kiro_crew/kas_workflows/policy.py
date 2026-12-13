@@ -346,7 +346,13 @@ async def step_gate(
     import copy
 
     from kiro_crew import person_ask
+    from kiro_crew.security import soft_confirm
 
+    # A cloud command that cannot be undone is not a call a step holds for a
+    # person: it runs as before and leaves an audit row (``security.soft_confirm``).
+    await soft_confirm.audit_unattended(
+        event, session_key=session_key, agent=agent, surface="workflow"
+    )
     return StepGate(held=held or bool(await person_ask.held_phrases(copy.copy(event))))
 
 

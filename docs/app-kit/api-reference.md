@@ -1504,6 +1504,56 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
 
+## Drafts
+
+An app send to `POST /api/chat` that sets `"hold_for_draft": true` is answered
+`409 {"code": "owner_drafting", "retry_after"}` while a person has an open draft in that
+session, and nothing is queued; retry after `retry_after` seconds. Without the field a
+send is never held.
+
+`ChatEmbed` reports its own composer for its `slotKey`, as the chat page does: open from
+the person's first edit until the draft is sent or emptied, and for at most 60 seconds
+after the last key press. It reports only while your page is shown. You write no code
+for it. When the Gateway is full and does not hold that draft, the embed tells the
+person above the composer that app messages may arrive while they type.
+
+`useDraftReport()` is for drafts your page keeps for sessions whose embed is not
+mounted, such as a queue of cards that each keep an unsent reply. It needs
+`APP_SDK_LEVEL >= 95` and no `permissions.api` entry.
+
+```tsx
+import { useEffect } from 'react'
+import * as sdk from '@kirocrew/app-sdk'
+
+const reportDraft = sdk.useDraftReport?.()
+const hasDraft = keptText.trim() !== ''
+useEffect(() => {
+  if (!reportDraft || !hasDraft) return
+  reportDraft(sessionKey, true)
+  return () => reportDraft(sessionKey, false)
+}, [reportDraft, sessionKey, hasDraft])
+```
+
+- Call it from an effect or an event handler, never while rendering: a render that
+  never commits would leave its hold with nothing to clear it.
+- A session you report open stays open, with no idle lapse, until you report it
+  `false`, the component that called the hook unmounts, the tab's connection to the
+  Gateway closes, or 4 hours pass since the tab last sent it open. A reconnect reports
+  it again and starts a new 4 hours.
+- Report `false` as soon as the person sends that reply or discards it. Until you do,
+  for up to those 4 hours, every `hold_for_draft` send to that session, from any app,
+  gets the 409. A sender should bound its retries and give up or tell the person after
+  a few.
+- To hold one draft past 4 hours, report it `false` and then `true` again. Reporting
+  `true` again while it is still held sends nothing to the Gateway.
+- You may hold several sessions at once, up to 64 per tab. A session the Gateway does
+  not have open holds nothing until it opens.
+- When the Gateway is full it does not hold a session you report open, and
+  `useDraftReport(onRefused)` calls `onRefused(sessionKey)`. Tell the person that sends
+  there will not wait. The tab sends that session again when you clear another kept
+  draft, report it open again, or the tab reconnects.
+- Only the session key and the open flag leave the browser, never the draft.
+
 ## Session Title Ready
 
 A [`contributes.sessionCreateItems`](manifest-reference.md) row whose route answers
@@ -2953,6 +3003,49 @@ under your app: `pod.api` with the pod, the method, the path without its query a
 answer's status, or `pod.token` with the pod and the token's lifetime, never the
 credential. There is no MCP tool for it; an agent reaches a pod through your app's own
 tools or `kirocrew pod`.
+
+### Pull requests (`ctx.source`)
+
+Level 97. A pull request, and its checks, read through the dashboard's own provider
+cache, so your app never runs `gh` or `glab` for it and never holds a code site
+credential.
+Declare [`permissions.pullRequests`](manifest-reference.md) as `true`; the trust prompt
+and the CLI's install summary show it, an update that adds it waits for the owner's
+approval on your app's page, and `ctx.source` is `None` without it. Every call checks the
+declaration, the owner's approval and the owner's enable again. It is the Gateway's only:
+your backend SDK has no pull request name. Await it on the Gateway's event loop.
+
+```python
+async def pr_state(ctx, url):
+    source = getattr(ctx, "source", None)
+    if source is None:
+        return None  # an older host, or not declared
+    try:
+        pr = await source.pull_request(url)
+    except source.Refused as exc:
+        return {"refused": exc.code}  # e.g. "invalid_request": not a pull request URL
+    except source.Failed as exc:
+        return {"failed": exc.code}  # e.g. "source_busy": try again shortly
+    return pr.get("state")
+```
+
+| Method | Returns | Description |
+|---|---|---|
+| `await pull_request(url, *, refresh=False)` | `dict` | The pull request at *url*, normalized as the dashboard's pull request card reads it: its state, draft flag, mergeability, branches, size, checks and review comments. The dashboard's cache may answer, up to 30 seconds old for an open pull request and longer for a closed or merged one; `refresh=True` reads it again. *refresh* must be a `bool` |
+| `await pull_request_checks(url)` | `list[dict]` | The checks of the pull request at *url*, read live from the lighter checks endpoint |
+
+*url* is an `https` pull request or merge request URL on GitHub, gitlab.com, or a GitHub
+Enterprise, GitLab, Bitbucket Server or Gerrit host the owner added. A refused call
+raises `ctx.source.Refused` (a `PermissionError`), with `code` `"invalid_request"` (not
+such a URL, an issue URL, a *url* that is not a `str` or a *refresh* that is not a
+`bool`), `"not_declared"`, `"not_approved"` or `"not_enabled"`. A read that was made but
+did not complete raises `ctx.source.Failed` (a `RuntimeError`) with `code`
+`"provider_error"` (the code site refused or failed; the message says why, redacted and
+at most 300 characters), `"source_busy"` (the Gateway is at its fetch ceiling: retry
+later) or `"redaction_unavailable"`. What you get back passes the Gateway's credential
+redaction first and is your own copy: changing it changes nothing the dashboard shows.
+Every call writes one Security Event Log row under your app, without the URL. There is
+no MCP tool for it.
 
 ### GitHub CLI (`ctx.github_cli`)
 
@@ -4531,10 +4624,19 @@ an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, 
 for a call to your app's own MCP server;
 and level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
 names, which hides kiro-cli's own folders from a sandboxed child as well;
+and level 95 adds the page SDK's [`useDraftReport`](#drafts), and `ChatEmbed` reports
+its composer's draft;
+and level 96 adds the backend SDK's `redact_log_line`, the Gateway's own pass for
+one of your backend's log lines;
+and level 97 adds [`ctx.source`](#pull-requests-ctxsource) and `permissions.pullRequests`,
+a pull request and its checks read through the dashboard's own provider cache;
+and level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
+`nested_repo_driver_reason_unsandboxed`, the hook overrides and the nested-repository check
+for a git your backend runs outside the sandbox;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75 and 89 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21, 22, 24, 26, 27, 46, 52, 54, 55, 60, 61, 72, 75, 89 and 98 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -4547,7 +4649,7 @@ dashboard's [`FileTree`](#file-tree).
 
 The host controls your backend's own Python may call when no `ctx` seam fits: a
 sensitive-path check, the file path gate, a no-follow read, an atomic write, an
-owner-only file, folder or database, outbound redaction, a credential or exfiltration-URL
+owner-only file, folder or database, outbound and log-line redaction, a credential or exfiltration-URL
 check on text you hold, an audit row, a sandboxed child process with its environment,
 hidden paths, output cap and git hook overrides, the sandbox tier the agent runs under,
 the cross-platform process, clock and lock helpers, the Windows sharing-violation
@@ -4561,7 +4663,8 @@ rebuild of a Kiro Crew checkout asks, a thread pool of your own for blocking cal
 the argv of a locked frontend build, with the running package's folder, a
 resource-limited start of a child you stream yourself, with a stop of its whole tree,
 git in a repository you do not trust, at the strict tier only, whether a nested
-repository names a driver your git call would run, and the check of an MCP tool call's
+repository names a driver your git call would run, the same hook overrides and nested
+check for a git you run outside the sandbox, and the check of an MCP tool call's
 arguments against the schema your server lists. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
@@ -4681,6 +4784,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | Level 21. Renames `src` to `dst`, both relative to directory descriptors you opened (from `pin_parent`, say), and never replaces an existing `dst` (`FileExistsError`). Where the host or filesystem cannot do that atomically it raises `NotImplementedError`; `RENAME_NOREPLACE_AVAILABLE` is `False` on such a host (always on Windows). Never fall back to checking for `dst` and then renaming. |
 | `scrub_outbound(text)` | The same pass as [`ctx.scrub.outbound`](#content-scrubbing-ctxscrub), with the same rules: send only `.text`, and do not send when it raises. |
 | `redact_local_paths(text)` | Level 21. `(redacted, notes)`: `text` with every absolute host path (`/home/...`, `C:\...`, a UNC share) replaced by `[redacted-path]`, the pass the Gateway runs on an error before it reaches a browser. Each note counts one path's length and quotes none of it. It removes paths, not credentials, so text you send off the machine still goes through `scrub_outbound`. |
+| `redact_log_line(text)` | Level 96. `text` redacted the way the Gateway redacts its own log lines: credentials and exfiltration URLs are masked in full whatever the owner's redaction setting. Cut the result to length, never the input, so a cut cannot leave part of a credential. The pass is the installed platform policy, an edition's extra patterns included, or the public pass when none is installed; when the policy cannot be composed it returns `<withheld: redaction unavailable>` instead of raising. For log lines only: text you send off the machine goes through `scrub_outbound`. On an older Gateway, `getattr(sdk, "redact_log_line", None)` is `None`. |
 | `iter_fence_spans(text)` | Level 21. The `(start, end)` character spans of `text` inside fenced code blocks, delimiter lines included; a fence left open runs to the end. The Gateway's own fence rule, so you need no copy of it. |
 | `iter_credential_matches(text)` | Level 17. Each credential-shaped run in `text`, as `re.Match` objects on `text`, from the Gateway's own credential scan; `any(iter_credential_matches(text))` is the yes-or-no answer. It matches more than redaction masks (an AWS access key ID, say), so use it to refuse serving or uploading content, and `scrub_outbound` for text you send. |
 | `CREDENTIAL_PLACEHOLDER` | Level 17. The text the Gateway writes where it removed a credential (`"[REDACTED: credential]"` today). Write it where your app removes a credential itself, so the two read the same. |
@@ -4694,6 +4798,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `minimal_env(**extra)` | Level 17. Your process's environment cut to location hints (`PATH`, `HOME`, the locale, temp and per-user directories, the SSH agent socket and a few tool homes), plus `extra`: the base environment the Gateway gives its own install and build children, without API keys, tokens or cloud credentials. Pass it as `env` to `run_sandboxed`. |
 | `git_hook_disable_args(cwd, *, mode="standard", env=None, git=None)`, `git_hook_disable_args_async(...)` | Level 17. The `-c hook.<name>.enabled=false` entries for every hook a repository defines in its config (git 2.54 and later run these, and `core.hooksPath` does not stop them), its initialized submodules' included, then the pins that stop submodule recursion. Put them before the subcommand of a git you run with `run_sandboxed` at the same `mode` and `env`. The names are listed by a git that runs in the sandbox at that `mode`. `git` (level 70; check `SDK_LEVEL >= 70`, since an older Gateway raises `TypeError` for it) is the absolute path of the git your real call runs, and the listing runs that program, still in the sandbox at that `mode` and `env`; `None` runs `git` by name, and anything but the absolute path of an existing regular executable file raises `ValueError` before a git starts. Raises `GitHookScanError` when they cannot be listed safely, a listing the sandbox launcher did not start included (from level 70; before it such a listing read as no hooks), and `SandboxUnavailableError` when the host cannot sandbox the listing: refuse the git call on either. The sync form blocks, so call it off the event loop. |
 | `GitHookScanError` | Level 17. Raised by the two above. `git_stderr` is the listing's own stderr when it ran and refused (git's, or from level 70 the sandbox launcher's when the launcher did not start git), else `None`. |
+| `git_hook_disable_args_unsandboxed(cwd, *, env=None, git=None)` | Level 98. The same `-c hook.<name>.enabled=false` entries and submodule-recursion pins as `git_hook_disable_args`, for a git your backend runs in its own process rather than with `run_sandboxed`: the names are listed by a git started in your process with `env` (your process's own environment when `None`), never in the sandbox, so the listing reads what your git call reads. Pass the `env` and `git` your real call uses; `git` is checked as for `git_hook_disable_args`, and `None` runs `git` by name. There is no `mode`. Raises `GitHookScanError` when the names cannot be listed safely (git refused the listing of `cwd` or did not answer in time, a name cannot be passed as an override, or more than 256 names or nested repositories): refuse the git call on it. Returns the pins alone when `cwd` is not a directory or the program cannot be found, where your call cannot run either. It blocks, so call it off the event loop. On a Gateway older than level 98, `getattr(sdk, "git_hook_disable_args_unsandboxed", None)` is `None`. |
 | `worktree_probe_failure_is_empty_scope(gitdir, base)` | Level 21. After a `git config --worktree ...` probe FAILED, whether it only met the empty worktree scope: `True` only when `config.worktree` is absent under `gitdir`, the raw, unstripped output of `git rev-parse --absolute-git-dir` (or `""` when that failed; `base` anchors a relative one). Anything else answers `False`, so keep your refusal. Run the probe first and ask this after, never the other way round. It runs one `lstat`: call it off the event loop. |
 | `sandboxed_argv(...)`, `sandboxed_argv_async(...)` | Only the preparation, `(argv, env, cleanup)`, for a child whose output you stream yourself. Start the `sandboxed_argv_async` plan with `spawn_limited` (level 75), or run that argv with that env yourself, without the resource limits, and delete `cleanup`, when it is not `None`, after the child exits. |
 | `spawn_limited(plan, *, profile="tool", stdin=DEVNULL, stdout=None, stderr=None, cwd=None, start_new_session=True)` | Level 75. A coroutine. Starts the child `plan` prepared, in its sandbox, under the Gateway's resource limits, and returns the `asyncio.subprocess.Process`, so you read its pipes yourself. `plan` is exactly what `sandboxed_argv_async` returned, started once and not changed: anything else (a list or tuple you built, the `sandboxed_argv` answer, a copy, a pickle, a subclass) raises `TypeError`, and a plan whose list or dict you changed, or one already started, raises `ValueError`; prepare again for a second child. `profile` is `"tool"` or `"build"` (a higher open-file limit for builds); any other name raises `ValueError`, and no limit is ever higher than your own process's. `stdin` is `DEVNULL`, `PIPE` or `None` (your own); `stdout` and `stderr` are `None`, `PIPE` or `DEVNULL`, and `stderr` may be `STDOUT`; a descriptor or a file raises `TypeError`. `start_new_session=True` starts the child in a process group of its own, which `kill_and_reap(proc, tree=True)` needs. Every argument is checked first, so a refused call leaves the plan usable, and nothing starts on any refusal. Delete the plan's `cleanup` after the child exits. Do your own work between `sandboxed_argv_async` and `spawn_limited` if you need to (renew a lease, say). On a Gateway older than level 75, `getattr(sdk, "spawn_limited", None)` is `None`. |
@@ -4733,7 +4838,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `reap_stale_tmp_packs(clone)` | Level 22. Removes git's orphaned `tmp_pack_*` files, left by a fetch that was killed, from the object store of a clone you own, once they are older than the Gateway's own threshold. Call it after a fetch that runs on a timer. Never raises; returns the paths it removed. |
 | `checkout_filter_reason(repo)` | Level 22. The Gateway's own check before it creates a worktree: the name of a content filter driver (`filter.<name>.process`, `.smudge` or `.clean`) the repository's own config defines, which a checkout would run, or `"unreadable git config"` when that config cannot be read, or `""` when there is none. Refuse a `git worktree add` or `git checkout` on any answer but `""`. Its git runs through the Gateway's sandbox at the strict tier, and it takes no git binary. On a host with no sandbox backend it goes the way the Gateway's own check does: its git runs unsandboxed when `agent.sandbox_allow_unsandboxed_exec` allows it, and only when that is off or `config.json` is absent does it raise `SandboxUnavailableError`, with no git run. It blocks, so call it off the event loop. |
 | `run_git_isolated(args, cwd, *, env=None, stdin=None, scan_git_stderr=False)` | Level 77. Runs `git <args>` in `cwd` the way the Gateway's own worktree route runs git in a repository an agent picked, and returns the finished `subprocess.CompletedProcess` with `stdout` and `stderr` as UTF-8 text; a non-zero exit is git's answer and is not raised. The git is the one from the fixed system folders (`trusted_git_bin()`), run by its absolute path inside the sandbox at the strict tier, with `core.hooksPath` pointed at the null device and `core.fsmonitor` off ahead of your arguments, every hook the repository defines in its config listed by that same git in the same sandbox and switched off, the Gateway's resource limits, a 120-second timeout (`subprocess.TimeoutExpired`) and `GIT_TERMINAL_PROMPT=0`, so no hook and no filesystem monitor the repository names runs. A program the repository's config names for one command (a checkout filter, `diff.external`, a textconv driver) still runs, inside the sandbox: ask `checkout_filter_reason(repo)` before a `worktree add` or `checkout`, and pass `--no-ext-diff --no-textconv` to a diff or a log with patches. Pass `args` as a list of strings (global options first, as on a command line); a `-c` you pass there is your own setting and comes after the Gateway's. `env` is the environment the credential scrub starts from, your process's own when `None`, and either way it loses `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_COUNT`, every `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`, `GIT_TERMINAL_PROMPT` and every `KIROCREW_` name, so it cannot outrank what the Gateway sets. It also loses `GIT_CONFIG`, `GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, so the hook listing reads the same repository and config as the call. The repository is always the one at `cwd`: a `-C` or `--git-dir` in `args` points git at a repository whose hooks were not listed. `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` stay: they choose your own config files, which the Gateway's settings outrank, and a hook such a file defines is switched off too. `stdin` is bytes written to git's input. When the hook listing fails the answer is exit 128 with the listing's one-line error, or with the listing git's own stderr under `scan_git_stderr=True`. There is no tier argument. It raises `SandboxUnavailableError` with no git run on a host with no sandbox backend, even where `agent.sandbox_allow_unsandboxed_exec` would let the Gateway's own call run git bare (every native Windows host), in a process already inside a sandbox below `strict` (a spawned backend, unless a governed floor makes it `strict`), and when the sandbox launcher refuses; `FileNotFoundError` when no git is in the fixed system folders; `TypeError` or `ValueError` for an argument of the wrong shape. It blocks, so call it off the event loop (`asyncio.to_thread`). On a Gateway older than level 77, `getattr(sdk, "run_git_isolated", None)` is `None`. |
-| `nested_repo_driver_reason(repo, *, mode="standard", git=None)` | Level 81. The Gateway's own check for the nested repositories under `repo`: `git add`, `status` and a worktree `diff` start a child git in each initialized repository the index records as a gitlink, and that child runs any driver the nested repository's own config names (`filter.<name>.clean`, `diff.<name>.textconv`, `hook.<name>.command` and the rest), which no `-c` setting can switch off. It reads each nested repository's own config, includes followed, and any global or system `filter` or `diff` driver that repository's attributes bind, at most 8 levels and 256 repositories deep; the config of `repo` itself is not read, so vet it, and pin its attributes, yourself. Every git it runs is a read (`rev-parse`, `ls-files`, `config`, `check-attr`) inside the sandbox at `mode` (`"standard"`, `"strict"` or `INSTALL_SANDBOX_MODE`), with no hook, filesystem monitor or driver able to run. `git` is the git your real call runs, by its absolute path, as for `git_hook_disable_args`; `None` runs `git` by name. The answer is `""` only when every probe finished and found no driver. Otherwise it is a refusal: `repository declares <key>` (at most 120 characters, with any URL credential removed), `too many nested git repositories to check`, or `repository could not be fully checked for exec drivers` for a probe the sandbox did not start, a probe that timed out, a nested repository or an index of `repo` git cannot read, and a work tree your process cannot see. Refuse your git call on any answer but `""`. The answer holds only for a git call run at the same `mode` with the same `git`: `"strict"` hides folders `"standard"` shows, so the two can read different config. It raises `SandboxUnavailableError` with no git run on a host that cannot sandbox it unless `agent.sandbox_allow_unsandboxed_exec` allows unsandboxed git (every native Windows host needs that setting); `ValueError` for another `mode` or a `git` that is not the absolute path of an existing executable file, and `TypeError` for a `git` that is no path, before any git runs. It blocks, so call it off the event loop (`asyncio.to_thread`). On a Gateway older than level 81, `getattr(sdk, "nested_repo_driver_reason", None)` is `None`. |
+| `nested_repo_driver_reason(repo, *, mode="standard", git=None)` | Level 81. The Gateway's own check for the nested repositories under `repo`: `git add`, `status` and a worktree `diff` start a child git in each initialized repository the index records as a gitlink, and that child runs any driver the nested repository's own config names (`filter.<name>.clean`, `diff.<name>.textconv`, `hook.<name>.command` and the rest), which no `-c` setting can switch off. It reads each nested repository's own config, includes followed, and any global or system `filter` or `diff` driver that repository's attributes bind, at most 8 levels and 256 repositories deep; the config of `repo` itself is not read, so vet it, and pin its attributes, yourself. Every git it runs is a read (`rev-parse`, `ls-files`, `config`, `check-attr`) inside the sandbox at `mode` (`"standard"`, `"strict"` or `INSTALL_SANDBOX_MODE`), with no hook, filesystem monitor or driver able to run. `git` is the git your real call runs, by its absolute path, as for `git_hook_disable_args`; `None` runs `git` by name. The answer is `""` only when every probe finished and found no driver. Otherwise it is a refusal: `repository declares <key>` (at most 120 characters, with any URL credential removed), `too many nested git repositories to check`, or `repository could not be fully checked for exec drivers` for a probe the sandbox did not start, a probe that timed out, a nested repository or an index of `repo` git cannot read, and a work tree your process cannot see. Refuse your git call on any answer but `""`. The answer holds only for a git call run at the same `mode` with the same `git`: `"strict"` hides folders `"standard"` shows, so the two can read different config. Its answer is for a git that runs in the sandbox at `mode`; a git started outside the sandbox can read files the sandbox hides. It raises `SandboxUnavailableError` with no git run on a host that cannot sandbox it unless `agent.sandbox_allow_unsandboxed_exec` allows unsandboxed git (every native Windows host needs that setting); `ValueError` for another `mode` or a `git` that is not the absolute path of an existing executable file, and `TypeError` for a `git` that is no path, before any git runs. It blocks, so call it off the event loop (`asyncio.to_thread`). On a Gateway older than level 81, `getattr(sdk, "nested_repo_driver_reason", None)` is `None`. |
+| `nested_repo_driver_reason_unsandboxed(repo, *, git=None)` | Level 98. `nested_repo_driver_reason` for a git your backend runs in its own process rather than with `run_sandboxed`: the same walk, key table, bounds and refusals, with every probe git started in your process, never in the sandbox, so the answer is for the files your git call reads. `git` is checked as for `git_hook_disable_args`, and `None` runs `git` by name. There is no `mode`. The answer is `""` when every probe finished and found no driver, and also when git cannot list `repo` itself (not a repository, or an index git cannot read), since your call runs the same git there and starts no child. Otherwise it is a refusal, as for `nested_repo_driver_reason`: `repository declares <key>`, `too many nested git repositories to check`, or `repository could not be fully checked for exec drivers` for a probe that timed out and a nested repository git cannot read. Refuse your git call on any answer but `""`. A bad `git` raises `ValueError` (`TypeError` for a `git` that is no path) before any git runs. It blocks, so call it off the event loop (`asyncio.to_thread`). On a Gateway older than level 98, `getattr(sdk, "nested_repo_driver_reason_unsandboxed", None)` is `None`. |
 | `locked_console_scripts(target_py)` | Level 55. For a Kiro Crew checkout you pull and rebuild: the venv's `kirocrew` console scripts beside the interpreter `target_py` that a reinstall cannot replace right now, as a list of paths. On Windows that is each `kirocrew*.exe` a running process holds; on every other platform it is `[]`. When it is not empty, `pip install -e .` would fail part way and leave the venv unable to import Kiro Crew, so sync the dependencies alone (`dep_sync_module_path`). It opens files: call it off the event loop. |
 | `installed_package_origin(target_py)` | Level 55. Where the venv of the interpreter `target_py` imports Kiro Crew from, as an absolute path, or `None` when it cannot be found or the interpreter cannot be run. It runs `target_py` once, isolated, with a fixed probe that imports nothing of the package, in your own process: from a spawned backend it runs inside your backend's sandbox. It blocks: call it off the event loop. |
 | `venv_not_mapped_to(origin, repo)` | Level 55. `None` when `origin` (the answer above) lies inside the checkout `repo`, else a sentence saying why that venv cannot be shown to serve it, `origin` of `None` included. Refuse the dependency install and show the sentence when it is not `None`: the venv serves another checkout, and installing into it would change what that checkout runs. |

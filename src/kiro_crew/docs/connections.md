@@ -317,7 +317,12 @@ and scheduled jobs start without it. The registered redirect URI is fixed and ca
 every operator who followed the runbook registered that exact string.
 
 Do not hand-write a client secret into a server entry instead. A secret there sits in
-plaintext in a file the agent can read. See [Secrets vault](secrets-vault.md) for what
+plaintext in a file the agent can read. For a remote server you added yourself whose
+`oauth` block names a `clientId`, enter the secret on its row on the **MCP Servers**
+page (the **Client secret** line): Kiro Crew keeps it in its encrypted MCP sign-in
+vault, never in `mcp.json`, and hands it to new Kiro Agent chats and Bot sessions.
+The line works only while MCP sign-in saving is on (`agent.kas_persist_mcp_sign_in`);
+a `clientSecret` still written in the entry wins over a saved one. See [Secrets vault](secrets-vault.md) for what
 the vault refuses the agent, and [Blocked commands](blocked-commands.md) for what
 happens when the agent tries to read one anyway.
 

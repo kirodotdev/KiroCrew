@@ -148,10 +148,16 @@ class TestACapturePastItsDeadline:
         assert hung.disposed.wait(default_timeout()), "the late result was never disposed"
         assert hung.disposed_with == ["late bitmap"]
         assert 0x21 not in stuck_windows._held
-        late = [r for r in caplog.records if "returned after it was given up" in r.getMessage()]
+        # Count only this window's record from the module under test: an earlier
+        # test's stuck window can return late while this one runs.
+        late = [
+            r
+            for r in caplog.records
+            if r.name == B.logger.name
+            and "window 0x21 returned after it was given up" in r.getMessage()
+        ]
         assert len(late) == 1
         assert late[0].levelno == logging.WARNING, "the default gateway log level shows it"
-        assert "0x21" in late[0].getMessage()
 
     def test_a_late_failure_disposes_nothing(self, monkeypatch, hungs) -> None:
         hung = _Hung(result=None)

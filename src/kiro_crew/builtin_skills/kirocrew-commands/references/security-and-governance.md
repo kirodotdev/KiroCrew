@@ -35,6 +35,7 @@ already-running app record -- restart it.
 | `kirocrew telemetry status` | Show whether local metric recording is on, and exactly what the anonymous beacon sends and whether it will |
 | `kirocrew telemetry disable` | Turn local metric recording and the anonymous beacon off permanently |
 | `kirocrew telemetry enable` | Turn local metric recording and the anonymous beacon back on |
+| `kirocrew trace list` | List recent traces from the local span files, newest first: start, duration, span count, trace id (what `trace show` takes) and root span name, with `!` when a span failed; `--limit N` (default 20), `--json` |
 | `kirocrew security audit` | Scan conversation history for suspicious tool usage |
 | `kirocrew security deny-list` | Show active deny patterns |
 | `kirocrew security ssh-ports list` | Show the owner's listed loopback ports that are tunnels to other machines |
@@ -66,7 +67,7 @@ already-running app record -- restart it.
 | `kirocrew bench session-recall` | Measure session search recall/MRR against a golden set (deterministic) |
 | `kirocrew bench compare A B` | Diff two saved JSON reports; refuses to attribute a delta when the runs disagree on corpus |
 | `kirocrew acceptance-check --json CHECK REF` | Answer a goal acceptance check that an installed edition provides; prints the report as one JSON object (`CHECK` names the edition's check, `REF` the item it is about) |
-| `kirocrew usage models` | Sub-agent runs per model: how they ended, credits per clean run, median time |
+| `kirocrew usage models` | Sub-agent runs per model: how they ended, credits per clean run, median time; `--by-effort` splits each model's row by reasoning effort |
 
 ## Governance Policy
 

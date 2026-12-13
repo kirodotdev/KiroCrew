@@ -57,6 +57,7 @@ from kiro_crew.image_refs import (  # noqa: F401 -- re-exported, see comment
     _POSIX_PATH_RE,
     _WINDOWS_PATH_RE,
     STRIPPED_IMAGE_MARKER,
+    last_token_path_start,
     mask_literal_spans,
     mask_user_literal_text,
     strip_image_refs,
@@ -278,8 +279,8 @@ def build_prompt_blocks(
     block, marked both places with the first name. Past ``max_prompt_image_blocks``
     blocks or ``max_prompt_image_b64_bytes`` of base64 in one prompt, a further
     picture stays a path in the text. A path written as literal text -- in
-    fenced or inline code, on a 4-space-indented line, or inside escaped
-    ``\\![x](...)`` markup -- is not a reference: it stays as written and attaches
+    fenced or inline code, on a 4-space-indented line that is not a list
+    item's content, or inside escaped ``\\![x](...)`` markup -- is not a reference: it stays as written and attaches
     nothing (:func:`~kiro_crew.image_refs.mask_literal_spans`). Each user segment
     is judged on its own, so a fence that injected text in front of it leaves
     open cannot pair with the user's next fence line.
@@ -376,19 +377,40 @@ def build_prompt_blocks(
         except Exception:  # pragma: no cover - defensive: a scan must never break a turn
             logger.debug("acp prompt: literal-span mask failed", exc_info=True)
             scan = message
-        for match in _PATH_RE.finditer(scan):
-            if _MASKED in match.group(1):
+        # The grammar's matches in text order, as a stack of (start, end, the raw
+        # of the span this one is the last token of, or None). A span's last
+        # token is pushed while the span is read, so it is read next.
+        pending: list[tuple[int, int, str | None]] = [
+            (match.start(1), match.end(1), None) for match in _PATH_RE.finditer(scan)
+        ]
+        pending.reverse()
+        # The spans that named a file this builder may read: the last token of
+        # such a span is part of its name, not a reference of its own.
+        read_whole: set[str] = set()
+        while pending:
+            span_start, span_end, whole = pending.pop()
+            if whole in read_whole:
+                continue
+            group = scan[span_start:span_end]
+            if _MASKED in group:
                 # Only reachable through a Windows UNC host segment, whose
                 # negated class admits the sentinel: a span touching literal
                 # text is not a reference.
                 continue
-            group = match.group(1)
             raw = group.strip()
-            start = match.start(1) + (len(group) - len(group.lstrip()))
+            start = span_start + (len(group) - len(group.lstrip()))
             end = start + len(raw)
             if not _inside(user_spans, start, end):
                 continue
             candidates.append((start, end, raw))
+            # Prose holding a path-like word can run into a picture's path as one
+            # spaced span. The span's last token, when it is a path on its own (the
+            # reference the replay scrubber takes from the same span), is read next
+            # unless the span itself is read whole below: refused by a probe gate or
+            # naming no file, it is not. A span skipped above pushes no token.
+            last = last_token_path_start(scan, start, end)
+            if last is not None:
+                pending.append((last, end, raw))
             if raw in seen:
                 continue
             seen.add(raw)
@@ -439,6 +461,7 @@ def build_prompt_blocks(
                     continue
             except OSError:
                 continue
+            read_whole.add(raw)
             if not agent_accepts_image:
                 # Never inlined. A bounded sniff decides whether the note is
                 # true, so the whole file is never read just to refuse it.

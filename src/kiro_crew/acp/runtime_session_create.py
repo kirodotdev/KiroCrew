@@ -18,7 +18,7 @@ Instance fields written: ``_entitlement_probe_attempt_at``, ``_entitlement_probe
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_agent_version``,
 ``_crew_agent``, ``_dead``, ``_entitlement_probe_lock``, ``_expect_mcp_reports``,
 ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
-``_kas_telemetry_sent``,
+``_kas_telemetry_sent``, ``_learn_unprojected_agent``,
 ``_mcp_gateway_overlay``, ``_member_context``, ``_model``, ``_open_mcp_report``,
 ``_pending_init_notifications``,
 ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
@@ -804,6 +804,9 @@ async def create_session(
     capture_start_snapshot(session_key)
     # Wall time the request went out, for the session-open mount check.
     request_sent_at = time.time()
+    # The skill views the request goes out with, for Guard (A): an alias the host
+    # was asked with and did not list is a spec kiro-cli refused.
+    views_before_request = _adopted_aliases(self)
     try:
         try:
             resp = await _kept_to_its_end(
@@ -846,6 +849,7 @@ async def create_session(
                 )
                 if meta is not None:
                     params["_meta"] = {**(params.get("_meta") or {}), **meta}
+                views_before_request = _adopted_aliases(self)
                 try:
                     resp = await _kept_to_its_end(
                         self,
@@ -924,6 +928,7 @@ async def create_session(
             session_key=session_key,
             member_dispatch_mounted=member_mounted,
             request_sent_at=request_sent_at,
+            views_before_request=views_before_request,
             request_identity=request_identity,
             launch_snapshots=launch_snapshots,
             withheld_notice=withheld_notice,
@@ -997,6 +1002,7 @@ async def create_session(
             session_key=session_key,
             member_dispatch_mounted=member_mounted,
             request_sent_at=request_sent_at,
+            views_before_request=views_before_request,
             request_identity=request_identity,
             launch_snapshots=launch_snapshots,
             withheld_notice=withheld_notice,
@@ -1064,6 +1070,12 @@ async def _create_session_with_harness_state(self: AcpRuntime, **kwargs: Any) ->
         raise
 
 
+def _adopted_aliases(runtime: AcpRuntime) -> dict[str, str]:
+    """A copy of the adopted skill views' aliases, ``{}`` with none adopted."""
+    projection = getattr(runtime, "_native_skill_projection", None)
+    return dict(getattr(projection, "aliases", None) or {})
+
+
 def _collect_late_start(
     self: AcpRuntime,
     exc: AcpRequestTimeout,
@@ -1096,6 +1108,7 @@ def _collect_late_start(
     session_key: str = "",
     member_dispatch_mounted: bool = False,
     request_sent_at: float | None = None,
+    views_before_request: Mapping[str, str] | None = None,
     request_identity: str = "",
     launch_snapshots: list[str] | None = None,
     withheld_notice: str = "",
@@ -1196,13 +1209,15 @@ def _collect_late_start(
                 session_key=session_key,
                 member_dispatch_mounted=member_dispatch_mounted,
                 request_sent_at=request_sent_at,
+                views_before_request=views_before_request,
                 request_identity=request_identity,
                 launch_snapshots=launch_snapshots,
                 withheld_notice=withheld_notice,
                 prereg_clients=prereg_clients,
             )
             # A declining (or raising) adopter answers False and the
-            # collector performs the one teardown.
+            # collector performs the one teardown, unless a refusal arm in
+            # the tail above already closed the session.
             # This owner is type-checked before the class that binds it, so mypy checks
             # the closure on its own and loses the ``late_adopter is not None`` narrowing.
             return bool(await late_adopter(handle))  # type: ignore[misc]
@@ -1273,6 +1288,7 @@ async def _finish_create_session(
     session_key: str = "",
     member_dispatch_mounted: bool = False,
     request_sent_at: float | None = None,
+    views_before_request: Mapping[str, str] | None = None,
     request_identity: str = "",
     launch_snapshots: list[str] | None = None,
     withheld_notice: str = "",
@@ -1481,7 +1497,21 @@ async def _finish_create_session(
     if refusal:
         await self.terminate_session(session_id)
         raise AcpRuntimeError(refusal)
-    if mode_agent and mode_wire and self._mode_available(mode_wire, resp):
+    if (
+        mode_agent
+        and mode_wire
+        and (
+            self._mode_available(mode_wire, resp)
+            # The reader's framing hides an agent whose spec postdates the
+            # adopted views; one fresh preparation tells that from a missing one.
+            or await self._learn_unprojected_agent(
+                mode_agent,
+                aliases_before=(
+                    _adopted_aliases(self) if views_before_request is None else views_before_request
+                ),
+            )
+        )
+    ):
         # Measured BEFORE the request goes out, which is the only moment the
         # answer is unambiguous: everything queued right now initialized
         # under the pre-switch mode. Reading it after set_mode returns would

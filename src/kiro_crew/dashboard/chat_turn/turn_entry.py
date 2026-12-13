@@ -19,6 +19,7 @@ from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.state import SUBAGENT_SYNTHESIS_PROMPT, row_mid
+from kiro_crew.history_schema import first_run_provenance_marks
 from kiro_crew.llm_helpers import _NO_PRIOR_STATS
 from kiro_crew.metrics.usage_attrs import set_current_trigger, trigger_for_dashboard_turn
 from kiro_crew.security import StreamRedactor
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
         _replay_vetoed_at_consume,
         _session_stop_generation_for,
     )
+    from kiro_crew.dashboard.chat_turn.regenerate_swap import owned_regenerate_target
     from kiro_crew.dashboard.chat_turn.segment_flush import _reset_segment_copy
     from kiro_crew.dashboard.chat_turn.steer_queue import _mark_held_steers_possibly_delivered
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
@@ -94,6 +96,15 @@ def _directive_reply_optional(turn) -> bool:
     return bool(turn._mirror_reply_only) and not steered
 
 
+def _directive_reply_owed(turn) -> bool:
+    """Someone pressed Regenerate for this turn's reply, so it may not end quietly.
+
+    A recovery attempt that took over the Regenerate's target (``carry_regenerate_target``)
+    is the same Regenerate, though it carries no regenerate hint of its own.
+    """
+    return bool(turn.regenerate_hint) or owned_regenerate_target(turn.slot) is not None
+
+
 def _stop_pressed(turn) -> bool:
     """The user's Stop signal for this turn, read LIVE at the call site.
 
@@ -124,6 +135,33 @@ def _stop_pressed(turn) -> bool:
         or _session_stop_generation(turn) != _session_stop_gen_at_entry
         or (_responsive_turn.owner is _responsive_owner and _responsive_turn.interrupted)
     )
+
+
+def _record_withheld_person_authority(turn, row: Any) -> None:
+    """Mark *row* when this, its first run, is not a turn the person sent here.
+
+    Regenerate re-runs the row later from a request that says nothing about who
+    sent it, and the row's other marks do not name every producer whose turn is not
+    the person's (an app's one-message request, a peer session's send, an App SDK
+    send, a queue card a restart handed back, a message typed in a linked channel,
+    which runs narrowed as the channel's turn whoever typed it). So the run records
+    it on the row, and the Regenerate never runs it as the person's own turn. A
+    channel's text also records that it came through the channel, so the
+    Regenerate keeps every limit a channel turn has. A Regenerate's own run never
+    records either: it is not the row's first run.
+    """
+    if not isinstance(row, dict) or turn.regenerate_hint:
+        return
+    marks = first_run_provenance_marks(
+        person_sent=bool(turn._directive_user_origin),
+        channel_origin=bool(turn._directive_channel_origin),
+    )
+    if not marks:
+        return
+    meta = row.setdefault("meta", {})
+    if any(meta.get(mark) is not True for mark in marks):
+        meta.update(marks)
+        turn.slot._dirty = True
 
 
 async def _turn_open(turn: _ChatTurn) -> _Flow | None:
@@ -369,6 +407,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Who started this turn, for the approvals, questions and lesson writes
         # it raises (``decisions.running_turn_initiator``).
         slot._turn_row = _current_replay_message
+        _record_withheld_person_authority(turn, _current_replay_message)
 
     session_key = effective_session_key(slot)
     turn.session_key = session_key

@@ -443,7 +443,7 @@ class TestWhatTheModelReads:
             handle=staged.handle,
         )
         service = ComputerUseService(backend=macos_driver.MacOSBackend(), idx=SnapshotIndex())
-        text = service.click(_APP, staged.rec, staged.request)
+        text = service.click(_APP, staged.rec, staged.request, session_key=None)
         assert not text.startswith(ERROR_PREFIX)
         detail, last = text.split("\n")
         assert detail == staged.text

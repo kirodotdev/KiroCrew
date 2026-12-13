@@ -57,6 +57,7 @@ from kiro_crew.relay_client.protocol import (
     is_loopback_host,
     parse_inbound,
 )
+from kiro_crew.relay_client.services import service_feature
 from kiro_crew.relay_client.streams import (
     BufferBudget,
     CreditGate,
@@ -135,8 +136,12 @@ class HostConnection:
         client_version: str,
         timings: RelayTimings,
         monotonic: Callable[[], float] = time.monotonic,
+        services: Tuple[str, ...] = (),
     ) -> None:
         self._session = session
+        #: Service sources this connection offers in ``hello`` (``relay_client.services``).
+        self._services = services
+        self._service_features = tuple(service_feature(s) for s in services)
         self._binding = binding
         self._url = url
         self._credential = credential
@@ -209,6 +214,11 @@ class HostConnection:
         return self.ready.is_set() and not self._ended.is_set()
 
     @property
+    def agreed_services(self) -> frozenset[str]:
+        """The service sources this Crew offered and the relay agreed in ``ready``."""
+        return frozenset(s for s in self._services if service_feature(s) in self.features)
+
+    @property
     def stream_count(self) -> int:
         return len(self._streams)
 
@@ -269,7 +279,12 @@ class HostConnection:
             return ConnectionEnd(code=self._closing_code, detail="closed during the dial")
         keepalive = asyncio.create_task(self._keepalive(), name="relay-keepalive")
         try:
-            await self.send(build_hello(client_version=self._client_version))
+            await self.send(
+                build_hello(
+                    client_version=self._client_version,
+                    extra_features=self._service_features,
+                )
+            )
             return await self._read_loop(ws)
         except ConnectionError:
             return self._end(ws, detail="the socket closed while sending")
@@ -541,7 +556,7 @@ class HostConnection:
         if frame["protocolVersion"] != PROTOCOL_VERSION:
             raise FrameError(ERR_INVALID_MESSAGE, "ready names a protocol version not offered")
         self.ready_frame = frame
-        self.features = set(frame["features"]) & set(OFFERED_FEATURES)
+        self.features = set(frame["features"]) & {*OFFERED_FEATURES, *self._service_features}
         crew_kind, owner_user_id = self._binding
         try:
             # Bound before ready is marked, so no request this connection carries
@@ -630,6 +645,7 @@ class HostConnection:
             send_unless=self.send,
             on_error=self._ended_streams.add,
             on_handoff=self.handoff.record,
+            services=self.agreed_services,
         )
         self._streams[sid] = stream
         self.http_streams_idle.clear()

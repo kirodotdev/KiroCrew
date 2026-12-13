@@ -1,9 +1,11 @@
 """CoreGraphics windows in :mod:`kiro_crew.computer_use.macos_ffi`.
 
 The on-screen window list (the package's one app and pid resolution), one window's
-identity read by id, a pid's executable path through ``proc_pidpath``, and the in-process
-capture of one window: the CoreGraphics image, the blank-frame check over its pixels, the
-ImageIO JPEG encode, the JPEG size check and the default spool directory.
+identity read by id, whether this process has a GUI session at all and whether that
+session's screen is locked, a pid's executable path through ``proc_pidpath``, the
+bounds of the display under a point, and the in-process capture of one window: the
+CoreGraphics image, the blank-frame check over its pixels, the ImageIO JPEG encode, the
+JPEG size check and the default spool directory.
 
 :mod:`kiro_crew.computer_use.macos_ffi` stays the import path and the patch surface for
 every name defined here.
@@ -15,8 +17,9 @@ import ctypes
 import os
 import struct
 import tempfile
+from contextlib import contextmanager
 from ctypes import c_double, c_int32, c_uint32, c_void_p
-from typing import Any
+from typing import Any, Iterator
 
 from kiro_crew.computer_use import blank_frame
 from kiro_crew.computer_use.blank_frame import NO_ALPHA, BlankFrame, PixelLayout
@@ -26,6 +29,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CG_BOUNDS_W,
     CG_BOUNDS_X,
     CG_BOUNDS_Y,
+    CG_DISPLAYS_PER_POINT,
     CG_WINDOW_ALPHA,
     CG_WINDOW_BOUNDS,
     CG_WINDOW_LAYER,
@@ -37,6 +41,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     IO_KEY_MAX_PIXEL_SIZE,
     K_CF_NUMBER_DOUBLE,
     K_CF_NUMBER_SINT32,
+    K_CG_ERROR_SUCCESS,
     K_CG_NULL_WINDOW_ID,
     K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
     K_CG_WINDOW_LIST_EXCLUDE_DESKTOP,
@@ -49,12 +54,14 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CGSize,
     WindowInfo,
     _frameworks,
+    cg_session_dictionary_function,
     logger,
     type_ids,
 )
 from kiro_crew.computer_use.macos_ffi_cf import (
     _cf_type_dict,
     cf_array_items,
+    cf_bool_value,
     cf_is,
     cf_number_double,
     cf_number_int,
@@ -225,7 +232,100 @@ def executable_path(pid: int) -> str:
     return buf.value.decode("utf-8", "replace")
 
 
+def display_bounds_at(x: float, y: float) -> "tuple[float, float, float, float] | None":
+    """``(left, top, width, height)`` of the display holding ``(x, y)``, or ``None``.
+
+    ``CGGetDisplaysWithPoint`` for the display id, then ``CGDisplayBounds`` for its rect,
+    in the same top-left global coordinates as the window list's bounds. ``None`` when
+    the call fails, when no display holds the point, or when the rect is empty. The
+    real-pointer guard refuses on ``None``: it needs this rect to identify the Dock's
+    backing window and to keep a click out of a display corner.
+    """
+    libs = _frameworks()
+    display = c_uint32(0)
+    count = c_uint32(0)
+    err = int(
+        libs.cg.CGGetDisplaysWithPoint(
+            CGPoint(float(x), float(y)),
+            CG_DISPLAYS_PER_POINT,
+            ctypes.byref(display),
+            ctypes.byref(count),
+        )
+    )
+    if err != K_CG_ERROR_SUCCESS or int(count.value) < 1:
+        return None
+    rect = libs.cg.CGDisplayBounds(int(display.value))
+    width, height = float(rect.size.width), float(rect.size.height)
+    if width <= 0.0 or height <= 0.0:
+        return None
+    return (float(rect.origin.x), float(rect.origin.y), width, height)
+
+
 # ── CoreGraphics + ImageIO: in-process window capture ──
+
+
+#: The session dictionary's key for a locked screen. It is not in Apple's public
+#: headers, so ``test_computer_use_skylight`` pins it to this one file.
+_SESSION_SCREEN_LOCKED_KEY = "CGSSessionScreenIsLocked"
+
+
+@contextmanager
+def _session_dictionary() -> Iterator["c_void_p | None"]:
+    """This process's GUI session dictionary for the block, released after it.
+
+    ``CGSessionCopyCurrentDictionary`` is a Create-Rule copy. Yields ``None`` when this
+    macOS has no such symbol, and a NULL ``c_void_p`` for a caller outside a Quartz GUI
+    session, the documented answer there.
+    """
+    copy = cg_session_dictionary_function()
+    if copy is None:
+        yield None
+        return
+    ref = c_void_p(copy())
+    try:
+        yield ref
+    finally:
+        if ref:
+            _frameworks().cf.CFRelease(ref)
+
+
+def session_dictionary_present() -> "bool | None":
+    """Whether CoreGraphics gives this process a GUI session dictionary.
+
+    ``True`` when it returns one, ``False`` on NULL, ``None`` when this macOS has no
+    such symbol. Raises when the frameworks cannot load, which the caller reads as
+    unknown too.
+    """
+    with _session_dictionary() as ref:
+        return None if ref is None else bool(ref)
+
+
+def session_screen_locked() -> "bool | None":
+    """Whether this process's GUI session says its screen is locked.
+
+    Read from the session dictionary on every call, because the Mac can be locked or
+    unlocked at any moment. The value is read as a CFBoolean or a CFNumber, so either
+    way of storing it reads the same: ``True`` for true or nonzero, ``False`` for false
+    or zero and when the key is absent (macOS sets it while the screen is locked).
+    ``None`` when there is no dictionary to read or the value has another type. Raises
+    when the frameworks cannot load.
+    """
+    with _session_dictionary() as ref:
+        if not ref:
+            return None
+        with cf_string(_SESSION_SCREEN_LOCKED_KEY) as key:
+            if not key:
+                return None
+            # Get Rule: the value belongs to the dictionary, which is alive until the
+            # outer block ends, after both reads below.
+            value = _frameworks().cf.CFDictionaryGetValue(ref, key)
+        if not value:
+            return False
+        flag = cf_bool_value(value)
+        if flag is not None:
+            return flag
+        number = cf_number_double(value)
+        return None if number is None else number != 0
 
 
 def preflight_screen_capture() -> bool:

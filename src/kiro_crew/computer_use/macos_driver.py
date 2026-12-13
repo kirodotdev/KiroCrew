@@ -53,9 +53,15 @@ from kiro_crew.computer_use import (
     effect,
     keymap,
     launch_macos,
+    lookup_drift,
     macos_ffi,
     macos_skylight,
+    menu_bar_macos,
     permissions,
+    point_refusals_macos,
+    pointer_toolkit_macos,
+    render,
+    session_macos,
     set_value_macos,
     snapshot_macos,
 )
@@ -76,7 +82,6 @@ from kiro_crew.computer_use.types import (
     DEFAULT_DRAG_PATH,
     DEFAULT_DRAG_STEPS,
     ERR_ACTION_FAILED,
-    ERR_POINT_NOT_OWNED,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
     MAX_ANCESTOR_AREA_RATIO,
@@ -89,6 +94,7 @@ from kiro_crew.computer_use.types import (
     READBACK_MATCHED,
     READBACK_UNCHANGED,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
+    REFUSAL_UNSUPPORTED,
     SCROLL_DOWN,
     SCROLL_LEFT,
     SCROLL_RIGHT,
@@ -181,7 +187,6 @@ _SCROLL_BAR_AT_END = EffectFact(readback=READBACK_UNCHANGED, same_handle=True)
 _SCROLL_BAR_UNREAD = EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True)
 
 _REASON_UNSUPPORTED_TARGET = "element advertises no {action} action and none succeeded"
-_REASON_NO_ELEMENT = "element {index} is no longer present in '{app}'"
 _REASON_AX_ERROR = "accessibility error {code}"
 # Keyboard input whose addressed element could not be focused. ACTIONABLE on purpose
 # (it names the fix) because the alternative — typing into whatever the app happened
@@ -206,21 +211,6 @@ _REASON_SKY_WINDOW_GONE = (
 )
 
 
-def _point_not_owned(app: AppRef, x: float, y: float) -> str:
-    """Refusal text for a confined ``global`` point outside the authorized app.
-
-    Appends the window a hit-test by rectangle awards the point, so the operator
-    can tell a genuinely-covered point from the case where the Dock's
-    full-screen layer-20 backing window is reported first in z-order even though a
-    physical click passes through it — without reimplementing the window walk from
-    the tool result. ``topmost_window_label`` returns ``""`` when it cannot name a
-    window, and the ``{winner}`` slot then collapses to nothing.
-    """
-    label = apps_macos.topmost_window_label(x, y)
-    winner = f"; the topmost window there is {label}" if label else ""
-    return ERR_POINT_NOT_OWNED.format(app=app.name, x=int(x), y=int(y), winner=winner)
-
-
 class MacOSBackend(ComputerUseBackend):
     """Accessibility + CoreGraphics driver for macOS.
 
@@ -230,8 +220,22 @@ class MacOSBackend(ComputerUseBackend):
     a typed refusal instead of exploding at import time.
     """
 
-    #: Coordinate gestures are refused by an OS hit test (``_point_not_owned``).
+    #: Coordinate gestures are refused by an OS hit test (``apps_macos.point_verdict``),
+    #: and the pid-routed ones by the window's rect
+    #: (``point_refusals_macos.outside_target_window``).
     confines_points_natively = True
+    #: A coordinate gesture is aimed from this session's snapshot of the window and
+    #: refused once :meth:`window_bounds` differs from the rect it recorded.
+    binds_points_to_snapshot = True
+    #: A ``global`` click or drag holds the process's pointer lane from the
+    #: ``point_verdict`` window-list read to its last posted event, so the guard's one
+    #: snapshot is the screen the gesture is posted to and two sessions never
+    #: interleave on the one cursor.
+    serializes_real_pointer = True
+    #: Every element verb's lookup compares the record it finds first (``_addressed``).
+    lookup_checks_drift = True
+    #: Rows keep their index across walks of an unchanged window (``refresh_diff``).
+    diffs_refresh = True
 
     def __init__(self) -> None:
         # Cached because ``status()`` is called for every dashboard render and each
@@ -241,6 +245,10 @@ class MacOSBackend(ComputerUseBackend):
     @property
     def platform_id(self) -> str:
         return PLATFORM_MACOS
+
+    def frontmost(self, app: AppRef) -> "bool | None":
+        """The app's own ``AXFrontmost``, through the package's one frontmost probe."""
+        return apps_macos.is_frontmost(app.pid)
 
     def status(self) -> BackendStatus:
         """Whether the native frameworks load here."""
@@ -255,6 +263,20 @@ class MacOSBackend(ComputerUseBackend):
                 "the macOS accessibility frameworks could not be loaded "
                 "(ApplicationServices / CoreGraphics / ImageIO)"
             ),
+        )
+
+    def session_refusal(self) -> "str | None":
+        """Refuse every desktop tool when the window server gives this process no session.
+
+        A gateway started over SSH lists no window and reaches none, so every call
+        would fail with no named cause. ``session_macos.dispatch_cause`` reads that
+        fresh on every call, and a session it cannot read refuses nothing.
+        """
+        cause = session_macos.dispatch_cause()
+        if cause is None:
+            return None
+        return REFUSAL_UNSUPPORTED.format(
+            platform=PLATFORM_MACOS, reason=session_macos.CAUSE_TEXT[cause]
         )
 
     def probe_permissions(self) -> PermissionProbe:
@@ -281,6 +303,20 @@ class MacOSBackend(ComputerUseBackend):
 
         return _guarded("resolve_app", run)
 
+    def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
+        """*app*'s window rect from the window list, read by window id against its pid.
+
+        ``service.check_point_frame`` compares it with the rect the snapshot recorded
+        from accessibility, within ``floors.WINDOW_MOVE_TOLERANCE``. ``None`` when the
+        window is gone, belongs to another pid now, or the read fails
+        (:func:`apps_macos.window_bounds`, which never raises).
+        """
+        return apps_macos.window_bounds(app.window_id, app.pid)
+
+    def window_bounds_refusal(self, app: AppRef) -> "str | None":
+        """The dialog's refusal when *app* names an app-modal dialog, which has no rect."""
+        return point_refusals_macos.modal_dialog(app)
+
     def launch_app(
         self,
         query: str,
@@ -288,13 +324,13 @@ class MacOSBackend(ComputerUseBackend):
         permit: "Callable[[LaunchIdentity], str | None] | None" = None,
         refuse_launched: "Callable[[AppRef], str | None] | None" = None,
     ) -> DriverResult:
-        """Start an installed application through ``open -a``, then await its window.
+        """Start an installed application through ``open -g -a``, then await its window.
 
         The flow is :func:`backend.run_launch`, shared with the Windows driver so the
         refusals cannot drift between platforms. macOS supplies only its own three
         pieces: :mod:`launch_macos` resolves a ``.app`` bundle under the conventional
         roots, ``_running_app`` answers from the on-screen window list, and the launcher
-        is a pinned ``/usr/bin/open -a``.
+        is a pinned ``/usr/bin/open -g -a``, which does not bring the app forward.
         """
 
         def run() -> DriverResult:
@@ -319,11 +355,26 @@ class MacOSBackend(ComputerUseBackend):
                 # ``has_secure``) instead of being an argument threaded into the
                 # walk. A capture failure degrades to a tree-only snapshot.
                 snap = capture_macos.capture_snapshot_image(
-                    snap, max_px=req.image_max_px, quality=req.image_quality
+                    snap,
+                    max_px=capture_macos.budget_long_edge(snap.window_bounds, req.image_max_px),
+                    quality=req.image_quality,
                 )
             return DriverResult(ok=True, app=app, snapshot=snap)
 
         return _guarded("snapshot", run)
+
+    def app_windows(self, app: AppRef) -> DriverResult:
+        """The pid's windows from its own ``AXWindows`` (:func:`snapshot_macos.app_windows`).
+
+        Panels another process draws for the app (the system open and save panels) are
+        not the pid's windows, so they are not named.
+        """
+
+        def run() -> DriverResult:
+            windows = snapshot_macos.app_windows(app)
+            return DriverResult(ok=windows is not None, apps=windows or ())
+
+        return _guarded("app_windows", run)
 
     # ── input ──
 
@@ -354,7 +405,25 @@ class MacOSBackend(ComputerUseBackend):
                 return DriverResult(ok=False, text=ERR_POINT_REQUIRED.format(method=req.method))
             if req.method == CLICK_METHOD_APP_POST:
                 # App-scoped: the target app sees a click at the point and the
-                # operator's physical cursor does NOT move.
+                # operator's physical cursor does NOT move. Held to the window the
+                # call names, because the pid alone would take a point anywhere, and
+                # to a point no other window of the app covers, since the app hands
+                # the click to its topmost window there. Refused for an app whose
+                # toolkit cannot take a point posted to it in the background
+                # (``pointer_toolkit_macos``). That read can take a quarter second, so
+                # the window's rect is read again after it and the app's own windows
+                # are read last: no wait sits between those reads and the post.
+                bounds = apps_macos.window_bounds(app.window_id, app.pid)
+                refused = (
+                    point_refusals_macos.outside_target_window(
+                        app, bounds, (req.point,), req.method
+                    )
+                    or pointer_toolkit_macos.refusal(app.name, app.pid, req.method, "click")
+                    or point_refusals_macos.window_moved(app, bounds, req.point)
+                    or point_refusals_macos.under_own_window(app, (req.point,), req.method)
+                )
+                if refused:
+                    return DriverResult(ok=False, text=refused)
                 macos_ffi.post_mouse_click(
                     app.pid,
                     req.point[0],
@@ -368,16 +437,28 @@ class MacOSBackend(ComputerUseBackend):
                 # NAMED it (``auto`` never resolves here), and implemented entirely
                 # in the quarantined ``macos_skylight`` module.
                 #
-                # No ``pid_owns_point`` check, and that is correct rather than an
+                # No ``point_verdict`` check, and that is correct rather than an
                 # omission: this path carries the TARGET pid and window id in the
                 # event itself, so the window server routes to that window whatever
                 # is on top. The confinement ``global`` needs — "the pixel must
                 # belong to the authorized app" — exists because a global event has
                 # no pid to route by. Here the routing IS the confinement, and
-                # ``policy.check_app`` already authorized this pid.
+                # ``policy.check_app`` already authorized this pid. What the routing
+                # cannot say is whether the point is inside that window, so a point
+                # outside its live rect is refused like an ``app_post`` one, and so is
+                # an app whose toolkit cannot take a point in the background. The
+                # window-local point is derived from this rect, and ``sky_click`` reads
+                # the rect again under its lock, once the focus has settled, right
+                # before it posts: the toolkit read and the wait for another session's
+                # click both sit before that read.
                 bounds = apps_macos.window_bounds(app.window_id, app.pid)
                 if bounds is None:
                     return DriverResult(ok=False, text=_REASON_SKY_WINDOW_GONE)
+                refused = point_refusals_macos.outside_target_window(
+                    app, bounds, (req.point,), req.method
+                ) or pointer_toolkit_macos.refusal(app.name, app.pid, req.method, "click")
+                if refused:
+                    return DriverResult(ok=False, text=refused)
                 left, top, width, height = bounds
                 return _sky_click(app, req, left, top, width, height)
             if req.method == CLICK_METHOD_GLOBAL:
@@ -390,10 +471,10 @@ class MacOSBackend(ComputerUseBackend):
                 # over a denied one (a terminal, a password manager) would pass the
                 # policy check on app A and click app B. Every other input path is
                 # app-scoped and needs no such check.
-                if not apps_macos.pid_owns_point(app.pid, req.point[0], req.point[1]):
+                verdict = apps_macos.point_verdict(app.pid, (req.point,), app.window_id)
+                if not verdict.granted:
                     return DriverResult(
-                        ok=False,
-                        text=_point_not_owned(app, req.point[0], req.point[1]),
+                        ok=False, text=point_refusals_macos.point_not_owned(app, verdict, req.point)
                     )
                 macos_ffi.post_mouse_global(
                     req.point[0],
@@ -410,10 +491,13 @@ class MacOSBackend(ComputerUseBackend):
         """Drag between two screen points, app-scoped unless *req* moves the pointer.
 
         ``req.steps`` / ``req.path`` shape the motion — a straight sweep for a slider
-        or a range selection, a bowed one for a hand-drawn stroke. Only the
-        pointer-moving path confines them, and only because it is the one that leaves
-        the target application: ``app_post`` delivers to ``app.pid`` by construction,
-        so where the path travels cannot reach another process.
+        or a range selection, a bowed one for a hand-drawn stroke. Both paths confine
+        every point they post, each to its own question. The pointer-moving path can
+        leave the target application, so each point must belong to it
+        (``apps_macos.point_verdict``). ``app_post`` delivers to ``app.pid`` by
+        construction, so it cannot reach another process, but a point outside the
+        window the call names would reach the app somewhere no snapshot shows, so each
+        point must lie inside that window, under no other window of the app.
 
         **The FFI's own interpolation is the FLOOR, and a caller's path only replaces
         it when it is denser.** macOS synthesizes ``macos_ffi.DRAG_STEPS`` intermediate
@@ -441,24 +525,45 @@ class MacOSBackend(ComputerUseBackend):
                 else None
             )
             if req.method == CLICK_METHOD_GLOBAL:
-                # EVERY point, not just the endpoints. Two authorized endpoints were
-                # sufficient while a drag was a straight chord — a segment between two
-                # points inside one rectangle stays inside it — but a ``curved`` path
-                # bows AWAY from the chord by up to 110px, so a stroke near an edge can
-                # travel over the window beside it with the button held. A default
-                # request has no path, so its two endpoints are the whole gesture.
-                for point in points or (req.start, req.end):
-                    if not apps_macos.pid_owns_point(app.pid, point[0], point[1]):
-                        return DriverResult(
-                            ok=False,
-                            text=_point_not_owned(app, point[0], point[1]),
-                        )
+                # EVERY point the FFI posts, in one verdict over one window snapshot
+                # that is read again after the hit tests, right before the post: the
+                # press, each motion point (the default straight interpolation
+                # included) and the release. Two authorized endpoints do not authorize
+                # the motion between them. The dragged events go to the window that
+                # took the press, but the pointer crosses whatever is under each point
+                # with the button down, and a drag-and-drop session the gesture starts
+                # shows itself to each destination it crosses: a window above the
+                # middle of the chord, or the Dock strip inside the app's own
+                # rectangle, which magnifies and spring-loads under a drag. A
+                # ``curved`` path also bows up to 110px off the chord. ``drag_path`` is
+                # the one owner of that list, and the same list is what gets posted.
+                posted = macos_ffi.drag_path(req.start, req.end, points=points)
+                verdict = apps_macos.point_verdict(app.pid, posted, app.window_id)
+                if not verdict.granted:
+                    return DriverResult(
+                        ok=False, text=point_refusals_macos.point_not_owned(app, verdict, req.start)
+                    )
                 macos_ffi.post_mouse_drag_global(
-                    req.start, req.end, button=req.button, points=points
+                    req.start, req.end, button=req.button, points=posted
                 )
             elif req.method == CLICK_METHOD_APP_POST:
+                # Every posted point stays inside the window the call names, the
+                # interpolated motion included, from the same list that is posted, no
+                # other window of the app covers one, and the toolkit must take a
+                # point posted to it in the background. Ordered as the click's checks
+                # are: the rect again and the app's own windows after the toolkit read.
+                posted = macos_ffi.drag_path(req.start, req.end, points=points)
+                bounds = apps_macos.window_bounds(app.window_id, app.pid)
+                refused = (
+                    point_refusals_macos.outside_target_window(app, bounds, posted, req.method)
+                    or pointer_toolkit_macos.refusal(app.name, app.pid, req.method, "drag")
+                    or point_refusals_macos.window_moved(app, bounds, req.start)
+                    or point_refusals_macos.under_own_window(app, posted, req.method)
+                )
+                if refused:
+                    return DriverResult(ok=False, text=refused)
                 macos_ffi.post_mouse_drag(
-                    app.pid, req.start, req.end, button=req.button, points=points
+                    app.pid, req.start, req.end, button=req.button, points=posted
                 )
             else:
                 # ``accessibility`` has no drag form at all — no AX action expresses
@@ -536,8 +641,8 @@ class MacOSBackend(ComputerUseBackend):
             return DriverResult(ok=False, text=REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
         ladder = AX_MENU_LADDER if button == MOUSE_BUTTON_RIGHT else AX_PRESS_LADDER
         with _addressed(app, rec, budget) as element:
-            if element is None:
-                return _missing_element(app, rec)
+            if isinstance(element, DriverResult):
+                return element
             if ax_select_macos.routes(rec, button, count):
                 selected = ax_select_macos.select(app, rec, element, disabled=_reports_disabled)
                 if selected is not None:
@@ -619,8 +724,8 @@ class MacOSBackend(ComputerUseBackend):
             nonlocal focused
             if rec is not None:
                 with _addressed(app, rec, budget) as element:
-                    if element is None:
-                        return _missing_element(app, rec)
+                    if isinstance(element, DriverResult):
+                        return element
                     # Focus the addressed element first, so the keystrokes land
                     # where the model aimed rather than wherever the target app
                     # last had focus.
@@ -662,20 +767,30 @@ class MacOSBackend(ComputerUseBackend):
     ) -> DriverResult:
         focused = False
         command = False
+        probed = False
+        front: "bool | None" = None
 
         def run() -> DriverResult:
-            nonlocal focused, command
+            nonlocal focused, command, probed, front
             # ``parse_key`` raises KeyParseError (a ComputerUseError) for an
             # unknown key or modifier, which ``_guarded`` turns into a refusal.
             # Refusing loudly is right: silently dropping an unrecognised modifier
             # would send a DIFFERENT keystroke than requested into a live app.
             keycode, flags = keymap.parse_key(key)
+            if flags & keymap.FLAG_COMMAND:
+                # A Cmd chord reads the frontmost probe before anything is sent, since
+                # the answer chooses its route: one that is a menu shortcut of a
+                # background native app is refused here, before the focus write.
+                front, probed = apps_macos.is_frontmost(app.pid), True
+                refusal = menu_bar_macos.background_chord_refusal(app, key, keycode, flags, front)
+                if refusal is not None:
+                    return DriverResult(ok=False, text=refusal)
             if rec is not None:
                 # Focus the addressed element first, same as ``type_text``, and
                 # best-effort for the same reason.
                 with _addressed(app, rec, budget) as element:
-                    if element is None:
-                        return _missing_element(app, rec)
+                    if isinstance(element, DriverResult):
+                        return element
                     focus_err = macos_ffi.ax_set_true(element, AX_FOCUSED)
                 # Same hole, same fix, the other keyboard verb — a keystroke
                 # delivered to a focus the model did not address can reach the
@@ -689,13 +804,17 @@ class MacOSBackend(ComputerUseBackend):
 
         result = _guarded("press_key", run)
         # One probe answers both questions below, so a reply can never say the app is
-        # in the background and that the key took the user's focus. It is read after
-        # the post, as in ``type_text``, and a refusal after the focus write asks it
-        # too. A plain key with no element asks neither, so the app it just reached is
-        # not read while it may still be busy with that key.
-        frontmost = (command or focused) and apps_macos.is_frontmost(app.pid)
+        # in the background and that the key took the user's focus. A Cmd chord asked
+        # it before the post; any other key asks it after the post, as in
+        # ``type_text``, and a refusal after the focus write asks it too. A plain key
+        # with no element asks neither, so the app it just reached is not read while it
+        # may still be busy with that key.
+        if not probed and focused:
+            front = apps_macos.is_frontmost(app.pid)
+        frontmost = (command or focused) and front
         # macOS hands a Cmd shortcut to the frontmost app's menu bar and key window,
-        # so one posted to a background app may do nothing. The key is still sent,
+        # so one posted to a background app may do nothing. A chord that is none of the
+        # app's menu shortcuts, or one to a browser or an Electron app, is still sent,
         # since some apps do act on it, and the reply says so, for an unreadable
         # answer (``None``) too. ``command`` is set only once the key was posted, so a
         # refusal never carries the caveat.
@@ -713,8 +832,8 @@ class MacOSBackend(ComputerUseBackend):
     ) -> DriverResult:
         def run() -> DriverResult:
             with _addressed(app, rec, budget) as element:
-                if element is None:
-                    return _missing_element(app, rec)
+                if isinstance(element, DriverResult):
+                    return element
                 # Written and read back through the same live element, inside this
                 # scope; see ``set_value_macos`` for what is read and when.
                 err, fact = set_value_macos.write(element, value)
@@ -745,8 +864,8 @@ class MacOSBackend(ComputerUseBackend):
                 return DriverResult(ok=False, text=f"unknown scroll direction '{direction}'")
             whole_pages = max(_MIN_WHEEL_PAGES, int(round(pages)))
             with _addressed(app, rec, budget) as element:
-                if element is None:
-                    return _missing_element(app, rec)
+                if isinstance(element, DriverResult):
+                    return element
                 # The scroll bar is found and read before anything is sent: an AX
                 # scroll action the app refuses can still move the view (a real
                 # AXScrollArea answered AXScrollDownByPage with -25205 and reset
@@ -852,8 +971,8 @@ class MacOSBackend(ComputerUseBackend):
     ) -> DriverResult:
         def run() -> DriverResult:
             with _addressed(app, rec, budget) as element:
-                if element is None:
-                    return _missing_element(app, rec)
+                if isinstance(element, DriverResult):
+                    return element
                 if _refuses_while_disabled(element, action):
                     return disabled_target.refusal(app, rec, action)
                 err = macos_ffi.ax_perform(element, action)
@@ -883,8 +1002,8 @@ class MacOSBackend(ComputerUseBackend):
 @contextmanager
 def _addressed(
     app: AppRef, rec: ElementRec, budget: "SnapshotRequest | None"
-) -> "Iterator[object | None]":
-    """Yield the live element at ``rec.index``, or ``None``; always releases it.
+) -> "Iterator[object | DriverResult]":
+    """Yield the live element at ``rec.index``, or the drift refusal; always releases it.
 
     Re-resolves on every call rather than caching a handle across tool calls: a
     stored ``AXUIElement`` may point at a widget the target app has since
@@ -895,21 +1014,28 @@ def _addressed(
     references (the application element, the window, the element itself) and every
     one is a Create-Rule +1 that must be released — skipping them measured at
     ~400KB of permanent growth per walk. ``snapshot_macos.resolve_element`` owns
-    that bookkeeping; this wrapper adds the identity check.
+    that bookkeeping; this wrapper adds the drift check.
 
     *budget* is the walk the model's snapshot used, so the lookup numbers the tree
     the way the model was shown it (see ``snapshot_macos.resolve_element``).
 
-    ``None`` is yielded when the index does not resolve OR when the control now
-    at that index is not the one the model addressed (:func:`_same_identity`).
-    That check is a second line of defence: the dispatch chokepoint already
-    refused on fingerprint drift at the same budget, and the tree can still change
-    between that walk and this one. It cannot tell two identical controls apart,
-    which is why the numbering has to match in the first place.
+    **This is the drift check** for this backend (``lookup_checks_drift``): the
+    service makes no walk of its own. Before the caller acts, ``render.fingerprint``
+    of the record found at the index must equal the addressed one's. When it does
+    not, or no element is found there, the caller gets ``lookup_drift.refused``
+    (``isinstance(element, DriverResult)``) and returns it, having performed
+    nothing; the service turns it into the drift refusal and drops the snapshot. A
+    lookup that met a read the app did not answer raises the not-responding refusal
+    instead (``snapshot_macos.resolve_element``), and the snapshot is kept. The
+    fingerprint cannot tell two identical controls apart, which is why the
+    numbering has to match in the first place.
     """
     with snapshot_macos.resolve_element(app, rec, budget) as (element, found):
-        if element is None or found is None or not _same_identity(found, rec):
-            yield None
+        if element is None or found is None:
+            yield lookup_drift.refused(rec.index, None)
+            return
+        if render.fingerprint(found) != render.fingerprint(rec):
+            yield lookup_drift.refused(rec.index, found)
             return
         yield element
 
@@ -1075,22 +1201,6 @@ def _running_app(name: str) -> "AppRef | None":
     return None
 
 
-def _same_identity(found: ElementRec, expected: ElementRec) -> bool:
-    """True when the record at an index is still the control the model addressed.
-
-    Role, subrole and title only — deliberately NOT ``value``. A text field's value
-    changes as the user types without the control's identity changing at all, and
-    folding it in would refuse almost every legitimate action. This mirrors
-    ``render.fingerprint``'s field selection for the same reason, and neither reads
-    a secure record's bytes.
-    """
-    return (
-        found.role == expected.role
-        and found.subrole == expected.subrole
-        and found.title == expected.title
-    )
-
-
 def _pressed_text(index: int, action: str) -> str:
     """Result prose that NAMES the winning action.
 
@@ -1163,7 +1273,8 @@ def _sky_click(
 
     Both are still sent — the screen point in the event's own position field, the
     local one in the private field — because that is the shape the window server
-    was observed to accept.
+    was observed to accept. The rect the local point came from is passed too, so
+    ``sky_click`` can refuse a window that moved before it posts.
     """
     assert req.point is not None  # the caller checked; kept for the type narrowing
     macos_skylight.sky_click(
@@ -1175,6 +1286,7 @@ def _sky_click(
         window_y=req.point[1] - top,
         window_width=width,
         window_height=height,
+        window_origin=(left, top),
         click_count=req.count,
         # Passed rather than assumed: a right-click through this method must open
         # the context menu, not activate the control. A left-button-only path
@@ -1334,7 +1446,9 @@ def _scroll_bar_for(element: object, direction: str) -> object:
 
     The addressed element itself when it is that scroll bar, otherwise the bar its
     nearest scroll area (itself or up to :data:`_SCROLL_BAR_SEARCH_HOPS` ancestors)
-    names. The caller releases the result.
+    names. The caller releases the result. A bar read from a scroll area gets its
+    messaging timeout before its first read (:func:`macos_ffi.ax_bound`); the addressed
+    element came out of the walk and already has one.
     """
     if macos_ffi.ax_str(element, "AXRole") == "AXScrollBar":
         if macos_ffi.ax_str(element, "AXOrientation") == _SCROLL_BAR_ORIENTATIONS[direction]:
@@ -1350,7 +1464,7 @@ def _scroll_bar_for(element: object, direction: str) -> object:
                     and value is not None
                     and macos_ffi.cf_is(value, macos_ffi.type_ids().ax_element)
                 ):
-                    return macos_ffi.retain(value)
+                    return macos_ffi.ax_bound(macos_ffi.retain(value))
             parent = macos_ffi.ax_parent(current)
             macos_ffi.release_all([current])
             current = parent
@@ -1420,26 +1534,20 @@ def _toward_end(before: float, after: float, direction: str) -> bool:
 def _background_shortcut_note(app: AppRef, frontmost: "bool | None") -> str:
     """Caveat for a Cmd shortcut posted to *app* while it is not frontmost.
 
-    An app that cannot be read as frontmost (``apps_macos.is_frontmost`` answers
+    *frontmost* is the probe read before the post, so the caveat says it of that
+    moment: the app can come to the front afterwards, which the same reply then says
+    too. An app that cannot be read as frontmost (``apps_macos.is_frontmost`` answers
     ``None``) gets the caveat too, worded as a possibility: without it the reply would
     claim a key landed when it may have been ignored, and stating it as fact would
     contradict the possible focus take the same reply carries.
     """
-    state = "may not be" if frontmost is None else "is not"
+    state = "may not have been" if frontmost is None else "was not"
     return (
-        f", but '{app.name}' {state} the frontmost app and macOS may ignore a Cmd "
-        "shortcut sent to a background app. Check the refreshed state before "
-        "relying on it; if nothing changed, use computer_click, computer_set_value "
-        "or computer_perform_action on an element instead, or ask the user to "
-        "bring the app to the front"
-    )
-
-
-def _missing_element(app: AppRef, rec: ElementRec) -> DriverResult:
-    """Refusal for an index that does not resolve to an element."""
-    return DriverResult(
-        ok=False,
-        text=_REASON_NO_ELEMENT.format(index=rec.index, app=app.bundle_id or app.name),
+        f", but '{app.name}' {state} the frontmost app when the shortcut was sent, and "
+        "macOS may ignore a Cmd shortcut sent to a background app. Check the refreshed "
+        "state before relying on it; if nothing changed, use computer_click, "
+        "computer_set_value or computer_perform_action on an element instead, or ask "
+        "the user to bring the app to the front"
     )
 
 
