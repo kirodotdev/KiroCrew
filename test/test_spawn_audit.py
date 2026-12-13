@@ -30,7 +30,7 @@ fetches (``source_providers._run_json``) — are routed through
 ``sandboxed_spawn_argv`` and MUST stay routed (see
 ``test_agent_influenced_sites_are_routed``).
 
-The remaining unrouted spawns, the rows of the two ``BENIGN_SPAWNS`` tables, are pre-existing and
+The remaining unrouted spawns, the rows of the ``BENIGN_SPAWNS`` tables, are pre-existing and
 fall into these groups, none of which is the finding's agent-influenced-spawn vector:
 
 * Operator-invoked CLI / setup / doctor / self-update (fixed argv against our
@@ -252,9 +252,13 @@ PREEXEC_EXEMPT: frozenset[str] = frozenset(
 # steered by the LLM/agent before listing it. See the module docstring for the
 # category breakdown and follow-up hardening candidates.
 #
-# The rows live in two tables by the path they key on: a spawn under
-# ``apps/builtins/`` goes in ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``, any
-# other in ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS``.
+# The rows live in tables by the path they key on: a spawn under
+# ``apps/builtins/`` goes in ``spawn_audit_app_spawns.BENIGN_APP_SPAWNS``; a
+# computer-use, speech or voice spawn in
+# ``spawn_audit_desktop_spawns.BENIGN_DESKTOP_SPAWNS``; an ``acp/``, ``agent_sdk/``
+# or kiro-cli probe spawn in ``spawn_audit_agent_spawns.BENIGN_AGENT_SPAWNS``; any
+# other in ``spawn_audit_helpers.BENIGN_OTHER_SPAWNS``.
+# ``spawn_audit_helpers.BENIGN_PACKAGE_SPAWNS`` joins the last three.
 BENIGN_SPAWNS: frozenset[str] = BENIGN_PACKAGE_SPAWNS | BENIGN_APP_SPAWNS
 
 # Caller-confinement spawns, kept apart from ``BENIGN_SPAWNS`` because a row here is

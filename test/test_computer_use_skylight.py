@@ -166,6 +166,7 @@ class TestFailClosedWhenTheSPIIsAbsent:
                     window_y=5,
                     window_width=100,
                     window_height=100,
+                    window_origin=(5.0, 5.0),
                 )
         message = str(exc.value)
         assert "app_post" in message
@@ -199,6 +200,7 @@ class TestGeometryIsValidatedBeforeAnyEventIsPosted:
                     window_y=window_y,
                     window_width=100,
                     window_height=100,
+                    window_origin=(5.0, 5.0),
                 )
 
     def test_a_zero_sized_window_refuses(self):
@@ -213,6 +215,7 @@ class TestGeometryIsValidatedBeforeAnyEventIsPosted:
                     window_y=0,
                     window_width=0,
                     window_height=0,
+                    window_origin=(1.0, 1.0),
                 )
 
     def test_a_missing_window_id_refuses_and_names_app_post(self):
@@ -228,6 +231,7 @@ class TestGeometryIsValidatedBeforeAnyEventIsPosted:
                     window_y=0,
                     window_width=10,
                     window_height=10,
+                    window_origin=(1.0, 1.0),
                 )
         assert "app_post" in str(exc.value)
 

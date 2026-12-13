@@ -507,7 +507,9 @@ class TestPointerConfinement:
         seen = self._owns(monkeypatch, True)
         req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
         # Through the service, which says the pointer moved for every driver.
-        text = ComputerUseService(backend=driver, idx=SnapshotIndex()).click(_APP, None, req)
+        text = ComputerUseService(backend=driver, idx=SnapshotIndex()).click(
+            _APP, None, req, session_key=None
+        )
         assert seen == [(50.0, 60.0)]
         detail, _, last = text.rpartition("\n")
         assert detail.endswith(cu_types.NOTE_POINTER_MOVED), "the operator's cursor moved; say so"

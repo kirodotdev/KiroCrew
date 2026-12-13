@@ -96,18 +96,45 @@ left out. A picture that shows nothing, all one colour or fully transparent, is
 left out too, and the agent is told so.
 
 macOS delivers a click to the target application alone, so your own pointer does
-not move and you can keep working while the agent drives another window. One
+not move while the agent drives another window. Such a click or drag must stay
+inside the window the agent read: a point outside it is refused, because the app
+would get the click somewhere the agent has not seen, and so is a point under a
+popup or another window the app opened over it, such as a browser's address-bar
+dropdown, because that window would take the click. While something records or
+shares a window of an app, macOS adds a small sharing indicator to the app: the
+agent reads the app's own window instead, and a real-cursor click on the indicator
+is refused. A click or drag at a point is
+also refused for an app built with Tk (such as IDLE), LibreOffice or a GTK app such
+as GnuCash or GIMP, because those apps act where your real pointer is or ignore the
+click; the agent addresses their controls by element instead, or asks to move the
+real cursor. That window can still come in
+front of yours: an app can bring itself forward while it handles an action, or
+as it finishes starting when the agent opens it. When that happens, your next
+keystrokes go to that app, so check which window is in front before you type. The
+tool result says when the app the agent works in came to the front, and the audit
+log records it. One
 route deliberately warps the real cursor, for a click that has to be physically
 real. The agent has to name that route explicitly, it is never chosen
-automatically, and it should warn you first. When the agent types into the app
+automatically, and it should warn you first. Two chats never move your cursor at
+the same time: a second real-cursor click or drag waits until the first one
+finishes, and is refused with nothing sent if that takes longer than 15 seconds.
+When the agent types into the app
 you have in front, your keyboard focus moves to the field it typed into. In both
-cases the cursor or focus stays where the action left it, and the tool result
-says so. When macOS cannot tell whether that app is the one in front, the result
+cases the cursor or focus stays where the action left it, the tool result says
+so, and the audit log records it. When macOS cannot tell whether that app is the one in front, the result
 says your focus may have moved.
 
-A shortcut such as Command-S goes to the app in the background as a key press
-whose release carries no Command, because an iPad-style app that is not in front
-would otherwise keep repeating the shortcut.
+When the agent opens an app, macOS starts it behind the app you are using, so
+your typing keeps going where it was. Some apps still bring themselves to the
+front as they finish starting.
+
+macOS often ignores a Cmd shortcut sent to an app in the background, so the agent
+cannot press one there that belongs to one of the app's menus, such as Cmd+S for
+File > Save: it is refused before anything is sent, and the agent is told the menu
+item so it can use the app's own controls instead. Browsers, Electron apps and the
+app you have in front still get the shortcut. A shortcut the agent does send to an
+app in the background goes as a key press whose release carries no Cmd, because an
+iPad-style app that is not in front would otherwise keep repeating it.
 
 A single click on a row or cell of a list, such as a file in a Finder window,
 selects it, as your own click would, and does not open it; a double click opens it.
@@ -118,12 +145,19 @@ and does not report the selection as confirmed.
 
 While an app in front shows an alert or a dialog that waits for an answer, such as
 "Do you want to save the changes", that dialog is the window the agent reads and
-works in: it presses the dialog's buttons and fills its fields. A click that moves
-your real pointer onto the dialog is still refused. With the app in the background,
-macOS shows such a dialog as an ordinary untitled window, and the agent keeps
-reading the app's main window, which takes no input while the dialog is open. A file
-panel that a sandboxed app shows is drawn by macOS for it, so the agent cannot reach
-that one.
+works in: it presses the dialog's buttons and fills its fields. It does that through
+the dialog's controls, never at a screen position: a click or drag aimed at a point on
+the dialog is refused with nothing sent, whatever click method the agent names. With
+the app in the background, macOS shows such a dialog as an ordinary untitled window,
+and the agent keeps reading the app's main window, which takes no input while the
+dialog is open. A file panel that a sandboxed app shows is drawn by macOS for it, so
+the agent cannot reach that one.
+
+With **Show cursor motion** turned on in Settings > Computer Use > **More**, a
+tinted cursor shows where a click that moves your real cursor is about to land.
+It is drawn just above the window the agent works in, so any window you keep in
+front of that one, such as the app you are using, covers it, and it disappears
+when that window closes or leaves the screen. The same setting draws it on Windows.
 
 ## Windows
 
@@ -158,16 +192,35 @@ which control it pressed. A right
 click on a control is refused unless the agent asks for it as a real-cursor gesture.
 Only a click or drag the agent asks for by name as a real-cursor gesture
 **moves your real cursor**, and the window under it may then come to the front
-with keyboard focus. The app a keystroke types into takes your keyboard focus, so
+with keyboard focus. Two chats never move your cursor at the same time: a second
+real-cursor gesture waits until the first one finishes, and is refused with
+nothing sent if that takes longer than 15 seconds. The app a keystroke types into takes your keyboard focus, so
 its window can come to the front too. An action on a control the agent read never
 brings a window forward itself, but the app it acts on can: pressing a control in
 a background browser window brought that window to the front with keyboard focus,
-your cursor unmoved. Focus and cursor stay where the action left them. The tool
-result says when Kiro Crew moved your cursor or took your keyboard focus, but it
-does not see an app bringing itself forward, and the audit log records each
-cursor move. Because a key press takes your keyboard focus, the Setup card's
+your cursor unmoved. Browsers and apps built with WPF or XAML can also come
+forward when the agent sets a value in them, although setting a value sends no
+keystrokes, and an app the agent opens can take the front. Focus and cursor stay
+where the action left them. The tool
+result says when Kiro Crew moved your cursor or took your keyboard focus, and
+when the window the agent works in came to the front during the call or as it
+started. The audit log records each cursor move and each keyboard focus take,
+with the app that took your focus and whether an action or an app launch was under
+way. The agent cannot press the
+Windows shortcuts that act on your whole desktop instead of in its app (show the
+desktop, switch apps or virtual desktops, start a taskbar app, open Start, Search,
+Run, Task Manager, File Explorer, Settings or another system panel, or lock the
+screen): with either driver they are
+refused before anything is sent. Because a key press takes your keyboard focus, the Setup card's
 Diagnostics list shows clicking and typing without taking focus as No on the
 built-in driver.
+
+When the agent opens an app, with either driver, Windows is asked to show the
+app's window without making it the active one, so your keyboard focus stays in
+your window. The new window still opens on top of yours. An app can still come
+forward: one that starts through a small launcher, as Microsoft Store apps do,
+opens its window from another process, and any app can bring itself forward
+later.
 
 The built-in driver never takes a picture of a layered window, such as a
 see-through overlay or a floating widget, because asking one to draw itself for a
@@ -540,6 +593,13 @@ in that outline rather than by pixel coordinates. That is what makes the
 protections above enforceable: a password field is refused by its identity in the
 tree, which pixels cannot express. Coordinates remain available for canvases,
 sliders, and custom-drawn interfaces that expose no usable control.
+
+On macOS and Windows, a click or drag at coordinates is aimed from the agent's
+last read of that window. If you move or resize the window after that read, or
+the agent never read it, the gesture is refused with nothing sent, and the agent
+reads the window again before it tries the new position. The window is checked
+again right before the gesture is sent, so a move made while it waited for
+another chat's gesture is refused the same way.
 
 After every action that worked, the agent gets one `Effect:` line saying what the
 action did, then the window as it is now. It says `confirmed` only when the control

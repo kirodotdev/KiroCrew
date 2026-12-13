@@ -38,6 +38,7 @@ from mcp_computer_helpers import _dispatch, _enable
 
 from kiro_crew import mcp_computer, platform_compat
 from kiro_crew.computer_use import backend as cu_backend
+from kiro_crew.computer_use import disabled_windows
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import point_click, point_click_windows, point_hit_windows
 from kiro_crew.computer_use import service as cu_service
@@ -321,6 +322,46 @@ class TestTheControlOnTopIsConfirmedAtThePress:
         result = WindowsBackend().click(_APP, rec, _resolved(point))
         assert result.ok is False
         assert result.text == refusal
+        assert native.called(*_RUNGS) == []
+        _no_input(native)
+
+    @pytest.mark.parametrize(
+        ("rec", "point"),
+        [(_LIST_ITEM, _AT_LIST_ITEM), (_BUTTON, _AT_BUTTON)],
+        ids=["select", "ladder"],
+    )
+    def test_the_hit_test_is_the_last_read_before_the_pattern(
+        self,
+        native: _Native,
+        monkeypatch: pytest.MonkeyPatch,
+        rec: ElementRec,
+        point: "tuple[float, float]",
+    ) -> None:
+        """The live ``IsEnabled`` read is a call into the app too, so it comes first."""
+        native.outcomes = {name: windows_ffi.S_OK for name in _RUNGS}
+
+        def enabled(element: Any) -> bool:
+            native.log.append(("is-enabled", element))
+            return False
+
+        monkeypatch.setattr(disabled_windows, "reports_disabled", enabled)
+        assert WindowsBackend().click(_APP, rec, _resolved(point)).ok is True
+        after = native.log[3:]
+        assert after[:3] == [
+            ("addressed", rec.index, False),
+            ("is-enabled", ("element", rec.index)),
+            ("confirm", point, ("element", rec.index)),
+        ]
+        assert after[3] in _RUNGS
+
+    def test_a_disabled_control_refuses_with_no_hit_test(
+        self, native: _Native, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(disabled_windows, "reports_disabled", lambda _element: True)
+        result = WindowsBackend().click(_APP, _BUTTON, _resolved(_AT_BUTTON))
+        assert result.ok is False
+        assert "disabled" in result.text
+        assert _entries(native, "confirm") == []
         assert native.called(*_RUNGS) == []
         _no_input(native)
 

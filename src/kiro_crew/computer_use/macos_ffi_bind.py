@@ -158,6 +158,15 @@ CG_WINDOW_LAYER_NORMAL = 0
 # it shows the dialog on layer 0. ``apps_macos.list_apps`` admits one of these on
 # strict conditions; nothing else on this layer is an app window.
 CG_WINDOW_LAYER_MODAL_PANEL = 8
+# ``kCGDockWindowLevel``. The Dock keeps a full-display backing window on this layer,
+# which the real-pointer guard looks past only when it can identify it
+# (``point_guard_macos``).
+CG_WINDOW_LAYER_DOCK = 20
+# ``CGGetDisplaysWithPoint`` asks for at most this many displays. One is enough: the
+# guard needs the rect of the display under the point, and mirrored displays share it.
+CG_DISPLAYS_PER_POINT = 1
+# ``kCGErrorSuccess``, what a ``CGError``-returning call answers when it worked.
+K_CG_ERROR_SUCCESS = 0
 
 # ── CoreGraphics event ABI constants ──
 # ``kCGEventSourceStatePrivate``. NEVER pass NULL: an event built from the default
@@ -178,6 +187,12 @@ CG_WINDOW_LAYER_MODAL_PANEL = 8
 # the same table. Signed because the enum is an ``int32_t``, so ``_FN_SPECS`` binds
 # ``CGEventSourceCreate`` with ``c_int32`` rather than a uint.
 K_CG_EVENT_SOURCE_STATE_PRIVATE = -1
+# ``kCGEventSourceStateHIDSystemState``: the table Apple documents as the combined state
+# of the hardware event sources posting from the HID system. Read, never posted from: it
+# is where ``CGEventSourceButtonState`` sees a button the operator is holding, which the
+# private table above cannot see. Whether it also shows a press posted to the HID event
+# tap has not been measured (``macos_ffi.mouse_button_down``).
+K_CG_EVENT_SOURCE_STATE_HID_SYSTEM = 1
 # kCGScrollEventUnitLine. The enum has exactly TWO members — ``Pixel`` (0) and
 # ``Line`` (1); there is no page unit, so a "page" of scrolling is expressed as a
 # line count in the delta, not by the unit. Named accurately here because the old
@@ -383,6 +398,19 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # Takes a C ``float``, not a double — a c_double here passes the value in the
     # wrong register class and the timeout is never applied.
     (LIB_AX, "AXUIElementSetMessagingTimeout", c_int32, [c_void_p, c_float]),
+    # The hit test the real-pointer guard runs before a ``global`` gesture posts
+    # (``point_guard_macos``). The system-wide element is Create-Rule (+1), and so is
+    # the element the hit test copies out; both are released by their callers. The
+    # coordinates are C ``float``s, not doubles: a double travels in the wrong
+    # register class and hit-tests a different point.
+    (LIB_AX, "AXUIElementCreateSystemWide", c_void_p, []),
+    (
+        LIB_AX,
+        "AXUIElementCopyElementAtPosition",
+        c_int32,
+        [c_void_p, c_float, c_float, POINTER(c_void_p)],
+    ),
+    (LIB_AX, "AXUIElementGetPid", c_int32, [c_void_p, POINTER(c_int32)]),
     # ── CoreGraphics: window list + capture ──
     (LIB_CG, "CGWindowListCopyWindowInfo", c_void_p, [c_uint32, c_uint32]),
     # One window's entry by id, on screen or not: the re-check around a capture.
@@ -404,6 +432,18 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # whatever process asks, which from a background sidecar is an unexplained
     # prompt the operator cannot attribute — never called anywhere.
     (LIB_CG, "CGPreflightScreenCaptureAccess", c_bool, []),
+    # ── CoreGraphics: displays, for the real-pointer guard ──
+    # ``CGPoint`` by value, as everywhere else in this table. ``CGDisplayBounds``
+    # RETURNS a ``CGRect`` by value, so its restype is the struct itself.
+    (
+        LIB_CG,
+        "CGGetDisplaysWithPoint",
+        c_int32,
+        [CGPoint, c_uint32, POINTER(c_uint32), POINTER(c_uint32)],
+    ),
+    (LIB_CG, "CGDisplayBounds", CGRect, [c_uint32]),
+    # Whether a mouse button is held, read from the HID system state. Read only.
+    (LIB_CG, "CGEventSourceButtonState", c_bool, [c_int32, c_uint32]),
     # ── CoreGraphics: event synthesis ──
     (LIB_CG, "CGEventSourceCreate", c_void_p, [c_int32]),
     (LIB_CG, "CGEventCreateKeyboardEvent", c_void_p, [c_void_p, c_uint16, c_bool]),
