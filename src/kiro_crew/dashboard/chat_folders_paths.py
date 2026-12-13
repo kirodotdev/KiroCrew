@@ -72,6 +72,25 @@ def _validate_project_dir(raw: str) -> tuple[str, str | None]:
     return resolved, None
 
 
+def _folder_project_input(raw: str) -> str:
+    """Pick the project_dir text to validate from a folder create or update.
+
+    A picked directory can end in a space (``/work/proj ``), so the raw value
+    is kept when it names an existing directory. Otherwise the value is
+    trimmed, so a typed ``/work/proj `` still links ``/work/proj``. Blank text
+    means no project. Touches the filesystem: call it off the event loop where
+    the caller already validates off-loop.
+    """
+    trimmed = raw.strip()
+    if not trimmed:
+        return ""
+    if raw != trimmed:
+        expanded = os.path.expanduser(raw)
+        if os.path.isabs(expanded) and os.path.isdir(expanded):
+            return raw
+    return trimmed
+
+
 def _folder_project_overlap_denied(resolved: str) -> str | None:
     """Pre-flight the voice-runtime workspace guard for a folder's project_dir.
 
@@ -107,7 +126,8 @@ def _folder_declared_project(
 
     A dict walk with no filesystem access, so it is safe on the event loop.
     Returns ``(raw_project, None)`` for the nearest folder that declares one
-    (stripped, not yet validated), ``("", error)`` when that declaration is not
+    (as stored, so a trailing space is kept; ``""`` when it is only spaces; not
+    yet validated), ``("", error)`` when that declaration is not
     a string, and ``(None, None)`` when no folder in the chain declares a
     project: a missing id and a parent cycle both end the walk there.
     """
@@ -123,8 +143,7 @@ def _folder_declared_project(
         if raw_project:
             if not isinstance(raw_project, str):
                 return "", "project_dir must be a string"
-            if raw_project.strip():
-                return raw_project, None
+            return (raw_project if raw_project.strip() else ""), None
         current_id = str(folder.get("parent_id") or "")
     return None, None
 

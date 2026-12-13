@@ -24,6 +24,7 @@ from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard.chat_folder_order import next_folder_order
 from kiro_crew.dashboard.chat_folders_icons import _is_single_emoji, _is_valid_folder_color
 from kiro_crew.dashboard.chat_folders_paths import (
+    _folder_project_input,
     _folder_project_overlap_denied,
     _validate_project_dir,
     _validate_steering_dirs,
@@ -666,10 +667,10 @@ async def create_folder_record(
         raise FolderCreateError("name required")
     if parent_id and not any(f["id"] == parent_id for f in state._folders):
         raise FolderCreateError("parent folder not found")
-    requested_dir = project_dir if project_dir.strip() else ""
     # Off-loop: realpath + isdir + the sensitive-path scan touch the filesystem,
     # and the scaffold calls this once per folder in a loop, so a slow or
     # network-mounted directory would otherwise stall every other request.
+    requested_dir = await asyncio.to_thread(_folder_project_input, project_dir)
     project_dir, err = await asyncio.to_thread(_validate_project_dir, requested_dir)
     if err:
         raise FolderCreateError(err)

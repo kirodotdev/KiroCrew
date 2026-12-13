@@ -27,6 +27,7 @@ from kiro_crew.dashboard.chat_folders_icons import (
     icon_preview_avoid,
 )
 from kiro_crew.dashboard.chat_folders_paths import (
+    _folder_project_input,
     _folder_project_overlap_denied,
     _refuse_principal_steering_dirs,
     _validate_project_dir,
@@ -538,8 +539,7 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             )
         changes["parent_id"] = new_parent
     if "project_dir" in body:
-        raw_pd = str(body["project_dir"] or "")
-        pd, err = _validate_project_dir(raw_pd if raw_pd.strip() else "")
+        pd, err = _validate_project_dir(_folder_project_input(str(body["project_dir"] or "")))
         if err:
             return web.json_response({"error": err}, status=400)
         if pd:
