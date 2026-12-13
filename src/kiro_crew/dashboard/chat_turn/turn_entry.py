@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
 from kiro_crew.dashboard.chat_delivery import TURN_SOUND_AUTOMATION_ACTORS
+from kiro_crew.dashboard.deny_override import note_turn_opener
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.poisoned_escalation import PoisonedConversationEscalation
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
@@ -355,6 +356,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # the depth-1 re-entry runs inside the same turn and must keep a narrowing
         # the turn already took.
         slot._turn_channel_narrowed = False
+        slot._turn_foreign_steered = False
         slot._turn_channel_origin = bool(_directive_channel_origin)
         slot._turn_user_sent = bool(_directive_user_origin) and not _directive_channel_origin
         # A retry or continuation the runner queued carries user origin but is
@@ -369,6 +371,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # `_turn_owner_sent` is overwritten here. Adopted only for a turn the
         # person sent.
         slot._turn_owner_sent = turn._directive_owner_origin is True and slot._turn_user_sent
+        # Whether this turn's deny-rule refusals follow the chat's mode, and whether
+        # it marks the chat for its later background turns (``deny_override``).
+        note_turn_opener(slot, _crew_log_actor, slot._turn_owner_sent)
         # The assistant rows this turn writes say the agent started it
         # (`_segment_row_meta`); every outermost turn sets it, so no turn inherits it.
         slot._turn_agent_started = turn._agent_started

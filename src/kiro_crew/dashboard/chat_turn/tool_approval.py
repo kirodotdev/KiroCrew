@@ -704,8 +704,8 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # the hooks run once per call; every request starts unfired.
     turn._pre_tool_hooks_fired = False
     # A call an earlier sub-agent activity event named is a native child's, on any
-    # transport (the set the directive refusal reads), so neither the card nor the
-    # parent's session overrides reach it (``deny_override.slot_may_override``).
+    # transport (the set the directive refusal reads), so "Trust all tools" does not
+    # answer its override card for it (``grant_answers.override_answered_by``).
     _tc = getattr(event, "tool_call_id", "") or ""
     if _tc and _tc in (getattr(turn, "_native_child_tc", None) or ()):
         event.native_child_call = True
@@ -917,7 +917,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
                     reason=_deny_msg,
                     detail=deny_key_description(_override_key),
                 )
-                if _by := override_answered_by(state, slot, turn, _override_key):
+                if _by := override_answered_by(state, slot, turn, _override_key, event):
                     return await _answer_override_by_grant(turn, event, turn._deny_override, _by)
                 return None
             # Audit FIRST, before any wire I/O for this decision
@@ -1834,18 +1834,20 @@ async def _rejudge_overridden_call(
     if builder is None:
         # No gate to judge it again: the first refusal stands.
         return offer.reason
-    result = await run_in_tool_gate_pool(
-        builder.hooks.on_tool_call,
-        event.title,
-        on_queue_timeout=hook_gate_busy,
-        session_key=turn.session_key,
-        agent=slot.agent or "",
-        app=slot._app or "",
-        **hook_gate_kwargs(event),
-        resolved_agent=read_effective_agent(turn.client),
-        trust_reads=bool(slot._trust_reads),
-        deny_waivers=_override_waivers(turn, offer),
-    )
+    # A monitor wake runs with nobody watching, as the first judgement did.
+    with unattended_turn(bool(turn._directive_self_wake)):
+        result = await run_in_tool_gate_pool(
+            builder.hooks.on_tool_call,
+            event.title,
+            on_queue_timeout=hook_gate_busy,
+            session_key=turn.session_key,
+            agent=slot.agent or "",
+            app=slot._app or "",
+            **hook_gate_kwargs(event),
+            resolved_agent=read_effective_agent(turn.client),
+            trust_reads=bool(slot._trust_reads),
+            deny_waivers=_override_waivers(turn, offer),
+        )
     if result.action == TOOL_DENY:
         return (result.reason or "blocked").strip()
     return None

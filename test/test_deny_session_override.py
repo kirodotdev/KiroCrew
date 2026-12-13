@@ -9,9 +9,9 @@ pinned here:
 * The gate (``HookManager``): a key a governance ceiling pins is dropped from the
   waivers before ``is_denied`` sees it.
 * The dashboard turn: a deny-rules refusal in a session a person drives gets the
-  override card, in trust and YOLO too; an app-owned, channel-bound or backend
-  subagent request gets today's refusal; and a session override lives on its own
-  slot only.
+  override card, in trust and YOLO too, for a sub-agent's call and on the chat's
+  background turns alike; an app-owned or channel-bound request gets today's
+  refusal; and a session override lives on its own slot only.
 
 Every case is in-process: the gate is a scripted ``on_tool_call`` (or the real
 ``HookManager`` on the built-in rules), SEL writes are patched out, and no file
@@ -944,11 +944,8 @@ class TestIneligibleKeepsTodaysRefusal:
             "slack",
             "channel",
             "cron_origin",
-            "subagent",
-            "native_child",
             "redacted",
             "pinned",
-            "unmarked_backend",
         ],
     )
     async def test_no_card(self, tmp_path, monkeypatch, case):
@@ -966,15 +963,8 @@ class TestIneligibleKeepsTodaysRefusal:
             slot.channel_origin = True
         elif case == "cron_origin":
             slot._origin = "cron"
-        elif case == "subagent":
-            event = _shell_event(sub_session_id="child-1")
-        elif case == "native_child":
-            event = _shell_event(native_child_call=True)
         elif case == "redacted":
             event = _shell_event(tool_input_redacted=True)
-        elif case == "unmarked_backend":
-            # codex, or any backend whose transport cannot tell a child's call apart.
-            event = _shell_event(child_calls_marked=False)
         _set_stream(client, _stream(event))
 
         with _patch_stats():
@@ -1068,15 +1058,16 @@ class TestNativeKasChild:
         assert _is_child_permission_frame(msg, "own-sid") is child
 
     @pytest.mark.asyncio
-    async def test_a_call_a_subagent_activity_named_gets_no_override(self, tmp_path, monkeypatch):
-        # Any transport: the dashboard's own record of a child's tool call keeps
-        # both the parent's session waiver and the card away from it.
+    async def test_a_call_a_subagent_activity_named_gets_the_card(self, tmp_path, monkeypatch):
+        # Any transport: the dashboard's own record of a child's tool call marks it
+        # a child's, and a child follows its parent chat's mode: the card shows.
         from kiro_crew.acp.types import EVENT_SUBAGENT_ACTIVITY
 
         _no_pins(monkeypatch)
+        monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
         state, client = _make_state(tmp_path, context_builder=_scripted_gate([_RM_ROOT]))
+        state.approval_timeout_for = MagicMock(return_value=0.05)
         slot = _make_slot()
-        slot._deny_waivers = {_RM_ROOT}
         activity = LLMEvent(
             kind=EVENT_SUBAGENT_ACTIVITY, sub_session_id="toolu_1", tool_call_id="tc-child"
         )
@@ -1094,15 +1085,15 @@ class TestNativeKasChild:
                 "the chat turn completing",
             )
 
-        assert _permission_rows(slot) == []
+        [card] = _permission_rows(slot)
+        assert json.loads(card["cls"])[DENY_OVERRIDE_META_KEY] == _RM_ROOT
         client.approve_tool.assert_not_called()
-        client.reject_tool.assert_called_once()
 
-    def test_a_native_child_gets_no_session_waiver(self):
+    def test_a_native_child_gets_the_session_waiver(self):
         slot = _make_slot()
         slot._deny_waivers = {_RM_ROOT}
         assert slot_deny_waivers(slot, _shell_event()) == frozenset({_RM_ROOT})
-        assert slot_deny_waivers(slot, _shell_event(native_child_call=True)) == frozenset()
+        assert slot_deny_waivers(slot, _shell_event(native_child_call=True)) == {_RM_ROOT}
 
 
 # ── Backends: only those whose sub-agent calls are told apart ──
@@ -1171,10 +1162,10 @@ class TestBackendAllowlist:
         assert _to_llm_event(_shell_event()).child_calls_marked is True
         assert _to_llm_event(_shell_event(child_calls_marked=False)).child_calls_marked is False
 
-    def test_an_unmarked_backend_gets_no_session_waiver(self):
+    def test_an_unmarked_backend_gets_the_session_waiver(self):
         slot = _make_slot()
         slot._deny_waivers = {_RM_ROOT}
-        assert slot_deny_waivers(slot, _shell_event(child_calls_marked=False)) == frozenset()
+        assert slot_deny_waivers(slot, _shell_event(child_calls_marked=False)) == {_RM_ROOT}
 
 
 # ── Companion SecurityOverlay patterns are never overridable ──
@@ -1357,11 +1348,17 @@ class TestSessionScope:
         client.approve_tool.assert_not_called()
         assert client.reject_tool.call_count == 2
 
-    def test_session_override_never_reaches_a_subagent(self):
+    def test_session_override_reaches_a_subagent_of_the_chat(self):
         slot = _make_slot()
         slot._deny_waivers.add(_RM_ROOT)
         assert slot_deny_waivers(slot, _shell_event()) == frozenset({_RM_ROOT})
-        assert slot_deny_waivers(slot, _shell_event(sub_session_id="child")) == frozenset()
+        child = _shell_event(
+            sub_session_id="child",
+            raw_params_trusted=True,
+            raw_tool_params={"command": "rm -rf /opt/build"},
+            shell_classified=True,
+        )
+        assert slot_deny_waivers(slot, child) == {_RM_ROOT}
 
     def test_a_channel_steer_into_the_turn_gets_no_card_and_no_waiver(self):
         # A messaging-channel steer admitted into a dashboard turn narrows that

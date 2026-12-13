@@ -172,6 +172,10 @@ def _turn(**attrs):
     return turn
 
 
+#: The agent's own call, on a backend whose transport marks a sub-agent's.
+_OWN_CALL = SimpleNamespace(child_calls_marked=True, sub_session_id="", native_child_call=False)
+
+
 def test_yolo_answers_first_then_the_chats_own_trust():
     owners_trust = {"_trust": True, "_trust_owner_set": True}
     assert grant_answering(_State(True), _owner_slot(**owners_trust), _turn()) == ANSWERED_BY_YOLO
@@ -207,12 +211,65 @@ def test_no_grant_answers_off_the_owners_own_turn(slot_attrs, turn_attrs, state)
 @pytest.mark.parametrize("key", [_RM_ROOT, "git-publish-push-protected-branch-name"])
 def test_yolo_answers_a_held_rule_and_trust_leaves_it_to_a_person(key):
     owners_trust = _owner_slot(_trust=True, _trust_owner_set=True)
-    assert override_answered_by(_State(True), _owner_slot(), _turn(), key) == ANSWERED_BY_YOLO
-    assert override_answered_by(_State(True), owners_trust, _turn(), key) == ANSWERED_BY_YOLO
-    assert override_answered_by(_State(False), owners_trust, _turn(), key) == ""
+    assert (
+        override_answered_by(_State(True), _owner_slot(), _turn(), key, _OWN_CALL)
+        == ANSWERED_BY_YOLO
+    )
+    assert (
+        override_answered_by(_State(True), owners_trust, _turn(), key, _OWN_CALL)
+        == ANSWERED_BY_YOLO
+    )
+    assert override_answered_by(_State(False), owners_trust, _turn(), key, _OWN_CALL) == ""
     # A YOLO that does not reach the chat leaves it to the chat's Trust, which holds it.
-    assert override_answered_by(_State(True, reaches=False), owners_trust, _turn(), key) == ""
-    assert override_answered_by(_State(False), owners_trust, _turn(), _CHMOD_777) == "trust"
+    assert (
+        override_answered_by(_State(True, reaches=False), owners_trust, _turn(), key, _OWN_CALL)
+        == ""
+    )
+    assert (
+        override_answered_by(_State(False), owners_trust, _turn(), _CHMOD_777, _OWN_CALL) == "trust"
+    )
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        SimpleNamespace(child_calls_marked=True, sub_session_id="child-1", native_child_call=False),
+        SimpleNamespace(child_calls_marked=True, sub_session_id="", native_child_call=True),
+        # codex, or any backend whose transport cannot tell a child's call apart.
+        SimpleNamespace(child_calls_marked=False, sub_session_id="", native_child_call=False),
+    ],
+    ids=["acp_sub_session", "native_child", "unmarked_backend"],
+)
+def test_yolo_answers_a_childs_card_and_trust_leaves_it_to_a_person(event):
+    owners_trust = _owner_slot(_trust=True, _trust_owner_set=True)
+    assert override_answered_by(_State(True), _owner_slot(), _turn(), _CHMOD_777, event) == "yolo"
+    assert override_answered_by(_State(False), owners_trust, _turn(), _CHMOD_777, event) == ""
+
+
+def test_yolo_answers_a_background_turns_card_and_trust_leaves_it_to_a_person():
+    background = {"_turn_owner_sent": False, "_turn_mode_opener": True}
+    turn = _turn()
+    yolo = override_answered_by(
+        _State(True), _owner_slot(**background), turn, _CHMOD_777, _OWN_CALL
+    )
+    assert yolo == ANSWERED_BY_YOLO
+    owners_trust = _owner_slot(_trust=True, _trust_owner_set=True, **background)
+    assert override_answered_by(_State(False), owners_trust, turn, _CHMOD_777, _OWN_CALL) == ""
+
+
+@pytest.mark.parametrize(
+    "slot_attrs",
+    [
+        # A cron delivery, an app message, a peer chat's or a teammate's turn.
+        {"_turn_mode_opener": False},
+        {"_turn_mode_opener": True, "_turn_foreign_steered": True},
+        {"_turn_mode_opener": True, "_turn_channel_narrowed": True},
+        {"_turn_mode_opener": True, "_app": "some-app"},
+    ],
+)
+def test_yolo_answers_no_card_on_another_turn(slot_attrs):
+    slot = _owner_slot(_turn_owner_sent=False, **slot_attrs)
+    assert override_answered_by(_State(True), slot, _turn(), _CHMOD_777, _OWN_CALL) == ""
 
 
 @pytest.mark.parametrize(
@@ -627,7 +684,7 @@ def test_trust_someone_else_set_answers_nothing():
     owner marker: the override card still waits for the owner."""
     slot = _owner_slot(_trust=True)
     assert grant_answering(_State(False), slot, _turn()) == ""
-    assert override_answered_by(_State(False), slot, _turn(), _CHMOD_777) == ""
+    assert override_answered_by(_State(False), slot, _turn(), _CHMOD_777, _OWN_CALL) == ""
     slot._trust_owner_set = True
     assert grant_answering(_State(False), slot, _turn()) == ANSWERED_BY_TRUST
 

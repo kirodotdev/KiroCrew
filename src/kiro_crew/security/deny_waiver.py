@@ -10,8 +10,8 @@ A rule an enterprise governance policy force-pins is never waivable:
 :func:`deny_key_is_pinned` maps a key to its rule id and checks it against the
 pinned ids. A companion ``SecurityOverlay`` pattern is never waivable either
 (:func:`deny_key_is_overlay`), and neither is a rule that guards the agent's own
-controls (:func:`deny_key_is_self_guard`). Only a backend whose sub-agent calls
-the transport can tell apart is offered an override at all
+controls (:func:`deny_key_is_self_guard`). Only on a backend whose sub-agent calls
+the transport can tell apart does "Trust all tools" answer an override card
 (:func:`child_calls_marked`).
 Design: ``docs/request-for-change/rfc-deny-session-override.md``.
 """
@@ -144,10 +144,10 @@ def deny_key_is_overlay(key: str, overlay_patterns: Iterable[str]) -> bool:
 
 # ── Backends whose sub-agent calls are told apart ──
 #
-# An override and a session waiver belong to the person's own agent, never to a
-# sub-agent it started. A backend qualifies only where the transport that reads
-# its permission frames has a proven mark for a child's call; every other backend
-# gets no card and no waiver (fail closed). The two transports mark different
+# A deny refusal follows the chat's mode for the agent and its sub-agents alike, but
+# "Trust all tools" answers a card unasked only for the agent's own call, on a backend
+# whose transport has a proven mark for a child's call; elsewhere the card goes to a
+# person (fail closed). The two transports mark different
 # things, so each has its own harness capability set:
 # ``ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED`` and
 # ``ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED`` (``agent_sdk.backends``).
