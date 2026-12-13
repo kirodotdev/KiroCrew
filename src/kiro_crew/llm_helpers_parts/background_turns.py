@@ -226,7 +226,9 @@ async def run_bg_oneliner(
     (:func:`_refuse_while_memory_critical`), unless ``memory_gate=False``: for a
     caller whose failure path costs more than the call, as a refused nudge-wake
     judge fires the full turn it exists to suppress. ``timeout`` bounds
-    the DRIVE only -- see the acquisition below for why it must not be cancelled.
+    the DRIVE only -- see the acquisition below for why it must not be cancelled
+    -- and a drive it cuts sends ``session/cancel`` so the backend stops the
+    model request the closed event stream left running.
 
     ``strict_model=True`` makes the requested ``model`` a hard requirement
     rather than a preference: a failed ``set_model`` override raises instead
@@ -371,9 +373,36 @@ async def run_bg_oneliner(
 
         return strip_steering_markers(text)
 
+    async def _cancel_cut_turn() -> None:
+        """Stop the turn a timed-out drive left running on the backend.
+
+        ``timeout`` cancels the DRIVE, which closes the local event stream, but
+        nothing on the wire ends the turn: the session's abandonment fence only
+        sends ``session/cancel`` when that session is next prompted, and the
+        backend keeps generating meanwhile. On a local model with one parallel
+        slot that request holds the slot a person's foreground turn is waiting
+        on, so send the cancel now.
+        """
+        target = getattr(session, "provider", None) or session
+        cancel = getattr(target, "cancel_session", None) or getattr(target, "cancel", None)
+        if cancel is None:
+            return
+        try:
+            await cancel()
+        except Exception:
+            logger.debug(
+                "bg oneliner: cancelling the timed-out turn failed source=%s",
+                sel_source,
+                exc_info=True,
+            )
+
     async def _run(model_to_use: str | None) -> str:
         if timeout is not None:
-            return await asyncio.wait_for(_drive(model_to_use), timeout)
+            try:
+                return await asyncio.wait_for(_drive(model_to_use), timeout)
+            except asyncio.TimeoutError:
+                await _cancel_cut_turn()
+                raise
         return await _drive(model_to_use)
 
     # Set when this turn (or its one fallback retry) was refused as too long for

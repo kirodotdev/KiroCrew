@@ -525,6 +525,20 @@ async def cancel(self: AcpProvider, *, wait_ack_timeout: float = 0.0) -> CancelO
         return "timeout"
 
 
+async def cancel_session(self: AcpProvider, grace_secs: float = 0.0) -> None:
+    """Send ACP ``session/cancel`` even when no turn reads as active here.
+
+    ``cancel()`` is the user-facing stop: it answers ``no_turn`` once this
+    session's turn is over. A background caller that abandons its event stream
+    on a timeout has already ended the turn locally, yet the backend is still
+    running it, so that stop would do nothing. This is the cancel for that case.
+    """
+    try:
+        await self._client.cancel_session(grace_secs=grace_secs)
+    except Exception:
+        logger.debug("provider.cancel_session: send failed", exc_info=True)
+
+
 async def steer(self: AcpProvider, message: str) -> bool:
     """Delegate a mid-turn steer to the inner client (kiro-cli
     ``_session/steer``). Fire-and-forget; returns False if not steerable.

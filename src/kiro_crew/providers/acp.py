@@ -1601,6 +1601,7 @@ class AcpProvider(LLMProvider):
     stream_unsolicited = _acp_turns.stream_unsolicited
     compact = _acp_turns.compact
     cancel = _acp_turns.cancel
+    cancel_session = _acp_turns.cancel_session
     steer = _acp_turns.steer
     _inline_turn_finished_cleanly = _acp_turns._inline_turn_finished_cleanly
     wait_for_compaction = _acp_turns.wait_for_compaction
