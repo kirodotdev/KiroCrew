@@ -478,7 +478,7 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: run Kiro Crew's own engine bundle",
-      "help": "When true, the 'kas' backend spawns the @kiro/agent build that 'kirocrew kas install' laid down under the data home (engines/kas/) with its own Node runtime, instead of reaching the engine through kiro-cli's ACP relay. kiro-cli is not needed on this route, and the engine takes its credential from Kiro Crew's own sign-in (the dashboard's Sign in), never from kiro-cli's store, unless agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing installed the gateway installs the pinned engine at the first spawn. With false, KAS still takes this route when kiro-cli's relay cannot run on the host (no kiro-cli, or one that is not signed in). When unset, a packaged build (desktop app, wheel or image, not a source checkout) prefers the built-in engine: KAS runs on it once Kiro Crew's own sign-in is usable, and a host signed in only to kiro-cli keeps kiro-cli until then (acp.kas_build_default). If that first move to the engine fails, the chat runs on kiro-cli. A saved value always wins, and save() leaves the key off disk until it is set. This dataclass default stays false so the committed config-schema snapshot is the same for every build.",
+      "help": "When true, the 'kas' backend spawns the @kiro/agent build that 'kirocrew kas install' laid down under the data home (engines/kas/) with its own Node runtime, instead of reaching the engine through kiro-cli's ACP relay. kiro-cli is not needed on this route, and the engine takes its credential from Kiro Crew's own sign-in (the dashboard's Sign in), never from kiro-cli's store, unless agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing installed the gateway installs the pinned engine at the first spawn. With false, KAS still takes this route when kiro-cli's relay cannot run on the host (no kiro-cli, or one that is not signed in). When unset, every build (desktop app, wheel, image or source checkout) prefers the built-in engine: KAS runs on it once Kiro Crew's own sign-in is usable, and a host signed in only to kiro-cli keeps kiro-cli until then (acp.kas_build_default). If that first move to the engine fails, the chat runs on kiro-cli. A saved value always wins, and save() leaves the key off disk until it is set. This dataclass default stays false so the committed config-schema snapshot is the same for every build.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -2193,7 +2193,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Conductor Own-Child Sends",
-      "help": "Let the Conductor and the team lead send to and close a session they created themselves without an approval prompt, the way a Bot already does. A send or close aimed at any other session still prompts, and the child keeps its own approval mode. Turn this off to read every send before it runs.",
+      "help": "Let the Conductor and the team lead send to and close a session they created themselves without an approval prompt, the way a Bot already does. A send or close aimed at any other session still prompts, and the child keeps its own approval mode. Turn this off to read every send before it runs. Inert on the claude backend: each send, close and spec-granted tool prompts unless hooks.auto_approve_tools names it.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -3122,6 +3122,36 @@
         "queue"
       ],
       "defaultValue": "steer"
+    },
+    {
+      "path": "cron",
+      "kind": "core",
+      "type": "object",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Cron",
+      "help": "Scheduled job notices.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": {
+        "sign_in_notice": true
+      }
+    },
+    {
+      "path": "cron.sign_in_notice",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Sign-in notice for held runs",
+      "help": "Tell the job's owner when a scheduled run is not started because this host's own sign-in has expired: the dashboard bell, the job's conversation or channel, or a direct message, once per wait. Off tells nobody, for every job on this gateway, silent jobs, Bot check-ins and jobs other people scheduled included; the Schedules page still shows the held run as an error with the sign-in remedy. Only an edition whose tools sign in with the host's credential holds a run.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": true
     },
     {
       "path": "cron_history",
@@ -6009,7 +6039,8 @@
         "attach_screenshot": true,
         "screenshot_max_px": 1280,
         "screenshot_jpeg_quality": 55,
-        "cursor_motion": false
+        "cursor_motion": false,
+        "refresh_diff": false
       }
     },
     {
@@ -6105,7 +6136,21 @@
       "sensitive": false,
       "tags": [],
       "label": "Cursor Motion",
-      "help": "Draw a visible cursor gliding to each target before a real-pointer click, so the operator can see what the agent is doing. macOS only; purely visual and never a permit — the drawn cursor is not the pointer, and turning this on grants no new capability.",
+      "help": "Draw a visible cursor gliding to each target before a real-pointer click, so the operator can see what the agent is doing. macOS and Windows; purely visual and never a permit: the drawn cursor is not the pointer, and turning this on grants no new capability.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "computer_use.refresh_diff",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Changed-Rows Refresh",
+      "help": "Let an action's refreshed tree list only the rows that changed since the window's last state, when every index stayed put; otherwise the whole tree is sent. macOS and Windows only. Off sends the whole tree every time.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -6634,7 +6679,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Keep-Alive Servers",
-      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain. The max_backends cap and a credential-file change can still restart it. Empty by default.",
+      "help": "MCP server names whose shared backend is kept for the whole gateway run instead of being drained after idle_timeout_secs. For a server that keeps its sign-in only in memory, this makes it sign in once per run instead of again after each idle drain. Applies only to a server that is stubbed (stub_servers) and shared (enabled); a server not named here keeps the idle drain, except an enabled app's server, which every chat mounts and is kept without being named. The max_backends cap and a credential-file change can still restart it. Empty by default.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": [],
@@ -9212,7 +9257,7 @@
         "slack"
       ],
       "label": "Shared Access",
-      "help": "Let other Slack users drive this Crew as you. Off by default.",
+      "help": "Let other Slack users drive this Crew as you, under your approval mode and any active !yolo. Off by default.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
@@ -10482,6 +10527,7 @@
         "enabled": false,
         "bot_token": "",
         "allowed_user_ids": [],
+        "owner_id": "",
         "allowed_thread_ids": [],
         "allowed_channel_ids": [],
         "auto_thread": true,
@@ -10553,6 +10599,22 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null
+    },
+    {
+      "path": "discord.owner_id",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "discord"
+      ],
+      "label": "Owner ID",
+      "help": "Discord user ID (snowflake) of the Crew's owner, the one allowed user who may run owner-only commands such as !sessions and !bot, answer tool approvals and use the YOLO grant. It must also be in allowed_user_ids: this setting admits nobody. Empty = the only allowed user when exactly one is listed, otherwise nobody.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
     },
     {
       "path": "discord.allowed_thread_ids",
@@ -11419,6 +11481,7 @@
         "title_instructions": "",
         "upload_max_mb": 100,
         "attachment_sheet_digest": false,
+        "import_agent_files": false,
         "mcp_probe_timeout_secs": 15,
         "loop_stall_exit_after_secs": null,
         "chat_entry_cache_max_entries": 4096,
@@ -12038,6 +12101,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.feature_previews.conductor_worker_guidance",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: conductor_worker_guidance",
+      "help": "Turn on the 'conductor_worker_guidance' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.feature_previews.connected_computers",
       "kind": "core",
       "type": "boolean",
@@ -12145,6 +12222,20 @@
       "tags": [],
       "label": "Feature preview: folder_conductor",
       "help": "Turn on the 'folder_conductor' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.installed_app_crew_api",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: installed_app_crew_api",
+      "help": "Turn on the 'installed_app_crew_api' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -12475,6 +12566,20 @@
       "defaultValue": false
     },
     {
+      "path": "dashboard.import_agent_files",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Import Agent Definition Files As Bots",
+      "help": "When on, the Bot import card also takes one agent definition file (Markdown with a front matter block, then the prompt): its name, description and model hint fill the card and its body, at most 4,000 characters, becomes the Bot's rules. A tool list, hooks and MCP servers are never carried. Off by default: the file picker does not offer such a file and one that is sent anyway is refused as before. Takes effect on the next import; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
       "path": "dashboard.mcp_probe_timeout_secs",
       "kind": "core",
       "type": "integer",
@@ -12574,11 +12679,12 @@
       "sensitive": false,
       "tags": [],
       "label": "New chats start on",
-      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
+      "help": "Approval mode a plain chat you start from the dashboard opens on: 'normal' asks before each tool; 'trust_reads' runs read-only tools and read-only shell commands without asking; 'trust' runs tools without asking and answers block-rule override cards, as picking Trust in the chat does. Crewmates, channels, schedules and agents keep their own settings, and the approval-modes policy can hold a chat on 'normal'.",
       "hasChildren": false,
       "enumValues": [
         "normal",
-        "trust_reads"
+        "trust_reads",
+        "trust"
       ],
       "defaultValue": "normal"
     },
@@ -12682,6 +12788,7 @@
         "ru",
         "de",
         "ja",
+        "tr",
         "ko",
         "it"
       ],
@@ -14730,20 +14837,6 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
-    },
-    {
-      "path": "agents.*.dynamic_capabilities",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Dynamic capabilities",
-      "help": "Preview, per Bot: this Bot can find new skills or tools for its worker and ask for them on a card in its chat. Off (the default): only you add them, in this Bot's advanced settings, and it tells you when its worker lacks one. Read per request, so a change reaches the Bot's next session.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
     },
     {
       "path": "agents.*.worker_conducts",

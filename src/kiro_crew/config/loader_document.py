@@ -151,7 +151,7 @@ def acp_backend_bundle_route() -> bool:
     On the bundle route a Kiro CLI pick stays on kiro-cli: KAS there spawns Crew's
     own bundled engine, which kiro-cli's own v3 support says nothing about, so the
     gateway floor and the per-process probe both decline to promote the pick.
-    An absent key is ``False``, as the loader reads it: a packaged build only
+    An absent key is ``False``, as the loader reads it: the build only
     PREFERS the engine for an unset key (``acp.kas_build_default``), which leaves
     a Kiro CLI pick where it was. A stored value that is not a bool reads ``False``
     too, as the loader's ``_safe_bool`` does, so the two readers agree.
@@ -1467,6 +1467,10 @@ _SIDECAR_BASE_UNREADABLE = "base_unreadable"
 #: Whether the load that filled this cache entry found ``config.local.json`` present
 #: but unparseable, carried forward the same way for ``_overlay_unreadable``.
 _SIDECAR_OVERLAY_UNREADABLE = "overlay_unreadable"
+
+#: The top-level keys ``config.local.json`` set in the load that filled this cache
+#: entry, so a hit can still tell which top-level keys of the merged document it set.
+_SIDECAR_OVERLAY_KEYS = "overlay_keys"
 
 #: Whether the load that filled this cache entry dropped the ``agents`` value or an
 #: ``agents`` entry in validation, carried forward so a hit reports it the same way.

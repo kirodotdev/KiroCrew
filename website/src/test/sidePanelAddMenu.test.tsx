@@ -179,6 +179,15 @@ describe('side panel + menu (shadcn dropdown)', () => {
     expect(screen.getByRole('menuitem', { name: 'Workflows' }).hasAttribute('data-ui-location')).toBe(false)
   })
 
+  it('puts the Context breakdown row\'s find_ui marker on that menu item alone', () => {
+    renderPanel()
+    openMenu()
+    const marked = document.body.querySelectorAll('[data-ui-location="chat.side-panel.context"]')
+    expect(marked).toHaveLength(1)
+    expect(marked[0].getAttribute('role')).toBe('menuitem')
+    expect(marked[0].textContent).toBe('Context breakdown')
+  })
+
   it('renders one separator between the groups and none at the edges', () => {
     renderPanel()
     openMenu()

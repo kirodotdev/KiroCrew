@@ -304,6 +304,9 @@ _REVIEWED_EDITABLE = frozenset(
         # A threshold for one local bell notice about the user's own credit use. It
         # sends nothing out and reads no credential.
         "telemetry.day_spike_factor",
+        # Whether a scheduled run held for the host's own sign-in tells anyone. It
+        # changes no sign-in, credential or hold, only whether a notice is sent.
+        "cron.sign_in_notice",
     }
 )
 
@@ -586,6 +589,7 @@ async def test_patch_stores_a_loadable_timezone(tmp_config, value) -> None:
         ("agent.kas_sso_start_url", "http://example-org.awsapps.com/start"),
         ("agent.kas_sso_start_url", "https://example-org.awsapps.com/start?x=1"),
         ("agent.kas_sso_region", "evil.com/"),
+        ("agent.kas_sso_region", "us-east-1\n"),
     ],
 )
 async def test_patch_refuses_a_company_sign_in_value_sign_in_would_refuse(

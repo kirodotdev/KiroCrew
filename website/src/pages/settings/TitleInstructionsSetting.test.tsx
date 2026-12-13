@@ -19,8 +19,8 @@ import { TITLE_PROMPT_QUERY_KEY } from '../../api/client/chat'
 import { TitleInstructionsSetting } from './TitleInstructionsSetting'
 
 const LABEL = 'Title Instructions'
-const LOAD_ERROR = 'Reload the page to load the title instructions.'
-const SAVE_ERROR = 'Press Save again. Your text is still in the box.'
+const LOAD_ERROR = 'Could not load the title instructions. Reload the page to try again.'
+const SAVE_ERROR = 'Could not save the title instructions. Your text is still in the box; press Save again.'
 
 const TITLE_PROMPT = {
   default_instructions: 'A short title.',
@@ -86,10 +86,11 @@ describe('TitleInstructionsSetting', () => {
     )
   })
 
-  it('shows the reply limits under the box', async () => {
+  it('shows the reply limits between the label and the box', async () => {
     renderSetting()
-    await box()
-    expect(screen.getByText(/past 12 words.*40 in Slack and Telegram.*cut at 80 characters/)).toBeInTheDocument()
+    const input = await box()
+    const limits = screen.getByText(/past 12 words.*40 in Slack and Telegram.*cut at 80 characters/)
+    expect(limits.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('shows the save error and keeps the typed draft in the box when the save fails', async () => {

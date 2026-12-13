@@ -221,7 +221,7 @@ async def test_a_named_project_the_path_screen_refuses_is_never_resolved(
     if screen_refuses:
         monkeypatch.setattr("kiro_crew.hooks.validate_file_path", lambda raw: None)
     validator = Mock(side_effect=AssertionError("resolved before the path screen"))
-    monkeypatch.setattr(agent_catalog, "_validate_project_dir", validator)
+    monkeypatch.setattr(agent_catalog, "_resolve_project_dir", validator)
     audit = Mock()
     monkeypatch.setattr(agent_catalog, "sel", lambda: audit)
     async with TestClient(TestServer(catalog.app)) as client:
@@ -864,7 +864,6 @@ async def test_a_crewmate_record_on_disk_is_own_setup(catalog, tracker, write, c
         {"worker_model": "auto"},
         {"worker_reasoning_effort": "low"},
         {"approval_mode": "trust_reads"},
-        {"dynamic_capabilities": True},
     ],
     ids=lambda pin: next(iter(pin)),
 )

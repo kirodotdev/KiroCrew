@@ -81,8 +81,17 @@ class ComputerUseConfig:
         metadata=_meta(
             "Cursor Motion",
             "Draw a visible cursor gliding to each target before a real-pointer "
-            "click, so the operator can see what the agent is doing. macOS only; "
-            "purely visual and never a permit — the drawn cursor is not the pointer, "
-            "and turning this on grants no new capability.",
+            "click, so the operator can see what the agent is doing. macOS and "
+            "Windows; purely visual and never a permit: the drawn cursor is not the "
+            "pointer, and turning this on grants no new capability.",
+        ),
+    )
+    refresh_diff: bool = field(
+        default=False,
+        metadata=_meta(
+            "Changed-Rows Refresh",
+            "Let an action's refreshed tree list only the rows that changed since the "
+            "window's last state, when every index stayed put; otherwise the whole tree "
+            "is sent. macOS and Windows only. Off sends the whole tree every time.",
         ),
     )

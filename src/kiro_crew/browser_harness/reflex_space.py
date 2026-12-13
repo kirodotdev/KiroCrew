@@ -18,10 +18,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-#: Operation-head option names. Keys, drags and bound typing get their own names.
+#: The wait option's name on the operation head. A plan move (a key press, scroll, drag
+#: or bound typing) is named by its ``key``, upper-cased with ``_`` for spaces (``_option``).
 WAIT = "WAIT"
-SCROLL_UP = "SCROLL_UP"
-SCROLL_DOWN = "SCROLL_DOWN"
 #: Operations that need a target, by the walker's ``ops`` word.
 TARGETED = {"click": "CLICK", "hover": "HOVER", "type": "TYPE_TEXT", "select": "SELECT"}
 #: Their plain-words labels on the operation head.

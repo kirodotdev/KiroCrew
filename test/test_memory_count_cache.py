@@ -269,3 +269,25 @@ def test_a_count_across_a_connection_swap_is_not_stored(tmp_path, opened) -> Non
 
     assert count_cache.cached_count(store, "probe", count_while_reopening) == 99
     assert "probe" not in store._count_cache
+
+
+def test_the_decode_check_is_kept_until_a_write(tmp_path, opened, monkeypatch) -> None:
+    store = _v1(tmp_path, opened)
+    _seed(store)
+    assert store.has_any_decodable_lesson() is True
+    calls = []
+    real = store._fetch_all_locked
+
+    def counting(sql, params=(), **kwargs):
+        calls.append(sql)
+        return real(sql, params, **kwargs)
+
+    monkeypatch.setattr(store, "_fetch_all_locked", counting)
+    assert store.has_any_decodable_lesson() is True
+    assert not [sql for sql in calls if "SELECT value_json" in sql]
+    with store._db_lock:
+        store.db.execute(
+            "UPDATE semantic_memory SET value_json = 'not json' WHERE key LIKE 'lesson.%'"
+        )
+        store.db.commit()
+    assert store.has_any_decodable_lesson() is False

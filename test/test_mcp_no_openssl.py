@@ -318,7 +318,12 @@ def _self_signed(tmp_path: Path) -> tuple[Path, Path]:
 
 
 class _PolicyServer:
-    """An https server on 127.0.0.1 that records each handshake failure and request path."""
+    """An https server on 127.0.0.1 that records each handshake failure and request path.
+
+    Its context is the standard library's: a truststore context verifies the peer inside
+    ``wrap_socket``, which a listening socket has not got, and the rootdir floor
+    (``_lift_truststore_injection``) takes truststore back out of ``ssl`` before every test.
+    """
 
     def __init__(self, cert: Path, key: Path) -> None:
         import ssl
@@ -348,14 +353,24 @@ class _PolicyServer:
                 self.handshake_errors.append(str(exc))
                 self._refused.set()
                 continue
-            except ConnectionError:
-                continue  # the client went away mid-handshake
+            except ConnectionError as exc:
+                # A client that refuses the certificate sends its alert and resets the
+                # connection; on Windows the reset can discard the unread alert first.
+                self.handshake_errors.append(f"reset during the handshake ({exc!r})")
+                self._refused.set()
+                continue
             except OSError:
                 return  # the listener was closed
             with conn:
                 try:
                     conn.settimeout(FALLBACK_TIMEOUT_SECS)
                     request = conn.recv(65536).decode("latin-1")
+                    if not request:
+                        # The client closed without a request: on macOS truststore checks
+                        # the chain after the handshake and hangs up when it fails.
+                        self.handshake_errors.append("closed after the handshake, no request")
+                        self._refused.set()
+                        continue
                     self.paths.append(request.split(" ", 2)[1] if " " in request else request)
                     conn.sendall(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
                 except OSError:

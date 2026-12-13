@@ -91,6 +91,29 @@ class TestPushGuardIndex:
         assert "git worktree add" in stderr
         assert _staged_list(stderr) == [b":(top,literal)README.md"]
 
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            "GIT_LITERAL_PATHSPECS",
+            "GIT_GLOB_PATHSPECS",
+            "GIT_NOGLOB_PATHSPECS",
+            "GIT_ICASE_PATHSPECS",
+        ],
+    )
+    def test_a_callers_pathspec_mode_still_finds_the_staged_file(
+        self, repo_pair, monkeypatch, mode
+    ):
+        """The guard's ``:(top)`` magic is read as a name under the literal mode."""
+        clone_dir, _ = repo_pair
+        _feature(clone_dir)
+        Path(clone_dir, "README.md").write_text("not mine\n")
+        _git(clone_dir, "add", "README.md")
+        monkeypatch.setenv(mode, "1")
+
+        rc, _, stderr = _run_push_guard(clone_dir, ["--check-index"])
+        assert rc == 41, stderr
+        assert _staged_list(stderr) == [b":(top,literal)README.md"]
+
     def test_the_whole_list_remedy_clears_it_from_a_subdirectory(self, repo_pair):
         clone_dir, _ = repo_pair
         _overlay(clone_dir)

@@ -339,6 +339,13 @@ class _Fold:
     :data:`MAX_ENTRY_BYTES`, under the same O(item cap) rule. ``work`` has three: an
     item's ``acceptance``, its ``artifacts`` map, and each parked entry.
 
+    ``carried_defaults`` is a CARRIED fold's ``(key, value)`` pairs for keys an older
+    build's carry lacks, filled before the shape check
+    (:func:`~kiro_crew.crew_log.projection_kernel.carried_state`). A carry is the only
+    record of its units once retention collects them, so a fold that adds a key names its
+    default here rather than have the check refuse the older carry. A key the carry has
+    is never replaced, and the check still refuses any other shape.
+
     ``None`` for ``count_rows`` charges the one-row floor. That suits a SESSION-keyed
     fold, whose memo weighs it by serialized size (:func:`session_fold_state_bytes`); a
     slot-keyed fold without one is refused at import, since its state grows.
@@ -356,8 +363,14 @@ class _Fold:
     lazy_reason: str = ""
     count_rows: Callable[[Mapping[str, Any]], int] | None = None
     count_opaque: Callable[[Mapping[str, Any]], int] | None = None
+    carried_defaults: tuple[tuple[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
+        if self.carried_defaults and self.name not in CARRIED_FOLD_NAMES:
+            raise ValueError(
+                f"the {self.name} fold sets carried_defaults but is not carried, so no "
+                "carry would ever be read with them"
+            )
         if self.mode == "eager" and self.affects is None:
             raise ValueError(
                 f"the {self.name} fold is eager with no affects set: an eager fold is "

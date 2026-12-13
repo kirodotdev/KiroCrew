@@ -3,7 +3,7 @@ import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react
 import { SIDEBAR_MIN, SIDEBAR_MAX, sidebarRoomWidth, parseStoredSidebarWidth, sidebarPaintWidth, foldSidebarWidth, foldInset } from '../chat/sidebarWidth'
 import { useViewportSegments } from '../../hooks/useViewportSegments'
 import { leadingEdge } from '../../lib/layoutFormTransition'
-import { CHAT_PANE_MIN_W } from '../chat/SidePanel'
+import { CHAT_PANE_MIN_W } from '../chat/LazySidePanel'
 import { useRailWidth } from '../../hooks/useRailWidth'
 import { useWindowWidth } from '../../hooks/useWindowWidth'
 import { usePointerDrag } from '../../hooks/usePointerDrag'

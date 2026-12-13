@@ -207,6 +207,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _REMOTE_COMMENT_TTL_SECS,
         _annotate_local_slugs,
         _audit_remote_denied,
+        _CachedComments,
         _invalidate_remote_comment_cache,
         _remote_cache_put,
         _remote_cache_sweep,
@@ -236,6 +237,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _is_agent_call,
         _json_response,
         _non_owner_refusal,
+        _notify_artifact_folders_changed,
         _notify_artifact_update,
         _publish_governance_denied,
         _read_json_body,
@@ -267,7 +269,9 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew import sel as _sel_mod  # noqa: F401
     from kiro_crew.artifact_source import LINK  # noqa: F401
     from kiro_crew.artifact_source import classify_source  # noqa: F401
+    from kiro_crew.artifact_store.comments import thread_root  # noqa: F401
     from kiro_crew.artifact_store.dashboard_package import DASHBOARD_KIND  # noqa: F401
+    from kiro_crew.artifact_store.model import CommentParentNotFoundError  # noqa: F401
     from kiro_crew.artifact_store_pool import artifact_store_executor  # noqa: F401
     from kiro_crew.artifacts import EXPECT_ABSENT  # noqa: F401
     from kiro_crew.artifacts import MAX_AUTO_WIDGET_ARTIFACTS  # noqa: F401

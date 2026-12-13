@@ -164,7 +164,7 @@ def _scan_completion_dir(dir_fd: int, target: str, root: str, prefix: str) -> li
                 # IS the canonical path, so the sensitivity fence needs no
                 # resolution to be exact -- and must not do one (see
                 # ``_complete_path_listing``).
-                if is_sensitive_resolved_path(full):
+                if is_sensitive_resolved_path(full, follow_expansions=False):
                     continue
                 # No-follow metadata, atomically: the entry is known not to be a
                 # link, and a following ``stat`` would be one more chance for a
@@ -232,7 +232,7 @@ def _complete_path_listing(project: str, rel: str, prefix: str) -> tuple[str, st
     # realpath'd, every component below it is proven not to be a link by the walk,
     # and a link entry is never offered -- so these paths have no link left to
     # follow, which is what "canonical" means here.
-    if is_sensitive_resolved_path(root):
+    if is_sensitive_resolved_path(root, follow_expansions=False):
         return "sensitive", root, []
     segments = _completion_segments(root, rel)
     if segments is None:
@@ -268,7 +268,7 @@ def _complete_path_listing(project: str, rel: str, prefix: str) -> tuple[str, st
         # root (``H:\``, or ``/``) still contains the directories below it.
         if not sandbox_plan.path_within(witness, root):
             return "outside", root, []
-        if is_sensitive_resolved_path(witness):
+        if is_sensitive_resolved_path(witness, follow_expansions=False):
             return "sensitive", witness, []
         # Entries are built from the WITNESS, so the per-entry fence sees canonical
         # names too -- a row under an aliased directory would otherwise carry the

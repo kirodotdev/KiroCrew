@@ -73,7 +73,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "_parent_has_sparable_child": ("function", True, "1eda252b53bd", "parent_end"),
     "_parent_owes_child_work": ("function", True, "1eda252b53bd", "parent_end"),
     "_parent_owes_child_work_now": ("function", False, "1eda252b53bd", "parent_end"),
-    "_park_reset_queue": ("function", False, "9c24f37ef853", "teardown"),
+    "_park_reset_queue": ("function", False, "7c40d2a9507d", "teardown"),
     "_recycling": ("property", False, "fddda4965647", "session_lifecycle"),
     "_release_turn_ceiling": ("function", False, "3d48f535f3ee", "teardown"),
     "_respawn_as": ("function", True, "a068e8318381", "turn_stop"),

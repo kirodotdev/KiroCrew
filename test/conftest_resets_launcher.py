@@ -69,3 +69,25 @@ def _no_background_launcher_check(_floor_monkeypatch):
     from kiro_crew import env_own_kirocrew
 
     _floor_monkeypatch.setattr(env_own_kirocrew, "windows_exe_stub", lambda: None)
+
+
+@per_test_guard
+def _undecided_opt2_launch():
+    """Start and end each test with no ``-OO`` launch decision made and fills open.
+
+    ``opt2_pycache._ready`` is decided once per process from the install and the
+    cache on disk, and ``_stopping`` closes the process to fills after a stop, so one
+    test's state would otherwise be every later test's.
+    """
+
+    def reset():
+        module = sys.modules.get("kiro_crew.opt2_pycache")
+        if module is not None:
+            module._ready = module._UNDECIDED
+            module._stopping = False
+
+    reset()
+    try:
+        yield
+    finally:
+        reset()

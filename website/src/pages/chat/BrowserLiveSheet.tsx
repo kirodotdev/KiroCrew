@@ -6,6 +6,7 @@ import { i18nT } from '../../i18n/t'
 import { browserLiveStore } from '../../hooks/useBrowserLive'
 import { browserStageStore, useBrowserStage } from '../../hooks/useBrowserLive.stage'
 import BrowserLiveStage from './BrowserLiveStage'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /**
  * The big view as a full-screen sheet: on a phone (where the side panel is not a
@@ -20,6 +21,11 @@ import BrowserLiveStage from './BrowserLiveStage'
 /** The sheet can open where no query provider exists (the app-sdk embed mounts the
  *  card with none); it then reads recordings through a client of its own. */
 let ownClient: QueryClient | null = null
+/** Test seam: no client of its own yet, so no recording read is cached, as at load. */
+function __resetSheetQueryClientForTests(): void {
+  ownClient = null
+}
+registerModuleStateReset(__resetSheetQueryClientForTests)
 function WithQueryClient({ children }: { children: ReactNode }) {
   const host = useContext(QueryClientContext)
   if (host) return <>{children}</>

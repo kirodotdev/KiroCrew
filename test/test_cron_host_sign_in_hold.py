@@ -320,6 +320,31 @@ async def test_a_recurring_job_is_told_and_recorded_at_each_held_slot(install_id
     assert (_told(gw), job.quiet_run) == (2, False)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("notice", [True, False])
+async def test_the_sign_in_notice_setting_decides_whether_anyone_is_told(
+    install_identity, notice
+) -> None:
+    install_identity(_Identity(_EXPIRED))
+    gw = _make_gw_for_llm()
+    gw._cfg.cron.sign_in_notice = notice
+    job = _make_llm_job(
+        schedule=CronSchedule(kind="at", at_ts=_FAR_FUTURE_TS), delete_after_run=True
+    )
+    deliver = AsyncMock(return_value=(True, False, False))
+    with patch.object(gw, "_deliver_failure_alert", deliver):
+        await _fire(gw, job)
+        first_pass_quiet = job.quiet_run
+        job.last_failure_at -= _FAILURE_REMINDER_SECS - 60
+        await _fire(gw, job)
+
+    told = 1 if notice else 0
+    assert (_told(gw), deliver.await_count) == (told, told)
+    # Off or on, the run is held and shows as such, and the wait keeps one history row.
+    assert (job.last_status, job.last_error, job.run_never_started) == ("error", _REMEDY, True)
+    assert (first_pass_quiet, job.quiet_run) == (False, True)
+
+
 async def _timer_pass(svc, job_id: str) -> None:
     job = svc.get_job(job_id)
     await svc._run_job_isolated(job, svc._claim_run(job_id, "scheduled"))

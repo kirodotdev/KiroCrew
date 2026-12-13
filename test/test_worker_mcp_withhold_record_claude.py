@@ -8,7 +8,9 @@ no command and no url. The mirror names each (``SessionProjection.withheld_serve
 the client records them right after each ``begin_session``
 (``AcpClient._begin_session_report``), and the bot's surfaces read them through
 ``mate_capability_catalog.session_unusable``. Before any session exists the spec
-answers first (``mate_capability_catalog.spec_unusable``).
+answers first (``mate_capability_catalog.spec_unusable``). An array withheld whole is
+named too: for a settings file Kiro Crew does not govern under ``settings_ungoverned``,
+and for a worker whose settings lag its spec as failed, which a new session fixes.
 """
 
 from __future__ import annotations
@@ -93,6 +95,30 @@ def test_a_server_the_tools_list_never_selected_is_not_named(agents_dir, tmp_pat
     assert _projection(tmp_path).withheld_servers == ()
 
 
+def test_an_ungoverned_settings_file_names_every_server_the_array_would_carry(
+    agents_dir, tmp_path  # noqa: F811
+):
+    # Crew does not govern the session's settings file, so the whole array is withheld:
+    # each server the governed array carries is named for it, pooled stubs included,
+    # and one the build left out anyway keeps its own reason.
+    _write_spec(agents_dir, servers=SERVERS, tools=["*"])
+    stub = {"name": "pooled", "command": "stub-mcp", "args": [], "env": []}
+
+    def project(owned):
+        return ClaudeCodeMirror().session_projection(
+            "kirocrew", stub_elements=[stub], permission_surface_owned=owned, work_dir=tmp_path
+        )
+
+    carried = {e["name"] for e in project(True).params["mcpServers"]}
+    ungoverned = project(False)
+    assert ungoverned.params["mcpServers"] == [] and {"jira", "pooled"} <= carried
+    assert dict(ungoverned.withheld_servers) == {
+        **dict.fromkeys(carried, "settings_ungoverned"),
+        "off": "switched_off",
+        "bare": "no_transport",
+    }
+
+
 # ── the client records it after begin_session, with no wait for a host frame ──
 
 
@@ -158,7 +184,8 @@ def test_a_name_the_array_still_carries_is_not_recorded(monkeypatch, tmp_path):
     client = _client(monkeypatch, tmp_path, (("jira", "switched_off"),), array)
     try:
         client._begin_session_report(client._resolve_session_mcp_servers())
-        assert client._mcp_report.payload()["withheld"] == {}
+        payload = client._mcp_report.payload()
+        assert payload["withheld"] == {} and payload["failed"] == []
     finally:
         client._reset_state()
 
@@ -170,6 +197,43 @@ def test_a_load_that_falls_back_to_new_keeps_the_record(monkeypatch, tmp_path):
         client._begin_session_report(servers)
         client._begin_session_report(servers)
         assert client._mcp_report.payload()["withheld"] == {"off": "switched_off"}
+    finally:
+        client._reset_state()
+
+
+def test_an_ungoverned_settings_withhold_reaches_the_bot_with_its_fix(monkeypatch, tmp_path):
+    client = _client(monkeypatch, tmp_path, (("jira", "settings_ungoverned"),), [])
+    try:
+        client._begin_session_report(client._resolve_session_mcp_servers())
+        payload = client._mcp_report.payload()
+        assert payload["withheld"] == {"jira": "settings_ungoverned"}
+        how = cat.session_unusable(payload).get("jira", "")
+        assert ".claude/settings.local.json" in how and "new session" in how
+        # The fix is a folder, not a page, so the bot is given no link.
+        assert cat.fix_link(how) == ""
+    finally:
+        client._reset_state()
+
+
+def test_a_worker_whose_settings_lag_its_spec_has_its_whole_array_named_failed(
+    monkeypatch, tmp_path
+):
+    array = [{"name": "jira", "command": "jira-mcp", "args": [], "env": []}]
+    client = _client(monkeypatch, tmp_path, (("off", "switched_off"),), array)
+    monkeypatch.setattr(client, "_worker_settings_lag", lambda _spec: True)
+    try:
+        servers = client._resolve_session_mcp_servers()
+        # Every attempt names it, as a load that falls back to new does.
+        client._begin_session_report(servers)
+        client._begin_session_report(servers)
+        payload = client._mcp_report.payload()
+        assert servers == [] and payload["failed"] == ["jira"]
+        assert payload["withheld"] == {"off": "switched_off"}
+        assert "new session" in payload["failures"].get("jira", "")
+        assert cat.session_unusable(payload) == {
+            "jira": "failed to start",
+            "off": "switched off in an MCP config",
+        }
     finally:
         client._reset_state()
 

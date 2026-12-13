@@ -489,18 +489,21 @@ _NOTICE_PREVIEW_CHARS = 80
 _SLACK_MARKUP = re.compile(r"<([^<>]*)>")
 
 
-def _notice_channel(orch: GatewayOrchestrator, channel: str) -> str:
-    """Where the message was sent, in words: a tracked channel's saved name, else generic."""
+def _notice_channel(orch: GatewayOrchestrator, channel: str) -> tuple[str, str, str]:
+    """Where the message was sent, as (words, copy kind, saved name).
+
+    The words name a tracked channel by its saved name, else stay generic.
+    """
     if channel.startswith("D"):
-        return "a direct message"
+        return "a direct message", "dm", ""
     cfg = getattr(orch, "_cfg", None)
     tracked = getattr(getattr(cfg, "slack", None), "tracking_channels", None) or []
     for entry in tracked:
         if isinstance(entry, dict) and entry.get("channel_id") == channel:
             name = str(entry.get("name") or "").strip().lstrip("#")
             if name:
-                return f"#{name}"
-    return "a Slack channel"
+                return f"#{name}", "named", name
+    return "a Slack channel", "channel", ""
 
 
 def _unmark(match: re.Match[str]) -> str:
@@ -514,18 +517,21 @@ def _unmark(match: re.Match[str]) -> str:
     return label or target
 
 
-def _notice_subject(kwargs: dict) -> str:
-    """What was sent, in words: the start of its text, else the kind of attachment."""
+def _notice_subject(kwargs: dict) -> tuple[str, str, str]:
+    """What was sent, as (words, copy kind, quoted text).
+
+    The words quote the start of its text, else name the kind of attachment.
+    """
     text = " ".join(_SLACK_MARKUP.sub(_unmark, str(kwargs.get("spool_text") or "")).split())
     if text:
         if len(text) > _NOTICE_PREVIEW_CHARS:
             text = text[:_NOTICE_PREVIEW_CHARS].rstrip() + "..."
-        return f'your message "{text}"'
+        return f'your message "{text}"', "text", text
     if int(kwargs.get("spool_voice_memos") or 0) > 0:
-        return "a voice memo"
+        return "a voice memo", "voice_memo", ""
     if int(kwargs.get("spool_attachments") or 0) > 0:
-        return "an attachment"
-    return "a message"
+        return "an attachment", "attachment", ""
+    return "a message", "message", ""
 
 
 def give_up_held_slack_work(orch: GatewayOrchestrator) -> int:
@@ -559,10 +565,11 @@ def notify_slack_undelivered(
     """Tell the owner one Slack message was not delivered because Slack did not reconnect.
 
     One dashboard notification (``dashboard_state.notify``) naming the channel
-    in words and what was sent (:func:`_notice_subject`). Used by
-    :func:`give_up_held_slack_work` for held messages, and by the router for an
-    attachment message a failed reconnect left with no client to fetch its
-    files with.
+    in words and what was sent (:func:`_notice_subject`), with the dashboard
+    copy for that kind of message and of place, so the bell reads it in the
+    dashboard's language. Used by :func:`give_up_held_slack_work` for held
+    messages, and by the router for an attachment message a failed reconnect
+    left with no client to fetch its files with.
     """
     channel = str(kwargs.get("channel", "") or "")
     logger.warning("Slack did not reconnect: message %s in %s was not delivered", msg_ts, channel)
@@ -570,15 +577,18 @@ def notify_slack_undelivered(
     if state is None:
         return
     try:
+        subject, subject_kind, text = _notice_subject(kwargs)
+        place, place_kind, name = _notice_channel(orch, channel)
+        params = {key: value for key, value in (("text", text), ("channel", name)) if value}
         state.notify(
             "agent",
             "Slack: message not delivered",
             (
-                f"Slack did not reconnect, so {_notice_subject(kwargs)} in "
-                f"{_notice_channel(orch, channel)} was not delivered to the agent. "
-                "Reconnect Slack in Settings, then send it again."
+                f"Reconnect Slack in Settings, then send it again: {subject} in {place} "
+                "was not delivered to the agent."
             ),
             meta={"channel": channel, "msg_ts": msg_ts, "session_key": session_key},
+            i18n={"id": f"slack_undelivered_{subject_kind}_{place_kind}", "params": params},
         )
     except Exception:
         logger.warning("Could not post the Slack undelivered notice", exc_info=True)
@@ -719,14 +729,24 @@ async def _dispatch_queued(
         getattr(getattr(slack_cfg(orch), "messaging", None), "use_transport", False) is True
         and _activation != ACTIVATION_REVIEW
     )
-    # This entry's own files and sender name, never those of the message whose task
-    # queued it, and no steer: it was queued, and that message's ts is not this entry's.
+    # This entry's own files, sender name and addressing, never those of the message whose
+    # task queued it, and no steer: it was queued, and that message's ts is not this entry's.
     set_linked_thread_files(kwargs.get("image_temp_paths") or [])
     from kiro_crew.slack import midturn  # deferred: no name served through the facade
 
     _q_name = kwargs.get("user_display_name")
     _q_name = _q_name if isinstance(_q_name, str) else ""
-    midturn.set_inbound(midturn.Inbound(msg_ts, None, False, thread_ts or "", _q_sender, _q_name))
+    midturn.set_inbound(
+        midturn.Inbound(
+            msg_ts,
+            None,
+            False,
+            thread_ts or "",
+            _q_sender,
+            _q_name,
+            kwargs.get("unaddressed") is True,
+        )
+    )
     try:
         if _use_transport:
             await handle_message_transport(

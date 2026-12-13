@@ -30,7 +30,7 @@ from kiro_crew.dashboard.chat_delivery_turn_probes import (
     _native_turn_running,
     hold_until_prompt_in_flight,
 )
-from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY
+from kiro_crew.dashboard.chat_paste_meta import PASTES_META_KEY, paste_meta
 from kiro_crew.dashboard.chat_utils import (
     COMPOSER_SEND_META,
     STEER_POSSIBLY_DELIVERED_META,
@@ -54,6 +54,7 @@ from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_super
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
     STEER_STATE_RETRACTED,
+    first_run_provenance_marks,
     is_retracted_steer_row,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -588,6 +589,9 @@ async def steer_into_running_turn(
     send_id = normalize_send_id(send_id)
     quote = quote_meta(attachments)
     knowledge = knowledge_meta(attachments)
+    # The composer's collapsed paste blocks, kept on the row, its frame and the
+    # requeue entry, as a queued send keeps them (``queue_for_next_turn``).
+    pastes = paste_meta(attachments, message)
     attachments = attachment_meta(attachments)
     # Display attribution for an app-authored steer, kept separate from the
     # attachment-list reduction above (which allowlists only the file/paste
@@ -797,6 +801,7 @@ async def steer_into_running_turn(
         attachments
         or quote
         or knowledge
+        or pastes
         or app_label
         or app_actor
         or banner
@@ -822,6 +827,7 @@ async def steer_into_running_turn(
             **attachments,
             **quote,
             **knowledge,
+            **({PASTES_META_KEY: pastes} if pastes else {}),
             **({"relay": dict(relay_meta)} if relay_meta else {}),
             # The server-named Shared Crew author, so a requeued steer's drained row
             # names its person as the delivered row below does.
@@ -1204,6 +1210,8 @@ async def steer_into_running_turn(
         # ``session_send`` peer path, where an agent steers another session: that
         # text has no human author and must not advance the ranking stamp.
         meta[HUMAN_TURN_META_KEY] = True
+    # No turn opens on a steer, so its row records its own first run for a Regenerate.
+    meta.update(first_run_provenance_marks(person_sent=user_origin, channel_origin=channel_origin))
     if decision_strip:
         # The same field the assistant row's strip rides on, read by the same
         # frontend reader. Stamped at APPEND time rather than written afterwards,
@@ -1220,6 +1228,10 @@ async def steer_into_running_turn(
         meta.update(attachments)
     if quote:
         meta.update(quote)
+    if knowledge:
+        meta.update(knowledge)
+    if pastes:
+        meta[PASTES_META_KEY] = pastes
     if banner and nudge_meta is None:
         # Already bounded and redacted by the caller (``normalize_banner``).
         meta[CHAT_BANNER_META_KEY] = banner
@@ -1308,6 +1320,10 @@ async def steer_into_running_turn(
         # Another open tab draws the steer row from this frame: without the
         # quote it would render the blockquote as text until a reload.
         push_payload.setdefault("meta", {}).update(quote)
+    if knowledge:
+        push_payload.setdefault("meta", {}).update(knowledge)
+    if pastes:
+        push_payload.setdefault("meta", {})[PASTES_META_KEY] = pastes
     if banner:
         push_payload.setdefault("meta", {})[CHAT_BANNER_META_KEY] = banner
     if relay_meta:
@@ -1389,8 +1405,9 @@ START_BACKGROUND_META_KEY = "start_background"
 BACKGROUND_START_TASKS: "weakref.WeakSet[asyncio.Task[Any]]" = weakref.WeakSet()
 
 #: Entry meta key marking a retry of a Bot's Heartbeat wake (``_queue_recovery``): it mirrors
-#: only its reply, as the wake did. Honoured only when every consumed entry carries it, so a
-#: person's message drained beside it keeps the normal mirror.
+#: only its reply, as the wake did. A queued Slack thread reply that may go unanswered
+#: (``route_linked_thread``) carries it too. Honoured only when every consumed entry carries
+#: it, so a person's message drained beside it keeps the normal mirror and is owed a reply.
 MIRROR_REPLY_ONLY_META_KEY = "mirror_reply_only"
 
 

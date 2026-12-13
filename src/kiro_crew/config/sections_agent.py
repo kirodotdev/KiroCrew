@@ -339,8 +339,8 @@ class AgentConfig:
             "installed the gateway installs the pinned engine at the first spawn. "
             "With false, KAS still takes this route when kiro-cli's relay cannot "
             "run on the host (no kiro-cli, or one that is not signed in). "
-            "When unset, a packaged build (desktop app, wheel or image, not a "
-            "source checkout) prefers the built-in engine: KAS runs on it once Kiro "
+            "When unset, every build (desktop app, wheel, image or source "
+            "checkout) prefers the built-in engine: KAS runs on it once Kiro "
             "Crew's own sign-in is usable, and a host signed in only to kiro-cli "
             "keeps kiro-cli until then (acp.kas_build_default). If that first move "
             "to the engine fails, the chat runs on kiro-cli. A saved value always "
@@ -1662,11 +1662,11 @@ class AgentConfig:
         default=True,
         metadata=_meta(
             "Conductor Own-Child Sends",
-            "Let the Conductor and the team lead send to and close a "
-            "session they created themselves without an approval prompt, the way a "
-            "Bot already does. A send or close aimed at any other session still "
-            "prompts, and the child keeps its own approval mode. Turn this off to "
-            "read every send before it runs.",
+            "Let the Conductor and the team lead send to and close a session they created "
+            "themselves without an approval prompt, the way a Bot already does. A send or close "
+            "aimed at any other session still prompts, and the child keeps its own approval mode. "
+            "Turn this off to read every send before it runs. Inert on the claude backend: each "
+            "send, close and spec-granted tool prompts unless hooks.auto_approve_tools names it.",
         ),
     )
     crew_panel: bool = field(

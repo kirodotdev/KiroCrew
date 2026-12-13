@@ -339,25 +339,42 @@ def _check_map(doc: Any, path: Path) -> dict[str, Any]:
 
 
 def parse_name_status(text: str) -> list[tuple[str, list[str]]]:
-    """`git diff --name-status -M` lines -> `[(status letter, [path, ...])]`."""
+    """`git diff --name-status -M` lines -> `[(status letter, [path, ...])]`.
+
+    git C-quotes a name holding a quote, a backslash, a control character (a TAB
+    among them, so the fields still split on TAB) or a non-ASCII byte; each path
+    is unquoted here, as `git apply` reads it.
+    """
+    unquote = _git_names().unquote
     rows: list[tuple[str, list[str]]] = []
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines: a name can hold U+2028
         if not line.strip():
             continue
         status, *paths = line.split("\t")
-        rows.append((status[:1], paths))
+        rows.append((status[:1], [unquote(path) for path in paths]))
     return rows
+
+
+def _git_names() -> Any:
+    """`scripts/git_names.py`, the one reader of git's quoted names."""
+    scripts = str(REPO_ROOT / "scripts")
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    import git_names  # noqa: E402  (reused, not copied)
+
+    return git_names
 
 
 def _git(root: Path, *argv: str) -> str:
     return subprocess.run(
-        ["git", *argv],
+        _git_names().git_argv(*argv),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=120,
+        env=_git_names().git_env(),
     ).stdout
 
 
@@ -443,7 +460,18 @@ def changed_functions(
         if status != "M" or path not in tables:
             continue
         try:
-            hunks = parse_hunks(_git(root, "diff", "-U0", f"{base}..{head}", "--", path))
+            # Literal: a path holding `[`, `*` or `?` would also match other files,
+            # whose hunks would then be read as this file's.
+            diff = _git(
+                root,
+                "--literal-pathspecs",
+                "diff",
+                "-U0",
+                f"{base}..{head}",
+                "--",
+                path,
+            )
+            hunks = parse_hunks(diff)
             sides = (_git(root, "show", f"{base}:{path}"), _git(root, "show", f"{head}:{path}"))
             touched[path] = touched_functions(*sides, hunks)
         except (SyntaxError, ValueError):  # not Python at one end, or not UTF-8
@@ -584,7 +612,8 @@ def added_module_tests(
         text = read(path)
         names = None if text is None else imported_modules(path, text)
         if names is None:
-            return {module_path: f"{path} cannot be read or parsed" for module_path in added}
+            unreadable = f"{_git_names().shown(path)} cannot be read or parsed"
+            return {module_path: unreadable for module_path in added}
         for module_path, module in added.items():
             imports = any(n == module or n.startswith(f"{module}.") for n in names)
             if imports and module_path != path:
@@ -637,6 +666,7 @@ def select(
     names the readers of its docs and frontend paths, and `added` is
     `added_module_tests` of it, when it has a head."""
     placed = added or {}
+    shown = _git_names().shown  # each printed name is one line
     reasons: list[str] = []
     changes, covered = data_rows(changes, rule)
     data = [path for _status, paths in covered for path in paths]
@@ -650,29 +680,29 @@ def select(
         elif is_added_source(status, paths) and path in placed:
             reached = placed[path]
             if isinstance(reached, str):
-                reasons.append(f"A {path}: {reached}")
+                reasons.append(f"A {shown(path)}: {reached}")
             else:
                 chosen.update(reached)
         elif status != "M":
-            reasons.append(f"{status} {' -> '.join(paths)}: file set changed")
+            reasons.append(f"{status} {' -> '.join(map(shown, paths))}: file set changed")
         elif path.rsplit("/", 1)[-1] == "conftest.py":
-            reasons.append(f"{path}: conftest reaches every test below it")
+            reasons.append(f"{shown(path)}: conftest reaches every test below it")
         elif not path.endswith(".py") or not path.startswith(("src/", "test/")):
-            reasons.append(f"{path}: not recorded by the map")
+            reasons.append(f"{shown(path)}: not recorded by the map")
         elif path in files or is_test_file(path):
             if is_test_file(path):
                 chosen.add(path)
             touched = (functions or {}).get(path)
             chosen.update(tests[i] for i in linked_tests(test_map, path, touched))
         else:
-            reasons.append(f"{path}: no test executed it")
+            reasons.append(f"{shown(path)}: no test executed it")
     if not guard_tier:
         reasons.append("guard tier is empty: refusing to reduce")
     # The reader scans read the whole test tree, so they run for a diff nothing
     # else sends to the full suite.
     readers = rule.tests(data) if rule is not None and data and not reasons else set()
     if data and not reasons and not readers:
-        reasons.append(f"{data[0]}: its reader scan found no test file: refusing to reduce")
+        reasons.append(f"{shown(data[0])}: its reader scan found no test file: refusing to reduce")
     if reasons:
         return Selection(True, [], reasons)
     return Selection(False, sorted(chosen | set(guard_tier) | readers), [], tuple(sorted(readers)))
@@ -703,10 +733,11 @@ def parse_ls_files(out: bytes) -> set[str]:
 def tracked_test_files(root: Path) -> list[str]:
     """The test files git tracks under the paths pytest collects, in code point order."""
     listed = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--", *TESTPATHS],
+        _git_names().git_argv("-C", str(root), "ls-files", "-z", "--cached", "--", *TESTPATHS),
         check=True,
         capture_output=True,
         timeout=60,
+        env=_git_names().git_env(),
     )
     return sorted(path for path in parse_ls_files(listed.stdout) if is_test_file(path))
 
@@ -750,10 +781,11 @@ def tracked_tests(root: Path) -> set[str] | None:
     if not (root / ".git").exists():
         return None
     listed = subprocess.run(
-        ["git", "-C", str(root), "ls-files", "-z", "--cached", "--", "test"],
+        _git_names().git_argv("-C", str(root), "ls-files", "-z", "--cached", "--", "test"),
         check=True,
         capture_output=True,
         timeout=60,
+        env=_git_names().git_env(),
     )
     return parse_ls_files(listed.stdout)
 
@@ -797,15 +829,25 @@ def git_first_parent_files(
     `timeout` defaults to `GIT_LOG_TIMEOUT_SECS`, read at call time.
     """
     out = subprocess.run(
-        ["git", "-c", "log.showRoot=false", "log", "-z", f"-n{commits}"]
-        + ["--first-parent", "--diff-merges=first-parent"]
-        + ["--format=%x01", "--name-only", ref],
+        _git_names().git_argv(
+            "-c",
+            "log.showRoot=false",
+            "log",
+            "-z",
+            f"-n{commits}",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--format=%x01",
+            "--name-only",
+            ref,
+        ),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=GIT_LOG_TIMEOUT_SECS if timeout is None else timeout,
+        env=_git_names().git_env(),
     ).stdout
     found: list[list[str]] = []
     for token in out.split("\x00"):
@@ -836,13 +878,14 @@ def co_change(commits: Iterable[list[str]]) -> dict[str, list[str]]:
 def is_shallow(root: Path, timeout: float | None = None) -> bool:
     """Whether the clone at `root` lacks the older part of its history."""
     out = subprocess.run(
-        ["git", "rev-parse", "--is-shallow-repository"],
+        _git_names().git_argv("rev-parse", "--is-shallow-repository"),
         cwd=root,
         check=True,
         capture_output=True,
         text=True,
         encoding="utf-8",
         timeout=GIT_LOG_TIMEOUT_SECS if timeout is None else timeout,
+        env=_git_names().git_env(),
     ).stdout
     return out.strip() == "true"
 
@@ -1029,7 +1072,7 @@ def _cmd_select(args: argparse.Namespace) -> int:
         for reason in result.reasons:
             print(f"full suite: {reason}", file=sys.stderr)
         return FULL
-    print("\n".join(result.tests))
+    print("\n".join(map(_git_names().shown, result.tests)))
     return 0
 
 

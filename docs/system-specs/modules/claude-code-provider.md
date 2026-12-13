@@ -290,6 +290,25 @@ seed carries them and its inline settings do not; the envelope adds none to a ze
 session, which mounts no file tool. Pinned
 by `test/test_claude_write_protected_ask_rules.py`.
 
+Claude's shell, file-write and web-fetch tools ask on every session but one that
+requested Claude's own `auto` mode. The seed carries, right after the scheduler rules, a
+`permissions.ask` rule for `Bash`, `Edit`, `MultiEdit`, `NotebookEdit`, `Write` and
+`WebFetch` (`_CLAUDE_GATE_ASK_RULES` in `acp/client_claude_session.py`, skipping one a
+spec allowlist already added), and so does the envelope of a session that mounts more
+than the read built-ins. An `ask` rule outranks an `allow` rule such as `Bash(*)` in the
+user's or a project's settings, and the `bypassPermissions`, `acceptEdits` and `auto`
+modes (measured with Claude Code 2.1.346 through `claude -p`, where an ask with no
+prompter is a refusal), so every such call arrives as `session/request_permission` and
+reaches the denied commands, the floors, soft confirm and the exfiltration and
+sensitive-path checks. Crew's approval mode answers it as on Kiro: a card in Normal, none
+in Trust or YOLO, the floors applied in every mode. `dontAsk` turns an ask into a
+refusal, so `_pin_claude_starting_mode` moves a session that carries these rules and
+starts or resumes in `dontAsk` to `default` before its first prompt, whether or not
+`KIROCREW_CC_PIN_INHERITED_MODE` is on; a zero-tool or Side Chat session is not moved. A
+requested-`auto` session carries none of its own, so its classifier decides as before;
+pinned by `test/test_claude_gate_ask_rules.py`. `Read`, `Glob`, `Grep` and an MCP tool an
+allow rule names still run unasked, as described below.
+
 **The envelope names the flag as the delivery.** Every session envelope sends
 `settingsDelivery: "argv"` (`harness.claude.name_settings_delivery`), so the SDK passes
 `settings` in the CLI's `--settings` flag on every adapter release, the delivery the
@@ -381,7 +400,8 @@ settled `auto` it reaches anyway stops it, below) are never moved. Nor is a sess
 `settings.local.json` Crew could not leave out (a project file that sets `hooks` or
 `sandbox` or cannot be examined, or an adapter below the floor): that file loads, so
 Crew does not govern the session's permissions (`_permission_surface_governed`) and
-withholds its MCP tools. One that starts or resumes in `default` keeps it with one
+withholds its MCP tools, naming each server on the session's MCP report as withheld
+(`settings_ungoverned`). One that starts or resumes in `default` keeps it with one
 warning and the same chat notice (`claude_mode_pinned_notice`), and no record; one in
 another mode, or that reports none, keeps it under the rules above (Crew's tools are
 withheld, so the pin does not move it), with no notice. Crew never moves such a session
@@ -795,7 +815,9 @@ and effort selection, the full `session/request_permission` flow) works. So
   `settings.local.json` on disk, read only as Crew's own seed, never through a link): when the spec the array reads asks for a rule
   they lack (the crewmate file was narrowed in between, or a re-seed was
   declined), the whole array is withheld
-  (`session_mcp_crewmate.worker_array_outruns_seed`). One asymmetry
+  (`session_mcp_crewmate.worker_array_outruns_seed`), and each of its servers is
+  recorded on the session's MCP report as failed, with a reason that says a new
+  session helps: the next start writes the settings again. One asymmetry
   remains open: a
   `@server/tool` reference grants ONE
   tool on kiro-cli while the array mounts the whole server here, and the set to
@@ -1006,6 +1028,20 @@ that was already there, one made in its place, one that still holds anything (th
 seed a sharer or a user edit kept included), or a link in its place stays. A sibling
 session whose seed create finds the folder removed in that window makes it again, as
 its own, and retries the create.
+
+A folder the seed write creates also gets a `.gitignore` holding
+`/settings.local.json` and `/.gitignore` (`client_claude_seed.SEED_FOLDER_IGNORE_BYTES`),
+written exclusively and never through a link, so a session run in a checkout leaves
+`git status` as it was while its seed is there. A test run's checkout-change guard,
+which fails on a path that appears or goes during the run, therefore does not trip
+when a Claude Code session in that checkout starts, resumes or ends. Anything a
+person adds to the folder stays listed. A folder that was already there gets no
+ignore file. Teardown removes the ignore file only when it is the folder's last entry
+and still holds those bytes, then removes the folder; if something lands in the
+folder in between, the ignore file is written again. The seed stays in the work dir
+because claude-agent-acp picks a session's starting permission mode and model from
+the settings files it reads there (user, project, local, managed), and the SDK's
+`settings` option, the flag tier, is not among them.
 
 That transaction runs from `shutdown`, and not every provider is torn down through
 `shutdown`. A provider the session layer abandons — a start that was cancelled or
@@ -1221,6 +1257,23 @@ file that sets either therefore refuses the exclusion
 withheld, as before this path existed. The startup re-read treats a file that gained
 either key the same way, and stops the harness.
 
+Inside Crew's Linux sandbox launcher the envelope's flag-tier `settings` also carry
+`sandbox: {"enabled": false}`. Claude Code's own Bash sandbox runs each command under
+bubblewrap, which needs the mount calls the launcher's seccomp filter refuses, so with it
+on every Bash call fails before its command starts; off, commands run inside Crew's
+sandbox with its masks and seals, as codex does there. The flag tier outranks the user and
+project files and only a managed file outranks it. The key is left out when a settings
+file the session's `claude` reads (the user file in the child's own `CLAUDE_CONFIG_DIR`,
+both project files, the managed file and its drop-ins) sets
+`sandbox.allowUnsandboxedCommands: false`, and that read fails closed: a file whose bytes
+cannot be examined (as above, or neither UTF-8 nor UTF-16LE) counts as setting it, and
+only a missing file or text that is not JSON even with comments decides nothing. It is
+read at spawn (`ClaudeLaunch.apply_spawn_env`; on the shared runtime
+`ClaudeHarness.adopt_session_spec`, from the runtime's wrap record), so a setting added
+later, a live session included, applies from the next launch. A project file that sets
+`sandbox` still refuses the exclusion (above). Nothing changes when Crew's wrap is off or
+did not apply, or on macOS and Windows.
+
 Two smaller residuals. The adapter's own `SettingsManager` still reads
 `availableModels` from every tier for its model picker, so a project file can shape
 the picker even though the CLI loads Crew's inline allowlist; this is cosmetic for
@@ -1374,9 +1427,12 @@ background, the prompt's answer comes first, and the child's frames and its end
 arrive after, read as an agent-started turn
 (`test/fixtures/acp_frames/claude/worker-native-tool-limits-live.jsonl`).
 
-- `subagent_update` on the parent session: the child's `sessionId`, a `title` (the
-  agent type), a `description`, and a `state` (`running`, `requires_action`, or
-  `idle` with a `stopReason`);
+- `subagent_update` on the parent session: the child's `sessionId`, a `title` and a
+  `description` (below 0.99.1 the agent type and the task; from 0.99.1 the child's
+  name or task and, when it differs, the agent type, read by the reported version
+  against `CLAUDE_ACP_SUBAGENT_TITLE_IS_TASK_MIN_VERSION`; a title with no
+  description is then the agent type, and the prompt fills the task), and a `state` (`running`,
+  `requires_action`, or `idle` with a `stopReason`);
 - `session_message` on the child session: the prompt the child was handed, whose
   `messageId` is the Agent call's `toolCallId`;
 - the child's own `tool_call`, `tool_call_update` and `agent_message_chunk` frames
@@ -1581,6 +1637,15 @@ section 5.2.1. The launch records the lifetime its environment named as
 `prompt_cache_lifetime_secs`, which idle compaction reads
 ([session.md](session.md), *Idle compaction before cache expiry*). Contract tests:
 `test/test_claude_prompt_cache_ttl.py`.
+
+claude-agent-acp also arms an idle timer of its own that sends `/compact` on an idle
+session by itself (its `IdleCompaction` class), whatever
+`session.idle_compaction` says, as a turn no Crew prompt started. Every claude
+session envelope therefore carries `idleCompaction: false` in its flag-tier
+`settings` (`_CLAUDE_ADAPTER_IDLE_COMPACTION_KEY` in `acp/client_claude_session.py`),
+which outranks every settings file: Crew's `session.idle_compaction` is the one idle
+compaction a claude chat runs. Contract tests:
+`test/test_claude_adapter_idle_compaction.py`.
 
 ### Claude's notices and mode changes
 
@@ -2015,7 +2080,7 @@ its first prompt, on an adapter at or above `CLAUDE_ACP_SETTING_SOURCES_MIN_VERS
 MCP array, the session keeps that mode. `permissions.allow` entries **merge** rather
 than being overridden, and the setting leaves them alone — so a user whose global settings pre-approve a tool family gets those
 calls auto-approved by Claude's own engine, which never calls `canUseTool` and so
-never reaches Crew's gate. A project's own `settings.local.json` is not part of
+never reaches Crew's gate. The shell, file-write and web-fetch asks above take those tools out of it: an ask outranks the allow and the inherited mode, so only `Read`, `Glob`, `Grep` and an MCP tool an allow rule names still run unasked. A project's own `settings.local.json` is not part of
 this gap: a session that carries Crew's tools either governs a Crew seed (authored or
 shared) or excludes the project tier from its setting sources. Its checked-in `.claude/settings.json` is part of the
 gap only for a session whose file Crew authored. Both are the same hazard the "no gate on pre-approved calls"

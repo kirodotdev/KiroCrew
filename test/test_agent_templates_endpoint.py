@@ -1018,6 +1018,60 @@ async def test_default_crew_alias_is_not_a_template_reference(agents_dir):
     assert not (agents_dir / "reviewer.json").exists()
 
 
+def _seed_conductor_mode_agent(name: str) -> None:
+    cfg = KiroCrewConfig()
+    cfg.agent.crew_mode_agent = name
+    cfg.save()
+
+
+CONDUCTOR_REF = {"kind": "conductor", "id": "crew_mode_agent", "label": "conductor mode"}
+
+
+@pytest.mark.asyncio
+async def test_delete_refuses_the_template_conductor_mode_runs(agents_dir):
+    """``agent.crew_mode_agent`` is what every conductor-mode chat switches to;
+    deleting its template would leave conductor mode on a name nothing declares."""
+    _write(agents_dir, "my-conductor.json", prompt="dispatch work")
+    _seed_conductor_mode_agent("my-conductor")
+    resp = await api_agent_template_delete(_request("DELETE", "my-conductor"))
+    assert resp.status == 409, resp.text
+    assert (agents_dir / "my-conductor.json").exists()
+    body = await _body(resp)
+    assert body["code"] == "template_referenced"
+    assert body["references"] == [CONDUCTOR_REF]
+
+
+@pytest.mark.asyncio
+async def test_roster_lists_conductor_mode_among_a_templates_users(agents_dir):
+    _write(agents_dir, "my-conductor.json", prompt="dispatch work")
+    _seed_conductor_mode_agent("my-conductor")
+    body = await _body(await api_agent_templates(_request("GET")))
+    rows = {r["name"]: r for r in body["templates"]}
+    assert rows["my-conductor"]["used_by"] == [CONDUCTOR_REF]
+
+
+@pytest.mark.asyncio
+async def test_a_template_conductor_mode_does_not_name_still_deletes(agents_dir):
+    _write(agents_dir, "my-conductor.json")
+    _write(agents_dir, "reviewer.json")
+    _seed_conductor_mode_agent("my-conductor")
+    resp = await api_agent_template_delete(_request("DELETE", "reviewer"))
+    assert resp.status == 200, resp.text
+    assert not (agents_dir / "reviewer.json").exists()
+
+
+def test_the_conductor_mode_agent_matches_trimmed_against_every_alias():
+    """The guard reads the name the way conductor mode does (trimmed), against
+    each alias of the template (its declared name and its filename stem)."""
+    cfg = KiroCrewConfig()
+    cfg.agent.crew_mode_agent = " my-conductor "
+    refs = agent_templates.template_references(
+        {"My Conductor", "my-conductor"}, cfg, {}, [], [], []
+    )
+    assert refs == [CONDUCTOR_REF]
+    assert agent_templates.template_references({"reviewer"}, cfg, {}, [], [], []) == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "filename, reason",

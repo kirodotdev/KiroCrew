@@ -9,9 +9,11 @@ Two costs a switch on an unused chat paid before its first reply:
   refuses, before starting fresh. ``reset(forget_unused_start=True)`` drops that
   pointer, and only for a session still holding its fresh first-turn observation.
   The prewarm cap's eviction (``remove_if_unclaimed``), a queued reset consumed
-  before a turn (``_consume_pending_reset``) and the retire of what a refused
-  app-owned turn finds registered (``_retire_app_agent_session``) make the same
-  decision.
+  before a turn (``_consume_pending_reset``), the retire of what a refused
+  app-owned turn finds registered (``_retire_app_agent_session``), a chat close
+  and a bulk archive make the same decision. So do a session environment switch,
+  the channel thread commands and the end-session action, tested beside their
+  other cases.
 * A KAS process spawned for a tool-less agent has MCP switched off, so no server
   can report; the post-``set_mode`` drain still held for a first report until its
   ceiling. It now passes no ceiling for such a process.
@@ -24,12 +26,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from chat_runner_coverage_helpers import _slot, _state
+from chat_test_helpers import _make_state
+from slot_close_recreation_race_helpers import _Req
 
 from kiro_crew.acp import runtime_session_load
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard.chat_handlers import api_chat_slots_cleanup, close_slot
+from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.history import ConversationLog
 from kiro_crew.session import FirstTurnState, SessionManager, _Session
 from kiro_crew.start_priority import StartPriority
 
@@ -46,15 +53,15 @@ def _provider() -> MagicMock:
     return provider
 
 
-def _manager_with(first_turn: FirstTurnState) -> SessionManager:
+def _manager_with(first_turn: FirstTurnState, key: str = _KEY) -> SessionManager:
     manager = SessionManager(KiroCrewConfig(), provider_factory=lambda **_: _provider())
-    manager._session_map.set(_KEY, "sid-of-the-start")
-    manager._sessions[_KEY] = _Session(provider=_provider(), first_turn=first_turn)
+    manager._session_map.set(key, "sid-of-the-start")
+    manager._sessions[key] = _Session(provider=_provider(), first_turn=first_turn)
     return manager
 
 
-def _stored_sid(manager: SessionManager) -> str | None:
-    return (manager._session_map._data.get(_KEY) or {}).get("sid") or None
+def _stored_sid(manager: SessionManager, key: str = _KEY) -> str | None:
+    return (manager._session_map._data.get(key) or {}).get("sid") or None
 
 
 @pytest.mark.asyncio
@@ -158,6 +165,35 @@ async def test_an_app_turn_refusal_forgets_only_an_unused_start(
 
     assert _KEY not in manager._sessions
     assert _stored_sid(manager) == sid_after
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("close", ["tab-close", "bulk-archive"])
+@pytest.mark.parametrize(
+    ("first_turn", "sid_after"),
+    [(FirstTurnState.FRESH, None), (FirstTurnState.RESUMED, "sid-of-the-start")],
+    ids=["an-unused-start", "a-resumed-conversation"],
+)
+async def test_a_chat_close_forgets_only_an_unused_start(
+    tmp_path, monkeypatch, close: str, first_turn: FirstTurnState, sid_after: str | None
+) -> None:
+    monkeypatch.setattr("kiro_crew.autonudge._INSTANCE", None)
+    state = _make_state(tmp_path)
+    state.conversation_log = ConversationLog()
+    slot = state.get_or_create_slot("closing")
+    key = slot_history_key(slot)
+    manager = _manager_with(first_turn, key)
+    state.sessions.remove = manager.remove
+
+    if close == "tab-close":
+        await close_slot(state, slot, slot.key)
+    else:
+        slot.created_at = "2020-01-01T00:00:00+00:00"
+        assert (await api_chat_slots_cleanup(_Req(state, slot.key))).status == 200
+
+    assert state.get_slot(slot.key) is None
+    assert key not in manager._sessions
+    assert _stored_sid(manager, key) == sid_after
 
 
 _NO_SERVERS: dict[str, Any] = {

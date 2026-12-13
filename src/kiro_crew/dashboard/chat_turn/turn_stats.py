@@ -1307,9 +1307,8 @@ async def _turn_context_usage(turn: _ChatTurn) -> None:
         # turn must not re-arm a second discard without that evidence.
         _escalation.record_landed_turn()
         slot._session_not_found_retry_used = False
-        # This turn landed: the prompt (including any re-injected skills
-        # index) reached the model, so _turn_settle_debts (chat_turn/prompt_assembly.py)
-        # must NOT restore the one-shot flag.
+        # This turn landed. _turn_settle_debts (chat_turn/prompt_assembly.py)
+        # restores the one-shot flag only when its copy did not (_copy_landed).
         _turn_landed = True
         turn._turn_landed = _turn_landed
         if turn._stop_reason == STOP_REASON_END_TURN:

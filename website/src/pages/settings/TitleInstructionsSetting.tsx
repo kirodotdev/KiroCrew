@@ -54,21 +54,19 @@ export function TitleInstructionsSetting() {
   const { prompts, default_instructions: defaultInstructions, max_chars: maxChars } = prompt.data
   return (
     <>
-      <div>
-        <PromptInstructionsEditor
-          label={i18nT('pages.settings.chatPanel.title_instructions')}
-          hint={i18nT('pages.settings.chatPanel.title_instructions_hint')}
-          value={config.data?.dashboard?.title_instructions ?? ''}
-          defaultText={defaultInstructions}
-          buildPreview={instructions => prompts.map(p => p.before + instructions + p.after).join(PROMPT_SEPARATOR)}
-          onSave={value => save.mutateAsync(value)}
-          maxLength={maxChars}
-          disabled={!config.data}
-          busy={save.isPending}
-          configKey="dashboard.title_instructions"
-        />
-        <p className="text-[12px] text-muted">{i18nT('pages.settings.chatPanel.title_instructions_limits')}</p>
-      </div>
+      <PromptInstructionsEditor
+        label={i18nT('pages.settings.chatPanel.title_instructions')}
+        hint={i18nT('pages.settings.chatPanel.title_instructions_hint')}
+        description={i18nT('pages.settings.chatPanel.title_instructions_limits')}
+        value={config.data?.dashboard?.title_instructions ?? ''}
+        defaultText={defaultInstructions}
+        buildPreview={instructions => prompts.map(p => p.before + instructions + p.after).join(PROMPT_SEPARATOR)}
+        onSave={value => save.mutateAsync(value)}
+        maxLength={maxChars}
+        disabled={!config.data}
+        busy={save.isPending}
+        configKey="dashboard.title_instructions"
+      />
       <ErrorNotice variant="inline" message={loadError} />
       {/* No hand-off: the edited text is an unsaved draft in the box, and
           leaving the page to ask the agent would discard it. */}

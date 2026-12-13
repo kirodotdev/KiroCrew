@@ -199,6 +199,12 @@ class InfraError:
 _INFRA_TEXT_MAX_CHARS = 2000
 
 _CAPACITY_CODE_RE = re.compile(r"(?<![\d.])-32001(?![\d.])")
+#: The stub's own refusal text (``_serve_capacity_refusal``: "MCP gateway at
+#: capacity for <pool>: <reason>"). ``-32001`` is in JSON-RPC's server-defined
+#: range and has other senders, such as the MCP SDK's request timeout ("Request
+#: timed out") and a remote server's "Session not found", so the code alone does
+#: not say the gateway refused the call; the code beside this phrase does.
+_STUB_CAPACITY_MESSAGE_RE = re.compile(r"\bgateway at capacity\b", re.IGNORECASE)
 _CAPACITY_CLASS_RE = re.compile(r"""["']?class["']?\s*[:=]\s*["']?capacity\b""", re.IGNORECASE)
 _RETRY_AFTER_RE = re.compile(r"""retry_after_secs["']?\s*[:=]\s*["']?(\d+(?:\.\d+)?)""")
 
@@ -226,7 +232,9 @@ def _classify_error_object(err: Mapping[str, Any]) -> InfraError | None:
         if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw >= 0:
             retry_after = float(raw)
     message = str(err.get("message") or "")
-    if code == JSONRPC_CAPACITY_CODE or klass == CLASS_CAPACITY:
+    if klass == CLASS_CAPACITY or (
+        code == JSONRPC_CAPACITY_CODE and _STUB_CAPACITY_MESSAGE_RE.search(message)
+    ):
         return InfraError(
             CLASS_CAPACITY,
             retry_after_secs=retry_after,
@@ -275,7 +283,9 @@ def classify_infra_error(payload: Any) -> InfraError | None:
                 return found
     m = _RETRY_AFTER_RE.search(text)
     retry_after = float(m.group(1)) if m else None
-    if _CAPACITY_CODE_RE.search(text) or _CAPACITY_CLASS_RE.search(text):
+    if _CAPACITY_CLASS_RE.search(text) or (
+        _CAPACITY_CODE_RE.search(text) and _STUB_CAPACITY_MESSAGE_RE.search(text)
+    ):
         return InfraError(
             CLASS_CAPACITY,
             retry_after_secs=retry_after,

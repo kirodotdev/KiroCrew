@@ -79,7 +79,7 @@ READONLY_REASONS: dict[str, str] = {
     "skills.generate_scripts": WHY_SAFETY,
     "skills.approval_required": WHY_SAFETY,
     "dashboard.terminal.shell": WHY_SAFETY,
-    # Reads, a new chat runs read-only commands without asking. Its own Settings row
+    # Reads or Trust, a new chat runs tools without asking. Its own Settings row
     # links here; kept read-only too so a missing registry cannot make it a generic write.
     "dashboard.default_approval_mode": WHY_SAFETY,
     # Sign-ins, credentials and governance.
@@ -594,7 +594,7 @@ def _sso_region_error(value: str) -> str | None:
     """Refuse a region outside the AWS region-name grammar; ``""`` clears it."""
     from kiro_crew.auth.service import _REGION_RE
 
-    if value == "" or _REGION_RE.match(value):
+    if value == "" or _REGION_RE.fullmatch(value):
         return None
     return "must be an AWS region name such as us-east-1"
 

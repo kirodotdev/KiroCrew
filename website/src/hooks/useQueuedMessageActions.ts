@@ -9,6 +9,7 @@ import { isServerWrittenQueued } from '../components/QueueStack'
 import type { ChatMessage } from '../types'
 import type { PasteBlock } from '../utils/pasteTokens'
 import { secureRandomId } from '../utils/secureId'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 /** Pre-serialization composer state of a send the server QUEUED, written by the
  *  host's send path when the `queued: true` receipt names the entry. */
@@ -48,6 +49,7 @@ export interface QueuedSendRecord {
  *  card's cancel to the parser fallback; orphans from normal delivery are
  *  three small strings bounded by queued sends per tab session. */
 export const queuedSendStash = new Map<string, QueuedSendRecord>()
+registerModuleStateReset(() => queuedSendStash.clear())
 
 /** One cancel of `onCancelAll` that did not go through. */
 export interface QueuedCancelFailure {

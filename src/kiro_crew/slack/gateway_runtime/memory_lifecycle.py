@@ -206,12 +206,9 @@ def _stop_memory_startup(self: GatewayOrchestrator) -> None:
     # promptness: a child this misses exits when its stdin pipe closes, on Windows
     # when this gateway's pid is gone.
     try:
-        from kiro_crew.memory_graph_files import child_tied_to_gateway
+        from kiro_crew.memory_graph_service import stop_builds
 
-        if child_tied_to_gateway():
-            from kiro_crew.memory_graph_service import stop_builds
-
-            stop_builds()
+        stop_builds()
     except Exception:  # noqa: BLE001 -- the stop goes on
         logger.warning("Memory graph builds not ended at stop", exc_info=True)
     startup = self._memory_startup
@@ -563,7 +560,6 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
     """
     from kiro_crew import memory_dream
     from kiro_crew.executors import memory_background_executor
-    from kiro_crew.memory_graph_files import child_tied_to_gateway
 
     def start_graph_build() -> None:
         # The memory graph's layout of each store with memories, open in this
@@ -641,7 +637,7 @@ async def _repair_member_memory(self: GatewayOrchestrator) -> None:
         # Once the boot's migration and re-embedding are over, so a layout is not
         # built from vectors about to change.
         migrating = self._auto_migrate_task is not None and not self._auto_migrate_task.done()
-        if child_tied_to_gateway() and not migrating and not reembed_progress().is_active():
+        if not migrating and not reembed_progress().is_active():
             try:
                 await loop.run_in_executor(memory_background_executor(), start_graph_build)
             except asyncio.CancelledError:
