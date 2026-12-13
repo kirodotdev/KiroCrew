@@ -1198,7 +1198,7 @@ creates nothing; `work_dispatch` then closes the item it opened). The rules:
   conduct does not. A worker a narrowed session opens keeps that session's narrowing
   instead, a Bot's included, and never a grant of it. A child on any other
   template, and every session nothing opens (a person's chat, a cron run) take none,
-  and with no selection every reader returns the object it read. Sub-agent runs and workflow and task steps follow their own
+  and with no selection every reader returns the object it read (the owner's decision: [2026-12-13](../../decisions/2026-12-13-with-the-runtime-fabric-on-a-worker-starts-with-only-the-crew-servers-it-reports-through.md)). Sub-agent runs and workflow and task steps follow their own
   kinds' defaults (`automated_mcp_scope`). On claude, codex and pi, where a sub-agent's
   or step's default does not hold, one a narrowed session starts with nothing named
   keeps that narrowing. On the default agent or the worker mirror, not for a Bot or
