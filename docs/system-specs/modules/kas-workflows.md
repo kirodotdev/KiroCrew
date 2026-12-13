@@ -784,9 +784,9 @@ dashboard which engine serves workflows: `kas` only when the gate holds, else
   `schedule_reattach` while the switch is on. The switch is read again when the
   reconnect marker runs: one that waited in the queue while the switch went off, or
   the backend changed, spends its token, reattaches and resumes nothing, and shows the
-  routes' own refusal (`handlers.kas_workflows.switched_off_text`). In a chat's own turn the permission request of a Kiro Agent plan update (`update_workflow`) waits for the
-  person in every approval mode, for the person window rather than the approval
-  window, and a steer sent during an observe turn is queued as the chat's next turn.
+  routes' own refusal (`handlers.kas_workflows.switched_off_text`). In a chat's own turn a Kiro Agent plan update (`update_workflow`)
+  asks like any other request, so Trust and YOLO answer it; a step's own plan is held by the router (above).
+  A steer sent during an observe turn is queued as the chat's next turn.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
   ("Step transcript", above): the router's kept copy of the step's conversation,
   `?path=` naming one iteration of a loop's step. The route reads no file; a step

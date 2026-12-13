@@ -69,12 +69,9 @@ class TestRunChatAutoApproveRungs:
         ):
             yield
 
-    @pytest.mark.asyncio
-    async def test_a_kas_plan_handoff_asks_even_in_trust(self, tmp_path):
-        """KAS's ``update_workflow`` plan approval passes no grant rung, Trust included."""
-        state, client = _runner_state(tmp_path)
-        slot = _slot()
-        slot._trust = True
+    @staticmethod
+    def _plan_handoff() -> LLMEvent:
+        """KAS's ``update_workflow`` plan approval in a chat."""
         plan = _permission(
             title="Add 2 workflow steps to wf_1",
             tool_input="{}",
@@ -82,19 +79,52 @@ class TestRunChatAutoApproveRungs:
             is_shell=False,
         )
         plan.harness_tool_id = "update_workflow"
-        _set_stream(client, [plan, _complete()])
-        prompted: list[str] = []
+        return plan
 
-        def _allow_once_when_registered():
+    @pytest.mark.parametrize("grant", ["trust", "yolo"])
+    @pytest.mark.asyncio
+    async def test_a_kas_plan_handoff_goes_ahead_under_trust_or_yolo(self, tmp_path, grant):
+        """Trust or a live YOLO answers KAS's plan approval like any other request."""
+        # Given: a chat in Trust, or reached by a live YOLO
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        if grant == "trust":
+            slot._trust = True
+        else:
+            state.is_yolo_active = MagicMock(return_value=True)
+            state.yolo_reaches = MagicMock(return_value=True)
+        _set_stream(client, [self._plan_handoff(), _complete()])
+        # When: KAS asks to approve a workflow plan
+        await _drive(state, slot)
+        # Then: it goes ahead with no permission request
+        client.approve_tool.assert_awaited_once_with("req-cov-1")
+        assert not [m for m in slot.messages if m.get("role") == "permission"]
+
+    @pytest.mark.parametrize("mode", ["trust", "yolo"])
+    @pytest.mark.asyncio
+    async def test_a_waiting_kas_plan_handoff_is_answered_by_a_mode_switch(self, tmp_path, mode):
+        """In Normal mode the plan asks, and a Trust or YOLO switch answers it."""
+        from kiro_crew.dashboard.chat_api import slot_approval
+
+        # Given: a Normal chat whose plan approval waits for the person
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(client, [self._plan_handoff(), _complete()])
+        asked: list[str] = []
+
+        def _switch_when_registered():
             future = slot._approval_futures.get("req-cov-1")
             if future is not None and not future.done():
-                prompted.append("card")
-                future.set_result("approved")
+                asked.append("asked")
+                # When: the person switches the chat to Trust or YOLO
+                slot_approval._sweep_pending_approvals(state, slot, mode, lambda c: c)
+                # (a request the switch left pending is declined here)
+                _answer_card(slot, "rejected")
 
-        state.push_slots_update.side_effect = _allow_once_when_registered
+        state.push_slots_update.side_effect = _switch_when_registered
         await _drive(state, slot)
-
-        assert prompted == ["card"], "the plan reached the person's card"
+        # Then: the request was shown, and the switch approved it
+        assert asked == ["asked"]
         client.approve_tool.assert_awaited_once_with("req-cov-1")
 
     @staticmethod

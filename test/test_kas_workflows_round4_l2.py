@@ -1,10 +1,9 @@
-"""Structured questions, the person-only wait, and the rewind guard.
+"""Structured questions, the plan approval's window, and the rewind guard.
 
 - Gap 13: the rich question model a workflow step's ``_kiro/userInput`` is held
   as (descriptions, the recommended answer, sub-option toggles, free-form
   questions), and the ``userInput`` capability every KAS session declares.
-- Gap 4: a chat's own plan approval waits for the person,
-  bounded only by the turn's own ceiling, not the 600 s approval window.
+- Gap 4: a chat's own plan approval takes the approval window any request takes.
 - Gap 3: Edit & resend is refused while a run started from the edited message or
   after it is live.
 """
@@ -18,7 +17,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
-from turn_harness import APPROVED, SlotSpec, TurnRecord, TurnScript, run_turn
+from turn_harness import TurnRecord, TurnScript, run_turn
 
 from kiro_crew.acp import kas_wire
 from kiro_crew.acp.types import (
@@ -28,7 +27,6 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
-from kiro_crew.config.loader import APPROVAL_TURN_MARGIN_SECS
 from kiro_crew.dashboard import turn_dispatch as td
 from kiro_crew.kas_workflows import asks
 from kiro_crew.kas_workflows import chat as kas_chat
@@ -219,7 +217,7 @@ class TestTheCapabilityIsDeclaredEitherWay:
         assert caps["_meta"]["kiro"]["openExternalUrl"] is True
 
 
-# ── gap 4: a person-only ask waits for the person ───────────────────────────
+# ── gap 4: a plan approval takes the approval window ────────────────────────
 
 _CEILING = 3600
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
@@ -251,58 +249,17 @@ def _isolate_turn_deadline():
         td._TURN_DEADLINE.set(prev)
 
 
-class TestThePersonOnlyWait:
-    def test_the_window_is_the_turn_ceiling_less_the_margin(self, monkeypatch) -> None:
-        monkeypatch.setattr(
-            td,
-            "current_turn_limit_secs",
-            lambda: _CEILING,  # flake-ok: arithmetic on a stubbed ceiling, nothing waits on it
-        )
-        assert td.person_wait_window_secs() == _CEILING - APPROVAL_TURN_MARGIN_SECS
-
-    @pytest.mark.asyncio
-    async def test_a_plan_handoff_outlives_the_approval_window(self) -> None:
-        record = await run_turn(
-            TurnScript(events=[_plan_event(), _AFTER, _DONE]),
-            config={
-                "agent": {"tool_approval_timeout_secs": 300, "chat_turn_timeout_secs": _CEILING}
-            },
-        )
-        # Not 300 s: the person had the whole turn.
-        assert _declined_at(record) == _CEILING - APPROVAL_TURN_MARGIN_SECS
-        assert record.stop_reason == STOP_REASON_END_TURN
-
-    @pytest.mark.asyncio
-    async def test_an_ordinary_approval_keeps_the_window(self) -> None:
-        tool = AcpEvent(
-            kind=EVENT_PERMISSION_REQUEST, request_id="req-1", title="fs_write", tool_kind="edit"
-        )
-        record = await run_turn(
-            TurnScript(events=[tool, _AFTER, _DONE]),
-            config={
-                "agent": {"tool_approval_timeout_secs": 300, "chat_turn_timeout_secs": _CEILING}
-            },
-        )
-        assert _declined_at(record) == 300
-
-    @pytest.mark.asyncio
-    async def test_an_unattended_slot_keeps_its_deny_fast_window(self) -> None:
-        record = await run_turn(
-            TurnScript(events=[_plan_event(), _AFTER, _DONE]),
-            slot=SlotSpec(key="worker-1", app="issue-radar"),
-        )
-        assert _declined_at(record) == 180
-
-    @pytest.mark.asyncio
-    async def test_a_person_still_answers_it(self) -> None:
-        record = await run_turn(
-            TurnScript(events=[_plan_event(), _AFTER, _DONE], answers={"req-1": APPROVED}),
-            config={
-                "agent": {"tool_approval_timeout_secs": 300, "chat_turn_timeout_secs": _CEILING}
-            },
-        )
-        assert [c.args for c in record.calls("approve_tool")] == [("req-1",)]
-        assert record.calls("reject_tool") == []
+@pytest.mark.asyncio
+async def test_an_unanswered_plan_handoff_is_declined_at_the_approval_window() -> None:
+    # Given: a Normal chat with a 300 s approval window inside a one-hour turn
+    # When: KAS asks to approve a workflow plan and nobody answers
+    record = await run_turn(
+        TurnScript(events=[_plan_event(), _AFTER, _DONE]),
+        config={"agent": {"tool_approval_timeout_secs": 300, "chat_turn_timeout_secs": _CEILING}},
+    )
+    # Then: it is declined at 300 s, as any request is
+    assert _declined_at(record) == 300
+    assert record.stop_reason == STOP_REASON_END_TURN
 
 
 # ── gap 3: editing an earlier message while a run is live ───────────────────
