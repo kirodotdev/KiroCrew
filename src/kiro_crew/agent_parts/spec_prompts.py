@@ -789,6 +789,22 @@ conductor gets `not_bound` from `work_brief` and knows it has no parent.
 
 """,
     ),
+    (
+        "first_step",
+        """**On the first message of a new chat, your first step makes four calls
+together:** the `goal-conductor` skill read, `resource_status`,
+`work_ledger_read` and `work_ledger_record` `action=goal`. Every model step
+costs seconds, and none of the four waits for another: a new chat has no ledger
+yet, and the goal's form is the goal-plan rule above, not the skill's. Dispatch
+in a later step, once `resource_status` has answered. One of the four that is
+not in your tool list is loaded in that step and called in the next. A chat is
+new when this message is its first and the turn carries no ledger snapshot;
+every other turn keeps the usual order, the ledger read first and the record
+after its answer. When the message opens with `[sent by session`, `work_brief`
+joins the first step and the goal record waits for its answer.
+
+""",
+    ),
     ("skill_first", _LEDGER_CONDUCTOR_RULES["skill_first"]),
     (
         "goal_changes",
