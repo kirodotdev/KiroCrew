@@ -1041,7 +1041,7 @@ take the hold in `cli.main` after argument parsing.
   never message text, a session title or a path.
   A `workflow` is a `running` Crew engine run or a `running` Kiro Workflows run a
   live Kiro Agent process of this gateway drives (the router row's `driven`); a run
-  of either engine paused on a person is not counted. Router rows that cannot be
+  of either engine paused by a person or on a plan approval is not counted. Router rows that cannot be
   read count as one `unreadable` item.
   - **Who may read a name.** A name identifies another session's or job's work,
     which the slot-visibility filter withholds from an app token, so names are
