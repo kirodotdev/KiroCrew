@@ -729,6 +729,7 @@ class _Recovery:
 
         if reason == "stopped" and (rows := _dead_rows(turn.slot)):  # on disk before the tell
             rows[0]["meta"]["recovery_stop_told"] = True  # the row ``_resume`` reads
+            turn.slot._dirty = True  # an edited loaded row: a clean restored slot's save skips
             # The Stop answers here, once the save returned, before the bell and report.
             _answer(saved, await save_now(self.state, turn.slot))
         _ring_turn_died(turn, note)  # type: ignore[arg-type]
@@ -946,11 +947,16 @@ def _answer(saved: asyncio.Future[bool] | None, landed: bool, *_done: Any) -> No
 
 async def save_now(state: Any, slot: Any) -> bool:
     """Save *slot* now; whether it landed. A failure keeps main's best effort: the slot
-    is marked dirty, so the periodic flush writes it again."""
+    is marked dirty, so the periodic flush writes it again. A save that landed clears
+    the mark as the flush does, unless the slot changed meanwhile."""
     from kiro_crew.dashboard.chat_persistence import save_slot_off_loop
 
     try:
-        return await save_slot_off_loop(state, slot, best_effort=False)
+        generation = getattr(slot, "_dirty_gen", None)
+        landed = await save_slot_off_loop(state, slot, best_effort=False)
+        if landed and generation is not None and slot._dirty_gen == generation:
+            slot._dirty = False
+        return landed
     except Exception as exc:  # noqa: BLE001 - see the docstring
         slot._dirty = True
         logger.warning(
