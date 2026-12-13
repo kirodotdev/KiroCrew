@@ -297,5 +297,8 @@
  * Level 93 adds `keep_session_services=True` on the backend SDK's `sandboxed_argv` and
  * `sandboxed_argv_async`, for a call that starts, stops or reads pods as user units; a
  * page gains nothing at that level.
+ * Level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
+ * names, which hides kiro-cli's own folders from the child as well; a page gains nothing
+ * at that level.
  */
-export const APP_SDK_LEVEL = 93
+export const APP_SDK_LEVEL = 94
