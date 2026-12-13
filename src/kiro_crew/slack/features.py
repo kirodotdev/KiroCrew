@@ -518,8 +518,9 @@ def folder_project_dir(folders: Iterable[Mapping[str, Any]], folder_id: str | No
         folder = by_id.get(cur)
         if folder is None:
             break
-        project = _opt_str(folder.get("project_dir"))
-        if project:
+        project = folder.get("project_dir")
+        # Keep a meaningful trailing space: ``/w/proj `` is not ``/w/proj``.
+        if isinstance(project, str) and project.strip():
             return project
         cur = str(folder.get("parent_id") or "")
     return None
