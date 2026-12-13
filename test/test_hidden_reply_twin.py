@@ -32,10 +32,10 @@ def test_every_row_matches_the_fixture_verdict(case: dict) -> None:
     assert [is_hidden_reply_at(rows, i) for i in range(len(rows))] == case["hidden"]
 
 
-def test_a_row_without_content_stays_a_candidate() -> None:
-    # The wire leaves the key out and the dashboard cannot judge such a row.
+def test_a_row_without_content_is_hidden_like_the_dashboard() -> None:
+    # The dashboard judges a missing content key as empty and hides the row.
     rows = [{"role": "user", "content": "plan"}, {"role": "assistant"}]
-    assert is_hidden_reply_at(rows, 1) is False
+    assert is_hidden_reply_at(rows, 1) is True
 
 
 @pytest.mark.parametrize(

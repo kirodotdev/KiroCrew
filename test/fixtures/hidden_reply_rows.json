@@ -85,7 +85,7 @@
       ]
     },
     {
-      "name": "U+0085 is not JavaScript whitespace",
+      "name": "U+0085 is gateway whitespace",
       "rows": [
         {
           "role": "user",
@@ -103,11 +103,11 @@
       "hidden": [
         false,
         false,
-        false
+        true
       ]
     },
     {
-      "name": "U+001C is not JavaScript whitespace",
+      "name": "U+001C is gateway whitespace",
       "rows": [
         {
           "role": "user",
@@ -125,7 +125,7 @@
       "hidden": [
         false,
         false,
-        false
+        true
       ]
     },
     {
@@ -388,11 +388,11 @@
         false,
         false,
         false,
-        true
+        false
       ]
     },
     {
-      "name": "lower-case marker after a block (the dashboard does not strip it)",
+      "name": "lower-case marker after a block",
       "rows": [
         {
           "role": "user",
@@ -415,7 +415,7 @@
         false,
         false,
         false,
-        false
+        true
       ]
     },
     {
@@ -442,7 +442,7 @@
         false,
         false,
         false,
-        false
+        true
       ]
     },
     {
