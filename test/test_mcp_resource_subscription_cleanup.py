@@ -1237,6 +1237,10 @@ async def test_removal_refuses_when_the_write_lock_uses_its_budget(tmp_path: Pat
 
     assert refused.value.code == rs.REFUSED_GATEWAY_UNAVAILABLE
     assert "still in progress" in str(refused.value)
+    # The short budget is for the held lock only. The retry runs under the
+    # production removal budget, so its store write is judged on what the
+    # refusal left behind, not on how fast this runner reaches the file lock.
+    service._unsubscribe_budget = rs.UNSUBSCRIBE_BUDGET_SECS
     assert await finished(
         service.unsubscribe("removal-lock", "fake", record.uris[0]),
         "the retried removal answered",
