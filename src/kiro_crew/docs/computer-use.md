@@ -246,6 +246,13 @@ from starting until then; on a Mac that includes a lock your organization sets. 
 Windows a lock your organization enforces after a set idle time may still apply. On
 Linux the desktop environment decides whether it honours the request.
 
+**Prevent sleep while running**, and the keep-awake that phone access over Tailscale
+holds (`dashboard.tailscale.keep_awake`), keep the computer itself awake, not its
+display, so on a Mac they do not stop the screen from locking. For a run you start
+yourself without this setting, `caffeinate -d` in Terminal keeps the display on until
+you stop it, and the Mac's Lock Screen settings choose when the screen saver starts
+and the display turns off.
+
 ## Troubleshooting
 
 **I turned the permission on, but the Mac card still says it is missing.**
@@ -319,6 +326,25 @@ screenshot keep working too.
 That line and the short stack after it are harmless: a click at a point in some
 Windows apps makes Windows raise and handle an error inside the call. It does not
 stop the click, and Kiro Crew keeps running.
+
+**macOS says Kiro Crew is running outside the Mac's desktop session.** Kiro
+Crew was started where macOS gives it no desktop, for example over SSH, so it
+cannot see or reach any window and every computer-use call is refused with that
+reason. That includes `kirocrew computer call` run from such a shell. Start Kiro
+Crew from Terminal at the Mac's desktop. For the login service, run `kirocrew
+service install` again while you are signed in at the Mac. If another user is
+signed in at the Mac, or nobody is, setup says so too: switch back to your user,
+or sign in, then choose **Check again**. `kirocrew computer setup` reads the
+session of the shell you run it in, which can differ from the gateway's.
+
+**On a Mac, every app reads as having no window and the agent says the screen is
+locked.** While the Mac's screen is locked, macOS shows Kiro Crew no app's windows,
+so the agent cannot read any window until someone unlocks the Mac. From macOS 14
+the screen saver and the display going to sleep can lock it too, even with no
+password set. Unlock the Mac, then ask the agent to try again. To keep it from
+locking while the agent works, turn on **Keep the screen awake while Computer Use
+runs** (see
+[Keep the screen awake while it drives](#keep-the-screen-awake-while-it-drives)).
 
 **Linux says no desktop session was found.** Start Kiro Crew from inside your
 graphical session, so it sees `DISPLAY` or `WAYLAND_DISPLAY` and the

@@ -21,9 +21,11 @@ and capture work, and all audit happen here. That split is not stylistic:
 1. the keystone primary enable (a refusal that can only deny, and the cheapest —
    a disabled feature must not even enumerate the operator's windows);
 1b. the backend's desktop-session refusal (``ComputerUseBackend.session_refusal``):
-   the native Windows driver, in a session with no desktop (Session 0, or a session
-   id it cannot read), refuses every tool but ``computer_end_turn`` here, before
-   step 2 lists a single window. A backend that keeps the default ``None`` (the
+   the native macOS driver, in a process the window server gives no session (a
+   gateway started over SSH), and the native Windows driver, in a session with no
+   desktop (Session 0, or a session id it cannot read), refuse every tool but
+   ``computer_end_turn`` here, before step 2 lists a single window. A backend that
+   keeps the default ``None`` (the
    native Linux driver, the upstream driver) refuses a session it cannot drive inside
    its own calls, before it lists a window. After step 1, so the disabled refusal
    still wins;
@@ -488,9 +490,10 @@ def _dispatch(
     )
 
     # (1b) DESKTOP SESSION: the backend's own answer to "is there a desktop here at
-    #      all" (Windows Session 0, or a session id it cannot read), asked of every
-    #      backend before step (2) lists a single window. The answer is final prose
-    #      the backend wrote. ``computer_end_turn`` reaches no desktop, so it runs.
+    #      all" (Windows Session 0 or a session id it cannot read, a macOS process the
+    #      window server gives no session), asked of every backend before step (2)
+    #      lists a single window. The answer is final prose the backend wrote.
+    #      ``computer_end_turn`` reaches no desktop, so it runs.
     if tool_name != TOOL_END_TURN:
         session_refusal = svc.session_refusal()
         if session_refusal is not None:

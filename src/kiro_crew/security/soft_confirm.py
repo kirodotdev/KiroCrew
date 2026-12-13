@@ -1,0 +1,593 @@
+"""Soft confirm: a cloud CLI command that cannot be undone asks a person once.
+
+A row of the shipped catalog (``soft_confirm_catalog.json``) names one cloud CLI
+command whose effect cannot be reversed (a stack delete, a bucket removal, an
+instance termination). A shell call that runs one is not refused: it is held for a
+person, as ``person_ask`` holds its other sources, so no Trust grant, trusted
+pattern or Approve for me answers it on its own. YOLO is not held: the caller
+passes ``soft_confirm=False`` to ``person_ask`` while YOLO reaches the chat.
+
+The owner turns a row off for good with the card's "Always allow" or in Settings >
+Security; the ids live under :data:`OFF_IDS_KEY` in the keystone
+``denied_commands.json``, which the deny-rule routes leave untouched. A surface
+with nobody to ask (a headless sub-agent, the task runner, a cron agent turn, a
+workflow step) runs the call as before and writes one audit row
+(:func:`audit_unattended`).
+
+Matching reads the parsed command (``shell_commands.read_commands``), never the raw
+text, so a command that only mentions another (``echo``, ``grep``, a commit
+message, a heredoc body) does not match. A cheap regex on the program word runs
+first; only a hit parses, off the event loop. Rows are keyed by ``(cli, service
+words)``, and the words after the program follow the catalog's own rule: global
+options (and the value of one that takes a value) are stepped over, a gcloud
+release track is skipped, and aliyun compares case-insensitively.
+
+Not covered, on purpose: SDK calls (boto3, Terraform, CDK), script cron bodies,
+wrappers other than the few named in :data:`_WRAPPERS`, and a harness that runs a
+shell call with no permission request. Those run as before.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import json
+import logging
+import re
+import shlex
+from dataclasses import dataclass
+from importlib import resources
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+#: What ``person_ask.needs_person`` answers for a held call.
+TERM = "soft_confirm"
+#: The held limit as a prompt or a refusal words it.
+HELD_PHRASE = "this cloud command cannot be undone, so a person confirms it once"
+CARD_NOTICE = "High risk: this cloud command cannot be undone. Allow applies to this one call only."
+#: The keystone ``denied_commands.json`` key holding the rows the owner turned off.
+OFF_IDS_KEY = "soft_confirm_off_ids"
+#: The one flag "Turn all off" sets: every row is off unless :data:`ON_IDS_KEY` names it.
+OFF_ALL_KEY = "soft_confirm_off_all"
+#: The rows the owner turned back on, one by one, while :data:`OFF_ALL_KEY` holds.
+ON_IDS_KEY = "soft_confirm_on_ids"
+#: The audit outcome for a matched call on a surface with nobody to ask.
+UNATTENDED_OUTCOME = "soft_confirm_unattended"
+#: Set on an event once its unattended row is written.
+_AUDITED_ATTR = "_soft_confirm_audited"
+
+_CATALOG_FILE = "soft_confirm_catalog.json"
+#: Words that never run the command: help and a request skeleton.
+_NEVER_RUNS = frozenset({"--help", "--generate-cli-skeleton"})
+#: Global options that take a value, per CLI, so the value is not read as the
+#: service or the verb (the catalog's own matching rule).
+_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "aws": frozenset(
+        "--region --profile --output --endpoint-url --query --cli-read-timeout"
+        " --cli-connect-timeout --color --ca-bundle --cli-binary-format".split()
+    ),
+    "az": frozenset("--subscription --output -o --query".split()),
+    "gcloud": frozenset(
+        "--project --account --configuration --format --verbosity"
+        " --impersonate-service-account --billing-project --flags-file --trace-token"
+        " --access-token-file --universe-domain".split()
+    ),
+    "gsutil": frozenset("-o -u -h -p -i".split()),
+    "bq": frozenset("--project_id --location --dataset_id --format --api --job_id".split()),
+    "oci": frozenset(
+        "--region --profile --config-file --endpoint --output --query --auth --cli-rc-file"
+        " --connection-timeout --read-timeout --max-retries --defaults-file --cert-bundle"
+        " --auth-purpose --realm-specific-endpoint".split()
+    ),
+    "aliyun": frozenset(
+        "--profile -p --region --language --version --output -o --cli-query --cli-output"
+        " --cli-input-json --cli-sign-version".split()
+    ),
+}
+#: A leading release track the CLI skips before the service word.
+_RELEASE_TRACKS: dict[str, frozenset[str]] = {"gcloud": frozenset({"alpha", "beta", "preview"})}
+#: CLIs whose service and verb words compare case-insensitively.
+_CASE_INSENSITIVE = frozenset({"aliyun"})
+#: Programs that run the next word as the command, with the flags that take a value.
+_WRAPPERS: dict[str, frozenset[str]] = {
+    "sudo": frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D"}),
+    "env": frozenset({"-u", "-C", "-S"}),
+    "command": frozenset(),
+    "exec": frozenset({"-a"}),
+    "nohup": frozenset(),
+    "time": frozenset({"-f", "-o"}),
+    "nice": frozenset({"-n"}),
+}
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+#: Words before the service that may be an unlisted global option's value.
+_MAX_LEAD = 2
+#: Reserved words that open a compound command; the next word is the program.
+_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "{", "("})
+#: A shell option cluster that takes the command string (``-c``, ``-lc``, ``-ec``).
+_SHELL_C_RE = re.compile(r"-[a-zA-Z]*c[a-zA-Z]*")
+_ASSIGNMENT_RE = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*=")
+_MAX_NESTING = 2
+
+
+@dataclass(frozen=True)
+class Row:
+    """One catalog row: ``cli service verb...`` cannot be undone.
+
+    *verbs* are the command paths after the service, each a tuple of words; a
+    call matches when its next words equal one of them (or the first starts with
+    *verb_prefix*). Any *exclude_flags* present means no match; with
+    *require_flags* at least one must be present (``--flag``, ``--flag=value``
+    exact, ``--flag*=text`` contains, values case-insensitive).
+    """
+
+    id: str
+    cli: str
+    service: tuple[str, ...]
+    verbs: tuple[tuple[str, ...], ...]
+    verb_prefix: str
+    exclude_flags: tuple[str, ...]
+    require_flags: tuple[str, ...]
+    why: str
+    source: str
+
+
+@dataclass(frozen=True)
+class _Catalog:
+    rows: tuple[Row, ...]
+    #: ``(cli, folded service words)`` -> rows; service lengths per cli.
+    by_service: dict[tuple[str, tuple[str, ...]], tuple[Row, ...]]
+    service_lengths: dict[str, tuple[int, ...]]
+    prefilter: re.Pattern[str] | None
+
+
+def _fold(cli: str, word: str) -> str:
+    return word.lower() if cli in _CASE_INSENSITIVE else word
+
+
+def _strings(raw: Any) -> tuple[str, ...]:
+    return tuple(v for v in raw if isinstance(v, str) and v) if isinstance(raw, list) else ()
+
+
+def _row(raw: Any) -> Row | None:
+    if not isinstance(raw, dict):
+        return None
+    rid, cli, service = raw.get("id"), raw.get("cli"), raw.get("service") or ""
+    prefix = raw.get("verb_prefix") or ""
+    if not (isinstance(rid, str) and rid and isinstance(cli, str) and cli):
+        return None
+    if not isinstance(service, str) or not isinstance(prefix, str):
+        return None
+    cli = cli.lower()
+    verbs = tuple(tuple(_fold(cli, w) for w in v.split()) for v in _strings(raw.get("verbs")))
+    if not (verbs or prefix):
+        return None
+    return Row(
+        id=rid,
+        cli=cli,
+        service=tuple(_fold(cli, w) for w in service.split()),
+        verbs=verbs,
+        verb_prefix=_fold(cli, prefix),
+        exclude_flags=_strings(raw.get("exclude_flags")),
+        require_flags=_strings(raw.get("require_flags")),
+        why=str(raw.get("why") or ""),
+        source=str(raw.get("source") or ""),
+    )
+
+
+def _with_defaults(raw: Any, defaults: Any) -> Any:
+    """*raw* over its CLI's entry in the document's ``defaults``.
+
+    A default string may name ``{service}`` (the service words) or
+    ``{service_path}`` (the same words joined by ``/``); a field the row sets wins.
+    """
+    if not (isinstance(raw, dict) and isinstance(defaults, dict)):
+        return raw
+    base = defaults.get(str(raw.get("cli") or "").lower())
+    if not isinstance(base, dict):
+        return raw
+    raw_service = raw.get("service")
+    service = raw_service if isinstance(raw_service, str) else ""
+    filled = {
+        key: (
+            value.replace("{service_path}", service.replace(" ", "/")).replace("{service}", service)
+            if isinstance(value, str)
+            else value
+        )
+        for key, value in base.items()
+    }
+    return {**filled, **raw}
+
+
+def _build(document: Any) -> _Catalog:
+    raw_rows = document.get("rows") if isinstance(document, dict) else None
+    defaults = document.get("defaults") if isinstance(document, dict) else None
+    rows: list[Row] = []
+    for raw in raw_rows if isinstance(raw_rows, list) else []:
+        row = _row(_with_defaults(raw, defaults))
+        if row is None:
+            logger.warning("soft confirm: a catalog row is malformed and was skipped")
+        else:
+            rows.append(row)
+    by_service: dict[tuple[str, tuple[str, ...]], list[Row]] = {}
+    lengths: dict[str, set[int]] = {}
+    for row in rows:
+        by_service.setdefault((row.cli, row.service), []).append(row)
+        lengths.setdefault(row.cli, set()).add(len(row.service))
+    clis = sorted(lengths)
+    prefilter = (
+        re.compile(r"(?i)(?<![\w.-])(?:" + "|".join(map(re.escape, clis)) + r")(?![\w-])")
+        if clis
+        else None
+    )
+    return _Catalog(
+        tuple(rows),
+        {k: tuple(v) for k, v in by_service.items()},
+        {k: tuple(sorted(v)) for k, v in lengths.items()},
+        prefilter,
+    )
+
+
+@functools.lru_cache(maxsize=1)
+def catalog() -> _Catalog:
+    """The shipped catalog, read once; an unreadable file holds no row."""
+    try:
+        text = resources.files("kiro_crew.security").joinpath(_CATALOG_FILE).read_text("utf-8")
+        return _build(json.loads(text))
+    except (OSError, ValueError):
+        logger.warning("soft confirm: the catalog could not be read; no command is held")
+        return _build({})
+
+
+def reset_cache() -> None:
+    """Drop the catalog and match caches (tests swap the catalog)."""
+    catalog.cache_clear()
+    _cached_rows.cache_clear()
+
+
+#: ``env`` options whose value is the command line to run, split on blanks.
+_ENV_SPLIT = frozenset({"-S", "--split-string"})
+
+
+def _split_words(text: str) -> list[str]:
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def _dequote(raw: str) -> str:
+    try:
+        parts = shlex.split(raw)
+    except ValueError:
+        return raw
+    return parts[0] if len(parts) == 1 else raw
+
+
+def _program(words: list[str]) -> tuple[str, list[str]]:
+    """The program word and its arguments, past assignments and the named wrappers."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if _ASSIGNMENT_RE.match(word):
+            i += 1
+            continue
+        name = word.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
+        for suffix in (".exe", ".cmd", ".bat"):
+            name = name.removesuffix(suffix)
+        if word in _KEYWORDS:
+            i += 1
+            continue
+        takes_value = _WRAPPERS.get(name)
+        if takes_value is None:
+            return name, words[i + 1 :]
+        i += 1
+        while i < len(words) and (words[i].startswith("-") or _ASSIGNMENT_RE.match(words[i])):
+            if name == "env" and words[i] in _ENV_SPLIT and i + 1 < len(words):
+                # ``env -S 'cmd args'`` runs the split string as the command.
+                words = [*words[:i], *_split_words(words[i + 1]), *words[i + 2 :]]
+                break
+            i += 2 if words[i] in takes_value else 1
+    return "", []
+
+
+def _positional(cli: str, args: list[str]) -> tuple[list[str], list[bool]]:
+    """The non-option words after the program, stepping over a global option's value.
+
+    Beside each word: whether it came straight after an option this module does
+    not know, so it may be that option's value (:func:`_starts`).
+    """
+    words: list[str] = []
+    maybe_value: list[bool] = []
+    skip = after_unknown = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg.startswith("-"):
+            known = arg in _VALUE_FLAGS.get(cli, frozenset())
+            skip = "=" not in arg and known
+            after_unknown = "=" not in arg and not known
+            continue
+        else:
+            words.append(_fold(cli, arg))
+            maybe_value.append(after_unknown)
+        after_unknown = False
+    if words and words[0] in _RELEASE_TRACKS.get(cli, frozenset()):
+        words, maybe_value = words[1:], maybe_value[1:]
+    return words, maybe_value
+
+
+def _flag_present(spec: str, args: list[str]) -> bool:
+    flag, contains, value = spec, False, None
+    if "*=" in spec:
+        flag, value = spec.split("*=", 1)
+        contains = True
+    elif "=" in spec:
+        flag, value = spec.split("=", 1)
+    flag = flag.lower()
+    for at, arg in enumerate(args):
+        low = arg.lower()
+        got = None
+        if low == flag:
+            if value is None:
+                return True
+            got = args[at + 1] if at + 1 < len(args) else None
+        elif low.startswith(flag + "="):
+            if value is None:
+                return True
+            got = arg[len(flag) + 1 :]
+        if got is not None and value is not None:
+            have, want = got.lower(), value.lower()
+            if (want in have) if contains else (have == want):
+                return True
+    return False
+
+
+def _asks_help(cli: str, args: list[str], after_verb: list[str]) -> bool:
+    """``aws <service> <verb> help`` prints help: a bare ``help`` ends the call.
+
+    Only the AWS CLI reads a bare ``help`` there; ``gcloud`` and ``az`` take it as an
+    operand (a resource named ``help``), so it is never exempt for them.
+    """
+    if cli != "aws" or after_verb != ["help"] or args[-1:] != ["help"]:
+        return False
+    return not (len(args) >= 2 and args[-2].startswith("-"))  # not an option's value
+
+
+def _starts(cat: _Catalog, cli: str, maybe_value: list[bool]) -> list[tuple[int, int]]:
+    """``(lead, service size)`` pairs to try: the service may follow up to
+    :data:`_MAX_LEAD` words, each straight after an option this module does not
+    know, so possibly its value (``gcloud --access-token-file F compute ...``).
+    A word that follows no such option (``gcloud help compute ...``) is never
+    skipped."""
+    pairs = []
+    for size in cat.service_lengths.get(cli, ()):
+        for lead in range(0, _MAX_LEAD + 1):
+            if lead + size > len(maybe_value) or not all(maybe_value[:lead]):
+                break
+            pairs.append((lead, size))
+    return pairs
+
+
+def _row_for(cat: _Catalog, cli: str, args: list[str]) -> Row | None:
+    if any(word in _NEVER_RUNS for word in args):
+        return None
+    words, maybe_value = _positional(cli, args)
+    for lead, size in _starts(cat, cli, maybe_value):
+        for row in cat.by_service.get((cli, tuple(words[lead : lead + size])), ()):
+            after = words[lead + size :]
+            hit = next((v for v in row.verbs if tuple(after[: len(v)]) == v), None)
+            if hit is None and row.verb_prefix and after and after[0].startswith(row.verb_prefix):
+                hit = (after[0],)
+            if hit is None or _asks_help(cli, args, after[len(hit) :]):
+                continue
+            if any(_flag_present(spec, args) for spec in row.exclude_flags):
+                continue
+            if row.require_flags and not any(_flag_present(s, args) for s in row.require_flags):
+                continue
+            return row
+    return None
+
+
+def _shell_payload(args: list[str]) -> str | None:
+    """The ``-c`` payload of a shell's arguments (``-c``, ``-lc``, ``-ec`` ...), or None."""
+    for at, arg in enumerate(args):
+        if _SHELL_C_RE.fullmatch(arg):
+            return args[at + 1] if at + 1 < len(args) else None
+        if not arg.startswith("-"):
+            return None
+    return None
+
+
+def _match(command: str, depth: int) -> list[Row]:
+    from . import shell_commands
+    from .shell_normalizer_walk import _fold_line_continuations
+
+    cat = catalog()
+    rows: list[Row] = []
+    # A backslash-newline is folded where the shell folds it, and ``heredocs=True``
+    # reads on past a here-document, whose body stays data.
+    for cmd in shell_commands.read_commands(_fold_line_continuations(command), heredocs=True):
+        words = [_dequote(word.raw) for word in cmd.argv]
+        cli, args = _program(words)
+        if cli in _SHELLS:
+            payload = _shell_payload(args)
+            if payload is not None and depth < _MAX_NESTING:
+                rows.extend(_match(payload, depth + 1))
+            continue
+        row = _row_for(cat, cli, args) if cli else None
+        if row is not None:
+            rows.append(row)
+    return rows
+
+
+def matching_rows(command: str) -> tuple[Row, ...]:
+    """Every catalog row *command* runs, in order. Fails toward none on a read error.
+
+    Only a command up to :data:`_CACHED_COMMAND_LEN` characters is kept in the
+    cache, so the cache holds at most 512 entries of that size; a longer one is
+    read again on each call.
+    """
+    if len(command) > _CACHED_COMMAND_LEN:
+        return _read_rows(command)
+    return _cached_rows(command)
+
+
+#: The longest command :func:`matching_rows` keeps in its cache.
+_CACHED_COMMAND_LEN = 4096
+
+
+@functools.lru_cache(maxsize=512)
+def _cached_rows(command: str) -> tuple[Row, ...]:
+    return _read_rows(command)
+
+
+def _read_rows(command: str) -> tuple[Row, ...]:
+    cat = catalog()
+    if cat.prefilter is None or not cat.prefilter.search(command):
+        return ()
+    try:
+        return tuple(_match(command, 0))
+    except Exception:  # noqa: BLE001 -- a soft card, never a refusal: run as before
+        logger.warning("soft confirm: a command could not be read; it is not held")
+        return ()
+
+
+def matching_row(command: str) -> Row | None:
+    """The first catalog row *command* runs, or None."""
+    rows = matching_rows(command)
+    return rows[0] if rows else None
+
+
+@dataclass(frozen=True)
+class OffState:
+    """What the owner turned off: every row (:attr:`all_off`, less :attr:`on_ids`),
+    else the rows in :attr:`off_ids`."""
+
+    all_off: bool
+    off_ids: frozenset[str]
+    on_ids: frozenset[str]
+
+    def is_off(self, row_id: str) -> bool:
+        return row_id not in self.on_ids if self.all_off else row_id in self.off_ids
+
+
+def _ids(raw: Any) -> frozenset[str]:
+    return (
+        frozenset(i for i in raw if isinstance(i, str) and i)
+        if isinstance(raw, list)
+        else frozenset()
+    )
+
+
+def off_state() -> OffState:
+    """The owner's choices, from the keystone ``denied_commands.json``."""
+    from kiro_crew.hooks import _coerce_bool, load_denied_commands_state
+
+    state = load_denied_commands_state()
+    return OffState(
+        all_off=_coerce_bool(state.get(OFF_ALL_KEY, False), default=False),
+        off_ids=_ids(state.get(OFF_IDS_KEY)),
+        on_ids=_ids(state.get(ON_IDS_KEY)),
+    )
+
+
+def event_command(event: Any) -> str:
+    """The shell command *event* runs, or ``""`` for any other call.
+
+    An ACP event's own recovery (``AcpEvent.shell_command``) comes first: it also
+    rebuilds a structured ``use_aws`` call as the ``aws <service> <operation>``
+    line it runs, which has no ``command`` field to read.
+    """
+    if not getattr(event, "is_shell", False):
+        return ""
+    recovered = getattr(event, "shell_command", None)
+    if isinstance(recovered, str) and recovered:
+        return recovered
+    from kiro_crew.trust_patterns import extract_bash_command
+
+    tool_input = getattr(event, "tool_input", "")
+    return extract_bash_command(tool_input) if isinstance(tool_input, str) else ""
+
+
+def held_row(event: Any) -> Row | None:
+    """The first row *event* runs that the owner has not turned off, or None. Reads the keystone."""
+    command = event_command(event)
+    rows = matching_rows(command) if command else ()
+    if not rows:
+        return None
+    off = off_state()
+    return next((row for row in rows if not off.is_off(row.id)), None)
+
+
+def _may_match(event: Any) -> bool:
+    cat = catalog()
+    command = event_command(event)
+    return bool(command and cat.prefilter is not None and cat.prefilter.search(command))
+
+
+async def _held_row(event: Any) -> Row | None:
+    """:func:`held_row` off the event loop, the catalog's first load included."""
+    if not await asyncio.to_thread(_may_match, event):
+        return None
+    return await asyncio.to_thread(held_row, event)
+
+
+async def held(event: Any) -> str:
+    """:data:`TERM` when a person must confirm *event*, else ``""``. Reads off the loop."""
+    return TERM if await _held_row(event) is not None else ""
+
+
+async def card_mark(event: Any) -> dict[str, str]:
+    """The card fields naming the held row, so the card can offer Always allow."""
+    row = await _held_row(event)
+    return {"soft_confirm": row.id, "soft_confirm_why": row.why} if row is not None else {}
+
+
+async def audit_unattended(event: Any, *, session_key: str, agent: str, surface: str) -> None:
+    """Write the audit row for a matched call on a surface with nobody to ask; it still runs.
+
+    Once per call: a ladder and the approver it hands the call to may both audit,
+    so the event is marked after its row is written.
+    """
+    if getattr(event, _AUDITED_ATTR, False):
+        return
+    row = await _held_row(event)
+    if row is None:
+        return
+    try:
+        setattr(event, _AUDITED_ATTR, True)
+    except AttributeError:
+        pass
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_tool_invocation(
+            session_key=session_key,
+            agent=agent or "kirocrew",
+            tool_name=str(getattr(event, "title", "") or ""),
+            tool_kind=str(getattr(event, "tool_kind", "") or ""),
+            outcome=UNATTENDED_OUTCOME,
+            request_id=getattr(event, "request_id", "") or "",
+            metadata={"rule": row.id, "surface": surface},
+        )
+    except Exception:  # noqa: BLE001 -- the row is a record, the call runs as before
+        logger.warning("soft confirm: the unattended audit row was not written", exc_info=True)
+
+
+def person_drives(session_key: str) -> bool:
+    """Whether a person drives the dashboard chat *session_key* names.
+
+    A ``dashboard:`` key whose slot is an app's unattended worker
+    (``_ChatSlot.unattended``) is not driven by a person; any other key is not a
+    dashboard chat. Used by surfaces that decide for a sub-agent by its root.
+    """
+    if not session_key.startswith("dashboard:"):
+        return False
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
+    from kiro_crew.slack.handler import get_dashboard_state
+
+    state = get_dashboard_state()
+    get_slot = getattr(state, "get_slot", None)
+    slot = get_slot(dashboard_slot_key(session_key)) if callable(get_slot) else None
+    return slot is None or not getattr(slot, "unattended", False)

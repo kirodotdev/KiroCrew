@@ -241,6 +241,33 @@ def test_config_naming_a_deprecated_agent_spec(world):
     assert new in f["fix"]["steps"][0]
 
 
+def test_a_conductor_mode_agent_naming_a_deprecated_spec(world):
+    from kiro_crew.agent import DEPRECATED_AGENT_SPECS
+
+    old, new = next(iter(DEPRECATED_AGENT_SPECS.items()))
+    world["cfg"].agent.crew_mode_agent = old
+    f = _run(world)["deprecated_agent_spec"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"]["uses"] == [
+        {"holder": "agent.crew_mode_agent", "name": old, "replacement": new}
+    ]
+
+
+def test_a_conductor_mode_agent_is_read_as_a_template_beside_a_same_named_crew(world):
+    from kiro_crew.agent import DEPRECATED_AGENT_SPECS
+    from kiro_crew.config.sections import KiroCrewAgentConfig
+
+    old, new = next(iter(DEPRECATED_AGENT_SPECS.items()))
+    world["cfg"].agents = {old: KiroCrewAgentConfig(kiro_agent=new)}
+    world["cfg"].agent.crew_mode_agent = old
+    f = _run(world)["deprecated_agent_spec"]
+    assert [u["holder"] for u in f["evidence"]["uses"]] == ["agent.crew_mode_agent"]
+
+
+def test_the_shipped_conductor_mode_agent_is_not_a_deprecated_use(world):
+    assert _run(world)["deprecated_agent_spec"]["status"] == dp.OK
+
+
 def _write_crons(home: Path, jobs: list[dict[str, Any]]) -> None:
     (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
     (home / _CRONS_FILE).write_text(json.dumps({"jobs": jobs}))

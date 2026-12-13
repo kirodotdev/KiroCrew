@@ -4534,6 +4534,96 @@ active, with a 30-second subprocess timeout. This does not exempt dynamic
 projected MCP commands: those keep the sandbox chokepoint and the AST routing
 audit.
 
+### Irreversible cloud commands ask once (`security/soft_confirm.py`)
+
+A shell call that runs a cloud CLI command whose effect cannot be reversed is
+held for a person, not refused. It is the third source of `person_ask` (beside an
+organisation's `ask` on a KAS call and the AWS access tool), so every rung that
+approves without a person (operator grants, trusted patterns, Trust, Approve for
+me, native crew) steps aside and the call reaches the approval card. Decision:
+`docs/decisions/2026-12-12-irreversible-cloud-commands-ask-once-under-normal-and-trust-not-yolo.md`.
+
+- **Rows.** `security/soft_confirm_catalog.json` (schema 1): per row an `id`,
+  `cli`, `service` words, `verbs` (each a space-joined command path) or a
+  `verb_prefix`, `exclude_flags`, optional `require_flags`, a one-line `why` and a
+  `source` link. A top-level `defaults` entry per CLI supplies `exclude_flags`,
+  `why` and `source` (`{service}` and `{service_path}` filled from the row) to
+  every row that leaves them out. Its examples live in
+  `test/fixtures/soft_confirm_catalog_examples.json`, and `test_soft_confirm.py`
+  runs every one. No read verb (`describe`, `get`, `list`, `show`, `ls`) is ever a
+  row. The catalog never touches `denied_rules*.py`.
+- **Matching** reads the parsed command (`shell_commands.read_commands`), never the
+  raw text, so `echo`, `grep`, a commit message or a heredoc body that names a
+  command does not match. Leading `VAR=value` words and the wrappers `sudo`,
+  `env`, `command`, `exec`, `nohup`, `time`, `nice` are stepped over, and a
+  `bash -c` / `sh -c` payload (any option cluster holding `c`, such as `-lc`) is
+  read as commands of its own, a backslash-newline is folded where the shell folds
+  it, a reserved word that opens a compound command (`if`, `then`, `do`, `{`) is
+  stepped over, and the read goes on past a here-document, whose body stays data. After the program,
+  the catalog's own rule applies: global options (and the value of one that takes
+  a value) are skipped, the service may follow up to two words that each came
+  straight after an option the matcher does not know (possibly its value),
+  `env -S` / `--split-string` is read as the command it runs, a gcloud release track is skipped, aliyun compares
+  case-insensitively, and rows are a dict keyed by `(cli, service words)`. A regex
+  on the program word runs first; only a hit parses, off the event loop. A command
+  the reader cannot read is not held.
+- **Who asks.** A caller passes `soft_confirm=True` to `person_ask` only where a
+  person can answer and YOLO does not reach the chat: the dashboard turn
+  (`chat_turn/tool_approval.py`) on a turn a person drives (an app's unattended
+  slot or a monitor's self-wake runs it as before and is audited), Slack and channel cards, a messaging
+  `TurnDriver` with a decider whose surface passes its own YOLO check
+  (`soft_confirm_yolo`: Slack's `is_yolo_mode`, Telegram's grant, a channel's
+  process-wide grant; a monitor or background wake passes none and audits), and a relayed approval
+  from a source that is not a background one (`turn_approvals._interactive_approval`).
+  `llm_helpers._resolve_permission` never holds the call itself, so a cron's or
+  the task runner's grant answers it as before, and it writes the unattended audit
+  row whichever rung approves it (once per call: the event is marked). A `tool_permission.Policy` holds it
+  only with `soft_confirm=True`, which a sub-agent sets when its spawn tree started
+  from a dashboard chat a person drives (`soft_confirm.person_drives` on
+  `root_session_key`, else the parent key: a `dashboard:` key whose slot is not an
+  app's unattended worker), so its parent's Trust does not answer it either. The relay
+  (`turn_approvals._interactive_approval("subagent")`) uses the same scope,
+  resolving a `subagent:` parent to its root: a sub-agent under any other root
+  runs the call as before and is audited. Under YOLO the source is off, so no card is
+  drawn and `_no_auto_approve` stays as it was. A card already open when YOLO is
+  turned on stays open (the person-only mark).
+- **The card** (`permission_prompt.py`) carries `soft_confirm` (the row id) and
+  `soft_confirm_why` (the first matching row the owner has not turned off, so a
+  turned-off row earlier in the line does not hide a later one); its
+  standing-grant offers are stripped. A deny-rule override card carries no soft
+  fields and keeps its own actions. On the owner's own
+  chat (`deny_override.slot_is_owners` and `turn_is_owners`) it also carries
+  `soft_confirm_always`, and the dashboard offers Always allow, which sends the
+  Settings PATCH first and approves the call once only after it lands. A channel,
+  a remote crew window, a teammate or an app page answers with Allow once and
+  Reject.
+- **Unattended runs** (a headless sub-agent, a background relay source such as
+  cron or the task runner, a ladder with no attended responder, a KAS workflow
+  step) run the call as before and write one `tool_invocation` SEL row with
+  outcome `soft_confirm_unattended` and the row id (`soft_confirm.audit_unattended`).
+  A relayed dashboard card (a sub-agent's, through `request_approval`) carries
+  `soft_confirm` and `soft_confirm_why` on its coordinator record and draws the
+  high-risk line; Slack and channel cards hold the call but do not yet draw it.
+  Always allow is offered only on the owner's own dashboard chat. A harness that runs a shell call with no
+  permission request, script crons, SDK calls and other wrappers are not covered.
+- **Always allow state.** `soft_confirm_off_ids` in the keystone
+  `denied_commands.json`, read through `hooks.load_denied_commands_state`
+  (`soft_confirm.off_state`) and written by `GET`/`PATCH
+  /api/security/soft-confirm[/{id}]` (`dashboard/handlers/soft_confirm_rows.py`,
+  owner-only, through the deny routes' own writer). The deny routes ignore the key
+  and keep it as they found it. A read that fails asks again.
+- **Turn all off.** Settings' Turn all off (after a confirm step) sends `PATCH
+  /api/security/soft-confirm-all` `{"enabled": false}`, which sets the one flag
+  `soft_confirm_off_all`: every row is off except those in `soft_confirm_on_ids`,
+  which a row switch fills while the flag holds, so each switch stays editable.
+  Turn all on (`{"enabled": true}`) clears the flag and both id lists, so every
+  row asks again. Each change writes a `security.soft_confirm.all` audit line. The
+  catalog holds no pinned or governance rows, so the flag reaches every row and
+  nothing outside this catalog: the deny rules and the rm rows keep their own
+  state.
+  A hand edit of the key is a security change on the Settings pending card
+  (`loosening_provenance._SECURITY_KEYS`, `SecurityPanelConfigPending.tsx`).
+
 ### Denied Commands (`security/` + `hooks.py`)
 
 First-class `DeniedCommandRule` records in `BUILTIN_DENIED_RULES` (`security/`) block destructive and credential-exfiltrating operations. Each carries a stable `id`, a Python regex `pattern`, a `category`, a human `description`, and an optional agent-facing refusal `note`. They are enforced **only** at Kiro Crew's own `hooks.py` PreToolUse gate (`HookManager.on_tool_call` → the `deny-rules` row of `GATE_TIERS` → `PolicyAuthority.is_denied`), never by kiro-cli. They are no longer a raw `deniedCommands` array injected into a kiro agent JSON, so there is no `execute_bash`/`shell` tool-settings copy and no project-dir `agents/defaults.json` override for them. Built-ins are **default-ON but user-DISABLEABLE** from Settings → Security (see "Denied-command rules, opt-out state, and read-only auto-approve" below). Patterns for deployment-specific credential-vending CLIs are NOT in this catalog: a composed edition contributes those itself, either as an un-weakenable `SecurityOverlay` pattern or as a user-disableable rule through the `denied_rules` seam.

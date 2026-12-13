@@ -1539,8 +1539,11 @@ agent's own `learn_list` page (`GET /api/lessons` with internal auth and a sessi
 lists a keyed lesson, stamped by `cron_lessons._stamp_agent_page` after the page is built,
 since a page writes no line; and so does a pinned memory send that carries a lesson whole
 (`pinned_memory._send`, after a compaction or mid-turn), since the ranked block a receipt
-names leaves that lesson out. The prompt build, a `memory_recall` result, a `learn_list`
-page and a pinned memory send are the four ways a lesson reaches a model. A stamp is written only while
+names leaves that lesson out; and so does a lesson trigger's notice once it is delivered
+(`memory.lesson_triggers: enforce`, stamped by `pre_tool_gate._stamp_trigger_notice`
+after the steer went out), since a steer writes no line. The prompt build, a
+`memory_recall` result, a `learn_list` page, a pinned memory send and a trigger's notice
+each reach a model with a lesson. A stamp is written only while
 `memory.dream` is `propose`, at most once per store every 600 s per process
 (`UNRECEIPTED_EVERY_SECS`; a build while Dreaming is off does not use up that window), and never fails the build; the built prompt is the same
 either way. Dreaming's `retire_unused` reads it (`unreceipted_at`).

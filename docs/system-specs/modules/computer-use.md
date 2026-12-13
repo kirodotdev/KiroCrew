@@ -364,8 +364,9 @@ method whose default answers `None`, which the chokepoint asks of every backend 
 every tool but `computer_end_turn`, after the keystone enable and before the app is
 resolved; it never raises, and any other answer is the whole refusal, returned as
 final model prose, so a session with no desktop is refused by the backend that
-knows it rather than by a platform test elsewhere. Only the native Windows driver
-answers it (see [The Windows driver](#the-windows-driver)). The native Linux driver
+knows it rather than by a platform test elsewhere. The native Windows driver
+answers it (see [The Windows driver](#the-windows-driver)), and so does the native
+macOS driver (see [The macOS desktop session](#the-macos-desktop-session)). The native Linux driver
 and the upstream driver keep the default and refuse a session they cannot drive
 inside each of their own calls, before they list a window (see
 [The native Linux driver](#the-native-linux-driver)).
@@ -939,7 +940,8 @@ order still matters:
 2. **The keystone primary enable** — `enable_state.is_enabled()`; the same read also
    supplies the operator's target lists. Then the backend's `session_refusal()`,
    for every tool but `computer_end_turn`, so a session the native Windows driver
-   finds no desktop in refuses before a window is listed. The native Linux driver
+   finds no desktop in, or a macOS process the window server gives no session,
+   refuses before a window is listed. The native Linux driver
    and the upstream driver keep the default and refuse a session they cannot drive
    inside their own calls (see
    [the backend seam](#the-backend-seam-and-the-shipped-fake)).
@@ -1678,7 +1680,9 @@ a Zoom annotation overlay: every public method refused or silently did nothing.
   reviewable against Apple's documentation. Their one private-but-stable lookup,
   `_AXUIElementGetWindow`, is an optional row of `_OPTIONAL_FN_SPECS` in
   `macos_ffi_bind.py` with a documented fallback, and `macos_ffi_ax.py` reads the
-  bound function through that file's `ax_get_window_function()`.
+  bound function through that file's `ax_get_window_function()`. Their one private
+  dictionary key, the session dictionary's `CGSSessionScreenIsLocked`, is held and
+  read in `macos_ffi_window.py` alone, and its absence reads as unlocked.
   `test_computer_use_skylight.py` pins each private symbol to its one file. It reads
   the code of every module in the computer-use package. Comments, docstrings and
   `if TYPE_CHECKING:` blocks are skipped, because they never run. A second file fails
@@ -3028,6 +3032,78 @@ Every unimplemented path **refuses rather than raises**, mirroring how
 missing so a user learns something and a maintainer finds the next step. When
 `supported` is false the Settings panel renders the reason and no toggle.
 
+### The macOS desktop session
+
+`computer_use/session_macos.py` owns the macOS session facts; it has no ctypes and
+reads through `macos_ffi`. Two inputs, both read fresh on every call:
+
+- **The owner of `/dev/console`** (`console_owner()`, `-1` when it cannot be read).
+  `root` owns it at the login window, another uid owns it while another user is at
+  the Mac (fast user switching), and this process's uid owns it when its user is.
+- **Whether CoreGraphics gives this process a GUI session dictionary**
+  (`macos_ffi.session_dictionary_present()`). `CGSessionCopyCurrentDictionary` returns
+  NULL for a caller outside a Quartz GUI session (`CGSession.h`): a gateway started
+  over SSH sees no window and reaches none. It is an optional row of
+  `macos_ffi_bind._OPTIONAL_FN_SPECS`, read through `cg_session_dictionary_function()`;
+  the dictionary is released at once. A macOS without the symbol, frameworks that
+  will not load, or a read that raises all read as unknown, and unknown refuses
+  nothing. A process inside a GUI session still gets its dictionary while its user is
+  switched out (`CGSession.h` gives it `kCGSessionOnConsoleKey`, whether the session
+  is on the console), so a NULL one is a process outside every GUI session, which
+  switching users does not change. Measured on macOS 26.7.3: a shell at the desktop
+  and a launchd job in the `user/<uid>` domain both get a dictionary; fast user
+  switching is not measured here.
+
+The answers are a closed set of cause codes, `nobody_signed_in`,
+`other_user_at_console` and `outside_window_server`, each with one sentence in
+`CAUSE_TEXT`; none names Settings, and the `outside_window_server` sentence names both
+fixes (start Kiro Crew from Terminal at the Mac's desktop, or run `kirocrew service
+install` again while signed in at the Mac, for the login service). Two readers:
+
+- **Setup**, through `desktop_session.detect_macos`, which delegates: either
+  input refuses (`refusal_cause`), so the console rule that keeps fast user switching
+  out of `ready` is kept and a process outside the window server is `KIND_NONE` too.
+  Nobody signed in comes first, then a window server that answers no session, then
+  another user at the console; setup reads `temporarily_unavailable` /
+  `no_desktop_session` with the cause's sentence. It reads the session of the process
+  that asks, so `kirocrew computer setup` answers for its own shell (its usage text
+  says so).
+- **The dispatch chokepoint**, through `MacOSBackend.session_refusal()`
+  (`REFUSAL_UNSUPPORTED` with the cause's sentence). It refuses only when the window
+  server answers no session (`dispatch_cause`): with no session nothing lists, walks,
+  captures or sends. The cause is then `outside_window_server` unless nobody is signed
+  in: another user at the console is not what keeps this process out, so switching
+  back would not help. Another user at the console with a session still answered
+  refuses no verb, because what a verb does then has not been measured. `kirocrew
+  computer call` over SSH refuses the same way, because it dispatches in its own
+  process.
+
+`status()` and `kirocrew computer doctor` are unchanged: they report whether the
+frameworks load. Pinned by `test_computer_use_session_macos.py` (both facts, both
+readers, through the dispatcher) and the setup cases in `test_computer_use_setup.py`.
+
+**The screen lock** is a third fact, and it explains an empty read rather than
+refusing anything. While the Mac's screen is locked, macOS is reported to show an
+accessibility client no app's windows, so `AXWindows` reads empty for every app, and
+from macOS 14 the screen saver and display sleep are reported to lock the session too,
+even with no password set (both observations are credited in `NOTICE`; a locked run is
+still to be measured here).
+`macos_ffi.session_screen_locked()` reads `CGSSessionScreenIsLocked` from
+the same session dictionary on every call, as a CFBoolean or a CFNumber: true or
+nonzero is locked, false, zero or an absent key is unlocked, and no dictionary or a
+value of another type is unknown. The key is not in Apple's public headers, so
+`test_computer_use_skylight.py` pins it to `macos_ffi_window.py` like a private symbol.
+`session_macos.screen_locked()` counts only a definite yes and never raises. Its one
+reader is `snapshot_macos.build_snapshot`: when the window read comes back empty and
+the screen is locked, the error keeps the raw AX code, names the lock
+(`SCREEN_LOCKED_TEXT`) and drops the Electron launch hint, which would send the agent
+after a cause that is not there. A walk that finds a window never reads the lock, and
+an unknown read keeps today's message. No verb refuses while the screen is locked: a
+refusal waits for a base run that shows a verb's input lost or misdirected there.
+Measured on macOS 26.7.3 unlocked: a dictionary without the key, read as unlocked.
+Pinned by `test_computer_use_screen_lock_macos.py` (each stored shape, the release,
+the fresh read, the message both ways, no read when a window is found).
+
 ### The upstream driver
 
 `computer_use/driver_runtime/` runs the open-source `cua-driver` (MIT, Cua AI, Inc.)
@@ -3528,7 +3604,7 @@ incidental. Each was measured on Windows 11:
   is a cross-process round trip PER element, exactly the cost the cached walk exists
   to avoid, while these ride along in the walk that already happened. The names are
   `perform_action`'s own (`press`, `toggle`, …), never UIA's pattern names, and
-  `WINDOWS_SUPPORTED_ACTIONS` in `types.py` is the single tuple both ends read — a
+  `WINDOWS_SUPPORTED_ACTIONS` (`types_tools.py`) is the single tuple both ends read: a
   name published but not served is a refusal the model was invited to trigger.
   Verified against `GetCurrentPattern` on real controls: a `Button` reported Invoke, a
   `CheckBox` Invoke + Toggle, a `ListItem` Invoke + SelectionItem. An element whose
@@ -5008,7 +5084,10 @@ a device-management idle time. On Windows `ES_DISPLAY_REQUIRED` holds off a
 password-protected screen saver too, although the `SetThreadExecutionState`
 reference says the call does not stop the screen saver; whether the "Interactive
 logon: Machine inactivity limit" policy's own lock still fires is not established.
-On Linux it is up to the desktop environment.
+On Linux it is up to the desktop environment. `dashboard.prevent_sleep` and
+`dashboard.tailscale.keep_awake` hold only the system awake, not the display, so
+neither keeps the macOS lock away. When the Mac does lock, a window read says so
+([The macOS desktop session](#the-macos-desktop-session)).
 
 The hold cannot outlive its run:
 
@@ -5045,7 +5124,9 @@ runner's display.
 
 | File | Purpose |
 |---|---|
-| `computer_use/types.py` | Every constant + frozen dataclass; dependency-free and platform-free |
+| `computer_use/types.py` | The import path for every constant + frozen dataclass, re-exporting the two owners below; dependency-free and platform-free |
+| `computer_use/types_tools.py` | The tool names and their read and mutate classes, and the vocabulary and bounds of a call's arguments: click methods, Windows named actions, mouse buttons, coordinate and click-count bounds, drag shapes and steps, tree budgets and length caps, scroll directions and pages |
+| `computer_use/types_cursor_motion.py` | The cosmetic cursor's path, settle-spring and sampling numbers `cursor_motion` reads |
 | `computer_use/keymap.py` | The platform-free spec grammar (`parse_spec()` → `KeySpec`, `KEY_ALIASES` / `MODIFIER_ALIASES` and their canonicalizers, `shifted_glyph()` for a live-layout driver) over macOS's Carbon keycodes + CG flag masks (`parse_key()`) |
 | `computer_use/policy.py` | The one retained app refusal (Kiro Crew's own window) + the operator's allow/deny lists, secure-target + text refusals, the click-target/method/button refusals + `resolve_click_method`, `redact_result` |
 | `computer_use/render.py` | Tree/app-list rendering, `fingerprint`, secure placeholder |
@@ -5079,7 +5160,7 @@ runner's display.
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -a` (pinned absolute) with no document and no arguments |
 | `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, and the detached spawn |
 | `computer_use/desktop_env.py` | The environment a launched desktop app may inherit (`desktop_env`): display, session bus, locale, accessibility switches and the GTK renderer, by an allowlist |
-| `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the Linux session's kind from the environment (`env_facts`), the macOS console and Windows Session 0 checks, and `detect`, which asks the driver in use for its Linux claim |
+| `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the Linux session's kind from the environment (`env_facts`), the macOS session through `session_macos` and the Windows Session 0 check, and `detect`, which asks the driver in use for its Linux claim |
 | `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: native`. The import path and patch surface (a `_facade_mirror` facade over the five owners below) and the one class body, which binds the owners' members by name and keeps the session and AT-SPI client plumbing, `status`, `probe_permissions`, `snapshot`, `window_bounds` and `close` |
 | `computer_use/linux_driver_texts.py` | Every result, refusal and note text of the Linux driver, and how a failure is worded without its message (`failure_text`, `_named`) |
 | `computer_use/linux_driver_apps.py` | Listing, resolving and launching apps, the launched window matched on a root-owned program file (`exe_is_trusted`), the bounded wait for its tree, and the dispatch and launch deadlines |
@@ -5108,10 +5189,11 @@ runner's display.
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
 | `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), and key/scroll/mouse event synthesis |
-| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` and `ax_get_window_function()` (the only home of an optional private-but-stable lookup, `_AXUIElementGetWindow`), the cached framework handles, type ids and private event source |
+| `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` (the only home of an optional private-but-stable lookup, `_AXUIElementGetWindow`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
 | `computer_use/macos_ffi_ax.py` | Accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`) and the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`) |
-| `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), `executable_path`, in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
+| `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
+| `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
 | `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`), and the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`). Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
 | `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode + `0o700` persistence + ring trim |

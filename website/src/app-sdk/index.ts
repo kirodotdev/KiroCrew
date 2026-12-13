@@ -751,6 +751,7 @@ export type { AppWebOriginReason, AppWebOriginStatus } from './webOrigin'
 export { APP_SDK_LEVEL } from './sdkLevel'
 // Keep the routed page running, hidden, while the app is busy (level 16).
 export { useKeepAlive } from './keepAlive'
+export { useDraftReport } from './draftReport'
 export type { KeepAliveStatus } from './keepAlive'
 
 export { useClaimChatLinks } from './chatLinkClaims'

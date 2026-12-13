@@ -479,17 +479,6 @@ class KiroCrewAgentConfig:
             "The model and worker_model pins are judged against this harness.",
         ),
     )
-    dynamic_capabilities: bool = field(
-        default=False,
-        metadata=_meta(
-            "Dynamic capabilities",
-            "Preview, per Bot: this Bot can find "
-            "new skills or tools for its worker and ask for them on a card in its "
-            "chat. Off (the default): only you add them, in this Bot's "
-            "advanced settings, and it tells you when its worker lacks one. "
-            "Read per request, so a change reaches the Bot's next session.",
-        ),
-    )
     worker_conducts: bool = field(
         default=False,
         metadata=_meta(

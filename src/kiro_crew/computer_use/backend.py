@@ -323,9 +323,10 @@ class ComputerUseBackend(abc.ABC):
         resolved, so a refusal here comes before any window list, tree walk, capture
         or input. It must never raise. A non-``None`` answer is the whole refusal,
         returned to the model as final prose, so it names no desktop content. The
-        default is no refusal. The native Windows driver answers it; the native Linux
-        driver and the upstream driver keep the default and refuse a session they
-        cannot drive inside each of their own calls, before they list a window.
+        default is no refusal. The native Windows and macOS drivers answer it; the
+        native Linux driver and the upstream driver keep the default and refuse a
+        session they cannot drive inside each of their own calls, before they list a
+        window.
         """
         return None
 

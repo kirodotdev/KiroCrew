@@ -59,6 +59,13 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Owner dashboard only (handlers/soft_confirm_rows.py). The write turns one
+    # soft-confirm row on or off in the keystone denied_commands.json.
+    ("GET", "/api/security/soft-confirm"): RouteAccess("security.soft_confirm.list", UNSTABLE),
+    ("PATCH", "/api/security/soft-confirm/{id}"): RouteAccess(
+        "security.soft_confirm.toggle", UNSTABLE
+    ),
+    ("PATCH", "/api/security/soft-confirm-all"): RouteAccess("security.soft_confirm.all", UNSTABLE),
     # A pod's own gateway process on this gateway's unix socket, while the
     # pod_host_sign_in preview is on (handlers/pod_host_sign_in.py).
     ("POST", "/api/pods/host-sign-in/token"): RouteAccess("pods.host_sign_in.token", PREVIEW),

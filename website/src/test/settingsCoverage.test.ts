@@ -381,6 +381,12 @@ const WAIVED_BARE_CONTROLS: Record<string, { counts: BareCounts; reason: string 
       'Inputs are the rule search filter, the add-custom-deny form, and the ' +
       'edit-custom-deny dialog\'s pattern + note fields (manual: security.your-custom-denies)',
   },
+  'SecurityPanelSoftConfirm.tsx': {
+    counts: { Toggle: 1, Input: 1 },
+    reason:
+      'one switch per catalog row, a data-driven list (the section title is the indexed anchor), ' +
+      'and the Input is the row filter',
+  },
   'SecurityPanelTailnet.tsx': {
     counts: { Toggle: 1 },
     reason: 'the tailnet-name trust switch (manual: security.trust-this-machine-s-tailnet-name)',

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 from pathlib import Path
@@ -55,6 +56,17 @@ def _status(**kw: Any) -> dict[str, Any]:
 
 def _steps(doc: dict) -> dict[str, str]:
     return {s["id"]: s["status"] for s in doc["steps"]}
+
+
+@pytest.fixture(name="in_a_window_server")
+def in_a_window_server_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window server gives this process a session, whatever host runs the test.
+
+    The module is resolved here rather than imported at the top, so a tree without it
+    fails only the tests that ask for this fixture.
+    """
+    session_macos = importlib.import_module("kiro_crew.computer_use.session_macos")
+    monkeypatch.setattr(session_macos, "window_server_session", lambda: True)
 
 
 class TestEveryState:
@@ -457,8 +469,9 @@ class TestNativeWindowsClaimsItsOwnLimits:
             assert doc["limitations"] == [_UPSTREAM_WINDOWS_LINE]
 
     @pytest.mark.parametrize("choice", ["auto", "native"])
+    @pytest.mark.usefixtures("in_a_window_server")
     def test_native_macos_is_unchanged(self, monkeypatch: pytest.MonkeyPatch, choice: str) -> None:
-        monkeypatch.setattr(desktop_session.os, "getuid", lambda: 501, raising=False)
+        monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)
         session = desktop_session.detect_macos(console_uid=501)
         doc = _status(platform=PLATFORM_MACOS, choice=choice, session=session)
         assert doc["state"] == setup.READY
@@ -471,12 +484,13 @@ class TestMacSession:
     def test_root_owned_console_is_the_login_window_even_for_root(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(desktop_session.os, "getuid", lambda: 0, raising=False)
+        monkeypatch.setattr(os, "getuid", lambda: 0, raising=False)
         info = desktop_session.detect_macos(console_uid=0)
         assert not info.supported and info.kind == desktop_session.KIND_NONE
 
+    @pytest.mark.usefixtures("in_a_window_server")
     def test_own_console_is_an_aqua_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(desktop_session.os, "getuid", lambda: 501, raising=False)
+        monkeypatch.setattr(os, "getuid", lambda: 501, raising=False)
         assert desktop_session.detect_macos(console_uid=501).kind == desktop_session.KIND_AQUA
         assert not desktop_session.detect_macos(console_uid=502).supported
 

@@ -8,8 +8,8 @@ the other half -- managing the shared templates themselves:
 * ``GET /api/agents/templates`` -- every installed global template with the two
   things a management page needs beside the spec's own fields: whether it can be
   edited here (``read_only`` names why not), and what still points at it
-  (``used_by``: crews, the default agent, schedules, chat folders, webhooks,
-  private copies). Beside it, ``unlisted`` names each spec file the roster
+  (``used_by``: crews, the default agent, the conductor-mode agent, schedules,
+  chat folders, webhooks, private copies). Beside it, ``unlisted`` names each spec file the roster
   cannot show although it still takes its name (``agent_templates_unlisted``).
 * ``POST /api/agents/templates`` -- create a template, blank or as a copy of an
   installed one. Nothing is enrolled as a crewmate.
@@ -33,10 +33,11 @@ What is NOT editable here, and why each is a rule rather than a gap:
 What the reference guard counts, and the one holder it deliberately does not:
 
 * it counts every CONFIGURATION that names a template -- a crew binding, the
-  default agent, a schedule's ``agent_id``, a chat folder's ``default_agent``, a
-  webhook token's ``agent``, a private copy's ``forked_from`` -- because each
-  silently redirects FUTURE work (a new session, the next cron fire, the next
-  webhook call) onto whatever the missing name falls back to;
+  default agent, the conductor-mode agent (``agent.crew_mode_agent``), a
+  schedule's ``agent_id``, a chat folder's ``default_agent``, a webhook token's
+  ``agent``, a private copy's ``forked_from`` -- because each silently
+  redirects FUTURE work (a new session, the next cron fire, the next webhook
+  call) onto whatever the missing name falls back to;
 * it does NOT count an open chat slot that picked the template (``agent_kind:
   "template"``). A slot is a conversation the user has on screen, not a
   configuration that outlives it: its header names the template, and a delete
@@ -214,7 +215,7 @@ def template_references(
     """Everything that still resolves one of *aliases* (a template's name and stem).
 
     Each row is ``{"kind", "id", "label"}``, ``kind`` one of ``crew``, ``default``,
-    ``schedule``, ``folder``, ``webhook``, ``private_copy``. The list doubles as
+    ``conductor``, ``schedule``, ``folder``, ``webhook``, ``private_copy``. The list doubles as
     the delete guard's evidence and the roster's ``used_by``. A chat folder
     counts because its ``default_agent`` is what every new session filed there
     starts on; a template deleted underneath it would fall through to the
@@ -231,6 +232,12 @@ def template_references(
     # matching the alias here would call a same-named template "the default".
     if cfg.agent.default_agent in aliases:
         refs.append({"kind": "default", "id": "default", "label": "default agent"})
+    # ``agent.crew_mode_agent`` is the template every chat switches to when
+    # conductor mode is turned on. The crew-mode migration checks that name
+    # only when the setting changes, so nothing would notice the template
+    # going away underneath it.
+    if cfg.agent.crew_mode_agent.strip() in aliases:
+        refs.append({"kind": "conductor", "id": "crew_mode_agent", "label": "conductor mode"})
     seen_jobs: set[str] = set()
     for job_id, job_name, agent_id in crons:
         # One row per job, however many of its sequence entries name the template.
@@ -941,7 +948,8 @@ async def api_agent_template_delete(request: web.Request) -> web.Response:
 
     Refused with ``409 template_read_only`` for a package, runtime, markdown or
     private-copy spec, and with ``409 template_referenced`` (carrying the list)
-    while a crew, the default agent, a schedule, a chat folder, a webhook or a
+    while a crew, the default agent, the conductor-mode agent
+    (``agent.crew_mode_agent``), a schedule, a chat folder, a webhook or a
     private copy still names it: deleting underneath them would leave sessions
     that cannot start, or that silently start on the default agent. For a file
     whose declared name another file also declares and still holds once this

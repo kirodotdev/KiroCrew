@@ -450,10 +450,11 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
 
 # Symbols that are bound if present and simply absent otherwise. Same
 # ``argtypes``-mandatory discipline; the only difference is that a missing symbol
-# is not a failure. A private-but-stable lookup lives only here: its row, and the
-# accessor its caller reads the bound function through (:func:`ax_get_window_function`).
+# is not a failure. Each row's caller reads the bound function through an accessor
+# in this file and has a documented answer for its absence. A private-but-stable
+# lookup lives only here: its row, and its accessor (:func:`ax_get_window_function`).
 # ``test_computer_use_skylight.py`` pins each private symbol, and each name here that
-# holds one, to this file.
+# holds one, to this file, and lists the public rows by name.
 #
 # ``_AXUIElementGetWindow`` is the only way to learn which CoreGraphics window an
 # ``AXUIElement`` corresponds to, and correlating the two is a correctness
@@ -467,8 +468,14 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
 # that removes it degrades to the title/AXMain fallback in ``snapshot_macos``
 # rather than breaking the feature.
 _SYM_AX_GET_WINDOW = "_AXUIElementGetWindow"
+# ``CGSessionCopyCurrentDictionary`` is public, and NULL when the caller is outside a
+# Quartz GUI session (``CGSession.h``): the one read that tells a process started over
+# SSH from one at the Mac's desktop. Optional so a macOS without it reads the session
+# as unknown (``session_macos``) instead of disabling the whole driver.
+_SYM_CG_SESSION_DICTIONARY = "CGSessionCopyCurrentDictionary"
 _OPTIONAL_FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_AX, _SYM_AX_GET_WINDOW, c_int32, [c_void_p, POINTER(c_uint32)]),
+    (LIB_CG, _SYM_CG_SESSION_DICTIONARY, c_void_p, []),
 )
 
 
@@ -643,6 +650,11 @@ def ax_get_window_function() -> Any:
     symbol makes the caller match windows by title and ``AXMain`` instead.
     """
     return getattr(_frameworks().ax, _SYM_AX_GET_WINDOW, None)
+
+
+def cg_session_dictionary_function() -> Any:
+    """``CGSessionCopyCurrentDictionary`` as the bind pass declared it, or ``None`` without it."""
+    return getattr(_frameworks().cg, _SYM_CG_SESSION_DICTIONARY, None)
 
 
 def type_ids() -> TypeIds:
