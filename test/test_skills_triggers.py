@@ -322,6 +322,25 @@ class TestTriggerMatching:
         # Negative trigger fires — "search" and "examples" both present
         assert "code-search" not in loader.get_triggered_skills("search for code examples")
 
+    def test_a_korean_particle_does_not_hide_a_latin_trigger_word(self, tmp_path, monkeypatch):
+        """``Redis를`` holds the word ``redis``, for a positive and a ``!`` negative."""
+        from unittest.mock import MagicMock
+
+        skills_dir = tmp_path / "skills"
+        _create_skill(
+            skills_dir,
+            "redis-ops",
+            "---\nname: redis-ops\ndescription: Restart Redis\ntriggers: redis, !staging\n---\n",
+        )
+        cfg = KiroCrewConfig(skills=SkillsConfig(max_triggered=3))
+        loader = _settled(SkillsLoader(skills_path=skills_dir, install_builtins=False, config=cfg))
+
+        monkeypatch.setattr("kiro_crew.skills.sel", lambda: MagicMock())
+
+        # "restart Redis", then "restart Redis on staging".
+        assert loader.get_triggered_skills("Redis를 재시작해줘") == ["redis-ops"]
+        assert loader.get_triggered_skills("staging에서 Redis 재시작해줘") == []
+
     def test_max_triggered_limit(self, tmp_path, monkeypatch):
         from unittest.mock import MagicMock
 

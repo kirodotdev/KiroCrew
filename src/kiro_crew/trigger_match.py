@@ -23,6 +23,13 @@ Grammar, from the skills loader that established it:
   another script's letters start, so ``review`` is a word of "帮我review一下".
   A trigger word that joins scripts, like ``Q3报告``, still counts once, and is
   present when each of its runs is.
+* Korean puts spaces between its words, but writes a particle straight onto the
+  word before it, a Latin name included (``Redis를``, ``PR을``). A run of Hangul,
+  with the digits written in it (``3월``, ``제3회``), is therefore a word of its
+  own, so ``redis`` is a word of "Redis를 재시작해줘", and a Korean word still
+  matches whole, as an English word does. A number written onto a particle is
+  one word with it too (``3에서``): a particle cannot be told from a counter
+  such as ``월``.
 * Matching ignores case. A positive phrase prefixed with ``=`` is the one
   exception: its words must appear exactly as written, so ``=Word`` fires on
   "open it in Word" but not on "reply with the word pong". It is for a name
@@ -59,12 +66,18 @@ _UNSPACED = (
 )
 _UNSPACED_RE = re.compile(f"[{_UNSPACED}]")
 
+#: Hangul: jamo, compatibility and halfwidth jamo, and syllables. Korean spaces
+#: its words, so these are not :data:`_UNSPACED`, but a run of them ends a word of
+#: another script.
+_HANGUL = "\u1100-\u11ff\u3131-\u318e\ua960-\ua97c\uac00-\ud7a3\ud7b0-\ud7fb\uffa0-\uffdc"
+
 #: Compiled once. Both consumers call this per trigger PHRASE inside a
 #: per-message loop over every visible skill, so the pattern cache lookup an
 #: uncompiled ``re.findall`` pays is measurable there rather than theoretical.
-#: A word is a run of unspaced-script characters or a run of other word
-#: characters; outside those scripts this is exactly ``\w+``.
-_WORD_RE = re.compile(f"[{_UNSPACED}]+|[^\\W{_UNSPACED}]+")
+#: A word is a run of unspaced-script characters, a run of Hangul with the digits
+#: inside it, or a run of other word characters; outside those scripts this is
+#: exactly ``\w+``.
+_WORD_RE = re.compile(f"[{_UNSPACED}]+|\\d*[{_HANGUL}][\\d{_HANGUL}]*|[^\\W{_UNSPACED}{_HANGUL}]+")
 
 #: A phrase word may span scripts; it counts once, present when each :data:`_WORD_RE` run is.
 _PHRASE_WORD_RE = re.compile(f"[\\w{_UNSPACED}]+")

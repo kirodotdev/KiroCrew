@@ -256,6 +256,16 @@ class TestRouteCrew:
         assert [m["crew"] for m in out["matches"]] == ["email crew"]
         assert out["matches"][0]["memory_store"] == crew_config.agents["email crew"].memory_store
 
+    def test_a_korean_particle_does_not_hide_a_crews_latin_trigger(self, crew_config, monkeypatch):
+        from kiro_crew import mcp_core
+
+        crew_config.agents["coding crew"].triggers = "redis, kubernetes"
+        monkeypatch.setattr(mcp_core.KiroCrewConfig, "load", lambda: crew_config)
+
+        # "restart Redis": the object particle is written onto the name.
+        out = json.loads(mcp_core._do_route_crew("Redis를 재시작해줘"))
+        assert [m["crew"] for m in out["matches"]] == ["coding crew"]
+
     def test_no_match_reports_the_default_and_no_crew(self, crew_config):
         from kiro_crew import mcp_core
 
