@@ -20,7 +20,7 @@ import { uiLocation } from '../uiLocations/uiLocation'
 import { activeElementIsEditable } from '../utils/editableTarget'
 import { slotTrustIsScoped } from '../utils/slotApprovalMode'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
-import { useYoloAcknowledgement, YoloConfirmationText } from './yoloConfirmation'
+import { useYoloAcknowledgement, YoloConfirmationText, YoloUnlockedDenyRulesNote } from './yoloConfirmation'
 import TrustDefaultTip from './TrustDefaultTip'
 import { recordManualTrustPick } from './trustDefaultTipRecord'
 /** Single source of truth for approval-mode presentation.
@@ -119,6 +119,7 @@ function ModeRow({ segment, selected, blocked, onSelect }: {
   const description = (
     <>
       {t.desc}
+      {segment.key === 'yolo' && <>{' '}<YoloUnlockedDenyRulesNote className="mt-1" /></>}
       {segment.key === 'approve_for_me' && (
         <ul className="mt-1 list-disc space-y-0.5 pl-4">
           {approveForMeDetails().map(line => <li key={line}>{' '}{line}</li>)}

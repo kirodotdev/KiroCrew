@@ -2388,6 +2388,7 @@
       "chat_mode_hint": "채팅 모드",
       "trust_scope_tooltip": "이 채팅은 앱 권한으로 신뢰됩니다. 권한은 스스로 만료됩니다. 지금 끝내려면 이 메뉴에서 표준을 선택하세요. 앱에서 끄기 전까지 앱이 다시 권한을 줄 수 있습니다.",
       "yolo_desc": "설정한 시간 동안 이 Crew의 모든 채팅이 묻지 않고 명령을 실행하고 파일을 편집할 수 있습니다. 도구나 안전 규칙에 허락이 필요하면 여전히 직접 답해야 합니다.",
+      "yolo_unlocked_deny_rules": "대시보드에서 직접 진행하는 채팅에서는 YOLO가 잠기지 않은 차단 규칙도 통과시킵니다. 안전 기본 규칙, 자격 증명 및 자기 보호 규칙, 조직이 고정한 규칙은 여전히 거부합니다.",
       "yolo_expiration_timed": "{{duration}} 후 자동으로 꺼지고 다시 물어봅니다.",
       "yolo_expiration_until_shutdown": "{{productName}}을(를) 중지할 때까지 켜져 있습니다 — 시간 만료가 없습니다. 재시작해도 유지됩니다.",
       "yolo_label": "YOLO",
@@ -17772,6 +17773,7 @@
           "unknown_registry": "이 레지스트리는 앱에서 제거되어 신뢰할 수 없습니다."
         },
         "rules_read_the_command_line_not_the_program_body": "이 규칙은 명령줄만 읽고, 그것이 실행하는 프로그램은 읽지 않습니다. 동작을 차단하는 것은 OS 수준 샌드박스입니다.",
+        "yolo_skips_unlocked_deny_rules": "YOLO에서는 잠기지 않은 규칙(켜 둔 기본 제공 규칙과 직접 추가한 규칙)이 직접 진행하는 채팅에서 카드 없이 허용됩니다. 잠긴 규칙, 자격 증명 및 자기 보호 규칙, 하위 에이전트의 호출은 여전히 거부됩니다.",
         "turn_off_every_rule": "기본 제공 금지 명령 규칙을 한 번에 모두 끕니다. 민감한 경로, IMDS, git-publish 제어는 켜진 채로 남습니다.",
         "turn_off_every_rule_governance_locked": "조직 정책이 고정한 규칙을 제외하고 기본 제공 금지 명령 규칙을 한 번에 모두 끕니다. 민감한 경로, IMDS, git-publish 제어는 켜진 채로 남습니다.",
         "yolo_active_expires_at": "자동 승인이 {{time}}까지 켜져 있습니다.",
