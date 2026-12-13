@@ -28,7 +28,7 @@ from pathlib import Path
 from aiohttp import web
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import fsync_dir, retry_read_sharing_window
+from kiro_crew.atomic_write import fsync_dir, replace_with_retry, retry_read_sharing_window
 from kiro_crew.dashboard.boot_id import current_boot_id
 from kiro_crew.dashboard.revocation_gen import (
     bump_revocation_gen,
@@ -204,9 +204,9 @@ class RevokedNonceStore:
                 data = {
                     "revoked_nonces": [{"nonce": n, "exp": exp} for n, exp in self._revoked.items()]
                 }
+            tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
             try:
                 self._state_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp = self._state_path.with_suffix(self._state_path.suffix + ".tmp")
                 # Create the temp file EMPTY, lock it down, and only then write the nonces, so the
                 # denylist never sits under the parent-inherited DACL; O_TRUNC empties a stale temp
                 # file a crash left, so the lockdown never lands on someone else's contents. The
@@ -233,10 +233,12 @@ class RevokedNonceStore:
                     handle.write(json.dumps(data, separators=(",", ":")))
                     handle.flush()
                     os.fsync(handle.fileno())
-                os.replace(tmp, self._state_path)
+                replace_with_retry(tmp, self._state_path)  # rides out a Windows scanner's hold
                 fsync_dir(self._state_path.parent)
             except OSError:
                 logger.warning("could not persist revoked-nonce store", exc_info=True)
+                with contextlib.suppress(OSError):  # the temp file holds security state: drop it
+                    tmp.unlink(missing_ok=True)
                 return False
         return True
 
