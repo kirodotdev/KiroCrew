@@ -3818,7 +3818,13 @@ they go through `maybe_consolidate`, whose `include_history=False` passes never
 advance `last_consolidated`. `consolidate_now()` (the `kirocrew consolidate`
 CLI, whose process exits when it returns) has no sweep behind it, so it loops
 `_consolidate` itself until the tail is drained or a pass makes no progress, and
-the CLI prints the remainder rather than `done` when one is left. Inside its
+the CLI prints the remainder rather than `done` when one is left. Progress is
+`last_consolidated` or the sub-offset moving forward while the rotation
+generation stays the same, all read from one metadata read, not the message
+count: a non-final slice of an over-budget head moves only the sub-offset, and a
+row a live chat appends during a pass raises the count. **Known limitation:** a
+drain stops when the chat's transcript rotates (or a dashboard edit advances its
+generation) during it, and a rerun picks up from there. Inside its
 `asyncio.run`, the command and `consolidate_now()` make their message counts and
 sensitive-session reads in a worker thread: a transcript read's retry over a
 transient `OSError`, such as a Windows sharing violation while another process

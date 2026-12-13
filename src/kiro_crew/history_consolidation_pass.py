@@ -83,7 +83,6 @@ from kiro_crew.history_consolidation_span import (
     _RunCommitState,
     _slice_head_for_budget,
 )
-from kiro_crew.history_projection import DISPLAY_ONLY_ROLES
 from kiro_crew.lesson_validation import LESSON_APPLIES_INSTRUCTION
 from kiro_crew.llm_helpers import ToolApprovalPolicy, background_turn
 from kiro_crew.vector_memory_constants import (
@@ -503,18 +502,17 @@ async def _consolidate(
                 sub_offset_prompted,
                 sub_slice_is_last,
             ) = _slice_head_for_budget(prompt_rows[0], sub_offset_at_snapshot)
-            # Keep the display-only rows in the span's prompted extent: the
+            # Keep the unrendered rows in the span's prompted extent: the
             # marker must advance past them with the head on the final slice,
-            # or they would be re-counted into the next chunk forever. Rebuild
-            # the chunk as the display-only rows in their original order with
-            # the single rendered head replaced by its slice.
-            chunk = [
-                sliced_head if m is prompt_rows[0] else m
-                for m in chunk
-                if m is prompt_rows[0] or m.get("role") in DISPLAY_ONLY_ROLES
-            ]
+            # or they would be re-counted into the next chunk forever. Every
+            # row beside the head is one ``_prompt_rows`` leaves out (a
+            # display-only row or a warm task brief row), so rebuild the chunk
+            # as all of them in their original order with the single rendered
+            # head replaced by its slice. Dropping a brief row here would land
+            # the final slice's marker on the head and slice it all again.
+            chunk = [sliced_head if m is prompt_rows[0] else m for m in chunk]
             # The message marker advances past the WHOLE chunk prefix (head
-            # plus the display-only rows carried with it) ONLY on the final
+            # plus the unrendered rows carried with it) ONLY on the final
             # slice; a non-final slice leaves it at ``offset`` and records
             # progress through the sub-offset. ``sub_prompted`` carries the
             # char offset this slice reached so the retry accounting can tell
@@ -1225,9 +1223,10 @@ async def _consolidate(
             # ordinary span that is the prompted message boundary. For a
             # sub-slice the message marker does NOT move (``attempted.prompted``
             # is the unmoved ``offset``), so pass the head's own boundary
-            # (``offset + len(chunk)`` == offset + 1) instead: it clears the
-            # guard, is reproducible on replay, and is never read as the
-            # durable advance — the sub-slice durable advance goes through
+            # (``offset + len(chunk)``: the head plus the unrendered rows
+            # carried with it) instead: it clears the guard, is reproducible
+            # on replay, and is never read as the durable advance — the
+            # sub-slice durable advance goes through
             # ``_advance_history_marker``, not ``source_total``.
             member_source_total = (
                 attempted.offset + len(chunk) if is_sub_slice else attempted.prompted
