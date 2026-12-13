@@ -220,3 +220,48 @@ async def test_restricted_workflow_holds_its_own_width_and_releases_cancelled_wa
                 task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         store.close()
+
+
+@pytest.mark.asyncio
+async def test_a_run_started_before_the_coordinator_reports_its_wait_to_it(tmp_path, monkeypatch):
+    """A run's lane is made when the run starts. A coordinator the gateway attaches
+    later (its store opened late) owns every wait from then on, and nothing scans
+    the ledger any more, so that run's dependency wait must reach it too."""
+    from kiro_crew.taskq.dependency import KIND_RATE_LIMITED, SIGNAL_ATTR, DependencySignal
+
+    store = TaskStore(tmp_path / "tasks.db", network_fs=False).open()
+    reported: list[str] = []
+    coordinator = SimpleNamespace(
+        report=Mock(
+            side_effect=lambda task_id, *a, **k: reported.append(task_id)
+            or SimpleNamespace(outcome="fail")
+        ),
+        forget=Mock(),
+    )
+    admission = RunnerAdmission(store, lane=RunnerLane(1), clock=lambda: 100, require_store=True)
+
+    async def agent(prompt, opts):
+        error = RuntimeError(CANARY)
+        signal = DependencySignal(
+            kind=KIND_RATE_LIMITED, dependency_scope="provider", source="test", retry_at=130
+        )
+        setattr(error, SIGNAL_ATTR, signal)
+        raise error
+
+    task = None
+    try:
+        runner = _runner(monkeypatch, admission, "persistent", agent)
+        admission.attach_coordinator(coordinator)  # the store-ready pass, after the start
+        task = asyncio.create_task(runner._agent_fn(CANARY, {}))
+        await async_wait_until(
+            lambda: reported
+            or [r for r in store.list_rows() if r.state == model.WAITING_DEPENDENCY],
+            describe=lambda: f"reported={reported} rows={store.list_rows()}",
+        )
+        assert reported == ["workflow:retention:agent1"]
+    finally:
+        if task is not None and not task.done():
+            task.cancel()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+        store.close()
