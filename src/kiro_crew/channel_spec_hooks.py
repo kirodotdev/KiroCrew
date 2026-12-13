@@ -141,12 +141,23 @@ def observer_hooks(
     return ChannelTurnHooks(client, turn, spec)
 
 
-async def open_prompt(hooks: ChannelTurnHooks, message: str, *, is_new: bool) -> str:
-    """Fire ``agentSpawn`` (on a new session) and ``userPromptSubmit``: *message* behind their output."""
+async def open_prompt(
+    hooks: ChannelTurnHooks,
+    message: str,
+    *,
+    is_new: bool,
+    saved: ScriptHookTurn | None = None,
+) -> str:
+    """Fire ``agentSpawn`` (on a new session) and ``userPromptSubmit``: *message* behind their output.
+
+    *saved* is the Hooks page's turn on the same message, when its hooks run too:
+    one ``userPromptSubmit`` fire runs both sets, so a script that is a saved hook and
+    a spec hook puts its output in once (the 2026-11-28 decision in ``docs/decisions``).
+    """
     from kiro_crew.messaging.script_hooks import with_hook_context
     from kiro_crew.prompt_segments import SOURCE_USER, PromptSegment, SegmentedPrompt
 
-    injected = await hooks.prompt_context(is_new=is_new)
+    injected = await hooks.prompt_context(is_new=is_new, prompt_turn=saved)
     if injected and not isinstance(message, SegmentedPrompt):
         # The typed text stays the user's own, so a path the hook printed is read as
         # injected text, never as an image the user attached.
