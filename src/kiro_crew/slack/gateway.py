@@ -590,6 +590,7 @@ from kiro_crew.slack.gateway_runtime.cron_verdict import (
     _SUCCESS_REMINDER_SECS,
     _VOLATILE_RE,
     _annotate_partial_block,
+    _cron_quiet_end,
     _cron_stopped_early,
     _dedup_text,
     _GateTally,

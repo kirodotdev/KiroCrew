@@ -29,6 +29,7 @@ import logging
 from kiro_crew.computer_use import (
     app_identity,
     enable_state,
+    overlay,
     policy,
     windows_ffi,
     windows_program_identity,
@@ -405,7 +406,7 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
     """Does *app*'s own top-level window sit under the screen point?
 
     THE confinement check for any pointer-moving gesture, and the Windows
-    replacement for ``apps_macos.pid_owns_point``. It compares HANDLES, not pids,
+    replacement for ``apps_macos.point_verdict``. It compares HANDLES, not pids,
     and that is the whole point of the function:
 
     * a pid does not identify an application here. ``ApplicationFrameHost.exe``
@@ -424,6 +425,13 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
     it authorizes and clicks the wrong window while both halves agree with each
     other.
 
+    The agent cursor's own window is passed over. It is drawn directly above the
+    target, at the very point a click aims at; it is click-through, so a hit test
+    should not name it, and if one does, the window beneath it at the point is the
+    answer (``root_window_beneath``). Only the window the live overlay child
+    reported is passed over, and only while that child's pid owns it
+    (:func:`_is_agent_cursor`).
+
     Fails CLOSED (``False``) on a zero handle, a mismatched root, a window that is
     not live, or any error. Refusing a legitimate click costs the model one
     clear refusal; permitting a mis-aimed one is an irreversible action in an app
@@ -436,6 +444,8 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
             if not windows_ffi.window_is_live(app.window_id):
                 return False
             root = windows_ffi.root_window_at_point(x, y)
+            if root and _is_agent_cursor(int(root)):
+                root = windows_ffi.root_window_beneath(int(root), x, y)
             if not root:
                 # The point belongs to nobody we can name, so we cannot prove it
                 # belongs to the authorized window.
@@ -444,6 +454,19 @@ def hwnd_owns_point(app: AppRef, x: float, y: float) -> bool:
     except Exception:
         logger.debug("point ownership check failed", exc_info=True)
         return False
+
+
+def _is_agent_cursor(hwnd: int) -> bool:
+    """Whether *hwnd* is the agent cursor's window, owned by its live child.
+
+    The handle alone is not enough: once the child is gone, Windows may give the same
+    handle to another app's window, which must be seen again.
+    """
+    own = overlay.overlay_window()
+    if own is None:
+        return False
+    pid, handle = own
+    return hwnd == handle and windows_ffi.window_pid(hwnd) == pid
 
 
 __all__ = [

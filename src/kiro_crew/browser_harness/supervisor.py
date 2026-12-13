@@ -38,13 +38,14 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import itertools
 import json
 import logging
 import os
 import subprocess
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -195,6 +196,11 @@ _HEADLESS_ARG = "--headless=new"
 #: gigabytes over hours, and keeps it past the tab. Without GPU compositing the
 #: frames are drawn in software, which screenshots and the live view read the same.
 _DISABLE_GPU_ARG = "--disable-gpu"
+#: Where Kiro's Chromium sends a hostname the operator listed as a local preview
+#: origin (``dashboard.browser_local_origins``): such a name may resolve nowhere on
+#: this computer (it is mapped only in another machine's hosts file), so the browser
+#: is told the answer instead of asking DNS.
+LOOPBACK_MAP_ADDRESS = "127.0.0.1"
 #: Only as root: Chromium refuses to start sandboxed as uid 0 (a container), and a
 #: sandbox-less Chromium for anyone else would be a widening for no reason.
 _NO_SANDBOX_ARG = "--no-sandbox"
@@ -223,6 +229,8 @@ _FIRST_SAFE_FD = 5
 CHROMIUM_REPLACING_DETAIL = "Kiro's Chromium is being redownloaded; try again when it finishes"
 #: The status detail while an install job rebuilds the harness venv in place.
 HARNESS_REINSTALLING_DETAIL = "Browser Harness is being reinstalled; try again when it finishes"
+#: The status detail once the daemon's link to the relay is gone (a keepalive timeout).
+DAEMON_LINK_LOST_DETAIL = "the Browser Harness daemon lost its connection; the next op restarts it"
 
 
 class HarnessNotInstalled(RuntimeError):
@@ -251,6 +259,11 @@ class HarnessHandle:
     worker: asyncio.subprocess.Process | None
     browser: asyncio.subprocess.Process | None
     started_at: float = field(default_factory=time.monotonic)
+    #: The relay's last daemon websocket closed; with none open again, the session is dead.
+    daemon_link_lost: bool = False
+    #: The hostnames this browser maps to :data:`LOOPBACK_MAP_ADDRESS` itself; empty
+    #: for the person's own Chrome or Edge, which Kiro launches with no flags.
+    loopback_names: frozenset[str] = frozenset()
 
 
 class HarnessSupervisor:
@@ -439,7 +452,12 @@ class HarnessSupervisor:
     @property
     def connected(self) -> bool:
         handle = self._handle
-        return handle is not None and not handle.relay.closed and _alive(handle.daemon)
+        return (
+            handle is not None
+            and not handle.relay.closed
+            and not (handle.daemon_link_lost and handle.relay.client_count == 0)
+            and _alive(handle.daemon)
+        )
 
     @property
     def holds_browser(self) -> bool:
@@ -468,6 +486,9 @@ class HarnessSupervisor:
         """
         async with self._ensure_lock:
             if self.connected and self._handle is not None:
+                if self._handle.daemon_link_lost:  # the daemon connected again
+                    self._handle.daemon_link_lost = False
+                    self._set(CONNECTED, "")
                 return self._handle
             await self._teardown()
             return await self._start()
@@ -494,6 +515,35 @@ class HarnessSupervisor:
         async with self._ensure_lock:
             await self._teardown()
         self._set(DISCONNECTED, "")
+
+    @property
+    def loopback_names(self) -> frozenset[str]:
+        """The hostnames the running browser maps to loopback itself; empty with none up."""
+        return self.loopback_binding()[1]
+
+    def loopback_binding(self) -> tuple[CdpRelay | None, frozenset[str]]:
+        """The running browser's relay and the hostnames it maps, read together.
+
+        An op that judges a URL by these names pins its helpers to that relay
+        (``browser_ops.build_context``), so a restart onto another set refuses it.
+        """
+        handle = self._handle
+        return (handle.relay, handle.loopback_names) if handle is not None else (None, frozenset())
+
+    @property
+    def kiro_chromium_starting(self) -> bool:
+        """A start of Kiro's Chromium holds the ensure lock, from ``ensure()`` itself too.
+
+        :attr:`runs_kiro_chromium` sees only a background start; one a helper call runs
+        directly (``call`` -> ``ensure``) reads the listed hostnames inside it, so a
+        list edit while it runs must still restart the browser it starts.
+        """
+        choice = self._choice
+        return (
+            self._handle is None
+            and self._ensure_lock.locked()
+            and (choice is None or choice.kind == "kiro_chromium")
+        )
 
     @property
     def runs_kiro_chromium(self) -> bool:
@@ -708,14 +758,17 @@ class HarnessSupervisor:
         relay = CdpRelay()
         try:
             upstream: str | Upstream
+            names: frozenset[str] = frozenset()
             if choice.kind == "kiro_chromium":
-                browser_proc, upstream = await self._launch_chromium(choice, state)
+                names = await _unresolved(await asyncio.to_thread(_listed_loopback_names))
+                browser_proc, upstream = await self._launch_chromium(choice, state, names)
                 self._set(DISCONNECTED, "connecting to Kiro's Chromium")
             else:
                 upstream = await self._user_browser_ws_url(choice)
                 self._set(WAITING_ALLOW, "click Allow in the browser's remote debugging prompt")
             relay_url = await relay.start(upstream)
             relay.on_upstream_closed = self._on_upstream_closed
+            relay.on_clients_gone = functools.partial(self._on_daemon_link_lost, relay)
             # Again after the Allow wait, which has no deadline: a deny that landed
             # meanwhile must not finish the start.
             if await browse_governance.browse_denied_async(browse_governance.HOST_KEY):
@@ -724,7 +777,7 @@ class HarnessSupervisor:
             await local_network.grant_if_on(relay, choice.kind, self._config_reader, "")
             await self._apply_credentials(relay, choice, "start")
             daemon = await self._start_daemon(state.python, relay_url, browser_proc)
-            handle = HarnessHandle(choice, relay, daemon, None, browser_proc)
+            handle = HarnessHandle(choice, relay, daemon, None, browser_proc, loopback_names=names)
             handle.worker = await self._start_worker(handle)
         except asyncio.CancelledError:
             # The daemon too: started before the worker, it would otherwise outlive
@@ -972,6 +1025,15 @@ class HarnessSupervisor:
         if self._connection == CONNECTED:
             self._set(DISCONNECTED, "the browser closed the connection")
 
+    async def _on_daemon_link_lost(self, relay: CdpRelay) -> None:
+        """The relay's last client left: ``ensure()`` starts a fresh session at the next op."""
+        handle = self._handle
+        if handle is None or handle.relay is not relay:
+            return
+        handle.daemon_link_lost = True
+        if self._connection == CONNECTED:
+            self._set(DISCONNECTED, DAEMON_LINK_LOST_DETAIL)
+
     async def _auto_falls_back(self, choice: discover.BrowserChoice) -> bool:
         """Under ``auto``: whether the person's browser *choice* cannot take a connection.
 
@@ -1010,9 +1072,17 @@ class HarnessSupervisor:
         return url
 
     async def _launch_chromium(
-        self, choice: discover.BrowserChoice, state: install.InstallState
+        self,
+        choice: discover.BrowserChoice,
+        state: install.InstallState,
+        loopback_names: frozenset[str] = frozenset(),
     ) -> tuple[asyncio.subprocess.Process, str | PipeUpstream]:
-        """Start Kiro's Chromium; return it and the relay's upstream (pipe, or a URL on Windows)."""
+        """Start Kiro's Chromium; return it and the relay's upstream (pipe, or a URL on Windows).
+
+        Each of *loopback_names* is mapped to :data:`LOOPBACK_MAP_ADDRESS` for this
+        browser's whole life (``--host-resolver-rules``); a changed list restarts it
+        (``dashboard.server_runtime.config_watch``).
+        """
         exe = state.chromium.executable
         if exe is None:
             if self._auto_refused:
@@ -1040,6 +1110,8 @@ class HarnessSupervisor:
             )
         if platform_compat.effective_uid() == _ROOT_UID:
             argv.append(_NO_SANDBOX_ARG)
+        if loopback_names:
+            argv.append(host_resolver_rules(loopback_names))
         if platform_compat.IS_WINDOWS:
             return await self._launch_chromium_port(argv, profile)
         return await self._launch_chromium_pipe(argv)
@@ -1366,6 +1438,53 @@ def _default_credential_provider() -> Any:
     from kiro_crew.platform.context import current_context
 
     return current_context().browser_credentials
+
+
+def host_resolver_rules(names: Iterable[str]) -> str:
+    """The Chromium flag that resolves each of *names* to :data:`LOOPBACK_MAP_ADDRESS`.
+
+    The names come from ``coerce_browser_local_origins``, which admits only DNS
+    letters, digits, hyphens and dots, so none can carry a ``,`` or a space that would
+    start another rule.
+    """
+    rules = ",".join(f"MAP {name} {LOOPBACK_MAP_ADDRESS}" for name in sorted(names))
+    return f"--host-resolver-rules={rules}"
+
+
+def _listed_loopback_names() -> frozenset[str]:
+    """The hostnames in ``dashboard.browser_local_origins``; fail-CLOSED to none."""
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.config.sections import browser_local_hostnames
+
+    try:
+        return browser_local_hostnames(KiroCrewConfig.load().dashboard.browser_local_origins)
+    except Exception:  # noqa: BLE001 - an unreadable config maps no name
+        return frozenset()
+
+
+async def _unresolved(names: frozenset[str]) -> frozenset[str]:
+    """Those of *names* that resolve nowhere on this computer: the ones to map.
+
+    A listed name this computer already resolves keeps its own answer, so a dev
+    server on ``::1`` alone stays reachable. Asked afresh, past the gate's answer
+    cache, so a hosts entry added since the last check counts; a lookup that times
+    out counts as none.
+    shortcut: judged once per launch, so a hosts-file edit for a listed name takes
+    effect at the next browser start; re-check per navigation if that proves too late.
+    """
+    from kiro_crew.browser_harness import host_vet, url_gate
+
+    async def unanswered(name: str) -> bool:
+        if url_gate.public_dns_name(f"http://{name}/") is None:
+            return False  # no name to resolve: ``ip6-localhost``, the system answers it
+        try:
+            return not await asyncio.wait_for(host_vet.resolve(name), host_vet.RESOLVE_TIMEOUT_S)
+        except (OSError, UnicodeError, ValueError, asyncio.TimeoutError):
+            return True
+
+    ordered = sorted(names)
+    found = await asyncio.gather(*(unanswered(name) for name in ordered))
+    return frozenset(name for name, none in zip(ordered, found) if none)
 
 
 def _default_config_reader() -> Mapping[str, Any]:

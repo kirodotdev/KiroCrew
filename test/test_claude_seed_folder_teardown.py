@@ -6,11 +6,17 @@ removes that folder too once it is empty, so a session run in a repository leave
 new entry at its root. A folder that was already there, one made in its place, or one
 that holds anything else stays, and so does a seed whose bytes are not the ones Crew
 wrote. A sibling session whose create finds the folder gone makes it again.
+
+A folder the seed write created also holds an ignore file naming the seed and itself,
+so a session run in a checkout leaves ``git status`` as it was while the seed is there
+(a worker's gate run in that checkout fails on a path that appears or goes). A folder
+that was already there gets none.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import pytest
@@ -142,3 +148,62 @@ def test_a_seed_whose_bytes_changed_keeps_its_file_and_folder(tmp_path):
     _torn_down(client)
 
     assert seed.read_text() == '{"permissions": {"allow": ["WebFetch(domain:example.com)"]}}\n'
+
+
+#: The ignore file a folder the seed write created holds, and its bytes. Spelled out
+#: here rather than imported, so the module still collects without the change.
+_IGNORE_NAME = ".gitignore"
+_IGNORE_BYTES = b"/settings.local.json\n/.gitignore\n"
+
+
+def _ignore_file(work_dir: Path) -> Path:
+    return work_dir / ".claude" / _IGNORE_NAME
+
+
+def test_a_folder_the_seed_created_ignores_the_seed_and_itself(tmp_path):
+    _seeded(tmp_path)
+
+    patterns = _ignore_file(tmp_path).read_bytes().decode().splitlines()
+
+    assert patterns == ["/settings.local.json", "/.gitignore"]
+
+
+def test_a_folder_that_was_already_there_gets_no_ignore_file(tmp_path):
+    (tmp_path / ".claude").mkdir()
+
+    client = _seeded(tmp_path)
+
+    assert not _ignore_file(tmp_path).exists()
+    _torn_down(client)
+    assert os.listdir(tmp_path / ".claude") == []
+
+
+def test_a_created_folder_that_holds_anything_else_keeps_its_ignore_file(tmp_path):
+    client = _seeded(tmp_path)
+    (tmp_path / ".claude" / "settings.json").write_text("{}\n")
+
+    _torn_down(client)
+
+    assert sorted(os.listdir(tmp_path / ".claude")) == [".gitignore", "settings.json"]
+    assert _ignore_file(tmp_path).read_bytes() == _IGNORE_BYTES
+
+
+def test_an_edited_ignore_file_keeps_its_folder(tmp_path):
+    client = _seeded(tmp_path)
+    _ignore_file(tmp_path).write_text("/settings.local.json\n")
+
+    _torn_down(client)
+
+    assert _ignore_file(tmp_path).read_text() == "/settings.local.json\n"
+
+
+def test_an_ignore_file_already_at_the_name_is_left_alone(tmp_path):
+    from kiro_crew.acp.client_claude_seed import _write_seed_folder_ignore
+
+    folder = tmp_path / ".claude"
+    folder.mkdir()
+    (folder / _IGNORE_NAME).write_text("theirs\n")
+
+    _write_seed_folder_ignore(folder)
+
+    assert (folder / _IGNORE_NAME).read_text() == "theirs\n"

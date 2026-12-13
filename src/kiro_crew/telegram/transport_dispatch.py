@@ -616,6 +616,12 @@ class TelegramDispatcher:
         # attachment ingestion, silently discarding the photo the user attached
         # to it. Mirrors discord/transport_dispatch.py's interpret_as_command.
         interpret_as_command = interpret_commands and not msg.attachments
+        if interpret_as_command:
+            # "@ThisBot /stop" is a command. Imported here, like the names below,
+            # so the facade's pinned name surface does not grow.
+            from kiro_crew.telegram.commands import command_after_leading_mention
+
+            text = command_after_leading_mention(text, self.bot_username)
         if interpret_as_command and parse_command(text, self.bot_username) is None:
             override_mode, text = parse_mid_turn_override(text, self.bot_username)
 
@@ -628,14 +634,15 @@ class TelegramDispatcher:
         )
         # Inbound channels-governance gate (off-loop), rechecked per message. Only
         # a message this dispatcher acts on as /stop claims the pure-cancel
-        # exemption, judged past this bot's @username exactly as ``parse_command``
-        # judged it, so a halt stays reachable on a denied channel. Imported here,
+        # exemption, judged on the text as sent, past a trailing @username as
+        # ``parse_command`` reads it, so a halt stays reachable on a denied
+        # channel and a leading @handle does not widen it. Imported here,
         # like the bridged-reply consumer below, so the facade's pinned name
         # surface does not grow.
         from kiro_crew.messaging.dispatch import inbound_permitted
         from kiro_crew.telegram.commands import _strip_bot_mention
 
-        stop_text = _strip_bot_mention(text.strip(), self.bot_username) if cmd == "stop" else ""
+        stop_text = _strip_bot_mention(msg.text.strip(), self.bot_username) if cmd == "stop" else ""
         self._routing_checks[routing_id] = self._routing_checks.get(routing_id, 0) + 1
         try:
             permitted = await inbound_permitted("telegram", text=stop_text)

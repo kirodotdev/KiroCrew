@@ -28,9 +28,18 @@ The rules:
   the floor and was spooled is offered to the dashboard, once, from one place.
 * **Pointer confinement** (:func:`check_point_in_window`): a coordinate gesture
   must land inside the target window, so a click cleared for app A cannot land in
-  app B. A backend with an occlusion-aware native hit test says so with
-  ``confines_points_natively``; every other backend is held to the window bounds,
-  and a backend that cannot report bounds is refused (fail closed).
+  app B. A backend with an occlusion-aware native hit test, or one that refuses
+  every point itself, says so with ``confines_points_natively``; every other backend
+  is held to the window bounds, and a backend that cannot report bounds is refused
+  (fail closed).
+* **The window a point was aimed from** (:func:`check_window_unmoved`, in
+  ``service.check_point_frame``): on a backend that sets
+  ``binds_points_to_snapshot``, a coordinate gesture is aimed from this session's
+  unexpired snapshot of the window, and is refused once the window's live rect differs
+  from the rect that snapshot recorded by more than :data:`WINDOW_MOVE_TOLERANCE` on
+  any side. A screen point read from a screenshot names a control only while the
+  window stays where it was, so a window that moved, resized or was never read refuses
+  with nothing sent.
 * **Self-window preference** (:func:`representative_window`, in the drivers): when
   one process owns several windows, the one whose title trips the built-in
   denylist (Kiro Crew's own dashboard in a browser tab) represents the process, so
@@ -72,6 +81,22 @@ ERR_POINT_UNCONFINED = (
     "{app}'s window position is unknown, so a coordinate gesture cannot be confined to it; "
     "call computer_get_state again, or address an element by element_index"
 )
+ERR_WINDOW_MOVED = (
+    "{app}'s window has moved or changed size since computer_get_state read it, so the "
+    "point ({x}, {y}) may now be over a different control. Nothing was sent; call "
+    "computer_get_state again and aim from the new state"
+)
+ERR_WINDOW_FRAME_UNKNOWN = (
+    "{app}'s window position could not be compared with the one computer_get_state read, "
+    "so the point ({x}, {y}) cannot be placed in it. Nothing was sent; call "
+    "computer_get_state again, or address an element by element_index"
+)
+#: How far, in screen points, a window's live rect may differ on any side from the rect
+#: its snapshot recorded before a coordinate gesture aimed from that snapshot refuses.
+#: The two reads can come from two sources (macOS reads the snapshot's rect from
+#: accessibility and the live one from the window list), which may round apart; a
+#: control is never narrower than this.
+WINDOW_MOVE_TOLERANCE = 1.0
 ERR_LAUNCH_NOT_A_NAME = (
     "'{query}' is not an application name: give the app's name as the OS shows it "
     "(for example 'Calculator'), never a path, a command line or a URL"
@@ -168,6 +193,26 @@ def check_point_in_window(
     return None
 
 
+def check_window_unmoved(
+    app: AppRef,
+    recorded: "tuple[float, float, float, float] | None",
+    live: "tuple[float, float, float, float] | None",
+    point: "tuple[float, float]",
+) -> "str | None":
+    """Refuse a gesture at *point* once *app*'s window left the rect it was read at.
+
+    *recorded* is the rect the session's snapshot recorded and *live* the backend's
+    read now. Either one unknown refuses (fail closed); so does any side that moved
+    by more than :data:`WINDOW_MOVE_TOLERANCE`.
+    """
+    x, y = int(point[0]), int(point[1])
+    if recorded is None or live is None:
+        return ERR_WINDOW_FRAME_UNKNOWN.format(app=app.name, x=x, y=y)
+    if any(abs(a - b) > WINDOW_MOVE_TOLERANCE for a, b in zip(recorded, live)):
+        return ERR_WINDOW_MOVED.format(app=app.name, x=x, y=y)
+    return None
+
+
 def representative_window(
     windows: Sequence[AppRef], *, bot_name: "str | None" = None
 ) -> "AppRef | None":
@@ -210,6 +255,7 @@ __all__ = [
     "WITHHELD_SECURE",
     "check_launch_query",
     "check_point_in_window",
+    "check_window_unmoved",
     "emit_live_frame",
     "harden_snapshot",
     "point_in_bounds",

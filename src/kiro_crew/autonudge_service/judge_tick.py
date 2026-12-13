@@ -284,6 +284,7 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
             # evidence it was given, and a loop whose duty is to act while its
             # subjects are quiet is invisible to it. Reset before the persist so
             # a restart cannot re-read a streak that was already spent.
+            streak = loop.judge_quiet_streak
             loop.judge_quiet_streak = 0
             # Owed exactly as a wake is owed. This branch FIRES, and the reset it
             # just persisted is what makes the loss silent: a refused delivery or a
@@ -306,7 +307,13 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
             logger.info(
                 "AutoNudge: loop %s hit the judge quiet-streak floor after %d quiet verdicts",
                 loop.id,
-                floor,
+                streak,
+            )
+            # The notice is the one line that tells a reader why a turn did or did not
+            # go out, and this tick says quiet AND delivers: name the reason.
+            notice_text = (
+                f"{notice_text} \u00b7 delivering anyway: {streak} quiet verdicts in a row "
+                "reached the quiet-streak floor"
             )
         else:
             self._record_judge_verdict(
@@ -324,6 +331,10 @@ async def _judge_tick_is_quiet(self: AutoNudgeService, loop: NudgeLoop) -> bool 
                 # that spent its turn. Withdrawing the claim returns the row to the
                 # undecided state, where the fire path's own stamp confirms it.
                 self._withdraw_judge_suppression(loop)
+                notice_text = (
+                    f"{notice_text} \u00b7 delivering anyway: this quiet verdict could not "
+                    "be saved"
+                )
             else:
                 logger.debug("AutoNudge: loop %s judge quiet (%s)", loop.id, verdict.body)
                 answer = True

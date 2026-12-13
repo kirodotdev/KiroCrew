@@ -89,6 +89,7 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedKiroOperations = app?.kiroOperationsGrant?.staged || []
   // gh commands an install did not approve, or an update added.
   const stagedGithubCli = app?.githubCliGrant?.staged || []
+  const stagedCrewApi = app?.crewApiGrant?.staged || []
   // AWS CLI operations an update added, or that a set stored before the key holds back.
   const stagedAwsCli = app?.awsCliGrant?.staged || []
   // Workflows an install did not approve, or an update added.
@@ -100,7 +101,7 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
   const stagedBrowser = knownBrowserVerbs(app?.browserGrant?.staged)
   // Agent tools an install or update holds back; the ones the owner turned off are not here.
   const stagedAgentTools = app?.agentToolsGrant?.staged || []
-  const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
+  const stagedCount = stagedApi.length + stagedEvents.length + stagedLinkHosts.length + stagedLinkPatterns.length + stagedMessageActions.length + stagedOpenHosts.length + stagedComposerActions.length + stagedSelection.length + stagedUserSessionReach.length + stagedDesktopCapabilities.length + stagedFrameSources.length + stagedBrowserSites.length + stagedKiroOperations.length + stagedGithubCli.length + stagedCrewApi.length + stagedAwsCli.length + stagedWorkflows.length + stagedHostData.length + stagedBrowserRecipes.length + stagedBrowser.length + stagedAgentTools.length
   const stagedFlag = stagedFullUrl || stagedOpenFullUrl || stagedWorkerAutoApprove || stagedMembers || stagedUnattended || stagedSlack || stagedPods
   const hasStagedGrants = stagedCount > 0 || stagedFlag
   // Only Kiro operations wait, and none was ever approved: this is the first approval
@@ -123,6 +124,6 @@ export function stagedGrantsOf(app: StagedGrantSource | null) {
     stagedApi, stagedEvents, stagedLinkHosts, stagedLinkPatterns, stagedFullUrl,
     stagedMessageActions, declaredMessageActions, stagedOpenHosts, stagedOpenFullUrl,
     stagedComposerActions, stagedSelection, declaredSelectionActions, stagedWorkerAutoApprove, stagedMembers, stagedUnattended, stagedSlack, stagedPods,
-    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval,
+    stagedUserSessionReach, stagedDesktopCapabilities, stagedFrameSources, stagedBrowserSites, stagedKiroOperations, stagedGithubCli, stagedCrewApi, stagedAwsCli, stagedWorkflows, stagedHostData, stagedBrowserRecipes, stagedBrowser, stagedAgentTools, hasStagedGrants, firstKiroApproval, firstApproval,
   }
 }

@@ -21,9 +21,11 @@ and capture work, and all audit happen here. That split is not stylistic:
 1. the keystone primary enable (a refusal that can only deny, and the cheapest —
    a disabled feature must not even enumerate the operator's windows);
 1b. the backend's desktop-session refusal (``ComputerUseBackend.session_refusal``):
-   the native Windows driver, in a session with no desktop (Session 0, or a session
-   id it cannot read), refuses every tool but ``computer_end_turn`` here, before
-   step 2 lists a single window. A backend that keeps the default ``None`` (the
+   the native macOS driver, in a process the window server gives no session (a
+   gateway started over SSH), and the native Windows driver, in a session with no
+   desktop (Session 0, or a session id it cannot read), refuse every tool but
+   ``computer_end_turn`` here, before step 2 lists a single window. A backend that
+   keeps the default ``None`` (the
    native Linux driver, the upstream driver) refuses a session it cannot drive inside
    its own calls, before it lists a window. After step 1, so the disabled refusal
    still wins;
@@ -60,9 +62,12 @@ and capture work, and all audit happen here. That split is not stylistic:
    ``point_click_roles``, to the control its live hit test finds on top at the point,
    confirmed against the cached snapshot by role, title and frame (:mod:`point_click`),
    or refused;
+6c. a coordinate gesture on a ``binds_points_to_snapshot`` backend refused when its window
+   has no cached snapshot or left its recorded rect (``service.check_point_frame``);
 7. fingerprint drift verification against a fresh walk;
 8. the input-target policy (secure-field refusal + the sensitive-text scan);
-9. the driver call;
+9. the driver call, made by ``service`` once it holds the pointer lane and has run step
+   6c and the bounds floor again (``service._aimed``), so no wait splits check and send;
 10. the post-action re-walk;
 11. ``gate.apply_observation_ceiling`` + ``policy.redact_result`` on the way out.
 
@@ -217,13 +222,15 @@ ARG_DRAG_PATH = "path"
 
 # ── Result prose ──
 END_TURN_TEXT = "Released every cached window state. Call {tool} again before acting."
+#: ``detail`` is the call's own line with its notes and, on a mutation, the Effect line
+#: ``service._act`` added; a launch has no Effect line.
 ACTION_RESULT_HEADER = "{detail}\n\nRefreshed state:"
 #: Stands in for the refreshed tree when the walk after a call that already acted
-#: fails. The call's own line, with any pointer or focus note, stays above it: an
-#: ``Error:`` reply would tell the model that an action which happened did not, and a
-#: retried ``global`` click is a second real click.
+#: fails. The call's own line, with any pointer or focus note and its Effect line,
+#: stays above it: an ``Error:`` reply would tell the model that an action which
+#: happened did not, and a retried ``global`` click is a second real click.
 REFRESH_UNAVAILABLE = (
-    "unavailable. The line above did happen, so call computer_get_state to see its "
+    "unavailable. The action above did happen, so call computer_get_state to see its "
     "result before acting again; repeating it would do it twice. The refresh walk "
     "failed: {reason}"
 )
@@ -486,9 +493,10 @@ def _dispatch(
     )
 
     # (1b) DESKTOP SESSION: the backend's own answer to "is there a desktop here at
-    #      all" (Windows Session 0, or a session id it cannot read), asked of every
-    #      backend before step (2) lists a single window. The answer is final prose
-    #      the backend wrote. ``computer_end_turn`` reaches no desktop, so it runs.
+    #      all" (Windows Session 0 or a session id it cannot read, a macOS process the
+    #      window server gives no session), asked of every backend before step (2)
+    #      lists a single window. The answer is final prose the backend wrote.
+    #      ``computer_end_turn`` reaches no desktop, so it runs.
     if tool_name != TOOL_END_TURN:
         session_refusal = svc.session_refusal()
         if session_refusal is not None:
@@ -712,6 +720,7 @@ def _run(
         # the operator's record of what the agent did to their desktop is the whole
         # point of the trail, and "a launch happened, of something" is not a record.
         _audit_allowed(session_key, agent, tool_name, launched)
+        _audit_focus_take(tool_name, text, launched, session_key=session_key, agent=agent)
         # No third ``check_app`` here: ``refuse_launched`` above already applied it to this
         # exact ``AppRef``, inside the driver and before the launch reported success, so a
         # denied window never reaches this line. Re-running it would be a second copy of the
@@ -740,9 +749,12 @@ def _run(
         # identity at all", dropping rows there is nothing to show for. Both are kept
         # in this
         # order so reintroducing a disclosure ceiling is a one-function change.
+        listed, said = svc.list_apps_noted()
+        # A driver's sentence, so it passes the egress redaction like any other.
+        note = policy.redact_result(said) if said else ""
         visible = tuple(
             ref
-            for ref in svc.list_apps()
+            for ref in listed
             if policy.check_app(ref, cfg, verify_anchor=verify_anchor) is None
             and gate.app_is_disclosable(
                 bundle_id=ref.bundle_id,
@@ -752,7 +764,7 @@ def _run(
                 app=app,
             )
         )
-        return _render_apps(visible, session_key=session_key, agent=agent, app=app)
+        return _render_apps(visible, session_key=session_key, agent=agent, app=app, note=note)
 
     assert target is not None  # every remaining tool is app-scoped (step 2)
 
@@ -801,6 +813,11 @@ def _run(
         picked = point_click.resolve(svc, target, request, session_key=session_key)
         if picked is not None:
             rec, request = picked
+    if request is not None:
+        # A point names a control only while its window stays where this session read
+        # it, so refuse before the budget read and the agent cursor; ``service`` checks
+        # again once the call holds the pointer lane, right before the driver sends.
+        svc.check_point_frame(target, request, session_key=session_key)
     # Inherit the TREE BUDGET the cached snapshot was walked at, because a mutating
     # tool takes no budget arguments of its own and the config default would silently
     # shrink the tree: a model shown element 1400 under ``max_tree_nodes=2001`` would
@@ -833,7 +850,17 @@ def _run(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    detail = _perform(tool_name, clean, svc, target, rec, text, request, budget=req)
+    front = svc.frontmost(target)
+    try:
+        detail = _perform(
+            tool_name, clean, svc, target, rec, text, request, budget=req, session_key=session_key
+        )
+    except ComputerUseError as exc:
+        refused = svc.refused_take(target, front, exc)
+        _audit_focus_take(tool_name, refused, target, session_key=session_key, agent=agent)
+        if refused is exc:
+            raise
+        raise refused from exc
     # LET THE UI REPAINT before re-reading it. Without this the refresh walk can
     # observe the PRE-action tree, so the model is shown a result that looks like
     # the action did nothing and retries an action that already succeeded — a
@@ -841,6 +868,8 @@ def _run(
     # both settle well inside this window; it is the same reason the reference
     # implementation sleeps between an action and its refresh.
     time.sleep(POST_ACTION_SETTLE_SECS)
+    detail = svc.front_take(target, front, detail)
+    _audit_focus_take(tool_name, detail, target, session_key=session_key, agent=agent)
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
     # keeps the cache authoritative and gives the model the post-action tree in the
@@ -863,6 +892,20 @@ def _run(
     # to it (documented in ``render._render_image_note``). So the header is
     # redacted on its own and the already-redacted body is left untouched.
     return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{body}"
+
+
+def _audit_focus_take(
+    tool_name: str, outcome: object, target: AppRef, *, session_key: str, agent: str
+) -> None:
+    """Record the keyboard focus take a mutation's result or refusal reports."""
+    gate.audit_focus_take(
+        tool_name,
+        taken=service.reported_focus_take(outcome),
+        session_key=session_key,
+        agent=agent,
+        app_label=target.label,
+        cause=service.reported_focus_cause(outcome),
+    )
 
 
 def _refreshed(
@@ -910,12 +953,15 @@ def _perform(
     request: "ClickRequest | DragRequest | None" = None,
     *,
     budget: SnapshotRequest,
+    session_key: str,
 ) -> str:
     """Call the driver for one mutating verb. Returns its confirmation text.
 
     *budget* is the walk the drift check just verified *rec* against. Every verb
     that resolves an index gets it, so the driver's own lookup numbers the tree the
-    same way and index N stays the node the model was shown.
+    same way and index N stays the node the model was shown. *session_key* is the
+    session a click's or a drag's point was aimed from, which the service checks it
+    against once the call holds the pointer lane.
     """
     if tool_name == TOOL_CLICK:
         assert isinstance(request, ClickRequest)  # built in step 3d
@@ -923,20 +969,23 @@ def _perform(
         # REAL-POINTER click, so the operator watching the desktop can see what the
         # agent is about to do. Only for the pointer-moving method — the app-scoped
         # and accessibility paths never move the physical cursor, so animating one
-        # there would show a gesture that is not happening. Off by default, macOS
-        # only, non-blocking, and never a permit (both pointer permits were checked
-        # upstream).
+        # there would show a gesture that is not happening. Off by default, non-blocking,
+        # and never a permit (both pointer permits were checked upstream).
         if request.moves_pointer and request.point is not None:
-            overlay.show_pointer_motion(request.point[0], request.point[1], request.count)
-        return svc.click(target, rec, request, budget=budget)
+            overlay.show_pointer_motion(
+                request.point[0], request.point[1], request.count, window_id=target.window_id
+            )
+        return svc.click(target, rec, request, budget=budget, session_key=session_key)
     if tool_name == TOOL_DRAG:
         assert isinstance(request, DragRequest)  # built in step 3d
         # The drag's START point: the glide shows the pointer arriving where the
         # sweep begins. The sweep itself is drawn by the real cursor the driver is
         # about to move, so animating the end point too would double it.
         if request.moves_pointer:
-            overlay.show_pointer_motion(request.start[0], request.start[1])
-        return svc.drag(target, request)
+            overlay.show_pointer_motion(
+                request.start[0], request.start[1], window_id=target.window_id
+            )
+        return svc.drag(target, request, session_key=session_key)
     if tool_name == TOOL_TYPE_TEXT:
         return svc.type_text(target, rec, text, budget=budget)
     if tool_name == TOOL_SET_VALUE:
@@ -1235,8 +1284,14 @@ def _strip_desktop_detail(text: str) -> str:
     return _QUOTED_RUN_RE.sub(GOVERNED_VALUE_PLACEHOLDER, text)
 
 
-def _render_apps(apps: Sequence[AppRef], *, session_key: str, agent: str, app: str) -> str:
-    """Shape and render the application list through the observation ceiling."""
+def _render_apps(
+    apps: Sequence[AppRef], *, session_key: str, agent: str, app: str, note: str = ""
+) -> str:
+    """Shape and render the application list through the observation ceiling.
+
+    *note* is the driver's own sentence that the listing is incomplete, carried as
+    one of the list's notes.
+    """
     payload = {
         gate.PAYLOAD_APPS: tuple(
             {
@@ -1247,7 +1302,7 @@ def _render_apps(apps: Sequence[AppRef], *, session_key: str, agent: str, app: s
             }
             for ref in apps
         ),
-        gate.PAYLOAD_NOTES: (),
+        gate.PAYLOAD_NOTES: (note,) if note else (),
     }
     shaped = gate.apply_observation_ceiling(payload, session_key=session_key, agent=agent, app=app)
     rebuilt = tuple(

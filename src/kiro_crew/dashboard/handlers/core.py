@@ -1306,7 +1306,15 @@ async def api_app_token(request: web.Request) -> web.Response:
     an HMAC token with ``app=<name>`` in the payload so downstream
     middleware can extract the verified app identity, and ``expires_in``,
     the seconds a caller can present it before it must exchange again.
+
+    With the ``installed_app_crew_api`` preview on, a body ``{"audience": "crew-api"}``
+    asks instead for a Crew API access token of the App's installed grant
+    (``dashboard.app_crew_api_token``); any other body but an empty one, or one without
+    ``audience``, is 400 and gets no token. With it off the body is not read.
     """
+    from kiro_crew import edition_locks
+    from kiro_crew.apps.crew_api_grant import PREVIEW_NAME, install_digest
+    from kiro_crew.dashboard import app_crew_api_token
     from kiro_crew.dashboard.token_auth import generate_token, validate_app_secret  # noqa: F811
     from kiro_crew.dashboard.token_auth_tokens import LINK_WINDOW_SECS
     from kiro_crew.sel import sel
@@ -1344,6 +1352,35 @@ async def api_app_token(request: web.Request) -> web.Response:
             },
             status=403,
         )
+
+    if edition_locks.preview_on(PREVIEW_NAME):
+        # Bind the exchange to the credential proved before the client-paced body read.
+        presented_install = install_digest(provided_secret)
+        del provided_secret
+        try:
+            audience = await app_crew_api_token.requested_audience(request)
+        except app_crew_api_token.BadBody as exc:
+            return app_crew_api_token.bad_body(exc)
+        if audience:
+            return await app_crew_api_token.crew_api_token_response(
+                request, app_name, presented_install=presented_install
+            )
+        # After the body read, the secret it proved must still be this App's, and the
+        # App still on, when the App Kit token is minted. Off the loop: the check reads
+        # sealed records from disk, and nothing awaits between it and the mint.
+        if not await asyncio.to_thread(
+            app_crew_api_token.still_this_install, app_name, presented_install
+        ):
+            sel().log_api_access(
+                caller=app_name,
+                operation="app_token_exchange",
+                outcome="denied",
+                source="app_auth",
+                error="invalid secret",
+            )
+            return web.json_response(
+                {"error": "invalid secret", "code": "invalid_secret"}, status=403
+            )
 
     token = generate_token(app_name, app=app_name)
     sel().log_api_access(

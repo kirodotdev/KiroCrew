@@ -331,6 +331,7 @@ async def _force_reap(
                     # left on disk sees the run is filed (``_file_cut_run``).
                     run_id=taken.marker_run,
                     job_id=job_id,
+                    job_name=job.name,
                     trigger=reap_trigger,
                     started_at=reap_started_at,
                     finished_at=seams.time.time(),
@@ -624,6 +625,7 @@ async def cancel(self: CronService, job_id: str, *, job_removed: bool = False) -
                     # left on disk sees the run is filed (``_file_cut_run``).
                     run_id=claim.marker_run,
                     job_id=job_id,
+                    job_name=job.name,
                     trigger=trigger,
                     started_at=started_at,
                     finished_at=seams.time.time(),

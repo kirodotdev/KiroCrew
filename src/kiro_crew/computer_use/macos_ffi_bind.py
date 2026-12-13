@@ -141,6 +141,8 @@ CG_WINDOW_OWNER_PID = "kCGWindowOwnerPID"
 CG_WINDOW_OWNER_NAME = "kCGWindowOwnerName"
 CG_WINDOW_NAME = "kCGWindowName"
 CG_WINDOW_LAYER = "kCGWindowLayer"
+# How opaque the window is drawn, 0.0 (invisible) to 1.0.
+CG_WINDOW_ALPHA = "kCGWindowAlpha"
 # The window rect, as a CFDictionary of {X, Y, Width, Height} in TOP-LEFT screen
 # coordinates (CoreGraphics' own convention for this key).
 CG_WINDOW_BOUNDS = "kCGWindowBounds"
@@ -151,6 +153,20 @@ CG_BOUNDS_H = "Height"
 # Only layer 0 is a real application window; menu bars, the Dock, tooltips and
 # shadows live on other layers and their owning pid is often a system agent.
 CG_WINDOW_LAYER_NORMAL = 0
+# ``kCGModalPanelWindowLevel``: where AppKit puts an app-modal dialog (an alert run
+# modally, a modal open or save panel) while its app is frontmost; in the background
+# it shows the dialog on layer 0. ``apps_macos.list_apps`` admits one of these on
+# strict conditions; nothing else on this layer is an app window.
+CG_WINDOW_LAYER_MODAL_PANEL = 8
+# ``kCGDockWindowLevel``. The Dock keeps a full-display backing window on this layer,
+# which the real-pointer guard looks past only when it can identify it
+# (``point_guard_macos``).
+CG_WINDOW_LAYER_DOCK = 20
+# ``CGGetDisplaysWithPoint`` asks for at most this many displays. One is enough: the
+# guard needs the rect of the display under the point, and mirrored displays share it.
+CG_DISPLAYS_PER_POINT = 1
+# ``kCGErrorSuccess``, what a ``CGError``-returning call answers when it worked.
+K_CG_ERROR_SUCCESS = 0
 
 # ── CoreGraphics event ABI constants ──
 # ``kCGEventSourceStatePrivate``. NEVER pass NULL: an event built from the default
@@ -171,6 +187,12 @@ CG_WINDOW_LAYER_NORMAL = 0
 # the same table. Signed because the enum is an ``int32_t``, so ``_FN_SPECS`` binds
 # ``CGEventSourceCreate`` with ``c_int32`` rather than a uint.
 K_CG_EVENT_SOURCE_STATE_PRIVATE = -1
+# ``kCGEventSourceStateHIDSystemState``: the table Apple documents as the combined state
+# of the hardware event sources posting from the HID system. Read, never posted from: it
+# is where ``CGEventSourceButtonState`` sees a button the operator is holding, which the
+# private table above cannot see. Whether it also shows a press posted to the HID event
+# tap has not been measured (``macos_ffi.mouse_button_down``).
+K_CG_EVENT_SOURCE_STATE_HID_SYSTEM = 1
 # kCGScrollEventUnitLine. The enum has exactly TWO members — ``Pixel`` (0) and
 # ``Line`` (1); there is no page unit, so a "page" of scrolling is expressed as a
 # line count in the delta, not by the unit. Named accurately here because the old
@@ -233,11 +255,10 @@ MOUSE_EVENT_TYPES: dict[str, tuple[int, int, int, int]] = {
     ),
 }
 
-# kCGMouseEventClickState. A double click is NOT two down/up pairs — it is a pair
-# whose click state is 2, and AppKit ignores the repetition otherwise (verified
-# behaviour of every Cocoa control: ``NSEvent.clickCount`` is read from this
-# field). So the count is written onto each event rather than expressed by
-# posting more of them.
+# kCGMouseEventClickState. A double click is two down/up pairs, and the second
+# pair's events carry click state 2: AppKit reads ``NSEvent.clickCount`` from this
+# field, so the repetition alone does not make a double click. The Nth pair of a
+# multi-click carries N (``macos_ffi._click_plan``).
 K_CG_MOUSE_EVENT_CLICK_STATE = 1
 
 # kCGHIDEventTap — the destination ``CGEventPost`` delivers to. Bound (and used)
@@ -338,6 +359,9 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFArrayGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFArrayGetCount", c_long, [c_void_p]),
     (LIB_CF, "CFArrayGetValueAtIndex", c_void_p, [c_void_p, c_long]),
+    # No callbacks: the array holds raw ``CGWindowID`` values, not CF objects, which is
+    # the shape ``CGWindowListCreateDescriptionFromArray`` reads.
+    (LIB_CF, "CFArrayCreate", c_void_p, [c_void_p, POINTER(c_void_p), c_long, c_void_p]),
     # ── CoreFoundation: dictionaries ──
     (LIB_CF, "CFDictionaryGetTypeID", _CF_TYPE_ID, []),
     (LIB_CF, "CFDictionaryGetValue", c_void_p, [c_void_p, c_void_p]),
@@ -374,16 +398,52 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # Takes a C ``float``, not a double — a c_double here passes the value in the
     # wrong register class and the timeout is never applied.
     (LIB_AX, "AXUIElementSetMessagingTimeout", c_int32, [c_void_p, c_float]),
+    # The hit test the real-pointer guard runs before a ``global`` gesture posts
+    # (``point_guard_macos``). The system-wide element is Create-Rule (+1), and so is
+    # the element the hit test copies out; both are released by their callers. The
+    # coordinates are C ``float``s, not doubles: a double travels in the wrong
+    # register class and hit-tests a different point.
+    (LIB_AX, "AXUIElementCreateSystemWide", c_void_p, []),
+    (
+        LIB_AX,
+        "AXUIElementCopyElementAtPosition",
+        c_int32,
+        [c_void_p, c_float, c_float, POINTER(c_void_p)],
+    ),
+    (LIB_AX, "AXUIElementGetPid", c_int32, [c_void_p, POINTER(c_int32)]),
     # ── CoreGraphics: window list + capture ──
     (LIB_CG, "CGWindowListCopyWindowInfo", c_void_p, [c_uint32, c_uint32]),
+    # One window's entry by id, on screen or not: the re-check around a capture.
+    (LIB_CG, "CGWindowListCreateDescriptionFromArray", c_void_p, [c_void_p]),
     (LIB_CG, "CGWindowListCreateImage", c_void_p, [CGRect, c_uint32, c_uint32, c_uint32]),
     (LIB_CG, "CGImageGetWidth", c_size_t, [c_void_p]),
     (LIB_CG, "CGImageGetHeight", c_size_t, [c_void_p]),
+    # The captured image's pixel layout and bytes, for the blank-frame check.
+    # ``CGBitmapInfo`` is a uint32; the data provider follows the Get Rule (not
+    # owned), and the CFData ``CGDataProviderCopyData`` returns is released.
+    (LIB_CG, "CGImageGetBytesPerRow", c_size_t, [c_void_p]),
+    (LIB_CG, "CGImageGetBitsPerComponent", c_size_t, [c_void_p]),
+    (LIB_CG, "CGImageGetBitsPerPixel", c_size_t, [c_void_p]),
+    (LIB_CG, "CGImageGetBitmapInfo", c_uint32, [c_void_p]),
+    (LIB_CG, "CGImageGetDataProvider", c_void_p, [c_void_p]),
+    (LIB_CG, "CGDataProviderCopyData", c_void_p, [c_void_p]),
     (LIB_CG, "CGImageRelease", _VOID, [c_void_p]),
     # Preflight ONLY. ``CGRequestScreenCaptureAccess`` pops a system dialog from
     # whatever process asks, which from a background sidecar is an unexplained
     # prompt the operator cannot attribute — never called anywhere.
     (LIB_CG, "CGPreflightScreenCaptureAccess", c_bool, []),
+    # ── CoreGraphics: displays, for the real-pointer guard ──
+    # ``CGPoint`` by value, as everywhere else in this table. ``CGDisplayBounds``
+    # RETURNS a ``CGRect`` by value, so its restype is the struct itself.
+    (
+        LIB_CG,
+        "CGGetDisplaysWithPoint",
+        c_int32,
+        [CGPoint, c_uint32, POINTER(c_uint32), POINTER(c_uint32)],
+    ),
+    (LIB_CG, "CGDisplayBounds", CGRect, [c_uint32]),
+    # Whether a mouse button is held, read from the HID system state. Read only.
+    (LIB_CG, "CGEventSourceButtonState", c_bool, [c_int32, c_uint32]),
     # ── CoreGraphics: event synthesis ──
     (LIB_CG, "CGEventSourceCreate", c_void_p, [c_int32]),
     (LIB_CG, "CGEventCreateKeyboardEvent", c_void_p, [c_void_p, c_uint16, c_bool]),
@@ -430,10 +490,11 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
 
 # Symbols that are bound if present and simply absent otherwise. Same
 # ``argtypes``-mandatory discipline; the only difference is that a missing symbol
-# is not a failure. A private-but-stable lookup lives only here: its row, and the
-# accessor its caller reads the bound function through (:func:`ax_get_window_function`).
+# is not a failure. Each row's caller reads the bound function through an accessor
+# in this file and has a documented answer for its absence. A private-but-stable
+# lookup lives only here: its row, and its accessor (:func:`ax_get_window_function`).
 # ``test_computer_use_skylight.py`` pins each private symbol, and each name here that
-# holds one, to this file.
+# holds one, to this file, and lists the public rows by name.
 #
 # ``_AXUIElementGetWindow`` is the only way to learn which CoreGraphics window an
 # ``AXUIElement`` corresponds to, and correlating the two is a correctness
@@ -447,8 +508,14 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
 # that removes it degrades to the title/AXMain fallback in ``snapshot_macos``
 # rather than breaking the feature.
 _SYM_AX_GET_WINDOW = "_AXUIElementGetWindow"
+# ``CGSessionCopyCurrentDictionary`` is public, and NULL when the caller is outside a
+# Quartz GUI session (``CGSession.h``): the one read that tells a process started over
+# SSH from one at the Mac's desktop. Optional so a macOS without it reads the session
+# as unknown (``session_macos``) instead of disabling the whole driver.
+_SYM_CG_SESSION_DICTIONARY = "CGSessionCopyCurrentDictionary"
 _OPTIONAL_FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_AX, _SYM_AX_GET_WINDOW, c_int32, [c_void_p, POINTER(c_uint32)]),
+    (LIB_CG, _SYM_CG_SESSION_DICTIONARY, c_void_p, []),
 )
 
 
@@ -501,6 +568,8 @@ class WindowInfo:
     # usable ``kCGWindowBounds``. Needed to answer "which app owns this pixel?",
     # which is what confines a real-pointer click to the authorized application.
     bounds: "tuple[float, float, float, float] | None" = None
+    # ``kCGWindowAlpha``, or ``None`` when the entry carried none it could read.
+    alpha: "float | None" = None
 
 
 _libs: "Libs | None" = None
@@ -621,6 +690,11 @@ def ax_get_window_function() -> Any:
     symbol makes the caller match windows by title and ``AXMain`` instead.
     """
     return getattr(_frameworks().ax, _SYM_AX_GET_WINDOW, None)
+
+
+def cg_session_dictionary_function() -> Any:
+    """``CGSessionCopyCurrentDictionary`` as the bind pass declared it, or ``None`` without it."""
+    return getattr(_frameworks().cg, _SYM_CG_SESSION_DICTIONARY, None)
 
 
 def type_ids() -> TypeIds:

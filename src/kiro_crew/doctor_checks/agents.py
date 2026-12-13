@@ -260,13 +260,13 @@ def _doctor_deprecated_agent_specs(cfg: KiroCrewConfig, issues: list[str]) -> No
     # it shields nothing: a user's cron naming the alias is still flagged.
     crew_names = {n for n, c in cfg.agents.items() if not is_shipped_alias_entry(n, c)}
 
-    def _add(holder: str, name: object) -> None:
+    def _add(holder: str, name: object, *, skip_crews: bool = True) -> None:
         # config.json is hand-editable and agent-writable, and the loader
         # preserves some of these values verbatim (e.g. kiro_agent), so a
         # non-string can arrive here. dict.get on an unhashable value raises
         # TypeError, and doctor must diagnose a malformed config, not crash
         # on it -- a non-string never names a deprecated spec, so skip it.
-        if not isinstance(name, str) or not name or name in crew_names:
+        if not isinstance(name, str) or not name or (skip_crews and name in crew_names):
             return
         replacement = DEPRECATED_AGENT_SPECS.get(name)
         if replacement:
@@ -289,6 +289,11 @@ def _doctor_deprecated_agent_specs(cfg: KiroCrewConfig, issues: list[str]) -> No
 
     # The config's own persisted agent selectors.
     _add("agent.default_agent", cfg.agent.default_agent)
+    # The agent every conductor-mode chat switches to. The deprecated name is a
+    # conductor, so this is the selector most likely to still name it. It is
+    # always a template name (a name that is only a crew's cannot run conductor
+    # mode), so it is not shielded by crew_names.
+    _add("agent.crew_mode_agent", cfg.agent.crew_mode_agent, skip_crews=False)
     _add("session.pool_agent", cfg.session.pool_agent)
     for channel_id, channel in cfg.slack_channels.items():
         _add(f"slack channel {render._safe_display(channel_id)}", channel.agent)

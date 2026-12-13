@@ -820,6 +820,43 @@ class SubagentManager:
         pending += len(self._abandoned_state_writers)
         return pending
 
+    @property
+    def restart_unresumable_count(self) -> int:
+        """``pending_work_count`` less the runs the overnight restart may cut.
+
+        A run executing its turn (started, not done) is cut, and the next start
+        resumes it or tells its parent it was interrupted
+        (``subagent_restart_resume``), so it does not wait (the maintainer's
+        ruling). Every other item ``pending_work_count`` counts still waits: a
+        queued spawn, a run parked at its spawn approval or done and still
+        finishing, an announce, follow-up watchers, terminal reports, the orphan
+        reconciliation and abandoned state writers.
+        """
+        executing = {
+            run_id
+            for run_id, info in list(self._agents.items())
+            if not info.done and info._exec_started is not None
+        }
+        waiting = {
+            id(task)
+            for key, task in list(self._tasks.items())
+            if not task.done() and key not in executing
+        }
+        # The running-slot floor, less the runs that may be cut.
+        held = len(self._queue) + max(
+            max(0, int(self._running_count)) - len(executing), len(waiting)
+        )
+        seen = {id(task) for task in self._tasks.values()}
+        extra = [*self._report_tasks, *self._followup_watchers.values()]
+        reconcile = getattr(self, "_reconcile_task", None)
+        if reconcile is not None:
+            extra.append(reconcile)
+        for task in extra:
+            if id(task) not in seen:
+                seen.add(id(task))
+                held += 0 if task.done() else 1
+        return held + len(self._abandoned_state_writers)
+
     # Bounds for the follow_up watcher: poll cadence, post-done busy retries
     # (finalization may briefly hold the conversation), and a hard deadline so
     # a wedged run can never leave an immortal watcher behind.
@@ -1000,6 +1037,7 @@ class SubagentManager:
 
     # subagent_parts/run_surface.py
     has_live_shared_session = _run_surface.has_live_shared_session
+    running_shared_providers = _run_surface.running_shared_providers
     shared_session_keys_on_pid = _run_surface.shared_session_keys_on_pid
     get = _run_surface.get
     is_queued = _run_surface.is_queued

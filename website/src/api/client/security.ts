@@ -7,6 +7,26 @@
 
 import type { ClientTransport } from './transport'
 
+/** One soft-confirm row as returned by GET /api/security/soft-confirm: a cloud
+ *  CLI command that cannot be undone. `enabled` = it still asks before it runs. */
+export interface SoftConfirmRow {
+  id: string
+  cli: string
+  /** The program and service words, for example `aws s3`. */
+  command: string
+  /** The command paths after the service that cannot be undone. */
+  verbs: string[]
+  why: string
+  source: string
+  enabled: boolean
+}
+
+export interface SoftConfirmData {
+  rows: SoftConfirmRow[]
+  /** Settings' Turn all off is in force: every row is off unless turned back on one by one. */
+  all_off: boolean
+}
+
 /** A built-in denied-command rule as returned by GET /api/security/denied-commands. */
 export interface DeniedCommandRule {
   id: string
@@ -565,6 +585,13 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
     // Denied commands (Settings → Security). Every endpoint returns the full
     // refreshed snapshot so callers can seed their query cache from the response.
     deniedCommands: () => get('/api/security/denied-commands').then(j) as Promise<DeniedCommandsData>,
+    // Soft confirm (Settings → Security): irreversible cloud commands that ask once.
+    softConfirm: () => get('/api/security/soft-confirm').then(j) as Promise<SoftConfirmData>,
+    setSoftConfirmRow: (id: string, enabled: boolean) =>
+      patch('/api/security/soft-confirm/' + encodeURIComponent(id), { enabled }).then(j) as Promise<SoftConfirmData>,
+    /** Turn all on (`true`) or Turn all off (`false`) in one write. */
+    setSoftConfirmAll: (enabled: boolean) =>
+      patch('/api/security/soft-confirm-all', { enabled }).then(j) as Promise<SoftConfirmData>,
     toggleBuiltinDeniedCommand: (id: string, enabled: boolean) =>
       patch('/api/security/denied-commands/builtins/' + encodeURIComponent(id), { enabled }).then(j) as Promise<DeniedCommandsData>,
     setDeniedCommandsDisableAll: (value: boolean) =>

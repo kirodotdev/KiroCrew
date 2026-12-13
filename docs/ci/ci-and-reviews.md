@@ -393,15 +393,19 @@ Three structural facts explain most of the rest:
   before. A run off the fleet has no budget for the pass and skips it.
 - **A shard can retry its few failed tests once, and records each flaky pass.**
   `scripts/ci_shard_retry.py` is a pytest plugin (`-p scripts.ci_shard_retry`)
-  that the Windows backend shards load (`backend-test-windows` in `ci.yml`) in
-  the full-suite run, the reduced run and the leaf run's corpus gates. The leaf
-  run's changed-files loop does not load it: on a test-only pull request that
-  loop, run on every shard, is the flake check for the changed tests, and a
-  retry would turn a test that fails on some shards green. The Linux and macOS
-  shards do not load it: their runs collect coverage, which the retry pass
-  drops. It
-  does nothing unless `CI_SHARD_RETRY=1` and
-  `CI_SHARD_RETRY_EVENT=pull_request`, so main keeps every flaky red. When 1 to 5
+  that the Linux and Windows backend shards load (`backend-test` and
+  `backend-test-windows` in `ci.yml`) in the full-suite run, the reduced run and
+  the leaf run's corpus gates. The leaf run's changed-files loop does not load
+  it: on a test-only pull request that loop, run on every shard, is the flake
+  check for the changed tests, and a retry would turn a test that fails on some
+  shards green. The macOS shards do not load it. A Linux full-suite run measures
+  the coverage Coverage Gate judges, and its retry adds what the retried tests
+  cover to that data (below). What a retried test's failed first try reached
+  stays in it too, so Coverage Gate can count a line only that try reached,
+  which `ci_main_red_skip.py measure` refuses for its own pass; leaving it out
+  needs a per-test coverage context. It does nothing unless
+  `CI_SHARD_RETRY=1` and `CI_SHARD_RETRY_EVENT=pull_request`, so main keeps
+  every flaky red. When 1 to 5
   tests failed in setup, call or teardown, one fresh serial pytest pass with the
   session's own arguments runs only those tests; the job turns green only if all
   of them pass. More than 5 failures, a crashed worker, a collection error, a
@@ -417,22 +421,32 @@ Three structural facts explain most of the rest:
   moved `conftest.py` still counts) and names the list in
   `CI_SHARD_RETRY_CHANGED_FILES`; with no list, or one without the marker,
   nothing is retried. A change to product code that makes an unchanged test
-  flaky is not caught by this rule: that test is retried, and the record and the
-  job summary are its trace. Report-writing options
+  flaky is not caught by this rule: that test is retried, and the record, the
+  tests' step log and, on Windows, the job summary are its trace.
+  Report-writing options
   (`--junitxml`, `--report-log`, `--cov*`, `--json-report*`) are dropped from the
-  retry so the first session's reports stay whole. Each retried test is one JSON
+  retry so the first session's reports stay whole. A session that measured
+  coverage gives the retry its coverage sources and settings by a separate
+  input, rebuilt from its parsed options: the retry adds what the retried tests
+  cover to the session's coverage data (`--cov-append`) and writes no report.
+  It runs with `--dist=no` when the session had a distribution mode, so
+  pytest-cov records test contexts as it does in the session's workers.
+  Each retried test is one JSON
   line (`nodeid`, `first_failure`, `outcome`, `shard`, `head_sha`;
   `scripts/ci_shard_retry_record.py` writes and reads it) in
   `CI_SHARD_RETRY_RECORD`, default `ci-shard-retry.jsonl` under `$RUNNER_TEMP`;
   `outcome` is `passed` for a test that passed only on retry and `failed` for one
   that did not pass it, and `CI_SHARD_RETRY_SHARD` and `CI_SHARD_RETRY_HEAD_SHA`
   fill the last two. `python scripts/ci_shard_retry.py summary` writes both
-  counts and one job summary line per retried test. Each Windows shard runs that
-  command and uploads its record as the artifact `windows-shard-retry-<group>`,
-  both from a red shard too; the nightly miss ledger counts those records
+  counts and one job summary line per retried test. Each Windows shard runs
+  that command; a Linux shard does not, since only the runner identity can write
+  the job summary and none of its steps there runs a workspace file after the
+  tests. Each Linux and Windows shard uploads its record as the artifact
+  `linux-shard-retry-<group>` or `windows-shard-retry-<group>`, both from a red
+  shard too; the nightly miss ledger counts those records
   across pull requests (below). Removing the `CI_SHARD_RETRY: "1"` line from the
   step turns the retry off. `test/test_ci_shard_retry.py` pins each case of the
-  plugin and `test/test_ci_windows_shard_retry.py` the wiring.
+  plugin and `test/test_ci_windows_shard_retry.py` the wiring on both.
 - **Do not merge a feature PR past a non-green `PR Readiness`.** The ruleset's
   bypass actors can, and a `pending` readiness is not a judgement about a red
   lane: it skips lanes that have not reported yet. #11947 merged 14 s after its
@@ -887,7 +901,7 @@ Turning selection off on them is safe.
   `scripts/ci_test_selection_ledger_night.py`: restore the ledger, read at most
   700 REST requests' worth of the last two days' pull-request runs with
   `scripts/ci_test_selection_ledger.py`, report on the whole ledger, read the
-  new Windows shard retry records, and upload `ledger.jsonl`, `notes.jsonl`,
+  new shard retry records, and upload `ledger.jsonl`, `notes.jsonl`,
   `unread.jsonl`, `retries.jsonl`, `rates.json` and `summary.md` as the
   artifact `test-selection-ledger`, kept 90 days. The summary goes to
   the job summary. Beside the tier rates it gives the total, the nearest-rank
@@ -902,8 +916,8 @@ Turning selection off on them is safe.
   watcher's main-red issue was open and named its file when the row was
   recorded (`main_red`); the file failed on another branch within three days
   (`shared`); another branch failed the file and passed it on a rerun within 14
-  days, or, of a Windows failure, the shard retry passed a test of its file on
-  another branch at another head within 14 days (`flake`); or a main-red issue
+  days, or, of a Windows failure, the Windows shard retry passed a test of its
+  file on another branch at another head within 14 days (`flake`); or a main-red issue
   the watcher wrote named the file while the run was created, open or closed
   since (`from_main`). The last two are decided at report time by
   `scripts/ci_test_selection_ledger_causes.py`, from the ledger and from
@@ -947,14 +961,15 @@ Turning selection off on them is safe.
   settled, it is tried once a night, and the summary lists it by id and status
   until it reads or a pass no longer lists it. Both are kept in `unread.jsonl`
   (`scripts/ci_test_selection_ledger_causes.py`, "Unread runs").
-- **It counts the tests a Windows shard retry turned green.** A test that
-  fails and passes its one retry leaves its shard green, so after the ledger
-  read `scripts/ci_shard_retry_ledger.py` reads the `windows-shard-retry-<group>`
-  records of the last seven days that no pass has read, oldest first, and then
+- **It counts the tests a shard retry turned green.** A test that fails and
+  passes its one retry leaves its shard green, so after the ledger read
+  `scripts/ci_shard_retry_ledger.py` reads the `windows-shard-retry-<group>` and
+  `linux-shard-retry-<group>` records of the last seven days that no pass has
+  read, oldest first, and then
   those that failed to read before. A record set aside as not from a
   `pull_request` run is never asked about again, and one that fails on three
   passes is given up on and listed as such until it ages out. It makes
-  at most 40 requests of its own, beside the ledger read's 700, and only when
+  at most 48 requests of its own, beside the ledger read's 700, and only when
   the pool holds the same reserve beyond them. Each row is kept in
   `retries.jsonl` for seven days with the run's pull request and head commit,
   both from the API; a record not uploaded by a `pull_request` run of `ci.yml`

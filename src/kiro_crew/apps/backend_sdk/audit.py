@@ -63,7 +63,12 @@ def audit_log(app_name: str | None = None) -> AuditSDK:
     Its ``record_or_raise`` (seam level 17), the fail-closed form of ``record``,
     writes only under the name the gateway set: with no *app_name*, or with the same
     name as ``KIROCREW_APP_NAME``. A writer for any other *app_name* refuses it with
-    ``LookupError``; an in-process backend uses ``ctx.audit.record_or_raise``.
+    ``LookupError``; an in-process backend uses ``ctx.audit.record_or_raise``. Its
+    ``record_tool_invocation`` (seam level 92), the ``tool_invocation`` row for one call
+    to the app's own MCP server, follows the same rule for every row: a writer for
+    another name writes none, and refuses a critical one with ``LookupError``. In an
+    MCP server whose data home is not the gateway's, :func:`spawned_app_name` is
+    ``""``, so no writer there is gateway-named and no tool row is written.
     """
     spawned_as = spawned_app_name()
     name = (app_name if app_name is not None else spawned_as).strip()

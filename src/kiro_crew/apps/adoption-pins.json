@@ -609,11 +609,11 @@
     {
       "name": "auto-improvement",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-      "commit": "f89b7d68e7e8c3c7f12a9861c38c39608d3a3822",
-      "version": "1.0.14",
-      "treeSha256": "8c090ade82a2a2b74da7e4fb7a68670d75ac17da636995bb7b6f50df4058d87f",
-      "archiveSha256": "2fe2634895edfb7d0278a1f3df53c964ee67b1209d26b3a3e742372c8eccad1e",
-      "minAppSdkLevel": 71,
+      "commit": "834855c597b9571a081e1907ff30ce685cf8cf59",
+      "version": "1.0.16",
+      "treeSha256": "20ba1efa50eb9df5182dfd6f3dc6bac5ac82c6f535e95a2f157fc8a36c51f49f",
+      "archiveSha256": "036bc389393bc70cae1bf3a5ebe544417b0226b6f72adef31ebb384896773648",
+      "minAppSdkLevel": 94,
       "legacyNav": {
         "route": "/auto-improvement",
         "icon": "Brain"
@@ -782,11 +782,11 @@
     {
       "name": "aws-control",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-aws-control",
-      "commit": "2d1938e4aff72adf89df54ee0b166e513e3cfbe7",
-      "version": "0.1.8",
-      "treeSha256": "675195ded92aaa39bd9b347497ab6cd23dd7179658c164d966c74afae028734b",
-      "archiveSha256": "4e3361f3fc78ef6c1ab507fda3b3fa78e2aa21dd2d039dbc70e2263efb9891d8",
-      "minAppSdkLevel": 61,
+      "commit": "0ff30308e7f3ab1fe82e39c9e001f914e945d4f4",
+      "version": "0.1.10",
+      "treeSha256": "f7df323cfee28d5799ab5746345078ca3b18bfefafae942a93774b89404b86e3",
+      "archiveSha256": "90902764eaf3f6d5953b0e8f93993e13b61025ad341b4c868df055b81877bd01",
+      "minAppSdkLevel": 68,
       "legacyNav": {
         "route": "/aws-control",
         "icon": "Cloud"
@@ -795,11 +795,11 @@
     {
       "name": "dev-fleet",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-dev-fleet",
-      "commit": "cf857a417c598c8edd08d650a3008d8c367a323f",
-      "version": "1.0.4",
-      "treeSha256": "df2ed6e9557521ed0b637926eb07dfea517671f992e93f34efac55af3465774b",
-      "archiveSha256": "a8854c6ea16d629bb544279a239ecf3a97aaddd1a43f442b18e731acf35b74ab",
-      "minAppSdkLevel": 62,
+      "commit": "60089150982e081a578378b2d37eed8395a441cc",
+      "version": "1.1.0",
+      "treeSha256": "a897d650dd2dc0868819aef1602a1e47e3dcd6d01494465a51c25485e106b612",
+      "archiveSha256": "e75d38e8189ff1566bf9a79f89305b95fcbeeded6e269905a1c0181caa4047d5",
+      "minAppSdkLevel": 79,
       "legacyNav": {
         "route": "/dev-fleet",
         "icon": "Server"

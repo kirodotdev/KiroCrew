@@ -21,8 +21,6 @@ if TYPE_CHECKING:
         SlotCloseError,
         SlotRegistry,
         _ChatSlot,
-        _close_managed,
-        _conductor_line,
         _history_key_for,
         _persist_handover_tail,
         _replacement_shares_transcript,
@@ -31,6 +29,7 @@ if TYPE_CHECKING:
         _teardown_drain_basis,
         _unblock_pending_waits,
         body_int,
+        close_as_person,
         close_in_flight,
         cron_creator_admission,
         cron_slot_creator,
@@ -532,6 +531,11 @@ async def close_slot(
             finally:
                 if state.get_slot(name) is slot:
                     slot.cancel_close()
+        if state.get_slot(name) is not slot:
+            # Before the hand-back, so an untaken ready worker is closed, not handed up.
+            from kiro_crew.dashboard import ready_worker
+
+            await ready_worker.close_for(state, slot.key)
         if hand_back and state.get_slot(name) is not slot:
             from kiro_crew.dashboard.session_control import hand_back_on_close
 
@@ -610,6 +614,9 @@ async def _drain_file_changes_flush(slot: "_ChatSlot") -> None:
 
 def _emit_archived_rows(slot: "_ChatSlot", appended: int) -> None:
     """Deliver the rows a broadcast-free archival flush appended, once the slot owns its key again."""
+    from kiro_crew.dashboard.crew_api_chat_turn_events import announce_restored
+
+    announce_restored(slot)
     if appended <= 0 or not slot._on_message or slot._has_reader:
         return
     for msg in slot.messages[-appended:]:
@@ -1411,10 +1418,6 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
         # The creator read awaits: the slot it judged is the one closed below.
         return slot_not_found()
 
-    # Read while the slot is still live, with no await before the close: its stamps
-    # need it in the slot table, and the tree membership must be the one it closes.
-    line = None if request_app else _conductor_line(state, name)
-
     expected = request.query.get("incarnation", "")
     if expected and slot._dashboard_card_identity != expected:
         return web.json_response(
@@ -1430,13 +1433,15 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
                 "the slot was rebound to another session", code="owner_only", status=403
             )
 
+    check = _still_own_session if request.get(OWN_SESSION_KEY) else None
     try:
-        await close_slot(
-            state,
-            slot,
-            name,
-            pre_pop_check=_still_own_session if request.get(OWN_SESSION_KEY) else None,
-        )
+        if request_app:
+            # An app's close takes only its own slot, never the sessions it manages.
+            await close_slot(state, slot, name, pre_pop_check=check)
+            closed: list[str] = []
+            failed: list[str] = []
+        else:
+            closed, failed = await close_as_person(state, slot, name, pre_pop_check=check)
     except SlotCloseError as exc:
         if exc.status == 403:
             return web.json_response({"error": exc.message, "code": exc.code}, status=403)
@@ -1448,12 +1453,6 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
         if exc.status == 409:
             return web.json_response({"error": exc.message, "code": exc.code}, status=409)
         return web.json_response({"error": exc.message, "code": exc.code}, status=500)
-    if not request_app:
-        # The person's own close, which a cron job set to start fresh reopens empty.
-        from kiro_crew.dashboard.cron_inject import note_cron_tab_closed_by_person
-
-        await note_cron_tab_closed_by_person(state, slot)
-    closed, failed = await _close_managed(state, name, line) if line else ([], [])
     if not closed and not failed:
         return web.json_response({"ok": True})
     return web.json_response({"ok": True, "closed_workers": closed, "failed_workers": failed})

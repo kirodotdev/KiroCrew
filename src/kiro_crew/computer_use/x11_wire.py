@@ -200,6 +200,18 @@ class X11ForeignSocket(X11ConnectError):
     """
 
 
+class X11RefusedSocket(X11ConnectError):
+    """The display's abstract listener was not used, and its path answered nothing.
+
+    ``reason`` is ``desktop_peer``'s phrase for it: the agent's sandbox started it, or
+    where it was started could not be read. ``linux_session`` names it in its refusal.
+    """
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 class X11AuthError(X11Error):
     """The server answered the setup with Failed or Authenticate.
 
@@ -801,11 +813,13 @@ def connect_socket(
 
     Any local user can bind an abstract name the X server has not, and the setup
     request carries the session's cookie. So the abstract socket is kept only when
-    the kernel says its listener runs as this process's uid or as root; any other
-    listener, or one whose uid cannot be read, is closed before a byte is sent and
-    the path is tried. The path is not checked: it lives in the root-owned sticky
-    socket directory, where no other user can replace a running display's socket,
-    and an X server another account runs must stay reachable there.
+    the kernel says its listener runs as this process's uid or as root, and, for this
+    uid, ``desktop_peer`` finds nothing against it: a process the agent's sandbox
+    started can bind the name too. Any other listener, or one whose uid cannot be
+    read, is closed before a byte is sent and the path is tried. The path is not
+    checked: it lives in the root-owned sticky socket directory, where no other user
+    can replace a running display's socket, and an X server another account runs, or
+    one a container's backend cannot read the namespace of, must stay reachable there.
     """
     family = getattr(socket, "AF_UNIX", None)
     label = f"display :{display.number}"
@@ -818,7 +832,8 @@ def connect_socket(
         abstract = sys.platform.startswith("linux")
     path = f"{socket_dir}/X{display.number}"
     candidates = (["\0" + path] if abstract else []) + [path]
-    refused = False
+    foreign = False
+    refused = ""
     for address in candidates:
         remaining = deadline - clock()
         if remaining <= 0:
@@ -833,12 +848,22 @@ def connect_socket(
         except OSError:
             sock.close()
             continue
-        if address.startswith("\0") and not _listener_is_ours(sock):
-            sock.close()
-            refused = True
-            continue
+        if address.startswith("\0"):
+            if not _listener_is_ours(sock):
+                sock.close()
+                foreign = True
+                continue
+            refused = _sandbox_refusal(sock)
+            if refused:
+                sock.close()
+                continue
         return sock
     if refused:
+        raise X11RefusedSocket(
+            f"the abstract socket of {label} was not used, and nothing is listening at its path",
+            refused,
+        )
+    if foreign:
         raise X11ForeignSocket(
             f"the abstract socket of {label} belongs to another user, "
             "and nothing is listening at its path"
@@ -850,6 +875,14 @@ def _listener_is_ours(sock: socket.socket) -> bool:
     """The kernel says the listener on *sock* runs as this process's uid or as root."""
     peer = platform_compat.unix_socket_peer_uid(sock)
     return peer is not None and peer in (platform_compat.effective_uid(), 0)
+
+
+def _sandbox_refusal(sock: socket.socket) -> str:
+    """``desktop_peer``'s reason not to use the abstract listener on *sock*, or ``""``."""
+    # Imported here: desktop_peer builds its X probe on this module.
+    from kiro_crew.computer_use import desktop_peer
+
+    return desktop_peer.socket_refusal(sock, uid=None)
 
 
 class X11Connection:

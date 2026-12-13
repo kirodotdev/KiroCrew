@@ -182,6 +182,24 @@ def _doctor_reads_no_installed_service(_floor_monkeypatch):
     _floor_monkeypatch.setattr(controller, "two_scope_unit_note", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _doctor_reads_roomy_temp_roots(_floor_monkeypatch):
+    """Every temp root the doctor measures reads as mostly free, whatever the host holds.
+
+    ``_doctor_runtime_tmpfs`` measures the host's real ``/tmp``, ``TMPDIR`` and sandbox
+    roots, and a root under 10% free adds "runtime tmpfs ... low on space" to the
+    issues, so every whole-report doctor test exits 1 on a nearly full disk and 0 on
+    CI. The section itself is covered by ``test_cli_doctor.py``.
+    """
+    from kiro_crew import resource_status
+
+    _floor_monkeypatch.setattr(
+        resource_status,
+        "temp_headroom",
+        lambda root: resource_status.TempHeadroom(root, 80.0, 90.0, 1_000_000),
+    )
+
+
 class _TestChatPermissionRequestHarness:
     """The members both permission-request classes read.
 

@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from test_computer_use_linux_driver import SYSTEM_PROGRAMS, Desk, make_desk
 
-from kiro_crew.computer_use.driver_runtime import linux_apps
+from kiro_crew.computer_use import launch_linux
 from kiro_crew.computer_use.types import ERR_LAUNCH_ALREADY_RUNNING
 
 VIM = 0x00C00002
@@ -25,7 +25,7 @@ GVIM_TARGET = f"{VIM_EXE}\0gvim\0-f"
 
 @pytest.fixture(autouse=True)
 def _no_flatpak(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
-    _floor_monkeypatch.setattr(linux_apps, "flatpak_app_id", lambda pid, **_kw: "")
+    _floor_monkeypatch.setattr(launch_linux, "flatpak_app_id", lambda pid, **_kw: "")
 
 
 def gvim_desk(tmp_path: Path, request: pytest.FixtureRequest) -> Desk:
@@ -58,8 +58,8 @@ def test_launch_finds_the_window_of_a_program_its_entry_calls_by_a_link(
         spawned.append(target)
         add_gvim(desk)
 
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (GVIM_TARGET, "GVim"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", spawn)
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (GVIM_TARGET, "GVim"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", spawn)
     result = desk.backend.launch_app("gvim")
     assert result.ok, result.text
     assert result.app is not None
@@ -73,8 +73,8 @@ def test_launch_refuses_a_second_copy_of_a_program_its_entry_calls_by_a_link(
     desk = gvim_desk(tmp_path, request)
     add_gvim(desk)
     spawned: list[str] = []
-    monkeypatch.setattr(linux_apps, "resolve_target", lambda query: (GVIM_TARGET, "GVim"))
-    monkeypatch.setattr(linux_apps, "spawn_detached", lambda t, e: spawned.append(t))
+    monkeypatch.setattr(launch_linux, "resolve_target", lambda query: (GVIM_TARGET, "GVim"))
+    monkeypatch.setattr(launch_linux, "spawn_detached", lambda t, e: spawned.append(t))
     result = desk.backend.launch_app("gvim")
     assert (result.ok, result.text) == (
         False,
@@ -98,4 +98,4 @@ def test_launch_refuses_a_second_copy_of_a_program_its_entry_calls_by_a_link(
     ],
 )
 def test_only_a_direct_launch_adds_the_executed_file_name(target: str, name: str) -> None:
-    assert linux_apps.executed_name(target) == name
+    assert launch_linux.executed_name(target) == name

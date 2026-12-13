@@ -323,17 +323,43 @@ class ComputerUseBackend(abc.ABC):
         resolved, so a refusal here comes before any window list, tree walk, capture
         or input. It must never raise. A non-``None`` answer is the whole refusal,
         returned to the model as final prose, so it names no desktop content. The
-        default is no refusal. The native Windows driver answers it; the native Linux
-        driver and the upstream driver keep the default and refuse a session they
-        cannot drive inside each of their own calls, before they list a window.
+        default is no refusal. The native Windows and macOS drivers answer it; the
+        native Linux driver and the upstream driver keep the default and refuse a
+        session they cannot drive inside each of their own calls, before they list a
+        window.
+        """
+        return None
+
+    def frontmost(self, app: AppRef) -> "bool | None":
+        """Whether *app* is the app the user's keystrokes go to, or ``None`` when unknown.
+
+        The probe ``focus_guard`` reads before and after a mutating call, and through a
+        launch's settle, to see the target come to the front by itself. Must never
+        raise. The default is unknown, which turns that guard off: the result then
+        claims nothing.
         """
         return None
 
     #: True when the driver itself refuses a point another window owns, with an
-    #: occlusion-aware OS hit test (the native macOS and Windows drivers). Every
-    #: other backend is held by the service to :meth:`window_bounds`, and refused
-    #: when it reports none: the default is the fail-closed one.
+    #: occlusion-aware OS hit test (the native macOS and Windows drivers), or by
+    #: refusing every point (the native Linux driver on a Wayland session with no
+    #: X server). Every other backend is held by the service to
+    #: :meth:`window_bounds`, and refused when it reports none: the default is the
+    #: fail-closed one.
     confines_points_natively: bool = False
+
+    #: True when a coordinate gesture must be aimed from this session's unexpired
+    #: snapshot of the window: it is refused with no snapshot, and once
+    #: :meth:`window_bounds` differs from the rect the snapshot recorded
+    #: (``service.check_point_frame``, run again inside the pointer lane right before
+    #: the driver call). Set by the native macOS and Windows drivers.
+    binds_points_to_snapshot: bool = False
+
+    #: True when a gesture that moves the real pointer must hold the process's one
+    #: pointer lane while this driver checks and posts it, so two sessions never
+    #: interleave events on the same cursor (``service._pointer_lane``). Set by the
+    #: native macOS and Windows drivers.
+    serializes_real_pointer: bool = False
 
     #: The roles a coordinate ``auto`` click may press BY ELEMENT: the dispatcher
     #: resolves a left single or double click at a point to the indexed control of one
@@ -376,8 +402,20 @@ class ComputerUseBackend(abc.ABC):
         """*app*'s window rect ``(x, y, w, h)`` in top-left screen coordinates, or ``None``.
 
         Read by ``floors.check_point_in_window`` for a backend that does not confine
-        points natively, and by ``point_click`` to refuse a point on a window that
-        moved since its snapshot. ``None`` means "unknown", which refuses the gesture.
+        points natively, and by ``point_click`` and ``service.check_point_frame`` to
+        refuse a point on a window that moved since its snapshot. ``None`` means
+        "unknown", which refuses the gesture.
+        """
+        return None
+
+    def window_bounds_refusal(self, app: AppRef) -> "str | None":
+        """Why a point on *app*'s window is refused once :meth:`window_bounds` reports no rect.
+
+        Asked by ``service.check_point_frame`` only after that ``None``, for a backend
+        that knows a window which never reports a rect and the route that reaches it (the
+        macOS driver: an app-modal dialog, reached by ``element_index``). A string is the
+        whole refusal, as final model prose. ``None``, the default, keeps the generic
+        ``floors.ERR_WINDOW_FRAME_UNKNOWN``. Must never raise.
         """
         return None
 
@@ -600,6 +638,7 @@ def run_launch(
     identity: "Callable[[str, str], LaunchIdentity] | None" = None,
     refuse_launched: "Callable[[AppRef], str | None] | None" = None,
     find_launched: "Callable[[LaunchIdentity], AppRef | None] | None" = None,
+    running_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
     window_timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS,
     window_poll_interval: float = LAUNCH_POLL_INTERVAL_SECS,
 ) -> DriverResult:
@@ -633,6 +672,11 @@ def run_launch(
     different argument: a real ``AppRef``, whose ``window_title`` is the only place a
     packaged app's name appears. See the comment at the call site for why that cannot be
     folded into the pre-spawn check.
+
+    *running_unread* is asked, when no window of the resolved identity was found
+    before the spawn, whether that identity runs in an app the window list could not
+    read in full. Its answer is the refusal: such an app may hold the window, so a
+    spawn would make the second copy the already-running check exists to prevent.
 
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.
@@ -701,6 +745,10 @@ def run_launch(
                 app=name, title=existing.window_title, tool=TOOL_GET_STATE
             ),
         )
+    if running_unread is not None:
+        refusal = running_unread(who)
+        if refusal:
+            return DriverResult(ok=False, text=refusal)
 
     try:
         spawn(target)

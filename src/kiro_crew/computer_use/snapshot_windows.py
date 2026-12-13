@@ -20,6 +20,12 @@ depend on them, not because they are stylistic:
   only the nodes it reached — and a password field past the cut would get the
   whole window photographed.
 
+A walk and a lookup never wait on a window that has stopped answering
+(:func:`_answering`): each holds the window's entry in :mod:`stuck_windows`, refuses a
+window whose thread lets one ``WM_NULL`` time out before the first UI Automation call,
+and turns a UI Automation read that timed out into the same refusal. That refusal says
+nothing was sent, and every check runs before the caller sends anything.
+
 Frames are WINDOW-LOCAL, with ``Snapshot.window_bounds`` publishing the origin
 they are relative to. UIA reports a screen rectangle, so this module subtracts
 the window origin: a screen-absolute rect could not be related to the screenshot
@@ -35,7 +41,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Iterator
 
-from kiro_crew.computer_use import windows_ffi
+from kiro_crew.computer_use import stuck_windows, windows_ffi
 from kiro_crew.computer_use.types import (
     TRAIT_EDITABLE,
     TRAIT_EXPANDED,
@@ -256,14 +262,32 @@ def _actions(element: object, *, secure: bool) -> tuple[str, ...]:
     A secure element advertises NOTHING, for the same reason it carries no traits:
     ``press`` on a masked field would confirm the control is interactive, which is
     part of what the redaction exists to withhold.
+
+    An element whose cached ``ExpandCollapseState`` is ``LeafNode`` lists neither
+    ``expand`` nor ``collapse``, although it has the pattern: a tree item with no
+    children reports it, and ``perform_action`` refuses both verbs on it, so listing
+    them would invite a refusal. The state rides in the same cached walk.
     """
     if secure:
         return ()
     out: list[str] = []
     for prop_id, names in _PATTERN_ACTIONS:
-        if windows_ffi.cached_prop(element, prop_id) is True:
-            out.extend(names)
+        if windows_ffi.cached_prop(element, prop_id) is not True:
+            continue
+        if prop_id == windows_ffi.UIA_IsExpandCollapsePatternAvailablePropertyId and _is_leaf(
+            element
+        ):
+            continue
+        out.extend(names)
     return tuple(out)
+
+
+def _is_leaf(element: object) -> bool:
+    """Whether *element*'s cached ``ExpandCollapseState`` is ``LeafNode``: it cannot expand."""
+    state = windows_ffi.cached_prop(
+        element, windows_ffi.UIA_ExpandCollapseExpandCollapseStatePropertyId
+    )
+    return state == windows_ffi.ExpandCollapseState_LeafNode
 
 
 def _traits(element: object, role: str, *, secure: bool) -> tuple[str, ...]:
@@ -357,6 +381,9 @@ def _secure_for_role(element: object, role: str) -> bool:
         return windows_ffi.is_secure_element(element)
     try:
         hr, vt, value = windows_ffi.prop_value_ex(element, windows_ffi.UIA_IsPasswordPropertyId)
+    except windows_ffi.UiaTimedOut:
+        # Not an answer at all: the caller refuses the whole walk as not responding.
+        raise
     except Exception:
         logger.debug("secure-flag read raised on role %s; treating as secure", role, exc_info=True)
         return True
@@ -501,6 +528,39 @@ def _chain(walk: "windows_ffi.WalkResult", finder: _IndexFinder) -> "tuple[Chain
 
 
 @contextmanager
+def _answering(app: AppRef) -> Iterator[None]:
+    """Run a walk or a lookup of *app*'s window only while the window answers.
+
+    In order, before the block sends anything:
+
+    * the window's :mod:`stuck_windows` entry is held for the whole block, so a call
+      into a window an earlier call is stuck in is refused at once;
+    * a window that is gone is refused as gone;
+    * ``windows_ffi.window_responds`` sends the window's thread one ``WM_NULL``, and a
+      window that does not answer it (the send waits out ``RESPONSE_PROBE_MS``, the UI
+      Automation connection timeout, or returns at once for a thread the system counts
+      as hung) is refused with no UI Automation call at all; a send that fails any
+      other way goes on to the block.
+
+    A UI Automation read that times out inside the block (``windows_ffi.UiaTimedOut``)
+    becomes the same refusal. Every read that can raise it comes before the call's
+    action, and the one verb that reads again after sending (a scroll, between its
+    pages and after the last) handles a timeout itself, so the refusal's "nothing was
+    sent" holds.
+    """
+    label = app.bundle_id or app.name
+    with stuck_windows.hold(app.window_id, label):
+        if not windows_ffi.window_is_live(app.window_id):
+            raise ComputerUseError(_ERR_WINDOW_GONE.format(app=label))
+        if not windows_ffi.window_responds(app.window_id):
+            raise stuck_windows.not_responding(label)
+        try:
+            yield
+        except windows_ffi.UiaTimedOut as exc:
+            raise stuck_windows.not_responding(label) from exc
+
+
+@contextmanager
 def addressed(
     app: AppRef, rec: ElementRec, req: SnapshotRequest, *, for_write: bool = False
 ) -> "Iterator[Any | None]":
@@ -550,6 +610,8 @@ def addressed(
     leaves both as ``Button`` at the same index, so a role-only check accepts Delete
     and the action presses it. The name is what separates them, and the walk already
     reads it for the elision test.
+
+    The lookup and the caller's block both run inside :func:`_answering`.
     """
     with _lookup(app, rec, req, for_write=for_write, chain=False) as (found, _links):
         yield found
@@ -577,11 +639,10 @@ def _lookup(
     """The walk behind :func:`addressed` and :func:`addressed_chain` (see :func:`addressed`).
 
     Yields the AddRef'd element, or None, and the path :func:`_chain` reads when *chain*
-    is asked for (empty otherwise, or when the element is not found).
+    is asked for (empty otherwise, or when the element is not found). The walk and the
+    caller's block run inside :func:`_answering`.
     """
-    with windows_ffi.dpi_awareness_scope():
-        if not windows_ffi.window_is_live(app.window_id):
-            raise ComputerUseError(_ERR_WINDOW_GONE.format(app=app.bundle_id or app.name))
+    with windows_ffi.dpi_awareness_scope(), _answering(app):
         root = windows_ffi.element_from_hwnd(app.window_id)
         with windows_ffi.owned(root):
             cache = windows_ffi.create_cache_request(scope=windows_ffi.TreeScope_Children)
@@ -642,13 +703,11 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
     because a field can flip plain to password on the application's own timer and
     a cached verdict would report False over the cleartext.
 
-    Raises :class:`ComputerUseError` when the window is gone, which the driver
-    converts into a refusal; every other failure degrades to the tree it managed
-    to read.
+    Raises :class:`ComputerUseError` when the window is gone or does not answer
+    (:func:`_answering`), which the driver converts into a refusal; every other
+    failure degrades to the tree it managed to read.
     """
-    with windows_ffi.dpi_awareness_scope():
-        if not windows_ffi.window_is_live(app.window_id):
-            raise ComputerUseError(_ERR_WINDOW_GONE.format(app=app.bundle_id or app.name))
+    with windows_ffi.dpi_awareness_scope(), _answering(app):
         origin = windows_ffi.window_bounds(app.window_id)
         title = windows_ffi.window_text(app.window_id) or app.window_title
 

@@ -617,6 +617,7 @@ def main() -> None:
     cli_parser_admin.register_crew_bundle_parser(sub)
     cli_parser_gateway.register_logs_parser(sub)
     cli_parser_gateway.register_token_parser(sub)
+    cli_parser_gateway.register_grants_parser(sub)
     cli_parser_gateway.register_open_parser(sub)
     cli_parser_gateway.register_logout_parser(sub)
     cli_parser_gateway.register_status_parser(sub)
@@ -1146,9 +1147,14 @@ def main() -> None:
 
         _learn(args)
     elif args.command == "trace":
-        from kiro_crew.tracing.render import trace_show
+        if args.trace_action == "list":
+            from kiro_crew.tracing.render import trace_list
 
-        trace_show(args)
+            trace_list(args)
+        else:
+            from kiro_crew.tracing.render import trace_show
+
+            trace_show(args)
     elif args.command == "skills":
         from kiro_crew.cli_skills import _skills
 
@@ -1382,6 +1388,10 @@ def main() -> None:
         from kiro_crew.cli_server import _token
 
         _token(args)
+    elif args.command == "grants":
+        from kiro_crew.cli_server import _grants
+
+        _grants(args)
     elif args.command == "connected-computer":
         from kiro_crew.connected_computers.cli import run as connected_computer_cmd
 

@@ -35,6 +35,7 @@ from computer_use_identity_helpers import SYSTEM32, stage_program_files
 
 from kiro_crew.computer_use import (
     apps_windows,
+    effect,
     keymap,
     policy,
     snapshot_windows,
@@ -506,9 +507,14 @@ class TestPointerConfinement:
         seen = self._owns(monkeypatch, True)
         req = ClickRequest(method=CLICK_METHOD_GLOBAL, point=(50.0, 60.0))
         # Through the service, which says the pointer moved for every driver.
-        text = ComputerUseService(backend=driver, idx=SnapshotIndex()).click(_APP, None, req)
+        text = ComputerUseService(backend=driver, idx=SnapshotIndex()).click(
+            _APP, None, req, session_key=None
+        )
         assert seen == [(50.0, 60.0)]
-        assert text.endswith(cu_types.NOTE_POINTER_MOVED), "the operator's cursor moved; say so"
+        detail, _, last = text.rpartition("\n")
+        assert detail.endswith(cu_types.NOTE_POINTER_MOVED), "the operator's cursor moved; say so"
+        # Windows reads nothing back, so the click carries the default Effect line.
+        assert last == effect.line(None)
 
     def test_a_drag_REFUSES_the_default_method(self, driver: WindowsBackend, monkeypatch) -> None:
         """**The pointer-audit bypass this test exists for.**
@@ -1236,6 +1242,7 @@ class TestReAddressingChecksNameAndRole:
 
         monkeypatch.setattr(ffi, "dpi_awareness_scope", contextlib.nullcontext)
         monkeypatch.setattr(ffi, "window_is_live", lambda h: True)
+        monkeypatch.setattr(ffi, "window_responds", lambda h: True)
         monkeypatch.setattr(ffi, "element_from_hwnd", lambda h: "ROOT")
         monkeypatch.setattr(ffi, "create_cache_request", lambda **k: "CACHE")
         monkeypatch.setattr(ffi, "walk_bounded", fake_walk)

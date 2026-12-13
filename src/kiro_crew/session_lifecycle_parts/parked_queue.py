@@ -204,15 +204,17 @@ async def respawn_while_parked(
 ) -> None:
     """Start *key*'s successor only while one of *entries* is still parked for it.
 
-    *entries* are what the caller's teardown parked. When none of them is parked
-    any more, a registration already adopted them and its own claim drains them,
-    or a ``destroy`` ended the conversation and dropped them. Anything parked for
-    the key since belongs to a later conversation, which must not start under the
-    popped session's *identity*.
-    shortcut: checked once, before the start. A ``destroy`` that lands while the
-    start is in flight still drops the parked entries, but an empty successor
-    registers; it answers nothing and the idle sweep reaps it. Fencing that start
-    needs ``destroy`` to refuse in-flight allocations for the key.
+    *entries* are what the caller's teardown parked; the check is by object, so
+    entries parked for the key by anyone else do not count. When none of them is
+    parked any more, a registration already adopted them and its own claim drains
+    them, or a ``destroy`` ended the conversation and dropped them, so a later
+    conversation's follow-ups never start under the popped session's *identity*.
+    A registration that adopted them and was reset again parks the same objects,
+    so both resets' respawns may run for that one conversation; the first to
+    register wins and the other claims that session as it is. Checked once,
+    before the start: a ``remove`` or ``destroy`` that lands while the start is in
+    flight is handled by the *respawn* callable (``_respawn_as``), which ends the
+    successor it registered.
     """
     mine = {id(entry) for entry in entries}
     if not any(id(entry) in mine for entry in _parked_queue.get(_folded(sessions, key), ())):

@@ -1,10 +1,9 @@
 """The AT-SPI 2 tree of one X11 window, read over D-Bus with :mod:`kiro_crew.dbus_client`.
 
-AT-SPI is a D-Bus protocol on its own bus. That bus's address comes from
-``org.a11y.Bus.GetAddress`` on the session bus (or ``AT_SPI_BUS_ADDRESS``), and every
-application that exports a tree is a connection on it. This module finds that bus,
-lists the applications on its registry, matches an X window to its AT-SPI frame, and
-walks the frame breadth-first.
+AT-SPI is a D-Bus protocol on its own bus, and every application that exports a tree
+is a connection on it. :mod:`kiro_crew.computer_use.atspi_bus` finds that bus and
+opens a client on it. This module lists the applications on its registry, matches an
+X window to its AT-SPI frame, and walks the frame breadth-first.
 
 Rules that hold in every call here:
 
@@ -39,13 +38,12 @@ Linux backend serializes every use behind its one lock.
 
 from __future__ import annotations
 
-import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from kiro_crew import dbus_client, dbus_wire
+from kiro_crew import dbus_wire
 from kiro_crew.computer_use.types import MAX_TEXT_LIMIT, ComputerUseError
 from kiro_crew.dbus_client import (
     BUS_INTERFACE,
@@ -53,22 +51,15 @@ from kiro_crew.dbus_client import (
     BUS_PATH,
     PROPERTIES_INTERFACE,
     Call,
-    DBusConnection,
     DBusError,
     DBusRemoteError,
     DBusTimeout,
 )
 
-logger = logging.getLogger(__name__)
-
 # ---------------------------------------------------------------------------
 # Names on the buses
 # ---------------------------------------------------------------------------
 
-ATSPI_BUS_NAME = "org.a11y.Bus"
-ATSPI_BUS_PATH = "/org/a11y/bus"
-ATSPI_BUS_IFACE = "org.a11y.Bus"
-ATSPI_STATUS_IFACE = "org.a11y.Status"
 REGISTRY_NAME = "org.a11y.atspi.Registry"
 ROOT_PATH = "/org/a11y/atspi/accessible/root"
 NULL_PATH = "/org/a11y/atspi/null"
@@ -113,7 +104,11 @@ WALK_DEADLINE_SECS = 20.0
 #: Consecutive nodes whose calls all timed out before the app counts as hung.
 UNRESPONSIVE_STREAK = 3
 #: Children listed with one ``GetChildren``. A node that claims more is read by index.
+#: It is also the most top-level children, hidden ones included, read of one
+#: application root when its windows are listed or matched (:meth:`AtspiClient.top_levels`).
 MAX_CHILDREN_PER_NODE = 400
+#: Top-level children of an application root read per round of calls.
+TOPLEVEL_PAGE = 32
 #: Children read by index from a node that manages its descendants or claims too many.
 #: ``GetChildren`` on a spreadsheet asks the app to build every cell, which pins it.
 MANAGED_CHILD_LIMIT = 64
@@ -123,6 +118,10 @@ MANAGED_CHILD_LIMIT = 64
 PIPELINE_CHUNK = 64
 #: Applications read off the registry; a desktop with more is not one we drive.
 MAX_APPLICATIONS = 512
+#: The longest object path a ref is made with. The paths toolkits publish are far
+#: shorter, and a ref keeps its path as long as a window id or a remembered walk
+#: names it, so a longer one is left out the way a malformed one is.
+MAX_REF_PATH_CHARS = 1024
 #: The longest name kept: one past the largest text limit, so a cut stays visible.
 NAME_LIMIT = MAX_TEXT_LIMIT + 1
 #: How much of the union of a frame's extents and its window both must cover for the
@@ -247,8 +246,10 @@ ROLE_PUSH_BUTTON_MENU = 129
 ROLE_SWITCH = 130
 
 #: Roles a window's own accessible can have; a registry root's children are these.
+#: Qt reports a top-level widget that is neither a main window nor a dialog (a plain
+#: ``QWidget``) as a filler.
 TOPLEVEL_ROLES: frozenset[int] = frozenset(
-    {ROLE_FRAME, ROLE_WINDOW, ROLE_DIALOG, ROLE_ALERT, ROLE_FILE_CHOOSER}
+    {ROLE_FRAME, ROLE_WINDOW, ROLE_DIALOG, ROLE_ALERT, ROLE_FILE_CHOOSER, ROLE_FILLER}
 )
 #: Structural wrappers a snapshot may drop when they carry nothing of their own.
 ELIDABLE_ROLES: frozenset[int] = frozenset(
@@ -326,10 +327,6 @@ SECURE_UNPROVEN = "unproven text"
 # Texts
 # ---------------------------------------------------------------------------
 
-ERR_ATSPI_NOT_RUNNING = (
-    "the accessibility (AT-SPI) bus is not running in this session, so no app's controls "
-    "can be read. Log in to a desktop session that starts it, or start at-spi-bus-launcher"
-)
 ERR_NO_FRAME = (
     "{app} publishes no accessibility tree for this window, so Kiro Crew cannot read its "
     "controls or prove it has no password field. It cannot be read or captured; coordinate "
@@ -345,7 +342,17 @@ ERR_APP_UNRESPONSIVE = (
     "again when it responds"
 )
 ERR_ELEMENT_GONE_GENERIC = "the element is no longer in the application's tree"
+ERR_FRAMES_CUT = (
+    "the window of {app} was not among the windows Kiro Crew read: the desktop has more "
+    "apps or windows, hidden ones included, than one read takes in, or some did not "
+    "answer in time. Close some windows, then try again"
+)
 
+#: What the bus answers for a name nothing owns. The registry's name has no owner
+#: until the first accessible application starts it, and this client never starts it.
+_NO_OWNER_ERRORS: frozenset[str] = frozenset(
+    {"org.freedesktop.DBus.Error.NameHasNoOwner", "org.freedesktop.DBus.Error.ServiceUnknown"}
+)
 #: Error names that mean the object or its application is gone, not that one call failed.
 _GONE_ERRORS: frozenset[str] = frozenset(
     {
@@ -371,13 +378,6 @@ _BLANKED = {
 # ---------------------------------------------------------------------------
 
 
-class AtspiUnavailable(ComputerUseError):
-    """The a11y bus is not running, or not reachable, in this session."""
-
-    def __init__(self) -> None:
-        super().__init__(ERR_ATSPI_NOT_RUNNING)
-
-
 class _AppError(ComputerUseError):
     template: ClassVar[str] = ""
 
@@ -390,6 +390,16 @@ class AtspiNoFrame(_AppError):
     """No AT-SPI frame of the window's pid matches the window."""
 
     template = ERR_NO_FRAME
+
+
+class AtspiNoApplication(AtspiNoFrame):
+    """No application on the bus has the window's pid, so its process publishes no tree."""
+
+
+class AtspiFramesCut(AtspiNoFrame):
+    """No frame matched, and some applications or top-level children went unread."""
+
+    template = ERR_FRAMES_CUT
 
 
 class AtspiFrameAmbiguous(_AppError):
@@ -474,6 +484,33 @@ class Walk:
 
 
 @dataclass(frozen=True)
+class Registry:
+    """The applications on the registry, and how many entries went unread.
+
+    ``cut`` counts the entries past :data:`MAX_APPLICATIONS`, the malformed ones,
+    and those whose pid read went unanswered: each may be an application with a
+    window, so a caller says that some were not read instead of dropping them.
+    """
+
+    apps: tuple[tuple[Ref, int], ...]
+    cut: int
+
+
+@dataclass(frozen=True)
+class TopLevels:
+    """An application root and its showing top-level children.
+
+    ``cut`` is set when children went unread that may be windows: past
+    :data:`MAX_CHILDREN_PER_NODE`, past the windows asked for, or with a role or a
+    read of a window left unanswered.
+    """
+
+    root: Node
+    windows: tuple[Node, ...]
+    cut: bool
+
+
+@dataclass(frozen=True)
 class WalkRefs:
     """What a later action needs to find and re-check an element, indexed by element."""
 
@@ -483,23 +520,6 @@ class WalkRefs:
     names: tuple[str, ...]
     toolkit: tuple[str, str]
     captured_at: float
-
-
-@dataclass(frozen=True)
-class BusState:
-    """The a11y bus as setup reports it. ``detail`` is a short phrase, never a reply body."""
-
-    state: str
-    enabled: bool | None
-    detail: str
-
-
-BUS_REACHABLE = "reachable"
-BUS_NOT_RUNNING = "not_running"
-BUS_ACTIVATABLE = "activatable"
-BUS_NO_SESSION = "no_session_bus"
-
-Connect = Callable[..., DBusConnection]
 
 
 # ---------------------------------------------------------------------------
@@ -575,13 +595,15 @@ def _valid_ref(bus: Any, path: Any) -> Ref | None:
 
     A malformed name would make the next batch fail to encode, which raises before
     anything is sent and would end the whole walk, so it is left out here instead.
-    The null object is null whatever bus it names: Qt's bridge sends it with an
-    empty one.
+    So is a path longer than :data:`MAX_REF_PATH_CHARS`. The null object is null
+    whatever bus it names: Qt's bridge sends it with an empty one.
     """
     if not isinstance(bus, str) or not isinstance(path, str):
         return None
     if path == NULL_PATH:
         return Ref("", NULL_PATH)
+    if len(path) > MAX_REF_PATH_CHARS:
+        return None
     try:
         dbus_wire.validate_bus_name(bus)
         dbus_wire.validate_object_path(path)
@@ -635,6 +657,23 @@ def _timed_out(results: Sequence[Any]) -> bool:
     return bool(results) and all(isinstance(r, DBusTimeout) for r in results)
 
 
+def _frame_missing(cut: bool, app_label: str) -> AtspiNoFrame:
+    """A frame not found: :class:`AtspiFramesCut` when a read that may hold it was cut."""
+    return AtspiFramesCut(app_label) if cut else AtspiNoFrame(app_label)
+
+
+def _may_be_window(role: int | None, states: frozenset[int] | None) -> bool:
+    """Whether a top-level child with this role and these states is a showing window.
+
+    Unread *states* (``None``) keep it, as the walk keeps a node it cannot judge.
+    """
+    if role not in TOPLEVEL_ROLES:
+        return False
+    if states is None:
+        return True
+    return STATE_DEFUNCT not in states and STATE_SHOWING in states
+
+
 # ---------------------------------------------------------------------------
 # Calls
 # ---------------------------------------------------------------------------
@@ -648,11 +687,15 @@ def _get(ref: Ref, interface: str, name: str) -> Call:
     return Call(ref.bus, ref.path, PROPERTIES_INTERFACE, "Get", "ss", (interface, name))
 
 
+def _kind_calls(ref: Ref) -> list[Call]:
+    """The two reads that say whether a top-level child may be a window: role and state."""
+    return [_call(ref, IFACE_ACCESSIBLE, "GetRole"), _call(ref, IFACE_ACCESSIBLE, "GetState")]
+
+
 def _basic_calls(ref: Ref) -> list[Call]:
     """The five reads every node gets: role, state, interfaces, Name and ChildCount."""
     return [
-        _call(ref, IFACE_ACCESSIBLE, "GetRole"),
-        _call(ref, IFACE_ACCESSIBLE, "GetState"),
+        *_kind_calls(ref),
         _call(ref, IFACE_ACCESSIBLE, "GetInterfaces"),
         _get(ref, IFACE_ACCESSIBLE, "Name"),
         _get(ref, IFACE_ACCESSIBLE, "ChildCount"),
@@ -729,123 +772,6 @@ def secure_verdict(
 
 
 # ---------------------------------------------------------------------------
-# Finding the bus
-# ---------------------------------------------------------------------------
-
-
-def _session_connections(
-    env: Mapping[str, str],
-    *,
-    uid: int | None,
-    deadline: float,
-    clock: Callable[[], float],
-    connect: Connect,
-) -> DBusConnection | None:
-    """The first session-bus candidate that connects, or ``None``."""
-    for candidate in dbus_client.session_bus_addresses(env, uid=uid):
-        try:
-            return connect(candidate, uid=uid, deadline=deadline, clock=clock)
-        except DBusError as exc:
-            logger.debug("session bus candidate skipped: %s", exc.name)
-    return None
-
-
-def _name_has_owner(session: DBusConnection, name: str, *, deadline: float) -> bool:
-    reply = session.call(
-        BUS_NAME, BUS_PATH, BUS_INTERFACE, "NameHasOwner", "s", (name,), deadline=deadline
-    )
-    return len(reply) == 1 and reply[0] is True
-
-
-def discover_address(
-    env: Mapping[str, str],
-    *,
-    uid: int | None,
-    deadline: float,
-    clock: Callable[[], float] = time.monotonic,
-    connect: Connect = dbus_client.connect,
-) -> str:
-    """The a11y bus address: ``AT_SPI_BUS_ADDRESS``, else ``GetAddress`` on the session bus.
-
-    ``GetAddress`` is sent only when ``org.a11y.Bus`` already has an owner, so asking
-    never starts the bus launcher. The session connection is closed before returning.
-    Raises :class:`AtspiUnavailable`; a session-bus timeout or drop propagates.
-    """
-    explicit = env.get("AT_SPI_BUS_ADDRESS", "")
-    if explicit:
-        return explicit
-    session = _session_connections(env, uid=uid, deadline=deadline, clock=clock, connect=connect)
-    if session is None:
-        raise AtspiUnavailable()
-    try:
-        if not _name_has_owner(session, ATSPI_BUS_NAME, deadline=deadline):
-            raise AtspiUnavailable()
-        try:
-            reply = session.call(
-                ATSPI_BUS_NAME, ATSPI_BUS_PATH, ATSPI_BUS_IFACE, "GetAddress", deadline=deadline
-            )
-        except DBusRemoteError:
-            raise AtspiUnavailable() from None
-        address = reply[0] if len(reply) == 1 and isinstance(reply[0], str) else ""
-        if not address:
-            raise AtspiUnavailable()
-        return address
-    finally:
-        session.close()
-
-
-def bus_state(
-    env: Mapping[str, str],
-    *,
-    uid: int | None,
-    deadline: float,
-    clock: Callable[[], float] = time.monotonic,
-    connect: Connect = dbus_client.connect,
-) -> BusState:
-    """The a11y bus's state for setup. Never raises a D-Bus error, and never starts the bus.
-
-    With ``AT_SPI_BUS_ADDRESS`` set, the bus is reachable when a connection there
-    authenticates. Otherwise the session bus says: an owned ``org.a11y.Bus`` is
-    reachable (and ``IsEnabled`` is read, never written), an activatable one starts on
-    first use, and anything else is not running.
-    """
-    explicit = env.get("AT_SPI_BUS_ADDRESS", "")
-    if explicit:
-        try:
-            connect(explicit, uid=uid, deadline=deadline, clock=clock).close()
-        except DBusError:
-            return BusState(BUS_NOT_RUNNING, None, "AT_SPI_BUS_ADDRESS does not answer")
-        return BusState(BUS_REACHABLE, None, "AT_SPI_BUS_ADDRESS")
-    session = _session_connections(env, uid=uid, deadline=deadline, clock=clock, connect=connect)
-    if session is None:
-        return BusState(BUS_NO_SESSION, None, "no session bus")
-    try:
-        if _name_has_owner(session, ATSPI_BUS_NAME, deadline=deadline):
-            return BusState(BUS_REACHABLE, _is_enabled(session, deadline=deadline), "running")
-        reply = session.call(
-            BUS_NAME, BUS_PATH, BUS_INTERFACE, "ListActivatableNames", deadline=deadline
-        )
-        names = reply[0] if len(reply) == 1 and isinstance(reply[0], list) else []
-        if ATSPI_BUS_NAME in names:
-            return BusState(BUS_ACTIVATABLE, None, "starts on first use")
-        return BusState(BUS_NOT_RUNNING, None, "not running")
-    except DBusError as exc:
-        return BusState(BUS_NOT_RUNNING, None, f"the session bus did not answer ({exc.name})")
-    finally:
-        session.close()
-
-
-def _is_enabled(session: DBusConnection, *, deadline: float) -> bool | None:
-    try:
-        value = session.get_property(
-            ATSPI_BUS_NAME, ATSPI_BUS_PATH, ATSPI_STATUS_IFACE, "IsEnabled", deadline=deadline
-        )
-    except DBusError:
-        return None
-    return value if isinstance(value, bool) else None
-
-
-# ---------------------------------------------------------------------------
 # The client
 # ---------------------------------------------------------------------------
 
@@ -910,24 +836,6 @@ class AtspiClient:
     def __init__(self, conn: Any, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._conn = conn
         self._clock = clock
-
-    @classmethod
-    def open(
-        cls,
-        env: Mapping[str, str],
-        *,
-        uid: int | None,
-        deadline: float,
-        clock: Callable[[], float] = time.monotonic,
-        connect: Connect = dbus_client.connect,
-    ) -> AtspiClient:
-        """Find the a11y bus and connect to it. Raises :class:`AtspiUnavailable`."""
-        address = discover_address(env, uid=uid, deadline=deadline, clock=clock, connect=connect)
-        try:
-            conn = connect(address, uid=uid, deadline=deadline, clock=clock)
-        except (dbus_client.DBusAddressError, dbus_client.DBusConnectError):
-            raise AtspiUnavailable() from None
-        return cls(conn, clock=clock)
 
     @property
     def clock(self) -> Callable[[], float]:
@@ -1014,19 +922,34 @@ class AtspiClient:
     # -- the registry ----------------------------------------------------------
 
     def applications(self, *, deadline: float) -> tuple[tuple[Ref, int], ...]:
-        """``(app root, pid)`` for every application on the registry.
+        """``(app root, pid)`` for every application :meth:`registry` read."""
+        return self.registry(deadline=deadline).apps
+
+    def registry(self, *, deadline: float) -> Registry:
+        """``(app root, pid)`` for every application on the registry, and what went unread.
 
         The pid is the a11y bus daemon's ``GetConnectionUnixProcessID``, which comes
         from the kernel. An application whose pid cannot be read is left out, so it can
-        never be matched to a window.
+        never be matched to a window. A registry nothing has started yet means no
+        application has registered, so there are none.
         """
-        reply = self.call(
-            Ref(REGISTRY_NAME, ROOT_PATH), IFACE_ACCESSIBLE, "GetChildren", deadline=deadline
-        )
-        listed = _ref_list(reply) or []
+        try:
+            reply = self.call(
+                Ref(REGISTRY_NAME, ROOT_PATH), IFACE_ACCESSIBLE, "GetChildren", deadline=deadline
+            )
+        except DBusRemoteError as exc:
+            if exc.name in _NO_OWNER_ERRORS:
+                return Registry(apps=(), cut=0)
+            raise
+        listed = _ref_list(reply)
+        if listed is None:
+            return Registry(apps=(), cut=1)
+        cut = max(0, len(listed) - MAX_APPLICATIONS)
         roots: list[Ref] = []
         for ref in listed[:MAX_APPLICATIONS]:
-            if ref is not None and not ref.is_null and ref not in roots:
+            if ref is None:
+                cut += 1
+            elif not ref.is_null and ref not in roots:
                 roots.append(ref)
         calls = [
             Call(BUS_NAME, BUS_PATH, BUS_INTERFACE, "GetConnectionUnixProcessID", "s", (r.bus,))
@@ -1037,7 +960,82 @@ class AtspiClient:
             pid = _first_int(result)
             if pid is not None and pid > 0:
                 out.append((ref, pid))
-        return tuple(out)
+            elif isinstance(result, DBusTimeout):
+                cut += 1
+        return Registry(apps=tuple(out), cut=cut)
+
+    def top_levels(
+        self, root: Ref, *, max_windows: int, deadline: float, app_label: str = ""
+    ) -> TopLevels:
+        """*root* and up to *max_windows* of its showing top-level children.
+
+        The children are read by index in rounds of :data:`TOPLEVEL_PAGE`, at most
+        :data:`MAX_CHILDREN_PER_NODE` of them, so hidden and defunct ones never use
+        up the windows asked for: a window listed after many hidden ones is still
+        found. Each child's role and state are read first, and only one that may be
+        a showing window gets the other basic reads, so a hidden child costs two
+        calls. A child whose states could not be read is kept when its role is a
+        window's, as :meth:`walk` keeps it; one whose role went unanswered, in
+        either round, is a cut. Raises :class:`AtspiAppUnresponsive` for a hung
+        app or a passed deadline and :class:`AtspiNoFrame` for a defunct root.
+        """
+        results = self._walk_batch(_basic_calls(root), deadline, app_label)
+        if _timed_out(results):
+            raise AtspiAppUnresponsive(app_label)
+        head = _Draft(ref=root, depth=0, parent=-1)
+        self._apply_basic(head, results)
+        if STATE_DEFUNCT in head.states:
+            raise AtspiNoFrame(app_label)
+        total = min(head.child_count, MAX_CHILDREN_PER_NODE)
+        cut = not head.count_known or head.child_count > total
+        windows: list[Node] = []
+        seen = {root}
+        streak = 0
+        for start in range(0, total, TOPLEVEL_PAGE):
+            if len(windows) >= max_windows:
+                cut = True
+                break
+            positions = range(start, min(start + TOPLEVEL_PAGE, total))
+            listed = self._walk_batch(
+                [_call(root, IFACE_ACCESSIBLE, "GetChildAtIndex", "i", (p,)) for p in positions],
+                deadline,
+                app_label,
+            )
+            if _timed_out(listed):
+                raise AtspiAppUnresponsive(app_label)
+            refs: list[Ref] = []
+            for result in listed:
+                ref = None if isinstance(result, DBusError) else _one_ref(result)
+                if ref is None:
+                    cut = True
+                elif not ref.is_null and ref not in seen and ref.bus == root.bus:
+                    seen.add(ref)
+                    refs.append(ref)
+            kinds = self._walk_batch([c for r in refs for c in _kind_calls(r)], deadline, app_label)
+            maybe: list[Ref] = []
+            for ref, role_r, state_r in zip(refs, kinds[0::2], kinds[1::2]):
+                streak = streak + 1 if _timed_out((role_r, state_r)) else 0
+                if streak >= UNRESPONSIVE_STREAK:
+                    raise AtspiAppUnresponsive(app_label)
+                if isinstance(role_r, DBusTimeout):
+                    cut = True
+                elif _may_be_window(_first_int(role_r), _states(state_r)):
+                    maybe.append(ref)
+            reads = self._walk_batch(
+                [c for r in maybe for c in _basic_calls(r)], deadline, app_label
+            )
+            for at, ref in enumerate(maybe):
+                mine = reads[at * _BASIC_COUNT : (at + 1) * _BASIC_COUNT]
+                if isinstance(mine[0], DBusTimeout):
+                    cut = True
+                    continue
+                child = _Draft(ref=ref, depth=1, parent=0)
+                self._apply_basic(child, mine)
+                if _may_be_window(child.role, child.states if child.states_known else None):
+                    windows.append(child.freeze(0))
+        if len(windows) > max_windows:
+            cut = True
+        return TopLevels(root=head.freeze(-1), windows=tuple(windows[:max_windows]), cut=cut)
 
     def toolkit(self, app_bus: str, *, deadline: float) -> tuple[str, str]:
         """``(ToolkitName, Version)`` of an application; ``("", "")`` when unreadable."""
@@ -1082,24 +1080,32 @@ class AtspiClient:
         toolkit that reads extents in window coordinates (GTK 4) reports no screen
         position, so only the sizes are compared there. Two equal best matches raise
         :class:`AtspiFrameAmbiguous`. A lone frame with unreadable extents is taken.
-        Anything else raises :class:`AtspiNoFrame`.
+        Anything else raises :class:`AtspiNoFrame`, as its subclass
+        :class:`AtspiNoApplication` when no application has ``pid``, or as
+        :class:`AtspiFramesCut` when registry entries or an application's children
+        went unread, or a candidate's role, name or extents or an application's
+        toolkit went unanswered, since the window may be among them.
         """
-        apps = [ref for ref, owner in self.applications(deadline=deadline) if owner == pid]
+        registry = self.registry(deadline=deadline)
+        apps = [ref for ref, owner in registry.apps if owner == pid]
         if not apps:
-            raise AtspiNoFrame(app_label)
+            raise AtspiFramesCut(app_label) if registry.cut else AtspiNoApplication(app_label)
         listings = self.batch(
             [_call(app, IFACE_ACCESSIBLE, "GetChildren") for app in apps], deadline=deadline
         )
         if _timed_out(listings):
             raise AtspiAppUnresponsive(app_label)
         candidates: list[Ref] = []
+        cut = bool(registry.cut)
         for app, listing in zip(apps, listings):
-            for ref in (_ref_list(listing) or [])[:MAX_CHILDREN_PER_NODE]:
+            refs = _ref_list(listing)
+            cut = cut or refs is None or len(refs) > MAX_CHILDREN_PER_NODE
+            for ref in (refs or [])[:MAX_CHILDREN_PER_NODE]:
                 if ref is not None and not ref.is_null and ref.bus == app.bus:
                     if ref not in candidates:
                         candidates.append(ref)
         if not candidates:
-            raise AtspiNoFrame(app_label)
+            raise _frame_missing(cut, app_label)
         reads = self.batch(
             [
                 call
@@ -1117,20 +1123,25 @@ class AtspiClient:
         frames: list[tuple[Ref, str]] = []
         for at, ref in enumerate(candidates):
             role_r, state_r, name_r = reads[at * 3 : at * 3 + 3]
+            if isinstance(role_r, DBusTimeout):
+                cut = True
+                continue
             states = _states(state_r) or frozenset()
             if _first_int(role_r) in TOPLEVEL_ROLES and STATE_DEFUNCT not in states:
+                cut = cut or isinstance(name_r, DBusTimeout)
                 frames.append((ref, clean_text(_prop(name_r, str) or "")))
         if not frames:
-            raise AtspiNoFrame(app_label)
+            raise _frame_missing(cut, app_label)
         wanted = title.strip()
         titled = [f for f in frames if wanted and f[1][:TITLE_COMPARE_LIMIT].strip() == wanted]
         if len(titled) == 1:
             return titled[0][0]
         pool = titled or frames
-        relative = {
-            bus: extents_are_window_relative(self.toolkit(bus, deadline=deadline))
-            for bus in dict.fromkeys(ref.bus for ref, _name in pool)
-        }
+        relative: dict[str, bool] = {}
+        for bus in dict.fromkeys(ref.bus for ref, _name in pool):
+            toolkit, silent = self._read_toolkit(bus, deadline)
+            cut = cut or silent
+            relative[bus] = extents_are_window_relative(toolkit)
         extents = self.batch(
             [_call(ref, IFACE_COMPONENT, "GetExtents", "u", (COORD_SCREEN,)) for ref, _ in pool],
             deadline=deadline,
@@ -1138,6 +1149,7 @@ class AtspiClient:
         targets = [bounds] if drawn is None else [bounds, drawn]
         scored: list[tuple[float, Ref]] = []
         for (ref, _name), result in zip(pool, extents):
+            cut = cut or isinstance(result, DBusTimeout)
             rect = _extents(result)
             if rect is None:
                 continue
@@ -1151,7 +1163,7 @@ class AtspiClient:
             return scored[0][1]
         if len(frames) == 1 and _extents(extents[0]) is None:
             return frames[0][0]
-        raise AtspiNoFrame(app_label)
+        raise _frame_missing(cut, app_label)
 
     # -- reading nodes ---------------------------------------------------------
 

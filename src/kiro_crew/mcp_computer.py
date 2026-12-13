@@ -352,7 +352,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 f"separate {TOOL_GET_STATE} call. If the app already has a window "
                 f"this is refused: call {TOOL_GET_STATE} instead of opening a "
                 "second copy. A cold start can take ten seconds; the result says "
-                "how long it took, so do NOT call this twice for one app."
+                "how long it took, so do NOT call this twice for one app. The app "
+                "can still come forward as it opens, so it may cover the user's own "
+                "window."
             ),
             "inputSchema": {
                 "type": "object",
@@ -571,7 +573,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "text": {
                         "type": "string",
                         "maxLength": MAX_TYPE_TEXT_LEN,
-                        "description": "The literal text to type.",
+                        "description": (
+                            "The literal text to type. A newline is typed as the "
+                            "character U+000A, which each app handles its own way; "
+                            f"to press Enter, use {TOOL_PRESS_KEY} with key 'return'."
+                        ),
                     },
                     # REQUIRED, matching ``MCP_COMPUTER_SCHEMAS``. Keystrokes go
                     # only to an element KiroCrew can inspect: with no index there

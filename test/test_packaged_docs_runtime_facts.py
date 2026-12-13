@@ -110,3 +110,10 @@ def test_linux_computer_use_is_documented_as_supported():
     assert '"not\nsupported on this platform" refusal' in doc
     assert "### The built-in Linux driver" in doc
     assert '"driver": "native"' in doc
+
+
+def test_the_windows_capture_deadline_in_the_guide_is_the_code_s():
+    from kiro_crew.computer_use.capture_bound import CAPTURE_DEADLINE_SECS
+
+    doc = _read("computer-use.md")
+    assert f"is given up after {CAPTURE_DEADLINE_SECS:g} seconds" in doc
