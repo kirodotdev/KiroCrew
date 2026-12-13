@@ -37,9 +37,7 @@ def _runtime(name: str, tmp_path):
 
 
 @pytest.mark.parametrize("name", ["deepseek", "goose"])
-def test_a_create_and_a_load_on_a_shared_runtime_write_no_undeclared_field(
-    name, tmp_path, fabric
-):
+def test_a_create_and_a_load_on_a_shared_runtime_write_no_undeclared_field(name, tmp_path, fabric):
     from kiro_crew.edition_locks import runtime_fabric_on
 
     assert runtime_fabric_on() is (fabric == "on")

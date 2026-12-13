@@ -6,9 +6,9 @@ rules (``context_assembly.member``), the patrol message and the wake line, and t
 crewmate pieces the fabric changes. The hashes are of main 7be16d2b480's renderings
 (off) and the runtime fabric's (on), taken by the same calls; the conductor, team-lead
 and member patrol ones are main 7c8d101d998's and this line's on that main, and the
-conductor and team-lead specs' and the member patrol's main ad60e5ee4a6's (#51774's
-first-step paragraph in the conductor's, #51654's time sentence in all three, carried as
-written into the on text too).
+conductor and team-lead specs' and the member patrol's main ad60e5ee4a6's (its first-step
+paragraph in the conductor's and its time sentence in all three, carried as written into
+the on text too).
 """
 
 from __future__ import annotations
