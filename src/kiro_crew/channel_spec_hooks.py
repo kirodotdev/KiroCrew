@@ -144,8 +144,14 @@ def observer_hooks(
 async def open_prompt(hooks: ChannelTurnHooks, message: str, *, is_new: bool) -> str:
     """Fire ``agentSpawn`` (on a new session) and ``userPromptSubmit``: *message* behind their output."""
     from kiro_crew.messaging.script_hooks import with_hook_context
+    from kiro_crew.prompt_segments import SOURCE_USER, PromptSegment, SegmentedPrompt
 
-    return await with_hook_context(message, await hooks.prompt_context(is_new=is_new))
+    injected = await hooks.prompt_context(is_new=is_new)
+    if injected and not isinstance(message, SegmentedPrompt):
+        # The typed text stays the user's own, so a path the hook printed is read as
+        # injected text, never as an image the user attached.
+        message = SegmentedPrompt([PromptSegment(SOURCE_USER, message)])
+    return await with_hook_context(message, injected)
 
 
 async def open_member_turn(

@@ -14,6 +14,7 @@ are stubbed out.
 
 from __future__ import annotations
 
+import base64
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -321,3 +322,39 @@ async def test_a_replayed_message_does_not_fire_user_prompt_submit_again(tmp_pat
     head, _, tail = replacement.prompts[0].partition("[End hook context]")
     assert "out-spawn" in head and "out-prompt" in head
     assert "run echo hi" in tail
+
+
+# Smallest valid 1x1 PNG.
+_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+class _PromptHooks:
+    """A turn's spec hooks whose prompt hook printed *printed*."""
+
+    def __init__(self, printed: str) -> None:
+        self.printed = printed
+
+    async def prompt_context(self, *, is_new: bool) -> list[str]:
+        return [self.printed]
+
+
+@pytest.mark.asyncio
+async def test_an_image_path_a_prompt_hook_prints_is_not_attached(tmp_path):
+    """A path in a spec prompt hook's output is injected text: the image is not sent
+    as one the user attached, while the user's own path in the message still is."""
+    from kiro_crew.acp.prompt_blocks import build_prompt_blocks
+    from kiro_crew.channel_spec_hooks import open_prompt
+
+    hooked = tmp_path / "hooked.png"
+    mine = tmp_path / "mine.png"
+    hooked.write_bytes(_PNG)
+    mine.write_bytes(_PNG)
+
+    prompt = await open_prompt(_PromptHooks(f"screenshot {hooked}"), f"see {mine}", is_new=True)
+    blocks = build_prompt_blocks(prompt)
+    images = [b for b in blocks if b["type"] == "image"]
+    assert len(images) == 1
+    assert "[image: hooked.png]" not in blocks[0]["text"]
+    assert "[image: mine.png]" in blocks[0]["text"]
