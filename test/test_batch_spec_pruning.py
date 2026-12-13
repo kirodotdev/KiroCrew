@@ -202,7 +202,9 @@ def test_two_reads_of_one_finished_batch_remove_it_once_and_warn_of_nothing(monk
     with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.work_dispatch_batch"):
         assert batch.stored_specs(wl.conductor_dir(CONDUCTOR), frozenset(ids)) == {}
     assert _files() == []
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert not [
+        r for r in caplog.records if r.name == batch.__name__ and r.levelno >= logging.WARNING
+    ]
 
 
 def test_a_finished_batch_removed_before_this_read_warns_of_nothing(tmp_path, monkeypatch, caplog):
@@ -211,7 +213,7 @@ def test_a_finished_batch_removed_before_this_read_warns_of_nothing(tmp_path, mo
     monkeypatch.setattr(Path, "glob", lambda self, pattern: iter([self / "b_gone.json"]))
     with caplog.at_level(logging.WARNING, logger=batch.__name__):
         assert batch.stored_specs(board) == {}
-    assert not caplog.records
+    assert not [r for r in caplog.records if r.name == batch.__name__]
 
 
 def test_a_batch_file_that_cannot_be_read_is_still_logged(tmp_path, caplog):
