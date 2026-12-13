@@ -28,9 +28,10 @@ The rules:
   the floor and was spooled is offered to the dashboard, once, from one place.
 * **Pointer confinement** (:func:`check_point_in_window`): a coordinate gesture
   must land inside the target window, so a click cleared for app A cannot land in
-  app B. A backend with an occlusion-aware native hit test says so with
-  ``confines_points_natively``; every other backend is held to the window bounds,
-  and a backend that cannot report bounds is refused (fail closed).
+  app B. A backend with an occlusion-aware native hit test, or one that refuses
+  every point itself, says so with ``confines_points_natively``; every other backend
+  is held to the window bounds, and a backend that cannot report bounds is refused
+  (fail closed).
 * **Self-window preference** (:func:`representative_window`, in the drivers): when
   one process owns several windows, the one whose title trips the built-in
   denylist (Kiro Crew's own dashboard in a browser tab) represents the process, so

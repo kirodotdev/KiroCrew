@@ -1235,7 +1235,7 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "chat.approval-mode-for-new-chats",
     "label": "Approval Mode for New Chats",
     "labelKey": "pages.settings.chatPanel.default_approval_mode",
-    "hint": "Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
+    "hint": "Trust also answers your block rules; locked safety rules still refuse, and risky actions like wiping a disk still ask. Applies to chats you start from the dashboard. Crewmates, channels, schedules and agents keep their own settings.",
     "tab": "chat",
     "type": "select",
     "occurrence": 1,

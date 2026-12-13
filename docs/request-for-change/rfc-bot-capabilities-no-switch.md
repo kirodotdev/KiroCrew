@@ -1,11 +1,11 @@
 ---
 title: Every Bot can ask for its worker's capabilities, with no per-Bot switch
-status: accepted
+status: implemented
 author: kirocrew agent session, directed by the repository owner
 created: 2026-12-11
 last-audited: 2026-12-12
-audited-at: e2be22e558
-doc-pr: null
+audited-at: cce2f5f390
+doc-pr: 51442
 implementation-prs: [51344]
 tracking-issues: [51303]
 supersedes: []
@@ -14,15 +14,18 @@ superseded-by: []
 
 # RFC: Every Bot can ask for its worker's capabilities, with no per-Bot switch
 
-**Status:** `accepted` 2026-12-12 by maintainer bolichen97 in
+**Status:** `implemented`. Accepted 2026-12-12 by maintainer bolichen97 in
 [the sign-off on #51442](https://github.com/kirodotdev/KiroCrew/pull/51442#issuecomment-7656732104),
 as written, including the accepted risk in its threat section. The repository
-owner decided this on 2026-12-11 (owner decision 2026-12-11). Nothing is on main. The implementation is
-[#51344](https://github.com/kirodotdev/KiroCrew/pull/51344); this document
-lands on its own because #51344 removes a preview gate and reverses what three
+owner decided this on 2026-12-11 (owner decision 2026-12-11).
+[#51344](https://github.com/kirodotdev/KiroCrew/pull/51344) builds all of it;
+this document landed on its own, in #51442, because #51344 removes a preview
+gate and reverses what three
 RFCs here describe (one `implemented`, one `partial`, one `draft`), and the First Principles lane reads that decision from
-the base. Code on main was read at `e2be22e558`; the head of #51344 was read at
-`128b1d529a`. #51344 sets `implemented`.
+the base. Code read at main `cce2f5f390` with #51344 applied:
+`crewmate_dynamic_capabilities.py`, `enabled_for` and `continue_after_opt_in`
+are gone. The sections below were read
+on main at `e2be22e558` and on the head of #51344 at `128b1d529a`.
 
 ## 1. Problem
 

@@ -304,7 +304,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _boot_pacer_reads_an_ample_host,
     _cold_source_link_settings,
     _cold_vault_read_audit,
-    _crewmate_dynamic_capabilities_on,
     _disable_dev_fleet_background_tasks,
     _disarm_agent_slice_memory_high,
     _drop_live_config_snapshot,
@@ -323,6 +322,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_pinned_gateway_spec_path,
     _forget_registry_ssh_sign_in_refusals,
     _forget_sandbox_launch_mark,
+    _forget_shared_crew_capability_sources,
     _forget_tracing_switch,
     _forget_usage_account,
     _fresh_aws_bin_dir_trust,
@@ -406,6 +406,7 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
     _reset_verdict_log,
     _stop_frame_recorder_a_test_left,
 )
+from conftest_resets_agent_fields import _fresh_agent_field_warnings  # noqa: E402,F401
 from conftest_resets_agent_turn_pool import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_agent_turn_pool_bounds,
     _fresh_app_agent_bindings,

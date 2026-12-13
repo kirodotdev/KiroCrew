@@ -1504,6 +1504,53 @@ const claiming = sdk.useClaimChatLinks?.((sessionKey) => {
   that returns `true` takes the link.
 - Showing the chat still needs your declared chat paths, as for any `ChatEmbed`.
 
+## Drafts
+
+An app send to `POST /api/chat` that sets `"hold_for_draft": true` is answered
+`409 {"code": "owner_drafting", "retry_after"}` while a person has an open draft in that
+session, and nothing is queued; retry after `retry_after` seconds. Without the field a
+send is never held.
+
+`ChatEmbed` reports its own composer for its `slotKey`, as the chat page does: open from
+the person's first edit until the draft is sent or emptied, and for at most 60 seconds
+after the last key press. It reports only while your page is shown. You write no code
+for it. When the Gateway is full and does not hold that draft, the embed tells the
+person above the composer that app messages may arrive while they type.
+
+`useDraftReport()` is for drafts your page keeps for sessions whose embed is not
+mounted, such as a queue of cards that each keep an unsent reply. It needs
+`APP_SDK_LEVEL >= 95` and no `permissions.api` entry.
+
+```tsx
+import { useEffect } from 'react'
+import * as sdk from '@kirocrew/app-sdk'
+
+const reportDraft = sdk.useDraftReport?.()
+const hasDraft = keptText.trim() !== ''
+useEffect(() => {
+  if (!reportDraft || !hasDraft) return
+  reportDraft(sessionKey, true)
+  return () => reportDraft(sessionKey, false)
+}, [reportDraft, sessionKey, hasDraft])
+```
+
+- Call it from an effect or an event handler, never while rendering: a render that
+  never commits would leave its hold with nothing to clear it.
+- A session you report open stays open, with no idle lapse, until you report it
+  `false`, the component that called the hook unmounts, or the tab's connection to the
+  Gateway closes. A reconnect reports it again.
+- Report `false` as soon as the person sends that reply or discards it. The Gateway
+  sets no time limit on a kept draft, so until you do, every `hold_for_draft` send to
+  that session, from any app, gets the 409. A sender should bound its retries and give
+  up or tell the person after a few.
+- You may hold several sessions at once, up to 64 per tab. A session the Gateway does
+  not have open holds nothing until it opens.
+- When the Gateway is full it does not hold a session you report open, and
+  `useDraftReport(onRefused)` calls `onRefused(sessionKey)`. Tell the person that sends
+  there will not wait. The tab sends that session again when you clear another kept
+  draft, report it open again, or the tab reconnects.
+- Only the session key and the open flag leave the browser, never the draft.
+
 ## Session Title Ready
 
 A [`contributes.sessionCreateItems`](manifest-reference.md) row whose route answers
@@ -3811,7 +3858,7 @@ slots.send(state, slot, "Start with the README.")
 | `revoke_trust(state, slot)` | bool | Take auto-approval off the slot (level 24): its trust and that of every tab on the same session are cleared and the session asks again before its next tool call. Whether the slot held trust. It only removes: nothing is granted, no approval mode is set, and a read-only trust or a [`ctx.auto_approve`](#worker-auto-approve-ctxauto_approve) grant is left as it is. A slot bound to a channel thread's session raises `ChatSlotRefused`. Recorded in the security event log under your app when it took trust away |
 | `send(state, slot, message, *, meta=None, append_user=True, user_origin=False, typed=True, on_consumed=None, on_irreversibly_consumed=None, reservation=None)` | task or `None` | Start a turn under the operator's unattended-turn cap, or queue *message* behind the running one (`None`, and the consumption callbacks are not attached). A turn that waited for a free slot under that cap and gave up shows the Gateway's own never-started card, localized for the reader, with nothing for you to write. `user_origin` says a person sent the text, `typed` that they typed it; both default to the cautious answer, and a queued message keeps `user_origin` only when `typed` is true. A send without `user_origin=True` is your app's own and its turn ends quietly, with no turn-done chime or completion notification; a person's send chimes. Pass the task `reserve` returned as `reservation` to start the turn in its place. A slot that did not come through `open` or `restore` and still has its rows unread raises `RuntimeError`. A `sendId` in `meta` is checked as the dashboard's own send checks it (level 21): one outside `A-Z a-z 0-9 _ -`, longer than 128, or carrying a credential is dropped, never rewritten |
 | `reserve(state, slot)` | task or `None` | Mark an idle slot busy for the calling task while it validates, so other starters queue. Released when the task ends, and anything queued meanwhile is started |
-| `discard_queued(slot)` | `None` | Drop queued messages, unconsumed steers and a pending synthesis |
+| `discard_queued(slot)` | `None` | Drop queued messages, unconsumed steers, steers held for the turn's next tool call (each sender is told, as a hard stop tells it) and a pending synthesis |
 | `stop_turn(state, slot)` | bool | Drop queued work, stop the running turn cooperatively (not while the session compacts), then cancel it (async). Whether a turn was running |
 | `archive(state, slot)` | bool | Close the slot the way a tab's close button does (async): its AutoNudge loop retired, its turn ended, its transcript saved as closed and its session torn down, by the Gateway's own close. `False` when that close did not commit; the Gateway has then put the slot back where it could. A running turn is cancelled and waited for first (level 21): one that outlives the wait, or a turn the queue started on the slot during it, keeps the slot registered and open, nothing is closed, and the answer is `False`, so retry once the turn ends. A slot-close hook your app registered runs |
 | `transcript(state, key)` | list | The live slot's rows, else the saved ones when the saved transcript records your app as its owner (async). Raw: redact them (`ctx.scrub`) before you serve them |
@@ -4531,6 +4578,8 @@ an MCP tool call's arguments, and `record_tool_invocation` on the audit writer, 
 for a call to your app's own MCP server;
 and level 94 adds `hide_kiro_home=True` beside `hide_data_home` on the backend SDK's spawn
 names, which hides kiro-cli's own folders from a sandboxed child as well;
+and level 95 adds the page SDK's [`useDraftReport`](#drafts), and `ChatEmbed` reports
+its composer's draft;
 each level
 includes every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it

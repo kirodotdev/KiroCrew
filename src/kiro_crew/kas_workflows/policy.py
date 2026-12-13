@@ -308,8 +308,14 @@ async def step_gate(
     held = await asyncio.to_thread(_held, event, session_key, chat[0], agent)
     # An organization's ``ask`` on a KAS web call: only a person answers it, as on
     # a chat turn (``web_ask_rule.needs_person``).
+    from kiro_crew.security import soft_confirm
     from kiro_crew.web_ask_rule import held_phrases
 
+    # A step has nobody to ask: a cloud command that cannot be undone runs as
+    # before and leaves an audit row (``security.soft_confirm``).
+    await soft_confirm.audit_unattended(
+        event, session_key=session_key, agent=agent, surface="workflow"
+    )
     return StepGate(held=held or bool(held_phrases(event)))
 
 

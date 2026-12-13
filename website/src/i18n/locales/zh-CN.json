@@ -406,6 +406,7 @@
       "server_refused_with_status": "服务器拒绝了它（HTTP {{status}}），请稍后再试。",
       "chat_message": "聊天消息",
       "connection_lost": "与此聊天的连接已断开，显示的是最后一次更新。",
+      "draft_hold_refused": "打开的草稿过多。你输入时，应用消息可能会发送到此聊天。",
       "message": "输入消息…",
       "reconnect": "重新连接",
       "send": "发送",
@@ -7244,6 +7245,7 @@
       "error_moved": "这个引导已在另一个标签页中更新。这里已同步为最新状态，请再试一次。",
       "error_ended": "这个引导已经结束。",
       "error_generic": "引导没能完成这一步。请再试一次。",
+      "engine_load_failed_reload": "无法加载这个引导。仪表板可能已更新：请重新加载页面，或重试。",
       "other_tab": "这个引导正在另一个标签页中打开，或是在本页刷新前打开的。接管后可在这里继续，其他标签页会停止。",
       "looking_for_control": "正在查找控件…",
       "target_missing": "控件不在屏幕上。",
@@ -7530,11 +7532,9 @@
       "field_model": "模型",
       "field_reasoning_effort": "推理强度",
       "field_approval_mode": "审批模式",
-      "field_dynamic_capabilities": "可以向你申请工具",
       "approval_mode_hint_normal": "查找信息会自己来，比如读取文件、搜索网页或运行只读的 shell 命令，其他都先问你。",
       "approval_mode_hint_trust_reads": "查找信息会自己来，包括搜索它的记忆、过往对话、技能和知识库，其他都先问你。",
       "approval_mode_hint_trust": "在自己的聊天里不先问你就直接做。",
-      "dynamic_capabilities_hint": "它可以通过卡片向你申请其 worker 需要的工具和技能。每一项仍需你批准。",
       "kind_crewmate_goal": "Bot 目标",
       "primary_crewmate_goal": "设定目标",
       "kind_crewmate_key_results": "里程碑",
@@ -7607,11 +7607,6 @@
       "mcp_server_learn_more": "了解更多",
       "reason_why": "原因",
       "carried_show_code": "显示代码",
-      "tool_access_title": "允许 {{name}} 向你申请其 worker 需要的工具吗？每一项仍需你批准。",
-      "tool_access_allowed": "允许",
-      "tool_access_not_allowed": "不允许",
-      "tool_access_turn_on": "开启",
-      "tool_access_not_now": "暂不",
       "kind_workflow_save": "待保存的工作流",
       "kind_workflow_update": "工作流更新",
       "primary_workflow_save": "保存工作流",
@@ -8258,6 +8253,13 @@
       "edit_by_hand": "请手动编辑文件。修改从 conductor 下一次分派的任务开始生效。",
       "item_chip_hint": "来自 {{path}} 的 worker 指引",
       "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。"
+    },
+    "softConfirm": {
+      "high_risk": "高风险：此云命令无法撤销。“允许一次”只放行这一次调用。",
+      "manage_link": "在设置中选择哪些云命令需要先询问",
+      "always_allow": "始终允许",
+      "always_hint": "在所有聊天中不再询问此命令。你可以在设置中重新开启。",
+      "always_failed": "无法关闭此命令的询问。未批准任何操作。"
     }
   },
   "hooks": {
@@ -10062,6 +10064,7 @@
         "all_tabs": "列出所有标签页",
         "close_panel": "关闭面板",
         "close_tab": "关闭标签页",
+        "load_failed": "无法加载侧边面板。请检查与网关的连接，然后重试。",
         "dock_bottom": "将面板停靠到聊天下方",
         "dock_right": "将面板停靠到右侧",
         "hide_line_numbers": "隐藏行号",
@@ -15084,6 +15087,7 @@
         "ref_folder": "聊天文件夹",
         "ref_webhook": "Webhook",
         "ref_private_copy": "Bot 的独立副本",
+        "ref_conductor": "Conductor mode 智能体",
         "private_copy_of": "Bot {{name}}",
         "open": "打开",
         "open_crewmate": "打开 Bot",
@@ -15091,6 +15095,7 @@
         "runs_as_no_crewmate": "没有 Bot 在用",
         "override_line": "Bot {{crew}} 的 {{template}} 独立副本",
         "is_default_agent": "新会话使用",
+        "is_conductor_mode_agent": "Conductor mode 使用",
         "schedules_count_other": "{{count}} 个定时任务",
         "webhooks_count_other": "{{count}} 个 webhook",
         "folders_count_other": "{{count}} 个聊天文件夹",
@@ -16185,9 +16190,10 @@
         "agent_template_pin_overrides_default": "<agent/> 代理上的新聊天使用 <model/>，它来自该代理的模板或后端默认值，而不是此设置。该代理自身没有置顶模型，因此这里没有可清除的内容。要选择模型，请打开聊天模型选择器并将一个模型置顶到该代理。",
         "discovery": "发现",
         "default_approval_mode": "新聊天的审批模式",
-        "default_approval_mode_reads": "“读取”：智能体无需询问即可查看文件和搜索，但在更改任何内容之前仍会询问。“常规”：每次操作前都会询问。",
-        "default_approval_mode_reads_denied": "你所在组织的安全策略禁用了“读取”，因此新聊天以“常规”开始（每次操作前都会询问）。",
-        "default_approval_mode_hint": "适用于你从仪表板开始的聊天。Crewmate、频道、计划任务和代理保留各自的设置。",
+        "default_approval_mode_modes": "“信任”：无需询问即可运行工具，但有少数安全拦截。“读取”：智能体无需询问即可查看文件和搜索，但在更改任何内容之前仍会询问。“常规”：每次操作前都会询问。",
+        "default_approval_mode_some_denied": "你所在组织的安全策略禁用了部分审批模式。这里只列出它允许的模式。",
+        "default_approval_mode_all_denied": "你所在组织的安全策略禁用了“读取”和“信任”。新聊天以“常规”开始（每次操作前都会询问）。",
+        "default_approval_mode_hint": "“信任”也会回应拦截规则；锁定的安全规则仍会拒绝，高风险操作（如清空磁盘）仍会询问。适用于你从仪表板开始的聊天。Crewmate、频道、计划任务和代理保留各自的设置。",
         "new_chat_crew_mode": "新聊天默认开启 Conductor mode",
         "new_chat_crew_mode_hint": "Conductor mode 把每个任务放在独立聊天中运行，并在看板上汇报。可在发送第一条消息前关闭。不适用于无痕、临时或其他代理的聊天。",
         "new_chat_previous_project": "新聊天使用上一个聊天的工作目录",
@@ -16647,6 +16653,7 @@
         "restart_action": "重启驱动",
         "verify_title": "检查能否正常工作",
         "verify_body": "{{productName}} 会列出你的窗口，读取一个窗口的控件并截一张图。检查不会点击或输入。",
+        "verify_body_native": "{{productName}} 会列出你的窗口、读取其中一个可用窗口的控件，并为它拍一张照片，这张照片只用于测量，不会保存。在 Wayland 桌面上不拍照片。检查不会点击或输入。",
         "verify_action": "运行检查",
         "verify_running": "正在运行检查…",
         "ready_title": "Computer Use 已就绪",
@@ -17494,7 +17501,8 @@
           "discard_body": "{{productName}} 会用上次保存的版本覆盖 {{file}}。在 {{productName}} 之外做的修改将丢失。",
           "nav_dot": "设置文件在 {{productName}} 之外被修改",
           "search_description": "查看在 {{productName}} 之外对设置文件做的修改，然后应用或放弃。",
-          "read_failed": "无法检查在 {{productName}} 之外修改过的设置文件。"
+          "read_failed": "无法检查在 {{productName}} 之外修改过的设置文件。",
+          "hint_soft_confirm": "更改哪些无法撤销的云命令无需先询问即可运行。"
         },
         "add": "添加",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "添加自定义拒绝规则（正则），例如 rm -rf /tmp/mine",
@@ -18045,6 +18053,24 @@
             "end_crew_runs": "通过 {{productName}} 的检查后运行。",
             "end_card": "审批卡片。由人来决定。"
           }
+        },
+        "softConfirm": {
+          "section_title": "不可撤销的云命令",
+          "desc": "在普通和信任模式下，无法撤销的云 CLI 命令运行前，{{productName}} 会先询问一次。YOLO 模式从不询问。定时任务、任务运行器和工作流会直接运行这些命令，并逐条记入安全日志。",
+          "more_verbs": "另有 {{number}} 个",
+          "off_title": "你已关闭的",
+          "all_title": "所有命令",
+          "search_placeholder": "筛选命令",
+          "owner_only": "只有此 {{productName}} 的所有者可以查看或更改此列表。",
+          "load_failed": "无法加载列表。",
+          "write_failed": "无法保存此更改。",
+          "turn_all_off": "全部关闭",
+          "turn_all_on": "全部开启",
+          "all_off_title": "关闭所有不可撤销的云命令？",
+          "all_off_body": "之后这 {{number}} 个命令在所有聊天中都会直接运行，不再显示卡片，普通和信任模式也一样。你可以在这里逐行重新开启，或用“全部开启”一次恢复。",
+          "cancel": "取消",
+          "all_off_notice": "已全部关闭：这些命令运行时不显示卡片。可在下方逐行重新开启，或使用“全部开启”。",
+          "switch_label": "先询问"
         }
       },
       "shortcutsPanel": {
@@ -20106,11 +20132,6 @@
       "fresh_start_failed_busy": "Bot 还在工作，没有停下。先停止它，再试一次。",
       "fresh_start_unsaved_fold": "它已经忘记这段对话，消息已折叠起来，但折叠时间没有保存。重新加载后，它们会再次展开。",
       "create_advanced_settings": "高级设置",
-      "profile_dynamic_capabilities": "动态能力",
-      "profile_dynamic_capabilities_switch": "允许 {{name}} 向你申请工具",
-      "profile_dynamic_capabilities_hint": "{{name}} 可以在此聊天中通过卡片向你申请其 worker 需要的技能或工具。每一项仍需你批准。关闭：只有你能在 {{name}} 的高级设置中添加。",
-      "profile_preview_tag": "预览",
-      "profile_dynamic_capabilities_failed": "无法保存此设置。请重试。",
       "profile_worker_conducts": "工作会话可担任指挥",
       "profile_worker_conducts_switch": "允许 {{name}} 的工作会话把部分任务交给更多工作会话",
       "profile_worker_conducts_hint": "开启：{{name}} 打开的每个工作会话都可以把任务拆分成可跟踪事项，为这些事项打开 {{name}} 的更多工作会话，跟进它们并检查结果。这些工作会话保留 {{name}} 的身份、记忆、权限和限制，并计入“同时运行的工作会话”。开启此项且“同时运行的工作会话”不限时，{{name}} 同时最多打开 4 个工作会话。关闭（默认）：工作会话自己完成任务。",
@@ -20745,7 +20766,7 @@
       "truncated": "…（已截断）",
       "session_folder_unavailable": "此聊天无法获得专属文件夹，因此已在默认项目文件夹中打开。请检查设置中的“新会话文件夹”。",
       "previous_project_unavailable": "此聊天无法使用上一个聊天的工作目录（它可能已被移动或删除），因此已在新聊天默认开始的位置打开。",
-      "default_mode_refused": "你所在组织的策略将新聊天保持为“常规”（每次操作前都会询问），因此此聊天以“常规”而非“读取”开始。"
+      "default_start_mode_refused": "你所在组织的策略禁用了你选择的起始模式。此聊天以“常规”开始。"
     }
   },
   "utils": {

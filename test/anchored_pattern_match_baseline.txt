@@ -61,7 +61,6 @@
  1 dashboard/file_api/grep.py
  1 dashboard/guide_observe.py
  1 dashboard/handlers/agent_templates.py
- 1 dashboard/handlers/config_all_settings.py
  1 dashboard/handlers/connections.py
  1 dashboard/handlers/core.py
  2 dashboard/handlers/discover.py
@@ -72,19 +71,16 @@
  3 dashboard/handlers/webapp_preview.py
  1 dashboard/handlers/worktree.py
  1 dashboard/handlers_instances_peer.py
- 4 dashboard/local_authorization.py
  1 dashboard/messaging_api/discord_settings.py
  1 dashboard/messaging_api/proactive_send.py
  1 dashboard/messaging_api/slack_workspace.py
  1 dashboard/messaging_api/telegram_settings.py
- 1 dashboard/origin.py
  1 dashboard/slot_persistence/metadata_codec.py
  1 dashboard/source_providers/plugins.py
  1 dashboard/state_parts/chat_slot.py
  2 dashboard/tailnet.py
  1 dashboard/terminal_commands.py
  1 dashboard/theme_validate.py
- 1 dashboard/token_auth.py
  1 dashboard/urls.py
  1 dashboard/warm_task_brief_inputs.py
  1 decisions/log.py
@@ -103,8 +99,6 @@
  1 history_consolidation_skills.py
  2 imessage/plaintext.py
  1 knowledge/readers.py
- 1 lts_gate.py
- 1 lts_sign_in.py
  1 mcp_gateway/resolve_once.py
  1 member_essential_context.py
  1 member_memory_auth.py
@@ -122,7 +116,6 @@
  5 platform/update_fetch.py
  7 platform/update_governance.py
  2 platform/update_layout.py
- 2 platform/wheel_engine.py
  3 pod/limits.py
  3 portability_templates.py
  1 project_scan.py

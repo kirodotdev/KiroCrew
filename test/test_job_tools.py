@@ -66,18 +66,22 @@ JOB_TOOL_BUDGETS: dict[str, int] = {
     # measured: 7,978 -> 8,051, the next 50 up); then +50 for a session's context
     # scope, ``include_lessons`` and ``include_memory`` on ``session_create`` (95
     # measured, 8,158 with it on the current base, the next 50 up); then +50 for
-    # ``until_pid`` on ``wait`` (61 measured: 8,158 -> 8,219, the next 50 up).
-    "kirocrew-pipeline-conductor": 8_250,
-    "kirocrew-security-conductor": 8_250,
+    # ``until_pid`` on ``wait`` (61 measured: 8,158 -> 8,219, the next 50 up); then
+    # +800 for ``resource_status`` and ``session_status`` (815 measured: 8,219 ->
+    # 9,034, the next 50 up): the host check before every dispatch wave and the
+    # read after a dispatch each cost a model step of about 3 seconds for the load.
+    "kirocrew-pipeline-conductor": 9_050,
+    "kirocrew-security-conductor": 9_050,
     # 7,808 with it: the next 50 up; then +50 for the ``git_commit`` shape; then +100
     # for the same reach sentence (7,888 -> 7,996, the next 50 up); then +150 for
     # ``skills`` (7,996 -> 8,133, the next 50 up); then +100 for ``pending_wake_at``
     # (8,138 -> 8,211, the next 50 up); then +100 for ``include_lessons`` and
     # ``include_memory`` (8,211 -> 8,306, the next 50 up); then +50 for ``until_pid``
-    # on ``wait`` (8,318 -> 8,379, the next 50 up).
-    "kirocrew-conductor": 8_400,
-    "kirocrew-ledger-conductor": 8_400,
-    "kirocrew-team-lead": 8_400,
+    # on ``wait`` (8,318 -> 8,379, the next 50 up); then +800 for ``resource_status``
+    # and ``session_status`` (8,379 -> 9,194, the next 50 up).
+    "kirocrew-conductor": 9_200,
+    "kirocrew-ledger-conductor": 9_200,
+    "kirocrew-team-lead": 9_200,
 }
 
 

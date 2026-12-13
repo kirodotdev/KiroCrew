@@ -21,9 +21,11 @@ and capture work, and all audit happen here. That split is not stylistic:
 1. the keystone primary enable (a refusal that can only deny, and the cheapest —
    a disabled feature must not even enumerate the operator's windows);
 1b. the backend's desktop-session refusal (``ComputerUseBackend.session_refusal``):
-   the native Windows driver, in a session with no desktop (Session 0, or a session
-   id it cannot read), refuses every tool but ``computer_end_turn`` here, before
-   step 2 lists a single window. A backend that keeps the default ``None`` (the
+   the native macOS driver, in a process the window server gives no session (a
+   gateway started over SSH), and the native Windows driver, in a session with no
+   desktop (Session 0, or a session id it cannot read), refuse every tool but
+   ``computer_end_turn`` here, before step 2 lists a single window. A backend that
+   keeps the default ``None`` (the
    native Linux driver, the upstream driver) refuses a session it cannot drive inside
    its own calls, before it lists a window. After step 1, so the disabled refusal
    still wins;
@@ -488,9 +490,10 @@ def _dispatch(
     )
 
     # (1b) DESKTOP SESSION: the backend's own answer to "is there a desktop here at
-    #      all" (Windows Session 0, or a session id it cannot read), asked of every
-    #      backend before step (2) lists a single window. The answer is final prose
-    #      the backend wrote. ``computer_end_turn`` reaches no desktop, so it runs.
+    #      all" (Windows Session 0 or a session id it cannot read, a macOS process the
+    #      window server gives no session), asked of every backend before step (2)
+    #      lists a single window. The answer is final prose the backend wrote.
+    #      ``computer_end_turn`` reaches no desktop, so it runs.
     if tool_name != TOOL_END_TURN:
         session_refusal = svc.session_refusal()
         if session_refusal is not None:
@@ -742,9 +745,12 @@ def _run(
         # identity at all", dropping rows there is nothing to show for. Both are kept
         # in this
         # order so reintroducing a disclosure ceiling is a one-function change.
+        listed, said = svc.list_apps_noted()
+        # A driver's sentence, so it passes the egress redaction like any other.
+        note = policy.redact_result(said) if said else ""
         visible = tuple(
             ref
-            for ref in svc.list_apps()
+            for ref in listed
             if policy.check_app(ref, cfg, verify_anchor=verify_anchor) is None
             and gate.app_is_disclosable(
                 bundle_id=ref.bundle_id,
@@ -754,7 +760,7 @@ def _run(
                 app=app,
             )
         )
-        return _render_apps(visible, session_key=session_key, agent=agent, app=app)
+        return _render_apps(visible, session_key=session_key, agent=agent, app=app, note=note)
 
     assert target is not None  # every remaining tool is app-scoped (step 2)
 
@@ -1237,8 +1243,14 @@ def _strip_desktop_detail(text: str) -> str:
     return _QUOTED_RUN_RE.sub(GOVERNED_VALUE_PLACEHOLDER, text)
 
 
-def _render_apps(apps: Sequence[AppRef], *, session_key: str, agent: str, app: str) -> str:
-    """Shape and render the application list through the observation ceiling."""
+def _render_apps(
+    apps: Sequence[AppRef], *, session_key: str, agent: str, app: str, note: str = ""
+) -> str:
+    """Shape and render the application list through the observation ceiling.
+
+    *note* is the driver's own sentence that the listing is incomplete, carried as
+    one of the list's notes.
+    """
     payload = {
         gate.PAYLOAD_APPS: tuple(
             {
@@ -1249,7 +1261,7 @@ def _render_apps(apps: Sequence[AppRef], *, session_key: str, agent: str, app: s
             }
             for ref in apps
         ),
-        gate.PAYLOAD_NOTES: (),
+        gate.PAYLOAD_NOTES: (note,) if note else (),
     }
     shaped = gate.apply_observation_ceiling(payload, session_key=session_key, agent=agent, app=app)
     rebuilt = tuple(

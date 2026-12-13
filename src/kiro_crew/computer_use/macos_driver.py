@@ -56,6 +56,7 @@ from kiro_crew.computer_use import (
     macos_ffi,
     macos_skylight,
     permissions,
+    session_macos,
     set_value_macos,
     snapshot_macos,
 )
@@ -89,6 +90,7 @@ from kiro_crew.computer_use.types import (
     READBACK_MATCHED,
     READBACK_UNCHANGED,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
+    REFUSAL_UNSUPPORTED,
     SCROLL_DOWN,
     SCROLL_LEFT,
     SCROLL_RIGHT,
@@ -255,6 +257,20 @@ class MacOSBackend(ComputerUseBackend):
                 "the macOS accessibility frameworks could not be loaded "
                 "(ApplicationServices / CoreGraphics / ImageIO)"
             ),
+        )
+
+    def session_refusal(self) -> "str | None":
+        """Refuse every desktop tool when the window server gives this process no session.
+
+        A gateway started over SSH lists no window and reaches none, so every call
+        would fail with no named cause. ``session_macos.dispatch_cause`` reads that
+        fresh on every call, and a session it cannot read refuses nothing.
+        """
+        cause = session_macos.dispatch_cause()
+        if cause is None:
+            return None
+        return REFUSAL_UNSUPPORTED.format(
+            platform=PLATFORM_MACOS, reason=session_macos.CAUSE_TEXT[cause]
         )
 
     def probe_permissions(self) -> PermissionProbe:

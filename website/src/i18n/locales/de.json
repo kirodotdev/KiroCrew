@@ -425,6 +425,7 @@
       "server_refused_with_status": "Der Server hat sie abgelehnt (HTTP {{status}}) – versuche es gleich noch einmal.",
       "chat_message": "Chat-Nachricht",
       "connection_lost": "Verbindung zu diesem Chat verloren. Angezeigt wird der letzte Stand.",
+      "draft_hold_refused": "Es sind zu viele Entwürfe offen. App-Nachrichten können in diesem Chat ankommen, während du tippst.",
       "message": "Nachricht...",
       "reconnect": "Neu verbinden",
       "send": "Senden",
@@ -7379,6 +7380,7 @@
       "error_moved": "Diese Anleitung wurde in einem anderen Tab fortgesetzt. Hier ist sie jetzt aktuell, versuche es noch einmal.",
       "error_ended": "Diese Anleitung ist bereits beendet.",
       "error_generic": "Die Anleitung konnte das nicht ausführen. Versuche es noch einmal.",
+      "engine_load_failed_reload": "Diese Anleitung konnte nicht geladen werden. Das Dashboard wurde vielleicht aktualisiert: Lade die Seite neu oder versuche es erneut.",
       "other_tab": "Diese Anleitung ist in einem anderen Tab offen oder war es vor dem Neuladen dieser Seite. Übernimm sie, um hier weiterzumachen; ein anderer Tab stoppt dann.",
       "looking_for_control": "Steuerelement wird gesucht …",
       "target_missing": "Das Steuerelement ist nicht auf dem Bildschirm.",
@@ -7666,11 +7668,9 @@
       "field_model": "Modell",
       "field_reasoning_effort": "Denkaufwand",
       "field_approval_mode": "Freigabemodus",
-      "field_dynamic_capabilities": "Darf dich um Tools bitten",
       "approval_mode_hint_normal": "Schlägt Dinge selbst nach, etwa Dateien lesen, im Web suchen oder lesende Shell-Befehle ausführen, und fragt dich bei allem anderen.",
       "approval_mode_hint_trust_reads": "Schlägt Dinge selbst nach, auch in seinen Erinnerungen, früheren Chats, Skills und der Wissensbibliothek, und fragt dich bei allem anderen.",
       "approval_mode_hint_trust": "Arbeitet in seinem Chat, ohne dich vorher zu fragen.",
-      "dynamic_capabilities_hint": "Es kann dich auf einer Karte um Tools und Skills bitten, die sein Worker braucht. Jedes davon braucht weiterhin deine Zustimmung.",
       "kind_crewmate_goal": "Bot-Ziel",
       "primary_crewmate_goal": "Ziel festlegen",
       "kind_crewmate_key_results": "Meilensteine",
@@ -7753,11 +7753,6 @@
       "mcp_server_learn_more": "Mehr erfahren",
       "reason_why": "Warum",
       "carried_show_code": "Code anzeigen",
-      "tool_access_title": "Darf {{name}} dich um Tools bitten, die sein Worker braucht? Jedes davon braucht weiterhin deine Zustimmung.",
-      "tool_access_allowed": "Erlaubt",
-      "tool_access_not_allowed": "Nicht erlaubt",
-      "tool_access_turn_on": "Einschalten",
-      "tool_access_not_now": "Jetzt nicht",
       "kind_workflow_save": "Zu speichernder Workflow",
       "kind_workflow_update": "Workflow-Aktualisierung",
       "primary_workflow_save": "Workflow speichern",
@@ -8419,6 +8414,13 @@
       "edit_by_hand": "Bearbeite die Dateien von Hand. Änderungen gelten ab der nächsten Aufgabe, die der Conductor vergibt.",
       "item_chip_hint": "Worker-Anleitung aus {{path}}",
       "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen."
+    },
+    "softConfirm": {
+      "high_risk": "Hohes Risiko: Dieser Cloud-Befehl kann nicht rückgängig gemacht werden. Einmal erlauben lässt nur diesen Aufruf zu.",
+      "manage_link": "In den Einstellungen wählen, welche Cloud-Befehle zuerst nachfragen",
+      "always_allow": "Immer erlauben",
+      "always_hint": "In keinem Chat mehr zu diesem Befehl fragen. Du kannst es in den Einstellungen wieder einschalten.",
+      "always_failed": "Dieser Befehl konnte nicht ausgeschaltet werden. Nichts wurde genehmigt."
     }
   },
   "hooks": {
@@ -10264,6 +10266,7 @@
         "all_tabs": "Alle Tabs auflisten",
         "close_panel": "Panel schließen",
         "close_tab": "Tab schließen",
+        "load_failed": "Das Seitenpanel konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",
         "dock_bottom": "Panel unter dem Chat andocken",
         "dock_right": "Panel rechts andocken",
         "hide_line_numbers": "Zeilennummern ausblenden",
@@ -15483,6 +15486,7 @@
         "ref_folder": "Chat-Ordner",
         "ref_webhook": "Webhook",
         "ref_private_copy": "Eigene Bot-Kopie",
+        "ref_conductor": "Agent für Conductor mode",
         "private_copy_of": "Bot {{name}}",
         "open": "Öffnen",
         "open_crewmate": "Bot öffnen",
@@ -15490,6 +15494,7 @@
         "runs_as_no_crewmate": "Von keinem Bot genutzt",
         "override_line": "Eigene Kopie von {{template}} für Bot {{crew}}",
         "is_default_agent": "Von neuen Sitzungen verwendet",
+        "is_conductor_mode_agent": "Vom Conductor mode verwendet",
         "schedules_count_one": "{{count}} Zeitplan",
         "schedules_count_other": "{{count}} Zeitpläne",
         "webhooks_count_one": "{{count}} Webhook",
@@ -16627,9 +16632,10 @@
         "agent_template_pin_overrides_default": "Neue Chats mit dem Agenten <agent/> verwenden <model/>, das aus seiner Agentenvorlage oder dem Backend-Standard stammt, nicht diese Einstellung. Dieser Agent heftet selbst kein Modell an, daher gibt es hier nichts zu entfernen. Um eines zu wählen, öffne die Modellauswahl im Chat und hefte ein Modell an diesen Agenten an.",
         "discovery": "Entdecken",
         "default_approval_mode": "Freigabemodus für neue Chats",
-        "default_approval_mode_reads": "Lesen: Der Agent sieht sich Dateien an und sucht ohne Rückfrage, fragt aber weiterhin, bevor er etwas ändert. Normal: fragt vor jeder Aktion.",
-        "default_approval_mode_reads_denied": "Die Sicherheitsrichtlinie deiner Organisation sperrt Lesen, daher starten neue Chats auf Normal, das vor jeder Aktion fragt.",
-        "default_approval_mode_hint": "Gilt für Chats, die du im Dashboard startest. Crewmates, Kanäle, Zeitpläne und Agenten behalten ihre eigenen Einstellungen.",
+        "default_approval_mode_modes": "Vertrauen: führt Werkzeuge ohne Rückfrage aus, mit wenigen Sicherheitsstopps. Lesen: Der Agent sieht sich Dateien an und sucht ohne Rückfrage, fragt aber weiterhin, bevor er etwas ändert. Normal: fragt vor jeder Aktion.",
+        "default_approval_mode_some_denied": "Die Sicherheitsrichtlinie deiner Organisation sperrt einige Freigabemodi. Hier stehen nur die Modi, die sie erlaubt.",
+        "default_approval_mode_all_denied": "Die Sicherheitsrichtlinie deiner Organisation sperrt Lesen und Vertrauen. Neue Chats starten auf Normal, das vor jeder Aktion fragt.",
+        "default_approval_mode_hint": "Vertrauen beantwortet auch deine Sperrregeln; gesperrte Sicherheitsregeln lehnen weiterhin ab, und riskante Aktionen wie das Löschen einer Festplatte fragen weiterhin. Gilt für Chats, die du im Dashboard startest. Crewmates, Kanäle, Zeitpläne und Agenten behalten ihre eigenen Einstellungen.",
         "new_chat_crew_mode": "Neue Chats im Conductor mode starten",
         "new_chat_crew_mode_hint": "Der Conductor mode führt jede Aufgabe in einem eigenen Chat aus und berichtet auf dem Board. Du kannst ihn vor der ersten Nachricht ausschalten. Nicht für Inkognito-, temporäre oder Chats mit anderem Agenten.",
         "new_chat_previous_project": "Arbeitsverzeichnis des vorherigen Chats für neue Chats verwenden",
@@ -17093,6 +17099,7 @@
         "restart_action": "Treiber neu starten",
         "verify_title": "Prüfen, ob es funktioniert",
         "verify_body": "{{productName}} listet deine Fenster auf, liest die Bedienelemente eines Fensters und nimmt ein Bild auf. Die Prüfung klickt und tippt nicht.",
+        "verify_body_native": "{{productName}} listet deine Fenster auf, liest die Bedienelemente eines Fensters, das es verwenden darf, und nimmt ein Bild davon auf, das nur vermessen und nie gespeichert wird. Auf einem Wayland-Desktop nimmt es kein Bild auf. Die Prüfung klickt und tippt nicht.",
         "verify_action": "Prüfung starten",
         "verify_running": "Prüfung läuft…",
         "ready_title": "Computer Use ist bereit",
@@ -17954,7 +17961,8 @@
           "discard_body": "{{productName}} überschreibt {{file}} mit der zuletzt gespeicherten Version. Die außerhalb von {{productName}} gemachte Änderung geht verloren.",
           "nav_dot": "Einstellungsdateien außerhalb von {{productName}} geändert",
           "search_description": "Prüfe Änderungen, die außerhalb von {{productName}} an Einstellungsdateien gemacht wurden, und übernimm oder verwirf sie.",
-          "read_failed": "Außerhalb von {{productName}} geänderte Einstellungsdateien konnten nicht geprüft werden."
+          "read_failed": "Außerhalb von {{productName}} geänderte Einstellungsdateien konnten nicht geprüft werden.",
+          "hint_soft_confirm": "Ändert, welche unumkehrbaren Cloud-Befehle ohne vorherige Nachfrage laufen."
         },
         "add": "Hinzufügen",
         "add_a_custom_deny_pattern_regex_e_g_rm_rf_tmp_mi": "Benutzerdefiniertes Verbotsmuster (Regex) hinzufügen, z. B. rm -rf /tmp/mine",
@@ -18509,6 +18517,24 @@
             "end_crew_runs": "Läuft nach den Prüfungen von {{productName}}.",
             "end_card": "Genehmigungskarte. Ein Mensch entscheidet."
           }
+        },
+        "softConfirm": {
+          "section_title": "Unumkehrbare Cloud-Befehle",
+          "desc": "Im Normal- und Vertrauensmodus fragt {{productName}} einmal nach, bevor ein Cloud-CLI-Befehl läuft, der nicht rückgängig gemacht werden kann. YOLO fragt nie. Cron-Jobs, der Task Runner und Workflows führen diese Befehle ohne Nachfrage aus und protokollieren jeden.",
+          "more_verbs": "+{{number}} weitere",
+          "off_title": "Von dir ausgeschaltet",
+          "all_title": "Alle Befehle",
+          "search_placeholder": "Befehle filtern",
+          "owner_only": "Nur der Besitzer dieser {{productName}} kann diese Liste sehen oder ändern.",
+          "load_failed": "Die Liste konnte nicht geladen werden.",
+          "write_failed": "Diese Änderung konnte nicht gespeichert werden.",
+          "turn_all_off": "Alle ausschalten",
+          "turn_all_on": "Alle einschalten",
+          "all_off_title": "Alle unumkehrbaren Cloud-Befehle ausschalten?",
+          "all_off_body": "Diese {{number}} Befehle laufen dann in jedem Chat ohne Karte, auch im Normal- und Vertrauensmodus. Du kannst Zeilen hier einzeln oder mit Alle einschalten auf einmal wieder einschalten.",
+          "cancel": "Abbrechen",
+          "all_off_notice": "Alle ausgeschaltet: Diese Befehle laufen ohne Karte. Schalte unten eine Zeile wieder ein oder nutze Alle einschalten.",
+          "switch_label": "Erst fragen"
         }
       },
       "shortcutsPanel": {
@@ -20599,11 +20625,6 @@
       "fresh_start_failed_busy": "Der Bot arbeitet noch und hat nicht gestoppt. Stoppe ihn zuerst und versuche es dann erneut.",
       "fresh_start_unsaved_fold": "Er hat dieses Gespräch vergessen und die Nachrichten sind eingeklappt, aber der Zeitpunkt wurde nicht gespeichert. Nach einem Neuladen klappen sie wieder auf.",
       "create_advanced_settings": "Erweiterte Einstellungen",
-      "profile_dynamic_capabilities": "Dynamische Fähigkeiten",
-      "profile_dynamic_capabilities_switch": "{{name}} dich um Tools bitten lassen",
-      "profile_dynamic_capabilities_hint": "{{name}} kann dich auf einer Karte in diesem Chat um Skills oder Tools bitten, die sein Worker braucht. Jedes davon braucht weiterhin deine Zustimmung. Aus: Nur du fügst sie hinzu, in den erweiterten Einstellungen von {{name}}.",
-      "profile_preview_tag": "Vorschau",
-      "profile_dynamic_capabilities_failed": "Diese Einstellung konnte nicht gespeichert werden. Versuch es noch einmal.",
       "profile_worker_conducts": "Worker können orchestrieren",
       "profile_worker_conducts_switch": "Die Worker von {{name}} Teile einer Aufgabe an weitere Worker übergeben lassen",
       "profile_worker_conducts_hint": "An: Jeder Worker, den {{name}} öffnet, kann seine Aufgabe in nachverfolgte Einträge aufteilen, dafür weitere Worker von {{name}} öffnen, sie verfolgen und ihre Ergebnisse prüfen. Diese Worker behalten Identität, Gedächtnis, Berechtigungen und Grenzen von {{name}} und zählen zu „Worker gleichzeitig“. Solange das an ist und „Worker gleichzeitig“ keine Grenze hat, sind höchstens 4 Worker von {{name}} gleichzeitig offen. Aus (Standard): Ein Worker erledigt seine Aufgabe selbst.",
@@ -21248,7 +21269,7 @@
       "truncated": "…(gekürzt)",
       "session_folder_unavailable": "Dieser Chat konnte keinen eigenen Ordner erhalten und wurde daher in deinem Standard-Projektordner geöffnet. Prüfe „Neue Sitzungsordner“ in den Einstellungen.",
       "previous_project_unavailable": "Dieser Chat konnte das Arbeitsverzeichnis des vorherigen Chats nicht verwenden, das vielleicht verschoben oder gelöscht wurde, und hat sich daher dort geöffnet, wo neue Chats starten.",
-      "default_mode_refused": "Die Richtlinie deiner Organisation hält neue Chats auf Normal, das vor jeder Aktion fragt, daher startete dieser Chat auf Normal statt auf Lesen."
+      "default_start_mode_refused": "Die Richtlinie deiner Organisation sperrt den gewählten Startmodus. Dieser Chat startete auf Normal."
     }
   },
   "utils": {

@@ -468,6 +468,13 @@ class TestPlatformSelection:
           ``ctypes.WinDLL``. Same shape again: each answers ``None`` off Windows, "it
           cannot be read". An unread session id refuses rather than permits, and an
           unread input desktop refuses nothing, because it only names a cause;
+        * ``desktop_peer.py`` guards its reads of a listener's user namespace, which
+          only Linux has, and reads ``IS_LINUX`` for it: off Linux it answers ``""``,
+          "nothing to refuse", since no other platform can nest a namespace below
+          this one, and it never asks which backend should exist;
+        * ``unix_listener.py`` guards the reads behind that answer, a socket's
+          listener through the kernel's socket diagnostics and ``/proc``, and reads
+          ``IS_LINUX`` for them: off Linux each answers ``None``, "it cannot be read";
         * ``permissions.py`` is a public probe a caller can reach WITHOUT loading a
           driver, so it must answer ``unsupported`` on its own;
         * ``overlay.py`` / ``overlay_proc.py`` are Cursor Motion, a COSMETIC
@@ -523,6 +530,10 @@ class TestPlatformSelection:
             "windows_desktop.py": {"IS_WINDOWS"},
             "windows_program_identity.py": {"IS_WINDOWS"},
             "windows_rights_by_open.py": {"IS_WINDOWS"},
+            # A listener's user namespace exists only on Linux.
+            "desktop_peer.py": {"IS_LINUX"},
+            # So do the socket diagnostics and /proc reads that find that listener.
+            "unix_listener.py": {"IS_LINUX"},
         }
         assert set(readers) <= {"backend.py"} | set(guards), readers
         # The selector must read all three (it is the exhaustive branch).

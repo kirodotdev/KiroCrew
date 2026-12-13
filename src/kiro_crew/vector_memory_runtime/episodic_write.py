@@ -84,6 +84,11 @@ def write_episodic(
     )
 
 
+def _lower_text(value: str | bytes | int | float | None) -> str | bytes | int | float | None:
+    """``str.lower`` for the V1 dedup probe; a non-text cell passes through unchanged."""
+    return value.lower() if isinstance(value, str) else value
+
+
 def duplicate_episode_id(self: VectorMemoryStore, text: str) -> str | None:
     """The live episode the text-hash dedup takes *text* for, else ``None``.
 
@@ -92,13 +97,25 @@ def duplicate_episode_id(self: VectorMemoryStore, text: str) -> str | None:
     reentrant, so the writer calls this again under the lock it holds for the insert.
     """
     text = text.strip()
-    if self.algorithm_version == "v2":
-        predicate, value = "text = ?", text
-    else:
-        predicate, value = "LOWER(SUBSTR(text, 1, 80)) = ?", text[:80].lower()
     # A plain locked read, as the writer's dedup always was: the patch of the
     # resident scoring set is the only writer-side caller of ``_fetch_one_locked``.
     with self._db_lock:
+        if self.algorithm_version == "v2":
+            predicate, value = "text = ?", text
+        elif text[:80].isascii():
+            # An ASCII prefix can only equal a stored prefix that lowers to ASCII, and
+            # SQLite's built-in LOWER() folds ASCII as ``str.lower`` does, so the scan
+            # stays in C.
+            # shortcut: a stored KELVIN SIGN (U+212A) lowers to ``k`` under ``str.lower``
+            # but not under LOWER(), so such a prefix is missed here; fold it through
+            # ``memory_lower`` too if that sign is ever seen in episodes.
+            predicate, value = "LOWER(SUBSTR(text, 1, 80)) = ?", text[:80].lower()
+        else:
+            # SQLite's LOWER() folds ASCII only, so the stored side is lowered with the
+            # same ``str.lower`` as the new text: a Cyrillic or Greek capital, an ``Ü``
+            # or an ``É`` folds on both sides.
+            self.db.create_function("memory_lower", 1, _lower_text, deterministic=True)
+            predicate, value = "memory_lower(SUBSTR(text, 1, 80)) = ?", text[:80].lower()
         row = self.db.execute(
             f"SELECT id FROM episodic_memories WHERE is_deleted = 0 AND {predicate}", (value,)
         ).fetchone()
