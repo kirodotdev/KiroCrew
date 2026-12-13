@@ -1802,7 +1802,7 @@ function ChatEmbed({
         <div className={`shrink-0 px-3 pt-2 ${frameless ? '' : 'border-t border-border bg-bg-accent'}`}>
           {/* No hand-off: the composer draft and staged attachments live only in
               the embed, so the hand-off's navigation would discard them. */}
-          <ErrorNotice testId="chat-embed-draft-hold-refused" message={i18nT('appSdk.chatEmbed.draft_hold_refused')} />
+          <ErrorNotice impact="partial" testId="chat-embed-draft-hold-refused" message={i18nT('appSdk.chatEmbed.draft_hold_refused')} />
         </div>
       )}
       {attachments.files.length > 0 && (

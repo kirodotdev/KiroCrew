@@ -137,7 +137,7 @@ describe('ComputerUseSetupDialog', () => {
     )
     expect(await view()).toBe('unsupported')
     const dialog = screen.getByTestId('cu-setup-dialog')
-    expect(within(dialog).getByText(/not offered on macOS yet/i)).toBeInTheDocument()
+    expect(within(dialog).getByText(/not offered on macOS\. Computer Use works on this Mac/i)).toBeInTheDocument()
     expect(within(dialog).queryByText(/cannot run Computer Use/i)).not.toBeInTheDocument()
     // The heading names the refused choice; it never says Computer Use is unavailable.
     expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent('The open-source driver is not offered on macOS')
@@ -412,10 +412,19 @@ describe('ComputerUseSetupDialog', () => {
     await waitFor(() => expect(runAction).toHaveBeenCalledWith('use_builtin_driver'))
   })
 
-  it('offers no built-in driver on Linux, where none exists', async () => {
-    renderDialog(setupDoc('install_failed', { platform: 'linux', blocked: 'signal 9', problem: { code: 'install_blocked', message: 'x', recoverable: true } }))
-    expect(await view()).toBe('install_failed')
-    expect(screen.queryByTestId('cu-use-builtin')).not.toBeInTheDocument()
+  it('offers the built-in driver on Linux too, where it is the default', async () => {
+    runAction.mockResolvedValue(setupDoc('ready', { platform: 'linux', driver: { kind: 'native' } }))
+    renderDialog(
+      setupDoc('temporarily_unavailable', {
+        platform: 'linux',
+        blocked: 'signal 9',
+        problem: { code: 'launch_blocked', message: 'x', recoverable: true },
+      }),
+    )
+    expect(await view()).toBe('unavailable')
+    expect(screen.getByText(/keep using the built-in driver/i)).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('cu-use-builtin'))
+    await waitFor(() => expect(runAction).toHaveBeenCalledWith('use_builtin_driver'))
   })
 
   it('names a blocked launch in the heading', async () => {

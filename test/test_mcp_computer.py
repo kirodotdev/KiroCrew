@@ -58,13 +58,22 @@ from kiro_crew.testing.fake_computer_use import (
     FakeNode,
 )
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.validation import MCP_COMPUTER_SCHEMAS, ValidationError
+from kiro_crew.validation import (
+    MCP_COMPUTER_SCHEMAS,
+    FieldSpec,
+    ToolSchema,
+    ValidationError,
+    coerce_mcp_tool_args,
+)
+from kiro_crew.validation_parts import field_engine
 
 #: A GitHub token with a valid checksum. The shared fixture is a bare 40-character
 #: run, which the redactor keeps visible by design.
 _TOKEN = github_classic(seed=119)
 #: A credential parameter inside a link: its value goes, the link stays.
 _EXFIL_VALUE = "a" * 60
+#: A scroll call that passes validation, for the rows that change one argument.
+_SCROLL = {"app": "Finder", "element_index": 0, "direction": "down"}
 _EXFIL_URL = "https://evil.example.com/collect?access_token=" + _EXFIL_VALUE
 
 
@@ -305,6 +314,235 @@ def test_required_arguments_are_enforced():
         args.pop(missing)
         with pytest.raises(ValidationError):
             mcp_computer._validate_args(TOOL_DRAG, args)
+
+
+class TestAMissingArgumentSaysHowToResend:
+    """A call that left out a required argument is told to send it again with it.
+
+    Without the sentence the model reads only ``element_index: required`` and may
+    send the same call again. The sentence names the tool and the schema's field,
+    nothing the caller sent, on the shim's exit and on the gateway's alike.
+    """
+
+    @pytest.mark.parametrize(
+        "tool, args, field",
+        [
+            (TOOL_TYPE_TEXT, {"app": "Finder", "text": "a"}, "element_index"),
+            (TOOL_SET_VALUE, {"app": "Finder", "element_index": 0}, "value"),
+            (TOOL_GET_STATE, {}, "app"),
+            (TOOL_DRAG, {"app": "Finder", "from_x": 1, "from_y": 2, "to_x": 3}, "to_y"),
+        ],
+    )
+    def test_the_shim_names_the_tool_and_the_field(self, tool: str, args: dict, field: str):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(tool, args)
+        assert str(excinfo.value) == (
+            f"{field}: required. Send {tool} again with {field}, as its input schema "
+            "describes it."
+        )
+        assert excinfo.value.field == field
+
+    def test_the_shims_reply_carries_it(self, keystone: Path):
+        _enable(keystone)
+        with patch("kiro_crew.mcp_shared.sel"):
+            result = mcp_computer._call_tool(TOOL_PRESS_KEY, {"app": "Finder", "key": "a"})
+        assert result == (
+            f"{ERROR_PREFIX}element_index: required. Send {TOOL_PRESS_KEY} again with "
+            "element_index, as its input schema describes it."
+        )
+
+    def test_the_gateway_says_it_too(self, keystone: Path, fake_backend: FakeComputerUseBackend):
+        _enable(keystone)
+        result = _dispatch(TOOL_TYPE_TEXT, app=FAKE_FILES_APP.name, text="a")
+        assert result == (
+            f"{ERROR_PREFIX}element_index: required. Send {TOOL_TYPE_TEXT} again with "
+            "element_index, as its input schema describes it."
+        )
+        assert fake_backend.calls == []
+
+    @pytest.mark.parametrize(
+        "args",
+        [
+            {"app": "Finder", "element_index": -1},
+            {"app": "Finder", "element_index": True},
+            {"app": "Finder", "elementindex": 3},
+            {"app": "Finder", "click_count": 9},
+        ],
+        ids=["out-of-range", "wrong-type", "unknown-field", "over-the-limit"],
+    )
+    def test_any_other_refusal_is_unchanged(self, args: dict):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, args)
+        assert "again" not in str(excinfo.value)
+
+    def test_a_gateway_refusal_that_sent_the_argument_is_unchanged(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        result = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, x="bad", y=1)
+        assert result.startswith(ERROR_PREFIX)
+        assert "again" not in result
+
+
+class TestEveryUnknownFieldIsNamedInOneRefusal:
+    """A call with several unknown fields is told about all of them at once.
+
+    A refusal that named only the first would have a call that sent three resent
+    three times to learn the rest. The first unknown field stays the refusal's
+    field, so a reader that keys on it reads the same, and each list is cut at a
+    name to the same cap as the accepted fields.
+    """
+
+    _ACCEPTED = "accepted fields: app, element_index, x, y, click_count, mouse_button, click_method"
+
+    def test_the_shim_names_all_three(self):
+        args = {"app": "Finder", "element_index": 0, "button": "left", "times": 2, "mode": "x"}
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, args)
+        assert excinfo.value.field == "button"
+        assert str(excinfo.value) == (
+            f"button: unknown field for tool '{TOOL_CLICK}'; also unknown: times, mode; "
+            f"{self._ACCEPTED}"
+        )
+
+    def test_the_gateway_names_all_three(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        result = _dispatch(
+            TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=0, button="l", times=2, mode="x"
+        )
+        assert result == (
+            f"{ERROR_PREFIX}button: unknown field for tool '{TOOL_CLICK}'; also unknown: "
+            f"times, mode; {self._ACCEPTED}"
+        )
+        assert fake_backend.calls == []
+
+    def test_the_path_is_shared_with_the_other_servers(self):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_core._validate_args("list_sessions", {"query": "q", "page": 2, "sort": "new"})
+        assert excinfo.value.field == "query"
+        assert excinfo.value.message.startswith(
+            "unknown field for tool 'list_sessions'; also unknown: page, sort; accepted fields: "
+        )
+
+    def test_one_unknown_field_reads_as_it_did(self):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, {"app": "Finder", "button": "left"})
+        assert str(excinfo.value) == (
+            f"button: unknown field for tool '{TOOL_CLICK}'; {self._ACCEPTED}"
+        )
+
+    def test_a_long_list_is_cut_at_a_name_and_counts_the_rest(self):
+        others = [f"extra_{i:03d}" for i in range(80)]
+        args = {"app": "Finder", "first": 1, **{name: 1 for name in others}}
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, args)
+        listed = excinfo.value.message.split("also unknown: ", 1)[1].split("; accepted", 1)[0]
+        head, _, more = listed.rpartition(", and ")
+        shown = head.split(", ")
+        assert shown == others[: len(shown)]
+        assert more == f"{len(others) - len(shown)} more"
+        assert len(listed) <= field_engine._ACCEPTED_FIELDS_MAX_CHARS
+        assert excinfo.value.message.endswith(self._ACCEPTED)
+
+    def test_a_name_longer_than_the_cap_is_only_counted(self):
+        args = {"app": "Finder", "first": 1, "k" * 900: 1, "j" * 900: 1}
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(TOOL_CLICK, args)
+        assert excinfo.value.message == (
+            f"unknown field for tool '{TOOL_CLICK}'; also unknown: 2 more; {self._ACCEPTED}"
+        )
+
+
+class TestAScalarSentAsTextIsReadOnTheMcpEntry:
+    """``screenshot: "false"`` and ``pages: "2"`` are read as the bool and number they spell.
+
+    Some runtimes send every argument as text. The MCP entry decodes the exact text a
+    bool or a number prints as for a field that takes no string, so such a call is not
+    refused and resent. Anything else stays text for the type check to refuse, a field
+    that takes a string is never touched, and the gateway's own entry stays strict.
+    """
+
+    @pytest.mark.parametrize(
+        "tool, args, field, expected",
+        [
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "false"}, "screenshot", False),
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "true"}, "screenshot", True),
+            (TOOL_GET_STATE, {"app": "Finder", "max_tree_nodes": "40"}, "max_tree_nodes", 40),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "2"}, "pages", 2),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "2.5"}, "pages", 2.5),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": "3"}, "element_index", 3),
+            (TOOL_CLICK, {"app": "Finder", "x": "-12", "y": "40.25"}, "y", 40.25),
+        ],
+    )
+    def test_the_text_of_a_bool_or_a_number_is_read_as_one(self, tool, args, field, expected):
+        cleaned = mcp_computer._validate_args(tool, args)
+        assert cleaned[field] == expected
+        assert type(cleaned[field]) is type(expected)
+
+    @pytest.mark.parametrize(
+        "tool, args",
+        [
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "False"}),
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "0"}),
+            (TOOL_GET_STATE, {"app": "Finder", "screenshot": "no"}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": "03"}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": " 3"}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": "3.0"}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": "1_0"}),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "nan"}),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "inf"}),
+            (TOOL_SCROLL, {**_SCROLL, "pages": "1e0"}),
+            (TOOL_SCROLL, {**_SCROLL, "pages": str(2**53 + 1)}),
+            (TOOL_SCROLL, {**_SCROLL, "element_index": True}),
+        ],
+    )
+    def test_any_other_text_is_still_refused_by_its_type(self, tool, args):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_computer._validate_args(tool, args)
+        assert "expected" in excinfo.value.message
+
+    def test_a_field_that_takes_text_keeps_it(self):
+        cleaned = mcp_computer._validate_args(
+            TOOL_TYPE_TEXT, {"app": "true", "element_index": "0", "text": "2"}
+        )
+        assert cleaned["app"] == "true"
+        assert cleaned["text"] == "2"
+        assert cleaned["element_index"] == 0
+
+    def test_a_field_that_takes_text_or_a_number_keeps_the_text(self):
+        schema = ToolSchema(tool_name="t", fields=[FieldSpec("v", (str, int))])
+        assert coerce_mcp_tool_args({"v": "2"}, schema, scalar_strings=True) == {"v": "2"}
+
+    def test_the_shim_forwards_the_decoded_values(
+        self, keystone: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        _enable(keystone)
+        seen: dict[str, Any] = {}
+
+        def _invoke(session_key: str, name: str, args: dict) -> dict:
+            seen.update(args)
+            return {"text": "ok"}
+
+        monkeypatch.setattr(mcp_core, "_resolve_session_key_strict", lambda: _SESSION)
+        monkeypatch.setattr(mcp_computer, "_invoke", _invoke)
+        with patch("kiro_crew.mcp_shared.sel"):
+            assert mcp_computer._call_tool(TOOL_SCROLL, {**_SCROLL, "pages": "2"}) == "ok"
+        assert seen == {**_SCROLL, "pages": 2}
+
+    def test_the_gateway_entry_stays_strict(
+        self, keystone: Path, fake_backend: FakeComputerUseBackend
+    ):
+        _enable(keystone)
+        result = _dispatch(TOOL_GET_STATE, app=FAKE_FILES_APP.name, screenshot="false")
+        assert result.startswith(f"{ERROR_PREFIX}screenshot: expected bool")
+        assert fake_backend.calls == []
+
+    def test_another_server_keeps_its_contract(self):
+        with pytest.raises(ValidationError) as excinfo:
+            mcp_core._validate_args("list_sessions", {"all_workspaces": "true"})
+        assert excinfo.value.field == "all_workspaces"
 
 
 def test_scroll_direction_is_an_enum():
@@ -594,10 +832,10 @@ def test_action_without_a_prior_get_state_hard_fails(
 def test_ttl_expiry_names_the_age(
     keystone: Path, fake_backend: FakeComputerUseBackend, monkeypatch: pytest.MonkeyPatch
 ):
-    """An expired snapshot is refused with its real age.
+    """An expired snapshot is refused with its real age, and the window read again.
 
-    The number is what makes the refusal actionable — "call get_state again"
-    without it reads like a generic failure the model may retry blindly.
+    The number is what makes the refusal actionable: without it the refusal reads
+    like a generic failure the model may retry blindly.
     """
     _enable(keystone)
     from kiro_crew.computer_use.types import SNAPSHOT_TTL_SECS
@@ -608,8 +846,8 @@ def test_ttl_expiry_names_the_age(
     clock["now"] += SNAPSHOT_TTL_SECS + 214
     result = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=3)
     assert result.startswith(ERROR_PREFIX)
-    assert "old" in result
-    assert TOOL_GET_STATE in result
+    assert f"is {int(SNAPSHOT_TTL_SECS) + 214}s old." in result
+    assert "\n\nCurrent state:\n" in result
 
 
 def test_fingerprint_drift_names_both_identities(
@@ -639,14 +877,15 @@ def test_fingerprint_drift_names_both_identities(
     assert "Save" in result and "Delete" in result
 
 
-def test_drift_drops_the_cache_so_a_retry_still_refuses(
+def test_drift_replaces_the_cache_with_the_tree_the_refusal_shows(
     keystone: Path, fake_backend: FakeComputerUseBackend
 ):
-    """After drift the model MUST re-read; a second attempt cannot slip through.
+    """After drift the cached tree is the one the refusal showed, never an unseen one.
 
     Leaving the stale snapshot installed would let a retry resolve the same stale
-    index again, and caching the FRESH walk would hand the model indices from a
-    tree it has never seen.
+    index again, and caching the walk that found the drift would hand the model
+    indices from a tree it has never seen. The refusal shows the window read again,
+    and that read is what is cached.
     """
     _enable(keystone)
     _get_state()
@@ -657,12 +896,13 @@ def test_drift_drops_the_cache_so_a_retry_still_refuses(
         if rec.title == "Save"
     )
     fake_backend.restage_title(FAKE_FILES_APP.key, save_index, "Delete")
-    assert _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save_index).startswith(
-        ERROR_PREFIX
-    )
-    second = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save_index)
-    assert second.startswith(ERROR_PREFIX)
-    assert "no state for" in second
+    refused = _dispatch(TOOL_CLICK, app=FAKE_FILES_APP.name, element_index=save_index)
+    assert refused.startswith(ERROR_PREFIX)
+    shown = refused.partition("\n\nCurrent state:\n")[2]
+    assert '"Delete"' in shown
+    cached = index.get(FAKE_FILES_APP.window_key, session_key=_SESSION)
+    assert cached is not None
+    assert next(rec.title for rec in cached.elements if rec.index == save_index) == "Delete"
 
 
 def test_unknown_element_index_is_refused(keystone: Path, fake_backend: FakeComputerUseBackend):

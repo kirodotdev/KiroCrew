@@ -43,7 +43,7 @@ from kiro_crew.computer_use import cursor_motion
 from kiro_crew.computer_use.app_identity import (
     REASON_DRIVER_CANNOT_CHECK,
 )
-from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.backend import ComputerUseBackend, running_refusal
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     ANCHOR_UNSET,
@@ -54,7 +54,6 @@ from kiro_crew.computer_use.types import (
     DRAG_SHAPE_NOTE,
     ERR_ACTION_FAILED,
     ERR_APP_NOT_FOUND,
-    ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_NOT_INSTALLED,
     ERR_POINT_REQUIRED,
     ERR_UNKNOWN_CLICK_METHOD,
@@ -66,7 +65,6 @@ from kiro_crew.computer_use.types import (
     READBACK_MATCHED,
     REFUSAL_ACCESSIBILITY_NEEDS_INDEX,
     SECURE_SUBROLE,
-    TOOL_GET_STATE,
     TOOL_LIST_APPS,
     TRAIT_EDITABLE,
     AppRef,
@@ -444,12 +442,7 @@ class FakeComputerUseBackend(ComputerUseBackend):
             )
         for app in self.apps:
             if needle in app.name.lower() or needle in app.bundle_id.lower():
-                return DriverResult(
-                    ok=False,
-                    text=ERR_LAUNCH_ALREADY_RUNNING.format(
-                        app=app.name, title=app.window_title, tool=TOOL_GET_STATE
-                    ),
-                )
+                return running_refusal(app.name, app)
         match = next((ref for ref in self.launchable if needle in ref.name.lower()), None)
         if match is not None and permit is not None:
             # The RESOLVED identity, mirroring ``backend.run_launch``: the fake exists so

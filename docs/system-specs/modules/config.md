@@ -1222,8 +1222,8 @@ these hold; every other case leaves the value exactly as stored:
   suffix and names 0.6.x or older. An absent, non-object or unparsable `meta` is an
   unknown writer, not a provable one, and declines;
 - `connections_ui_migrated.json` does not exist. It first shipped in
-  0.7.0-insider.1 and every clean later load writes it, so its absence proves no
-  0.7 build has loaded this home;
+  0.7.0-insider.1 and every clean later load whose write-back completes writes it,
+  so its absence proves no 0.7 build has completed such a load in this home;
 - the adoption ledger is readable and does not name the key. This keeps the rewrite
   one-shot even if the marker is later deleted; an unreadable ledger declines.
 
@@ -2248,11 +2248,12 @@ runs three stages in `config/loader_pipeline.py`, each callable on its own:
 |---|---|---|
 | `read_config_document() -> ConfigDocument` | Draws the load-order ticket, takes one fingerprint stat pass of both files, and serves the cache entry that fingerprint names or reads, merges, repairs, validates, clamps and caches the document (a security clamp that fires records a SEL event; a repair that drops the `agents` value or an agents entry sets `agents_repaired`, which marks `agents` degraded for that load only and rides the cache entry, so a crewmate it drops does not read as deleted and a fixed file stops deferring the live appliers). Reports superseded defaults, and on a disk read decides which ones are adoptable and whether the legacy `skills.lazy_load` rewrite is due. | Raise for a missing, unreadable or malformed file, or write a config file. |
 | `build_config(doc, config_cls=KiroCrewConfig) -> KiroCrewConfig` | Reads `doc` and the process-wide sticky set of degraded-section observations, and extends that set. Extracts and degrades every section, runs the section builders, assembles the config and captures unknown sections and keys from the base view. Applies the fail-closed overrides for what it finds degraded itself or the sticky set records: Temporary memory mode for a degraded dashboard section or file, and publish denial for a malformed narrowing. An unloaded document (neither file read) gives the field defaults plus the seeded default crew, with the project-skills off-switch an unreadable file leaves. | Any filesystem I/O, a read-stage repair (the agent off-switch coercion, validation, the security clamp), or the write-back. |
-| `persist_write_back(cfg, doc)` | Returns at once for an unloaded document. Otherwise decides the pending migrations, seeds the default crew and `default_agent` into `cfg`, writes the delta under the lock, moves `cfg` to each confirmed adoption, records the `connections_ui` marker, and drops the cache when an adoption did not land. | Write after a load that degraded a section, or raise. |
+| `persist_write_back(cfg, doc)` | Returns at once for an unloaded document. Otherwise decides the pending migrations, seeds the default crew and `default_agent` into `cfg`, writes the delta under the lock, moves `cfg` to each confirmed adoption, records the `connections_ui` marker, and drops the cache when an adoption did not land. | Write after a load that degraded a section, create `config.json` (a home with only `config.local.json` keeps a crew the load seeds in memory), or raise. |
 
 A `ConfigDocument` carries what the read tells the later stages: the ticket, the
 path, `data`, whether a file `loaded`, the content digest, `base_unreadable`, the
-overlay's `base_shadow`, the `overlay` as read, the `adoptable` defaults and the
+overlay's `base_shadow` and `overlay_keys` (its top-level keys, kept on a cache hit
+too), the `overlay` as read, the `adoptable` defaults and the
 `legacy_lazy_stamp`; the one other input of the build is the process-wide sticky
 degraded set. `data` is the read stage's output, not raw file content: the
 overlay is merged, the read-stage repairs are applied (a quoted `"false"` on an
@@ -4218,6 +4219,7 @@ class ComputerUseConfig:          # config/sections_computer_use.py
     screenshot_max_px: int = 1280       # longest-edge downscale (NOT browse's 1920 — the tree is the primary channel)
     screenshot_jpeg_quality: int = 55   # JPEG quality (NOT browse's 70); 1280/q55 measured at ~8.3K tokens vs 41K for a raw PNG
     cursor_motion: bool = False         # macOS and Windows cosmetic overlay; draws a fake cursor and grants no capability
+    refresh_diff: bool = False          # an action's refresh may list only the changed rows (macOS, Windows)
 
 @dataclass
 class AwsConfig:
@@ -4641,6 +4643,20 @@ equal that set); the dashboard's `_EDITABLE_CONFIG` exposes only the limits
 the same `*_LIMIT` ceiling the MCP tool schemas enforce, so a hand-edited
 `config.json` cannot ask for an unbounded accessibility walk or a full-resolution
 screenshot.
+
+#### `computer_use.refresh_diff`: a reply shape, not a capability
+
+`computer_use.refresh_diff` (default `false`) lets an action's refreshed tree list only
+the rows that changed since the window's last state, on a backend that declares
+`diffs_refresh` (the macOS and Windows drivers); the rules and the words are
+`computer_use/refresh_diff.py`, described in [computer-use](computer-use.md#a-refresh-that-lists-only-the-changed-rows).
+It lives in `config.json` for the same reason as `cursor_motion`: an agent that turns
+it on changes how a reply is written, never what it may read or do. The changed rows
+are cut from the redacted tree the whole reply would carry, so no line reaches the
+model that the whole tree would not, and any rule that does not hold sends the whole
+tree. `_build_computer_use_config` reads it with `_safe_bool`, and the reader in
+`refresh_diff.on` accepts only a literal `true`, so a missing or malformed value
+sends the whole tree.
 
 ### Session Environments: configuration only
 

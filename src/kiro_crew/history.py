@@ -130,6 +130,7 @@ from kiro_crew.history_locks import (  # noqa: F401 - facade re-exports
     _FLOCK_POLL_INTERVAL_S,
     HistoryLockTimeout,
 )
+from kiro_crew.history_marker import ConsolidationRows  # noqa: F401 - facade re-export
 from kiro_crew.history_metadata_line import METADATA_READ_ATTEMPTS, METADATA_READ_RETRY_SECS
 from kiro_crew.history_offload import (  # noqa: F401 - facade re-exports
     _ON_LOOP_FALSY,
@@ -321,6 +322,7 @@ def __getattr__(name: str) -> Any:
 
 
 AttemptedSpan.__module__ = __name__
+ConsolidationRows.__module__ = __name__
 ThreadStoreUnreadable.__module__ = __name__
 HistoryLockTimeout.__module__ = __name__
 OnLoopPersistError.__module__ = __name__

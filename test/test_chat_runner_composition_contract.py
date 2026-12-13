@@ -478,6 +478,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_synthetic_payload",
         "_text_injected",
         "_typed_beside_mention",
+        "_carried_user_segment",
         "_replay",
         "_synthetic_recovery_turn",
         "_replays_completion",

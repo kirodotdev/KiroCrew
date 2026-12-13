@@ -1,6 +1,6 @@
 """Kiro Crew's built-in Linux driver: X11 for windows and input, AT-SPI for controls.
 
-Selected only by ``driver: native`` in the keystone; ``auto`` keeps the
+Selected by ``driver: auto`` or ``native`` in the keystone; ``upstream`` is the
 open-source driver on Linux. It works on a plain X11 session with the AT-SPI bus
 running, and on a Wayland session in observe-only mode: with no X server (route
 ``wa``) ``linux_wayland`` reads each window as an AT-SPI frame, and with Xwayland or
@@ -159,7 +159,7 @@ _MEMBER_OWNERS = frozenset(
 
 
 class LinuxBackend(ComputerUseBackend):
-    """The X11 and AT-SPI driver behind ``driver: native`` on Linux."""
+    """The X11 and AT-SPI driver behind ``driver: auto`` and ``native`` on Linux."""
 
     def __init__(
         self,

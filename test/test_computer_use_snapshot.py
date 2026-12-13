@@ -292,7 +292,8 @@ class TestRendering:
     def test_advertised_actions_are_listed(self, fake):
         snap = _snap(fake, FAKE_FILES_APP, want_image=False)
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
-        assert '"Save" [AXPress, AXShowMenu]' in text
+        assert '"Save" [AXPress] @' in text
+        assert "AXShowMenu" not in text
 
     def test_element_less_snapshot_says_so_rather_than_rendering_nothing(self):
         """A blank result is indistinguishable from a failure.
@@ -304,7 +305,7 @@ class TestRendering:
         """
         snap = Snapshot(app=FAKE_FILES_APP, elements=(), captured_at=time.monotonic())
         text = render.render_tree(snap, text_limit=DEFAULT_TEXT_LIMIT)
-        assert "empty tree" in text
+        assert render.DRAWN_CONTENT_NOTE.format(besides="") in text
 
     def test_bare_window_node_still_renders_as_one_element(self, fake):
         # The contrast case: a window with no children is ONE element, not an empty
@@ -624,8 +625,14 @@ class TestSnapshotIndex:
         )
         assert idx.keys == ()
 
-    def test_age_reports_minus_one_when_absent(self):
-        assert SnapshotIndex().age("nope", session_key=self.SESSION) == -1.0
+    def test_held_reports_none_when_absent(self):
+        assert SnapshotIndex().held("nope", session_key=self.SESSION) is None
+
+    def test_held_keeps_an_expired_entry_until_a_read_drops_it(self):
+        idx = SnapshotIndex()
+        stub = self._stub("app.one", at=1000.0)
+        idx.put(stub, session_key=self.SESSION)
+        assert idx.held(self._key("app.one"), session_key=self.SESSION) is stub
 
     def test_put_replaces_the_same_app(self):
         idx = SnapshotIndex()
@@ -949,7 +956,11 @@ class TestTheCeilingRoundTripIsLossless:
 
     def test_every_ElementRec_field_survives_the_payload_round_trip(self):
         """Field-by-field, driven off ``dataclasses.fields`` so a NEW field fails here
-        rather than being silently dropped by the next lossy rebuild."""
+        rather than being silently dropped by the next lossy rebuild.
+
+        Every field holds a value other than its default: a rebuild that drops a field
+        leaves the default, which a record holding the default would not tell apart.
+        """
         import dataclasses
 
         from kiro_crew.computer_use.tools import _element_from_payload, _element_payload
@@ -962,12 +973,21 @@ class TestTheCeilingRoundTripIsLossless:
             value="kirocrew",
             actions=("AXConfirm",),
             depth=2,
-            secure=False,
-            enabled=True,
+            secure=True,
+            enabled=False,
             frame=(18.0, 12.0, 28.0, 24.0),
             traits=("editable", "selected"),
             focused=True,
+            walk_position=7,
+            containers=(3, 1),
         )
+        bare = ElementRec(index=0, role="")
+        defaulted = [
+            f.name
+            for f in dataclasses.fields(ElementRec)
+            if getattr(rec, f.name) == getattr(bare, f.name)
+        ]
+        assert not defaulted, f"give {defaulted} a value other than the default"
         rebuilt = _element_from_payload(_element_payload(rec))
         lost = [
             f.name

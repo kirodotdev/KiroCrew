@@ -1388,6 +1388,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "computer_use/policy.py",
         "computer_use/render.py",
         "computer_use/tools.py",
+        # The same pass on a dialog's desktop-supplied title, in the note naming that
+        # dialog that `tools.py` adds to a `computer_get_state` reply: the same way
+        # into the model's context, shown on the same transcript.
+        "computer_use/window_change.py",
         # The desktop check runs the same pass on an app's desktop-supplied name and the
         # driver's sentence as it builds the check's detail, which setup stores in its
         # record and the setup document shows the owner; it writes and sends nothing.

@@ -4226,7 +4226,7 @@ full body, and every other file is untouched by this rule.
 
 One line at the top of the diff says how many bodies each rule omitted. A change that
 deletes a whole tree, such as a built-in app's copy, otherwise sends a diff that is
-mostly removed lines past the 1,000,000-byte cap, and the lane fails closed on lines
+mostly removed lines past the 2,500,000-byte cap, and the lane fails closed on lines
 that have no behaviour left to judge. The same change removes the app's strings from
 every catalog, and those removed values carry no behaviour either: what a reviewer
 judges is which keys went, and `npm run i18n:check`'s `[key-refs]` row still fails a
@@ -4235,6 +4235,37 @@ else is git's own output, byte for byte: a modified file keeps every hunk, remov
 lines included (a catalog keeps every hunk that adds a line), and a rename or a copy
 keeps the form git prints with its default rename detection, since a file git pairs
 as a rename is never a deletion. With nothing to omit, the output is exactly git's.
+
+**A reviewer is never sent an image, a video or an audio file.** A section for a file
+git lists as added or modified in place (`--diff-filter=AM`, so its two sides name one
+path), whose path has one of the builder's `MEDIA_EXTENSIONS` (`png`, `jpg`, `gif`,
+`webp`, `mp4`, `mov`, `mp3` and the like, matched without regard to case) and whose new
+bytes hold a NUL byte in their first 8,000 bytes keeps its git header and gets one stub
+line in place of its body:
+
+    [review-diff] body omitted: <path> is an image, video or audio file
+
+The NUL byte is read from the blob the section's `index` line names as its new side,
+in the first 8,000 bytes, where git's own binary probe stops, so the rule covers both a
+binary file and the bytes of a clip that git rendered as text. Every real image, clip and
+sound holds a NUL byte there, and no source file does. A NUL past those bytes leaves git
+rendering text hunks, so that file keeps its full body, as does any other file under a
+media name, UTF-8 or not: a name alone never hides a line. A rename, a copy or a type change onto a media name is never
+media and keeps its full section, so a guard moved to `x.webp` and edited on the way is
+read. A section with no new blob to read or a blob git cannot read keeps its body too,
+and a deletion is left to the deletion rule above. Like the other two rules, this one
+never applies on a security-relevant path, and when the gate lists cannot be read it
+omits nothing. An SVG stays in the diff: it is text that can carry script. A font or an
+archive is not media.
+
+**The cap is a model window, not a taste.** The capped lanes read the diff with `Read`
+in pages, and the reviewer models have a 1,000,000-token window (`window` in
+`model_registry.json`). At about four bytes a token, 2,500,000 bytes is about 625,000
+tokens, which leaves the rest of the window for the prompt, the files the reviewer
+reads around the diff and its answer. A diff over the cap still fails closed, because a
+lane that reads a prefix would pass on lines it never saw. The GPT 6.1 window is not in
+the registry, so it was not measured. Each capped lane carries the number in its own
+diff step, and `test/test_review_diff.py` pins them all to one constant.
 
 **A catalog hunk is stubbed only when the key list can be proved complete**, and
 otherwise keeps its body, so the lane sees more, never less. The builder reads the
@@ -4274,8 +4305,8 @@ already keeps, read from the base commit with git and parsed, never imported:
   of them removes a check. They are kept out of `SENSITIVE_GLOBS` because adding them
   there would widen what Sensitive Change Review demands.
 
-A catalog on that set keeps every hunk too. When a gate list cannot be read at the
-base, nothing is omitted.
+A catalog on that set keeps every hunk too, and a media file on it keeps its body.
+When a gate list cannot be read at the base, nothing is omitted.
 
 **The builder runs from the base commit, never from the checkout.** A same-repo
 lane's checkout is the merge ref, which is the change under review, and the program
@@ -4287,7 +4318,7 @@ whose checkout is already the base, take the same path. A base tree with no buil
 is the bootstrap window and gets the raw `git diff`, which omits nothing and reads
 attributes the same way (from the base commit, or every file as text where git cannot);
 a base tree the step cannot read fails closed, and so does every write of the patch
-that git or the builder fails. Where a lane has the 1,000,000-byte cap, the cap
+that git or the builder fails. Where a lane has the 2,500,000-byte cap, the cap
 applies to the builder's output. `test/test_review_diff.py` pins the omission rules
 against a real repository and pins every lane above to the builder.
 
@@ -4311,7 +4342,7 @@ than the commit a rebased branch sits on; `base.sha` stays the commit every base
 file is read from (`test_the_scope_lane_reads_a_rebased_branch_from_its_base_branch`
 runs both steps on such a branch). `generate` downloads
 it under `runner.temp` only where it reads a diff (in scope, not Dependabot, no
-accepted override) and applies the 1,000,000-byte and empty-diff refusals to the
+accepted override) and applies the 2,500,000-byte and empty-diff refusals to the
 downloaded file. `generate` runs whatever `diff` concluded (`!cancelled()`), and `diff`
 carries `continue-on-error`, so a failed build reds the lane exactly where the diff is
 read: a change off the security surface, a Dependabot PR and an accepted override are

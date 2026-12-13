@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_entry import (
         _directive_producer_is_channel,
         _directive_reply_optional,
+        _directive_reply_owed,
     )
     from kiro_crew.dashboard.chat_turn.turn_ledgers import (
         _record_terminal_directive,
@@ -505,6 +506,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                 producer_is_self_wake=_directive_self_wake,
                 producer_is_channel=_directive_producer_is_channel(turn),
                 producer_reply_optional=_directive_reply_optional(turn),
+                producer_reply_owed=_directive_reply_owed(turn),
                 producer_wake_loop_id=_directive_loop_id,
                 producer_turn_actor=_turn_actor,
             )
@@ -744,6 +746,7 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
                     producer_is_self_wake=_directive_self_wake,
                     producer_is_channel=_directive_producer_is_channel(turn),
                     producer_reply_optional=_directive_reply_optional(turn),
+                    producer_reply_owed=_directive_reply_owed(turn),
                     producer_wake_loop_id=_directive_loop_id,
                     producer_turn_actor=_turn_actor,
                 )

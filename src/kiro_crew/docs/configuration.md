@@ -1261,6 +1261,7 @@ Limits for driving native desktop apps; see [Computer Use](computer-use.md).
 | `computer_use.text_limit` | Characters kept per element title/value. | `500` |
 | `computer_use.attach_screenshot` | Capture the target window and relay the image path alongside the tree. The accessibility tree is always the primary channel. | `true` |
 | `computer_use.screenshot_jpeg_quality` | JPEG quality 1-100 for the screenshot. | `55` |
+| `computer_use.refresh_diff` | Let an action's refreshed tree list only the rows that changed since the window's last state, when every index stayed put; otherwise the whole tree is sent. macOS and Windows only. Off sends the whole tree every time. | `false` |
 
 ### Decision model
 

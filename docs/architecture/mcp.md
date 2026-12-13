@@ -166,7 +166,17 @@ Onto that base:
    only the store declares) is reconciled first by the step 2 rule: `timeout`,
    `disabled` and (from a declaring entry) `disabledTools` follow the store, and
    one the store has since dropped is removed, so a tool switched back on in the
-   MCP tab is on for the agent again. A name a scope global claimed keeps that
+   MCP tab is on for the agent again. A store entry declaring a server under a
+   name without a `/` that no app and no scope global declares (a stub that only
+   turns tools off declares nothing) has its `command`, `args` and `env` projected
+   the same way: deleting the last argument or variable in the MCP tab's editor,
+   or switching to another program or to a URL, reaches the agent too.
+   Edition-supplied names are skipped, and so is every name in a pass where a
+   scope global file was ignored or held other keys but no `mcpServers` object,
+   since that file says nothing about what it declares (an absent file or a
+   readable `{}` declares none). A failed lookup of the edition's provider
+   globals (step 3) reads as none, so it does not stop the projection.
+   A name a scope global claimed keeps that
    global's value for a key the store leaves out. On an edition-supplied name
    the store's `env` is merged over the `env` the edition ships instead of
    replacing it, so the store's keys win and the edition's other keys stay.
@@ -1881,7 +1891,9 @@ start, marking that provider at its enqueue re-check.
 The MCP Servers writes that never reset a session mark the same way, through the
 same helper (`mcp_hot_reload.mark_sessions_for_mcp_change`): Apply, the server and
 per-tool switches, switch-all, remove, `PUT`/`DELETE /api/mcp/servers/{name}`, a
-custom add or edit, and an owner server's first Crew sign-in. Each calls it once its
+custom add or edit, a capability-manager install or uninstall
+(`/api/capability/mcp/install` and `/uninstall`, and discovery's
+`provider=capability` install), and an owner server's first Crew sign-in. Each calls it once its
 write has landed and before it answers, best effort (`_mark_live_sessions`): every
 open and pre-warmed session that applies a change at its next turn is marked, the
 pool fence is bumped, and the gateway logs `MCP config changed: N live session(s)
@@ -8443,6 +8455,15 @@ whichever caller's stub left last.
   is higher advertises `min(cap, ADVERTISED_MAX_LENGTH_CAP)` and enforces the real
   cap itself (`save_goal_report`'s `html`); `test_mcp_tool_schema_max_length.py`
   walks every stdio server's list, nested properties included.
+- Its `inputSchema` stays in the portable subset the same test walks. The top level
+  is a plain `type: object` with no `anyOf`, `oneOf`, `allOf`, `enum` or `not`, which
+  OpenAI refuses there. Each `type` is one name, since Gemini and Vertex read one. A
+  keyword outside `PORTABLE_KEYWORDS` (the set the servers use today) fails until each
+  provider is checked to take it. Every argument has a description. A type list and an
+  undescribed argument predate the walk on a few servers, so `KNOWN_GAPS` lists each
+  one on its own line (server, kind, tool, argument path) and the scan must match it
+  exactly: a new gap fails, and a closed one fails until its line is deleted. A new
+  tool adds neither.
 - Durable state lives behind a gateway endpoint keyed by session.
 - The tool behaves identically whether it is the only caller or one of many
   sharing the backend.

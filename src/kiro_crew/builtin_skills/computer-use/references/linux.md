@@ -2,16 +2,17 @@
 
 Moved verbatim from the computer-use `SKILL.md` core ("Which driver runs").
 
-- **Linux**: X11, or apps running under XWayland on a Wayland desktop. With the
-  open-source driver, native Wayland windows are not visible. Without a virtual
-  input device, background key presses, scrolls and coordinate gestures are
-  refused (element clicks, typing and value changes still work), and there is no
-  foreground route to fall back on. With the built-in Linux driver
-  (`driver: native`) on X11, coordinate clicks are posted and unconfirmed, and key
-  presses and text-field clicks take keyboard focus. While a menu is open, keys
-  and `global` clicks are refused: pick the item by its `element_index`.
-  An error that says selected text was removed means that text is gone from the
-  field: read the field with `computer_get_state` before you retry.
+- **Linux**: with the built-in Linux driver (the default) on X11, coordinate
+  clicks are posted and unconfirmed, and key presses and text-field clicks take
+  keyboard focus. While a menu is open, keys and `global` clicks are refused: pick
+  the item by its `element_index`. An error that says selected text was removed
+  means that text is gone from the field: read the field with `computer_get_state`
+  before you retry.
+- **Open-source driver on Linux**: X11 apps only, which on a Wayland desktop are
+  the apps running under XWayland; native Wayland windows are not visible. Without
+  a virtual input device, background key presses, scrolls and coordinate gestures
+  are refused (element clicks, typing and value changes still work), and this
+  driver has no foreground route to fall back on.
 - **Built-in driver on a Wayland desktop**: windows are read through
   accessibility alone: native Wayland windows, and with `DISPLAY` set or on
   XWayland the apps running under XWayland too. Address every control by its

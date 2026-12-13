@@ -23,7 +23,8 @@ Responsibilities, and only these:
 * refuse a launch query that is not an application name, before any driver sees it;
 * walk a window into a :class:`Snapshot`, persist any captured pixels, and cache
   the result in the shared :class:`~kiro_crew.computer_use.index.SnapshotIndex`;
-* re-walk and compare fingerprints before a mutating action;
+* re-walk and compare fingerprints before a mutating action, or map the drift a
+  backend's own lookup found (``lookup_drift``);
 * forward the mutating verbs to the driver, and say in their result when the real
   pointer moved or keyboard focus was taken and what the action did, as one Effect
   line from the driver's evidence (``_act``, for every driver);
@@ -51,8 +52,13 @@ from typing import Callable, Iterator
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import app_identity, effect, floors, focus_guard
 from kiro_crew.computer_use import index as snapshot_index
-from kiro_crew.computer_use import policy, render
-from kiro_crew.computer_use.backend import ComputerUseBackend, get_shared_backend
+from kiro_crew.computer_use import lookup_drift, policy, render
+from kiro_crew.computer_use.backend import (
+    AlreadyRunning,
+    ComputerUseBackend,
+    RunningResult,
+    get_shared_backend,
+)
 from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
     DEFAULT_ATTACH_SCREENSHOT,
@@ -103,6 +109,8 @@ _SHOT_DIR_MODE = 0o700
 _TIMESTAMP_SCALE = 1000
 # A driver refusal that came back with no text of its own.
 _DRIVER_REFUSED = "the computer-use driver refused the call"
+#: The drift refusal's "now" for an index no element sits at any more.
+_NO_ELEMENT = "no element at that index"
 
 #: The one real pointer, shared by every session in the process: a gesture that moves
 #: it holds this lane from the service's point checks (``_aimed``) to its last posted
@@ -284,6 +292,16 @@ class ComputerUseService:
         if refusal:
             raise ComputerUseError(refusal)
 
+    def app_windows(self, app: AppRef) -> "tuple[AppRef, ...] | None":
+        """*app*'s windows on screen from the backend, front to back, or ``None`` if unknown."""
+        result = self.backend.app_windows(app)
+        return result.apps if result.ok else None
+
+    def blocking_window(self, app: AppRef) -> "AppRef | None":
+        """The dialog holding *app*'s input from the backend, or ``None`` if none or unknown."""
+        result = self.backend.blocking_window(app)
+        return result.app if result.ok else None
+
     def point_target(
         self,
         app: AppRef,
@@ -358,7 +376,9 @@ class ComputerUseService:
         :meth:`~backend.ComputerUseBackend.launch_app`.
 
         No snapshot is cached here. An element index only means something relative to
-        the walk that produced it, and this method produces none.
+        the walk that produced it, and this method produces none. An app that already
+        has a window raises :class:`~backend.AlreadyRunning` carrying that window, for
+        the dispatcher to read under the target policy.
 
         The query must be a plain application name (:func:`floors.check_launch_query`)
         before any backend sees it. The check runs here so it holds for every driver:
@@ -369,6 +389,8 @@ class ComputerUseService:
         if refusal:
             raise ComputerUseError(refusal)
         result = self.backend.launch_app(query, permit=permit, refuse_launched=refuse_launched)
+        if isinstance(result, RunningResult) and result.running is not None:
+            raise AlreadyRunning(result.text, fact=result.fact, running=result.running)
         self._require_ok(result)
         launched = result.app
         if launched is not None and focus_guard.watch_launch(
@@ -450,19 +472,27 @@ class ComputerUseService:
         unconditionally before every mutating action (40-70ms measured; 145 nodes
         for a native window, 1431 for a Chromium one).
 
-        On drift the cache is DROPPED and :class:`StaleIndex` is raised naming
-        both identities. Dropping matters: leaving the old snapshot installed
-        would let a second action attempt resolve the same stale index again, and
-        caching the *fresh* walk instead would hand the model indices from a tree
-        it has never seen — the exact failure this check exists to prevent. The
-        model must call ``computer_get_state`` again.
+        On drift the cache is DROPPED and :class:`~kiro_crew.computer_use.index.ReadAgain`
+        is raised naming both identities. Dropping matters: leaving the old snapshot
+        installed would let a second action attempt resolve the same stale index
+        again, and caching this walk instead would hand the model indices from a tree
+        it has never seen, the exact failure this check exists to prevent. The
+        refusal's reply then reads the window again and shows it
+        (``tools._refusal_with_state``), and only that shown read is cached.
 
         Honest limit, stated in the spec too: this narrows the race, it does not
         eliminate it. The tree can still change between this walk and the action
         microseconds later. It converts a silent wrong-click into a loud refusal
         in the overwhelming majority of cases; it is not a transactional
         guarantee.
+
+        A backend that declares ``lookup_checks_drift`` makes this comparison in its
+        own element lookup, before it acts, so no walk is made here for it; the
+        action runs inside :meth:`drift_refusal`, which turns that lookup's refusal
+        into the same one.
         """
+        if self.backend.lookup_checks_drift:
+            return
         # *req* must carry the budget the CACHED snapshot was walked at, not the
         # config default — ``tools._mutation_walk_budget`` resolves that from
         # ``Snapshot.walk_budget`` before calling here. Verifying a tree walked at
@@ -486,26 +516,50 @@ class ComputerUseService:
             # The index vanished from the fresh walk: the element is gone. Report
             # it as drift (the actionable framing) rather than as "unknown index",
             # which would read as a model error.
-            self.index.invalidate(app.window_key, session_key=session_key)
-            raise StaleIndex(
-                snapshot_index.drift_message(
-                    app.bundle_id or app.name,
-                    rec.index,
-                    render.describe_record(rec),
-                    "no element at that index",
-                )
-            )
+            raise self._drifted(app, rec, None, session_key=session_key)
         after = render.fingerprint(now_rec)
         if after != before:
-            self.index.invalidate(app.window_key, session_key=session_key)
-            raise StaleIndex(
-                snapshot_index.drift_message(
-                    app.bundle_id or app.name,
-                    rec.index,
-                    render.describe_record(rec),
-                    render.describe_record(now_rec),
-                )
-            )
+            raise self._drifted(app, rec, render.describe_record(now_rec), session_key=session_key)
+
+    @contextmanager
+    def drift_refusal(
+        self, app: AppRef, rec: "ElementRec | None", *, session_key: str
+    ) -> Iterator[None]:
+        """Run a mutating verb, turning its lookup's drift refusal into the drift refusal.
+
+        For a backend with ``lookup_checks_drift``, whose element lookup refused the
+        action because the record at the index is not *rec* (``lookup_drift``):
+        the same :class:`StaleIndex` text :meth:`verify_fingerprint` raises, and the
+        same cache drop. Every other refusal passes through unchanged.
+        """
+        try:
+            yield
+        except lookup_drift.Drifted as exc:
+            if rec is None:
+                raise
+            now = exc.fact.now
+            described = None if now is None else render.describe_record(now)
+            raise self._drifted(app, rec, described, session_key=session_key) from None
+
+    def _drifted(
+        self, app: AppRef, rec: ElementRec, now: "str | None", *, session_key: str
+    ) -> snapshot_index.ReadAgain:
+        """Drop this session's snapshot of *app* and name *rec* and what is there *now*.
+
+        The refusal carries the dropped snapshot's walk budget, so the read of the
+        window that follows it (``tools._refusal_with_state``) reproduces that walk.
+        """
+        held = self.index.held(app.window_key, session_key=session_key)
+        self.index.invalidate(app.window_key, session_key=session_key)
+        return snapshot_index.ReadAgain(
+            snapshot_index.drift_message(
+                app.bundle_id or app.name,
+                rec.index,
+                render.describe_record(rec),
+                _NO_ELEMENT if now is None else now,
+            ),
+            budget=None if held is None else held.walk_budget,
+        )
 
     # ── mutation ──
 
@@ -760,6 +814,9 @@ class ComputerUseService:
         Both carry ``took_focus`` (:class:`ActionDetail`, :class:`ActionRefused`), so
         the dispatcher can record the take in the audit trail from the same flag.
         """
+        drift = lookup_drift.fact_of(result)
+        if drift is not None:
+            raise lookup_drift.Drifted(drift)
         moved = result.moved_pointer or (result.ok and moves_pointer)
         pointer = NOTE_POINTER_MOVED if moved else ""
         focus = ""

@@ -643,7 +643,8 @@ address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL
 -> http://localhost:<port>/signin/callback?login_option=external_idp&state
         &issuer_url&client_id&scopes[&login_hint][&audience]      (no code)
 -> GET {issuer_url}/.well-known/openid-configuration
-        (issuer must equal issuer_url; HTTPS authorization/token endpoints;
+        (no redirect followed; body at most 1 MiB;
+         issuer must equal issuer_url; HTTPS authorization/token endpoints;
          issuer, endpoints and start URL use connections.l0_probe's validators)
 -> 302 to authorization_endpoint, its own query kept
         (fresh PKCE pair, fresh state, scopes + offline_access)

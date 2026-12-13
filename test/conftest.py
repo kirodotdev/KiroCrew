@@ -323,6 +323,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_declared_mcp_not_ready_notes,
     _forget_enterprise_profile_pin,
     _forget_gatewayd_telemetry_override,
+    _forget_hook_tool_regex_answers,
     _forget_legacy_auth_sweep_clean_roots,
     _forget_mount_source_sweep_pacing,
     _forget_observed_people,
@@ -600,6 +601,8 @@ from conftest_resets_recall_pool import (  # noqa: E402,F401 -- bound for pytest
     _drop_buffered_recall_uses,
 )
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_relay_service_handlers,
+    _no_seen_slack_clicks,
     _reset_unsaved_relay_instance_ids,
 )
 from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for pytest and importers

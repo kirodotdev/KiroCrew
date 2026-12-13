@@ -40,8 +40,7 @@ import pytest
 from kiro_crew.computer_use import snapshot_windows, windows_driver, windows_ffi, windows_ffi_com
 
 #: The type library's value for each UI Automation enum member or pattern id the bindings
-#: define. ``ToggleState`` has no row because the driver reads no toggle state: a toggle
-#: is sent and the tree is read again.
+#: define. ``ToggleState_Indeterminate`` has no row because the walk shows no value for it.
 _TYPE_LIBRARY_VALUES = {
     "ScrollAmount_LargeDecrement": 0,
     "ScrollAmount_SmallDecrement": 1,
@@ -51,6 +50,8 @@ _TYPE_LIBRARY_VALUES = {
     "ExpandCollapseState_Expanded": 1,
     "ExpandCollapseState_PartiallyExpanded": 2,
     "ExpandCollapseState_LeafNode": 3,
+    "ToggleState_Off": 0,
+    "ToggleState_On": 1,
     "TreeScope_Element": 1,
     "TreeScope_Children": 2,
     "TreeScope_Descendants": 4,
@@ -147,6 +148,9 @@ _DOCUMENTED = [
     ("windows_ffi_com", "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE", -3),
     ("windows_ffi_com", "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2", -4),
     ("windows_ffi_com", "GA_ROOT", 2),
+    ("windows_ffi_com", "GA_ROOTOWNER", 3),
+    ("windows_ffi_com", "GWL_STYLE", -16),
+    ("windows_ffi_com", "WS_DISABLED", 0x08000000),
     ("windows_ffi_com", "PROCESS_QUERY_LIMITED_INFORMATION", 0x1000),
     ("windows_ffi_com", "CLSID_CUIAutomation8_STR", "{e22ad333-b25f-460c-83d0-0581107395c9}"),
     ("windows_ffi_com", "IID_IUIAutomation2_STR", "{34723aff-0c9d-49d0-9896-7ab52df8cd8a}"),

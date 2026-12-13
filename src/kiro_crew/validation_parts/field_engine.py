@@ -233,7 +233,9 @@ def _coerce_number_to_string_for_string_field(value: Any, spec: FieldSpec) -> An
     return value
 
 
-def coerce_mcp_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
+def coerce_mcp_tool_args(
+    args: dict[str, Any], schema: ToolSchema, *, scalar_strings: bool = False
+) -> dict[str, Any]:
     """Return ``args`` with int-on-string-field values repaired, for MCP entry points.
 
     Apply this at an MCP tool-call entry point (``mcp_core._validate_args`` and
@@ -247,15 +249,49 @@ def coerce_mcp_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, 
     This is intentionally NOT part of :func:`validate_field`: the dashboard HTTP
     endpoints validate through the same function and must keep their original
     contract, so the repair lives only where the upstream re-typing occurs.
+
+    With *scalar_strings*, an entry whose callers may send every argument as text
+    also has a field that takes no string read from the exact text its value prints
+    as: ``"true"`` or ``"false"`` for a ``bool`` field, ``"2"`` for an ``int`` one,
+    and ``"2"`` or ``"2.5"`` for an ``(int, float)`` one. Text that is not exactly
+    that (``"False"``, ``"02"``, ``" 2"``, ``"1_0"``, ``"1e0"``, ``"nan"``) and a
+    number past the exact-integer bound stay text for the type check to refuse, a
+    field that takes a string is never read, and a bool is never read as a number.
     """
     if not isinstance(args, dict):
         return args
+
+    def scalar(value: Any, spec: FieldSpec) -> Any:
+        kinds = spec.type if isinstance(spec.type, tuple) else (spec.type,)
+        if not isinstance(value, str) or str in kinds:
+            return value
+        if bool in kinds and value in ("true", "false"):
+            return value == "true"
+        if int in kinds or float in kinds:
+            try:
+                number = int(value)
+            except ValueError:
+                number = None
+            if number is not None and str(number) == value and abs(number) <= _MAX_EXACT_INT:
+                return number if int in kinds else float(number)
+        if float in kinds:
+            try:
+                real = float(value)
+            except ValueError:
+                return value
+            # A NaN fails the bound too, as every comparison with it is false.
+            if repr(real) == value and abs(real) <= _MAX_EXACT_INT:
+                return real
+        return value
+
     repaired = dict(args)
     for spec in schema.fields:
         if spec.name in repaired:
             repaired[spec.name] = _coerce_number_to_string_for_string_field(
                 repaired[spec.name], spec
             )
+            if scalar_strings:
+                repaired[spec.name] = scalar(repaired[spec.name], spec)
     return repaired
 
 
@@ -389,33 +425,41 @@ def validate_field(value: Any, spec: FieldSpec) -> Any:
     return value
 
 
-#: Most characters the field list of an unknown-field refusal takes, so a refusal
-#: stays one short line however many fields a tool grows. A longer list is cut
-#: at a name boundary and ends with how many names it left out.
+#: Most characters each field list of an unknown-field refusal takes (the other
+#: unknown fields, and the accepted ones), so a refusal stays short however many
+#: fields a tool grows or a call sends. A longer list is cut at a name boundary
+#: and ends with how many names it left out.
 _ACCEPTED_FIELDS_MAX_CHARS = 400
 
 
-def _accepted_fields_hint(schema: ToolSchema) -> str:
-    """The ``accepted fields: ...`` tail of an unknown-field refusal.
+def _accepted_fields_hint(schema: ToolSchema, others: list[Any] | None = None) -> str:
+    """The tail of an unknown-field refusal, after the field it names.
 
-    Lists the advertised fields in declaration order; a field kept only so an old
-    caller is not refused (``advertised=False``) is left out.
+    *others* are the call's other unknown fields, listed first as ``also unknown:
+    ...`` so one refusal answers for all of them. Then ``accepted fields: ...``,
+    the advertised fields in declaration order; a field kept only so an old caller
+    is not refused (``advertised=False``) is left out.
     """
+
+    def cut(names: list[str]) -> str:
+        listed = ", ".join(names)
+        if len(listed) <= _ACCEPTED_FIELDS_MAX_CHARS:
+            return listed
+        # The longest "and N more" tail, so the cut list plus its tail fits the cap.
+        budget = _ACCEPTED_FIELDS_MAX_CHARS - len(f", and {len(names)} more")
+        shown: list[str] = []
+        for name in names:
+            if len(", ".join([*shown, name])) > budget:
+                break
+            shown.append(name)
+        left = len(names) - len(shown)
+        return ", ".join([*shown, f"and {left} more"]) if shown else f"{left} more"
+
     names = [s.name for s in schema.fields if s.advertised]
-    if not names:
-        return "it accepts no fields"
-    listed = ", ".join(names)
-    if len(listed) <= _ACCEPTED_FIELDS_MAX_CHARS:
-        return f"accepted fields: {listed}"
-    # The longest "and N more" tail, so the cut list plus its tail fits the cap.
-    budget = _ACCEPTED_FIELDS_MAX_CHARS - len(f", and {len(names)} more")
-    shown: list[str] = []
-    for name in names:
-        if len(", ".join([*shown, name])) > budget:
-            break
-        shown.append(name)
-    tail = f"and {len(names) - len(shown)} more"
-    return f"accepted fields: {', '.join([*shown, tail])}"
+    accepted = f"accepted fields: {cut(names)}" if names else "it accepts no fields"
+    if not others:
+        return accepted
+    return f"also unknown: {cut([str(name) for name in others])}; {accepted}"
 
 
 def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, Any]:
@@ -432,13 +476,14 @@ def validate_tool_args(args: dict[str, Any], schema: ToolSchema) -> dict[str, An
     cleaned: dict[str, Any] = {}
     known_fields = {s.name for s in schema.fields}
 
-    # Reject unknown fields, naming the ones the tool takes.
-    for key in args:
-        if key not in known_fields:
-            raise ValidationError(
-                key,
-                f"unknown field for tool '{schema.tool_name}'; {_accepted_fields_hint(schema)}",
-            )
+    # Reject unknown fields, naming every one the call sent and the ones the tool takes.
+    unknown = [key for key in args if key not in known_fields]
+    if unknown:
+        raise ValidationError(
+            unknown[0],
+            f"unknown field for tool '{schema.tool_name}'; "
+            f"{_accepted_fields_hint(schema, unknown[1:])}",
+        )
 
     for spec in schema.fields:
         # Only process fields that are explicitly in args OR are required

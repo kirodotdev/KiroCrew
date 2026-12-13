@@ -57,7 +57,8 @@ and capture work, and all audit happen here. That split is not stylistic:
    built-in floor alone: the spawn is detached, so a refusal afterwards does not
    un-launch anything, and calling only the floor exempted the operator's own
    ``extra_denied_apps`` / ``allowed_apps`` from the only verb that starts programs;
-6. the deferred snapshot-freshness refusal (TTL / missing state);
+6. the deferred snapshot-freshness refusal (TTL / missing state), with the window
+   read again for an expired snapshot this session held (:func:`_refusal_with_state`);
 6b. a coordinate ``auto`` click resolved, on a backend that names
    ``point_click_roles``, to the control its live hit test finds on top at the point,
    confirmed against the cached snapshot by role, title and frame (:mod:`point_click`),
@@ -78,7 +79,9 @@ a denied-app refusal names the resolved bundle id. Surfacing any of those verbat
 would make the one path that skips the egress pass the easiest way to read a token
 out of a status bar. :func:`_refusal` is therefore the single exit for every
 model-facing refusal string, and it applies the SAME two controls in the same
-order. Refusals that are 100% this package's own static prose (the primary-enable
+order; the tree a drift or stale refusal carries is rendered after that sentence by
+:func:`_render_snapshot`, as any tree is. Refusals that are 100% this package's own
+static prose (the primary-enable
 refusal, the generic governance denials, the "pass an element_index" hint) are
 excluded by construction — they carry no desktop text, and running them through
 redaction could only mangle the instruction the model needs.
@@ -106,17 +109,24 @@ Every result is TEXT ONLY. ``validation.build_tool_response`` is the transport's
 single exit and cannot express an image content block, so "tree first, relay the
 screenshot as a path" is a property of the transport rather than a policy someone
 can regress.
+
+The argument vocabulary and the readers that turn a payload into values and pointer
+requests live in :mod:`kiro_crew.computer_use.tools_args`. This module is their import
+path and patch surface (a :mod:`kiro_crew._facade_mirror` facade).
 """
 
 from __future__ import annotations
 
 import functools
+import importlib as _importlib
 import logging
 import re
+import sys as _sys
 import time
 from dataclasses import replace
-from typing import Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
+from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import (
     app_identity,
     display_awake,
@@ -126,25 +136,35 @@ from kiro_crew.computer_use import (
     overlay,
     point_click,
     policy,
+    refresh_diff,
     render,
     service,
+    window_change,
 )
+from kiro_crew.computer_use.backend import AlreadyRunning
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
+from kiro_crew.computer_use.index import ReadAgain
+from kiro_crew.computer_use.tools_args import (
+    ARG_ACTION,
+    ARG_APP,
+    ARG_DIRECTION,
+    ARG_ELEMENT_INDEX,
+    ARG_KEY,
+    ARG_MAX_TREE_DEPTH,
+    ARG_MAX_TREE_NODES,
+    ARG_PAGES,
+    ARG_SCREENSHOT,
+    ARG_TEXT,
+    ARG_TEXT_LIMIT,
+    ARG_VALUE,
+    _build_click_request,
+    _build_drag_request,
+    _opt_bool,
+    _opt_int,
+)
 from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
-    CLICK_METHOD_ACCESSIBILITY,
-    CLICK_METHOD_APP_POST,
-    CLICK_METHOD_AUTO,
-    CLICK_METHODS,
-    DEFAULT_CLICK_COUNT,
-    DEFAULT_CLICK_METHOD,
-    DEFAULT_DRAG_PATH,
-    DEFAULT_DRAG_STEPS,
-    DEFAULT_MOUSE_BUTTON,
     DEFAULT_SCROLL_PAGES,
-    DRAG_PATHS,
-    ERR_UNKNOWN_CLICK_METHOD,
-    ERR_UNKNOWN_DRAG_PATH,
     ERR_UNKNOWN_KEY,
     ERROR_PREFIX,
     GOVERNED_VALUE_PLACEHOLDER,
@@ -180,6 +200,7 @@ from kiro_crew.computer_use.types import (
     Snapshot,
     SnapshotRequest,
     StaleIndex,
+    with_resend_note,
 )
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.sel import sel
@@ -191,34 +212,6 @@ from kiro_crew.validation import (
 )
 
 logger = logging.getLogger(__name__)
-
-# ── Argument names (the MCP wire vocabulary) ──
-# Shared with ``mcp_computer._list_tools`` and ``validation.MCP_COMPUTER_SCHEMAS``;
-# a drifted spelling here would be rejected by the schema as an unknown field
-# rather than silently ignored, which is why the schemas are mandatory.
-ARG_APP = "app"
-ARG_ELEMENT_INDEX = "element_index"
-ARG_TEXT = "text"
-ARG_KEY = "key"
-ARG_VALUE = "value"
-ARG_ACTION = "action"
-ARG_DIRECTION = "direction"
-ARG_PAGES = "pages"
-ARG_SCREENSHOT = "screenshot"
-ARG_TEXT_LIMIT = "text_limit"
-ARG_MAX_TREE_NODES = "max_tree_nodes"
-ARG_MAX_TREE_DEPTH = "max_tree_depth"
-ARG_X = "x"
-ARG_Y = "y"
-ARG_CLICK_COUNT = "click_count"
-ARG_MOUSE_BUTTON = "mouse_button"
-ARG_CLICK_METHOD = "click_method"
-ARG_FROM_X = "from_x"
-ARG_FROM_Y = "from_y"
-ARG_TO_X = "to_x"
-ARG_TO_Y = "to_y"
-ARG_DRAG_STEPS = "steps"
-ARG_DRAG_PATH = "path"
 
 # ── Result prose ──
 END_TURN_TEXT = "Released every cached window state. Call {tool} again before acting."
@@ -234,6 +227,10 @@ REFRESH_UNAVAILABLE = (
     "result before acting again; repeating it would do it twice. The refresh walk "
     "failed: {reason}"
 )
+#: Ends a drift or stale refusal that carries the window read again, in place of the
+#: instruction to read it, and heads the tree under it.
+REFUSAL_READ_AGAIN = "Nothing was done. The window as it is now follows; act on its indices."
+REFUSAL_STATE_HEADER = "{refusal}\n\nCurrent state:"
 ERR_UNKNOWN_TOOL = "unknown computer-use tool '{tool}'."
 ERR_INTERNAL = "computer use failed unexpectedly; see the gateway log for details."
 #: A call that had not started when the gateway began to stop. It reached no driver,
@@ -375,9 +372,8 @@ def dispatch_tool(
     except PlatformCompositionError:
         raise
     except ValidationError as exc:
-        return _refusal(
-            str(exc), session_key=session_key, agent=agent, app=app, tool_name=tool_name
-        )
+        detail = f"{exc.field}: {with_resend_note(tool_name, exc.field, exc.message)}"
+        return _refusal(detail, session_key=session_key, agent=agent, app=app, tool_name=tool_name)
     except (StaleIndex, KeyParseError, PolicyStateError, ComputerUseError) as exc:
         # The package's own typed failures are already model-facing PROSE (a stale
         # index names the age, a drift names both identities) — but prose ABOUT the
@@ -611,7 +607,19 @@ def _dispatch(
             )
 
     # (6) DEFERRED SNAPSHOT-FRESHNESS REFUSAL — now that the call is authorized.
+    #     A snapshot this session held that expired is read again, audited as a read.
     if deferred is not None:
+        if isinstance(deferred, ReadAgain) and target is not None:
+            _audit_allowed(session_key, agent, tool_name, target)
+            return _refusal_with_state(
+                deferred,
+                svc,
+                target,
+                session_key=session_key,
+                agent=agent,
+                app=app,
+                tool_name=tool_name,
+            )
         raise deferred
 
     _audit_allowed(session_key, agent, tool_name, target)
@@ -627,20 +635,28 @@ def _dispatch(
             agent=agent,
             app_label="" if target is None else target.label,
         )
-    return _run(
-        tool_name,
-        clean,
-        svc,
-        target,
-        rec,
-        cfg,
-        session_key,
-        agent,
-        app,
-        request,
-        verify_anchor,
-        keep_screen_awake=keep_screen_awake,
-    )
+    try:
+        return _run(
+            tool_name,
+            clean,
+            svc,
+            target,
+            rec,
+            cfg,
+            session_key,
+            agent,
+            app,
+            request,
+            verify_anchor,
+            keep_screen_awake=keep_screen_awake,
+        )
+    except ReadAgain as exc:
+        # A drift found before anything acted: refused, and the window read again.
+        if target is None:
+            raise
+        return _refusal_with_state(
+            exc, svc, target, session_key=session_key, agent=agent, app=app, tool_name=tool_name
+        )
 
 
 def _run(
@@ -704,11 +720,23 @@ def _run(
             return _refusal(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
-        text, launched = svc.launch_app(
-            requested,
-            permit=lambda who: _launch_refusal(who, cfg, verify_anchor=verify_anchor),
-            refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
-        )
+        try:
+            text, launched = svc.launch_app(
+                requested,
+                permit=lambda who: _launch_refusal(who, cfg, verify_anchor=verify_anchor),
+                refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
+            )
+        except AlreadyRunning as exc:
+            return _already_running(
+                exc,
+                svc,
+                cfg,
+                verify_anchor=verify_anchor,
+                session_key=session_key,
+                agent=agent,
+                app=app,
+                tool_name=tool_name,
+            )
         if launched is None:
             # The process started but has no window yet, so there is nothing to
             # snapshot. Reported as prose rather than as a failure — see the seam
@@ -732,7 +760,8 @@ def _run(
         # Budgets come from config: this tool takes none of its own.
         launch_req = service.snapshot_request()
         body = _refreshed(svc, launched, launch_req, session_key=session_key, agent=agent, app=app)
-        return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(text))}\n{body}"
+        detail = render.fit_ahead(policy.redact_result(text))
+        return f"{ACTION_RESULT_HEADER.format(detail=detail)}\n{body}"
 
     if tool_name == TOOL_LIST_APPS:
         # Filtered through the SAME denylist every other verb passes. Listing is not
@@ -787,6 +816,7 @@ def _run(
         if req.want_image and OBS_SCREENSHOT not in channels:
             req = replace(req, want_image=False)
             notes.append(OBS_SUPPRESSED_NOTE)
+        notes.extend(window_change.held_notes(svc, target, cfg, verify_anchor))
         return _render_snapshot(
             svc.snapshot(target, req, session_key=session_key),
             req,
@@ -794,7 +824,7 @@ def _run(
             agent=agent,
             app=app,
             extra_notes=tuple(notes),
-            screenshot_suppressed=bool(notes),
+            screenshot_suppressed=OBS_SUPPRESSED_NOTE in notes,
         )
 
     # ── Mutating verbs ──
@@ -827,8 +857,8 @@ def _run(
     req = replace(_mutation_walk_budget(svc, target, session_key=session_key), want_image=False)
 
     if rec is not None:
-        # Fingerprint drift against a FRESH walk. Unconditional on every mutating
-        # action: this is what turns element addressing from a hope into a check.
+        # Fingerprint drift against a FRESH walk, or in the backend's own lookup inside
+        # ``drift_refusal`` below (``lookup_checks_drift``). Unconditional either way.
         svc.verify_fingerprint(target, rec, req, session_key=session_key)
 
     text = str(clean.get(ARG_TEXT) or "") if tool_name == TOOL_TYPE_TEXT else ""
@@ -851,16 +881,18 @@ def _run(
             )
 
     front = svc.frontmost(target)
-    try:
-        detail = _perform(
-            tool_name, clean, svc, target, rec, text, request, budget=req, session_key=session_key
-        )
-    except ComputerUseError as exc:
-        refused = svc.refused_take(target, front, exc)
-        _audit_focus_take(tool_name, refused, target, session_key=session_key, agent=agent)
-        if refused is exc:
-            raise
-        raise refused from exc
+    # The app's windows now, so the reply can say the action closed or opened one.
+    before = window_change.read(svc, target)
+    perform = functools.partial(_perform, budget=req, session_key=session_key)
+    with svc.drift_refusal(target, rec, session_key=session_key):
+        try:
+            detail = perform(tool_name, clean, svc, target, rec, text, request)
+        except ComputerUseError as exc:
+            refused = svc.refused_take(target, front, exc)
+            _audit_focus_take(tool_name, refused, target, session_key=session_key, agent=agent)
+            if refused is exc:
+                raise
+            raise refused from exc
     # LET THE UI REPAINT before re-reading it. Without this the refresh walk can
     # observe the PRE-action tree, so the model is shown a result that looks like
     # the action did nothing and retries an action that already succeeded — a
@@ -870,12 +902,20 @@ def _run(
     time.sleep(POST_ACTION_SETTLE_SECS)
     detail = svc.front_take(target, front, detail)
     _audit_focus_take(tool_name, detail, target, session_key=session_key, agent=agent)
+    after = window_change.read(svc, target) if before is not None else None
+    change = window_change.compare(target, before, after)
+    if change.closed:
+        # Nothing to walk: the cached state of that window goes, as after a failed walk.
+        svc.index.invalidate(target.window_key, session_key=session_key)
+        closed = window_change.WINDOW_CLOSED
+        return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{closed}"
+    detail = window_change.with_named(detail, change, svc, target, cfg, verify_anchor)
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
     # keeps the cache authoritative and gives the model the post-action tree in the
     # same turn. A failed walk does not undo the action: ``_refreshed`` keeps
     # ``detail`` and says the tree is unavailable instead.
-    body = _refreshed(svc, target, req, session_key=session_key, agent=agent, app=app)
+    body = _refreshed(svc, target, req, session_key=session_key, agent=agent, app=app, diff=True)
     # ``detail`` is redacted SEPARATELY, and it has to be. The body was already
     # redacted inside ``render_tree``, but the header was concatenated after that
     # pass — and ``detail`` is not our prose: every driver confirmation interpolates
@@ -891,7 +931,8 @@ def _run(
     # re-running redaction over the joined text would expose every screenshot path
     # to it (documented in ``render._render_image_note``). So the header is
     # redacted on its own and the already-redacted body is left untouched.
-    return f"{ACTION_RESULT_HEADER.format(detail=policy.redact_result(detail))}\n{body}"
+    head = render.fit_ahead(policy.redact_result(detail))
+    return f"{ACTION_RESULT_HEADER.format(detail=head)}\n{body}"
 
 
 def _audit_focus_take(
@@ -916,6 +957,7 @@ def _refreshed(
     session_key: str,
     agent: str,
     app: str,
+    diff: bool = False,
 ) -> str:
     """The rendered walk after a call that already acted, or why there is none.
 
@@ -924,8 +966,9 @@ def _refreshed(
     an action that landed (a window a ``global`` click closed has nothing left to
     walk). The pre-call cache is dropped instead, so the next indexed call has to
     follow a fresh ``computer_get_state``. The reason quotes the desktop, so it is
-    shaped as a refusal sentence is.
+    shaped as a refusal sentence is. With *diff* it may be the changed rows only.
     """
+    before = svc.index.shown(target.window_key, session_key=session_key) if diff else None
     try:
         snap = svc.snapshot(target, req, session_key=session_key)
     except PlatformCompositionError:
@@ -937,7 +980,8 @@ def _refreshed(
         logger.exception("computer-use refresh walk failed")
         reason = ERR_INTERNAL
     else:
-        return _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
+        full = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
+        return refresh_diff.refreshed(svc, snap, full, before, session_key=session_key)
     svc.index.invalidate(target.window_key, session_key=session_key)
     shaped = _shape_desktop_sentence(reason, session_key=session_key, agent=agent, app=app)
     return REFRESH_UNAVAILABLE.format(reason=shaped)
@@ -1019,133 +1063,6 @@ def _perform(
             raise KeyParseError(f"{ERR_UNKNOWN_KEY.format(key=spec)} {exc}") from exc
         return svc.press_key(target, rec, spec, budget=budget)
     raise ComputerUseError(ERR_UNKNOWN_TOOL.format(tool=tool_name))
-
-
-# ── Pointer-request construction ──
-
-
-def _build_click_request(clean: Mapping[str, Any]) -> "ClickRequest | str":
-    """Resolve a validated ``computer_click`` payload, or return a refusal string.
-
-    Returns a :class:`ClickRequest` whose ``method`` is CONCRETE — ``auto`` is
-    resolved here, upstream of both the gate and the driver, which is what lets the
-    pointer permit be demanded for exactly the right calls and stops any backend
-    re-deciding the method afterwards.
-
-    A ``str`` return is a refusal (the caller prefixes it). Refusals are returned
-    rather than raised so the argument-shape errors read as ordinary tool results;
-    they name the caller's own arguments and disclose nothing about the desktop,
-    which is why they are exempt from :func:`_refusal`'s egress pass.
-
-    Order: one-of(target) first, then the method/target match, then the button.
-    Target first because the method rules are stated in terms of which target was
-    given, so reporting "accessibility needs an element_index" for a call that also
-    passed coordinates would name the wrong problem.
-    """
-    element_index = _opt_int(clean, ARG_ELEMENT_INDEX)
-    point = _opt_point(clean, ARG_X, ARG_Y)
-    refusal = policy.check_click_target(element_index, point)
-    if refusal:
-        return refusal
-    method = str(clean.get(ARG_CLICK_METHOD) or DEFAULT_CLICK_METHOD)
-    refusal = policy.check_click_method(method, element_index=element_index, point=point)
-    if refusal:
-        return refusal
-    button = str(clean.get(ARG_MOUSE_BUTTON) or DEFAULT_MOUSE_BUTTON)
-    refusal = policy.check_mouse_button(button)
-    if refusal:
-        return refusal
-    resolved = policy.resolve_click_method(method, element_index=element_index, point=point)
-    # Checked on the RESOLVED method, not the requested one: ``auto`` carries no
-    # button constraint of its own, and it never resolves to ``sky_click`` anyway —
-    # but checking the request would let a future ``auto`` mapping slip a
-    # right-button request onto a left-only recipe. Checked after resolution and
-    # before the request is built, so no incompatible pair can reach a driver.
-    refusal = policy.check_method_button(resolved, button)
-    if refusal:
-        return refusal
-    count = _opt_int(clean, ARG_CLICK_COUNT)
-    return ClickRequest(
-        method=resolved,
-        # Dropped for the accessibility path: an AXPress has no location, and
-        # carrying a stale point would make the driver's "which form is this?" test
-        # ambiguous. Only reachable when the caller gave an index, since
-        # ``check_click_method`` refuses ``accessibility`` without one.
-        point=None if resolved == CLICK_METHOD_ACCESSIBILITY else point,
-        button=button,
-        count=DEFAULT_CLICK_COUNT if count is None else count,
-        requested_method=method,
-    )
-
-
-def _build_drag_request(clean: Mapping[str, Any]) -> "DragRequest | str":
-    """Resolve a validated ``computer_drag`` payload, or return a refusal string.
-
-    All four coordinates are schema-required, so the shapes left to police are the
-    button, the method, and the path. ``auto`` resolves to ``app_post`` — the
-    app-scoped mouse path — because a drag is coordinate-only and
-    ``resolve_click_method``'s accessibility preference cannot apply; the same
-    invariant holds as for a click: **``auto`` never resolves to the pointer-moving
-    method.**
-
-    ``steps`` / ``path`` shape the motion. An unknown ``path`` is REFUSED rather than
-    defaulted to straight, for the reason ``check_mouse_button`` refuses an unknown
-    button: a substituted shape performs a different gesture than the one asked for,
-    and a straightened stroke is a wrong drawing rather than a slightly worse one.
-    """
-    button = str(clean.get(ARG_MOUSE_BUTTON) or DEFAULT_MOUSE_BUTTON)
-    refusal = policy.check_mouse_button(button)
-    if refusal:
-        return refusal
-    start = _opt_point(clean, ARG_FROM_X, ARG_FROM_Y)
-    end = _opt_point(clean, ARG_TO_X, ARG_TO_Y)
-    if start is None or end is None:
-        # Unreachable through the MCP path (all four are schema-required), but this
-        # module is also the in-process entry point for an app backend.
-        raise ValidationError(ARG_FROM_X, "from_x, from_y, to_x and to_y are all required")
-    method = str(clean.get(ARG_CLICK_METHOD) or DEFAULT_CLICK_METHOD)
-    if method not in CLICK_METHODS:
-        return ERR_UNKNOWN_CLICK_METHOD.format(method=method)
-    if method == CLICK_METHOD_ACCESSIBILITY:
-        # Named explicitly rather than silently downgraded: no accessibility action
-        # expresses a sweep between two points, so honouring the request is
-        # impossible and substituting a different method would perform a gesture the
-        # caller did not ask for.
-        return ERR_UNKNOWN_CLICK_METHOD.format(method=method)
-    resolved = CLICK_METHOD_APP_POST if method == CLICK_METHOD_AUTO else method
-    shape = str(clean.get(ARG_DRAG_PATH) or DEFAULT_DRAG_PATH)
-    if shape not in DRAG_PATHS:
-        return ERR_UNKNOWN_DRAG_PATH.format(path=shape, supported=", ".join(DRAG_PATHS))
-    steps = _opt_int(clean, ARG_DRAG_STEPS)
-    return DragRequest(
-        start=start,
-        end=end,
-        method=resolved,
-        button=button,
-        steps=DEFAULT_DRAG_STEPS if steps is None else steps,
-        path=shape,
-    )
-
-
-def _opt_point(args: Mapping[str, Any], x_name: str, y_name: str) -> "tuple[float, float] | None":
-    """A coordinate pair, or ``None`` when EITHER half is absent.
-
-    Both-or-neither on purpose: a lone ``x`` is not a target, and treating it as
-    ``(x, 0)`` would click the top edge of the screen. The caller then reports the
-    missing half through the ordinary one-of / point-required refusals rather than
-    acting on a coordinate the model never wrote.
-    """
-    raw_x = args.get(x_name)
-    raw_y = args.get(y_name)
-    # ``bool`` is excluded explicitly because it is an ``int`` subclass, so
-    # ``x: true`` would otherwise become the coordinate 1. The schema already
-    # rejects it on the MCP path; this is the belt for the in-process entry point.
-    # Inlined rather than delegated to a predicate so mypy can narrow the types.
-    if not isinstance(raw_x, (int, float)) or isinstance(raw_x, bool):
-        return None
-    if not isinstance(raw_y, (int, float)) or isinstance(raw_y, bool):
-        return None
-    return float(raw_x), float(raw_y)
 
 
 # ── Response shaping ──
@@ -1240,6 +1157,68 @@ def _refusal(
     _audit_refused(session_key, agent, tool_name)
     shaped = _shape_desktop_sentence(detail, session_key=session_key, agent=agent, app=app)
     return f"{ERROR_PREFIX}{shaped}"
+
+
+def _already_running(
+    exc: AlreadyRunning,
+    svc: service.ComputerUseService,
+    cfg: PolicyConfig,
+    *,
+    verify_anchor: "app_identity.AnchorVerifier | None",
+    session_key: str,
+    agent: str,
+    app: str,
+    tool_name: str,
+) -> str:
+    """Refuse a second launch, then show the window that is already on screen.
+
+    The window is read as ``computer_get_state`` reads it for this session: the target
+    policy on the window the launch found, then :func:`_refusal_with_state`. A window
+    the policy refuses gets the plain refusal and no read. The read is audited with the
+    window it reads, as a launch is with the one it started: the call's row had none.
+    """
+    if policy.check_app(exc.running, cfg, verify_anchor=verify_anchor):
+        return _refusal(
+            str(exc), session_key=session_key, agent=agent, app=app, tool_name=tool_name
+        )
+    _audit_allowed(session_key, agent, tool_name, exc.running)
+    return _refusal_with_state(
+        exc, svc, exc.running, session_key=session_key, agent=agent, app=app, tool_name=tool_name
+    )
+
+
+def _refusal_with_state(
+    exc: "ReadAgain | AlreadyRunning",
+    svc: service.ComputerUseService,
+    target: AppRef,
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+    tool_name: str,
+) -> str:
+    """Refuse a drift, an expired snapshot or a second launch, then show the window now.
+
+    Nothing acted. The window is walked in full, at the budget of the snapshot the call
+    was refused against (the configured budgets when there is none) and without pixels,
+    as an action's refresh is, and cached for this session, so the model's next call can
+    act on an index shown here. The tree goes through :func:`_render_snapshot` (the
+    ceiling, the floors and the redaction of any tree), never through the sentence, which
+    takes :func:`_refusal`'s egress pass, then ``render.fit_ahead``. The caller ran the
+    target policy on *target* and audited the read. A failed walk leaves the plain refusal.
+    """
+    budget = exc.budget if exc.budget is not None else service.snapshot_request()
+    req = replace(budget, want_image=False)
+    try:
+        snap = svc.snapshot(target, req, session_key=session_key)
+    except ComputerUseError:
+        return _refusal(
+            str(exc), session_key=session_key, agent=agent, app=app, tool_name=tool_name
+        )
+    sentence = f"{exc.fact} {REFUSAL_READ_AGAIN}"
+    refusal = _refusal(sentence, session_key=session_key, agent=agent, app=app, tool_name=tool_name)
+    tree = _render_snapshot(snap, req, session_key=session_key, agent=agent, app=app)
+    return f"{REFUSAL_STATE_HEADER.format(refusal=render.fit_ahead(refusal))}\n{tree}"
 
 
 def _shape_desktop_sentence(detail: str, *, session_key: str, agent: str, app: str) -> str:
@@ -1363,7 +1342,9 @@ def _render_snapshot(
         image_width=snap.image_width if kept_image else 0,
         image_height=snap.image_height if kept_image else 0,
     )
-    return _with_notes(render.render_tree(rebuilt, text_limit=req.text_limit), shaped)
+    tree = render.render_tree(rebuilt, text_limit=req.text_limit)
+    refresh_diff.keep(service.get_shared_service(), snap, tree, session_key=session_key)
+    return _with_notes(tree, shaped)
 
 
 def _element_payload(elem: ElementRec) -> dict[str, Any]:
@@ -1390,6 +1371,8 @@ def _element_payload(elem: ElementRec) -> dict[str, Any]:
         "frame": elem.frame,
         "traits": elem.traits,
         "focused": elem.focused,
+        "walk_position": elem.walk_position,
+        "containers": elem.containers,
     }
 
 
@@ -1402,6 +1385,10 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
     """
     actions = entry.get("actions")
     traits = entry.get("traits")
+    walk_position = entry.get("walk_position")
+    containers = entry.get("containers")
+    if not isinstance(containers, (list, tuple)):
+        containers = ()
     return ElementRec(
         index=int(entry.get("index") or 0),
         role=str(entry.get("role") or ""),
@@ -1417,6 +1404,8 @@ def _element_from_payload(entry: Mapping[str, Any]) -> ElementRec:
         frame=_frame_from_payload(entry.get("frame")),
         traits=tuple(str(t) for t in traits) if isinstance(traits, (list, tuple)) else (),
         focused=bool(entry.get("focused")),
+        walk_position=walk_position if isinstance(walk_position, int) else -1,
+        containers=tuple(i for i in containers if isinstance(i, int)),
     )
 
 
@@ -1506,20 +1495,6 @@ def _mutation_walk_budget(
     return service.snapshot_request()
 
 
-def _opt_int(args: Mapping[str, Any], name: str) -> "int | None":
-    """A validated optional int argument, or ``None`` when absent."""
-    value = args.get(name)
-    # ``bool`` is an ``int`` subclass; the schema already rejects it, but this
-    # helper is also reached from the in-process entry point.
-    return value if isinstance(value, int) and not isinstance(value, bool) else None
-
-
-def _opt_bool(args: Mapping[str, Any], name: str) -> "bool | None":
-    """A validated optional bool argument, or ``None`` when absent."""
-    value = args.get(name)
-    return value if isinstance(value, bool) else None
-
-
 def _static_refusal(detail: str, *, session_key: str, agent: str, tool_name: str) -> str:
     """An audited exit for a refusal made of this package's OWN static prose.
 
@@ -1598,3 +1573,28 @@ def _audit_allowed(session_key: str, agent: str, tool_name: str, target: "AppRef
 
 
 __all__ = ["dispatch", "dispatch_tool", "refuse_while_stopping"]
+
+#: The owner modules, lowest layer first.
+_OWNERS = ("kiro_crew.computer_use.tools_args",)
+for _owner in _OWNERS:
+    _importlib.import_module(_owner)
+#: Name this module serves but does not bind -> the owner that answers a read of it.
+_EXPORTS: dict[str, str] = {}
+_EXPORTS.update(_facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=()).served)
+_sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
+
+if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
+    from kiro_crew.computer_use.tools_args import (  # noqa: F401
+        ARG_CLICK_COUNT,
+        ARG_CLICK_METHOD,
+        ARG_DRAG_PATH,
+        ARG_DRAG_STEPS,
+        ARG_FROM_X,
+        ARG_FROM_Y,
+        ARG_MOUSE_BUTTON,
+        ARG_TO_X,
+        ARG_TO_Y,
+        ARG_X,
+        ARG_Y,
+        _opt_point,
+    )

@@ -65,7 +65,7 @@ from kiro_crew.testing.wait import await_until, finished
 
 _RM_ROOT = "rm -rf /.*"
 _CHMOD_777 = "chmod 777.*"
-_TWO_RULES = "chmod 777 ./build && rm -rf /"
+_TWO_RULES = "chmod 777 ./build && rm -rf /opt/build"
 
 
 @pytest.fixture
@@ -121,9 +121,9 @@ class TestIsDeniedWaiver:
         assert sorted(key for key, _ in audit_ok) == sorted([_RM_ROOT, _CHMOD_777])
 
     def test_unrelated_waiver_changes_nothing(self, audit_ok):
-        assert deny_reason_key(is_denied("rm -rf /", waived=frozenset({_CHMOD_777})) or "") == (
-            _RM_ROOT
-        )
+        assert deny_reason_key(
+            is_denied("rm -rf /opt/build", waived=frozenset({_CHMOD_777})) or ""
+        ) == (_RM_ROOT)
         assert audit_ok == []
 
     def test_floor_key_is_waivable(self, audit_ok):
@@ -176,7 +176,7 @@ class TestIsDeniedWaiver:
             "kiro_crew.security.deny_gate._emit_deny_exception_event",
             lambda *_a, **_k: False,
         )
-        reason = is_denied("rm -rf /", waived=frozenset({_RM_ROOT}))
+        reason = is_denied("rm -rf /opt/build", waived=frozenset({_RM_ROOT}))
         assert deny_reason_key(reason or "") == _RM_ROOT
 
 
@@ -188,7 +188,10 @@ class TestGovernancePinnedNeverWaived:
         _pin_ceiling([_RM_ROOT])
         mgr = manager_with_builtins_on()
         result = mgr.on_tool_call(
-            "rm -rf /", command="rm -rf /", is_shell=True, deny_waivers=frozenset({_RM_ROOT})
+            "rm -rf /opt/build",
+            command="rm -rf /opt/build",
+            is_shell=True,
+            deny_waivers=frozenset({_RM_ROOT}),
         )
         assert result.action == TOOL_DENY
         assert result.tier == "deny-rules"
@@ -213,17 +216,23 @@ class TestGovernancePinnedNeverWaived:
             lambda: {"local-destructive-rm-rf-root"},
         )
         result = manager_with_builtins_on().on_tool_call(
-            "rm -rf /", command="rm -rf /", is_shell=True, deny_waivers=frozenset({_RM_ROOT})
+            "rm -rf /opt/build",
+            command="rm -rf /opt/build",
+            is_shell=True,
+            deny_waivers=frozenset({_RM_ROOT}),
         )
         assert result.action == TOOL_DENY
         assert audit_ok == []
 
     def test_gate_applies_unpinned_key(self, audit_ok):
         mgr = manager_with_builtins_on()
-        denied = mgr.on_tool_call("rm -rf /", command="rm -rf /", is_shell=True)
+        denied = mgr.on_tool_call("rm -rf /opt/build", command="rm -rf /opt/build", is_shell=True)
         assert denied.action == TOOL_DENY
         waived = mgr.on_tool_call(
-            "rm -rf /", command="rm -rf /", is_shell=True, deny_waivers=frozenset({_RM_ROOT})
+            "rm -rf /opt/build",
+            command="rm -rf /opt/build",
+            is_shell=True,
+            deny_waivers=frozenset({_RM_ROOT}),
         )
         assert waived.action != TOOL_DENY
 
@@ -296,7 +305,7 @@ class TestSelfGuardNeverOverridden:
 
     @pytest.mark.parametrize(
         ("command", "offered"),
-        [*[(c, False) for c in _SELF_GUARD_COMMANDS], ("rm -rf /", True)],
+        [*[(c, False) for c in _SELF_GUARD_COMMANDS], ("rm -rf /opt/build", True)],
     )
     def test_the_card_is_offered_only_for_an_ordinary_rule(self, monkeypatch, command, offered):
         _no_pins(monkeypatch)
@@ -333,7 +342,7 @@ def _shell_event(**overrides) -> LLMEvent:
         title="Running: rm -rf /",
         tool_kind="execute",
         request_id="req-1",
-        tool_input=json.dumps({"command": "rm -rf /"}),
+        tool_input=json.dumps({"command": "rm -rf /opt/build"}),
         is_shell=True,
         # A backend whose transport marks sub-agent calls (kiro-cli, KAS, Claude).
         child_calls_marked=True,
@@ -486,7 +495,7 @@ class TestDashboardOverrideCard:
         meta = json.loads(rows[0]["cls"])
         assert meta[DENY_OVERRIDE_META_KEY] == _RM_ROOT
         # The card shows the refused command itself, so the person reads what runs.
-        assert meta["deny_override_command"] == "rm -rf /"
+        assert meta["deny_override_command"] == "rm -rf /opt/build"
         # The card names what the rule protects by family, a key the client translates.
         assert meta["deny_override_family"] == "wipe"
         assert "trust_grantable" not in meta
@@ -678,7 +687,7 @@ class TestDashboardOverrideCard:
             for call in state._hook_store.fire.await_args_list
             if call.args[0] == HOOK_EVENT_PRE_TOOL_USE
         ]
-        assert pre_inputs == [{"command": "touch notes.txt"}, {"command": "rm -rf /"}]
+        assert pre_inputs == [{"command": "touch notes.txt"}, {"command": "rm -rf /opt/build"}]
         assert client.approve_tool.call_count == 2
         client.reject_tool.assert_not_called()
 
@@ -1149,7 +1158,7 @@ class TestBackendAllowlist:
             id="req-1",
             method="session/request_permission",
             params={
-                "toolCall": {"title": "rm -rf /", "toolCallId": "tc-1", "kind": "execute"},
+                "toolCall": {"title": "rm -rf /opt/build", "toolCallId": "tc-1", "kind": "execute"},
                 "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"}],
             },
         )

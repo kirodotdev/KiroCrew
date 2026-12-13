@@ -1897,12 +1897,15 @@ slot switch, the host page hiding and unmount.
 A page can also keep drafts for sessions it is not showing, several per connection:
 the content-free `shared_crew.kept_draft` frame (`session_key`, `draft: open | empty`)
 goes to `presence.handle_kept_draft_frame` from a dashboard user's socket only, and
-`PresenceRegistry.keep_draft` holds it with no idle lapse until it is cleared or the
-socket goes. It is held even for a session the gateway has not opened, because a
+`PresenceRegistry.keep_draft` holds it with no idle lapse until it is cleared, the
+socket goes, or `KEPT_DRAFT_MAX_SECONDS` (4 hours) pass since its last `open` frame;
+a new `open` frame restarts that window, so a page that never clears a draft cannot
+hold `hold_for_draft` sends forever. It is held even for a session the gateway has not opened, because a
 restarted gateway accepts sockets before its boot restore puts the slots back and the
 page sends its kept drafts once, on open; `draft_hold.draft_open_seconds` counts a
 draft only while its session is open. A connection keeps at most `MAX_KEPT_DRAFTS` (64) sessions. A kept
-draft counts in `draft_open_seconds` as one renewed just now. The browser's
+draft counts in `draft_open_seconds` as one renewed just now, never past what its
+window has left. The browser's
 `sharedCrewSocket.keepDraft` counts holders per session, sends only the first hold
 and the last release, and sends every held session again when the socket reopens;
 the app SDK's `useDraftReport` releases its holds on unmount. A hold the registry
@@ -1910,8 +1913,8 @@ refuses for a cap (`registry_full`) is answered on that socket alone with
 `shared_crew.kept_draft_refused` (`session_key`, `reason`). The browser marks the
 session refused, tells its holders (`useDraftReport(onRefused)`), and sends it again
 when the tab releases another kept draft, a holder reports it open again, or the
-socket reopens. While the embed holds a refused draft, `ChatEmbed` shows an
-`ErrorNotice` above the composer (`appSdk.chatEmbed.draft_hold_refused`,
+socket reopens. While the embed holds a refused draft, `ChatEmbed` shows a
+`partial` `ErrorNotice` above the composer (`appSdk.chatEmbed.draft_hold_refused`,
 `sharedCrewSocket.keptDraftRefused`).
 
 `GET /api/chat/slots` reads it live into each row as `owner_drafting`. It is not

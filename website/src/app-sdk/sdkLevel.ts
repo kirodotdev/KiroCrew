@@ -308,5 +308,8 @@
  * Level 97 adds `permissions.pullRequests` and the gateway's `ctx.source`, reads of a pull
  * request and its checks through the gateway's own provider cache; a page gains nothing at
  * that level.
+ * Level 98 adds the backend SDK's `git_hook_disable_args_unsandboxed` and
+ * `nested_repo_driver_reason_unsandboxed`, the hook overrides and the nested-repository
+ * check for a git the backend runs outside the sandbox; a page gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 97
+export const APP_SDK_LEVEL = 98

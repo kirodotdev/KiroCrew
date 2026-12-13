@@ -120,9 +120,10 @@ AX_ERR_NO_VALUE = -25212
 AX_MANUAL_ACCESSIBILITY = "AXManualAccessibility"
 ELECTRON_OPT_IN_WAIT_SECS = 2.0
 ELECTRON_OPT_IN_POLL_SECS = 0.25
-# MANDATORY, immediately after creating the application element. ctypes releases
-# the GIL around the C call, so an unresponsive target app would otherwise park
-# the calling worker thread indefinitely with no way to interrupt it.
+# MANDATORY on every element before its first read (``macos_ffi_ax.ax_bound``): the
+# timeout belongs to the element object it is set on. ctypes releases the GIL around
+# the C call, so an unresponsive target app would otherwise park the calling worker
+# thread for the process default with no way to interrupt it.
 AX_MESSAGING_TIMEOUT_SECS = 2.0
 
 # ── CoreGraphics window-list ABI constants ──

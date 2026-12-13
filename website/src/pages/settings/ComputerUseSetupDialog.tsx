@@ -226,10 +226,10 @@ export function ComputerUseSetupDialog({ open, onOpenChange, config }: ComputerU
   /** The open-source driver was chosen on a Mac, where it is not offered. */
   const macosUpstream = doc?.platform === 'macos' && doc.driver.kind === 'upstream'
 
-  // The upstream driver was blocked at launch: where a built-in driver exists,
-  // offer it as the way forward (the error text names it).
+  // The upstream driver was blocked at launch: offer the built-in driver as the way
+  // forward (the error text names it).
   const builtinBtn =
-    blockedMessage && doc && doc.platform !== 'linux' ? (
+    blockedMessage ? (
       <Btn type="button" primary onClick={() => run('use_builtin_driver')} disabled={busy} busy={actionMut.isPending && actionMut.variables === 'use_builtin_driver'} data-testid="cu-use-builtin">
         {i18nT('pages.settings.computerUseSetup.use_builtin_action')}
       </Btn>

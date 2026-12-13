@@ -963,6 +963,9 @@ async def _run_chat(
     # The words typed beside an @mention whose prompt body is context: the only
     # text of the turn that goes out as the person's (``_ChatTurn._mention_typed_words``).
     _typed_beside_mention: str | None = None,
+    # The one user segment of the API request this turn retries, which its skill
+    # expansion reads (``_ChatTurn._carried_user_segment``). Only the queue drain sets it.
+    _carried_user_segment: str | None = None,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1128,6 +1131,7 @@ async def _run_chat(
         _synthetic_payload=_synthetic_payload,
         _text_injected=_text_injected or _app_wrote,
         _typed_beside_mention=_typed_beside_mention,
+        _carried_user_segment=_carried_user_segment,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,

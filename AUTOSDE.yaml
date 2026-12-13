@@ -599,6 +599,19 @@ custom-rules:
           line with one `os.write(fd, (line + "\n").encode())`
           (testing-conventions § Lines that several threads print to one
           pipe).
+      21. An exact count or an upper bound of `caplog` records
+          (`len(...) == N`, `sum(...) <= N`) whose filter never reads the
+          record's logger name (`r.name`), inline or through a list bound to a
+          name first (`warnings = [r for r in caplog.records if r.levelno ==
+          logging.WARNING]` then `assert len(warnings) == 3`). `caplog`'s
+          handler sits on the root logger and `caplog.at_level(level,
+          logger=...)` narrows nothing, so another component's record at that
+          level (a slow pool's warning, run 49111893634) or the same text from
+          an earlier test's leftover worker (run 49111878590) adds one and the
+          count is off by one on a loaded macOS runner. Count only the code
+          under test: `r.name == <module>.logger.name`, plus the subject's own
+          id in the message when earlier tests use the same logger
+          (testing-conventions § Leaked async objects, K25).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits

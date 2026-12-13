@@ -797,7 +797,8 @@ class TestConfigSection:
         # Exhaustive on purpose: a new field here has to be a deliberate edit, so
         # nobody can add a security-relevant one to the agent-writable file by
         # accident. ``cursor_motion`` is purely visual (a drawn overlay), which is
-        # why it is allowed to live here rather than on the keystone.
+        # why it is allowed to live here rather than on the keystone. ``refresh_diff``
+        # only shapes the reply: the same actions are allowed with it on or off.
         assert names == {
             "max_tree_nodes",
             "max_tree_depth",
@@ -806,6 +807,7 @@ class TestConfigSection:
             "screenshot_max_px",
             "screenshot_jpeg_quality",
             "cursor_motion",
+            "refresh_diff",
         }
 
     def test_section_is_known_and_round_trips(self, home):

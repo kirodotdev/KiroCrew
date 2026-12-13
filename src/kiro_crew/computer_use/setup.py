@@ -35,8 +35,8 @@ kept in memory for the gateway's life. Closing the dialog loses nothing.
 The upstream driver (Linux and Windows) walks ``install``, ``session``,
 ``verify``, ``ready``; native Linux walks ``verify``, ``ready``; the other native
 drivers walk ``ready`` alone, and a native session failure marks ``ready``
-failed. The upstream driver is not offered on macOS
-yet: choosing it there reports ``unsupported``. The document carries no macOS
+failed. The upstream driver is not offered on macOS:
+choosing it there reports ``unsupported``. The document carries no macOS
 grant readings: Settings shows the config route's out-of-process probe, so
 nothing here loads a macOS framework in the gateway.
 """
@@ -104,6 +104,13 @@ FAILURE_STATES: frozenset[str] = frozenset(
         UNSUPPORTED,
         ERROR,
     }
+)
+
+#: The open-source driver's last limitation on Linux and Windows, where ``driver:
+#: upstream`` selects it: it is being retired, and ``auto`` is the way off it.
+LIMIT_UPSTREAM_RETIRING = (
+    "the open-source driver will be removed in a coming release: set the computer-use "
+    "driver to auto to use Kiro Crew's built-in driver, and report anything it cannot do"
 )
 
 PROBLEM_NO_NATIVE_DRIVER = "no_native_driver"
@@ -196,24 +203,20 @@ def _keystone() -> dict:
     return enable_state.load_state()
 
 
-#: Platforms where ``auto`` is the native (Kiro Crew's own) desktop driver. Linux has
-#: one too, built by ``backend.select_default_backend`` only for ``driver: native``.
-NATIVE_DRIVER_PLATFORMS: frozenset[str] = frozenset({PLATFORM_MACOS, PLATFORM_WINDOWS})
+#: Platforms where ``auto`` is the native (Kiro Crew's own) desktop driver.
+NATIVE_DRIVER_PLATFORMS: frozenset[str] = frozenset(
+    {PLATFORM_LINUX, PLATFORM_MACOS, PLATFORM_WINDOWS}
+)
 
 
-def effective_driver(platform: str, choice: str) -> str:
-    """``upstream`` or ``native`` for *platform* under the owner's *choice* (D3).
+def effective_driver(choice: str) -> str:
+    """``upstream`` or ``native`` under the owner's *choice*, on every platform.
 
-    Linux ``auto`` is the upstream driver (the native one is opt-in); Windows and
-    macOS ``auto`` stay native. An explicit ``upstream`` stays ``upstream``
-    everywhere, so on macOS, where it is not offered, :func:`build_status`
-    reports it as ``unsupported``.
+    ``auto`` and ``native`` are the native driver. Only an explicit ``upstream``
+    selects the open-source driver, on Linux and Windows; on macOS, where it is
+    not offered, :func:`build_status` reports it as ``unsupported``.
     """
     if choice == DRIVER_UPSTREAM:
-        return DRIVER_UPSTREAM
-    if choice == DRIVER_NATIVE:
-        return DRIVER_NATIVE
-    if platform == PLATFORM_LINUX:
         return DRIVER_UPSTREAM
     return DRIVER_NATIVE
 
@@ -309,7 +312,7 @@ def build_status(
     #: How the system stopped the upstream driver at launch (endpoint security
     #: software), from this gateway's supervisor or the failed install.
     blocked = sup_blocked or install_blocked
-    kind = effective_driver(platform, choice)
+    kind = effective_driver(choice)
     macos = platform == PLATFORM_MACOS
     sup = supervisor_status or {}
     # The install, its check and its supervisor belong to the upstream driver: a
@@ -340,7 +343,7 @@ def build_status(
         "progress": {"last_step": str(progress.get("last_step") or "")},
         "blocked": blocked,
     }
-    blocked_text = install_mod.blocked_message(blocked, _os_of(platform)) if blocked else ""
+    blocked_text = install_mod.blocked_message(blocked) if blocked else ""
     if install_progress.get("running"):
         doc["progress"]["install_stage"] = install_progress.get("stage", "")
         doc["progress"]["bytes_done"] = install_progress.get("bytes_done", 0)
@@ -499,6 +502,7 @@ def build_status(
             failed="install",
             problem=PROBLEM_UNSUPPORTED_PLATFORM,
         )
+    doc["limitations"].append(LIMIT_UPSTREAM_RETIRING)
     if locked:
         return finish(DISABLED, "Computer use is turned off by your organization's policy.")
     # Session first: installing into a session that can never drive the desktop
@@ -643,7 +647,7 @@ def get_setup_status(home: "str | os.PathLike[str] | None" = None) -> dict[str, 
         install_progress = install_mod.PROGRESS.snapshot()
         platform = _platform()
         choice = enable_state.driver_choice(keystone)
-        kind = effective_driver(platform, choice)
+        kind = effective_driver(choice)
         session = _session(platform, kind)
         return build_status(
             platform=platform,
@@ -893,10 +897,10 @@ def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) 
             install_mod.PROGRESS.error, install_mod.PROGRESS.blocked = "", ""
             install_mod.PROGRESS.stage = ""
         elif action == "use_builtin_driver":
-            # The upstream driver cannot run here (endpoint security software
-            # stopped it on Windows, or it is not offered on macOS): go back to
-            # ``auto``, which is the built-in driver on macOS and Windows. Only
-            # where a built-in driver exists; nothing is uninstalled.
+            # The upstream driver cannot run here (the system stopped it at launch,
+            # or it is not offered on macOS): go back to ``auto``, which is the
+            # built-in driver. Only where a built-in driver exists; nothing is
+            # uninstalled.
             if _platform() in NATIVE_DRIVER_PLATFORMS:
                 try:
                     set_driver_choice(DRIVER_AUTO)
@@ -915,9 +919,7 @@ def run_setup_action(action: str, home: "str | os.PathLike[str] | None" = None) 
             # native driver a leftover upstream install must never be started by
             # a direct POST.
             platform = _platform()
-            native = (
-                effective_driver(platform, enable_state.driver_choice(_keystone())) == DRIVER_NATIVE
-            )
+            native = effective_driver(enable_state.driver_choice(_keystone())) == DRIVER_NATIVE
             if native and action == "verify" and platform == PLATFORM_LINUX:
                 _verify_running.set()
                 try:

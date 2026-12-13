@@ -143,12 +143,15 @@ def _assert_record_applied_once(spy, slot) -> None:
     assert directive_queue.depth(effective_session_key(slot)) == 0
 
 
-async def _drive(state, slot, events, monkeypatch, *, park=True, park_input=None, outcome=None):
+async def _drive(
+    state, slot, events, monkeypatch, *, park=True, park_input=None, outcome=None, **run_kwargs
+):
     """Stream *events* through ``_run_chat``; return the apply spy.
 
     *park* publishes the record the tool would have parked, under the digest of
     *park_input* (default: the raw call args), for THIS slot's session key.
     *outcome* is what the spied applier returns (default: an applied ``[applied]``).
+    *run_kwargs* go to ``_run_chat`` with the person's own origin.
     """
     from kiro_crew.dashboard import chat_runner
 
@@ -178,7 +181,7 @@ async def _drive(state, slot, events, monkeypatch, *, park=True, park_input=None
     state.sessions.get_or_create = AsyncMock(return_value=(client, True, False))
     spy = AsyncMock(return_value=outcome or DirectiveOutcome("[applied]", applied=True))
     monkeypatch.setattr(chat_runner, "apply_session_directive_outcome", spy)
-    await chat_runner._run_chat(state, slot, "go", _directive_user_origin=True)
+    await chat_runner._run_chat(state, slot, "go", _directive_user_origin=True, **run_kwargs)
     task = getattr(slot, "task", None)
     if task is not None:
         await task

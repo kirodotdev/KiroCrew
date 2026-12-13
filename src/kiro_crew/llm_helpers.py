@@ -342,6 +342,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     )
     from kiro_crew.platform.context import redact_via_context  # noqa: F401
     from kiro_crew.platform.tool_paths import (  # noqa: F401
+        DOCUMENT_BODY_KEYS,
         FETCH_PATH_FREE_FIELDS,
     )
     from kiro_crew.platform.tool_paths import WRITE_PLANE_KINDS as _WRITE_PLANE_KINDS  # noqa: F401

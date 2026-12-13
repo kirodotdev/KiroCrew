@@ -54,6 +54,7 @@ and why the directory is ring-trimmed. It is not claimed to be closed.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import tempfile
 import time
@@ -90,6 +91,32 @@ _QUALITY_SCALE = 100.0
 # routine (a get_state followed by a mutating action's re-snapshot) and a
 # second-resolution name would collide and silently overwrite.
 _TIMESTAMP_SCALE = 1000
+
+#: The most pixels one frame holds on macOS and Windows. A vision model scales a
+#: larger image down to about this area before reading it, so a larger frame costs
+#: more and its printed scale does not match the image the model reads: a point it
+#: takes off the image lands short of the control.
+SCREENSHOT_PIXEL_BUDGET = 1_150_000
+
+
+def budget_long_edge(bounds: "tuple[float, float, float, float] | None", max_px: int) -> int:
+    """The long edge to encode a window of *bounds* at: *max_px*, or shorter.
+
+    Shorter when a frame of the window's shape at *max_px* would hold more than
+    :data:`SCREENSHOT_PIXEL_BUDGET` pixels. Only the shape counts, so points and
+    pixels give the same edge. The capture and the encoder each round the short
+    side, so it is allowed two pixels more than the shape gives: the edge ``e`` is
+    the largest with ``e * (e * short / long + 2)`` inside the budget. *max_px*
+    unchanged for a window with no size.
+    """
+    if not bounds:
+        return max_px
+    long_side, short_side = max(bounds[2], bounds[3]), min(bounds[2], bounds[3])
+    if short_side <= 0:
+        return max_px
+    ratio = short_side / long_side
+    edge = int((math.sqrt(1.0 + ratio * SCREENSHOT_PIXEL_BUDGET) - 1.0) / ratio)
+    return min(max_px, edge)
 
 
 def shots_dir() -> str:
@@ -355,6 +382,8 @@ def trim_shots_dir(keep: int = SCREENSHOT_KEEP) -> int:
 
 
 __all__ = [
+    "SCREENSHOT_PIXEL_BUDGET",
+    "budget_long_edge",
     "capture_snapshot_image",
     "ensure_shots_dir",
     "persist_jpeg",

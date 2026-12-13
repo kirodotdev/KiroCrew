@@ -871,6 +871,8 @@ def _build_computer_use_config(computer_use_data: dict) -> ComputerUseConfig:
         # Default False: a missing or unparseable value must mean "do not
         # draw on the operator's screen", never the reverse.
         cursor_motion=section.read("cursor_motion", _safe_bool),
+        # Default False for the same reason: an unreadable value sends the whole tree.
+        refresh_diff=section.read("refresh_diff", _safe_bool),
     )
 
 
