@@ -571,8 +571,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "enum": ["coding", "research", "writing", "review"],
                         "description": (
                             "Optional. What the work is. Picks the owner's default model "
-                            "and effort for that kind, if set; an explicit or configured "
-                            "pin outranks it. Batch-wide; a tasks[] object can override it."
+                            "and effort for that kind, if set; only this call's own pick "
+                            "outranks it. Batch-wide; a tasks[] object can override it."
                         ),
                     },
                     "label": {

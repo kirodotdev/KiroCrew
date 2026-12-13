@@ -25,10 +25,10 @@ class TaskKindDefaults:
             "'writing', 'review'), used by a spawned worker whose caller names that "
             "kind (spawn_run task_kind). Each value is a model id the provider "
             "advertises to your account. Empty by default: nothing changes until you "
-            "set a kind. A per-spawn model, the sub-agent role pin "
-            "(agent.role_models.subagent), a crew's own model and an agent-spec pin "
-            "outrank it; it outranks the chat default (agent.model). A caller can "
-            "only name a kind, never the model it maps to.",
+            "set a kind. Only a per-spawn model outranks it; it outranks the sub-agent "
+            "role pin (agent.role_models.subagent), a crew's own model, an agent-spec "
+            "pin and the chat default (agent.model). A caller can only name a kind, "
+            "never the model it maps to.",
         ),
     )
     task_kind_efforts: dict[str, str] = field(
@@ -36,9 +36,9 @@ class TaskKindDefaults:
         metadata=_meta(
             "Reasoning effort per task kind",
             "Optional default reasoning effort per kind of work, paired with "
-            "task_kind_models (same keys). Same precedence: a per-spawn effort, the "
-            "sub-agent role effort and a crew's own effort outrank it; it outranks the "
-            "chat default (agent.reasoning_effort). Only applies on "
+            "task_kind_models (same keys). Same precedence: only a per-spawn effort "
+            "outranks it; it outranks the sub-agent role effort, a crew's own effort "
+            "and the chat default (agent.reasoning_effort). Only applies on "
             "reasoning-capable models.",
         ),
     )

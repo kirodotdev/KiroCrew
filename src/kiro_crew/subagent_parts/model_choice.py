@@ -128,6 +128,34 @@ def _subagent_default_effort(cfg: Any = None) -> str:
         return ""
 
 
+def _kind_displaces_role_pins(
+    cfg: Any, task_kind: str | None, backend: str | None = None
+) -> tuple[bool, bool]:
+    """Whether the owner's pins for *task_kind* displace the sub-agent role pins.
+
+    ``(model, effort)``: each is True when ``agent.task_kind_models`` /
+    ``agent.task_kind_efforts`` names one for the kind the caller named. A kind
+    outranks the sub-agent role pin (``agent.role_models['subagent']`` /
+    ``role_efforts['subagent']``): it is the narrower choice, and every
+    ``spawn_run`` child is a sub-agent, so a role pin ranked above it would leave
+    every kind default unused. A displaced role pin is not passed to the provider
+    factory, which applies the kind from ``task_kind``. A kind model the start's
+    backend (*backend*, ``None`` for the configured one) does not serve reads as
+    unset, as it does on the factory's ladder, so the role pin keeps its place.
+    Never raises: a config it cannot read displaces nothing.
+    """
+    if not task_kind:
+        return False, False
+    try:
+        from kiro_crew.config.loader import _model_scope_filter
+
+        agent_cfg = cfg.agent
+        kind_model = _model_scope_filter(cfg, backend)(agent_cfg.task_kind_model(task_kind))
+        return bool(kind_model), bool(agent_cfg.task_kind_effort(task_kind))
+    except Exception:
+        return False, False
+
+
 def _pinned_model_shares(sessions: Any, info: "SubagentInfo", cfg: Any = None) -> bool:
     """Whether a run started on a model of its own can take a session on its parent's runtime.
 
@@ -254,8 +282,7 @@ async def _route_unpinned_start(info: "SubagentInfo", kind: str, sessions: Any) 
             return
         if await asyncio.to_thread(_subagent_default_model):
             return
-        kind_pinned = await asyncio.to_thread(_task_kind_pins_model, info.task_kind)
-        if info.task_kind and kind_pinned:
+        if bool(info.task_kind) and await asyncio.to_thread(_task_kind_pins_model, info.task_kind):
             # The owner's per-kind default IS a chosen model: a kind the owner
             # pinned is never routed. A kind the owner left unpinned decides
             # nothing and is routed as before.
@@ -302,10 +329,11 @@ def _spawn_effective_model(
     calls, so this verdict cannot drift from the gate it reports on. What this
     wrapper reproduces is only the CALLER side of the chain, exactly as the
     spawn path drives ``get_or_create``: the kwarg the spawn passes (explicit
-    per-spawn *model*, else the subagent role pin — see ``_run_inner``, which
+    per-spawn *model*, else the subagent role pin unless the named *task_kind*
+    displaces it, :func:`_kind_displaces_role_pins` — see ``_run_inner``, which
     forwards raw ``info.model`` including an explicit ``"auto"``), and, when no
     kwarg is passed, ``session._session_model`` for *agent* (the session's own
-    ladder: crew pin, template pin, global, installed agent file).
+    ladder: the kind's pin, crew pin, template pin, global, installed agent file).
     An explicit empty ``crew_agent`` retains the template namespace; a member
     claim retains that member's pin and bound template. Omitted claims keep the
     helper's crew-name inference. Reporting never prepares a capability runtime.
@@ -318,9 +346,11 @@ def _spawn_effective_model(
 
         # The kwarg the spawn path actually passes (see _run_inner): raw
         # info.model — an explicit "auto" flows through VERBATIM and the
-        # factory treats it as a truthy override — else the role pin.
-        override: str | None = model or _subagent_default_model() or None
+        # factory treats it as a truthy override — else the role pin, unless
+        # the kind's own model displaces it.
         cfg = KiroCrewConfig.load()
+        kind_model, _kind_effort = _kind_displaces_role_pins(cfg, task_kind, backend)
+        override: str | None = model or ("" if kind_model else _subagent_default_model()) or None
         claim = resolve_crew_identity(cfg, agent or None, crew_agent)
         if claim:
             member = cfg.agents.get(claim)

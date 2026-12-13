@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         _cost_bucket,
         _dedicated_start_price_gb,
         _host_memory_reading_off_loop,
+        _kind_displaces_role_pins,
         _pinned_model_shares,
         _selection_kind,
         _SharingPlan,
@@ -248,12 +249,17 @@ def _sharing_plan_impl(
     answer them keeps the decision above.
     """
     kind = _selection_kind(info)
-    eff_model = info.model or _subagent_default_model(cfg) or info.routed_model
-    eff_effort = info.reasoning_effort or _subagent_default_effort(cfg)
     # The owner's per-kind default (agent.task_kind_models / task_kind_efforts)
-    # resolves INSIDE the provider factory, below every pin above, so it is
-    # never an override here; but like a pin it cannot reach the parent's
-    # already-started runtime, so a kind the owner pinned starts dedicated.
+    # outranks the sub-agent role pin, so a kind that pins a model or an effort
+    # displaces that role pin here. The kind itself resolves INSIDE the provider
+    # factory, below only the caller's own pick, so it is never an override
+    # here; but like a pin it cannot reach the parent's already-started
+    # runtime, so a kind the owner pinned starts dedicated.
+    kind_model, kind_effort = _kind_displaces_role_pins(cfg, info.task_kind, info.backend)
+    eff_model = (
+        info.model or ("" if kind_model else _subagent_default_model(cfg)) or info.routed_model
+    )
+    eff_effort = info.reasoning_effort or ("" if kind_effort else _subagent_default_effort(cfg))
     kind_pinned = bool(info.task_kind) and self._task_kind_pinned(info.task_kind, cfg)
     # Not coerced: the eligibility answer is passed through as the run has
     # always read it, and admission prices a start shared only on a real

@@ -351,7 +351,8 @@ async def start_kwargs(
     # is a Kiro request and must reach the factory under a non-Kiro default.
     if info.backend is not None:
         extra_kwargs["backend_override"] = info.backend
-    # The kind the caller named: resolved by the factory, below every pin above.
+    # The kind the caller named: resolved by the factory, below only the
+    # caller's own pick (the sharing plan dropped a role pin it displaces).
     if info.task_kind:
         extra_kwargs["task_kind"] = info.task_kind
     if info.bare:

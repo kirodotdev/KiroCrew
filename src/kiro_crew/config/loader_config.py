@@ -1201,16 +1201,16 @@ class KiroCrewConfig:
         candidates: list[tuple[str, str]] = []
         if model_override:
             candidates.append((model_override, "model_override"))
-        if agent and agent != "kirocrew":
-            candidates.append((template_model_pin(self, agent), f"templates.{agent}.model"))
-            candidates.append((self._resolve_named_agent_model(agent), f"agent spec {agent}"))
-        # The owner's per-kind default sits BELOW every pin that names this
-        # session (the caller's pick, the template's model) and ABOVE the chat
-        # default: a kind describes the work, not the session.
+        # The owner's per-kind default sits BELOW only the caller's own pick and
+        # ABOVE the template's model: it outranks the sub-agent role pin, which
+        # outranks a spec pin, and the spawn drops that role pin for a pinned kind.
         if task_kind:
             candidates.append(
                 (self.agent.task_kind_model(task_kind), f"agent.task_kind_models.{task_kind}")
             )
+        if agent and agent != "kirocrew":
+            candidates.append((template_model_pin(self, agent), f"templates.{agent}.model"))
+            candidates.append((self._resolve_named_agent_model(agent), f"agent spec {agent}"))
         candidates.append((global_model, "agent.model"))
         # A pin says WHAT was picked, never for WHICH harness, so a backend switch
         # hands the next session a model the new harness never served. Scope each
@@ -1273,9 +1273,10 @@ class KiroCrewConfig:
     ) -> str:
         """The effort a NEW session resolves to, short of an explicit override.
 
-        The crew's own pin first, then the owner's ``agent.task_kind_efforts``
-        pin for the kind the caller named (*task_kind*), then the role-aware default: a background
-        worker agent (``kirocrew-lite`` / ``kirocrew-heartbeat``) takes the
+        The owner's ``agent.task_kind_efforts`` pin for the kind named (*task_kind*)
+        first (it outranks the sub-agent role effort the spawn drops for it), then
+        the crew's own pin, then the role-aware default: a background worker agent
+        (``kirocrew-lite`` / ``kirocrew-heartbeat``) takes the
         ``background`` role effort, everything else the chat default. A pin the
         operator typed on the crew therefore outranks BOTH defaults, including
         the role one — the pin is a choice, the role effort is a built-in.
@@ -1300,14 +1301,14 @@ class KiroCrewConfig:
         set holds DECLARED names, and a crew that recorded a worker's file name
         runs that worker all the same.
         """
+        kind_effort = self.agent.task_kind_effort(task_kind)
+        if kind_effort:
+            return kind_effort
         crew = self._crew_record(agent, crew_agent)
         if crew is not None:
             pinned = coerce_effort(crew.reasoning_effort)
             if pinned:
                 return pinned
-        kind_effort = self.agent.task_kind_effort(task_kind)
-        if kind_effort:
-            return kind_effort
         template = dispatch_kiro_agent(crew.kiro_agent) if crew is not None else (agent or "")
         if template in BACKGROUND_WORKER_AGENTS:
             return self.agent.resolve_effort("background")

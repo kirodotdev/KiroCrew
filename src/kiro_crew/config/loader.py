@@ -600,13 +600,15 @@ def resolve_effective_model(
     path (the dashboard's model chip) and the execution path
     (``create_provider_factory._acp``) cannot drift apart. Tiers, highest first:
 
-    1. the KiroCrew agent's own ``model``
-    2. the bound kiro agent's model: the user's ``templates.<name>.model``, else
+    1. for a worker whose caller named a task kind (*task_kind*), the owner's
+       ``agent.task_kind_models.<kind>`` pin: it outranks the sub-agent role pin
+       (which the spawn passes as the caller's pick, and drops for a pinned
+       kind), and so every tier that pin outranks
+    2. the Kiro Crew agent's own ``model``
+    3. the bound kiro agent's model: the user's ``templates.<name>.model``, else
        the template's pinned ``model`` (skipped for the built-in ``kirocrew``
        agent, which tracks the global by design)
-    3. for a session an app owns (*app_name*), the user's ``apps.<name>.model``
-    4. for a worker whose caller named a task kind (*task_kind*), the owner's
-       ``agent.task_kind_models.<kind>`` pin
+    4. for a session an app owns (*app_name*), the user's ``apps.<name>.model``
     5. the global ``agent.model`` default
     6. the installed ``kirocrew.json`` / bundled ``defaults.json`` model
 
@@ -633,6 +635,9 @@ def resolve_effective_model(
     """
     _in_scope = _model_scope_filter(config, backend)
 
+    kind_pin = _in_scope(config.agent.task_kind_model(task_kind))
+    if kind_pin:
+        return kind_pin
     agent_pin = _agent_tier_model(
         config, agent_name, _in_scope, selection_kind=selection_kind, template=template
     )
@@ -641,9 +646,6 @@ def resolve_effective_model(
     app_pin = _in_scope(app_model_pin(config, app_name))
     if app_pin:
         return app_pin
-    kind_pin = _in_scope(config.agent.task_kind_model(task_kind))
-    if kind_pin:
-        return kind_pin
 
     configured = normalize_agent_model(config.agent.model)
     if _in_scope(configured):

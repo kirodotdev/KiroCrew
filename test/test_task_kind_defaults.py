@@ -44,6 +44,7 @@ KIND_MODEL = "kind-model"
 GLOBAL_MODEL = "global-model"
 TEMPLATE_MODEL = "template-model"
 CREW_MODEL = "crew-model"
+ROLE_MODEL = "role-model"
 
 
 def _load_from_dict(data: object) -> KiroCrewConfig:
@@ -178,34 +179,38 @@ class TestModelPrecedence:
         )
         assert resolve_effective_model(cfg, "crew", task_kind="writing") == GLOBAL_MODEL
 
-    def test_template_pin_outranks_the_kind(self, specs_dir: Path) -> None:
+    def test_kind_outranks_the_template_pin(self, specs_dir: Path) -> None:
+        """The kind outranks the sub-agent role pin, which outranks a spec pin."""
         cfg = _cfg(
             {"crew": {"kiro_agent": "pinned"}},
             GLOBAL_MODEL,
             kind_models={"coding": KIND_MODEL},
         )
-        assert resolve_effective_model(cfg, "crew", task_kind="coding") == TEMPLATE_MODEL
+        assert resolve_effective_model(cfg, "crew", task_kind="coding") == KIND_MODEL
+        assert resolve_effective_model(cfg, "crew") == TEMPLATE_MODEL
 
-    def test_crew_pin_outranks_the_kind(self, specs_dir: Path) -> None:
+    def test_kind_outranks_the_crew_pin(self, specs_dir: Path) -> None:
         cfg = _cfg(
             {"crew": {"kiro_agent": "unpinned", "model": CREW_MODEL}},
             GLOBAL_MODEL,
             kind_models={"coding": KIND_MODEL},
         )
-        assert resolve_effective_model(cfg, "crew", task_kind="coding") == CREW_MODEL
-        assert _session_model(cfg, "crew", task_kind="coding") == CREW_MODEL
+        assert resolve_effective_model(cfg, "crew", task_kind="coding") == KIND_MODEL
+        assert _session_model(cfg, "crew", task_kind="coding") == KIND_MODEL
+        assert _session_model(cfg, "crew") == CREW_MODEL
 
     def test_factory_selection_agrees_with_the_ladder(self, specs_dir: Path) -> None:
         """``acp_effective_model`` is what the factory keys its effort gate on; it
-        must place the kind where the ladder does: under a template pin, over
-        the global."""
+        must place the kind where the ladder does: over a template pin and the
+        global, under the caller's own pick."""
         cfg = _cfg(
             {"crew": {"kiro_agent": "unpinned"}},
             GLOBAL_MODEL,
             kind_models={"coding": KIND_MODEL},
         )
         assert cfg.acp_effective_model("unpinned", None, task_kind="coding") == KIND_MODEL
-        assert cfg.acp_effective_model("pinned", None, task_kind="coding") == TEMPLATE_MODEL
+        assert cfg.acp_effective_model("pinned", None, task_kind="coding") == KIND_MODEL
+        assert cfg.acp_effective_model("pinned", None) == TEMPLATE_MODEL
         assert cfg.acp_effective_model("unpinned", None) == GLOBAL_MODEL
         # An explicit caller pick (the session's own model) outranks every tier.
         assert cfg.acp_effective_model("unpinned", "picked", task_kind="coding") == "picked"
@@ -228,13 +233,14 @@ class TestEffortPrecedence:
         assert cfg.resolve_session_effort("crew", task_kind="review") == "low"
         assert cfg.resolve_session_effort("crew") == "low"
 
-    def test_crew_pin_outranks_the_kind(self) -> None:
+    def test_kind_outranks_the_crew_pin(self) -> None:
         cfg = _cfg(
             {"crew": {"kiro_agent": "kirocrew", "reasoning_effort": "medium"}},
             global_effort="low",
             kind_efforts={"coding": "high"},
         )
-        assert cfg.resolve_session_effort("crew", task_kind="coding") == "medium"
+        assert cfg.resolve_session_effort("crew", task_kind="coding") == "high"
+        assert cfg.resolve_session_effort("crew", task_kind="review") == "medium"
 
     def test_either_field_may_be_omitted(self, specs_dir: Path) -> None:
         """A kind with only an effort leaves the model to the next tier, and the
@@ -255,6 +261,97 @@ class TestEffortPrecedence:
         )
         assert resolve_effective_model(cfg2, "crew", task_kind="coding") == KIND_MODEL
         assert cfg2.resolve_session_effort("crew", task_kind="coding") == "low"
+
+
+# ── the kind outranks the sub-agent role pin ─────────────────────────────────
+@pytest.mark.usefixtures("close_subagent_managers")
+class TestKindOutranksTheRolePin:
+    """Every ``spawn_run`` child is a sub-agent, so the role pin
+    (``agent.role_models.subagent`` / ``role_efforts.subagent``) covers them all; a
+    kind is the narrower choice and wins. Only the caller's own pick outranks it."""
+
+    @staticmethod
+    def _role_and_kind_cfg(
+        *, kind_models: dict | None = None, kind_efforts: dict | None = None
+    ) -> KiroCrewConfig:
+        cfg = _cfg(
+            {"crew": {"kiro_agent": "unpinned"}},
+            GLOBAL_MODEL,
+            kind_models=kind_models,
+            kind_efforts=kind_efforts,
+            global_effort="medium",
+        )
+        cfg.agent.role_models = {"subagent": ROLE_MODEL}
+        cfg.agent.role_efforts = {"subagent": "low"}
+        return cfg
+
+    @staticmethod
+    def _serve(monkeypatch: pytest.MonkeyPatch, cfg: KiroCrewConfig) -> None:
+        from kiro_crew.config import load_memo
+
+        monkeypatch.setattr(load_memo, "memoized", lambda *_args, **_kwargs: cfg)
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls: cfg))
+
+    @staticmethod
+    def _plan(cfg: KiroCrewConfig, task_kind: str = "", model: str = ""):
+        from kiro_crew.subagent import SubagentInfo
+
+        manager = TestSubagentPlacement._manager()
+        info = SubagentInfo(
+            id="r1",
+            task="t",
+            agent="kirocrew",
+            model=model,
+            parent_session_key="dashboard:slot1",
+            task_kind=task_kind,
+        )
+        return manager._sharing_plan(info, cfg=cfg)
+
+    def test_the_receipt_serves_the_kind_over_the_role_pin(
+        self, specs_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.subagent_parts.model_choice import _spawn_effective_model
+
+        cfg = self._role_and_kind_cfg(kind_models={"coding": KIND_MODEL})
+        self._serve(monkeypatch, cfg)
+        assert _spawn_effective_model("", "", task_kind="coding") == KIND_MODEL
+        # The role pin still serves a spawn with no kind, or a kind left unpinned.
+        assert _spawn_effective_model("", "") == ROLE_MODEL
+        assert _spawn_effective_model("", "", task_kind="review") == ROLE_MODEL
+        # The caller's own pick outranks both.
+        assert _spawn_effective_model("picked", "", task_kind="coding") == "picked"
+
+    def test_the_plan_drops_the_role_pins_a_kind_displaces(self) -> None:
+        cfg = self._role_and_kind_cfg(
+            kind_models={"coding": KIND_MODEL}, kind_efforts={"coding": "high"}
+        )
+        plan = self._plan(cfg, task_kind="coding")
+        assert (plan.eff_model, plan.eff_effort) == ("", "")
+        assert cfg.resolve_session_effort("kirocrew", task_kind="coding") == "high"
+        unkinded = self._plan(cfg)
+        assert (unkinded.eff_model, unkinded.eff_effort) == (ROLE_MODEL, "low")
+        assert self._plan(cfg, task_kind="coding", model="picked").eff_model == "picked"
+
+    def test_each_field_displaces_only_its_own_role_pin(self) -> None:
+        effort_only = self._plan(self._role_and_kind_cfg(kind_efforts={"coding": "high"}), "coding")
+        assert (effort_only.eff_model, effort_only.eff_effort) == (ROLE_MODEL, "")
+        model_only = self._plan(
+            self._role_and_kind_cfg(kind_models={"coding": KIND_MODEL}), "coding"
+        )
+        assert (model_only.eff_model, model_only.eff_effort) == ("", "low")
+
+    def test_a_kind_model_the_backend_cannot_serve_leaves_the_role_pin(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.subagent_parts.model_choice import _kind_displaces_role_pins
+
+        cfg = self._role_and_kind_cfg(kind_models={"coding": KIND_MODEL})
+        monkeypatch.setattr(
+            "kiro_crew.config.loader._model_scope_filter",
+            lambda _cfg, _backend=None: lambda pin: "" if pin == KIND_MODEL else pin,
+        )
+        assert _kind_displaces_role_pins(cfg, "coding") == (False, False)
+        assert self._plan(cfg, task_kind="coding").eff_model == ROLE_MODEL
 
 
 # ── the spawn surface: a caller names a KIND, never a model ──────────────────
