@@ -233,7 +233,9 @@ export function useComposerAboveBand({
         <div className="pt-1.5" key="tip-load-error">
           {/* No hand-off: this sits above the chat composer, whose draft is
               unsaved local state the hand-off's navigation would discard. */}
-          <ErrorNotice variant="inline" impact="minor" message={tipError} testId="tip-load-error" />
+          <Glass variant="chip" thickness="thick" radius={8} className="flex px-3 py-1.5">
+            <ErrorNotice variant="inline" impact="minor" message={tipError} testId="tip-load-error" />
+          </Glass>
         </div>
       )}
     </>
