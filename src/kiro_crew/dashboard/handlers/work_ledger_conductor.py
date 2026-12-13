@@ -451,9 +451,15 @@ async def _record_conductor_write(
                 key,
                 item.item_id,
             )
-        if action in ("close", "bind") and item is not None and item.worker_session_key:
+        if (
+            action in ("close", "bind")
+            and item is not None
+            and item.worker_session_key
+            and not item.worker_instance_id
+        ):
             # A grant never outlives its item (``work_grant_mcp``): dropped at its
             # close, and again when a new item binds, which covers every other end.
+            # A remote item's key names a peer's slot, never a local worker's record.
             from kiro_crew.dashboard.handlers.work_grant_mcp import drop_grants
 
             await drop_grants(state, item.worker_session_key)

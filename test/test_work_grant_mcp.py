@@ -938,3 +938,39 @@ async def test_a_stale_derived_mirror_is_named_not_a_500(records, delivered, mon
 
     assert (status, body["code"]) == (409, sel.STALE_CODE)
     assert _granted(records) == () and delivered == []
+
+
+async def _remote_write(action: str, item_id: str) -> web.Response:
+    """A write on an item bound to a PEER's slot, as the remote dispatch records it."""
+    body: dict[str, Any] = {"action": action, "item_id": item_id}
+    if action == "bind":
+        body |= {"worker_session_key": WORKER_KEY, "worker_instance_id": "crew-peer"}
+    else:
+        body["state"] = "abandoned"
+    return await routes._record_conductor_write(
+        MagicMock(), CONDUCTOR, f"unit:{CONDUCTOR}", action, body, operation="session_create.crew"
+    )
+
+
+async def test_a_remote_bind_and_close_keep_a_local_namesake_workers_grant(
+    records, delivered, monkeypatch
+):
+    """A peer's slot key may equal a local worker's, and a remote bind writes no binding,
+    so it lands while that worker's own item, and the grant it holds, are open."""
+    from kiro_crew.dashboard.handlers import work_ledger_conductor
+
+    patrol = AsyncMock(return_value=("armed", ""))
+    monkeypatch.setattr(work_ledger_conductor.conductor_patrol, "ensure_patrol", patrol)
+    monkeypatch.setattr(work_ledger_conductor.conductor_patrol, "patrol_note", lambda *a: "")
+    monkeypatch.setattr(grant, "_live_worker", lambda state, key: (_worker_slot(), WORKER_KEY))
+    own_item = _open_item()
+    _plant(records)
+    remote_item = _open_item(bound=False)
+
+    for action in ("bind", "close"):
+        resp = await _remote_write(action, remote_item)
+        assert resp.status == 200, resp.text
+        assert _granted(records) == ("slack",), action
+    assert delivered == []
+    assert routes.holds_open_item(WORKER_KEY)
+    assert wl.read_binding(WORKER_KEY) == (CONDUCTOR, own_item)

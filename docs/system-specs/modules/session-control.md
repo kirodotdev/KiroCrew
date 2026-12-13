@@ -1263,7 +1263,8 @@ after both writes answers 200 with `delivery: not_delivered` and a `note` that t
 stands and the notice was not delivered, never a 500. No `allowedTools` or
 `autoApprove` entry is added. Closing the item clears `mcp_granted`, and so does
 binding a new item to the session, which covers a retire, a destroy, a revived slot
-and a failed clear (`drop_grants`, called from the record route); the session is
+and a failed clear (`drop_grants`, called from the record route; never for an item bound
+to a peer's slot, whose key can equal a local worker's); the session is
 brought back the same way, and on claude, codex and pi its reload row says servers
 were removed (`WITHDRAWN_ROW`), where a grant's says they were added (`GRANTED_ROW`).
 An item that closes while its worker has no slot is cleared under
