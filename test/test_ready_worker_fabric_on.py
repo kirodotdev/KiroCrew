@@ -24,7 +24,7 @@ from kiro_crew.edition_locks import runtime_fabric_on as fabric_is_on
 
 @pytest.mark.asyncio
 async def test_with_the_runtime_fabric_on_a_goal_opens_no_session_and_starts_nothing(
-    tmp_path, runtime_fabric_on, started, after_create
+    tmp_path, runtime_fabric_on, started, after_create  # noqa: F811 - fixtures
 ):
     assert fabric_is_on()
     state = _make_state(tmp_path)
@@ -39,7 +39,9 @@ async def test_with_the_runtime_fabric_on_a_goal_opens_no_session_and_starts_not
     assert ready_worker.unlisted(state) == frozenset()
 
 
-def test_the_prestart_rule_reads_the_switch_at_call_time(monkeypatch, started) -> None:
+def test_the_prestart_rule_reads_the_switch_at_call_time(
+    monkeypatch, started  # noqa: F811 - the fixture
+) -> None:
     from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 
     assert ready_worker._prestarts_on() is True
