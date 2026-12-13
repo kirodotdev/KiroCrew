@@ -143,6 +143,13 @@ def test_values_keep_their_type_and_a_missing_one_reads_as_before():
     assert specs[2]["acceptance"]["pr"] == "8"
 
 
+def test_the_missing_value_named_is_the_one_render_meets_first():
+    body = _body([{}], title="w {{a}}", acceptance={"kind": "x", "p": "{{b}}"}, seed="{{c}}")
+    with pytest.raises(batch.BatchError) as first:
+        batch.render(body["title"], {})
+    assert batch.plan(body)[1] == [f"item 0: {first.value}"]
+
+
 def test_an_item_with_a_value_of_another_type_counts_nothing_toward_the_bound(monkeypatch):
     monkeypatch.setattr(batch, "MAX_BATCH_CHARS", 19 + 100)
     items = [{"s": "a" * 100}, {"s": ["b" * 100]}]

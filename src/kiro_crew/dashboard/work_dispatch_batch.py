@@ -179,6 +179,8 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
     for name in ("title", "seed", "agent"):
         if not isinstance(body.get(name), str) or not body[name]:
             raise BatchError(f"{name} is required")
+    if not isinstance(body.get("session_title") or "", str):  # optional, but text when given
+        raise BatchError("session_title must be a string")
     if not isinstance(body.get("acceptance"), dict):
         raise BatchError("acceptance must be an object")
     if body.get("backend") or body.get("folder"):

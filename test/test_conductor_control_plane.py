@@ -1346,3 +1346,29 @@ async def test_a_batch_whose_acceptance_is_too_deep_to_read_is_refused_whole():
     assert (reply["code"], reply["error"]) == ("invalid_value", "acceptance is nested too deeply")
     assert wl.list_work_items(CONDUCTOR_A) == []
     assert not list((wl.conductor_dir(CONDUCTOR_A) / batch.BATCH_DIR).glob("*.json"))
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_session_title_is_not_text_is_refused_whole():
+    """Only the acceptance may nest; a nested session title is refused by name."""
+    status, _ = await _record(CONDUCTOR_A, {"action": "goal", "goal": "fleet", "round": 1})
+    assert status == 200
+    nested: Any = "{{n}}"
+    for _ in range(2000):
+        nested = {"k": nested}
+    body = {
+        "title": "t",
+        "acceptance": {"kind": "human_approval"},
+        "agent": "a",
+        "seed": "s",
+        "session_title": nested,
+        "items": [{"n": "1"}],
+    }
+    resp = await routes.api_work_dispatch_batch(
+        _req("POST", "/api/work-ledger/dispatch", body=body, sk=CONDUCTOR_A)
+    )
+    assert resp.status == 400
+    reply = json.loads(resp.text)
+    assert (reply["code"], reply["error"]) == ("invalid_value", "session_title must be a string")
+    assert wl.list_work_items(CONDUCTOR_A) == []
+    assert not list((wl.conductor_dir(CONDUCTOR_A) / batch.BATCH_DIR).glob("*.json"))
