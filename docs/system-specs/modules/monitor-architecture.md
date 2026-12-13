@@ -564,7 +564,11 @@ idle while the streak is above zero. The first deferral of a streak emits
 entry exists, a worker's pull-forward (`fire_now(defer_if_firing=True)`, the crew-log
 wake) is refused with 409 and logged at DEBUG by its caller, so reports wait for the
 back-off's own tick, which reads all of them; a person's Fire now still runs a cycle
-at once. A landed cycle clears the streak and the entry (`notify_cycle_landed`), and
+at once. So with the Runtime Fabric preview on, during a back-off after failed cycles a
+worker's pushed report (its `blocked`, `question` or `done` included) does not fire the
+loop early, as the prompt wake on a worker report does otherwise: the first try after
+the back-off delivers every report made meanwhile, because the ledger cursor a turn
+reads from (`ledger_seen_fp`) moves only when a turn is delivered. A landed cycle clears the streak and the entry (`notify_cycle_landed`), and
 so do a revival and a remove or replacement (`remove_sync`). The entry is in memory
 only: after a restart a streak still at or over the bound waits one more back-off at
 its next tick, without standing down. A loop without that watch, a board with no open
