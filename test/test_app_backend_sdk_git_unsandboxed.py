@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from git_maintenance_helpers import git_maintenance_off_entries
 from nested_repo_cases import (
     CASES,
     PLANTED,
@@ -440,7 +441,9 @@ def _include_if_hook(tmp_path: Path, monkeypatch) -> tuple[Path, dict[str, str] 
 def _global_hook_in_env(tmp_path: Path, monkeypatch) -> tuple[Path, dict[str, str] | None]:
     repo = make_repo(tmp_path / "r")
     user = global_file(tmp_path / "global.gitconfig", 'hook "global"', "command")
-    return repo, {**os.environ, "GIT_CONFIG_GLOBAL": str(user)}
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": str(user)}
+    env.update(git_maintenance_off_entries(env))
+    return repo, env
 
 
 def _env_names_another_repo(tmp_path: Path, monkeypatch) -> tuple[Path, dict[str, str] | None]:
