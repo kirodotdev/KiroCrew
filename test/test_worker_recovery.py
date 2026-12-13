@@ -37,10 +37,11 @@ def _bound_item() -> str:
 class _Slot:
     """Like ``_ChatSlot``, it takes no attribute it does not declare."""
 
-    __slots__ = ("key", "messages", "_queue", "running", "_last_turn_auth_required")
+    __slots__ = ("key", "messages", "_queue", "running", "turn_running", "_last_turn_auth_required")
 
     def __init__(self, key: str) -> None:
         self.key, self.messages, self._queue, self.running = key, [], [], False
+        self.turn_running = False
         self._last_turn_auth_required = False
 
 

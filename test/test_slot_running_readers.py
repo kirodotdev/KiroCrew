@@ -239,9 +239,6 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 # held retry, only on a slot no turn has reserved.
                 ("worker_recovery.py", "_Recovery._release_hold"),
                 ("worker_recovery.py", "_Recovery._resume"),
-                # The sign-in poll waits while the canary's slot is reserved: its
-                # resume has not given the engine's answer yet.
-                ("worker_recovery.py", "_Recovery._canary_out"),
                 # The held-queue drain Resume and a member's Continue share starts
                 # a turn only on an unreserved slot, under its lock.
                 ("handlers/crew_pause.py", "drain_held_queue"),
@@ -385,6 +382,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),
                 ("handlers/work_ledger_read.py", "_slot_turn_running"),
+                # The sign-in poll waits while the canary's turn is admitted but not
+                # running yet; a running turn is the test.
+                ("worker_recovery.py", "_Recovery._canary_out"),
                 ("session_activity.py", "session_activity_for_key"),
                 # The side panel's steer into a Crew Mode worker: a RUNNING turn takes
                 # it as a steer, and only an unreserved slot has its queued text

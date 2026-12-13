@@ -184,3 +184,50 @@ def test_a_canary_whose_chat_closed_ends_the_sign_out(monkeypatch) -> None:
     assert sent == ["w"] and (rec.canary, rec.noticed_sign_out) == ("", False)
     _sign_out(rec, "v")
     assert rung == ["chat_stopped_signed_out"] * 2
+
+
+class _TimedSlot:
+    """A canary's slot whose turn starts at once and runs *polls* sign-in polls."""
+
+    def __init__(self, key: str, clock: _Clock, polls: int) -> None:
+        self.key, self.clock, self.polls = key, clock, polls
+        self.messages: list[dict] = []
+        self._queue: list[Any] = []
+        self._last_turn_auth_required = False
+        self.started_at: float | None = None
+
+    @property
+    def turn_running(self) -> bool:
+        if self.started_at is None:
+            return False
+        return self.clock.mono < self.started_at + self.polls * wr.SIGN_IN_POLL_SECS
+
+    @property
+    def running(self) -> bool:
+        return self.turn_running
+
+
+def _lift_times(monkeypatch, polls: int) -> tuple[float, dict[str, float]]:
+    """When each other parked worker is first sent, in seconds after the canary ``a``
+    (the first name, so the first canary) was sent."""
+    at: dict[str, float] = {}
+
+    def engine(rec: Any, clock: _Clock, name: str) -> None:
+        at.setdefault(name, clock.mono)
+        if name == "a":
+            rec.state._slots["a"].started_at = clock.mono  # its turn starts at once
+
+    rec, clock, _rung, _sent = _harness(monkeypatch, ["a", "b", "c", "d"], engine)
+    rec.state._slots["a"] = _TimedSlot("a", clock, polls)
+    for name in ("a", "b", "c", "d"):
+        _sign_out(rec, name)
+    _run(rec)
+    return at["a"], {n: at[n] - at["a"] for n in ("b", "c", "d")}
+
+
+def test_the_others_go_on_one_poll_after_the_canarys_turn_started(monkeypatch) -> None:
+    """A canary whose turn runs three polls: the other parked workers do not wait for its
+    whole turn. One poll after it started without a refusal, they go on, as they did
+    before the canary's answer was waited for."""
+    _sent_at, after = _lift_times(monkeypatch, polls=3)
+    assert max(after.values()) < 2 * wr.SIGN_IN_POLL_SECS, after

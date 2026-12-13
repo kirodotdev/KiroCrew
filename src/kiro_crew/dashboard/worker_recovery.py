@@ -365,9 +365,12 @@ class _Recovery:
             self.noticed_sign_out = False
 
     def _canary_out(self) -> bool:
-        """Whether the canary's resume is still waiting to be sent, queued or running."""
+        """Whether the canary's turn has not started yet: its resume is still to be sent,
+        queued, or admitted but not running. A started turn is the test, as before."""
         slot = getattr(self.state, "_slots", {}).get(self.canary)
-        return self.canary in self.due or bool(slot and (slot.running or slot._queue))
+        if self.canary in self.due:
+            return True
+        return bool(slot and not slot.turn_running and (slot.running or slot._queue))
 
     # -- the loop -----------------------------------------------------------------
 
