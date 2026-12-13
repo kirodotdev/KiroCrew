@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import unicodedata
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -29,6 +30,24 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 SECRET = github_classic()
 
 
+def _unassigned(codes) -> str:
+    """The first code point of *codes* that this Python's Unicode table leaves unassigned."""
+    return next(
+        chr(cp) for cp in codes if unicodedata.category(chr(cp)) == "Cn" and (cp & 0xFFFE) != 0xFFFE
+    )
+
+
+def _unassigned_here() -> str:
+    """An emoji this Python's Unicode table does not have yet: U+1FAE9 (Unicode 16.0) on
+    3.12 and 3.13, else the next code point of the emoji blocks the table leaves unassigned."""
+    return _unassigned((*range(0x1FAE9, 0x1FB00), *range(0x1F000, 0x1FAE9)))
+
+
+def _unassigned_outside() -> str:
+    """A code point past the emoji blocks that this Python's Unicode table leaves unassigned."""
+    return _unassigned(range(0x1FB00, 0x10FFFE))
+
+
 @pytest.fixture(autouse=True)
 def _owner_caller(_floor_monkeypatch):
     _floor_monkeypatch.setattr(
@@ -44,11 +63,95 @@ class TestCleanStarters:
 
     @pytest.mark.parametrize("raw", ["  What  is\nnew\ttoday?  ", "Plan\u200b my\x00 week\u202e"])
     def test_each_is_cleaned_exactly_as_a_display_name_is(self, raw):
-        assert clean_starters(["Summarize my inbox", raw]) == (
-            ["Summarize my inbox", clean_display_name(raw)],
+        kept = clean_starters(["Summarize my inbox", raw]).kept
+        assert kept == ["Summarize my inbox", clean_display_name(raw)]
+
+    def test_a_newer_emoji_is_kept_where_a_display_name_loses_it(self):
+        """This Python's Unicode table calls an emoji added since unassigned, so the display
+        name's cleaner takes it out; a starter keeps it and saves as typed. An unassigned
+        code point past the emoji blocks still goes, without a word."""
+        emoji = _unassigned_here()
+        # The blocks' first and last unassigned code points stay; the nearest ones outside go.
+        first = _unassigned(range(0x1F000, 0x1FB00))
+        last = _unassigned(range(0x1FAFF, 0x1F000, -1))
+        below, above = _unassigned(range(0x1EFFF, 0, -1)), _unassigned_outside()
+        raw = [f"{emoji} Help me sleep better", emoji, f"{first}Plan{below} my{above} week{last}"]
+        assert clean_starters(raw) == (
+            [f"{emoji} Help me sleep better", emoji, f"{first}Plan my week{last}"],
             [],
             [],
         )
+        assert clean_display_name(f"{emoji} Help me sleep better") == "Help me sleep better"
+
+    def test_a_control_a_joiner_or_a_bidi_control_taken_out_is_named_by_its_code_point(self):
+        """The owner cannot see these go, so each is named, from a starter that saved and
+        from one that held nothing else; plain whitespace, a tab included, says nothing."""
+        raw = [
+            "a\u200db\u202ec\u200d",
+            "\x07Ri\x7fng\x9b\u2066",
+            "\u200c\u2060",
+            " What \x1cis\nnew\t\x85 ",
+        ]
+        kept, warnings, left_out = clean_starters(raw)
+        assert kept == ["abc", "Ring", "What is new"]
+        assert left_out == [
+            (1, "dropped_characters", ("U+200D", "U+202E")),
+            (2, "dropped_characters", ("U+0007", "U+007F", "U+009B", "U+2066")),
+            (3, "dropped_characters", ("U+200C", "U+2060")),
+        ]
+        assert warnings == [
+            "starter 1 was kept without U+200D, U+202E",
+            "starter 2 was kept without U+0007, U+007F, U+009B, U+2066",
+            "starter 3 holds only U+200C, U+2060 and was left out",
+        ]
+        # Every joiner and every bidi control, each named once, in typed order.
+        named = "\u200c\u200d\u2060\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+        codes = tuple(f"U+{ord(ch):04X}" for ch in named)
+        assert clean_starters([f"x{named}{named}"]).left_out == [(1, "dropped_characters", codes)]
+
+    def test_any_other_character_taken_out_goes_without_a_word(self):
+        """Tag characters, a zero-width space, a byte-order mark, a soft hyphen, a
+        private-use character and an unassigned code point past the emoji blocks are still
+        taken out, and none is named: a line of nothing else is empty, as on a display name."""
+        tags = "".join(chr(0xE0000 + ord(letter)) for letter in "gbsct") + "\U000e007f"
+        odd = f"\ufeffPlan\u200b my\u00ad week\ue000{_unassigned_outside()}"
+        assert clean_starters([f"\U0001f3f4{tags} Scotland", odd, tags]) == (
+            ["\U0001f3f4 Scotland", "Plan my week"],
+            ["starter 3 is empty and was left out"],
+            [(3, "empty")],
+        )
+
+    def test_a_repeat_is_named_once_whatever_was_taken_out(self):
+        """A line that repeats an earlier one once a joiner is taken out is listed as a
+        repeat alone, and its warning says what went."""
+        raw = ["Hi", "Hi\u200d", "x" * (STARTER_MAX_CHARS + 1) + "\u200d", "\u200d"]
+        _, notes, left_out = clean_starters(raw, check_credentials=False)
+        assert left_out == [
+            (2, "repeated"),
+            (3, "too_long"),
+            (4, "dropped_characters", ("U+200D",)),
+        ]
+        assert notes[0] == "starter 2 repeats an earlier starter without U+200D and was left out"
+
+    def test_a_credential_split_by_a_kept_emoji_code_point_is_still_left_out(self):
+        """The starter keeps an emoji-block code point this Python's table leaves
+        unassigned, so the credential check also reads the line with it taken out, as a
+        display name loses it: a token it splits is left out as a credential, and a starter
+        with a newer emoji and no credential still saves as typed."""
+        emoji = _unassigned_here()
+        split = f"use key {SECRET[:12]}{emoji}{SECRET[12:]}"
+        kept, warnings, left_out = clean_starters([f"{emoji} Help me sleep better", split])
+        assert kept == [f"{emoji} Help me sleep better"]
+        assert left_out == [(2, "credential")]
+        assert warnings == ["starter 2 looks like a credential and was left out"]
+
+    def test_a_line_past_the_limit_or_shaped_like_a_credential_names_no_characters(self):
+        """A line past the fourth goes whatever it holds, and a credential-shaped one is
+        named by its place and reason alone so nothing it held reaches a log: neither
+        names the characters taken out of it, as a line that is too long does not."""
+        raw = ["a", "b", "c", "d", "e\u200d", f"use key {SECRET}\u200d"]
+        _, _, left_out = clean_starters(raw)
+        assert left_out == [(5, "over_limit"), (6, "credential")]
 
     def test_the_cleaner_is_the_display_names_own_from_its_light_home(self):
         """The config load cleans starters, so the rule lives where a load can import it
@@ -217,6 +320,26 @@ class TestUpdateEndpoint:
         ]
 
     @pytest.mark.asyncio
+    async def test_a_save_keeps_a_newer_emoji_names_a_bidi_control_and_leaves_out_a_credential(
+        self, seeded_agent
+    ):
+        emoji = _unassigned_here()
+        split = f"use key {SECRET[:12]}{emoji}{SECRET[12:]}"
+        body = {"starters": [f"{emoji} Help me sleep better", "Plan\u202e my week", split]}
+        async with TestClient(TestServer(_crud_app())) as client:
+            result = await _put(client, seeded_agent, body)
+        # The disk read cleans them again, and keeps the emoji too.
+        assert KiroCrewConfig.load().agents[seeded_agent].starters == [
+            f"{emoji} Help me sleep better",
+            "Plan my week",
+        ]
+        assert result["starters_left_out"] == [
+            {"place": 2, "reason": "dropped_characters", "characters": ["U+202E"]},
+            {"place": 3, "reason": "credential"},
+        ]
+        assert SECRET[12:] not in json.dumps(result)
+
+    @pytest.mark.asyncio
     async def test_an_empty_list_clears_them_and_an_unrelated_save_keeps_them(self, seeded_agent):
         async with TestClient(TestServer(_crud_app())) as client:
             await _put(client, seeded_agent, {"starters": ["Keep me"]})
@@ -254,7 +377,8 @@ def _members_app(state) -> web.Application:
 
 @pytest.mark.asyncio
 async def test_roster_rows_carry_the_starters_minus_anything_it_would_mask(tmp_path):
-    guide = KiroCrewAgentConfig(kiro_agent="guide", starters=["Hello there"])
+    emoji = _unassigned_here()
+    guide = KiroCrewAgentConfig(kiro_agent="guide", starters=["Hello there", f"{emoji} Sleep"])
     # Stored by code, not the loader, so the roster's own guard is what leaves it out.
     guide.starters.append(f"use key {SECRET}")
     fake = SimpleNamespace(
@@ -269,6 +393,6 @@ async def test_roster_rows_carry_the_starters_minus_anything_it_would_mask(tmp_p
             assert resp.status == 200
             text = await resp.text()
     rows = {r["name"]: r for r in json.loads(text)["members"]}
-    assert rows["guide"]["starters"] == ["Hello there"]
+    assert rows["guide"]["starters"] == ["Hello there", f"{emoji} Sleep"]
     assert rows["plain"]["starters"] == []
     assert SECRET not in text
