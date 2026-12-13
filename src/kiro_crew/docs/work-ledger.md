@@ -196,7 +196,8 @@ from the conductor beyond it.
 With the Runtime Fabric feature preview on, many items go in one `@kirocrew-dashboard/work_dispatch` call with `items`: the title, acceptance
 and seed are templates whose `{{name}}` placeholders each item's values fill;
 `agent`, `model`, `reasoning_effort` and `skills` reach every item's session as a
-one-item dispatch hands them on. The gateway (`POST /api/work-ledger/dispatch`) creates every item and answers at
+one-item dispatch hands them on, and `guidance` (or the chat's default) is checked once
+for the whole call, so a refused one creates no item. The gateway (`POST /api/work-ledger/dispatch`) creates every item and answers at
 once, then opens, binds and seeds the sessions in the same order, one at a time.
 At most 1,000 items go in one call, each value at most 2,000 characters. Each
 item's rendered fields are sized from the template and the values before any is

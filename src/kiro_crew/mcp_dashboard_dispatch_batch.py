@@ -55,6 +55,7 @@ def run_work_dispatch_batch(args: dict[str, Any], ctx: ToolContext) -> str:
             "items",
             "folder",
             "backend",
+            "guidance",
         )
         if args.get(k) not in (None, "")
     }

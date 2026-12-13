@@ -703,6 +703,7 @@ async def _batch_record(
     *,
     dispatch: bool = False,
     attested_caller: str = "",
+    guidance: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """One conductor write as *key*, the record route's own checks and commit.
 
@@ -711,7 +712,8 @@ async def _batch_record(
     screen, the acting unit and the dirty-cache refusal, then
     :func:`_record_conductor_write`. A bind also passes the bind checks the route
     applies under ``HANDOFF_LOCK``; the session-ownership check is the one it skips,
-    because the batch opened that session itself as *key* a moment before.
+    because the batch opened that session itself as *key* a moment before. A create
+    records *guidance*, the record :func:`_dispatch_guidance` judged, as the route's does.
     """
     import json
 
@@ -720,6 +722,8 @@ async def _batch_record(
         cleaned = crew_log_emit.safe_work_fields(cleaned)
     except (ValidationError, crew_log_emit.WorkFieldError) as exc:
         return 400, {"error": str(exc), "code": work_ledger.CODE_INVALID_VALUE}
+    if guidance:
+        cleaned["guidance"] = guidance
     action = str(cleaned.get("action") or "")
     operation = "work_dispatch_batch"
     # The board's own unit when the conductor's session is not loaded (a restart's start pass).
@@ -937,6 +941,15 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
         template, specs = batch.plan(body)
     except batch.BatchError as exc:
         return _refuse_400(exc.code, str(exc))
+    # The one-item create's guidance check, once for the batch's one agent: a refusal
+    # creates nothing, and every item records the same guidance.
+    guided: dict[str, Any] = {}
+    extra = {"worker_agent": template["agent"], "worker_agent_kind": template.get("agent_kind")}
+    if "guidance" in body:
+        extra["guidance"] = body["guidance"]
+    grefusal = await _dispatch_guidance(request, key, extra, guided)
+    if grefusal is not None:
+        return grefusal
     created: dict[str, dict[str, Any]] = {}
     not_created: list[dict[str, Any]] = []
     # Each spec is stored under an id minted here BEFORE its item is created with that id,
@@ -960,6 +973,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
                 key,
                 {"action": "create", "title": spec["title"], "acceptance": spec["acceptance"]},
                 dispatch=True,
+                guidance=guided.get("guidance"),
             )
         finally:
             work_ledger.PRESET_ITEM_ID.reset(preset)
