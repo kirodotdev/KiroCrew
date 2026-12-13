@@ -237,16 +237,22 @@ def _save_held_run_records_locked(self: CronService) -> None:
 
 
 def _flush_held_run_records(self: CronService) -> None:
-    """Persist the held run records for :meth:`stop`. WORKER-THREAD ONLY.
+    """Persist held run records and deferred removals for :meth:`stop`. WORKER-THREAD ONLY.
 
+    The tick's locked work (:meth:`_tick_scan_locked`), which a cancelled timer skips.
     Best-effort: a store still contended or unwritable leaves them unsaved.
     """
+    drained: list[str] = []
     try:
         with self._file_lock():
             self._sync()
+            drained = self._drain_pending_removals_locked()
             self._save_held_run_records_locked()
     except (CronStoreBusy, OSError, CronStoreMigrationError) as exc:
         logger.warning("Cron: held run records not saved at stop: %s", exc)
+    # Post-lock, as the tick's audit is (see audit_one_shot_removal).
+    for jid in drained:
+        self.audit_one_shot_removal(jid, "cron_deferred_drain")
 
 
 def _merge_job_result(self: CronService, job: CronJob) -> None:
@@ -601,14 +607,16 @@ def _merge_terminal_state_locked(
             target.user_paused = True
         if terminal_record is not None:
             # A run claimed after the record owns the listed job's pause and count.
-            if (
-                not newer_pause
-                and not newer_run_owns(self._claims.get(job_id), target, terminal_record)
-                and not pause_changed_since_start(target, terminal_record.auto_paused_at_start)
+            if not newer_pause and not newer_run_owns(
+                self._claims.get(job_id), target, terminal_record
             ):
-                target.auto_paused = terminal_record.auto_paused
-                target.consecutive_failures = terminal_record.consecutive_failures
-                pause_at_stored_limit(target, terminal_record)
+                if not pause_changed_since_start(target, terminal_record.auto_paused_at_start):
+                    target.auto_paused = terminal_record.auto_paused
+                    target.consecutive_failures = terminal_record.consecutive_failures
+                    pause_at_stored_limit(target, terminal_record)
+                elif terminal_record.auto_paused_at_start is False:
+                    # The run's own pause, decided at its start limit: the stored limit decides it.
+                    pause_at_stored_limit(target, terminal_record)
                 if target.auto_paused and not target.user_paused:
                     target.enabled = False
         elif count_failure and not pause_changed_since_start(target, auto_paused_at_start):
