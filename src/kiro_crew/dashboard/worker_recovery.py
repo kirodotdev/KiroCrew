@@ -328,6 +328,7 @@ class _Recovery:
         if self.due.pop(name, None) is None and name not in self.signed_out and not held:
             return None
         self.signed_out.discard(name)
+        self._left_sign_in_wait(name)
         self.stop_turns[name] = getattr(slot, "_turns_started", 0)
         saved: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         task = asyncio.get_running_loop().create_task(
@@ -355,11 +356,24 @@ class _Recovery:
             _ring_turn_died(turn, note)  # type: ignore[arg-type]
         self._ensure_running()
 
+    def _left_sign_in_wait(self, name: str) -> None:
+        """*name* left the sign-in wait by a Stop, which says nothing of the sign-in: a
+        stopped canary tests nothing, and the sign-out ends with its last worker."""
+        if self.canary == name:
+            self.canary = ""
+        if not self.signed_out and not self.canary:
+            self.noticed_sign_out = False
+
+    def _canary_out(self) -> bool:
+        """Whether the canary's resume is still waiting to be sent, queued or running."""
+        slot = getattr(self.state, "_slots", {}).get(self.canary)
+        return self.canary in self.due or bool(slot and (slot.running or slot._queue))
+
     # -- the loop -----------------------------------------------------------------
 
     async def _run(self) -> None:
         next_poll = time.monotonic() + SIGN_IN_POLL_SECS
-        while self.due or self.holds or self.signed_out:
+        while self.due or self.holds or self.signed_out or self.canary:
             now = time.monotonic()
             for name, until in list(self.holds.items()):
                 if until <= now:
@@ -374,10 +388,12 @@ class _Recovery:
                 self.due[name] = picked = (math.inf, reason, detail)  # no second pick
                 await self._paced(self._send_due(name, picked))
                 await self._start_due_chats()
-            if self.signed_out and time.monotonic() >= next_poll:
+            if (self.signed_out or self.canary) and time.monotonic() >= next_poll:
                 next_poll = time.monotonic() + SIGN_IN_POLL_SECS
                 try:  # never escapes: a raise is logged, and the next poll tries again
-                    if self.canary and self.canary not in self.signed_out:
+                    if self.canary and self.canary not in self.signed_out and self._canary_out():
+                        pass  # its answer is not in yet: the next poll asks again
+                    elif self.canary and self.canary not in self.signed_out:
                         # The last canary's turn did not come back signed out: the
                         # sign-in is back, so every parked worker goes on.
                         self.canary = ""
@@ -394,7 +410,7 @@ class _Recovery:
                 except Exception:
                     logger.warning("worker recovery: the sign-in poll raised", exc_info=True)
             wakes = [w for w, _r, _d in self.due.values()] + list(self.holds.values())
-            if self.signed_out:
+            if self.signed_out or self.canary:
                 wakes.append(next_poll)
             if not wakes:
                 break
@@ -765,6 +781,8 @@ class _Recovery:
                 _ring_turn_died(turn, note)  # type: ignore[arg-type]
             return
         if not auto_resume_on() or reason == "stopped":  # the bell rings, and the item is told
+            if reason == "stopped":
+                self._left_sign_in_wait(slot.key)
             return await self._stopped(turn, note or "chat_stopped_error", found, reason, detail)
         if not _conductor_live(self.state, found[0]):
             await self._file_gone_conductor(turn.session_key, found[0], found[1], found[2])
