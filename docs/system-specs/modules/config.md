@@ -1994,6 +1994,9 @@ summary are byte-identical to one built without the Bot work.
   AFTER the named-store merge and takes the set of stores that merge created here
   (`_merge_named_stores` returns the stores it kept and added; the added ones are
   `stores_added`).
+  The archive's Bots are those its two vetted config files name together
+  (`portability_bots.archive_effective_config`, the loader's merge); when its overlay's
+  `agents` is not an object, each Bot of its `config.json` is skipped `config_rejected`.
   The reserved `default` agent (`agent_files.RESERVED_DEFAULT_MEMBER`, which
   `portability_bot_types` and `members_roster` import),
   like every name `is_reserved_bot_name` reserves, is never a Bot: it has no row and
