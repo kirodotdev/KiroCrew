@@ -147,6 +147,75 @@ def test_a_node_parent_outside_the_desktop_bundle_is_not_the_gateway(desktop: bo
     assert groups["desktop"] == []
 
 
+def _installed_apps(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, ...]:
+    bundles = (tmp_path / "system" / "Crew.app", tmp_path / "user" / "Crew.app")
+    monkeypatch.setattr(mb.service_macos, "APP_BUNDLES", bundles)
+    return bundles
+
+
+@pytest.mark.parametrize("index", [0, 1])
+def test_the_installed_app_launching_a_toolbox_gateway_as_node_is_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, index: int
+) -> None:
+    app = str(_installed_apps(monkeypatch, tmp_path)[index] / "Contents" / "MacOS" / "Crew")
+    toolbox = "/Users/me/.toolbox/bin/kirocrew"
+    children = {1: [90], 90: [100], 100: [200, 500]}
+    exes = {**_EXES, 90: app, 100: toolbox}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=None,
+        argv=lambda pid: [app, "-e", "shim", toolbox] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == [90, 100]
+    assert groups["gateway_helpers"] == [500]
+    assert groups["desktop"] == []
+
+
+@pytest.mark.parametrize("inside", ["Contents/Frameworks/Crew Helper", "Contents/MacOSX/Crew"])
+def test_a_dash_e_parent_beside_the_installed_app_executables_is_not_the_gateway(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inside: str
+) -> None:
+    app = str(_installed_apps(monkeypatch, tmp_path)[0] / inside)
+    children = {1: [90], 90: [100], 100: [200]}
+    exes = {**_EXES, 90: app}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=None,
+        argv=lambda pid: [app, "-e", "shim"] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == [100]
+
+
+def test_the_installed_app_without_dash_e_is_not_a_toolbox_gateway_launcher(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    app = str(_installed_apps(monkeypatch, tmp_path)[0] / "Contents" / "MacOS" / "Crew")
+    children = {1: [90], 90: [100], 100: [200]}
+    exes = {**_EXES, 90: app}
+
+    groups = mb.attribute(
+        _roots(),
+        children,
+        gateway_pid=100,
+        executable=exes.get,
+        desktop=None,
+        argv=lambda pid: [app] if pid == 90 else None,
+    )
+
+    assert groups["gateway"] == [100]
+    assert 90 not in {pid for pids in groups.values() for pid in pids}
+
+
 def test_a_dash_e_after_the_first_argument_leaves_the_parent_as_the_desktop() -> None:
     groups = mb.attribute(
         mb.Roots(),
