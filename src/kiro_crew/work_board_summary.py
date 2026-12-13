@@ -148,10 +148,12 @@ def build(
     limit: int = DEFAULT_PAGE,
     after: str | None = None,
     created_total: int | None = None,
+    board_total: int | None = None,
 ) -> dict[str, Any]:
-    """The summary document for *rows* (every item, with its flags).
+    """The summary document for *rows* (the items the read shows, with their flags).
 
-    ``counts`` covers the whole board. ``needs_you`` is one page of the open rows that
+    ``counts`` and the open split cover *rows*. ``on_board`` and ``not_on_board`` cover
+    the whole board, *board_total* items when the read was filtered. ``needs_you`` is one page of the open rows that
     need the conductor, ordered by their first reason and then by item id;
     ``next_after`` is the cursor for the next page, ``None`` on the last one. A cursor
     names a place in that order, so an item that changed reason between two pages may
@@ -215,7 +217,7 @@ def build(
     # Every open item is working (a worker holds the next move) or listed: the split is
     # exhaustive by construction, so the board balances when no created item is missing.
     reconcile: dict[str, Any] = {
-        "on_board": len(rows),
+        "on_board": len(rows) if board_total is None else board_total,
         "closed": closed,
         "open": states.get("open", 0),
         "open_working": working,
@@ -229,7 +231,7 @@ def build(
     if created_total is not None:
         # Items the ledger counted at create but does not hold (a purge, a torn file).
         reconcile["created_total"] = created_total
-        reconcile["not_on_board"] = max(0, created_total - len(rows))
+        reconcile["not_on_board"] = max(0, created_total - reconcile["on_board"])
     reconcile["balanced"] = reconcile.get("not_on_board", 0) == 0
     return {
         "summary": True,

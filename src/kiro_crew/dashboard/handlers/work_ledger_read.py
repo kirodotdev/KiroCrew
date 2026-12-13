@@ -251,6 +251,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             limit=int(options.get("limit", work_board_summary.DEFAULT_PAGE)),
             after=options.get("after"),
             created_total=record.created_total,
+            board_total=len(items),  # a filter hides items; it does not lose them
         )
         return web.json_response({"conductor": conductor, **page})
     payload: dict[str, Any] = {"conductor": conductor, "items": rows}
