@@ -501,7 +501,11 @@ person's message still runs first.
   to 200 characters.
 - `move` puts one of YOUR entries at `position`. It can always move later. It can
   move earlier only past your own entries, so it never jumps ahead of a person's
-  message or another session's (`move_blocked`).
+  message or another session's (`move_blocked`). Messages that went back on the
+  queue together after a sign-out stay together, as on the queue card: an entry
+  moved among them lands after them, one of them moved earlier takes the rest
+  along, one moved later stays with them, and the reply names the position the
+  entry landed at. Once a Run now has split them, each part moves on its own.
 - A `move` behaves exactly like the queue card's own drag. It changes the queue in memory, tells open tabs, and is saved by the next
   periodic flush. A gateway restart before that flush can bring the old queue
   order back, just as it can after a person drags a card.

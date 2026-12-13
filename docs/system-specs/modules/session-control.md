@@ -106,7 +106,13 @@ the way the Stop button does, creating opens an empty session, and sending
 delivers a message that the target runs as its next turn. `session_queue` adds
 no new content to the target: its `move` arm reorders an entry already in the
 target's queue, and the queued transcript row that mirrors it, and only for
-entries the caller itself queued. It has no `cancel`, because a queued send to a
+entries the caller itself queued, keeping a put-back group whole as the card's
+reorder does (`session_control_queue._keep_put_back_runs`: an entry lands after a
+group it would split, one of a group moved earlier takes the group along and one
+moved later stays with it, and the reply's `position` is where the entry landed).
+A group a Run now split stays as its parts, because joining them could carry an
+entry past one the `move_blocked` gate never checked.
+It has no `cancel`, because a queued send to a
 ledger-bound worker can already be the recorded hand-back. `move` takes the queue
 card's own path (`PUT .../queue/order`): the change
 lands in memory, the same tab frame is broadcast, and the periodic flush saves

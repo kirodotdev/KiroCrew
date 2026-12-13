@@ -1595,13 +1595,13 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "how you see where it sits and reorder your entries by priority. A correction to "
         "an earlier message should stay AFTER it, so the target reads it last. "
         "action=list returns the first 50 queued entries in run order (the "
-        "rest are counted in `omitted`, not listed), each with its id, its position (0 "
+        "rest are counted in `omitted`), each with its id, its position (0 "
         "runs next), a redacted excerpt and whether YOU queued it. action=move puts one "
-        "entry at `position`; it applies ONLY to entries you queued with session_send: "
+        "entry at `position` (messages a sign-out put back stay together); it applies "
+        "ONLY to entries you queued with session_send: "
         "a person's queued message, or another session's, is never movable here. A "
         "move to an earlier position may pass only your own entries; a move later is "
-        "always allowed. Entries queued before a gateway restart lose their sender "
-        "stamp and list as not yours.",
+        "always allowed. Entries queued before a gateway restart list as not yours.",
         "schema": {
             "type": "object",
             "properties": {
@@ -1623,7 +1623,7 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                     "type": "integer",
                     "description": (
                         "move only: the 0-based position to put the entry at (0 runs next). "
-                        "A position past the end moves it to the back."
+                        "Past the end moves it to the back."
                     ),
                 },
             },

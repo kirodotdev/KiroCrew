@@ -12,7 +12,7 @@ Pinned here:
 * a move EARLIER may pass only the caller's own entries;
 * there is no ``cancel``: a queued send can already be a recorded hand-back;
 * a move takes the queue card's path: it broadcasts the card's frame,
-  never suspends, and runs no save of its own;
+  never suspends, runs no save of its own, and keeps a put-back group whole;
 * the route is a strict internal-secret path and the tool posts the verified key.
 """
 
@@ -29,8 +29,10 @@ from session_control_helpers import _busy, _steerable
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_control_queue as scq
 from kiro_crew.dashboard import session_managers
-from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.chat_utils import _dequeue_next_message, slot_history_key
 from kiro_crew.dashboard.handlers import session_control as handlers_sc
+from kiro_crew.dashboard.responsive_chat import SHARED_ROW_KEY, remember_row, reusable_row
+from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.mcp_dashboard import TABLE, _render_session_queue
 from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
 from kiro_crew.mcp_tools.table import Caller, ToolContext
@@ -603,6 +605,160 @@ def test_a_cron_twin_row_names_one_id_in_both_spellings(tmp_path):
     assert row["meta"]["queueId"] == qid
     assert _queued_row_id(row) == qid
     assert _remove_queued_by_id(slot.messages, qid)
+
+
+def _put_back(target, *ids: str, key: str = "g1") -> dict:
+    """Make *ids* one put-back group under one row, as a signed-out merged turn puts
+    the entries it consumed back on the queue (``recovery._put_back_person_input``)."""
+    group = [item for item in target._queue if item["id"] in ids]
+    merged = "\n\n".join(item["content"] for item in group)
+    row = target.append("user", f"[{len(group)} queued messages merged]\n\n{merged}", "msg msg-u")
+    for item in group:
+        item[PUT_BACK_KEY] = key
+        remember_row(target, item, row)
+        item[SHARED_ROW_KEY] = len(group)
+    return row
+
+
+def test_a_move_later_lands_after_a_put_back_group_it_would_split(tmp_path, frames, monkeypatch):
+    """A put-back group drains as one turn under its one row only while it is whole,
+    so a move keeps it whole as the card's reorder does
+    (``test_queue_reorder.test_a_neighbours_move_cannot_split_a_put_back_group``)
+    and answers where the entry landed."""
+    state, caller, _peer_slot, target = _setup(tmp_path, frames)
+    mine = _mine(state, target, "rerun the snapshot tests")
+    one = _person(target, "one")
+    two = _person(target, "two")
+    row = _put_back(target, one, two)
+    audits: list[dict] = []
+    monkeypatch.setattr(sc, "_audit", lambda **kw: audits.append(kw["detail"]))
+    out = _call(state, caller, action="move", entry=mine, position=1)
+    assert _ids(target) == [one, two, mine], [item["content"] for item in target._queue]
+    assert (out["moved"], out["position"], audits[-1]["to"]) == (mine, 2, 2)
+    assert [e["id"] for e in out["entries"]] == [one, two, mine]
+    assert ("queue_reorder", {"slot": "chat-2", "order": [one, two, mine]}) in frames[0]
+    # The person's two messages still run as the one turn they were, under their row.
+    text, consumed = _dequeue_next_message(target, merge_enabled=False)
+    assert [item["id"] for item in consumed] == [one, two]
+    assert reusable_row(target, consumed, text) is row
+
+
+def test_a_move_of_one_entry_of_its_own_put_back_group_keeps_the_group(tmp_path, frames):
+    """Two of the caller's own sends that one merged turn consumed went back as one group."""
+    state, caller, _peer_slot, target = _setup(tmp_path, frames)
+    first = _mine(state, target, "first")
+    second = _mine(state, target, "second")
+    later = _person(target, "a person's later message")
+    _put_back(target, first, second)
+    out = _call(state, caller, action="move", entry=first, position=2)
+    assert _ids(target) == [first, second, later], [item["content"] for item in target._queue]
+    assert (out["moved"], out["position"]) == (first, 0)
+    assert frames[0] == []
+
+
+def test_a_move_earlier_of_one_entry_of_a_put_back_group_takes_the_group(tmp_path, frames):
+    state, caller, _peer_slot, target = _setup(tmp_path, frames)
+    other = _mine(state, target, "another of yours")
+    first = _mine(state, target, "first")
+    second = _mine(state, target, "second")
+    _put_back(target, first, second)
+    out = _call(state, caller, action="move", entry=second, position=0)
+    assert _ids(target) == [first, second, other], [item["content"] for item in target._queue]
+    assert out["position"] == 1
+    assert ("queue_reorder", {"slot": "chat-2", "order": [first, second, other]}) in frames[0]
+
+
+@pytest.mark.parametrize(
+    ("queue", "entry", "position"),
+    [
+        # Joined, the moved entry would run before the person's message on a move later,
+        (("yours, grouped", "person", "yours, grouped", "person"), 2, 3),
+        # be pulled on past it on a move earlier that passes only the caller's entry,
+        (("yours, grouped", "person", "yours", "yours, grouped"), 3, 2),
+        # or take its group's other entry past it;
+        (("yours", "yours, grouped", "person", "yours, grouped"), 1, 0),
+        # and joining a split group the move does not touch would pass it too.
+        (("yours", "yours, grouped", "person", "yours, grouped"), 0, 3),
+    ],
+    ids=["moved-later", "moved-earlier", "carries-its-group", "another-group"],
+)
+def test_a_group_split_before_the_move_never_passes_a_person(tmp_path, queue, entry, position):
+    """A Run now promotes one card of a put-back group and can leave the rest split
+    around a person's message. Joining them would pass an entry the gate never checked,
+    so each part moves as an entry of its own, as on main."""
+    state, caller, _peer_slot, target = _setup(tmp_path)
+    ids = [
+        _person(target, f"message {n}") if who == "person" else _mine(state, target, f"entry {n}")
+        for n, who in enumerate(queue)
+    ]
+    _put_back(target, *(i for i, who in zip(ids, queue) if who.endswith("grouped")))
+    plain = [i for i in ids if i != ids[entry]]
+    plain.insert(position, ids[entry])
+    out = _call(state, caller, action="move", entry=ids[entry], position=position)
+    assert _ids(target) == plain, [item["content"] for item in target._queue]
+    assert out["position"] == position
+
+
+@pytest.mark.parametrize(
+    ("entry", "position", "order"),
+    [
+        # Moved into the middle of a group of three, it lands after the group.
+        ("mine", 2, ["one", "two", "three", "mine"]),
+        # One of the group moved past the end is clamped there and stays with it.
+        ("two", 99, ["mine", "one", "two", "three"]),
+    ],
+)
+def test_a_group_of_three_stays_whole(tmp_path, entry, position, order):
+    state, caller, _peer_slot, target = _setup(tmp_path)
+    ids = {"mine": _mine(state, target, "mine")}
+    ids.update((text, _mine(state, target, text)) for text in ("one", "two", "three"))
+    _put_back(target, ids["one"], ids["two"], ids["three"])
+    out = _call(state, caller, action="move", entry=ids[entry], position=position)
+    assert _ids(target) == [ids[text] for text in order], [i["content"] for i in target._queue]
+    assert out["position"] == order.index(entry)
+
+
+def test_a_split_group_elsewhere_still_lets_the_move_keep_a_whole_group(tmp_path):
+    state, caller, _peer_slot, target = _setup(tmp_path)
+    mine = _mine(state, target, "mine")
+    one = _person(target, "one")
+    two = _person(target, "two")
+    first = _mine(state, target, "first")
+    person = _person(target, "the person's message")
+    second = _mine(state, target, "second")
+    _put_back(target, one, two)
+    # A Run now left this second group split around the person's message.
+    _put_back(target, first, second, key="g2")
+    out = _call(state, caller, action="move", entry=mine, position=1)
+    assert _ids(target) == [one, two, mine, first, person, second]
+    assert out["position"] == 2
+
+
+def test_a_split_group_elsewhere_still_keeps_a_whole_group_on_a_move_earlier(tmp_path):
+    state, caller, _peer_slot, target = _setup(tmp_path)
+    first = _mine(state, target, "first")
+    person = _person(target, "the person's message")
+    second = _mine(state, target, "second")
+    one = _mine(state, target, "one")
+    two = _mine(state, target, "two")
+    mine = _mine(state, target, "mine")
+    _put_back(target, first, second, key="g2")
+    _put_back(target, one, two)
+    out = _call(state, caller, action="move", entry=mine, position=4)
+    assert _ids(target) == [first, person, second, one, two, mine]
+    assert out["position"] == 5
+
+
+def test_a_one_entry_put_back_is_passed_like_any_entry(tmp_path):
+    """With merging off a signed-out turn puts back one entry, and a move passes it."""
+    state, caller, _peer_slot, target = _setup(tmp_path)
+    mine = _mine(state, target, "mine")
+    back = _person(target, "put back")
+    later = _person(target, "later")
+    _put_back(target, back)
+    out = _call(state, caller, action="move", entry=mine, position=1)
+    assert _ids(target) == [back, mine, later]
+    assert out["position"] == 1
 
 
 def test_an_unknown_action_is_refused(tmp_path):
