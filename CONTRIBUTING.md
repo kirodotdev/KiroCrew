@@ -93,6 +93,13 @@ cd KiroCrew
 git remote add upstream https://github.com/kirodotdev/KiroCrew.git
 ```
 
+`--filter=blob:none` makes a blobless clone: it downloads about 140 MiB instead
+of the full ~7 GiB history, keeps every commit, and fetches an old file version
+only when a command needs it. Two tools fail on such a checkout, because neither
+fetches a missing file on demand: `kirocrew update` (update the clone with
+`git pull` instead) and Dev Fleet's release worktree. If you need either, clone
+without the flag.
+
 ## Development Skills (agents and humans)
 
 The contributor workflow is codified as agent-loadable skills in
@@ -126,12 +133,14 @@ listed there only when you intentionally need one surface.
 
 ## Dev Mode (Isolated Data Directory)
 
+Run a dev gateway alongside production without data or port conflicts.
+`./dev-fullstack.sh` starts the dev backend, the Vite dev server, and a dashboard
+token in one terminal; `./dev-backend.sh` starts the dev backend alone from live
+source.
+
 | Env var | Purpose | Default |
 |---------|---------|---------|
 | `KIROCREW_ALLOWED_LOOPBACK_PORTS` | Extra loopback ports trusted as browser origins (comma-separated), e.g. `3000` for the Vite dev server. Every page served on a listed port can act as you in the dashboard | none |
-
-If you don't need to run production and dev side by side, omit `KIROCREW_PORT` —
-just stop your production gateway first.
 
 ### Full-Stack Dev Setup (Backend + Frontend Hot-Reload)
 
@@ -153,8 +162,6 @@ commands from this guide; these details are coupled to the current workflows.
 Release changes land through normal pull requests—never push directly to
 `main` or a release branch. The release PR updates `CHANGELOG.md` according to
 the [changelog format](docs/build/changelog.md).
-
-## Project Structure
 
 ## Code Style
 
@@ -181,6 +188,13 @@ index, no changelog narration, run `./scripts/docs-lint.sh` — plus the
 - **Lessons** — self-learned from corrections and stored in the memory store (`lessons.jsonl` is a legacy fallback); see [Memory & Learning](src/kiro_crew/docs/memory-and-learning.md#lessons)
 
 ## Tests
+
+Use targeted tests while iterating, then run the change-scoped local test gate
+before a commit:
+
+```bash
+python3 scripts/local-gate.py
+```
 
 Test
 structure, isolation, worker limits, frontend commands, and platform traps are
@@ -247,6 +261,13 @@ a local `git merge main` or a rebase all work.
    git fetch upstream main
    git worktree add ../kirocrew-wt-my-feature -b feat/my-feature upstream/main
    ```
+3. **Start from an issue.** Every PR must name an issue of this repository
+   that has been given a tier, on a line of its own in the description: `Closes #N`
+   closes the issue when the PR merges; `Part of #N` leaves it open for the
+   rest of the work. The `Issue Gate` check enforces it once the Captain's
+   triage scan is running (it is paused until then). No issue yet? Open one
+   and let it be tiered first -- see
+   [Reporting Bugs and Requesting Features](#reporting-bugs-and-requesting-features).
 4. **Reproduce it on a real machine first.** Show the bug on `main`, on a real
    machine, with one command, before you write the fix; a bug nobody can reproduce
    is not confirmed yet. After the PR opens, run the same command on your branch on
