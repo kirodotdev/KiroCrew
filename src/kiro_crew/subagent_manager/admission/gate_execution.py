@@ -135,11 +135,15 @@ def lean_price(self: _GateMixin, parent_session_key: str, dedicated_gb: float) -
     On a KAS parent, one more session on a live engine
     (``agent_budget.shared_session_price_gb``, the budget's own figure); elsewhere the
     spawn gate's shared price of the *dedicated_gb* projection (``_shared_start_price_gb``,
-    read off the ``subagent`` facade so a patch there reaches it).
+    read off the ``subagent`` facade so a patch there reaches it). With the runtime
+    fabric off, always the latter: main's price.
     """
     from kiro_crew.agent_budget import shared_session_price_gb
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.subagent import _shared_start_price_gb
 
+    if not runtime_fabric_on():
+        return _shared_start_price_gb(dedicated_gb)
     host = self._manager._get_parent_runtime(parent_session_key)
     return shared_session_price_gb(host) or _shared_start_price_gb(dedicated_gb)
 

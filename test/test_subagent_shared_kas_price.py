@@ -4,7 +4,8 @@ The spawn gate priced a start that shares its parent's runtime at the dedicated
 projection less the kiro-cli process it skips (about 0.65 GiB unlearned), while one
 more session on a live KAS engine costs the agent budget's measured figure. On a
 host with 16 GiB or less that bar never cleared and shared sub-agents starved
-(a test host), and the two gates counted the same session two ways.
+(a test host), and the two gates counted the same session two ways. With the runtime
+fabric off the gate keeps main's price.
 """
 
 from __future__ import annotations
@@ -31,6 +32,29 @@ def test_a_shared_start_on_a_kas_parent_costs_one_session():
     assert shared_session_price_gb(None) is None
 
 
+def _gate_on(host: object) -> SimpleNamespace:
+    return SimpleNamespace(_manager=SimpleNamespace(_get_parent_runtime=lambda _key: host))
+
+
+def test_with_the_fabric_off_a_shared_start_on_a_kas_parent_keeps_mains_price():
+    from kiro_crew.subagent_manager.admission.gate_execution import lean_price
+
+    kas = SimpleNamespace(acp_backend="kas")
+    assert lean_price(_gate_on(kas), "p", 2.0) == subagent_mod._shared_start_price_gb(2.0)
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_with_the_fabric_on_a_shared_start_on_a_kas_parent_costs_one_session():
+    from kiro_crew.subagent_manager.admission.gate_execution import lean_price
+
+    kas = SimpleNamespace(acp_backend="kas")
+    assert lean_price(_gate_on(kas), "p", 2.0) == pytest.approx(SESSION_COST_MB / 1024)
+    kiro = SimpleNamespace(acp_backend="kiro")
+    assert lean_price(_gate_on(kiro), "p", 2.0) == subagent_mod._shared_start_price_gb(2.0)
+
+
+#: The runtime fabric's price (``conftest_limits_on``); with it off the gate keeps main's.
+@pytest.mark.usefixtures("runtime_fabric_on")
 class TestSharedKasStartClearsTheFloor(_TestSpawnAdmissionGateHarness):
     @pytest.mark.parametrize("backend,admitted", [("kas", True), ("kiro", False)])
     def test_a_shared_start_clears_a_floor_a_dedicated_price_would_not(

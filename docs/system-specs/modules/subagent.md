@@ -285,7 +285,7 @@ so) and re-exported by `kiro_crew.subagent`, which stays the place to read and p
 | `_UNLEARNED_DEDICATED_START_GB` | 1.0 | Dedicated start price for a cost bucket with no learned settled figure yet: the default `kirocrew` agent's measured first-session tree (kiro-cli 2.26.1, USS, its MCP roster included), rounded up. See *Memory guard* |
 | `_SETTLED_PROJECTION_CEILING_GB` | 2.0 | The most a learned settled figure may raise a dedicated start's price |
 | `_SETTLE_AFTER_SECS` | 120 | A row whose own session answered this long ago counts as settled where no sweep can measure it (macOS) |
-| `_SHARED_START_SAVING_GB` | 0.35 | What a start that shares its parent's runtime does not launch (the kiro-cli process and its first-session warm-up, measured); a shared start is priced at the dedicated projection less this, never below `_SHARED_START_MIN_GB` (0.05). On a KAS parent it is priced at one more session on a live engine instead, `agent_budget.SESSION_COST_MB`, the agent budget's own figure. See *Memory guard* |
+| `_SHARED_START_SAVING_GB` | 0.35 | What a start that shares its parent's runtime does not launch (the kiro-cli process and its first-session warm-up, measured); a shared start is priced at the dedicated projection less this, never below `_SHARED_START_MIN_GB` (0.05). On a KAS parent, with the runtime fabric on, it is priced at one more session on a live engine instead, `agent_budget.SESSION_COST_MB`, the agent budget's own figure; with it off, main's price. See *Memory guard* |
 | `_RSS_SAMPLES_TO_SETTLE` | 2 | Sweeps before a dedicated worker counts as settled and owes nothing (on macOS settled dedicated runtimes and shared sessions keep owing their own prices; see *What each outstanding start owes*) |
 | `_DEDICATED_TOPUP_WAIT_SECS` | 60 | Longest a start admitted at the shared price waits for the floor before launching a dedicated process anyway (polls every `_DEDICATED_TOPUP_POLL_SECS`, 2 s) |
 | `_ON_DONE_TIMEOUT` | 1200 | Outer cap (`subagent._ON_DONE_TIMEOUT`): max total seconds for semaphore wait + injection (20 minutes), enforced by `asyncio.wait_for` around `_on_done` in `subagent_manager/terminal.py`. Inside it, a channel or no-tab parent gets up to `_MAX_INJECT_ATTEMPTS` (2, `slack/gateway_runtime/subagent_injection.py`) injection attempts, the second only after a timeout, before the failure is queued. On expiry the parent session is reset unless a turn holds its lease (`sessions.turn_holder`): the cancelled route has released its own claim by then, so a turn still holding it is the parent's own, which keeps running. A permit that release handed to a queued delivery names no holder until that delivery runs, so the reset still clears the stuck provider for it |
@@ -689,7 +689,8 @@ so every later admission charges a row at the price it was admitted at:
   starts a fresh copy of every declared server for each session, shared or not.
   So it is priced at the dedicated projection less `_SHARED_START_SAVING_GB`, the
   process it skips, never below `_SHARED_START_MIN_GB`
-  (`_shared_start_price_gb`), and flagged `_start_priced_shared`. On a KAS parent
+  (`_shared_start_price_gb`), and flagged `_start_priced_shared`. With the runtime
+  fabric on, on a KAS parent
   (`_get_parent_runtime`'s `acp_backend`) it is one more session on a live engine,
   `agent_budget.SESSION_COST_MB`: the engine is paid for and dedupes what it may, and
   the dedicated-minus-saving price deferred every shared start at 16 GiB or less. Whether it will
