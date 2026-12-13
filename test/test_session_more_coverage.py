@@ -987,6 +987,130 @@ class TestOpenTaskSession:
         mgr.release(key)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "agent", "model", "effort", "bad_option"),
+    [
+        ("bot-pin", "dev-bot", "gpt-6.2-sol", "xhigh", ""),
+        ("crew-defaults", None, "gpt-6.3-astra", "low", ""),
+        ("effort-only", "dev-bot", "gpt-6.3-astra", "xhigh", ""),
+        ("unsupported-effort", "dev-bot", "gpt-6.2-sol", "", ""),
+        ("missing-effort-option", "dev-bot", "gpt-6.2-sol", "", ""),
+        ("no-pins", None, "", "", ""),
+        ("refused-model", "dev-bot", "gpt-6.2-sol", "xhigh", "model"),
+        ("model-transport", "dev-bot", "gpt-6.2-sol", "xhigh", "model"),
+        ("refresh-model", "dev-bot", "gpt-6.2-sol", "xhigh", ""),
+        ("refused-effort", "dev-bot", "gpt-6.2-sol", "xhigh", "reasoning_effort"),
+        ("effort-readback", "dev-bot", "gpt-6.2-sol", "xhigh", "reasoning_effort"),
+    ],
+)
+async def test_taskrunner_codex_applies_model_and_effort_before_returning(
+    cfg, mgr, monkeypatch, case, agent, model, effort, bad_option
+):
+    from kiro_crew.acp.client import AcpError, AcpProcessDied
+    from kiro_crew.acp.session_handle import AcpSessionHandle, WatchdogSettings
+    from kiro_crew.config.loader import KiroCrewAgentConfig
+    from kiro_crew.session_capabilities import CapabilityPreparation
+
+    cfg.agent.acp_backend = "codex"
+    auto_model = case in ("effort-only", "no-pins")
+    cfg.agent.model = "auto" if auto_model else "gpt-6.3-astra"
+    cfg.agent.reasoning_effort = "" if auto_model else "low"
+    cfg.agents["dev-bot"] = KiroCrewAgentConfig(
+        model="auto" if auto_model else "gpt-6.2-sol",
+        reasoning_effort="max" if case == "unsupported-effort" else "xhigh",
+    )
+    key = "taskrunner:run7:task1"
+    runtime = MagicMock(acp_backend="codex")
+    handle = AcpSessionHandle(
+        session_id="sid-step",
+        queue=asyncio.Queue(),
+        runtime=runtime,
+        watchdog=WatchdogSettings(),
+    )
+    options = [
+        {
+            "id": "model",
+            "type": "select",
+            "currentValue": "gpt-6.3-astra",
+            "options": [{"value": "gpt-6.3-astra"}, {"value": "gpt-6.2-sol"}],
+        },
+        {
+            "id": "reasoning_effort",
+            "type": "select",
+            "currentValue": "medium",
+            "options": [{"value": level} for level in ("low", "medium", "xhigh")],
+        },
+    ]
+    if case == "missing-effort-option":
+        options.pop()
+    if case == "refresh-model":
+        target = options[0]["options"].pop()
+
+        async def refresh_models(*, force):
+            assert force is True
+            options[0]["options"].append(target)
+            handle.store_session_config({"configOptions": options})
+            return handle.available_models
+
+        monkeypatch.setattr(handle, "refresh_available_models", refresh_models)
+    handle.store_session_config({"configOptions": options})
+    writes = []
+
+    async def set_config_option(option, value):
+        assert key not in mgr._sessions
+        selected = next(record for record in options if record["id"] == option)
+        assert value in [candidate["value"] for candidate in selected["options"]]
+        if option == bad_option:
+            if case == "model-transport":
+                raise AcpProcessDied("Codex disconnected")
+            if case != "effort-readback":
+                raise AcpError("Invalid params", code=-32602)
+            # A successful reply can still show the previous setting.
+            return
+        selected["currentValue"] = value
+        writes.append((option, value))
+
+    monkeypatch.setattr(handle, "set_config_option", set_config_option)
+    monkeypatch.setattr(
+        "kiro_crew.session_capabilities.prepare_runtime",
+        lambda agent, *_: CapabilityPreparation(agent or ""),
+    )
+    provider = _provider()
+    monkeypatch.setattr(
+        "kiro_crew.session._load_acp_session_provider_type",
+        lambda: lambda *args, **kwargs: provider,
+    )
+    runtime.create_session = AsyncMock(return_value=handle)
+    mgr._get_or_bootstrap_run_runtime = AsyncMock(return_value=runtime)
+    mgr._bg_backend_supports_runtime = lambda: True
+
+    if bad_option:
+        error = (
+            pytest.raises(AcpProcessDied, match="Codex disconnected")
+            if case == "model-transport"
+            else pytest.raises(ValueError, match="could not apply the Task Runner")
+        )
+        with error:
+            await mgr.open_task_session("taskrunner:run7:runtime", key, agent=agent)
+        assert key not in mgr._sessions
+        provider.shutdown.assert_awaited_once()
+        return
+
+    _, is_new, _ = await mgr.open_task_session("taskrunner:run7:runtime", key, agent=agent)
+    try:
+        assert is_new
+        expected = [] if auto_model else [("model", model)]
+        if effort:
+            expected.append(("reasoning_effort", effort))
+        assert writes == expected
+        assert options[0]["currentValue"] == (model or "gpt-6.3-astra")
+        if len(options) > 1:
+            assert options[1]["currentValue"] == (effort or "medium")
+    finally:
+        mgr.release(key)
+
+
 class TestTaskStepCliDefaultModel:
     """A run's step session on a KAS runtime starts on kiro-cli's
     ``chat.defaultModel`` when nothing pins a model."""
