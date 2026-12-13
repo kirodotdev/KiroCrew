@@ -744,7 +744,13 @@ conflicts there still fails the pass.
 The other metadata entry points (`set_semantic`, `write_episodic`) keep the
 strict `normalize_metadata`, which refuses an unknown field and names it.
 Verified corrections compare their pre-extraction record revision in that
-transaction. Embeddings are deferred for
+transaction, and a revision that moved fails the span, so the retry extracts again
+from current memory. The exception is a live row that already holds the
+correction's value from this session's consolidation: one pass of a session runs
+at a time, under its lease, so only an earlier item of the same span wrote it.
+That copy is skipped whole ("Memory already holds this value"), so the earlier
+item's value and metadata stand and a correction the extraction names twice lands
+once. Embeddings are deferred for
 maintenance and cannot hold the write lock during provider inference. Before a
 retry calls a provider, a committed receipt recovers a lost transcript progress
 acknowledgement and leaves later appended messages pending.
@@ -5305,11 +5311,16 @@ a live keyless row has its exact text. A fact's text is its value, so two facts 
 different keys and the same value are both kept. An added
 row is copied as it was: every `memory_items` column the live table has (id, text,
 value, source, `created_at`, `updated_at`, the carve facets), its
-`memory_record_meta` row, its revisions (appended under new ids) and its
-`memory_fts` row. A source vector is kept only when both databases record the same
+`memory_record_meta` row, its life id (`memory_record_incarnation`, so a chat's pin on
+it still matches), its span position (`memory_record_positions`, which `memory_recall`
+`open` reads), its revisions (appended under new ids) and its `memory_fts` row. The
+position goes through the consolidation's own write (`record_in_transaction`), so a
+live store that refuses it still takes the row, which opens to "no position". A
+source vector is kept only when both databases record the same
 `embedding_space_sig` and `embedding_rebuild_generation`; otherwise the row lands with
 no vector and is queued for the repair sweep. A row that would break the
-active-fact identity index is skipped and named. The merge runs on the live store's
+active-fact identity index, or whose id already has a life id in the live store, is
+skipped and named. The merge runs on the live store's
 own connection under `_db_lock` in one `BEGIN IMMEDIATE` transaction, so a concurrent
 writer waits on SQLite's busy timeout instead of being overwritten. Without `--apply`
 it is a dry run that takes the same path and rolls back.
@@ -7086,7 +7097,8 @@ where it is off is not told to pin anything.
   (`secrets.token_hex(8)`, through `_new_life_id`) to `memory_record_incarnation`
   whenever a record becomes active from any other status (new, or saved again after a
   delete); an ordinary edit keeps it, an undelete (`operation="restore"`) keeps the id
-  the record had, and a backup carries the table. A record from before life ids gets
+  the record had, a backup carries the table, and `restore --merge-from` copies the id
+  of each row it adds. A record from before life ids gets
   one when a person pins it (`assign_life`, in the pin write). An empty id never
   matches. A member database made before the table gets it when it is opened for
   writes; a store that still lacks it refuses pins (`no_identity`). A pin stores the

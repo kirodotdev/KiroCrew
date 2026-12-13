@@ -142,6 +142,18 @@ def _write_semantic(
             current = record_meta.get_record_metadata(self.db, f"key:{key}")
             if expected_revision is not None and expected_revision != current.get("revision", 0):
                 if _consolidation:
+                    if (
+                        existing is not None
+                        and not existing["is_deleted"]
+                        and existing["source"] == source
+                        and _semantic._json_value_equal(existing["value_json"], value_json)
+                    ):
+                        # The row holds this value from this session's consolidation, and
+                        # one pass of a session runs at a time (its lease), so an earlier
+                        # item of this span wrote it. This copy is skipped whole, that
+                        # item's value and metadata standing, rather than failing the
+                        # span. Any other change since the snapshot fails it.
+                        return "Memory already holds this value"
                     raise ValueError("Memory changed since extraction")
                 self.db.rollback()
                 return "Memory changed since it was read; reload before correcting"
