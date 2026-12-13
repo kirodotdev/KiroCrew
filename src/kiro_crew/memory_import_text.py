@@ -94,12 +94,16 @@ def _held_facts(rows: list[Any]) -> set[str]:
     return held
 
 
+def _known_keys(rows: list[Any]) -> set[str]:
+    """The keys of semantic *rows*, plus the key each row's text would be imported under."""
+    return {str(row["key"]) for row in rows} | {fact_key(text) for text in _held_facts(rows)}
+
+
 def _forgotten_keys(store: VectorMemoryStore) -> set[str]:
     """Keys the owner forgot, plus the key each forgotten text would be imported under."""
     # A forget keeps the row, and no public reader returns it; this is get_semantic's read.
     sql = "SELECT key, value_json FROM semantic_memory WHERE is_deleted = 1"
-    rows = store._fetch_all_locked(sql)
-    return {str(row["key"]) for row in rows} | {fact_key(text) for text in _held_facts(rows)}
+    return _known_keys(store._fetch_all_locked(sql))
 
 
 def _choose(count: int, args: argparse.Namespace) -> list[int] | None:
@@ -176,10 +180,12 @@ def _offer(cfg: Any, store_name: str, name: str, facts: list[str], skipped: int)
             store = _open(cfg, store_name, db_path)
             try:
                 store.init()
-                held, forgotten = _held_facts(store.get_all_semantic()), _forgotten_keys(store)
+                # A held key counts as well as a held text: set_semantic_if_absent never
+                # writes a key the store holds, even when the owner edited its value.
+                held, forgotten = _known_keys(store.get_all_semantic()), _forgotten_keys(store)
             finally:
                 store.close()
-    new = [fact for fact in facts if normalize(fact) not in held]
+    new = [fact for fact in facts if fact_key(fact) not in held]
     fresh = [fact for fact in new if fact_key(fact) not in forgotten]
     proposed, over = fresh[:MAX_FACTS], len(fresh) - MAX_FACTS
     more = f" {over} more over the {MAX_FACTS} limit; run again." if over > 0 else ""
