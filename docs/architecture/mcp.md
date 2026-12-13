@@ -262,7 +262,8 @@ no longer launches the store entry's program, so it is not adopted. When that
 rendering is Kiro Crew's own copy (stamped `x-kirocrew-copied`) and the only mount
 in the alias family (no `playwright-mcp-<n>` sibling, and no other raw key in the
 pass that renders as the alias), and no scope file holds the alias key itself, not
-even a stub (`mcp_aliases.stale_copy`), it is a copy no file
+even a stub, and the two differ in more than `env.PATH`
+(`mcp_aliases.stale_copy`), it is a copy no file
 launches any more: the store loop removes it, and the copy cleanup after step 4
 drops every ref to it, as for any removed copy. The store entry is then added
 fresh and mounts once under the alias, as edited, exactly as after a remove and
@@ -274,7 +275,10 @@ an edition-supplied name. An entry without the stamp (a server the agent spec
 alone declares under the alias, or a copy an older build made) is never removed,
 and neither is a copy with a sibling in the family, whose owner is not
 recoverable, or one a scope stub adjusts: the edited server mounts beside those
-as `playwright-mcp-2`, until the server is removed and added again.
+as `playwright-mcp-2`, until the server is removed and added again. A mount that
+differs from the store entry only in `env.PATH` is left alone as well: the mount
+holds the expanded `PATH`, whose gateway part moves with the host
+(`env.gateway_spec_path`), so that difference alone does not show an edit.
 The stub a tool toggle leaves there (`{"disabledTools": [...]}`,
 or `{}` once the tool is back on) declares nothing, so it does not block adoption.
 The `timeout` and `disabled` it reconciled onto the rendering stay, and a switch

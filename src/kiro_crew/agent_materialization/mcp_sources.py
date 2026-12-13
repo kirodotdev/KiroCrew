@@ -745,7 +745,7 @@ def _adopt_stale_alias_rendering(
             adopted.pop("disabledTools", None)
         mcps[name] = adopted
     elif retired is not None and alias in unclaimed:
-        if mcp_aliases.stale_copy(mcps, alias, spec, declared):
+        if mcp_aliases.stale_copy(mcps, alias, spec, declared, _same_launch):
             retired.append(alias)
             del mcps[alias]
 

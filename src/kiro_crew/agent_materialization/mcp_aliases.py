@@ -13,7 +13,7 @@ ownership transaction and commits it once the spec is durable.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -55,8 +55,21 @@ def _is_copy(spec: Any) -> bool:
     return isinstance(spec, dict) and spec.get(COPIED_KEY) is True
 
 
+def _sans_env_path(entry: Any) -> Any:
+    """*entry* with no ``PATH`` in its ``env``, whatever the key's spelling."""
+    env = entry.get("env") if isinstance(entry, dict) else None
+    if not isinstance(env, dict):
+        return entry
+    kept = {k: v for k, v in env.items() if not (isinstance(k, str) and k.upper() == "PATH")}
+    return {**entry, "env": kept}
+
+
 def stale_copy(
-    servers: Mapping[str, Any], alias: str, spec: Any, declared: Iterable[Mapping[str, Any]]
+    servers: Mapping[str, Any],
+    alias: str,
+    spec: Any,
+    declared: Iterable[Mapping[str, Any]],
+    same_launch: Callable[..., bool],
 ) -> bool:
     """Whether the mount under *alias* is a copy the one raw key rendering as it replaces.
 
@@ -68,11 +81,20 @@ def stale_copy(
     recoverable. No source scope in *declared* may hold the *alias* key itself, as for
     :func:`raw_tools_project_onto_alias`: even a stub there reconciled its own values
     onto the mount. A *spec* that launches nothing replaces nothing.
+
+    The two must also differ in more than ``env.PATH``, by *same_launch*
+    (``mcp_sources._same_launch``) with that key left out of both. The mount holds
+    the expanded ``PATH`` (``env.spec_env_path``), whose gateway part moves with the
+    host, so a mount that differs only there may be the entry as written, and it is
+    left alone.
     """
     if any(alias in scope for scope in declared) or not mcp_entry_names_launch(spec):
         return False
+    copy = servers.get(alias)
     family = [k for k in servers if _is_alias_family(mcp_server_alias(k), alias)]
-    return _is_copy(servers.get(alias)) and family == [alias]
+    if not _is_copy(copy) or family != [alias]:
+        return False
+    return not same_launch(_sans_env_path(copy), _sans_env_path(spec), server=alias)
 
 
 def raw_tools_project_onto_alias(

@@ -202,6 +202,24 @@ class TestAnEditedLaunchLeavesOneMount:
         assert mounted[ALIAS]["command"] == cmd, mounted
         assert "autoApprove" not in mounted[ALIAS], mounted
 
+    def test_a_mount_that_differs_only_in_its_expanded_path_is_left_alone(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The mount holds the declared ``env.PATH`` expanded with the gateway's own
+        part, which moves with the host. Nobody edited the entry, so the mount and
+        what was written on it stay."""
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _exe(tmp_path, "srv")
+        added = mcp_custom._clean_spec({"command": cmd, "env": {"PATH": "/opt/tool/bin"}})
+        _rebuild(tmp_path, cfg_dir, {RAW: added})
+        spec_doc = json.loads(_spec_path(tmp_path).read_text(encoding="utf-8"))
+        spec_doc["mcpServers"][ALIAS]["autoApprove"] = ["fetch"]
+        _spec_path(tmp_path).write_text(json.dumps(spec_doc), encoding="utf-8")
+
+        monkeypatch.setenv("PATH", "/usr/bin:/opt/added-by-an-installer/bin")
+        mounted = _family(_rebuild(tmp_path, cfg_dir, {RAW: added}))
+        assert mounted[ALIAS].get("autoApprove") == ["fetch"], mounted
+
 
 class TestAnotherServerUnderTheAliasIsNotTakenOver:
     def test_a_server_the_user_wrote_in_the_agent_spec_keeps_its_launch_and_grants(
@@ -287,8 +305,16 @@ class TestAnotherServerUnderTheAliasIsNotTakenOver:
         assert sorted(v["args"][0] for v in mounted.values()) == ["new", "old"], mounted
 
 
-_COPY = {"command": "/bin/old", COPIED_KEY: True}
+_COPY = {"command": "/bin/old", "env": {"PATH": "/opt/tool/bin:/usr/bin"}, COPIED_KEY: True}
 _NEW = {"command": "/bin/new"}
+
+
+def _differ(entry: dict, spec: dict, *, server: str) -> bool:
+    """A ``same_launch`` that compares the two as given: the command and the env."""
+    return (entry.get("command"), entry.get("env") or {}) == (
+        spec.get("command"),
+        spec.get("env") or {},
+    )
 
 
 @pytest.mark.parametrize(
@@ -306,6 +332,13 @@ _NEW = {"command": "/bin/new"}
         pytest.param(
             {ALIAS: _COPY}, _NEW, {ALIAS: {"disabledTools": ["t"]}}, False, id="a-scope-stub"
         ),
+        pytest.param(
+            {ALIAS: _COPY},
+            {"command": "/bin/old", "env": {"Path": "/opt/tool/bin"}},
+            {},
+            False,
+            id="only-the-path-differs",
+        ),
     ],
 )
 def test_only_the_one_copy_in_the_alias_family_is_stale(
@@ -313,4 +346,4 @@ def test_only_the_one_copy_in_the_alias_family_is_stale(
 ) -> None:
     from kiro_crew.agent_materialization import mcp_aliases
 
-    assert mcp_aliases.stale_copy(servers, ALIAS, spec, ({RAW: spec}, scope)) is stale
+    assert mcp_aliases.stale_copy(servers, ALIAS, spec, ({RAW: spec}, scope), _differ) is stale
