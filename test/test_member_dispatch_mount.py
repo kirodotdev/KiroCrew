@@ -157,9 +157,30 @@ class TestCapabilitySet:
             / "antigravity"
             / "turn-live-mcp.jsonl"
         )
-        body = corpus.read_text(encoding="utf-8")
-        assert '"_meta"' in body
-        assert '"echo_probe"' in body
+        frames = [
+            json.loads(line)
+            for line in corpus.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+
+        def _mcp_pairs(node):
+            if isinstance(node, dict):
+                mcp = (
+                    node.get("_meta", {}).get("mcp")
+                    if isinstance(node.get("_meta"), dict)
+                    else None
+                )
+                if isinstance(mcp, dict) and mcp.get("server") and mcp.get("tool"):
+                    yield (mcp["server"], mcp["tool"])
+                for value in node.values():
+                    yield from _mcp_pairs(value)
+            elif isinstance(node, list):
+                for value in node:
+                    yield from _mcp_pairs(value)
+
+        # Parsed, not substring-matched: the recording header also carries
+        # "_meta", so a text search would pass on provenance alone.
+        assert ("probe", "echo_probe") in {pair for fr in frames for pair in _mcp_pairs(fr)}
 
     def test_codex_holds_both_things_membership_needs(self):
         """The mount it rides, and the gate that makes the mount safe.
