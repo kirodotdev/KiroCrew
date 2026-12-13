@@ -527,7 +527,11 @@ same path as reason `stopped` (`WHY`: "a Stop ended the turn"), so it is never r
 report that misses is tried again by a `_resume` with that reason, which sends nothing.
 A start that fails after a Stop (`retries_start`) goes the same way. A Stop on the idle
 worker while it waits (a due resume, a held throttle retry, the sign-in wait) goes to
-`_Recovery.stop_waits` from `stop_held`. A due resume stays in `due` from the moment the
+`_Recovery.stop_waits` from `stop_held`. It records the turn count it stopped (`stop_turns`) even when it
+finds no wait, as before the resume is scheduled (a gateway start still reading the items,
+or a dead turn still being read). The dispatch check (`_Recovery._claim`) reads that mark:
+a resume of the stopped turn starts nothing and tells the Stop instead, so every await
+before the dispatch is covered by that one check. A due resume stays in `due` from the moment the
 loop picks it (its time set to infinity, so it is not picked twice) through the pace sleep,
 the resume's own reads and its trace write (`_trace`), until its dispatch takes it
 (`_Recovery._claim`, in `continue_slot_turn`'s synchronous `before_dispatch` right before

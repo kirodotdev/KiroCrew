@@ -924,3 +924,34 @@ def test_a_chat_closed_while_the_resume_waits_starts_no_turn(monkeypatch, closed
     monkeypatch.setattr(ch, "_has_conversation", lambda _slot: True)
     asyncio.run(rec._resume("w", "restart", "", picked))
     assert resumed == [] and filed == [] and "w" not in rec.due
+
+
+def test_a_stop_that_found_no_wait_still_stops_the_resume_scheduled_after_it(monkeypatch) -> None:
+    """A Stop on the idle worker before its resume is scheduled (a gateway start still
+    reading the items, or a dead turn still being read) finds no wait to drop. It
+    leaves its mark all the same, and the resume scheduled after it reads the mark at
+    the dispatch: no turn starts, and the Stop is told there as one that found a wait."""
+    from kiro_crew.dashboard import chat_handlers as ch
+
+    _bound_item()
+    worker = _Slot(WORKER.split(":")[-1])
+    slots = {worker.key: worker, "c": _Slot(CONDUCTOR.split(":")[-1])}
+    resumed, filed = _resume_harness(monkeypatch, slots)
+    rung: list[str] = []
+    _patch_ring(monkeypatch, rung)
+    monkeypatch.setattr(ch, "_is_interrupted", lambda _slot: True)
+    monkeypatch.setattr(ch, "_has_conversation", lambda _slot: True)
+    rec = wr._Recovery(SimpleNamespace(_slots=slots))
+
+    async def main() -> None:
+        assert rec.stop_waits(worker, False) is None  # no wait: the route says "not running"
+        picked = rec.due[worker.key] = (float("inf"), "restart", "")
+        await rec._resume(worker.key, "restart", "", picked)
+        here = asyncio.current_task()
+        await finished(
+            asyncio.gather(*[t for t in asyncio.all_tasks() if t is not here]), "the tell"
+        )
+
+    asyncio.run(main())
+    assert resumed == [] and worker.key not in rec.due
+    assert rung == ["chat_stopped_error"] and len(filed) == 1

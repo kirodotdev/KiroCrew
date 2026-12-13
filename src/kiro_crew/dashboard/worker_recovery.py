@@ -327,11 +327,12 @@ class _Recovery:
         ``None`` when *slot* had no wait, else whether the row it marks was saved."""
         name = slot.key
         self.holds.pop(name, None)
+        # Left even when no wait is found: a resume scheduled after it reads it (``_claim``).
+        self.stop_turns[name] = getattr(slot, "_turns_started", 0)
         if self.due.pop(name, None) is None and name not in self.signed_out and not held:
             return None
         self.signed_out.discard(name)
         self._left_sign_in_wait(name)
-        self.stop_turns[name] = getattr(slot, "_turns_started", 0)
         saved: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         task = asyncio.get_running_loop().create_task(
             self._resume(name, "stopped", _last_error_text(slot), None, saved)
@@ -465,7 +466,16 @@ class _Recovery:
         if self.due.get(name) is not picked:
             return False
         del self.due[name]
-        return slot is None or self.state._slots.get(name) is slot
+        if slot is None or self.state._slots.get(name) is not slot:
+            return slot is None
+        if self.stop_turns.get(name) == getattr(slot, "_turns_started", 0):
+            # A Stop on this turn that found no wait to drop: told here, never sent.
+            told = asyncio.get_running_loop().create_task(
+                self._resume(name, "stopped", _last_error_text(slot))
+            )
+            _track(self.state, told)
+            return False
+        return True
 
     async def _paced(self, coro: Any, *, paced: bool = True) -> None:
         """Start *coro* as its own task, at most ``RESUMES_PER_SEC`` a second (unless not *paced*)."""
