@@ -607,14 +607,16 @@ def _merge_terminal_state_locked(
             target.user_paused = True
         if terminal_record is not None:
             # A run claimed after the record owns the listed job's pause and count.
-            if (
-                not newer_pause
-                and not newer_run_owns(self._claims.get(job_id), target, terminal_record)
-                and not pause_changed_since_start(target, terminal_record.auto_paused_at_start)
+            if not newer_pause and not newer_run_owns(
+                self._claims.get(job_id), target, terminal_record
             ):
-                target.auto_paused = terminal_record.auto_paused
-                target.consecutive_failures = terminal_record.consecutive_failures
-                pause_at_stored_limit(target, terminal_record)
+                if not pause_changed_since_start(target, terminal_record.auto_paused_at_start):
+                    target.auto_paused = terminal_record.auto_paused
+                    target.consecutive_failures = terminal_record.consecutive_failures
+                    pause_at_stored_limit(target, terminal_record)
+                elif terminal_record.auto_paused_at_start is False:
+                    # The run's own pause, decided at its start limit: the stored limit decides it.
+                    pause_at_stored_limit(target, terminal_record)
                 if target.auto_paused and not target.user_paused:
                     target.enabled = False
         elif count_failure and not pause_changed_since_start(target, auto_paused_at_start):
