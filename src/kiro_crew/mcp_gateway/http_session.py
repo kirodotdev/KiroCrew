@@ -31,6 +31,7 @@ from urllib.parse import quote
 
 from kiro_crew.call_origin import ORIGIN_ENV
 from kiro_crew.config.integration_sections import MANAGED_STUB_FOLLOWERS, MANAGED_STUB_LEADER
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR, ORIGIN_PERSON
 from kiro_crew.mcp_gateway import http_listener, transport
 from kiro_crew.mcp_gateway.claim import build_claim_frame
@@ -347,8 +348,11 @@ _REVOKES: set[asyncio.Task[None]] = set()
 
 
 def note_http_session(runtime: Any, session_id: str, stub_session_token: str) -> None:
-    """Remember *session_id*'s stub token on *runtime*, to revoke its grant at its end."""
-    if not session_id or not stub_session_token:
+    """Remember *session_id*'s stub token on *runtime*, to revoke its grant at its end.
+
+    With the runtime fabric off no grant is minted, so nothing is noted and a session's
+    end sends gatewayd no revoke, as on main."""
+    if not session_id or not stub_session_token or not runtime_fabric_on():
         return
     tokens = runtime.__dict__.setdefault(_SESSION_STUB_TOKENS, {})
     tokens[session_id] = stub_session_token

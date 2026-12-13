@@ -407,8 +407,12 @@ async def load_session(
         # As create: one answer for both halves of the array.
         spec_side = await asyncio.to_thread(crew_spec_side_of, self)
         pooled = drop_crew_spec_side(pooled, spec_side)
-        # The start's priority and origin, as create stamps them (``call_origin``).
-        pooled = await stamp_session_origin(pooled, active_agent, start_priority, session_key or "")
+        # The start's priority and origin, as create stamps them (``call_origin``). With
+        # the runtime fabric off a load stamps nothing, as on main.
+        if runtime_fabric_on():
+            pooled = await stamp_session_origin(
+                pooled, active_agent, start_priority, session_key or ""
+            )
         mcp_servers = await self._unpooled_control_planes(pooled, active_agent, session_work_dir)
         worker_stubs = _kas_worker_stub_names(
             self.acp_backend, pool_agent, session_key or "", pooled, spec_side

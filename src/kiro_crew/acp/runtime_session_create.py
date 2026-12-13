@@ -114,6 +114,7 @@ from kiro_crew.kas_workflows.chat import with_workflow_tools as kas_with_workflo
 from kiro_crew.kas_workflows.chat import workflow_settings as kas_workflow_settings
 from kiro_crew.mcp_gateway.crew_placement import drop_crew_spec_side
 from kiro_crew.mcp_gateway.http_session import note_http_session, revoke_on_failed_start
+from kiro_crew.mcp_gateway.session_servers import attach_stub_start_priority
 from kiro_crew.providers.mirrors.registry import has_mirror
 from kiro_crew.start_priority import START_QUEUE_SESSION_NEW, StartPriority, notify_start_queue
 
@@ -499,9 +500,14 @@ async def create_session(
             # shortcut: a mirrored host's stubs are not stamped and stay background
             # there, because a mirror admits a Kiro Crew stub only with an ``env``
             # of exactly the session token; stamp them when the priority can
-            # reach the stub without a second env pair.
-            pooled = await stamp_session_origin(
-                pooled, agent or self._agent, start_priority, session_key or ""
+            # reach the stub without a second env pair. The conductor origin is the
+            # runtime fabric's; off, the priority alone, as on main.
+            pooled = (
+                await stamp_session_origin(
+                    pooled, agent or self._agent, start_priority, session_key or ""
+                )
+                if runtime_fabric_on()
+                else attach_stub_start_priority(pooled, start_priority)
             )
             turn_timing.lap("prep", "stamp_session_origin")
             mcp_servers = await self._unpooled_control_planes(

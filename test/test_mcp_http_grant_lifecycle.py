@@ -116,6 +116,7 @@ def test_revoking_a_stub_token_ends_its_grants_and_closes_their_sessions():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # only the fabric mints a grant
 async def test_a_session_s_end_sends_the_revoke_for_its_stub_token(monkeypatch):
     sent: list[dict[str, Any]] = []
     done = asyncio.Event()
@@ -320,6 +321,7 @@ async def test_the_real_start_revokes_a_grant_its_failed_request_leaves(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # only the fabric mints a grant
 async def test_a_late_session_the_collector_adopts_keeps_its_grant(start_grants):
     """FF2: a timed-out start whose late session is adopted and noted is not revoked."""
     from kiro_crew.acp.runtime_session_create import AcpSessionStartTimeout

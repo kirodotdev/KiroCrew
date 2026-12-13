@@ -8384,7 +8384,11 @@ elements carry that priority (`http_session._waited_on_by_a_person`); a session
 running one of Crew's conductor specs (`call_origin.CONDUCTOR_AGENTS`, by name) is
 `conductor`, carried as `KIROCREW_STUB_ORIGIN` on its elements
 (`call_origin.attach_origin`) to the Register frame and the grant. It orders the
-queue and grants nothing. A session resumed with `session/load` is not stamped.
+queue and grants nothing. With the Runtime Fabric on, a session that owns a work
+ledger is `conductor` too (`turn_class`), and a session resumed with `session/load`
+is stamped as a new one is (`call_origin.stamp_session_origin`). Off, as on main,
+only a new session's stubs carry its start priority, and a resumed one is not
+stamped.
 
 **The in-flight report.** A backend whose long calls are all deferred can prove
 they are healthy. When the client's `initialize` declared
