@@ -345,6 +345,23 @@ Examples:
         help="Also keep each run's kiro-cli logs and sessions, usage rows and gateway log, redacted",
     )
     run.add_argument(
+        "--crew-model",
+        dest="crew_model",
+        metavar="ID",
+        help="Model every Crew arm runs on (default: claude-opus-5.5)",
+    )
+    run.add_argument(
+        "--claude-model",
+        dest="claude_model",
+        metavar="ID",
+        help="Model the claude-code arm runs on (default: claude-opus-5-5)",
+    )
+    run.add_argument(
+        "--effort",
+        metavar="LEVEL",
+        help="Reasoning effort on every arm: low, medium, high, xhigh or max (default: xhigh)",
+    )
+    run.add_argument(
         "--check",
         action="store_true",
         help="No model: check each case fails on its base and passes on its reference",

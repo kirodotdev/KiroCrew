@@ -79,7 +79,10 @@ session. An MCP tool's card can also always allow that one tool: that grant is
 saved to your config, applies in every chat, and stays until you remove it in
 **Settings → Security**. A separate ad-hoc "auto-approve" (YOLO) escalation
 turns prompting off in every chat for the `agent.yolo_duration` window (6 hours
-by default, or until you stop Kiro Crew). It is kept across a restart, an
+by default, or until you stop Kiro Crew). In a dashboard chat you drive, YOLO
+also passes your unlocked deny rules (the denied-command rules that offer an
+override card, described below); the always-on floors, the credential and
+self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
 update, a crash or a reboot, and so are a chat's trust-everything and
 trust-read-only modes; only a stop you choose (`kirocrew stop`, Quit in the
 desktop app, or Ctrl+C on a gateway in your terminal) ends them early. A

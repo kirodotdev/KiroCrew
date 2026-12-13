@@ -32,9 +32,9 @@ product decisions rather than implementation gaps:
 Two optional, human-facing views ride alongside, neither of which grants the agent
 anything: the [live view (PiP)](#the-live-view-pip) mirrors screenshots the model
 already read, and [Cursor Motion](#cursor-motion-a-real-desktop-overlay-cosmetic-only)
-draws a fake cursor on the real desktop so a watching human can see where a click is
-about to land. Cursor Motion is **not** the pointer and is deliberately invisible to
-`screencapture`.
+draws a fake cursor on the real desktop so a watching human can see where a `global`
+click or drag is about to land. Cursor Motion is **not** the pointer and is
+deliberately invisible to `screencapture`.
 
 > Prior art: the tool surface and the per-turn element-index discipline are
 > modelled on the open-source `open-codex-computer-use` MCP contract (MIT),
@@ -560,7 +560,10 @@ walk is `want_image=False`, so no behavioural test in that file would notice a
 Every ok result of a mutating verb (click, drag, type_text, press_key, set_value,
 scroll, perform_action) carries exactly one `Effect:` line, on every backend.
 `service._act` puts it last in `<detail>`, after the driver's line and its pointer and
-focus notes, so it sits right before `Refreshed state:`. A launch carries none, and
+focus notes, so it sits right before `Refreshed state:`. A note added after the driver
+returns, the one that says the target came to the front, joins those notes ahead of it
+(`ActionDetail` keeps the two parts apart; see
+[When the target comes to the front](#when-the-target-comes-to-the-front)). A launch carries none, and
 neither does a refusal: an `Error:` result never has one. When the refresh walk fails,
 the line still precedes `REFRESH_UNAVAILABLE`.
 
@@ -977,7 +980,14 @@ and gives a downstream edition one place to reintroduce a decision.
 | Stale / drifted element index | `index` + `service.verify_fingerprint` | Correctness, not authorization — acting on a stale index clicks the wrong control. |
 | Credential-shaped output | `policy.redact_result` | The repo-wide egress control every other surface already runs. Applied to the action HEADER as well as the tree — the header interpolates app-supplied text (a process name), so it was an unredacted egress path on its own. |
 | Indexless keyboard input | `tools._ELEMENT_REQUIRED_TOOLS` | `computer_type_text` / `computer_press_key` REQUIRE `element_index`. An unnamed target has no role or subrole, so the password-field check above has nothing to inspect and the keystroke would land in whatever the app happened to have focused. `press_key("tab")` is included because it can *move* focus onto a password box. An earlier draft of this document listed this under "no longer refuses"; that was never implemented, and the doc was the thing that was wrong. |
+| A Windows chord that acts on the whole desktop | `policy.check_session_chord`, in `service.press_key` | On Windows a key press reaches the shell whichever window holds focus, so these chords act on the user's desktop, not in the target app. The closed set `policy.SESSION_CHORDS` refuses before any input, on every Windows driver, and the refusal names the effect: `win+d`, `win+m`, `win+shift+m`, `win+comma` and `win+home` hide or show every window; `alt+tab`, `alt+shift+tab`, `alt+esc`, `alt+shift+esc`, `ctrl+alt+tab`, `win+tab`, `win+t`, `win+b`, `win+<digit>` and `win+ctrl+<digit>` switch the user's front app; `win+ctrl+left`, `win+ctrl+right`, `win+ctrl+d` and `win+ctrl+f4` switch, add or close a virtual desktop; `win+shift+<digit>` and `win+ctrl+shift+<digit>` start a taskbar app; `ctrl+esc`, `ctrl+shift+esc`, `win+e`, `win+r`, `win+s`, `win+x`, `win+i`, `win+a`, `win+n`, `win+v`, `win+g`, `win+h`, `win+k`, `win+p`, `win+u`, `win+c`, `win+shift+s`, `win+space`, `win+period`, `win+ctrl+enter`, `win+alt+d` and `win+alt+<digit>` open a system surface over the user's app; `win+l` locks the session. A bad row refuses every Windows key press. A chord is matched as `keymap.parse_spec` returns it, so an alias (`option+tab`, `cmd+esc`) or an implied shift (`win+M`) is its row's chord, and a spec with a capital letter is also matched in lowercase, so `win+L` is refused as `win+l` is. `win` alone is not a key the grammar names, so the parser refuses it. Other `win` chords, and every chord on macOS and Linux, are unchanged. No setting turns it off. Pinned by `test_computer_use_session_chords.py`. |
+| A macOS Cmd chord that is a menu shortcut of a background native app | `menu_bar_macos.background_chord_refusal`, in `macos_driver.press_key` | macOS hands a Cmd shortcut to the frontmost app, so one posted to a background app can do nothing while the result says it was sent. Before the post, a Cmd chord to an app that does not read as frontmost, is not a browser and is not an Electron app is matched against the app's menu shortcuts; a match refuses, naming the item and whether it is enabled, and no key is sent. The rule and what keeps the key route are under [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code). Pinned by `test_computer_use_menu_chords_macos.py`. |
 | Launch query that is not a name | `floors.check_launch_query`, in `service.launch_app` | A path, a flag or a URL would make `computer_launch_app` run an arbitrary program. Checked before any driver is called, so it holds for every driver, not only for the ones whose catalog happens to match no path. Shell syntax is refused only on the downloaded driver's backend, whose driver accepts a command line: a native driver compares the query with its catalog's names, and an installed app's name can hold `&`. |
+| A real-pointer gesture while another session's holds the pointer for longer than the lane's bound | `service._pointer_lane`, in `service.click` and `service.drag` | Two sessions' posted events interleaved on the one cursor, and a click could land in the other session's window. A pointer-moving gesture on a driver that sets `serializes_real_pointer` (macOS, Windows) holds one process-wide lane; a second one waits up to `POINTER_LANE_WAIT_SECS` and then refuses with nothing sent (`ERR_POINTER_LANE_BUSY`). See [Threading](#one-real-pointer-gesture-at-a-time-the-pointer-lane). |
+| A coordinate gesture on a window that moved since it was read, or was never read | `service.check_point_frame` + `floors.check_window_unmoved`, in `tools._run` before the agent cursor is drawn and again in `service._aimed` once the call holds the pointer lane, right before the driver call | A screen point names a control only while the window stays where the snapshot recorded it, so a stale screenshot would click whatever is there now. On the native macOS and Windows drivers (`binds_points_to_snapshot`) a click at x/y, an `auto` point resolved to a control, or a drag needs this session's unexpired snapshot of the window and a live rect within 1 point of the one it recorded; nothing is drawn or sent otherwise. A live rect the backend cannot report refuses with the backend's own reason when it gives one (`window_bounds_refusal`: on macOS, an app-modal dialog, reached by `element_index`). A window that moved or a snapshot that expired while the gesture waited for another session's is refused too, with nothing sent, though the agent cursor may already have drawn its glide to the point. See [Image pixels to screen points](#image-pixels-to-screen-points). |
+| A macOS `app_post` or `sky_click` point outside the target window | `point_refusals_macos.outside_target_window`, in `macos_driver.click` and `macos_driver.drag` | Both routes deliver to the target (its pid, or its window id) and never ask the window server what is drawn at the point, so another application cannot receive the click. The pid alone still takes a point anywhere on screen, so a point outside the window the call names reached the app somewhere no snapshot shows (another of its windows, or nothing) while the result said it was sent. The driver reads that window's live rect by window id, checked against the pid (`apps_macos.window_bounds`), and refuses any point outside it with nothing sent (`ERR_POINT_OUTSIDE_TARGET_WINDOW`); a drag counts every point `macos_ffi.drag_path` posts, so a curved path that bows out of the window refuses, and unknown bounds refuse as `floors.ERR_POINT_UNCONFINED`, or as `ERR_POINT_ON_MODAL_DIALOG` when the window is an app-modal dialog (`point_refusals_macos.modal_dialog`). A `sky_click` whose window is gone keeps its own refusal. `global` keeps its own question (does the pixel belong to the app, `point_verdict`). Pinned by `test_computer_use_app_post_confine_macos.py`. |
+| A macOS `app_post` point under another window of the same app | `apps_macos.window_above_target` through `point_refusals_macos.under_own_window`, in `macos_driver.click` and `macos_driver.drag` | The app hands a click posted to its pid to its own topmost window at the point, so a popup it opened over the window the call names (an address-bar dropdown, a popover, a menu, a second document window) took the click while the result said it reached the target. The driver reads the on-screen window list front to back down to the target window and refuses a point that a window of the same pid above it contains, or whose bounds cannot be read, with nothing sent and the covering window named (`ERR_POINT_UNDER_OWN_WINDOW`). Another application's window there is passed over, because the event never reaches it, and a target missing from the list refuses. A sheet or an attached panel is a window of the same pid above the target, so a point on one refuses too; press its controls by `element_index`. A drag counts every point it posts. `sky_click` is not asked: it names the window in the event. Pinned by `test_computer_use_app_post_confine_macos.py` and `test_computer_use_point_guard_macos.py`. |
+| A macOS `app_post` or `sky_click` point into an app built with Tk, LibreOffice's VCL or GTK on the Quartz backend | `pointer_toolkit_macos.refusal`, in `macos_driver.click` and `macos_driver.drag` | These toolkits do not take a click delivered at a point without the real pointer: Tk acts where the real pointer is, VCL drops the event, and Quartz GDK brings its window to the front instead, while the result said the click was sent. Before either route sends a point, the driver reads which files the target process has mapped (`proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, a same-user read with no task port and no entitlement) and refuses by name with nothing sent (`ERR_POINTER_TOOLKIT`), pointing at `element_index` or a named `global`. A file marks a toolkit by its base name (`TOOLKIT_FILES`: `libtk8`, `libtcl9tk`, `_tkinter.`, `libvclplug_osx`, `libgdk-3.`, `libgdk-quartz-`) or by a `/Tk.framework/` segment. The read stops at the first match and is bounded by `MAX_REGIONS` regions and `READ_BUDGET_SECS`; a process it cannot read, a walk it cannot finish, or a toolkit loaded only from the shared system cache answers `None` and keeps today's route. Element actions and `global` are never asked. Pinned by `test_computer_use_pointer_toolkit_macos.py`. |
 | Non-left `sky_click` | `policy.check_method_button` | The private recipe is a left-button sequence. Refused rather than downgraded, because synthesizing a left click for a right-click request performs a different gesture than the one asked for. |
 
 ### What an allowed-apps entry matches
@@ -1100,9 +1110,11 @@ over:
 
 With the ceiling gone, the SEL audit trail is what the operator has. Every call is
 recorded (`gate._audit_allowed`), every refusal is recorded (`tools._refusal` /
-`_static_refusal`), and a real-pointer gesture gets its own `tool_kind`
+`_static_refusal`), a real-pointer gesture gets its own `tool_kind`
 (`computer_use_pointer`) so "did the agent ever take control of my mouse?" is one
-filter over the log rather than a parse of every row.
+filter over the log rather than a parse of every row, and a keyboard focus take
+gets its own too (`computer_use_focus`, see
+[Pointer and focus after an action](#pointer-and-focus-after-an-action-every-driver)).
 
 ## Launching an application (`computer_launch_app`)
 
@@ -1217,7 +1229,7 @@ then verifies what came back:
 
 macOS needs less of this: an application is a `.app` bundle in a small set of
 conventional directories and there is no `App Paths` analogue, so `launch_macos`
-lists those roots and hands the verified bundle PATH to `/usr/bin/open -a` (pinned
+lists those roots and hands the verified bundle PATH to `/usr/bin/open -g -a` (pinned
 absolute, never resolved from `PATH`). The path, not the name: `open -a <name>` asks
 LaunchServices to resolve it again from its own database, which indexes bundles this
 module deliberately excludes, so the bundle that was checked and the bundle that runs
@@ -1432,6 +1444,66 @@ Three outcomes, and the third is the one that matters:
   really did start. Reporting failure is what makes a model launch again, and the
   second attempt is what produces two copies of the application.
 
+**A launch asks for no foreground, but the app can still come in front of the
+operator's window.** A macOS launch passes `-g` to `/usr/bin/open`, and a Windows launch
+asks for its first window without activation (both below). On either OS the app can
+still bring itself forward once it runs, and a Windows window still opens on top.
+The launch result says so when the app came to the front
+([When the target comes to the front](#when-the-target-comes-to-the-front)), and the
+launch tool description, the skill, the MCP instructions and the user guide say it can.
+
+### A macOS launch does not ask to come forward
+
+`launch_macos.spawn_detached` passes `-g` to `/usr/bin/open`, which starts the app
+without activating it. Without the flag, LaunchServices brings the new app forward. That
+moves the user's keyboard focus into it and puts its window over their work, so their
+next keystrokes go to an app they did not pick. `-j` (launch hidden) is never used: the
+window list reads on-screen windows only, so a hidden app's window is never found, and
+unhiding it later brings it forward anyway.
+`test_computer_use_launch_behind.py` pins the argv.
+
+What the flag does not do:
+
+- **An app may still bring itself forward.** `-g` covers the launch request only. An app
+  can activate itself as it finishes starting, and nothing here prevents that. The
+  upstream driver's own notes name Chrome, Electron apps, Safari and Calculator as apps
+  that do. The launch result says so when the app came to the front within
+  `LAUNCH_ACTIVATION_SETTLE_SECS` of its window
+  ([When the target comes to the front](#when-the-target-comes-to-the-front)).
+- **No result claims that the app opened behind the user's.** `LAUNCH_RESULT` is
+  unchanged; only a take is said.
+- **A Cmd shortcut right after a launch meets a background app**, unless the app brought
+  itself forward. The Cmd shortcut caveat under
+  [The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code) applies:
+  a chord that is one of a native app's menu shortcuts is refused before it is sent,
+  and macOS may ignore any other, which the result says.
+- **An app that waits to be activated before it opens its first window** reports no
+  window, through the no-window success
+### A Windows launch asks for its window without activation
+
+`launch_windows.spawn_detached` passes `Popen` a `STARTUPINFO` with
+`STARTF_USESHOWWINDOW` and `SW_SHOWNOACTIVATE` (4), so a launched program's window
+does not take the user's foreground window or keyboard focus by its own request.
+`_no_activate_startupinfo` builds it on each call and only on Windows: the class
+exists nowhere else, and `Popen` refuses one off Windows. Both Windows drivers launch
+through this function, the downloaded driver's `CuaBackend.launch_app` included.
+macOS launches through `/usr/bin/open` and is not changed by it.
+
+The request is narrower than "open behind the user's window", and the three limits
+are Windows' own:
+
+- **Only the first `ShowWindow` is covered.** Windows applies the startup show command
+  to the program's first `ShowWindow` call. A window it shows later, or one it brings
+  forward itself, can still take the foreground.
+- **A launcher that hands off is not covered.** A packaged app's stub exits at once
+  and the window comes from another process (the 9.9s measurement above), which never
+  sees this `STARTUPINFO`.
+- **The window still lands on top.** A window shown without activation opens above
+  the user's window. Only the foreground and the keyboard focus stay where they were.
+
+So `LAUNCH_RESULT` is unchanged, and no launch result says the app opened behind the
+user's window.
+
 ### The policy is checked TWICE, and the second one is the real gate
 
 `tools._dispatch` checks the caller's raw string before touching the catalog, and that
@@ -1593,12 +1665,20 @@ passes a path only when the caller actually asked for one (`steps > 1` or a non-
 `path`); handing the FFI a two-point path unconditionally would have silently stopped
 every existing macOS drag being recognised as a drag.
 
-**Confinement widened with the path, and it had to.** Two authorized endpoints were
-sufficient while a drag was a straight chord — a segment between two points inside one
-rectangle stays inside it. A `curved` path bows AWAY from the chord by up to
-`CURVE_AMOUNT_MAX` (110px), so a stroke between two authorized points near a window
-edge can travel *with the button held* over the window beside it. Both drivers now
-confine **every** point of the path.
+**Confinement covers every point a drag posts.** Two authorized endpoints do not
+authorize the motion between them, even on a straight chord. The dragged events go to
+the window that took the press (the routing the point guard's held-button refusal rests
+on), but the pointer crosses whatever is under each point with the button down, and a
+drag-and-drop session the gesture starts shows itself to each destination it crosses: a
+window above the middle of the chord, or the Dock strip inside the app's own rectangle,
+which magnifies and spring-loads under a drag. A `curved` path also bows away from the
+chord by up to `CURVE_AMOUNT_MAX` (110px), so a stroke between two authorized points
+near a window edge can travel *with the button held* over the window beside it. So both
+drivers confine **every** point they post, macOS's default `DRAG_STEPS` interpolation
+included. On macOS `macos_ffi.drag_path` is the one owner of that list (the press, each
+motion point, the release): the driver passes it to one `apps_macos.point_verdict` call
+over one window-list snapshot, read again once accessibility has answered at every
+point, and `post_mouse_drag_global` posts the same list.
 
 ### Image pixels to screen points
 
@@ -1630,13 +1710,81 @@ bad ratio clicks confidently in the wrong place, where a model given nothing fal
 back to an element frame. A secure window publishes neither the image nor the
 conversion — otherwise the suppression would leak the geometry it was suppressing.
 
+**A point is aimed from the window as the session last read it.** The recipe adds the
+window's origin, so a point converted from a screenshot names the right control only
+while the window stays at that origin and size. On a backend that sets
+`binds_points_to_snapshot` (the native macOS and Windows drivers), the dispatcher
+calls `service.check_point_frame` for every click at x/y and every drag, after
+`point_click` and before anything is drawn or sent. The session must hold an
+unexpired snapshot of the window (none, or an expired one, refuses with the ordinary
+state text, `ERR_NO_STATE` or `ERR_STALE_STATE`), and `floors.check_window_unmoved`
+compares the rect it recorded with the backend's live `window_bounds`: any side more
+than `floors.WINDOW_MOVE_TOLERANCE` (1 point) apart refuses as `ERR_WINDOW_MOVED`,
+and an unknown rect, live or recorded, refuses as `ERR_WINDOW_FRAME_UNKNOWN`. When the
+live rect is the unknown one and the backend says why (`window_bounds_refusal`), its
+reason is the refusal instead: the macOS driver names an app-modal dialog, which never
+reports a rect, and sends the model to `element_index` (see "An app-modal dialog is the
+app's window" under
+[The ctypes layer](#the-ctypes-layer-four-findings-from-running-real-code)). A fresh
+`computer_get_state` records the new rect, so the same gesture then goes through. The
+tolerance is there because macOS reads the two rects from two sources (the snapshot's
+from the window's accessibility element, the live one from the window list by window
+id, checked against the pid), which may round apart.
+
+That first call is an early refusal. The one that decides runs in `service._aimed`,
+which `service.click` and `service.drag` enter for every coordinate verb and route:
+it takes the pointer lane when the gesture moves the real pointer, then runs
+`check_point_frame` and the bounds floor (`_confine`, for a backend that does not
+confine points natively) against the session's snapshot and the window as they are
+then, then lets the driver send. A gesture that waited for another session's is
+therefore refused when the window moved, closed or outlived its snapshot during the
+wait, and no wait sits between these checks and the driver call. A point `point_click`
+resolved to a control (`ClickRequest.resolved_from`) is checked there too, after the
+drift walk: `point_click` compares the rects itself, exactly, before that walk. An
+element click carries no screen point and is left to the drift check. Linux, the
+downloaded driver and the fake leave the flag off and keep today's behaviour. Pinned by
+`test_computer_use_point_frame.py`.
+
+The driver's own checks run inside that call, and each driver orders them so that no
+wait follows the last of them. Where an event is sent at a screen point, those last
+reads ask the window server or the OS, never an app:
+
+- **macOS `global`.** `point_verdict` reads the window list, asks accessibility at every
+  point the gesture posts (a call into the app under the point, which can take
+  seconds), then reads the window list and the button state again: each point must
+  still be awarded to the same window at the same bounds, or it refuses (a window that
+  moved, resized or was covered meanwhile). Then the post. Pinned by
+  `test_computer_use_point_guard_macos.py`.
+- **macOS `app_post`.** The window rect, then the toolkit read (up to
+  `pointer_toolkit_macos.READ_BUDGET_SECS`), then the rect again, refused as
+  `floors.ERR_WINDOW_MOVED` when it changed, then the app's own windows above the
+  target. Then the post.
+- **macOS `sky_click`.** The window rect, from which the window-local point is derived,
+  then the toolkit read. `macos_skylight.sky_click` then waits for its dispatch lock,
+  which another session's `sky_click` holds for its whole recipe, re-checks the window
+  id against the pid, flips the synthetic focus and lets it settle, and reads the rect
+  again right before its first event: any difference refuses with no mouse event sent
+  and the focus released (`_REFUSAL_WINDOW_MOVED`). Both macOS routes are pinned by
+  `test_computer_use_app_post_confine_macos.py`.
+- **Windows `global`.** `hwnd_owns_point` at every point, then `SendInput`, in one DPI
+  scope.
+- **Windows press of a resolved point.** `hwnd_owns_point`, the UI Automation lookup of
+  the element, its live `IsEnabled` read, then `point_hit_windows.confirm` runs the hit
+  test once more, the last read before the pattern runs. The pattern acts on that
+  element, not at a screen point, so the hit test that names it is the check that
+  decides. Pinned by `test_computer_use_windows_point_click.py`.
+
+A drag's points are all checked before its press, and its motion is then posted as one
+gesture. The agent cursor's glide is scheduled before `service.click` or `service.drag`
+is called, so a gesture refused after the lane wait may already have drawn it.
+
 ### The click methods
 
 | Method | Delivery | Moves the cursor? | Buttons | Needs |
 |---|---|---|---|---|
 | `accessibility` | `AXUIElementPerformAction(elem, "AXPress")` + the ladder, then the enclosing control; a single left click on a row or cell that offers no `AXPress` writes `AXSelected` instead (see "The macOS row selection") | no | left (press ladder), right (`AXShowMenu` only) | `element_index` |
-| `app_post` | `CGEventCreateMouseEvent` + `CGEventPostToPid` | **no** — verified live: the prototype's cursor position was identical before and after | all | `x`+`y` |
-| `sky_click` | private SkyLight recipe (see below) | **no** | **left only** | `x`+`y`, a resolved window id |
+| `app_post` | `CGEventCreateMouseEvent` + `CGEventPostToPid` | **no** (verified live: the prototype's cursor position was identical before and after) | all | `x`+`y` inside the target window, an app not built with Tk, VCL or Quartz GDK |
+| `sky_click` | private SkyLight recipe (see below) | **no** | **left only** | `x`+`y` inside the target window, a resolved window id, an app not built with Tk, VCL or Quartz GDK |
 | `global` | `CGWarpMouseCursorPosition` + `CGEventPost(kCGHIDEventTap)` | **YES** | all | `x`+`y`, and the model must NAME the method |
 | `auto` (default) | resolves to `accessibility` when an index was given, else `app_post` | no | all | — |
 
@@ -1730,7 +1878,8 @@ process boundary also bounds a crash, not just a review.
 ### Audit
 
 Every pointer-moving action emits a SEL record naming the METHOD —
-`gate.audit_pointer_move`, `tool_kind="computer_use_pointer"` — on the allow path as
+`gate.audit_pointer_move`, `tool_kind="computer_use_pointer"`, with
+`resources="click_method=<method> app=<label>"`, on the allow path as
 well as the deny path, and *in addition to* the ordinary `tool_invocation`
 record. The generic record cannot answer "did the agent ever take control of my
 mouse?" because a pointer-moving click is indistinguishable from an `AXPress` in it,
@@ -1817,6 +1966,11 @@ front, or keyboard focus. The rule is the same for every driver.
   same way, per call through `DriverResult.took_focus`: `NOTE_FOCUS_TAKEN` once a
   fresh read shows the field focused, `NOTE_FOCUS_MAY_HAVE_MOVED` on the refusal
   when it does not.
+- **A take by the target is said every time the call sees it.** An app can bring
+  itself to the front while it handles an action, or as it finishes starting, and
+  the operator's keystrokes then go to it. That state stays too, and nothing gives
+  it back after the call returns. See
+  [When the target comes to the front](#when-the-target-comes-to-the-front).
 
 Nothing gives disclosed state back. Putting the pointer back would close the hover UI
 that `global` exists to reach before the refresh walk can show it. Giving focus back
@@ -1828,7 +1982,8 @@ So the result says it, from one place. `service._act` adds `NOTE_POINTER_MOVED` 
 an ok result whose request `moves_pointer` and to a refusal whose driver set
 `DriverResult.moved_pointer`, and a focus note to any result whose driver set
 `DriverResult.took_focus`, a refusal included: `NOTE_FOCUS_TAKEN` for `True`,
-`NOTE_FOCUS_MAY_HAVE_MOVED` for `None`. The strings live in `types.py`, and no driver
+`NOTE_FOCUS_MAY_HAVE_MOVED` for `None`. The strings live in `types.py` (the front-take
+note in `focus_guard.py`), and no driver
 writes pointer or focus wording of its own (`test_computer_use_pointer_focus_notes.py`
 checks every driver module and the shipped fake). The focus notes name the app, never
 the element, because the note goes on every key that took focus and Tab, Return or
@@ -1901,13 +2056,82 @@ skip all ask it, and `None` never folds into either answer because each reader h
 its own safe side. `sky_click` skips the synthetic focus, since its release would take
 real focus from an app that may be the operator's; a background click it leaves
 unnoticed shows in the refreshed tree. The keyboard verbs report `took_focus=None`, a
-possible take. The Cmd caveat fires and says the app may not be frontmost. The
-keyboard verbs ask at most once, after the call that posts the keystrokes returns or
-refuses, so one reply cannot say the app is in the background and also that the key
-took the operator's focus. A plain key with no element asks nothing.
+possible take. The Cmd caveat fires and says the app may not be frontmost, and the
+menu-shortcut check reads the app as not frontmost. The keyboard verbs ask at most once, so one reply cannot say the app is in the background
+and also that the key took the operator's focus. A Cmd chord asks before anything is
+sent, because the answer chooses its route, and that one answer also serves its caveat
+and its focus flag. Every other keyboard call asks after the call that posts the
+keystrokes returns or refuses. A plain key with no element asks nothing.
 
-The operator's record of a pointer move is `audit_pointer_move` (above). A focus take
-has no SEL record of its own yet; the tool result is where it is said.
+The operator's record of a pointer move is `audit_pointer_move` (above), and of a
+keyboard focus take `gate.audit_focus_take`: `tool_kind="computer_use_focus"`, with
+`resources="focus=taken cause=action outcome=left app=<label>"` for `took_focus`
+`True` and `focus=possible` for `None`, and no record for `False`. `cause` is
+`action`, or `launch` for a take seen during a launch's settle, and `outcome` is
+`left`, since nothing gives the focus back. The model's note and the operator's record
+come from the same flag: `service._act` returns an `ActionDetail` (the confirmation
+text, a `str`) or raises an `ActionRefused` (a `ComputerUseError`), each carrying
+the driver's flag as `focus_take`, and `tools._run` records the take from it after
+the driver call returns or refuses. A refused call is recorded too, since the
+keystrokes it did not send did not give the focus back. Pinned by
+`test_computer_use_focus_take_audit.py`.
+
+#### When the target comes to the front
+
+An app can bring itself to the front while it handles an action that asked for no
+foreground (a press that opens a window, a browser that activates on a page event),
+or as it finishes starting after a launch that asked for none. `focus_guard.py` holds
+the rule for seeing that and does no I/O; each backend supplies the probe,
+`ComputerUseBackend.frontmost(app)`, which must never raise. The default answers
+`None`. The macOS driver answers from `apps_macos.is_frontmost`, the package's one
+frontmost probe, so the keyboard verbs' focus flag, the Cmd caveat and this read
+cannot disagree in one reply. The Windows driver answers whether
+`windows_foreground.foreground_root()`, the `GA_ROOT` ancestor of
+`GetForegroundWindow()`, is the target's `AppRef.window_id`: a window, never a pid,
+since one broker process fronts many packaged apps. A ref with no handle, and a
+NULL foreground or root, read `None`. The native Linux driver and the upstream
+driver keep the default, so on them nothing below is said.
+
+- **Identity is positive.** A take is the target reading `False` before and `True`
+  after (`focus_guard.took_front`). Another app coming forward is not this call's
+  take and is never named.
+- **When it reads.** For a mutating verb, `tools._run` reads `svc.frontmost(target)`
+  once before the driver call, and `service.front_take` reads it again after
+  `POST_ACTION_SETTLE_SECS` and before the refresh walk, so no sleep is added. A
+  launch is read when its window appears and then on each `LAUNCH_POLL_INTERVAL_SECS`
+  poll through `focus_guard.LAUNCH_ACTIVATION_SETTLE_SECS` (0.5 s), stopping at the
+  first `True` (`focus_guard.watch_launch`). A launch with no window and a read verb
+  are not read after. A refusal is read after the same settle only when the driver
+  gave it (`ActionRefused`, so the driver ran), by `service.refused_take`, and its
+  take is recorded with `cause=action`; a refusal from before the driver ran sent
+  nothing and is not read.
+- **When it applies.** Only when the target was behind at the start: a target
+  already in front is the operator's own state or a disclosed result. A take the
+  driver already reported (`took_focus` `True`) is not read again, so one take is
+  said once.
+- **Unknown claims nothing.** A `None` on either read, or a probe that raises
+  (`service.frontmost` turns that into `None`), turns the guard off for that call.
+- **What it says.** `service` adds `focus_guard.NOTE_CAME_TO_FRONT`, which names
+  only the target, as "this app", after the result's other notes and ahead of its
+  Effect line, which stays last, and carries the take on the `ActionDetail` with
+  `focus_take=True` and its cause, so the audit record above says `focus=taken` with
+  `cause=action` or `cause=launch`.
+- **The cause is the call's own.** No input read relabels a take as the user's. On a
+  Windows test host, the session's last-input tick (GetLastInputInfo) moved inside
+  about half of the element presses made while a user typed in another window, with no
+  input from the call, and it moves for any typing in the session, so a user who types
+  during a call would make every take read as theirs. On macOS a keystroke posted to a
+  pid resets the HID idle counter, so the call's own keys and the user's look the
+  same.
+- **Nothing gives it back.** The background-operation RFC's two give-back rows (macOS,
+  and Windows when the user is idle) drop out on their measurements. The macOS row
+  needed input reads that the call's own posted keys leave alone, and they do not. The
+  Windows row tries only once the session has been idle for the foreground lock
+  timeout, which read 2147483647 ms on the test host, so it would never run; there,
+  one SetForegroundWindow call from a background process did bring the user's window
+  back. A take stays `left`, and the result says so.
+
+Pinned by `test_computer_use_front_take.py`.
 
 ### FFI notes (each cost a debugging cycle)
 
@@ -2171,7 +2395,8 @@ list position — position and index are not interchangeable.
 ## The ctypes layer: four findings from running real code
 
 All in-gateway macOS native work is confined to `macos_ffi.py` and its owners; the separate
-cursor-overlay child owns its explicitly documented ctypes exception. `import ctypes`
+cursor-overlay children (`overlay_proc.py`, `overlay_win_proc.py`) own their explicitly
+documented ctypes exception. `import ctypes`
 is a top-level import statement (AUTOSDE `top-level-imports`), but **no `CDLL`/`find_library`
 runs at module scope** — the four frameworks (CoreFoundation,
 ApplicationServices, CoreGraphics, ImageIO) load inside `_frameworks()`, cached
@@ -2257,10 +2482,23 @@ draws for the app (the open and save panel service of a sandboxed app, whose pid
 owns no normal window) and an app that shows nothing else. The dashboard floor still
 runs over every window of the process, so a dialog in front never hides a denied
 title behind it. Clicks, typing, values and actions by `element_index` reach the
-dialog. The pointer paths do not: `apps_macos.pid_owns_point` grants only a layer-0
-window, so a `global` click or drag over the dialog is still refused, and
-`apps_macos.window_bounds` reads only a layer-0 window, so `sky_click` refuses the
-dialog's id and names the element route. A sandboxed app's open panel stays out of
+dialog. No gesture at a screen point does, whatever its `click_method`: a click at x/y
+(`app_post`, `auto`, which resolves to `app_post` with a point, `sky_click` or
+`global`) and every drag are refused with nothing sent, an `app_post` point too,
+though the app's pid alone would take it. `apps_macos.window_bounds` reads only a
+layer-0 window, so the dialog's id has no live rect, and `service.check_point_frame`
+refuses before the agent cursor is drawn or the driver is called. Its refusal is the
+dialog's own, `point_refusals_macos.ERR_POINT_ON_MODAL_DIALOG` (the driver's
+`window_bounds_refusal`, decided by `apps_macos.is_modal_dialog` with the admission
+rule above), which names `element_index`, since another `computer_get_state` hands
+back the same dialog; a window that is gone keeps `ERR_WINDOW_FRAME_UNKNOWN`. The
+driver's own checks hold the same line: `point_guard_macos.point_verdict` awards a
+point only to a layer-0 window, so a `global` click or drag over the dialog is refused,
+an `app_post` point whose rect cannot be read gets the same dialog refusal
+(`point_refusals_macos.outside_target_window`), and `sky_click` refuses the dialog's id
+with `_REASON_SKY_WINDOW_GONE`, which names the element route. Pinned by
+`test_computer_use_app_post_confine_macos.py` (`TestAnAppModalDialog`) and
+`test_computer_use_apps.py`. A sandboxed app's open panel stays out of
 reach, since another process draws it. So does a dialog of an app in the background:
 measured on macOS 26, an `NSAlert` run modally sits on layer 8 only while its app is
 frontmost, and with the app in the background it is an untitled layer-0 window, which
@@ -2464,18 +2702,49 @@ return a failed `DriverResult` naming what did *not* happen ("the keystrokes wer
 NOT sent"), because a model told only "focus failed" would assume the input landed
 and go verify a change that never occurred.
 
-**A Cmd shortcut to a background app is sent with a caveat on macOS.** macOS hands a
-Cmd shortcut to the frontmost app's menu bar and key window, so one posted to a
-background app can do nothing while a bare "sent" reads as success. Measured: Cmd+A
-posted to a background TextEdit left the selection unchanged, pressing Edit > Select
-All through `AXPress` did nothing either, and the same Cmd+A selected all the text
-once TextEdit was frontmost. Other apps and shortcuts were not measured, and the key
-goes to the target app's pid either way, so it is never delivered to the wrong app.
-So the macOS driver still posts the key, then asks `apps_macos.is_frontmost` for any
-key carrying the Cmd modifier and, when the app is not frontmost, keeps `ok=True` but
-says macOS may have ignored it and names the element routes. An unreadable
-`AXFrontmost` gets the caveat too, worded as "may not be the frontmost app". Plain
-keys get no caveat.
+**A background Cmd chord that is a menu shortcut refuses on macOS, and any other is sent
+with a caveat.** macOS hands a Cmd shortcut to the frontmost app's menu bar and key
+window, so one posted to a background app can do nothing while a bare "sent" reads as
+success. Measured: Cmd+A posted to a background TextEdit left the selection unchanged,
+pressing Edit > Select All through `AXPress` did nothing either, and the same Cmd+A
+selected all the text once TextEdit was frontmost. Other apps and shortcuts were not
+measured, and the key goes to the target app's pid either way, so it is never delivered
+to the wrong app. So for a key carrying the Cmd modifier the macOS driver asks
+`apps_macos.is_frontmost` before anything is sent, and when the app does not read as
+frontmost it asks `menu_bar_macos.background_chord_refusal`:
+
+- **A browser or an Electron app keeps the key route**, since its Cmd chords reach the
+  page or the app's own handlers as well as the menu: a bundle id in
+  `menu_bar_macos.BROWSER_BUNDLE_IDS`, or a bundle that ships
+  `Contents/Frameworks/Electron Framework.framework`, read fresh through
+  `apps_macos.bundle_of`.
+- **Otherwise the app's menu bar is read**, skipping its first item, the Apple menu,
+  which belongs to the system. An item's shortcut is its `AXMenuItemCmdChar` with
+  `AXMenuItemCmdModifiers`, turned by `menu_bar_macos.item_chord` into the
+  `(keycode, flags)` pair `keymap.parse_key` gives a chord, so `cmd+shift+s` and an
+  item drawn as Shift-Cmd-S compare equal, and a letter's case never adds Shift. The
+  chord's Fn and Caps Lock bits are left out of the comparison. The first item that
+  matches, in menu order, refuses the chord, naming the item's path from the bar and
+  whether it is enabled. No key is sent and no item is pressed in its place: the
+  measured press did nothing, and an item acts on the app's key window, which need
+  not be the window the agent read. The refusal comes before the focus write, so the
+  app's own focus does not move either.
+- **A walk names nothing past its bounds**: `MAX_MENU_ITEMS` items, `MAX_MENU_DEPTH`
+  menu levels below a bar item, or `MENU_READ_BUDGET_SECS` of reading. An item whose
+  character the US keymap does not type (an arrow, a function key, Delete) is never
+  matched. A menu bar that cannot be read names nothing too. In each of these cases
+  the key is sent as below.
+
+A chord that is not refused is posted, and when the app is not frontmost the result
+keeps `ok=True` but says macOS may have ignored it and names the element routes. The
+caveat is the probe read before the post, so it says the app "was not the frontmost app
+when the shortcut was sent": the app can still come to the front afterwards, which the
+same result then reports. An unreadable `AXFrontmost` gets the caveat too, worded as
+"may not have been the frontmost app", and reaches the menu check as not frontmost.
+Plain keys get no caveat and read no menu.
+The `computer_get_state` tree stays window-scoped: `menu_bar_macos` is the one reader
+of `AXMenuBar`, so a menu item is never an `element_index` target. The upstream driver's
+`press_key` does not run this check.
 
 **An action that operates a control refuses on macOS when the control reports
 disabled right now.** The walk renders `(disabled)` from `AXEnabled`, but that value
@@ -2611,6 +2880,54 @@ Verified safe:
 thread-safety corruption) while an asyncio heartbeat logged **40/40** ticks, so
 the loop never stalled. The AX messaging timeout above is what bounds the
 worst case of a hung target app holding a worker on macOS.
+
+The `global` point guard's hit test runs without that cap too.
+`macos_ffi.ax_system_wide` sets no timeout on the system-wide element, because a
+timeout set there becomes the default for every element in the process and would
+change every snapshot read. So `AXUIElementCopyElementAtPosition`, and the window read
+on the element it returns, run under the process default, which the header does not
+state and which has not been measured here. The hit test asks the app under the pixel,
+which need not be the target. A hit test that times out answers an AX error, which
+refuses the point and so ends the gesture there; the window read on an element of the
+target can add its own wait, and an app that answers slowly but inside the default
+costs that wait at every point the walk grants. The bounded executor is what contains
+it.
+
+#### One real-pointer gesture at a time (the pointer lane)
+
+Every session in the gateway drives the same real cursor. A `global` click or drag is a
+sequence of events posted to the system with no window in it (`SendInput` on Windows,
+the HID tap on macOS), so two sessions posting at once interleaved their events on the
+one cursor, and one session's click could land in the other's window.
+`service._pointer_lane` holds one process-wide lock (`_POINTER_LANE`) around
+`backend.click` and `backend.drag` for a request whose `moves_pointer` is true, on a
+driver that sets `serializes_real_pointer` (the native macOS and Windows drivers).
+`service._aimed` takes it first, then checks the gesture's points against this
+session's snapshot and the window as they are now (`check_point_frame`, and the bounds
+floor on a backend that does not confine natively), then calls the driver, which runs
+its whole gesture inside the lane, from its confinement check (`hwnd_owns_point` on
+Windows; on macOS `point_verdict`, with the Dock look-past, over a window list it reads
+before and after its hit tests) to its last posted event. So each gesture is checked against the screen it
+is posted to, after any wait for the lane.
+A second gesture waits for the lane up to `POINTER_LANE_WAIT_SECS` (15 s, past the
+slowest drag a driver posts) and then raises `ERR_POINTER_LANE_BUSY` with nothing sent.
+The lane is released when the driver returns or raises.
+
+This is not the single-flight gate the wedged-call decision rejects. The lane holds
+only the gesture, which reads the window list and posts input, so a hung app cannot
+keep it. Every route that calls into an app (an element action, a UIA pattern, an
+`app_post` or `sky_click` point) never enters and is never delayed, and so does every
+gesture on a driver without the flag. The one app call inside is the macOS guard's
+accessibility hit test, which runs under the process's default messaging timeout and
+ends the gesture at its first error, so a hung app under the pixel holds the lane for at most that one
+wait. Pinned by
+`test/test_computer_use_pointer_lane.py`: which drivers set the flag, the bound, a
+refusal with nothing sent, a release after a driver refusal or exception, the routes
+that never enter (on macOS `app_post` and `sky_click` too), a macOS gesture's window
+read, one verdict and posts inside the lane, a window rect that left the point while
+the gesture waited, and a second session's gesture that starts only after the first
+one ends; and by `test_computer_use_point_frame.py` for a window that moved, closed or
+outlived its snapshot while the gesture waited.
 
 ### A call into a window that does not answer
 
@@ -2918,8 +3235,9 @@ reasons a frame may be absent, so "nothing here" never reads as a fault.
 ## Cursor Motion: a real desktop overlay, cosmetic only
 
 `computer_use/cursor_motion.py` (geometry) + `overlay.py` (gateway supervisor) +
-`overlay_proc.py` (the AppKit child). A **fake cursor drawn on the operator's real
-desktop**, animated along the path a click is about to take. It exists for one
+`overlay_proc.py` (the AppKit child) + `overlay_win_proc.py` (the Win32 child). A
+**fake cursor drawn on the operator's real desktop**, animated along the path of a
+`global` click or drag. It exists for one
 reason: an unattended desktop action is otherwise unreviewable in real time — a
 human glancing at the screen sees a window change with no indication of what
 caused it. The overlay makes "the agent is about to press *that*" visible.
@@ -2929,15 +3247,16 @@ can make a call fail, and nothing it draws can make a call succeed. Three
 structural properties enforce that:
 
 - **It is not the pointer.** The overlay is a drawn image; the physical cursor is
-  untouched. Cursor Motion and `click_method: "global"` are independent and
-  unrelated — the overlay can decorate an `app_post` click that moves nothing, and
-  the pointer path works with the overlay off. Turning Cursor Motion on grants no
-  new capability, which is why it is an ordinary `config.json` preference
-  (the typed `ComputerUseConfig.cursor_motion` field, **default OFF**) rather than
-  a keystone flag.
+  untouched, and the pointer path works with the overlay off. It draws only before
+  a `click_method: "global"` click or drag (see *Where it is invoked*), so an
+  `accessibility`, `app_post` or `sky_click` click shows nothing. Turning Cursor
+  Motion on grants no new capability, which is why it is an ordinary `config.json`
+  preference (the typed `ComputerUseConfig.cursor_motion` field, **default OFF**)
+  rather than a keystone flag.
 
-**Where it is invoked.** `overlay.show_pointer_motion(x, y, count)` is the sync
-seam the blocking dispatcher calls from `tools._perform`, immediately before a
+**Where it is invoked.** `overlay.show_pointer_motion(x, y, count, window_id=...)` is
+the sync seam the blocking dispatcher calls from `tools._perform`, with the target's
+window id, immediately before a
 gesture whose `moves_pointer` is true — i.e. only `click_method: "global"` clicks
 and drags. The app-scoped and accessibility paths never move the physical cursor,
 so animating one there would show a gesture that is not happening. The dispatcher
@@ -2948,29 +3267,94 @@ duration to every pointer click. Ordering is therefore best-effort — the click
 land a few milliseconds before the drawn cursor finishes arriving — which is the
 deliberate trade against putting an animation on the critical path.
 
-The Settings row appears only on macOS, and only once computer use itself is
-enabled — a glide with no pointer click to accompany it would advertise something
-that never happens.
+The Settings row appears only on macOS and Windows, the two platforms with a child
+that draws, and only once computer use itself is enabled, because until then there
+is no click for the cursor to show.
 - **It never raises and never blocks the loop.** Every `CursorOverlay` method
   swallows every exception (a dead child, an unavailable AppKit, a full pipe all
   degrade to "no visual cursor") and the animation is fire-and-forget: the command
   is written and the coroutine returns rather than awaiting ~1.4s of decoration on
   the latency path of a real action. Spawn is `asyncio.create_subprocess_exec` with
   one bounded `wait_for` on the readiness line.
-- **It is screenshot-invisible BY DESIGN.** The child sets
+- **It is screenshot-invisible BY DESIGN.** The macOS child sets
   `NSWindowSharingNone` (`setSharingType: 0`), verified A/B: the overlay renders on
-  the desktop and does not appear in `screencapture` output. That is a correctness
+  the desktop and does not appear in `screencapture` output. The Windows child sets
+  `WDA_EXCLUDEFROMCAPTURE` (`SetWindowDisplayAffinity`) and reports not ready when
+  that fails, so a window a capture could show is never drawn; the Windows capture
+  is `PrintWindow` of the target alone, which never holds another window's pixels
+  either. That is a correctness
   requirement, not a nicety — the agent screenshots the same screen it is drawing
   on, and a fake cursor in the pixels the model reads would be an artifact the model
   reasons about as if it were part of the application.
 
+### Where the cursor sits (macOS)
+
+The child draws a tinted arrow of its own (a `CAShapeLayer` edged in white), not the
+system arrow, so it cannot pass for the user's pointer, and its tip is the point the
+action names. Its window is at the normal window level, ordered with
+`orderWindow:relativeTo:` (`NSWindowAbove`) directly above the window the action
+addresses, which every command names. Every window the user keeps above that one,
+their front app included, covers the cursor. Before every order and on every frame
+the child checks that the number is among the visible window numbers of every app
+(`windowNumbersWithOptions:`, numbers only, inside its own autorelease pool), and
+hides when it is not, when the check fails, or when a command names no window. It
+never orders relative to a number it has not seen on screen, because AppKit puts a
+window ordered relative to an unknown number above every window of its level, over
+the user's front app. A shown cursor is re-checked and re-ordered between commands
+too, so a window raised over the target covers it and a target that closes hides it.
+
+`NSWindowSharingNone` keeps the cursor out of captures, but the window list still
+names its window, a layer-0 window directly above the target at the very point a
+click aims at. So the child reports its own window number on its ready line
+(`KIROCREW_OVERLAY_READY 1 <number>`; a line without a positive number is a failed
+start), and `point_guard_macos.on_screen_windows()` leaves out exactly that window,
+only while the supervised child is alive and its pid owns the window
+(`overlay.overlay_window()`, which never spawns and never raises). A number the
+window server hands to another app's window after the child is gone is seen again.
+`point_verdict` and `apps_macos.list_apps` read that list.
+The by-id lookups (`apps_macos.window_bounds`, `sky_click`'s re-check) read the raw
+list, because the cursor's number never names a target.
+
+### Where the cursor sits (Windows)
+
+`overlay_win_proc.py` draws the same glyph (rasterized once, at the system DPI, into a
+premultiplied bitmap) in a layered, click-through, no-activate tool window
+(`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`), never
+`WS_EX_TOPMOST`. Its one thread is made per-monitor DPI aware with the thread setter,
+never the process-wide one, so its coordinates are the physical pixels the Windows
+driver measures every point in; a setter that exists and fails means no cursor rather
+than one drawn at a differently scaled point. Before every placement and
+on every frame it reads the window the command names, and hides when that window is
+gone, hidden, minimized (`IsIconic`), cloaked (`DWMWA_CLOAKED`), itself topmost, or
+cannot be read. Otherwise `SetWindowPos` with `SWP_NOACTIVATE` puts the cursor
+directly beneath the window just above the target (`GetWindow(target,
+GW_HWNDPREV)`), which is directly above the target, so every window the user keeps
+above that one, their front app included, covers it. A cursor already directly above
+the target keeps its rank. `HWND_TOP` is used only when nothing, or only topmost
+windows, sits above the target, because the target is then the top of the band
+itself; `HWND_TOPMOST` is never asked for. A shown cursor is re-checked between
+commands, as on macOS.
+
+The child reports its window handle on the ready line. `WindowFromPoint` passes over a
+layered click-through window, so the hit test should never name it; if it does,
+`apps_windows.hwnd_owns_point` takes the window beneath it at the point instead
+(`windows_ffi.root_window_beneath`: the first live, on-screen top-level window below it
+whose rect holds the point, 0 when none does), and only for the handle the live child
+reported while that child's pid owns it. `list_apps` never lists the window: it has
+no title.
+
 ### Why a separate process
 
-AppKit needs a main-thread run loop and the gateway's main thread **is** the
-asyncio loop, so the overlay cannot live in the gateway at all. `overlay_proc.py`
-is therefore its own process (`python -m kiro_crew.computer_use.overlay_proc`,
-fixed argv, nothing agent-supplied in it) driven by newline-delimited JSON on
-stdin. It has its **own ctypes surface**, a documented exception to "`macos_ffi.py`
+AppKit needs a main-thread run loop, a Win32 window needs its messages pumped on
+the thread that made it, and the gateway's main thread **is** the asyncio loop, so
+the overlay cannot live in the gateway at all. `overlay_proc.py` is therefore its
+own process (`python -m kiro_crew.computer_use.overlay_proc`, fixed argv, nothing
+agent-supplied in it) driven by newline-delimited JSON on stdin, and so is
+`overlay_win_proc.py` on Windows (`-m kiro_crew.computer_use.overlay_win_proc`,
+started with no console so a console-less gateway opens no window for it). Both
+children read stdin, print the ready line and exit through one loop
+(`overlay_proc.serve`), and pace the glide and the pulse through one base class
+(`overlay_proc.GlideWindow`); each supplies only its window's primitives. It has its **own ctypes surface**, a documented exception to "`macos_ffi.py`
 and its owners are the only modules that touch ctypes". That invariant keeps the FFI
 hazards of the AX and CoreGraphics surface in one audited module family inside the
 gateway. It does not stop a native fault there from taking the gateway down (see
@@ -2983,7 +3367,7 @@ byte stream and two concurrent writers would interleave half-lines — and the l
 is created lazily, because an `asyncio.Lock` built outside a running loop is the
 cross-loop hazard `kiro_crew/__init__.py` documents.
 
-Off macOS, and whenever the opt-in is off, `cursor_motion_enabled()` returns False
+Off macOS and Windows, and whenever the opt-in is off, `cursor_motion_enabled()` returns False
 before anything else in every method, so a Linux CI shard exercises these bodies
 and observes that no child is spawned. `show_pointer_motion` additionally no-ops
 when no gateway loop is bound — a coroutine scheduled onto a loop nobody runs would
@@ -3057,7 +3441,7 @@ values.**
 | Platform | State |
 |---|---|
 | macOS | Supported. ApplicationServices AX + CoreGraphics + ImageIO via ctypes. The upstream driver is not offered on macOS yet: `driver: upstream` there selects an `UnsupportedBackend` (`backend.MACOS_UPSTREAM_REASON`) and setup reports `unsupported`; `auto` and `native` are the native driver. |
-| Windows | **Full tool set.** UIAutomationCore over raw ctypes COM (no `comtypes`) + `PrintWindow`/GDI+. Element-addressed actions go through UIA control patterns: the pointer does not move, no keystroke is sent and the driver writes no focus, but the app can still take keyboard focus and the foreground in response (an `Invoke` on a background Edge window did), and the result reports such a take only where the driver makes one (a keyboard verb's focus step), because it does not read the foreground after a pattern call; the pointer and keyboard routes exist but are opt-in by name, because Windows has no per-process input delivery. A right or middle click by element refuses and names `global`. A left single or double `auto` click at a point presses the control UI Automation's hit test finds on top there, once the cached snapshot confirms it by role, title and frame, or refuses, and never moves the pointer. A scroll on an element that does not scroll moves its nearest scrolling container and names it. See [The Windows driver](#the-windows-driver). `auto` stays on this driver even with the upstream one installed; only `driver: upstream` in the owner-only `computer_use.json` selects the upstream driver ([The upstream driver](#the-upstream-driver)), which delivers in the background only and refuses `global`. |
+| Windows | **Full tool set.** UIAutomationCore over raw ctypes COM (no `comtypes`) + `PrintWindow`/GDI+. Element-addressed actions go through UIA control patterns: the pointer does not move, no keystroke is sent and the driver writes no focus, but the app can still take keyboard focus and the foreground in response (an `Invoke` on a background Edge window did), and the result says so: the foreground window is read before and after the call ([When the target comes to the front](#when-the-target-comes-to-the-front)); the pointer and keyboard routes exist but are opt-in by name, because Windows has no per-process input delivery. A right or middle click by element refuses and names `global`. A left single or double `auto` click at a point presses the control UI Automation's hit test finds on top there, once the cached snapshot confirms it by role, title and frame, or refuses, and never moves the pointer. A scroll on an element that does not scroll moves its nearest scrolling container and names it. See [The Windows driver](#the-windows-driver). `auto` stays on this driver even with the upstream one installed; only `driver: upstream` in the owner-only `computer_use.json` selects the upstream driver ([The upstream driver](#the-upstream-driver)), which delivers in the background only and refuses `global`. |
 | Linux | **Upstream driver** (`driver_runtime.backend.CuaBackend`, see [The upstream driver](#the-upstream-driver)). X11, or apps under XWayland on a Wayland desktop; a Wayland session with no X server refuses. Element actions run over AT-SPI in the background; raw background keys and coordinate gestures need a writable `/dev/uinput`, otherwise they refuse with `background_unavailable`; `global` is refused, so nothing has a foreground path. `driver: native` selects Kiro Crew's own driver (`linux_driver.LinuxBackend`, see [The native Linux driver](#the-native-linux-driver)): X11, and a Wayland desktop observed only: the accessibility tree of native Wayland windows with no `DISPLAY` (route `wa`), and of X clients and native Wayland windows listed together on Xwayland or with a local `DISPLAY` (route `wx`), each with `observe_tree` only, no capture and no raw input. |
 
 Every unimplemented path **refuses rather than raises**, mirroring how
@@ -3231,9 +3615,10 @@ The floors in `computer_use/floors.py` run from `service.py` for every backend:
 screenshot suppression (secure element, truncated walk, unknown window), secure
 values dropped, the live-view frame emitted once after the spool, pointer
 confinement to the window bounds (fail closed when unknown; native drivers keep
-their own hit test via `confines_points_natively`, which the native Linux driver
-also sets on route `wa`, and on `wx` under a Wayland variable, where it refuses every
-point itself), keystrokes only to an
+their own checks via `confines_points_natively`: the macOS driver holds its
+pid-routed points to the target window's rect and its `global` points to what is
+drawn there, and the native Linux driver sets it on route `wa`, and on `wx` under
+a Wayland variable, where it refuses every point itself), keystrokes only to an
 addressed element, and name-only launch queries (`floors.check_launch_query`, in
 `service.launch_app` before any backend is called). The self-window title
 preference (`floors.representative_window`) is the one rule the drivers apply,
@@ -3249,8 +3634,8 @@ Reading and input both work through real UI Automation, and the whole layer abov
 the driver (the keystone, schema validation, the snapshot index, fingerprint
 drift, redaction, the SEL audit) runs unchanged. Files: `windows_ffi.py` and its owners (the Windows-native surface),
 `apps_windows.py`, `snapshot_windows.py`, `capture_windows.py`, `windows_driver.py`,
-`windows_desktop.py`, `point_click_windows.py`, `point_hit_windows.py`, `scroll_windows.py`,
-`disabled_windows.py`.
+`windows_desktop.py`, `windows_foreground.py`, `point_click_windows.py`, `point_hit_windows.py`,
+`scroll_windows.py`, `disabled_windows.py`.
 
 **No call runs outside a signed-in desktop session.** A service, or a process
 started over SSH, runs in Session 0, which has no desktop: its window list is empty
@@ -3391,11 +3776,33 @@ incidental. Each was measured on Windows 11:
   Delete and the action presses it — the model's "click Save" deletes the user's
   work. The name is already computed for the elision test, so this costs nothing.
 - **A pid is not an app identity, so confinement keys on the HWND.**
-  `apps_macos.pid_owns_point` is sound because macOS delivers input per-process
-  (it stays closed over the Dock's full-screen layer-20 backing window, which a
-  rectangle hit test reports as covering the display: a real-pointer action there
-  is refused, the app-scoped paths still deliver, and `ERR_POINT_NOT_OWNED` names
-  the winning window through `topmost_window_label`);
+  `apps_macos.point_verdict` is sound because macOS delivers input per-process
+  (it looks past exactly one window, the Dock's full-display layer-20 backing
+  window. That window is identified live by the Dock's executable path on the system
+  volume, the title "Dock", layer 20 and bounds equal to the display under the point,
+  and only while it is the Dock's only on-screen window. Every grant also requires
+  `AXUIElementCopyElementAtPosition` to name the same pid and one of that app's
+  layer-0 windows in the same window-list snapshot. When the call targets a window
+  (`point_verdict`'s `window_id`, the snapshot's window), the walk must award the
+  point to it and accessibility must name it, so a popup the app opened over it, such
+  as a browser's address-bar dropdown, refuses and is named, and so does another of
+  the app's windows whose resize margin reaches over it. The window-sharing indicator macOS lists as a
+  layer-0 window of a captured app is never awarded a point, and `list_apps` puts it
+  after the app's other windows (`sharing_indicator_ids`: 32 to 200 by 12 to 40 points,
+  enclosing a window of another pid that runs AppKit's `ThemeWidgetControlViewService`
+  from the system volume). That refuses the Dock strip, its
+  edge band, a magnified Dock, a neighbouring window's resize margin outside its
+  frame, the menu bar and hosted menu extras. It also refuses while a mouse button is
+  held (`CGEventSourceButtonState` on the HID system state, which shows the operator's
+  own press; whether it shows a press another `global` gesture posted has not been
+  measured) and within 4 pt of a display corner. The snapshot leaves out the agent
+  cursor's own window, by the number its live child reported and only while that
+  child's pid owns it ([Cursor Motion](#where-the-cursor-sits-macos)). Once every point
+  is granted, the window list and the button state are read again, and a point no longer
+  awarded to the same window at the same bounds refuses, so a window that moved while
+  the app answered the hit tests is not clicked. Measured on macOS 26.7.3: 0 unsafe
+  grants over 865 points, and one physical click passed through the backing window to
+  TextEdit);
   Windows delivers none per-process, and one broker fronts many apps —
   `ApplicationFrameHost.exe` was observed hosting *Settings* and *HP Audio
   Control* simultaneously under a single pid. `apps_windows.hwnd_owns_point`
@@ -3567,7 +3974,9 @@ incidental. Each was measured on Windows 11:
   means by `cmd+s` is Save, and on Windows that is Ctrl+S; sending Win+S opens
   Search, leaves the document unsaved, and the close that follows loses the edits.
   `win` is the one spelling that names the physical logo key and stays itself, so
-  `win+d` still reaches Show Desktop. macOS is unaffected — `parse_key` reads
+  `win+d` still parses as the logo key with D; on Windows that chord is refused
+  before any input (see the session-wide chords row in
+  [What still refuses](#what-still-refuses)). macOS is unaffected: `parse_key` reads
   `MODIFIERS`, where all five are `FLAG_COMMAND`.
   `KEYCODES` is a macOS table, and macOS shares one `kVK_*` code between
   `delete`/`backspace` and between `help`/`insert`, so canonicalizing by keycode
@@ -3595,7 +4004,9 @@ incidental. Each was measured on Windows 11:
   client's own timeouts.** ctypes releases the GIL for the duration of a C call, so an
   unresponsive target parks the calling worker with no interruption path, not even a
   signal handler. `macos_ffi` caps every AX call on the application element, and every
-  click-ladder action, at `AX_MESSAGING_TIMEOUT_SECS` (2.0s) for that reason, and where
+  click-ladder action, at `AX_MESSAGING_TIMEOUT_SECS` (2.0s) for that reason (the point
+  guard's system-wide hit test runs under the process default, see
+  [Threading](#threading)), and where
   the system's client supports it the Windows client is `CUIAutomation8` as
   `IUIAutomation2` with its connection and transaction timeouts set, so a provider that
   stops answering gives the worker back with `UIA_E_TIMEOUT`. Where that pair does not
@@ -3669,9 +4080,13 @@ Every asymmetry below follows from that:
   performs it inside the target), so a press, toggle, select, expand or `SetValue`
   moves no pointer, sends no keystroke and writes no focus. The app can still act on
   its own: on a Windows host an `Invoke` on a background Edge window brought it to the
-  front with keyboard focus, the pointer unmoved. The driver reads no foreground after
-  the call, so the result does not report that take; the next `computer_get_state`
-  shows it. The ladder is by SPECIFICITY:
+  front with keyboard focus, the pointer unmoved. The open-source driver's Windows
+  sources record XAML, WinUI and UWP hosts doing it during `Invoke`, `Toggle`, `Select`
+  and `Expand`, Chromium hosts during `Invoke`, and WPF, XAML and Chromium hosts during
+  `SetValue`; a classic Win32 app (Notepad) was not seen doing it. `SetValue` still
+  sends no keystroke, which is why it is the preferred text route. The result reports
+  that take ([When the target comes to the front](#when-the-target-comes-to-the-front)).
+  The ladder is by SPECIFICITY:
   `Invoke`, then `Toggle` / `Select`, then `LegacyIAccessiblePattern.DoDefaultAction`
   last, because that one performs whatever the provider nominated. **A rung is
   tried only when the previous pattern is ABSENT, never when it was present and
@@ -3693,8 +4108,8 @@ Every asymmetry below follows from that:
   that changes the control's state: the press ladder (named `a press`, since no rung is
   chosen yet; a point press of a list or tree item names `SelectionItem.Select`), the
   `perform_action` methods (`Toggle`, `SelectionItem.Select`, `ExpandCollapse.Expand`,
-  `ExpandCollapse.Collapse`) and `Value.SetValue`, after the lookup and after any
-  `confirm`. A scroll reads it on the scroller the first page goes to
+  `ExpandCollapse.Collapse`) and `Value.SetValue`, after the lookup and before any
+  `confirm`, so a point press's hit test stays the last read before its pattern. A scroll reads it on the scroller the first page goes to
   (`scroll_windows`), naming `Scroll` and the scroller as the scroll's own result does
   (`element 2 (List, the nearest container of element 4 that scrolls vertically)`), so
   a container that reads disabled is the control named. An explicit False
@@ -5747,6 +6162,22 @@ computer use.
   moved after the screenshot. Mitigation is the model's own: prefer
   `element_index`, and re-`computer_get_state` after anything that reflows a
   window.
+- **Background delivery does not keep a window behind the operator's.** No click,
+  scroll or value change asks for the target window to come forward, but a window
+  can still come forward. On macOS and on the built-in Windows driver the result
+  says so when it is the target app
+  ([When the target comes to the front](#when-the-target-comes-to-the-front)); on
+  Linux and on the upstream driver no result says so yet. A launched app can come forward as
+  it starts: on Windows the launch can bring it forward, and on macOS the app can
+  bring itself forward although the launch does not ask it to (see
+  [A launch is confirmed by finding the WINDOW](#a-launch-is-confirmed-by-finding-the-window)).
+  An app can bring itself forward while it handles an action; on Windows that is
+  recorded for XAML and Chromium hosts during pattern calls and for WPF, XAML and
+  Chromium hosts during `SetValue`, which still sends no keystroke (see
+  [The Windows driver](#the-windows-driver)). The operator's next keystrokes then
+  go to that app. The skill, the MCP instructions, the launch tool description and
+  the user guide say so, and the skill prefers `computer_set_value` for a field
+  whose whole value is meant.
 - **`click_method: "global"` inverts the "the pointer never moves" property.** The
   model has to name it (`auto` never resolves onto it) and every use is audited under
   its own `tool_kind`, but when it does, the agent can aim the operator's physical
@@ -5848,22 +6279,23 @@ runner's display.
 | `computer_use/index.py` | `SnapshotIndex`: TTL, cap, `resolve`, `end_turn`, drift message |
 | `computer_use/enable_state.py` | The keystone primary enable + the operator's app allow/deny lists (read fail-soft to off) |
 | `computer_use/backend.py` | `ComputerUseBackend` ABC, `UnsupportedBackend`, registry, the one platform branch, the shared launch flow (`run_launch`) and the one exception-to-refusal seam of the native drivers (`run_guarded`) |
-| `computer_use/gate.py` | The SEL audit of every call and every real-pointer gesture, plus the pass-through shims (`apply_observation_ceiling`, `permitted_observation_channels`) the renderers still route through |
+| `computer_use/gate.py` | The SEL audit of every call, every real-pointer gesture and every keyboard focus take, plus the pass-through shims (`apply_observation_ceiling`, `permitted_observation_channels`) the renderers still route through |
 | `computer_use/tools.py` | The single in-gateway dispatch chokepoint: validation, enable, audit, target/freshness/input checks, driver dispatch and response shaping |
 | `computer_use/dispatch_pool.py` | The bounded pool every dispatch runs on (`dispatch_executor`, four `mc-computer` workers), apart from the gateway's teardown pool and left out of the exit join; `run_dispatch`, the one entry, refuses a call the gateway's stop finds not yet started |
-| `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, and the one place that adds the Effect line; no policy decisions |
+| `computer_use/service.py` | Blocking snapshot/index/screenshot orchestration over the active backend, the one place that says the real pointer moved or keyboard focus was taken, the one place that adds the Effect line, the process-wide pointer lane a pointer-moving gesture holds (`_pointer_lane`), and the point checks a coordinate gesture gets inside it right before the driver call (`_aimed`); no policy decisions |
 | `computer_use/effect.py` | The Effect line's one owner, platform-free: the closed values and reasons, the downgrade rule (`resolve`), the line, the write-did-not-apply refusal and the bounded reread |
 | `computer_use/windows_driver.py` | `WindowsBackend`: observation + all seven input verbs — the UIA pattern ladder, pointer confinement, verified focus, and the closed `perform_action` vocabulary |
 | `computer_use/point_click.py` | A coordinate `auto` click resolved to the indexed control the backend's live hit test finds on top at the point, platform-free: the cached snapshot, the moved-window check, `PointHit`, the containment check, the match by role, title and frame, each refusal, and the `accessibility` request with `resolved_from` set |
 | `computer_use/point_click_windows.py` | The Windows half of that: `POINT_CLICK_ROLES`, the rung (a single click on a list or tree item selects it), and the result naming the control and the point |
 | `computer_use/point_hit_windows.py` | The Windows hit test behind it: `ElementFromPointBuildCache`, the bounded climb up the control view with `STOP_ROLES`, the `PointHit` in the snapshot's terms, and the `CompareElements` check at the press |
 | `computer_use/scroll_windows.py` | A Windows scroll through the nearest scroller on the addressed element's path: the per-axis pick, one `LargeIncrement` or `LargeDecrement` per whole page asked for, the result naming what scrolled, the pages sent, and its position before and after, and the Effect fact that position read gives |
+| `computer_use/windows_foreground.py` | The Windows read the take report needs: the root of the foreground window (`GetForegroundWindow`, `GetAncestor` with `GA_ROOT`), `None` when unreadable and read fresh on each call; see [When the target comes to the front](#when-the-target-comes-to-the-front) |
 | `computer_use/windows_desktop.py` | The Windows desktop-session facts: this process's session id (`ProcessIdToSessionId`, read fresh each call) and the Session 0 and unreadable-id refusal sentences both drivers use, and whether this session's desktop is the one taking input (`input_desktop_reachable`, through `OpenInputDesktop`) with the locked-session and UIPI causes a refused `SendInput` names; its readers are listed under the session bullet in [The Windows driver](#the-windows-driver) |
 | `computer_use/windows_ffi.py` | The Windows-native surface's import path and patch surface (a `_facade_mirror` facade over the three owners below), and the `SendInput` keyboard and mouse synthesis |
 | `computer_use/windows_ffi_com.py` | ABI constants and structures, the flat-function table and the one vtable-slot table, the library loader and `vcall`, COM reference discipline, the per-thread apartment and UI Automation client (`CUIAutomation8` with its connection and transaction timeouts where the system's client supports it, `CUIAutomation` otherwise) |
 | `computer_use/windows_ffi_uia.py` | VARIANT/BSTR marshalling, the fail-closed secure read, the control-pattern ladder and focus, the bounded cached walk, and `UiaTimedOut` for a read that got no answer |
-| `computer_use/windows_ffi_window.py` | The DPI scope, window enumeration and geometry, `window_render_scale`, the `WM_NULL` responsiveness probe (`window_responds`), `quantize_point` and the hit test |
-| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate |
+| `computer_use/windows_ffi_window.py` | The DPI scope, window enumeration and geometry, `window_render_scale`, the `WM_NULL` responsiveness probe (`window_responds`), `quantize_point`, the hit test and `root_window_beneath` (the window below the agent cursor's own at a point) |
+| `computer_use/apps_windows.py` | Window-list app enumeration keyed on the top-level HWND (a pid fronts many apps), the transient-popup filter, each ref's program-file anchor and the system-host test (only a host-named path is resolved, once, after the enumeration), `find_window_for` (the launch verb's non-raising lookup) + `hwnd_owns_point`, the confinement predicate, which passes over the live agent cursor's own window |
 | `computer_use/app_identity.py` | The platform-free half of the allowed-apps identity check: the anchor kinds and reasons, the names an anchored ref is matched by, and the per-call verifier that memoizes the driver's answer and turns any failure into a refusal |
 | `computer_use/windows_program_identity.py` | Whether a window's program file may satisfy `allowed_apps` on Windows: the reported path naming itself, the installed-program verdict, the elevated and 32-bit gateway facts, the system window host test, and the refusal texts |
 | `computer_use/snapshot_windows.py` | Iterative bounded UIA walk, UIA role vocabulary, window-local frames, truncation flags, the index lookup (`addressed`, and `addressed_chain` with the path to the window), and the checks a walk or lookup runs first (`_answering`: the gate, liveness, the probe, a timed-out read refused) |
@@ -5871,8 +6303,8 @@ runner's display.
 | `computer_use/capture_bound.py` | The capture deadline: `run_bounded` on its own pool (`capture_executor`, four `mc-capture` workers, left out of the exit join), the late-result dispose and its log line, and the capture's entry in the window gate |
 | `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, and `ERR_NOT_RESPONDING` |
 | `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled |
-| `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
-| `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -a` (pinned absolute) with no document and no arguments |
+| `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn that asks for its window without activation; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
+| `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -g -a` (pinned absolute, launched without coming forward) with no document and no arguments |
 | `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, and the program file and Flatpak id a running pid is named by |
 | `computer_use/desktop_env.py` | The environment a launched desktop app may inherit (`desktop_env`): display, session bus, locale, accessibility switches and the GTK renderer, by an allowlist that never holds `NO_AT_BRIDGE` and copies a switch that can also turn the bridge off only with the value that keeps it on (`BRIDGE_ON_VALUES`) |
 | `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the five named capabilities a session claims (`capability_flags`), the Linux session's kind from the environment (`env_facts`), the macOS session through `session_macos`, the Windows session check over `windows_desktop`'s facts (`detect_windows`), and `detect`, which asks the driver in use for its Linux claim |
@@ -5897,7 +6329,8 @@ runner's display.
 | `computer_use/snapshot_linux.py` | Shapes one AT-SPI walk and its window (an X window, or a route `wa` frame) into a `Snapshot` and the `WalkRefs` an action re-checks |
 | `dbus_wire.py` | D-Bus message marshalling and unmarshalling. The encoder checks every signature, object path, name (grammar and 255 characters), integer range, string, required header field and size limit it writes; the decoder enforces the size, depth and alignment limits, header-field types and required fields, signatures, object paths and UTF-8, and returns interface, member, error and bus names unvalidated |
 | `dbus_client.py` | The unix-socket D-Bus client: address discovery, SASL EXTERNAL, bounded calls, no auto-start, no re-send |
-| `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend, and the self-window rule the drivers apply per process |
+| `computer_use/focus_guard.py` | Whether the target came to the front during a call: the positive-identity rule, the launch settle watch, the note and the audit's cause and outcome words; no I/O |
+| `computer_use/floors.py` | The always-on floors, platform-free, applied by `service.py` to every backend (the moved-window compare `check_window_unmoved` only where a backend binds points to its snapshot), and the self-window rule the drivers apply per process |
 | `computer_use/setup.py` | The setup state machine: `get_setup_status()` / `run_setup_action()` over install, session and the non-destructive check |
 | `computer_use/desktop_check.py` | The built-in driver's desktop check, platform-free over the backend seam: one permitted window's tree and one measure-only capture |
 | `computer_use/check_record.py` | The desktop check's record, platform-free: a bounded map per platform identity and Kiro Crew version in `desktop-check.json`, written atomically, read bounded |
@@ -5910,24 +6343,29 @@ runner's display.
 | `computer_use/driver_runtime/lifecycle.py` | Stops the driver child on gateway cleanup and before an in-place restart |
 | `computer_use/display_awake.py` | `DisplayAwakeHold`: per-session leases that keep the display on while Computer Use acts |
 | `computer_use/macos_skylight.py` | The quarantined private SkyLight ABI behind `click_method: "sky_click"` (a click on a window behind others, without raising it or moving the pointer); the only module allowed to load a private framework, never reached from `auto`, and reported unavailable (`available()`) when a symbol is missing |
-| `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), and key/scroll/mouse event synthesis |
+| `computer_use/macos_ffi.py` | The in-gateway macOS ctypes surface's import path and patch surface (a `_facade_mirror` facade over the four owners below), key/scroll/mouse event synthesis, the drag's posted point list (`drag_path`) and the held-button read |
 | `computer_use/macos_ffi_bind.py` | ABI constants, structs, `_FN_SPECS` and the one bind pass, `_OPTIONAL_FN_SPECS` with `ax_get_window_function()` (the only home of an optional private-but-stable lookup, `_AXUIElementGetWindow`) and `cg_session_dictionary_function()` (the public `CGSessionCopyCurrentDictionary`), the cached framework handles, type ids and private event source |
 | `computer_use/macos_ffi_cf.py` | CF hygiene: CFString lifetime, type-checked number/bool/array reads, the CF dictionary |
-| `computer_use/macos_ffi_ax.py` | Accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`) and the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`) |
-| `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
+| `computer_use/macos_ffi_ax.py` | Accessibility reads, actions and settable writes, with the messaging timeout and the Create Rule, the settable read that tells a failed read from an answer (`ax_settable_opt`), the one AX timeout classifier (`ax_timed_out`), the action or write sent under its element's own timeout (`ax_perform_bounded`, `ax_set_true_bounded`), and the system-wide hit test (`ax_element_at`, under the process default timeout) the point guard asks |
+| `computer_use/macos_ffi_window.py` | The CoreGraphics window list (layer, bounds and alpha per entry), one window's identity by id (`window_identity`), whether this process has a GUI session (`session_dictionary_present`) and whether its screen is locked (`session_screen_locked`), `executable_path`, the bounds of the display under a point, in-process window capture, the captured image's pixel layout and blank check, and the JPEG size check |
 | `computer_use/session_macos.py` | The macOS desktop-session facts (the console owner, the window server's session dictionary, the screen lock), their closed cause codes and sentences, the setup and dispatch readings of them, and the locked-screen sentence an empty window read gives |
-| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`), and the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`). Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened |
+| `computer_use/apps_macos.py` | Window-list app enumeration + pid resolution (never `pgrep`), an app-modal dialog listed first for its app (`_is_modal_panel`) and told apart by window id (`is_modal_dialog`), the one frontmost probe (`is_frontmost`, the app's `AXFrontmost`), and `bundle_of`, the `.app` a pid runs from, read fresh. Bundle `Info.plist` reads honour `security.is_sensitive_path`, so a bundle planted under a protected directory resolves to "identity unknown" rather than being opened. Re-exports the point guard below, and stays its import path |
+| `computer_use/menu_bar_macos.py` | The one reader of a macOS app's `AXMenuBar`: which menu item a Cmd chord reaches (`find_menu_item`, `item_chord`, skipping the Apple menu and bounded in items, depth and time), whether a browser or an Electron app keeps the key route (`keeps_key_route`), and the refusal for a background native app's menu shortcut (`background_chord_refusal`) `macos_driver.press_key` asks before a Cmd chord is sent |
+| `computer_use/point_guard_macos.py` | The real-pointer confinement verdict for `global` (`point_verdict`): one window-list snapshot per gesture without the agent cursor's own window (`on_screen_windows`), read again with the button state once accessibility has answered, the walk with its single look past the identified Dock backing window and its award to the target window, never to the window-sharing indicator (`sharing_indicator_ids`, which `apps_macos.list_apps` also reads), the accessibility hit test that must agree, and the held-button and display-corner refusals; and, for `app_post`, whether another window of the app covers a point above the target (`window_above_target`) |
 | `computer_use/snapshot_macos.py` | Iterative AX walk, `AXManualAccessibility` and Chromium `AXEnhancedUserInterface` retries, secure detection |
 | `computer_use/capture_macos.py` | In-process capture between two reads of its window + ImageIO encode + `0o700` persistence + ring trim |
 | `computer_use/capture_identity.py` | The window re-check around a capture, platform-free: `WindowIdentity` (owner pid, layer, bounds), the compare and the one retry |
 | `computer_use/blank_frame.py` | The one blank-frame check, platform-free: `PixelLayout`, `has_content` (whole pixels, colour bytes only, alpha-0 pixels skipped, samples across every row) and `BlankFrame` |
 | `computer_use/screencast.py` | Live-view (PiP) relay: `frame_scope`, the three suppressions, `build_frame_payload`, the loopback POST |
 | `computer_use/cursor_motion.py` | Cursor Motion PATH MODEL — pure geometry (Bezier + arc + progress spring), plus `drag_points` for a multi-point drag. No ctypes, no AppKit, no config |
-| `computer_use/overlay.py` | Gateway-side overlay SUPERVISOR: the `cursor_motion` opt-in, child lifecycle, motion commands. Never raises, never blocks the loop |
-| `computer_use/overlay_proc.py` | The AppKit overlay CHILD (`python -m …overlay_proc`). Its OWN ctypes surface — out of process on purpose; `NSWindowSharingNone` keeps it out of screenshots |
+| `computer_use/overlay.py` | Gateway-side overlay SUPERVISOR: the `cursor_motion` opt-in (macOS and Windows), the platform's child (`OVERLAY_WIN_MODULE` on Windows) and its lifecycle, motion commands naming the target window, and the live child's own window number or handle (`overlay_window`). Never raises, never blocks the loop |
+| `computer_use/overlay_proc.py` | The AppKit overlay CHILD (`python -m …overlay_proc`). Its OWN ctypes surface, out of process on purpose; `NSWindowSharingNone` keeps it out of screenshots; draws at the normal level directly above the target window and hides while that window is not on screen. Also the children's shared half: `GlideWindow` (glide, pulse, re-pin) and `serve` (stdin, ready line, exit) |
+| `computer_use/overlay_win_proc.py` | The Win32 overlay CHILD (`python -m …overlay_win_proc`). Its OWN ctypes surface (`_SPECS`); a layered, click-through, no-activate, never-topmost tool window placed with `SWP_NOACTIVATE` directly above the target, hidden while the target is gone, hidden, minimized, cloaked or topmost; `WDA_EXCLUDEFROMCAPTURE` or no window |
 | `computer_use/permissions.py` | Advisory TCC probe + `responsible_hint` |
 | `computer_use/permission_probe.py` | The Settings panel's permission-probe CHILD (`python -m …permission_probe`): the driver's `probe_permissions()` as one JSON line, without the CLI's start-up |
-| `computer_use/macos_driver.py` | `MacOSBackend` glue |
+| `computer_use/macos_driver.py` | `MacOSBackend` glue, and the order in which `click` and `drag` ask a coordinate gesture's refusals: `point_refusals_macos`, and `pointer_toolkit_macos` for a toolkit that cannot take a point posted in the background |
+| `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), and the wording of a `global` gesture the real-pointer guard refused, built from its verdict (`point_not_owned`) |
+| `computer_use/pointer_toolkit_macos.py` | Which toolkit that cannot take a background point click (Tk, LibreOffice's VCL, Quartz GDK) a pid has mapped (`pointer_toolkit`), read from `proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, bounded and never raising, and the refusal the driver returns for one (`refusal`) |
 | `computer_use/set_value_macos.py` | The macOS `set_value` write and its readback through the written element: the surface walk, the value before and after, the budget; its surface walk (`surface_of`) is the one the row selection asks too |
 | `computer_use/ax_select_macos.py` | The macOS row selection: which element click it routes (`routes`), the live settable, surface and enabled reads before it, the `AXSelected` write under the row's own timeout, its readback and the container's selection list, and its three refusals |
 | `computer_use/disabled_target.py` | The refusal when an action would operate a control that reports disabled right now, platform-free, so every driver that makes the live check refuses in the same words |

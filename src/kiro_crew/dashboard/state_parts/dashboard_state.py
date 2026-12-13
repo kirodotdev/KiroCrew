@@ -766,6 +766,8 @@ class DashboardState:
         # ``len(_slots)`` alone undercounts by however many imports are in flight,
         # and each concurrent import would then be waved past a full-slot cap.
         self._slots_under_construction: set[str] = set()
+        # Each conductor's ready worker, by conductor slot key (``dashboard.ready_worker``).
+        self._ready_workers: dict[str, Any] = {}
         self._slot_list_channel_held_keys: set[str] = set()
         self._slot_list_released_keys: set[str] = set()
         self._slot_list_hold_channels = False

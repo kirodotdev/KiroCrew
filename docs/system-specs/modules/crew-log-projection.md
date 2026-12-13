@@ -1381,6 +1381,12 @@ second report can join it. Which items those are is read off the same rendered b
 (`state`, `worker_session_key`), so the subscriber still reads no store. It is the only wake: a worker's slot closing and a worker's turn
 ending reach none, and a crashed worker is surfaced by the item's `stale` / `orphaned`
 flags on the loop's scheduled tick.
+A conductor turn that ends inside the batch window keeps the pushed tick, armed or already
+reading the ledger, and one that a person's message or a settings update retired before it
+delivered (`_cancel_timer(owe_push=...)`, on an active loop only) is owed as a boot replay
+is (`_boot_replays`) and runs at the next arm rather than at the patrol's deadline; a
+replacing arm owes nothing. A pause, a removal or the service stopping drops
+the owed tick, so a revive starts a fresh countdown.
 Other subscribers take the same door: the dynamic dashboard's data channel
 (`dashboard_feed.DashboardFeed`, one `baseline=True` subscription per manifest cell), the
 crew page's followed `work` boards (`dashboard/crew_work.py`), the code channel's board

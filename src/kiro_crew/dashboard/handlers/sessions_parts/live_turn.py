@@ -32,7 +32,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
     _sel,
 )
 from kiro_crew.dashboard.interaction_coordinator import _slot_decision
-from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.dashboard.state import DashboardState, _displaying_slot
 from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -697,15 +697,12 @@ def _service_wait_ping(
     """Track an in-flight `wait` sleep and hand back any early-end request.
 
     Mutates ``reply`` in place, adding ``end_wait`` when the sleep should return
-    early (see :func:`_wait_end_reason`). Silent no-op when the calling session
-    has no dashboard tab (a Slack/cron session can call `wait` too — it just has
-    nothing to render a countdown on).
+    early (see :func:`_wait_end_reason`). The sleep is tracked on the tab showing
+    the calling session, so a result tab, whose name is not its key's fold, is
+    found too. Silent no-op when no tab shows the session (a Slack/cron session
+    can call `wait` too — it just has nothing to render a countdown on).
     """
-    # Function-local, as it was in the one module.
-    from kiro_crew.dashboard.chat_utils import dashboard_slot_key
-
-    slot_name = dashboard_slot_key(session_key)
-    slot = state.get_slot(slot_name) if slot_name else None
+    slot = _displaying_slot(state, session_key)
     if slot is None:
         return
     now = time.time()

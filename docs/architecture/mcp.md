@@ -119,9 +119,32 @@ Onto that base:
    already runs (the discovery module's `_commands_diverged`, which reads the
    entry's resolved `/…/bin/npx` as the source's bare `npx`) keeps the resolved
    command and hands over its `args` and `env`, so a variable added later reaches
-   the server. A source that switched programs has its command written too, and
-   the unit it replaced becomes the LAST resolution candidate: a new command that
-   does not resolve on this host keeps the old command with its own `args`/`env`
+   the server. A bare command whose source declares another `env.PATH` than the
+   one the entry was resolved on, or no longer declares a string one
+   (`_search_path_moved`, which reads the PATH as `_envs_agree` does), is
+   resolved again, because that PATH chose the file. The compared PATH is the one
+   the rebuild emits (`env.spec_env_path`): the declared entries followed by the
+   gateway part (`env.gateway_spec_path`, this process's PATH plus the well-known
+   directories, fixed for a running gateway's life). Install's search path
+   (`env.mcp_search_path`) ends with that same gateway part, so a change to the
+   gateway's PATH alone is followed at the next rebuild. A change to the
+   contributed directories (`mcp.extra_path_dirs`) alone is not, since the
+   emitted PATH does not carry them (a known limit). An entry on the PATH another
+   scope's declaration of the server writes is not moved, because it came from
+   that scope's fallback, unless the source's own search path finds another file
+   for the name. A resolved-again entry's candidate straight after
+   the merged winner, ahead of the other scopes' declarations, is the old command
+   with the NEW `args`/`env`, so a PATH that lacks the program keeps the server
+   running with the edit applied and logs the warning below once. A crew-store
+   entry with no `command` (not an edition-supplied name) lays its `args` over that
+   candidate; one with an `env` replaces the declared PATH, so the entry keeps its
+   command and the candidate is dropped (`mcp_pin.overlay_store`), as on main. Once that
+   fallback is written, a program installed into the new PATH later keeps the old
+   command (a known limit), as does an edit away from a PATH a lower scope also
+   declares. A server that never declared a string `env.PATH` in any scope is
+   not affected. A source that switched programs has its command written too,
+   and the unit it replaced becomes the LAST resolution candidate: a new command
+   that does not resolve on this host keeps the old command with its own `args`/`env`
    and logs a warning, instead of dropping the server. Two kinds of entry are not
    switched: one carrying a provenance record (an agent-only declaration), and one
    whose command the `~/.kiro/crew/mcp.json` store declares, which step 4 writes as
@@ -343,7 +366,11 @@ loader and interpreter channels, the keys that move the home directory
 (`_LAUNCHER_EXEC_ENV_KEYS`). It then pins `env.KIROCREW_HOME` to the gateway's
 override data home when the gateway runs under one (with no override no pin is
 written), plus the cache-only policy markers on a centrally governed host
-(`_managed_mcp_env`).
+(`_managed_mcp_env`). A reserved key whose value is exactly the pin about to be
+written is the last rebuild's own value read back, so `sanitize_spec_env(pinned=)`
+drops it without a WARNING; any other reserved key, a different home value
+included, is dropped with one. The rewriter, the ACP element, the probe and a
+script cron's MCP bridge pass the same `_managed_mcp_env()` pins.
 User customizations are preserved, `autoApprove` included: a list in the user's own
 MCP config survives the refresh, whoever wrote it, the owner or the agent,
 which is what `mcp.honour_auto_approve` (on by default) decides. It is worth
@@ -1612,7 +1639,7 @@ where the record is stored (`mcp_dropped_servers._shown_command`), because both
 `GET /api/mcp` and doctor output, which gets pasted into bug reports, show it as
 stored. It changes no precedence.
 
-The same record reaches the session and `kirocrew doctor`. A session on the default agent or `kirocrew-worker` (which mirrors its `mcpServers`) reads it with its spec snapshot (`acp.mcp_prune.spec_dropped_servers`) and records each dropped server as failed on its MCP report, with a reason that names the command and the fix, exactly as the array prune records the servers it leaves out. An `AcpClient` session reads it at spawn and records it on every attempt's report. A session on the shared `AcpRuntime` (kiro, KAS and codex chats, `ACP_BACKENDS_ACP_RUNTIME`, and a chat that shares the runtime) reads it in the off-loop hop that builds its array (`_pooled_session_servers_and_ref_spec`, or a mirrored host's `_mirrored_session_mcp`) and records it with the prune's servers when its report opens, on `session/new`, a late-adopted start and a resume alike. A new chat session then shows one warn notice naming every server Crew left out (these, the array prune's, and pi's registration refusals), each with its own reason (`dashboard/chat_turn/mcp_session._notice_crew_left_out_mcp`), and doctor prints one `mcp servers` row per recorded drop and counts it as an issue.
+The same record reaches the session and `kirocrew doctor`. A session on the default agent or `kirocrew-worker` (which mirrors its `mcpServers`) reads it with its spec snapshot (`acp.mcp_prune.spec_dropped_servers`) and records each dropped server as failed on its MCP report, with a reason that names the command and the fix, exactly as the array prune records the servers it leaves out. An `AcpClient` session reads it at spawn and records it on every attempt's report. A session on the shared `AcpRuntime` (kiro, KAS and codex chats, `ACP_BACKENDS_ACP_RUNTIME`, and a chat that shares the runtime) reads it in the off-loop hop that builds its array (`_pooled_session_servers_and_ref_spec`, or a mirrored host's `_mirrored_session_mcp`) and records it with the prune's servers when its report opens, on `session/new`, a late-adopted start and a resume alike. A new chat session then shows one warn notice naming every server Crew left out (these, the array prune's, and pi's registration refusals), each with its own reason (`dashboard/chat_turn/mcp_session._notice_crew_left_out_mcp`), and doctor prints one `mcp servers` row per recorded drop and counts it as an issue, as the settings assistant's `agent_spec_dead_paths` probe lists it, both leaving out a server some scope now switches off (`mcp_cleanup.mcp_scope_muted_aliases`), as the MCP tab leaves out its note.
 
 No scope metadata is persisted. Apply does one-shot edits and forgets; state is
 re-read from disk on the next page load, so external edits (`kiro-cli mcp

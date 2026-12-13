@@ -869,9 +869,11 @@ def test_the_service_hands_a_coordinate_gesture_the_drivers_refusal(wl: Wayland)
     service = ComputerUseService(backend=wl.backend)
     app = wl.app()
     with pytest.raises(ComputerUseError) as clicked:
-        service.click(app, None, ClickRequest(method=CLICK_METHOD_APP_POST, point=_POINT))
+        service.click(
+            app, None, ClickRequest(method=CLICK_METHOD_APP_POST, point=_POINT), session_key="s"
+        )
     with pytest.raises(ComputerUseError) as dragged:
-        service.drag(app, DragRequest(start=_POINT, end=(90.0, 40.0)))
+        service.drag(app, DragRequest(start=_POINT, end=(90.0, 40.0)), session_key="s")
     assert str(clicked.value) == str(dragged.value) == ld._ERR_NO_RAW_INPUT
 
 

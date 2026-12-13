@@ -196,16 +196,29 @@ def _cached_head(
     """``(title, has_messages)`` for an untitled row from a current cache, else None.
 
     ``_msg_cache`` answers first, then ``_title_scan_cache``; a miss means the head
-    must be read.
+    must be read. The parse answers only from its first 20 rows, the count of
+    message rows the head scan reads after a metadata line, so a parse kept from
+    a full read lists the title a cold read lists when no head line was dropped
+    from the parse.
     """
     msg_cached = log._msg_cache.get(key)
     if msg_cached and msg_cached[0] == identity and msg_cached[1] == log._cache_gen(key):
         # Every parsed message is a non-metadata record; an empty parse does not
         # prove an empty file, since an unparseable line is content too.
-        for m in msg_cached[2]:
+        # ``_scan_head_lines`` reads 21 lines: with a metadata line first, 20 message
+        # rows. With none, a 21st row defers to the head scan below.
+        # shortcut: the parse drops blank, torn, non-object and extra metadata
+        # lines. The head scan counts blank, torn and metadata lines and stops at
+        # a non-object one, so with such a line in the head the parse can title a
+        # row a cold listing leaves under its key; exact only with each row's line
+        # number kept in the parse.
+        rows, head_rows = msg_cached[2], 20
+        for m in rows[:head_rows]:
             if m.get("role") == "user" and m.get("content"):
                 return _catalog_title(key, m["content"], cut=True), True
-        return None, (True if msg_cached[2] else None)
+        if len(rows) <= head_rows:
+            return None, (True if rows else None)
+        # Past the head's rows, whether the head holds a title is the head scan's answer.
     scanned = log._title_scan_cache.get(key)
     if (
         scanned is not None

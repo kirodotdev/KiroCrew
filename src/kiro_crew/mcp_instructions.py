@@ -108,10 +108,16 @@ COMPUTER = (
     "effect could not be confirmed, check the tree before repeating the action (a "
     "repeat can toggle or double-fire). `computer_click` and `computer_drag` also "
     "accept `x`/`y` screen coordinates for the canvases, sliders and custom-drawn UI "
-    "that expose no usable element. Delivery is in the background by default: the "
-    "window is not raised and **the user's real pointer does not move**. "
-    '`click_method: "global"` is the one path that brings the window forward and uses '
-    "real input — you must ask for it BY NAME (`auto` never picks it), so name it only "
+    "that expose no usable element. Delivery is in the background by default: no "
+    "click, scroll or value change asks for the window to come forward, and **the "
+    "user's real pointer does not move**. A window can still come forward, so never "
+    "tell the user it stays behind theirs: an app `computer_launch_app` opens can "
+    "come forward as it starts, an app can bring itself forward while it handles an "
+    "action, and on Windows `computer_set_value` sends no keys but may still bring "
+    "WPF, XAML and Chromium windows forward. "
+    '`click_method: "global"` is the one click that uses real input, so it moves the '
+    "pointer and brings the window forward. You must ask for it BY NAME (`auto` "
+    "never picks it), so name it only "
     "when a background action was refused or a click has to be physically real, and "
     "tell the user before you do. When the app has no window yet, "
     '`computer_launch_app(app="Calculator")` opens it and returns the new window\'s '

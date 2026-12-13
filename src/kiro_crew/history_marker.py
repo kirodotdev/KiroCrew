@@ -22,7 +22,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from kiro_crew.history_consolidation import (
+from kiro_crew.consolidation_marker_keys import (
     _CONSOLIDATION_META_KEYS,
     _CONSOLIDATION_SUBOFFSET_META_KEYS,
     AttemptedSpan,

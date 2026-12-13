@@ -182,9 +182,10 @@ class TestImportSafety:
         expected = {
             # Windows: the verified executable, alone.
             "launch_windows.py": "[executable],",
-            # macOS: ``open -a <bundle>``. ``-a`` is what makes it an APPLICATION
-            # launch; ``open <path>`` would open a document with its handler.
-            "launch_macos.py": '[_OPEN_BIN, "-a", bundle_path],',
+            # macOS: ``open -g -a <bundle>``. ``-a`` is what makes it an APPLICATION
+            # launch; ``open <path>`` would open a document with its handler. ``-g`` is
+            # fixed, not caller input: it keeps the new app behind the user's own.
+            "launch_macos.py": '[_OPEN_BIN, "-g", "-a", bundle_path],',
         }
         for name, argv_literal in expected.items():
             source = (_PACKAGE_ROOT / name).read_text(encoding="utf-8")
@@ -196,20 +197,29 @@ class TestImportSafety:
         """The one permitted spawn carries nothing agent-supplied.
 
         Asserted structurally: the argv builder must be exactly
-        ``platform_compat.isolated_python_argv("-P", "-m", OVERLAY_MODULE)``. The only
+        ``platform_compat.isolated_python_argv("-P", "-m", module)``, and ``module``
+        must be one of the two child module constants, one per platform. The only
         agent-influenced values in the whole overlay subsystem are numeric
-        coordinates, and they travel as JSON on the child's stdin — a spawn that
+        coordinates, and they travel as JSON on the child's stdin; a spawn that
         started interpolating anything into its argv would be a new, unreviewed
         injection surface.
         """
         tree = ast.parse((_PACKAGE_ROOT / "overlay.py").read_text(encoding="utf-8"))
-        argvs = [
-            ast.unparse(node.value)
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Assign)
-            and any(getattr(t, "id", None) == "argv" for t in node.targets)
-        ]
-        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', OVERLAY_MODULE)"], argvs
+
+        def assigned(name: str) -> list[ast.expr]:
+            return [
+                node.value
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Assign)
+                and any(getattr(t, "id", None) == name for t in node.targets)
+            ]
+
+        argvs = [ast.unparse(value) for value in assigned("argv")]
+        assert argvs == ["platform_compat.isolated_python_argv('-P', '-m', module)"], argvs
+        [module] = assigned("module")
+        assert isinstance(module, ast.IfExp), ast.unparse(module)
+        chosen = {getattr(branch, "id", None) for branch in (module.body, module.orelse)}
+        assert chosen == {"OVERLAY_WIN_MODULE", "OVERLAY_MODULE"}, ast.unparse(module)
 
 
 # Refusals with no driver

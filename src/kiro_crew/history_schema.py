@@ -294,10 +294,32 @@ HUMAN_TURN_META_KEY = "human"
 
 #: ``meta`` key marking a row whose turn first ran WITHOUT the person's authority
 #: over session directives (an app's, a peer session's or a restored queue card's
-#: turn). Regenerate reads it instead of guessing that authority from the row's
-#: other marks. Only the literal ``True`` counts, and the mark is never written as
+#: turn), or narrowed as a linked channel's turn. Regenerate reads it instead of
+#: guessing that authority from the row's other marks. Only the literal ``True`` counts, and the mark is never written as
 #: ``False``: a planted one can only take that authority away from a row.
 PERSON_AUTHORITY_WITHHELD_META_KEY = "personAuthorityWithheld"
+
+#: ``meta`` key marking a row whose text first reached its turn through a
+#: messaging channel (a linked Slack thread, a channel hand-off, a channel steer),
+#: so that turn ran with the channel's narrower limits. Regenerate re-runs the row
+#: under the same limits. Same contract as :data:`PERSON_AUTHORITY_WITHHELD_META_KEY`:
+#: only the literal ``True`` counts, so a planted one can only narrow the re-run.
+CHANNEL_ORIGIN_META_KEY = "channelOrigin"
+
+
+def first_run_provenance_marks(*, person_sent: bool, channel_origin: bool) -> dict[str, bool]:
+    """The marks a row's first run leaves for a later Regenerate of it.
+
+    A row the session's own person sent here gets none. Any other row withholds the
+    person's authority, and a channel's text also says it came through the channel.
+    """
+    if person_sent and not channel_origin:
+        return {}
+    marks = {PERSON_AUTHORITY_WITHHELD_META_KEY: True}
+    if channel_origin:
+        marks[CHANNEL_ORIGIN_META_KEY] = True
+    return marks
+
 
 #: ``meta.steerState`` of a steer the person took back before the turn read it
 #: (``dashboard/steer_retract.py``).

@@ -667,7 +667,7 @@ class TestZeroWidgetChannelEnforcement:
         assert rendered != self.EXPECTED
 
     #: WeCom keeps a LOCAL variant of the helper and hides an unfinished marker
-    #: instead of keeping it. That is a defensible choice for the one zero-widget
+    #: until its sealed frame keeps it. That is a defensible choice for the one zero-widget
     #: channel that STREAMS — its next frame replaces the bubble, so a partial
     #: marker is a transient flash rather than the permanent loss it would be for
     #: a channel that only ever sends the sealed answer. The shared helper keeps

@@ -6417,7 +6417,8 @@ withheld from the session was recorded with (the report's `withheld` key,
 in an MCP config, its url is not https, removed by the worker's latest
 settings, its feature is off, it has no command or url, one of its tools is
 switched off and this harness cannot switch off one tool, the worker's folder has a
-`.claude/settings.local.json` Kiro Crew does not govern), and the host's own registry drop and a
+`.claude/settings.local.json` Kiro Crew does not govern, pi refuses its name, pi rejects
+its transport or would expand an env or header value), and the host's own registry drop and a
 switched-off server from its `states` (`mate_capability_catalog.session_unusable`,
 `unusable_line`, `dispatch.worker_unusable`; a server with no record is never
 named; names

@@ -1,8 +1,8 @@
 """The Effect line: what one mutating computer-use action did, said from evidence.
 
 Every ok mutating result carries exactly one line, after the driver's detail and its
-pointer and focus notes, right before ``Refreshed state:`` (``service._act`` puts it
-there). It says one of three things:
+pointer, focus and came-to-the-front notes, right before ``Refreshed state:``
+(``service._act`` puts it there). It says one of three things:
 
 * ``confirmed``: a readback through the element the driver wrote, on a surface whose
   readback is the control's own state, shows the state the action wrote;

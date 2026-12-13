@@ -498,9 +498,17 @@ def event_command(event: Any) -> str:
     An ACP event's own recovery (``AcpEvent.shell_command``) comes first: it also
     rebuilds a structured ``use_aws`` call as the ``aws <service> <operation>``
     line it runs, which has no ``command`` field to read.
+
+    A call that is not a shell event (the DeepSeek Harness sends its ``bash`` as kind
+    ``other``) is read from the same ``command``/``cmd`` argument the gate's deny
+    tier judges (``tool_identity.raw_shell_commands``). That only adds a confirm card or
+    an audit row; it grants nothing.
     """
     if not getattr(event, "is_shell", False):
-        return ""
+        from kiro_crew.hooks import ToolCall, raw_shell_commands
+
+        commands = raw_shell_commands(ToolCall.from_event(event))
+        return commands[0] if commands else ""
     recovered = getattr(event, "shell_command", None)
     if isinstance(recovered, str) and recovered:
         return recovered

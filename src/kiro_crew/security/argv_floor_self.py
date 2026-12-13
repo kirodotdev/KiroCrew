@@ -376,11 +376,16 @@ def _powershell_assignment(tokens: "list[str]", idx: int) -> "re.Match[str] | No
     return _shell_normalizer._LOCAL_ASSIGN_RE.match(word[1:])
 
 
-def _powershell_tokens(text_lower: str) -> "list[str] | None":
+def _powershell_tokens(text_lower: str, *, fill: bool = False) -> "list[str] | None":
     """*text_lower* as PowerShell reads its variables, or ``None`` when it assigns none.
 
     ``$name = '<literal>'`` or ``$name = $other`` binds the name and a later word that is
     exactly ``$name`` / ``${name}`` reads it; bash's ``NAME=value`` is a command there.
+    With *fill*, a ``( )`` or ``$( )`` value that only prints literal words (``echo`` or
+    ``write-output`` of them with no bare ``-word``, or one quoted literal) stores them; any
+    other group or command value unbinds the name; that reading is ``None`` unless a print did.
+    With *fill*, a bare use reads each word as its own argument, ``"$name"`` reads them as
+    one, joined by a space, and ``'$name'`` stays literal.
     """
     if "$" not in text_lower or "=" not in text_lower:
         return None
@@ -392,16 +397,49 @@ def _powershell_tokens(text_lower: str) -> "list[str] | None":
         for step in n._iter_shell_chars(text_lower)
     )
     tokens = n._split_shell_words(spaced)
-    values: dict[str, str] = {}
+    values: dict[str, list[str]] = {}
+    filled = False
     out: list[str] = []
     for idx, token in enumerate(tokens):
         word = n._dequote_token(token)
-        use = n._VAR_USE_RE.fullmatch(word)
+        # With *fill*, ``'$name'`` stays literal and ``"$name"`` joins its words into one.
+        quote = token[:1] if fill and len(token) > 1 and token[:1] == token[-1:] else ""
+        use = n._VAR_USE_RE.fullmatch(word) if quote != "'" else None
         opens = not idx or tokens[idx - 1].endswith((";", "&", "|", "{", "("))
         # An assignment's destination is written, never read, whatever its value.
+        words = [word]
         if use and not (opens and "".join(tokens[idx + 1 : idx + 2]).startswith("=")):
-            word = values.get(use.group(1) or use.group(2), word)
-        out.append(word)
+            words = values.get(use.group(1) or use.group(2), words)
+        words = [" ".join(words)] if quote == '"' else words
+        # A print's words are separate arguments; no reading outgrows a word per character.
+        out += words if len(words) == 1 or len(out) + len(words) <= len(text_lower) else [word]
+        head, eq, _ = " ".join(tokens[idx : idx + 3] if fill and opens else ()).partition("=")
+        bound = n._VAR_USE_RE.fullmatch(head.rstrip()) if eq else None
+        if bound:
+            # The value ends with its statement or just past a ``$name``, which no print holds.
+            end = next(
+                (
+                    j
+                    for j in range(idx + 1, len(tokens))
+                    if tokens[j][:1] in ";#}"
+                    or (j > idx + 1 and tokens[j - 1][:1] == "$" and tokens[j - 1][1:2] != "(")
+                ),
+                len(tokens),
+            )
+            value = " ".join(tokens[idx:end]).partition("=")[2].strip()
+            opener = 2 if value.startswith("$(") else int(value.startswith("("))
+            body = n._split_shell_words(value[opener:-1]) if opener and value.endswith(")") else []
+            # A bare word led by a dash names a parameter, and the word after it can be its operand.
+            body = [] if set("-\u2013\u2014\u2015") & {w[:1] for w in body} else body
+            verb = body[:1] in (["echo"], ["write-output"])
+            core = [w[1:-1] if len(w) > 1 and w[0] == w[-1] in "'\"" else w for w in body[verb:]]
+            literal = core and not set("".join(core)) & set("$`\\(){},;|&<>@'\"")
+            # With no print verb the group prints only as one quoted literal.
+            if literal and (verb or len(body) == 1 and core[0] != body[0]):
+                values[bound.group(1) or bound.group(2)] = core
+                filled = True
+            else:
+                values.pop(bound.group(1) or bound.group(2), None)
         spoken = _powershell_assignment(tokens, idx) if opens else None
         if spoken is None:
             continue
@@ -410,10 +448,10 @@ def _powershell_tokens(text_lower: str) -> "list[str] | None":
         other = (copy.group(1) or copy.group(2)) if copy else ""
         # Only a quoted literal holds a string; a bare word after ``=`` runs a command.
         if len(raw) > 2 and raw[0] in "\"'" and raw[-1] == raw[0] and "$" not in raw:
-            values[spoken.group(1)] = n._dequote_token(raw)
+            values[spoken.group(1)] = [n._dequote_token(raw)]
         elif other in values:
             values[spoken.group(1)] = values[other]
-    return out if values else None
+    return out if (filled if fill else values) else None
 
 
 def _shell_payload_sources(text_lower: str) -> "list[str]":
@@ -554,9 +592,9 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     # -c $p`` binds the payload), the same pair the verb scan below walks.
     real_readings = _self_token_frames(text_lower)
     for source, _tokens in _self_frames(text_lower):
-        spoken = _powershell_tokens(source)
-        if spoken is not None:
-            real_readings.append(spoken)
+        for spoken in (_powershell_tokens(source), _powershell_tokens(source, fill=True)):
+            if spoken is not None:
+                real_readings.append(spoken)
     if any(
         _has_self_importing_inline_program(frame, i, decoded_literals)
         for frame in real_readings
@@ -591,9 +629,9 @@ def _credential_mint_reading(text_lower: str, *, raw_text: "str | None" = None) 
     # PowerShell's reading of each source is judged BESIDE the bash one, never in its
     # place: bash runs ``$T = v`` as a command and ``[ $T = v ]`` as a test.
     for source, _tokens in _self_frames(view):
-        spoken = _powershell_tokens(source)
-        if spoken is not None:
-            readings.append(spoken)
+        for spoken in (_powershell_tokens(source), _powershell_tokens(source, fill=True)):
+            if spoken is not None:
+                readings.append(spoken)
     for tokens in readings:
         programs = _argv_programs(tokens)
         # The command-level half of ``_data_consumer_exempt`` reads only *tokens*, so its

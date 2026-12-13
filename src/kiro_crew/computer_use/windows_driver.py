@@ -17,9 +17,11 @@ fact produces every asymmetry below:
   resolves to.** A UIA pattern method needs neither the pointer nor focus: the
   provider performs the action inside the target application, so a press, toggle,
   select, expand or ``SetValue`` moves no pointer, sends no keystroke and writes no
-  focus. The app can still act on its own: an ``Invoke`` on a background Edge window
-  brought it to the front with keyboard focus. No foreground is read after the call,
-  so the result reports only a focus take this driver makes.
+  focus. The app can still act on its own: XAML, WPF and Chromium hosts are known
+  to bring their own window forward, and an ``Invoke`` on a background Edge window
+  brought it to the front with keyboard focus. The dispatcher reads the foreground
+  window before and after the call (:meth:`~WindowsBackend.frontmost`), so the result
+  says when the target's window came to the front (``focus_guard``).
   A control whose live ``IsEnabled`` is False is refused before the call, with
   nothing sent, and a provider that answers the call with "disabled" gets a text that
   says the call was sent (:mod:`disabled_windows`).
@@ -107,6 +109,7 @@ from kiro_crew.computer_use import (
     snapshot_windows,
     windows_desktop,
     windows_ffi,
+    windows_foreground,
     windows_program_identity,
 )
 from kiro_crew.computer_use.backend import ComputerUseBackend
@@ -422,6 +425,13 @@ class WindowsBackend(ComputerUseBackend):
 
     #: Coordinate gestures are refused by ``apps_windows.hwnd_owns_point``.
     confines_points_natively = True
+    #: A coordinate gesture is aimed from this session's snapshot of the window and
+    #: refused once :meth:`window_bounds` differs from the rect it recorded.
+    binds_points_to_snapshot = True
+    #: A ``global`` click or drag holds the process's pointer lane from the
+    #: ``hwnd_owns_point`` check to its last ``SendInput`` call, so two sessions never
+    #: interleave on the one cursor.
+    serializes_real_pointer = True
     #: A left single or double ``auto`` click at a point presses the indexed control of
     #: one of these roles that :meth:`point_target` finds on top there; :meth:`click`
     #: re-checks the point is this window's and the control there is still that one.
@@ -435,6 +445,18 @@ class WindowsBackend(ComputerUseBackend):
     @property
     def platform_id(self) -> str:
         return PLATFORM_WINDOWS
+
+    def frontmost(self, app: AppRef) -> "bool | None":
+        """Whether the foreground window's root is *app*'s window, or ``None`` when unknown.
+
+        A window, never a pid: ``AppRef.window_id`` is the target's root handle, and one
+        broker process fronts many packaged apps. ``None`` for a ref with no handle and
+        when no foreground window can be read (:func:`windows_foreground.foreground_root`).
+        """
+        if not app.window_id:
+            return None
+        root = windows_foreground.foreground_root()
+        return None if root is None else root == int(app.window_id)
 
     def status(self) -> BackendStatus:
         """Whether UI Automation can be reached here, and why no call runs if none can.
@@ -519,8 +541,9 @@ class WindowsBackend(ComputerUseBackend):
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         """*app*'s window rect, read live in the DPI scope the snapshot read its own in.
 
-        ``point_click`` compares it with ``Snapshot.window_bounds`` and refuses a point
-        on a window that moved. The service's bounds floor never reads it, because this
+        ``point_click`` and ``service.check_point_frame`` compare it with
+        ``Snapshot.window_bounds`` and refuse a point on a window that moved. The
+        service's bounds floor never reads it, because this
         driver confines points natively. ``None`` when the window is gone or the read
         fails (:func:`apps_windows.window_bounds`).
         """
@@ -696,7 +719,7 @@ class WindowsBackend(ComputerUseBackend):
         work, or to give up on one that would have worked from a sibling element.
 
         A disabled control is refused BEFORE *run* (:func:`disabled_windows.before`, the
-        live ``IsEnabled`` read after *confirm*), in the shared text that says nothing
+        live ``IsEnabled`` read before *confirm*), in the shared text that says nothing
         was sent. The provider's own disabled answer
         after *run* is read by :func:`disabled_windows.refusal`, before *failure*, in a
         text that says the call was sent. Both name the call: the rung *won* recorded,
@@ -716,8 +739,8 @@ class WindowsBackend(ComputerUseBackend):
         ladder names every rung (``_ERR_NO_PATTERN``), a single pattern names itself
         (:func:`_no_pattern`).
 
-        *confirm*, when given, is asked about the live element before *run*, and a
-        refusal it returns is the result, with no pattern called.
+        *confirm*, when given, is asked about the live element right before *run*, after
+        every other read, and a refusal it returns is the result, with no pattern called.
 
         *for_write* asks the lookup for the live secure re-read (see
         :meth:`_addressed`), so a masked field refuses before *confirm* or *run*.
@@ -739,12 +762,12 @@ class WindowsBackend(ComputerUseBackend):
                             index=rec.index, app=app.bundle_id or app.name
                         ),
                     )
-                refusal = None if confirm is None else confirm(element)
-                if refusal is not None:
-                    return DriverResult(ok=False, text=refusal)
                 disabled = disabled_windows.before(app, rec, element, won[0] if won else action)
                 if disabled is not None:
                     return disabled
+                refusal = None if confirm is None else confirm(element)
+                if refusal is not None:
+                    return DriverResult(ok=False, text=refusal)
                 hr = run(element)
             if hr is None:
                 return DriverResult(
@@ -918,8 +941,9 @@ class WindowsBackend(ComputerUseBackend):
         The point is checked FIRST, and nothing is sent when it fails: another window
         may have come on top of it since it was resolved, so a press now would act on a
         control the operator cannot see. ``hwnd_owns_point`` runs in the DPI scope the
-        coordinate was taken in. Then, on the live element resolved for *rec*,
-        :func:`point_hit_windows.confirm` runs the hit test again and refuses unless
+        coordinate was taken in. Then, on the live element resolved for *rec* and once
+        its ``IsEnabled`` read passed, :func:`point_hit_windows.confirm` runs the hit
+        test again, the last read before the pattern, and refuses unless
         ``CompareElements`` says the control on top is that element, so no pattern
         runs on a control other than the one under the point. Then
         :mod:`point_click_windows` picks the rung (a single click on a list or tree
@@ -1214,7 +1238,9 @@ class WindowsBackend(ComputerUseBackend):
         THE preferred way to enter text on Windows, and the reason it is preferred is
         structural rather than stylistic: it neither writes the operator's focus nor
         moves their cursor, and it sends no keystroke, so it is the text route with the
-        least reach outside the target control.
+        least reach outside the target control. It is not free of side effects: WPF,
+        XAML and Chromium hosts can bring their own window forward while they handle
+        ``SetValue``.
 
         It runs through :meth:`_element_action`, so the element-gone, disabled and
         generic refusals are the other pattern verbs'. ``for_write`` asks for the live

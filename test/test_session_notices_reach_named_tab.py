@@ -10,7 +10,9 @@ key folded, a slot that does not exist. Every callback in
 ``dashboard/state_parts/session_events.py`` must still find the tab: the
 compaction notice, the context-meter reset, the composer's "Compacting" flag, the
 watchdog recycle notice (and the note that tells the agent its background work
-ended), the stuck-turn, leftover-memory and RSS-hold notices. Tabs whose fold is
+ended), the stuck-turn, leftover-memory and RSS-hold notices. So must the memory
+guard's stop notice (``dashboard/memory_guard_events.py``), which a channel chat
+without a tab of its own still gets on its channel. Tabs whose fold is
 their name (an ordinary chat, a channel-born tab, a cron tab) keep working, and a
 reopened origin chat still wins over a workflow result tab on the same key.
 
@@ -19,10 +21,15 @@ Driven against a real ``DashboardState``, its slots and the real surface registr
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from chat_test_helpers import _make_state
 
+from kiro_crew import session_ledger
+from kiro_crew.dashboard import memory_guard_events, memory_guard_report
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
+from kiro_crew.dashboard.memory_guard_events import wire_memory_guard
 from kiro_crew.dashboard.slot_ownership import TASK_REVIEW_SLOT_PREFIX, task_review_session_key
 from kiro_crew.dashboard.state import _SESSION_RECYCLED_NOTICE, stuck_turn_notice
 from kiro_crew.dashboard.state_parts.injected_turns import SESSION_RESTARTED_NOTICE_PREFIX
@@ -220,5 +227,110 @@ def test_the_compacting_flag_clears_on_a_tab_that_stopped_being_first(tmp_path):
 
         assert result._compacting is False
         assert origin._compacting is False
+    finally:
+        set_dashboard_surfaced(())
+
+
+def test_a_memory_guard_stop_posts_its_notice(tab):
+    state, slot, _frames, _name, key = tab
+    wire_memory_guard(state)
+    before = len(slot._messages)
+
+    state.sessions.on_memory_guard_stop(key, "stopped it", None)
+
+    assert [r["content"] for r in slot._messages[before:]] == ["stopped it"]
+
+
+def test_a_memory_guard_notice_goes_to_the_tab_running_the_turn(tmp_path):
+    state = _make_state(tmp_path)
+    key = "dashboard:chat-closed-42"
+    origin = state.get_or_create_slot("chat-closed-42")
+    result = state.get_or_create_slot("workflow-r1", linked_session_key=key)
+    try:
+        result._active_turn_session_key = key
+        state.broadcast_ws = lambda kind, data: None
+        wire_memory_guard(state)
+        before_origin = len(origin._messages)
+
+        state.sessions.on_memory_guard_stop(key, "stopped it", None)
+
+        assert [r["content"] for r in result._messages] == ["stopped it"]
+        assert len(origin._messages) == before_origin
+    finally:
+        set_dashboard_surfaced(())
+
+
+def test_a_memory_guard_notice_goes_to_a_reopened_origin_chat_between_turns(tmp_path):
+    state = _make_state(tmp_path)
+    key = "dashboard:chat-closed-42"
+    origin = state.get_or_create_slot("chat-closed-42")
+    result = state.get_or_create_slot("workflow-r1", linked_session_key=key)
+    try:
+        state.broadcast_ws = lambda kind, data: None
+        wire_memory_guard(state)
+
+        state.sessions.on_memory_guard_stop(key, "stopped it", None)
+
+        assert [r["content"] for r in origin._messages] == ["stopped it"]
+        assert result._messages == []
+    finally:
+        set_dashboard_surfaced(())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [False, True], ids=["between-turns", "running-a-turn"])
+async def test_a_channel_chat_shown_only_in_a_result_tab_keeps_its_channel_notice(
+    tmp_path, monkeypatch, running
+):
+    sent: list[tuple[str, str, str]] = []
+    delivered = asyncio.Event()
+
+    async def deliver(state, session_key, text, *, tool_name):
+        sent.append((session_key, text, tool_name))
+        delivered.set()
+
+    monkeypatch.setattr(memory_guard_events, "deliver_channel_text", deliver)
+    state = _make_state(tmp_path)
+    key = "telegram:5501:77"
+    result = state.get_or_create_slot("workflow-r1", linked_session_key=key)
+    try:
+        if running:
+            result._active_turn_session_key = key
+        state.broadcast_ws = lambda kind, data: None
+        wire_memory_guard(state)
+
+        state.sessions.on_memory_guard_stop(key, "stopped it", None)
+
+        # The person is on the channel: a result tab does not take the notice from it.
+        assert result._messages == []
+        await asyncio.wait_for(delivered.wait(), timeout=30)
+        assert sent == [(key, "stopped it", "chat.memory_guard_notice")]
+    finally:
+        set_dashboard_surfaced(())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,key", _RESULT_TABS, ids=_IDS[:2])
+async def test_a_result_tabs_guard_report_is_filed_under_its_session_key(
+    tmp_path, monkeypatch, name, key
+):
+    filed: list[tuple[str, str, str | None]] = []
+    recorded = asyncio.Event()
+
+    async def record(state, worker_key, summary, *, expect_item=None):
+        filed.append((worker_key, summary, expect_item))
+        recorded.set()
+
+    monkeypatch.setattr(memory_guard_report, "record_guard_report", record)
+    state, slot, _frames = _open(tmp_path, name, key)
+    try:
+        wire_memory_guard(state)
+
+        state.sessions.on_memory_guard_stop(key, "stopped it", "summary", "it_9")
+        await asyncio.wait_for(recorded.wait(), timeout=30)
+
+        # The ledger is keyed by the session, whatever the tab that shows it is called.
+        assert filed == [(session_ledger.ledger_key(dashboard_slot_key(key)), "summary", "it_9")]
+        assert slot._messages[-1]["content"] == "stopped it"
     finally:
         set_dashboard_surfaced(())

@@ -436,6 +436,23 @@ def _allowlist_patterns(value: object) -> tuple[str, ...] | None:
     return tuple(p for p in value if isinstance(p, str) and p)
 
 
+def raw_shell_commands(call: Any) -> list[str]:
+    """*call*'s own ``command``/``cmd`` argument when no shell command was recovered.
+
+    The source ``GateFacts.raw_shell_commands`` judges, shared with soft confirm
+    (``security.soft_confirm.event_command``) so the two readings cannot drift.
+    Empty for a call that names its MCP server.
+    """
+    raw_params = call.raw_params
+    commands: list[str] = []
+    if not call.command and not call.mcp_server and isinstance(raw_params, dict):
+        for key in ("command", "cmd"):
+            raw_command = raw_params.get(key)
+            if isinstance(raw_command, str) and raw_command and raw_command not in commands:
+                commands.append(raw_command)
+    return commands
+
+
 def hook_gate_kwargs(event: object, **overrides: Any) -> dict[str, Any]:
     """The event-derived keyword arguments for ``HookManager.on_tool_call``.
 

@@ -17,8 +17,13 @@ Where the values were read:
   library in ``test_computer_use_snapshot_windows.py``;
 * the Win32, GDI and GDI+ constants, which no type library carries: Microsoft's API
   reference pages (``MOUSEINPUT``, ``KEYBDINPUT``, ``INPUT``, ``GetSystemMetrics``,
-  ``GetAncestor``, Virtual-Key Codes, Process Security and Access Rights,
-  ``DPI_AWARENESS_CONTEXT``, ``MONITOR_DPI_TYPE``, ``DWMWINDOWATTRIBUTE``, GDI+
+  ``GetAncestor``, ``GetWindow``, Virtual-Key Codes, Process Security and Access
+  Rights, ``DPI_AWARENESS_CONTEXT``, ``MONITOR_DPI_TYPE``, ``DWMWINDOWATTRIBUTE``, the
+  agent cursor window's calls (Window Styles, Extended Window Styles,
+  ``GetWindowLongPtrW``, ``SetWindowPos``, ``ShowWindow``, ``UpdateLayeredWindow``
+  and ``BLENDFUNCTION``, ``SetWindowDisplayAffinity``, ``PeekMessageW``,
+  ``MsgWaitForMultipleObjects``, ``BITMAPINFOHEADER``, ``CreateDIBSection`` and the
+  System Error Codes), GDI+
   ``Status`` and ``EncoderParameterValueType``, and .NET's
   ``System.Drawing.Imaging.PixelFormat``, which carries the GDI+ pixel format numbers),
   and, for each one those pages name without a number, Microsoft's Win32 metadata as
@@ -155,6 +160,7 @@ _DOCUMENTED = [
     ("windows_ffi_window", "MDT_EFFECTIVE_DPI", 0),
     ("windows_ffi_window", "DWMWA_CLOAKED", 14),
     ("windows_ffi_window", "GWL_EXSTYLE", -20),
+    ("windows_ffi_window", "GW_HWNDNEXT", 2),
     ("windows_ffi_window", "WS_EX_LAYERED", 0x00080000),
     ("windows_ffi_window", "ERROR_INSUFFICIENT_BUFFER", 122),
     ("windows_ffi_window", "WM_NULL", 0x0000),
@@ -168,6 +174,39 @@ _DOCUMENTED = [
     # change to it is a reviewed one.
     ("windows_ffi_window", "IMAGE_PATH_MAX_CHARS", 32768),
     ("windows_ffi_window", "IMAGE_PATH_CHARS", 1024),
+    # The agent cursor's own window, drawn by the Windows overlay child.
+    ("overlay_win_proc", "WS_POPUP", 0x80000000),
+    ("overlay_win_proc", "WS_EX_TRANSPARENT", 0x00000020),
+    ("overlay_win_proc", "WS_EX_TOPMOST", 0x00000008),
+    ("overlay_win_proc", "WS_EX_TOOLWINDOW", 0x00000080),
+    ("overlay_win_proc", "WS_EX_LAYERED", 0x00080000),
+    ("overlay_win_proc", "WS_EX_NOACTIVATE", 0x08000000),
+    ("overlay_win_proc", "GWL_EXSTYLE", -20),
+    ("overlay_win_proc", "GW_HWNDPREV", 3),
+    ("overlay_win_proc", "HWND_TOP", 0),
+    ("overlay_win_proc", "SWP_NOSIZE", 0x0001),
+    ("overlay_win_proc", "SWP_NOZORDER", 0x0004),
+    ("overlay_win_proc", "SWP_NOACTIVATE", 0x0010),
+    ("overlay_win_proc", "SWP_SHOWWINDOW", 0x0040),
+    ("overlay_win_proc", "SWP_NOOWNERZORDER", 0x0200),
+    ("overlay_win_proc", "SW_HIDE", 0),
+    ("overlay_win_proc", "ULW_ALPHA", 0x00000002),
+    ("overlay_win_proc", "AC_SRC_OVER", 0),
+    ("overlay_win_proc", "AC_SRC_ALPHA", 1),
+    ("overlay_win_proc", "WDA_EXCLUDEFROMCAPTURE", 0x00000011),
+    ("overlay_win_proc", "DWMWA_CLOAKED", 14),
+    ("overlay_win_proc", "S_OK", 0),
+    ("overlay_win_proc", "PM_REMOVE", 0x0001),
+    ("overlay_win_proc", "QS_ALLINPUT", 0x04FF),
+    ("overlay_win_proc", "BI_RGB", 0),
+    ("overlay_win_proc", "DIB_RGB_COLORS", 0),
+    ("overlay_win_proc", "ERROR_CLASS_ALREADY_EXISTS", 1410),
+    ("overlay_win_proc", "DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2", -4),
+    ("overlay_win_proc", "USER_DEFAULT_SCREEN_DPI", 96),
+    ("overlay_win_proc", "SM_XVIRTUALSCREEN", 76),
+    ("overlay_win_proc", "SM_YVIRTUALSCREEN", 77),
+    ("overlay_win_proc", "SM_CXVIRTUALSCREEN", 78),
+    ("overlay_win_proc", "SM_CYVIRTUALSCREEN", 79),
     ("windows_ffi", "INPUT_MOUSE", 0),
     ("windows_ffi", "INPUT_KEYBOARD", 1),
     ("windows_ffi", "KEYEVENTF_EXTENDEDKEY", 0x0001),
