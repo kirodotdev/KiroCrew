@@ -14,6 +14,7 @@ from aiohttp import web
 
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.dashboard.body_numbers import body_int
+from kiro_crew.dashboard.chat_folder_default_crew import refuse_principal_default_crew
 from kiro_crew.dashboard.chat_folders_icons import (
     _CHAT_FOLDER_ICON_EPOCHS,
     _CHAT_FOLDER_ICON_PREVIEWS,
@@ -269,6 +270,18 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
         refused = await require_owner_for_dashboard_caller(request, "chat.folder_create")
         if refused is not None:
             return refused
+    # Only the dashboard owner picks the machine a folder's chats run on (see
+    # refuse_principal_default_crew).
+    default_crew = clean_crew_ref(body.get("default_crew"))
+    refused = refuse_principal_default_crew(
+        request,
+        request_app,
+        default_crew,
+        operation="chat.folder_create",
+        folder_id="",
+    )
+    if refused is not None:
+        return refused
     parent_id = str(body.get("parent_id") or "")
     project_dir = str(body.get("project_dir") or "")
     if refuses_write_into(state._folders, parent_id, request_app):
@@ -296,6 +309,7 @@ async def api_chat_folder_create(request: web.Request) -> web.Response:
             default_destination_crew=clean_crew_ref(body.get("default_destination_crew")),
             default_prompt=body.get("default_prompt"),
             chat_expiry_hours=body.get("chat_expiry_hours"),
+            default_crew=default_crew,
             color=str(body.get("color") or ""),
             icon=icon_val,
             request_app=request_app,
@@ -496,6 +510,18 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             changes["chat_expiry_hours"] = clean_folder_chat_expiry_hours(body["chat_expiry_hours"])
         except FolderCreateError as exc:
             return web.json_response({"error": str(exc), "code": exc.code}, status=400)
+    if "default_crew" in body:
+        default_crew = clean_crew_ref(body["default_crew"])
+        refused = refuse_principal_default_crew(
+            request,
+            request_app,
+            default_crew,
+            operation="chat.folder_default_crew",
+            folder_id=fid,
+        )
+        if refused is not None:
+            return refused
+        changes["default_crew"] = default_crew
     reparenting = "parent_id" in body
     new_parent = ""
     if reparenting:

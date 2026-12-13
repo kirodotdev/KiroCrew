@@ -42,7 +42,7 @@ function FolderConfigModalWithCrews(props: React.ComponentProps<typeof FolderCon
 
 /** The modal for the folder the sidebar targets. */
 export function renderFolderModal(shell: SidebarScope, folderModal: FolderModalTarget): React.ReactNode {
-  const { createFolderMutation, defaultAgent, dispatch, flatView, folders, hideEmptyFolders, installedAgents, refetchTags, setFlatView,
+  const { createFolderMutation, crewChoices, crewChoicesLoaded, defaultAgent, dispatch, flatView, folders, hideEmptyFolders, installedAgents, refetchTags, remoteCrewChatPreview, setFlatView,
     setFolderModal, tagsData, tagsQueryFailed, updateFolderMutation } = shell
   return (
         <FolderConfigModalWithCrews
@@ -54,6 +54,8 @@ export function renderFolderModal(shell: SidebarScope, folderModal: FolderModalT
           installedAgents={installedAgents}
           loadProjectAgents={loadProjectAgents}
           globalDefaultAgent={defaultAgent}
+          crewChoices={remoteCrewChatPreview ? crewChoices : undefined}
+          crewChoicesLoaded={crewChoicesLoaded}
           availableTags={tagsData}
           availableTagsFailed={tagsQueryFailed}
           onRetryTags={() => { void refetchTags() }}
@@ -78,6 +80,7 @@ export function renderFolderModal(shell: SidebarScope, folderModal: FolderModalT
                 defaultDestinationCrew: draft.defaultDestinationCrew,
                 defaultPrompt: draft.defaultPrompt,
                 chatExpiryHours: draft.chatExpiryHours.trim() ? Number(draft.chatExpiryHours) : undefined,
+                defaultCrew: draft.defaultCrew,
                 color: draft.color,
                 icon: draft.icon,
                 tags: draft.tags,
@@ -117,6 +120,7 @@ export function renderFolderModal(shell: SidebarScope, folderModal: FolderModalT
               if (touched.has('defaultPrompt')) body.default_prompt = draft.defaultPrompt
               // null clears it: the folder then follows its parent, else the global setting.
               if (touched.has('chatExpiryHours')) body.chat_expiry_hours = draft.chatExpiryHours.trim() ? Number(draft.chatExpiryHours) : null
+              if (touched.has('defaultCrew')) body.default_crew = draft.defaultCrew
               // '' is a legitimate color instruction: it clears back to gray.
               if (touched.has('color')) body.color = draft.color
               // regenerate_icon and a manual icon are mutually exclusive on the
