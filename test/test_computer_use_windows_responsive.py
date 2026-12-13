@@ -50,7 +50,7 @@ from kiro_crew.testing.wait import default_timeout
 _HWND = 0x3C0
 _APP = AppRef(name="calc", pid=7, bundle_id="calc.exe", window_id=_HWND, window_title="Calc")
 _REQ = SnapshotRequest(max_nodes=50, max_depth=5, text_limit=40, want_image=False)
-_REC = ElementRec(index=0, role="Button", title="Seven")
+_REC = ElementRec(index=0, role="Button", title="Seven", walk_position=0)
 _BUTTON = 50000
 _NOT_RESPONDING = stuck_windows.ERR_NOT_RESPONDING.format(app="calc.exe")
 
@@ -198,7 +198,7 @@ class _Window:
         self.resolved: list[int] = []
         self.on_resolve: Callable[[int], None] = lambda call: None
         self.pressed: list[object] = []
-        walk = windows_ffi.WalkResult(elements=["E0"], depths=[1])
+        walk = windows_ffi.WalkResult(elements=["E0"], parents=[None])
 
         def window_responds(hwnd: int) -> bool:
             self.probed.append(hwnd)

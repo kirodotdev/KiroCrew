@@ -45,6 +45,7 @@ from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import snapshot_windows
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use import windows_desktop, windows_driver, windows_ffi
+from kiro_crew.computer_use.lookup_drift import DriftFact, fact_of, refused
 from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
@@ -135,7 +136,7 @@ class _Native:
     @contextmanager
     def addressed(self, app: AppRef, rec: ElementRec, req: Any, *, for_write: bool = False):
         self.log.append(("addressed", rec.index, for_write))
-        yield None if self.gone else ("element", rec.index)
+        yield refused(rec.index, None) if self.gone else ("element", rec.index)
 
     def hit(
         self,
@@ -369,9 +370,7 @@ class TestTheControlOnTopIsConfirmedAtThePress:
         native.gone = True
         result = WindowsBackend().click(_APP, _BUTTON, _resolved(_AT_BUTTON))
         assert result.ok is False
-        assert result.text == windows_driver._ERR_ELEMENT_GONE.format(
-            index=_BUTTON.index, app=_APP.bundle_id
-        )
+        assert fact_of(result) == DriftFact(_BUTTON.index, None)
         assert _entries(native, "confirm") == []
         assert native.called(*_RUNGS) == []
 

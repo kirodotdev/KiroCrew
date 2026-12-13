@@ -108,6 +108,11 @@ UIA_SelectionItemIsSelectedPropertyId = 30079
 #: read ``Collapsed`` and ``Expanded`` while every non-expandable element in the same
 #: window answered ``VT_UNKNOWN``.
 UIA_ExpandCollapseExpandCollapseStatePropertyId = 30070
+#: ``Toggle.ToggleState``: whether a check box or toggle switch is on. Rendered as
+#: the row's value, ``1`` or ``0`` as the macOS walk shows ``AXValue`` on a check
+#: box, so a model reads the state before it toggles rather than after. Read
+#: TRI-STATE: ``Indeterminate`` and the not-supported sentinel render nothing.
+UIA_ToggleToggleStatePropertyId = 30086
 #: ``Is<Pattern>PatternAvailable`` — which control patterns an element implements,
 #: readable as ordinary CACHED properties. This is what makes ``ElementRec.actions``
 #: publishable at all: probing a pattern with ``GetCurrentPattern`` is a live
@@ -139,6 +144,10 @@ UIA_IsPasswordPropertyId = 30019
 #: climb past a scroll bar instead of stopping there. Only an explicit False skips an
 #: element in ``point_hit_windows``: the property's default is True.
 UIA_IsControlElementPropertyId = 30016
+#: ``NativeWindowHandle``: the window handle an element stands for, 0 for one with no window
+#: of its own. Read LIVE and only on a ``Window`` element (``snapshot_windows``), never
+#: cached: the cached walk would pay a fetch for it on every node.
+UIA_NativeWindowHandlePropertyId = 30020
 
 # TreeScope flags. Subtree = element + all descendants.
 TreeScope_Element = 1
@@ -171,6 +180,11 @@ ExpandCollapseState_Expanded = 1
 ExpandCollapseState_PartiallyExpanded = 2
 ExpandCollapseState_LeafNode = 3
 
+#: ``ToggleState``. ``Indeterminate`` (2) is a mixed tri-state check box, which is
+#: neither on nor off, so it renders no value.
+ToggleState_Off = 0
+ToggleState_On = 1
+
 #: ``ScrollAmount``. ``NoAmount`` is the "do not move this axis" value — required,
 #: because ``Scroll`` takes both axes in one call and a scroll of one axis must pass
 #: it for the other rather than a zero, which is ``LargeDecrement``.
@@ -197,6 +211,14 @@ DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
 
 # ── Win32 misc ──
 GA_ROOT = 2
+#: ``GetAncestor``: the window at the end of the owner chain, the window itself when
+#: nothing owns it.
+GA_ROOTOWNER = 3
+#: ``GetWindowLongW`` index of a window's style bits, and the bit of a window that takes
+#: no input. Windows sets it on the window that owns a modal dialog while the dialog is
+#: open.
+GWL_STYLE = -16
+WS_DISABLED = 0x08000000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 

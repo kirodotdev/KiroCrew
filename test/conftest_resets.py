@@ -1410,17 +1410,19 @@ def _reset_persisted_truncation_reports():
 
 @per_test_guard
 def _reset_chromium_opt_in_record():
-    """Start each test with no browser pid already opted in to page content.
+    """Start each test with no process already opted in or told to skip a wait.
 
     Tests reuse fake pids, so a record one test left would make the next test's
-    snapshot of a Chromium browser skip the opt-in it should run.
+    snapshot of a Chromium browser, or of a small window, skip the opt-in it should
+    run.
     """
 
     def clear():
         module = sys.modules.get("kiro_crew.computer_use.snapshot_macos")
-        record = getattr(module, "_CHROMIUM_OPT_IN_RETRY_AT", None)
-        if record is not None:
-            record.clear()
+        for name in ("_CHROMIUM_OPT_IN_RETRY_AT", "_ELECTRON_STUB_RETRY_AT"):
+            record = getattr(module, name, None)
+            if record is not None:
+                record.clear()
 
     clear()
     try:

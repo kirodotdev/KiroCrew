@@ -53,12 +53,14 @@ from kiro_crew.computer_use import (
     effect,
     keymap,
     launch_macos,
+    lookup_drift,
     macos_ffi,
     macos_skylight,
     menu_bar_macos,
     permissions,
     point_refusals_macos,
     pointer_toolkit_macos,
+    render,
     session_macos,
     set_value_macos,
     snapshot_macos,
@@ -185,7 +187,6 @@ _SCROLL_BAR_AT_END = EffectFact(readback=READBACK_UNCHANGED, same_handle=True)
 _SCROLL_BAR_UNREAD = EffectFact(readback=READBACK_INCONCLUSIVE, same_handle=True)
 
 _REASON_UNSUPPORTED_TARGET = "element advertises no {action} action and none succeeded"
-_REASON_NO_ELEMENT = "element {index} is no longer present in '{app}'"
 _REASON_AX_ERROR = "accessibility error {code}"
 # Keyboard input whose addressed element could not be focused. ACTIONABLE on purpose
 # (it names the fix) because the alternative — typing into whatever the app happened
@@ -231,6 +232,10 @@ class MacOSBackend(ComputerUseBackend):
     #: snapshot is the screen the gesture is posted to and two sessions never
     #: interleave on the one cursor.
     serializes_real_pointer = True
+    #: Every element verb's lookup compares the record it finds first (``_addressed``).
+    lookup_checks_drift = True
+    #: Rows keep their index across walks of an unchanged window (``refresh_diff``).
+    diffs_refresh = True
 
     def __init__(self) -> None:
         # Cached because ``status()`` is called for every dashboard render and each
@@ -350,11 +355,26 @@ class MacOSBackend(ComputerUseBackend):
                 # ``has_secure``) instead of being an argument threaded into the
                 # walk. A capture failure degrades to a tree-only snapshot.
                 snap = capture_macos.capture_snapshot_image(
-                    snap, max_px=req.image_max_px, quality=req.image_quality
+                    snap,
+                    max_px=capture_macos.budget_long_edge(snap.window_bounds, req.image_max_px),
+                    quality=req.image_quality,
                 )
             return DriverResult(ok=True, app=app, snapshot=snap)
 
         return _guarded("snapshot", run)
+
+    def app_windows(self, app: AppRef) -> DriverResult:
+        """The pid's windows from its own ``AXWindows`` (:func:`snapshot_macos.app_windows`).
+
+        Panels another process draws for the app (the system open and save panels) are
+        not the pid's windows, so they are not named.
+        """
+
+        def run() -> DriverResult:
+            windows = snapshot_macos.app_windows(app)
+            return DriverResult(ok=windows is not None, apps=windows or ())
+
+        return _guarded("app_windows", run)
 
     # ── input ──
 
@@ -621,8 +641,8 @@ class MacOSBackend(ComputerUseBackend):
             return DriverResult(ok=False, text=REFUSAL_ACCESSIBILITY_NEEDS_INDEX)
         ladder = AX_MENU_LADDER if button == MOUSE_BUTTON_RIGHT else AX_PRESS_LADDER
         with _addressed(app, rec, budget) as element:
-            if element is None:
-                return _missing_element(app, rec)
+            if isinstance(element, DriverResult):
+                return element
             if ax_select_macos.routes(rec, button, count):
                 selected = ax_select_macos.select(app, rec, element, disabled=_reports_disabled)
                 if selected is not None:
@@ -704,8 +724,8 @@ class MacOSBackend(ComputerUseBackend):
             nonlocal focused
             if rec is not None:
                 with _addressed(app, rec, budget) as element:
-                    if element is None:
-                        return _missing_element(app, rec)
+                    if isinstance(element, DriverResult):
+                        return element
                     # Focus the addressed element first, so the keystrokes land
                     # where the model aimed rather than wherever the target app
                     # last had focus.
@@ -769,8 +789,8 @@ class MacOSBackend(ComputerUseBackend):
                 # Focus the addressed element first, same as ``type_text``, and
                 # best-effort for the same reason.
                 with _addressed(app, rec, budget) as element:
-                    if element is None:
-                        return _missing_element(app, rec)
+                    if isinstance(element, DriverResult):
+                        return element
                     focus_err = macos_ffi.ax_set_true(element, AX_FOCUSED)
                 # Same hole, same fix, the other keyboard verb — a keystroke
                 # delivered to a focus the model did not address can reach the
@@ -812,8 +832,8 @@ class MacOSBackend(ComputerUseBackend):
     ) -> DriverResult:
         def run() -> DriverResult:
             with _addressed(app, rec, budget) as element:
-                if element is None:
-                    return _missing_element(app, rec)
+                if isinstance(element, DriverResult):
+                    return element
                 # Written and read back through the same live element, inside this
                 # scope; see ``set_value_macos`` for what is read and when.
                 err, fact = set_value_macos.write(element, value)
@@ -844,8 +864,8 @@ class MacOSBackend(ComputerUseBackend):
                 return DriverResult(ok=False, text=f"unknown scroll direction '{direction}'")
             whole_pages = max(_MIN_WHEEL_PAGES, int(round(pages)))
             with _addressed(app, rec, budget) as element:
-                if element is None:
-                    return _missing_element(app, rec)
+                if isinstance(element, DriverResult):
+                    return element
                 # The scroll bar is found and read before anything is sent: an AX
                 # scroll action the app refuses can still move the view (a real
                 # AXScrollArea answered AXScrollDownByPage with -25205 and reset
@@ -951,8 +971,8 @@ class MacOSBackend(ComputerUseBackend):
     ) -> DriverResult:
         def run() -> DriverResult:
             with _addressed(app, rec, budget) as element:
-                if element is None:
-                    return _missing_element(app, rec)
+                if isinstance(element, DriverResult):
+                    return element
                 if _refuses_while_disabled(element, action):
                     return disabled_target.refusal(app, rec, action)
                 err = macos_ffi.ax_perform(element, action)
@@ -982,8 +1002,8 @@ class MacOSBackend(ComputerUseBackend):
 @contextmanager
 def _addressed(
     app: AppRef, rec: ElementRec, budget: "SnapshotRequest | None"
-) -> "Iterator[object | None]":
-    """Yield the live element at ``rec.index``, or ``None``; always releases it.
+) -> "Iterator[object | DriverResult]":
+    """Yield the live element at ``rec.index``, or the drift refusal; always releases it.
 
     Re-resolves on every call rather than caching a handle across tool calls: a
     stored ``AXUIElement`` may point at a widget the target app has since
@@ -994,21 +1014,28 @@ def _addressed(
     references (the application element, the window, the element itself) and every
     one is a Create-Rule +1 that must be released — skipping them measured at
     ~400KB of permanent growth per walk. ``snapshot_macos.resolve_element`` owns
-    that bookkeeping; this wrapper adds the identity check.
+    that bookkeeping; this wrapper adds the drift check.
 
     *budget* is the walk the model's snapshot used, so the lookup numbers the tree
     the way the model was shown it (see ``snapshot_macos.resolve_element``).
 
-    ``None`` is yielded when the index does not resolve OR when the control now
-    at that index is not the one the model addressed (:func:`_same_identity`).
-    That check is a second line of defence: the dispatch chokepoint already
-    refused on fingerprint drift at the same budget, and the tree can still change
-    between that walk and this one. It cannot tell two identical controls apart,
-    which is why the numbering has to match in the first place.
+    **This is the drift check** for this backend (``lookup_checks_drift``): the
+    service makes no walk of its own. Before the caller acts, ``render.fingerprint``
+    of the record found at the index must equal the addressed one's. When it does
+    not, or no element is found there, the caller gets ``lookup_drift.refused``
+    (``isinstance(element, DriverResult)``) and returns it, having performed
+    nothing; the service turns it into the drift refusal and drops the snapshot. A
+    lookup that met a read the app did not answer raises the not-responding refusal
+    instead (``snapshot_macos.resolve_element``), and the snapshot is kept. The
+    fingerprint cannot tell two identical controls apart, which is why the
+    numbering has to match in the first place.
     """
     with snapshot_macos.resolve_element(app, rec, budget) as (element, found):
-        if element is None or found is None or not _same_identity(found, rec):
-            yield None
+        if element is None or found is None:
+            yield lookup_drift.refused(rec.index, None)
+            return
+        if render.fingerprint(found) != render.fingerprint(rec):
+            yield lookup_drift.refused(rec.index, found)
             return
         yield element
 
@@ -1172,22 +1199,6 @@ def _running_app(name: str) -> "AppRef | None":
         if wanted in (app.name.casefold(), app.bundle_id.casefold()):
             return app
     return None
-
-
-def _same_identity(found: ElementRec, expected: ElementRec) -> bool:
-    """True when the record at an index is still the control the model addressed.
-
-    Role, subrole and title only — deliberately NOT ``value``. A text field's value
-    changes as the user types without the control's identity changing at all, and
-    folding it in would refuse almost every legitimate action. This mirrors
-    ``render.fingerprint``'s field selection for the same reason, and neither reads
-    a secure record's bytes.
-    """
-    return (
-        found.role == expected.role
-        and found.subrole == expected.subrole
-        and found.title == expected.title
-    )
 
 
 def _pressed_text(index: int, action: str) -> str:
@@ -1435,7 +1446,9 @@ def _scroll_bar_for(element: object, direction: str) -> object:
 
     The addressed element itself when it is that scroll bar, otherwise the bar its
     nearest scroll area (itself or up to :data:`_SCROLL_BAR_SEARCH_HOPS` ancestors)
-    names. The caller releases the result.
+    names. The caller releases the result. A bar read from a scroll area gets its
+    messaging timeout before its first read (:func:`macos_ffi.ax_bound`); the addressed
+    element came out of the walk and already has one.
     """
     if macos_ffi.ax_str(element, "AXRole") == "AXScrollBar":
         if macos_ffi.ax_str(element, "AXOrientation") == _SCROLL_BAR_ORIENTATIONS[direction]:
@@ -1451,7 +1464,7 @@ def _scroll_bar_for(element: object, direction: str) -> object:
                     and value is not None
                     and macos_ffi.cf_is(value, macos_ffi.type_ids().ax_element)
                 ):
-                    return macos_ffi.retain(value)
+                    return macos_ffi.ax_bound(macos_ffi.retain(value))
             parent = macos_ffi.ax_parent(current)
             macos_ffi.release_all([current])
             current = parent
@@ -1535,14 +1548,6 @@ def _background_shortcut_note(app: AppRef, frontmost: "bool | None") -> str:
         "state before relying on it; if nothing changed, use computer_click, "
         "computer_set_value or computer_perform_action on an element instead, or ask "
         "the user to bring the app to the front"
-    )
-
-
-def _missing_element(app: AppRef, rec: ElementRec) -> DriverResult:
-    """Refusal for an index that does not resolve to an element."""
-    return DriverResult(
-        ok=False,
-        text=_REASON_NO_ELEMENT.format(index=rec.index, app=app.bundle_id or app.name),
     )
 
 

@@ -202,8 +202,7 @@ ERR_LAUNCH_AMBIGUOUS = (
     "launching the wrong application is not something you can undo"
 )
 ERR_LAUNCH_ALREADY_RUNNING = (
-    "'{app}' already has a window on screen ('{title}'), so it was NOT launched "
-    "again. Call {tool} to read it"
+    "'{app}' already has a window on screen ('{title}'), so it was NOT launched again."
 )
 ERR_LAUNCH_FAILED = "could not launch '{app}': {detail}"
 # A denied launch TARGET deliberately has no string of its own: it reuses
@@ -286,9 +285,9 @@ SNAPSHOT_TTL_SECS = 90
 MAX_INDEXED_APPS = 8
 
 # ── Screenshot ──
-# Computer use does NOT inherit browse's 1920/q70: the accessibility tree is
-# the primary channel and the image is corroboration, so 1280/q55 (measured
-# fully legible, ~8.3k tokens vs ~41k for a raw PNG) is the right trade.
+# Computer use does NOT inherit browse's 1920/q70: the tree is the primary
+# channel and the image corroboration, so 1280/q55 (fully legible; ~1k vision
+# tokens, ~8.3k as base64 text) is the trade. Read, it stays in the history.
 DEFAULT_ATTACH_SCREENSHOT = True
 DEFAULT_SCREENSHOT_MAX_PX = 1280
 DEFAULT_SCREENSHOT_JPEG_QUALITY = 55
@@ -440,39 +439,23 @@ SECURE_PLACEHOLDER = "<secure>"
 TREE_INDENT = "  "
 TRUNCATED_NOTE = "[tree truncated at {count} nodes]"
 DEPTH_NOTE = "[subtree elided below depth {depth}]"
-#: The image is DOWNSCALED (a 1280px long edge by default), and saying so is not
-#: decoration: the window's own size is printed by ``WINDOW_ORIGIN_NOTE`` immediately
-#: above, so a reader who assumes the two match reads an image pixel as a window
-#: pixel. Measured on real windows, that mistake lands 374-383px off on a 1938x1158
-#: or 1923x1143 window — far enough to hit a different pane. Element frames are the
-#: coordinate source; the image is corroboration.
+#: The screenshot line. ``{scale}`` and ``{conversion}`` are
+#: ``SCREENSHOT_SCALE`` and ``SCREENSHOT_SCALE_NOTE`` when the scale is known, else
+#: empty. The scale is printed because the window size the origin line prints just
+#: above is not the image's: read as window pixels, an image pixel landed 374 to 383
+#: px off on a 1938x1158 window. Element frames are the coordinate source, and a
+#: canvas, map or chart, with no frame for a point inside it, gets the conversion.
 SCREENSHOT_NOTE = (
     "Screenshot: {path}\n"
-    "  ({width}x{height} jpeg, {size}) — DOWNSCALED from the window size printed "
-    "above, so image pixels are not window coordinates. Take coordinates from an "
-    "element's own frame. Read the file with the fs_read tool only if the tree is "
-    "insufficient."
+    "  ({width}x{height} jpeg, {size}{scale}) Open it only if the tree is not enough. "
+    "Take coordinates from an element's frame{conversion}."
 )
-#: The CONVERSION, appended after ``SCREENSHOT_NOTE`` when the scale is known.
-#:
-#: "Take coordinates from an element's own frame" is the right instruction and it is
-#: unusable for the one surface that most needs pixels: a drawing canvas, a map or a
-#: chart is a single element (or none at all), so there is no frame naming the point
-#: the model wants to click INSIDE it. Without a conversion the honest answer to
-#: "click the middle of this shape" is that it cannot be expressed, which is what made
-#: drawing impossible rather than merely awkward.
-#:
-#: Stated as an explicit arithmetic recipe rather than a bare ratio: a model handed
-#: "scale 0.66" still has to be told which direction to apply it in and that the
-#: window origin is added afterwards, and getting either backwards puts the click on
-#: the wrong half of the screen. The divisor is printed to three decimals because a
-#: rounded 0.66 against a 1920px window is a ~7px error at the far edge.
+SCREENSHOT_SCALE = ", {scale:.3f}x the window's {win_width}x{win_height}"
+#: An arithmetic recipe rather than a bare ratio, so its direction and the added
+#: origin are stated; three decimals keep a 1920 px window within a pixel.
 SCREENSHOT_SCALE_NOTE = (
-    "  Image-pixel to screen-point conversion: screen_x = {x} + image_x / {scale:.3f}, "
-    "screen_y = {y} + image_y / {scale:.3f} (the image is {scale:.3f}x the window's "
-    "{win_width}x{win_height} pixels). Use this ONLY for a surface with no addressable "
-    "element — a canvas, a map, a chart. An element's own frame is exact; this is a "
-    "measurement off a downscaled image and carries its rounding."
+    "; on a canvas, map or chart: screen_x = {x} + image_x / {scale:.3f}, "
+    "screen_y = {y} + image_y / {scale:.3f}"
 )
 SECURE_WINDOW_NOTE = (
     "Screenshot suppressed: this window contains a secure (password) field, so "
@@ -641,6 +624,20 @@ REFUSAL_CLICK_TARGET_AMBIGUOUS = (
 REFUSAL_CLICK_TARGET_MISSING = (
     "give either element_index (from computer_get_state) or both x and y screen coordinates"
 )
+# The validator's own words for an argument the schema requires and the call left out,
+# and what the refusal adds to them, so the model fixes the call instead of sending it
+# unchanged. Both name only the tool and the schema's field.
+VALIDATION_REQUIRED = "required"
+REFUSAL_RESEND_MISSING = "Send {tool} again with {field}, as its input schema describes it."
+
+
+def with_resend_note(tool: str, field: str, message: str) -> str:
+    """*message*, and how to resend the call when it left out a required argument."""
+    if not message.startswith(VALIDATION_REQUIRED):
+        return message
+    return f"{message}. " + REFUSAL_RESEND_MISSING.format(tool=tool, field=field)
+
+
 # Every pointer-moving action is audited by METHOD, on the allow path as well as
 # the deny path: the whole point of gating this one path separately is that the
 # operator can later answer "did the agent ever take control of my mouse?".
@@ -649,12 +646,9 @@ AUDIT_POINTER_ITEM = "click_method={method}"
 # be filtered to this feature with one glob.
 AUDIT_TOOL_PREFIX = "computer_use:"
 ERR_NO_STATE = "no state for '{app}'. Call {tool} first."
-ERR_STALE_STATE = "state for '{app}' is {age}s old. Call {tool} again."
+ERR_STALE_STATE = "state for '{app}' is {age}s old."
 ERR_UNKNOWN_INDEX = "element_index {index} is not in the last state for '{app}' ({count} elements)."
-ERR_INDEX_DRIFT = (
-    "element_index {index} changed since the last {tool} (was {before}, now "
-    "{after}). Call {tool} again."
-)
+ERR_INDEX_DRIFT = "element_index {index} changed since the last {tool} (was {before}, now {after})."
 ERR_APP_NOT_FOUND = (
     "no application with an on-screen window matches '{query}'. Call {tool} to "
     "see what is available."
@@ -1079,6 +1073,11 @@ class ElementRec:
     #: True when this record is the app's focused element (``AXFocusedUIElement``).
     #: At most one record per snapshot carries it.
     focused: bool = False
+    #: Windows: where the breadth-first walk reached this element, wrappers counted.
+    #: The element lookup walks to it. -1 for a record no Windows walk made.
+    walk_position: int = -1
+    #: Windows: the indices of the listed containers above this element, nearest first.
+    containers: tuple[int, ...] = ()
 
     @property
     def short_role(self) -> str:
@@ -1108,6 +1107,10 @@ class Snapshot:
     captured_at: float = 0.0
     truncated: bool = False
     depth_truncated: bool = False
+    #: Why a truncated walk stopped: a ``walk_stop`` code, or ``""`` when unknown.
+    walk_stop: str = ""
+    #: Branches of the tree a walk stopped by its time limit had not read.
+    walk_pending: int = 0
     has_secure: bool = False
     image_jpeg: bytes = b""
     image_path: str = ""

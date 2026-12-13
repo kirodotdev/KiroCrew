@@ -97,6 +97,7 @@ from typing import Any, Callable
 
 from kiro_crew.computer_use import (
     apps_windows,
+    capture_macos,
     capture_windows,
     cursor_motion,
     disabled_windows,
@@ -290,8 +291,12 @@ _ERR_FOCUS_FAILED = (
     "application already had focused"
 )
 _ERR_UNKNOWN_ACTION = "unknown action {action!r} for element {index}. Supported: {supported}"
-_ERR_ELEMENT_GONE = (
-    "element {index} is no longer in {app}'s tree. Call computer_get_state to re-read it"
+#: The scroll lookup found the element, and the containers listed above it are not the
+#: ones the model's walk listed, so an index read off that path would name another
+#: control (``snapshot_windows.addressed_chain``).
+_ERR_PATH_CHANGED = (
+    "the controls around element {index} in {app} changed since computer_get_state, "
+    "so nothing was scrolled. Call computer_get_state to re-read it"
 )
 _ERR_UNKNOWN_DIRECTION = "unknown scroll direction {direction!r}. Supported: {supported}"
 
@@ -432,6 +437,10 @@ class WindowsBackend(ComputerUseBackend):
     #: ``hwnd_owns_point`` check to its last ``SendInput`` call, so two sessions never
     #: interleave on the one cursor.
     serializes_real_pointer = True
+    #: Every element verb's lookup compares the record it finds first (``_addressed``).
+    lookup_checks_drift = True
+    #: Rows keep their index across walks of an unchanged window (``refresh_diff``).
+    diffs_refresh = True
     #: A left single or double ``auto`` click at a point presses the indexed control of
     #: one of these roles that :meth:`point_target` finds on top there; :meth:`click`
     #: re-checks the point is this window's and the control there is still that one.
@@ -636,11 +645,29 @@ class WindowsBackend(ComputerUseBackend):
                 # arguments threaded into the walk. A capture failure degrades to a
                 # tree-only snapshot.
                 snap = capture_windows.capture_snapshot_image(
-                    snap, max_px=req.image_max_px, quality=req.image_quality
+                    snap,
+                    max_px=capture_macos.budget_long_edge(snap.window_bounds, req.image_max_px),
+                    quality=req.image_quality,
                 )
             return DriverResult(ok=True, app=app, snapshot=snap)
 
         return _guarded("snapshot", run)
+
+    def app_windows(self, app: AppRef) -> DriverResult:
+        """The windows of *app*'s program (:func:`apps_windows.windows_of`), never its pid's."""
+
+        def run() -> DriverResult:
+            return DriverResult(ok=True, apps=apps_windows.windows_of(app))
+
+        return _guarded("app_windows", run)
+
+    def blocking_window(self, app: AppRef) -> DriverResult:
+        """The dialog holding *app*'s input (:func:`apps_windows.blocking_window`)."""
+
+        def run() -> DriverResult:
+            return DriverResult(ok=True, app=apps_windows.blocking_window(app))
+
+        return _guarded("blocking_window", run)
 
     # ── input ──
 
@@ -659,6 +686,10 @@ class WindowsBackend(ComputerUseBackend):
         different budget would address a different control. *budget* is the walk the
         model's snapshot used (see :meth:`_action_budget` for what is taken from it).
 
+        It yields the live element, or the drift refusal (a ``DriverResult``), which
+        the verb returns with nothing performed: this lookup is the drift check
+        (``lookup_checks_drift``, see ``snapshot_windows.addressed``).
+
         ``for_write`` asks for the LIVE secure re-read (see
         ``snapshot_windows.addressed``). Every verb that writes text or moves
         keyboard focus passes it. A press, toggle or select does not, because
@@ -674,23 +705,31 @@ class WindowsBackend(ComputerUseBackend):
     def _action_budget(budget: "SnapshotRequest | None" = None) -> SnapshotRequest:
         """The walk budget an action's element lookup uses, given the model's *budget*.
 
-        The node and depth caps are the ceiling rather than the model's, because a
-        model may legitimately address an element the full tree exposes: a narrower
-        budget here would renumber the tree and refuse index 900 as "not present"
-        while the model was looking right at it. This walk is breadth-first, so a
-        wider budget only appends nodes after every index a narrower one assigns, and
-        the ceiling numbers index N as the model saw it. ``want_image`` is off, since
-        a lookup never captures pixels.
+        The node cap is the ceiling rather than the model's, because a model may
+        legitimately address an element the full tree exposes: a narrower budget here
+        would stop short of an element the model was shown and refuse it as "not
+        present" while the model was looking right at it. The lookup walks to the
+        position the model's walk reached the element at (``ElementRec.walk_position``),
+        and the walk is breadth-first, so a wider node cap only appends nodes after every
+        position a narrower one reached.
+
+        The depth cap is the model's. An unnamed wrapper spends no level
+        (``snapshot_windows._WalkReads.spends_depth``), so one breadth-first round can hold
+        elements at different levels, and a deeper cap reads children the model's walk
+        left out in the middle of a round, moving every later position. At the model's
+        cap each position holds the element the model's walk put there. With no *budget*
+        the cap is the ceiling. ``want_image`` is off, since a lookup never captures
+        pixels.
 
         The text limit is the model's. The lookup compares the name it reads with
         ``rec.title``, which the model's walk clipped at that limit, so a name clipped
         at any other length differs from the title of every control whose name is
-        longer than the shorter of the two, and the press is refused as "element
-        gone". With no *budget* the default limit is used.
+        longer than the shorter of the two, and the press is refused as drift. With no
+        *budget* the default limit is used.
         """
         return SnapshotRequest(
             max_nodes=MAX_TREE_NODES_LIMIT,
-            max_depth=MAX_TREE_DEPTH_LIMIT,
+            max_depth=MAX_TREE_DEPTH_LIMIT if budget is None else budget.max_depth,
             text_limit=DEFAULT_TEXT_LIMIT if budget is None else budget.text_limit,
             want_image=False,
         )
@@ -755,13 +794,8 @@ class WindowsBackend(ComputerUseBackend):
 
         def guarded() -> DriverResult:
             with self._addressed(app, rec, budget, for_write=for_write) as element:
-                if element is None:
-                    return DriverResult(
-                        ok=False,
-                        text=_ERR_ELEMENT_GONE.format(
-                            index=rec.index, app=app.bundle_id or app.name
-                        ),
-                    )
+                if isinstance(element, DriverResult):
+                    return element
                 disabled = disabled_windows.before(app, rec, element, won[0] if won else action)
                 if disabled is not None:
                     return disabled
@@ -1069,8 +1103,8 @@ class WindowsBackend(ComputerUseBackend):
         budget: "SnapshotRequest | None",
         *,
         instead: str = "",
-    ) -> "tuple[str | None, bool | None]":
-        """Move keyboard focus to *rec*. Returns a refusal string or ``None``, and the
+    ) -> "tuple[DriverResult | None, bool | None]":
+        """Move keyboard focus to *rec*. Returns the refusal or ``None``, and the
         ``took_focus`` that outcome reports.
 
         **Windows is asked first whether it takes input for this session**
@@ -1104,19 +1138,19 @@ class WindowsBackend(ComputerUseBackend):
         """
         if windows_desktop.input_desktop_reachable() is False:
             reason = windows_desktop.INPUT_DESKTOP_REASON
-            return _REFUSE_NO_INPUT_DESKTOP.format(reason=reason, instead=instead), False
+            text = _REFUSE_NO_INPUT_DESKTOP.format(reason=reason, instead=instead)
+            return DriverResult(ok=False, text=text), False
         # for_write: focus is what makes the following keystrokes land here, so a
         # field that masks its value must refuse the focus rather than the typing.
         with self._addressed(app, rec, budget, for_write=True) as element:
-            if element is None:
-                gone = _ERR_ELEMENT_GONE.format(index=rec.index, app=app.bundle_id or app.name)
-                return gone, False
+            if isinstance(element, DriverResult):
+                return element, False
             hr = windows_ffi.set_element_focus(element)
             if hr != windows_ffi.S_OK:
                 failed = _ERR_FOCUS_FAILED.format(
                     index=rec.index, app=app.bundle_id or app.name, hr=hr & 0xFFFFFFFF
                 )
-                return _unless_input_lost(failed), (
+                return DriverResult(ok=False, text=_unless_input_lost(failed)), (
                     None if hr == windows_ffi.UIA_E_TIMEOUT else False
                 )
             # ``S_OK`` means the REQUEST was accepted, not that focus moved. A provider
@@ -1130,7 +1164,7 @@ class WindowsBackend(ComputerUseBackend):
             # policy check never saw — which can be the password field it just refused.
             if not windows_ffi.element_has_focus(element):
                 unheld = _ERR_FOCUS_NOT_HELD.format(index=rec.index, app=app.bundle_id or app.name)
-                return _unless_input_lost(unheld), None
+                return DriverResult(ok=False, text=_unless_input_lost(unheld)), None
         return None, True
 
     def type_text(
@@ -1162,8 +1196,8 @@ class WindowsBackend(ComputerUseBackend):
             nonlocal focused
             if rec is not None:
                 refusal, focused = self._focus(app, rec, budget, instead=_SET_VALUE_STILL_WRITES)
-                if refusal:
-                    return DriverResult(ok=False, text=refusal)
+                if refusal is not None:
+                    return refusal
             with windows_ffi.dpi_awareness_scope():
                 # Raises when Windows accepted none of the records: nothing was typed.
                 sent = windows_ffi.send_text(text)
@@ -1214,8 +1248,8 @@ class WindowsBackend(ComputerUseBackend):
             spec = keymap.parse_spec(key)
             if rec is not None:
                 refusal, focused = self._focus(app, rec, budget)
-                if refusal:
-                    return DriverResult(ok=False, text=refusal)
+                if refusal is not None:
+                    return refusal
             with windows_ffi.dpi_awareness_scope():
                 windows_ffi.send_key_chord(spec.key, sorted(spec.modifiers))
             return DriverResult(ok=True, text=f"sent {key}", app=app)
@@ -1300,9 +1334,11 @@ class WindowsBackend(ComputerUseBackend):
             name = app.bundle_id or app.name
             lookup = self._action_budget(budget)
             with snapshot_windows.addressed_chain(app, rec, lookup) as chain:
+                if isinstance(chain, DriverResult):
+                    return chain
                 if not chain:
                     return DriverResult(
-                        ok=False, text=_ERR_ELEMENT_GONE.format(index=rec.index, app=name)
+                        ok=False, text=_ERR_PATH_CHANGED.format(index=rec.index, app=name)
                     )
                 result = scroll_windows.scroll(app, rec, chain, wanted, amounts, pages)
             if result is None:

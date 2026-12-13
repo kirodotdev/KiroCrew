@@ -5,10 +5,10 @@ vtable dispatch and the library loader in :mod:`~kiro_crew.computer_use.windows_
 VARIANT/BSTR marshalling, element reads and actions and the bounded walk in
 :mod:`~kiro_crew.computer_use.windows_ffi_uia`; window enumeration and the DPI awareness
 scope in :mod:`~kiro_crew.computer_use.windows_ffi_window`; and the keyboard and mouse
-input below. Every other Windows computer-use module talks to the OS through these
-helpers, read and patched as ``windows_ffi.<name>`` (see :mod:`kiro_crew._facade_mirror`),
-so the FFI hazards are audited in one place — the same property ``macos_ffi`` holds for
-macOS.
+input below, with the reads of whether a window takes input. Every other Windows
+computer-use module talks to the OS through these helpers, read and patched as
+``windows_ffi.<name>`` (see :mod:`kiro_crew._facade_mirror`), so the FFI hazards are
+audited in one place, the same property ``macos_ffi`` holds for macOS.
 
 ``import ctypes`` is a top-level import statement, but **no ``WinDLL`` runs at
 module scope**. The libraries load inside :func:`_libraries`, cached in a module
@@ -77,7 +77,14 @@ from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
 from kiro_crew.computer_use import windows_desktop
 from kiro_crew.computer_use.types import ComputerUseUnsupported, PartialPointerGesture
-from kiro_crew.computer_use.windows_ffi_com import _libraries, release
+from kiro_crew.computer_use.windows_ffi_com import (
+    GA_ROOT,
+    GA_ROOTOWNER,
+    GWL_STYLE,
+    WS_DISABLED,
+    _libraries,
+    release,
+)
 from kiro_crew.computer_use.windows_ffi_window import quantize_point
 
 # ── Keyboard: SendInput ──
@@ -949,6 +956,39 @@ def post_mouse_drag(
         )
 
 
+# ── Whether a window takes input, and which window holds it ──
+#
+# A modal dialog (Save As, a message box) disables the window that owns it until it
+# closes. These two reads find that dialog for ``apps_windows.blocking_window``, and the
+# third tells ``snapshot_windows`` which top-level window an element stands for; none
+# moves, focuses or changes anything. Not in ``__all__``: facade names, read as
+# ``windows_ffi.<name>`` like every owner's.
+
+
+def window_is_disabled(hwnd: int) -> bool:
+    """Whether the window *hwnd* carries ``WS_DISABLED``, so it takes no click."""
+    style = _libraries()["user32"].GetWindowLongW(ctypes.c_void_p(int(hwnd)), GWL_STYLE)
+    # ``c_long``: a style with its top bit set reads negative, and ``&`` on a negative
+    # int keeps the two's complement bits, so the test holds either way.
+    return bool(int(style) & WS_DISABLED)
+
+
+def window_root_owner(hwnd: int) -> int:
+    """The window at the end of *hwnd*'s owner chain, *hwnd* when nothing owns it, 0 on failure."""
+    owner = _libraries()["user32"].GetAncestor(ctypes.c_void_p(int(hwnd)), GA_ROOTOWNER)
+    return int(owner or 0)
+
+
+def window_top_level(hwnd: int) -> int:
+    """The top-level window holding *hwnd*, *hwnd* when it is one, 0 on failure.
+
+    ``window_root`` answers *hwnd* itself on failure too, which reads as a top-level
+    window; ``snapshot_windows`` needs the two told apart.
+    """
+    root = _libraries()["user32"].GetAncestor(ctypes.c_void_p(int(hwnd)), GA_ROOT)
+    return int(root or 0)
+
+
 __all__ = [
     "CACHED_WALK_PROPERTIES",
     "E_ACCESSDENIED",
@@ -1037,7 +1077,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
         DPI_AWARENESS_CONTEXT_UNAWARE,
         E_ACCESSDENIED,
-        GA_ROOT,
         GUID,
         POINT,
         PROCESS_QUERY_LIMITED_INFORMATION,
@@ -1073,6 +1112,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ScrollAmount_LargeIncrement,
         ScrollAmount_NoAmount,
         ScrollAmount_SmallDecrement,
+        ToggleState_Off,
+        ToggleState_On,
         TreeScope_Children,
         TreeScope_Descendants,
         TreeScope_Element,
@@ -1093,11 +1134,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         UIA_IsTogglePatternAvailablePropertyId,
         UIA_LegacyIAccessiblePatternId,
         UIA_NamePropertyId,
+        UIA_NativeWindowHandlePropertyId,
         UIA_ScrollPatternId,
         UIA_ScrollPatternNoScroll,
         UIA_SelectionItemIsSelectedPropertyId,
         UIA_SelectionItemPatternId,
         UIA_TogglePatternId,
+        UIA_ToggleToggleStatePropertyId,
         UIA_ValueIsReadOnlyPropertyId,
         UIA_ValuePatternId,
         UIA_ValueValuePropertyId,
@@ -1149,6 +1192,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         do_default_action,
         element_from_hwnd,
         element_has_focus,
+        element_window_handle,
         expand_collapse_state,
         expand_element,
         invoke_element,

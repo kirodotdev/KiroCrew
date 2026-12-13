@@ -366,15 +366,14 @@ class TestWalkBoundedHonoursItsBudgets:
         assert result.time_truncated is False
         assert result.truncated is False
 
-    def test_depths_are_reported_per_element(self, monkeypatch) -> None:
+    def test_parents_are_reported_per_element(self, monkeypatch) -> None:
+        """Each element's parent is its position in the walk, or None under the root."""
         self._tree(monkeypatch, fanout=2, depth_limit=2)
         root = _FakeElement("root")
         result = ffi.walk_bounded(
             root, None, max_nodes=500, max_depth=64, max_children_per_node=512
         )
-        assert len(result.depths) == len(result.elements)
-        assert min(result.depths) == 1
-        assert max(result.depths) == 2
+        assert result.parents == [None, None, 0, 0, 1, 1]
 
     def test_a_provider_failure_marks_the_walk_truncated(self, monkeypatch) -> None:
         """A subtree the provider would not read is UNSCANNED, not empty.
