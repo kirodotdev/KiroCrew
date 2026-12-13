@@ -1060,6 +1060,8 @@ class InstancesConfig:
             "First local loopback port used for an SSH -L forward. The allocator "
             "increments from here, skipping ports already in use.",
             restart=True,
+            min=1,
+            max=65535,
         ),
     )
     ssh_compression: bool = field(
@@ -1088,6 +1090,7 @@ class InstancesConfig:
             "An explicit value applies to both transports. A value below 1 is "
             "discarded (the transport default is used, with a warning); a value "
             "above 120 is clamped to 120.",
+            min=1.0,
         ),
     )
     mint_timeout_secs: float | None = field(
@@ -1103,6 +1106,7 @@ class InstancesConfig:
             "you use. A value below 10, or one that is not a number, is "
             "discarded with a warning and the transport default is used; a "
             "value above 120 is clamped to 120.",
+            min=_MINT_TIMEOUT_FLOOR,
         ),
     )
     max_recovery_attempts: int = field(
@@ -1117,6 +1121,7 @@ class InstancesConfig:
             "attempt (probe_failure_threshold x probe_interval), so handoff to "
             "diagnosis takes roughly attempts x (30s + backoff) ~= 6 min at the "
             "default 8. Size this against the longer window.",
+            min=1,
         ),
     )
     recover_backoff_max_secs: float = field(
@@ -1134,6 +1139,7 @@ class InstancesConfig:
             "Probe Failure Threshold",
             "Consecutive health-probe failures before a connected-but-not-forwarding "
             "(zombie) tunnel is torn down to trigger self-heal.",
+            min=1,
         ),
     )
     # The managed-environment lane (``kiro_crew.managed_env``), read only while the
