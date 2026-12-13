@@ -35,7 +35,7 @@ worker's report. The compact read
 returns every item's status columns and the derived `orphaned` and `stale`
 flags — small enough to read every round on a small board. Past about 30 items,
 or once a compact read comes back `truncated`, read `summary=true` instead: it
-counts the whole board, reconciles it (closed + open with a reason) and lists
+counts the whole board, reconciles it (closed + open working, starting or needing you) and lists
 only the items whose move is yours, a page at a time (`after=<next_after>`).
 The full read (events, acceptance, `accept_batch`) is for the item that needs
 it. Then act by status, and only on three of them:
@@ -183,7 +183,7 @@ item.
         "events each; every argument NARROWS it. compact=true is the cheap patrol "
         "read: status columns and the six flags. summary=true does not grow with the "
         "board: counts by state, status and flag, a reconcile block (closed + open "
-        "working + open needing you + open unbound = on the board, unfiltered; "
+        "working + open starting + open needing you = on_board, unfiltered; "
         "state/item_id/since narrow the counts, never on_board; balanced=false "
         "names items missing), and one page of the open items whose move is yours, "
         "with their needs; limit (default 50, max 200) and after=<next_after> page it. "
