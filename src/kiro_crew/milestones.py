@@ -38,7 +38,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
@@ -866,6 +866,45 @@ def record(milestone_id: str) -> None:
         feature_days.record_feature(feature)
 
 
+def explore_use(st: dict[str, Any]) -> dict[str, tuple[str, float | None]]:
+    """Each counted feature that has an Explore row: ``(row state, first event time)``.
+
+    The row state is ``done``, ``skipped`` or ``open``, read from *st* with no
+    probe. The time is when the row was first reached by a real use (``event``),
+    and ``None`` for a row marked done by hand, backfilled or not yet reached.
+    """
+    out: dict[str, tuple[str, float | None]] = {}
+    for row in feature_rows():
+        feature = _FEATURE_OF_MILESTONE.get(row.id)
+        if feature is None:
+            continue
+        reached = st["reached"].get(row.id)
+        at = reached["at"] if reached and reached["source"] == "event" else None
+        if _feature_done(st, row):
+            state = "done"
+        elif row.id in st["skipped"]:
+            state = "skipped"
+        else:
+            state = "open"
+        out[feature] = (state, at)
+    return out
+
+
+def record_recommended_feature(channel: str, feature: str) -> None:
+    """Like :func:`record_recommended`, for a counted *feature* with an Explore row.
+
+    A feature without a row queues nothing.
+    """
+    try:
+        if channel not in RECOMMENDATION_CHANNELS or not _recommendation_consent():
+            return
+        rows = [m for m, f in _FEATURE_OF_MILESTONE.items() if f == feature and _row(m)]
+        if rows:
+            _submit(_op_recommended_rows(channel, rows))
+    except Exception:
+        logger.warning("milestone recommendation record failed", exc_info=True)
+
+
 def record_recommended(channel: str, feature_key: object) -> None:
     """Remember that *channel* recommended *feature_key*, for ``recommended_by``.
 
@@ -1097,9 +1136,12 @@ def op_recommended(channel: str, feature_key: str) -> Op:
     A key with no :data:`RECOMMENDATION_TARGETS` entry writes nothing. No metric
     is emitted: the tip and video counters are recorded by their own routes.
     """
+    return _op_recommended_rows(channel, RECOMMENDATION_TARGETS.get(feature_key, ()))
 
+
+def _op_recommended_rows(channel: str, milestone_ids: Iterable[str]) -> Op:
     def apply(st: dict[str, Any], now: float, events: list) -> None:
-        for milestone_id in RECOMMENDATION_TARGETS.get(feature_key, ()):
+        for milestone_id in milestone_ids:
             row = _row(milestone_id)
             if row is not None:
                 _note_recommended(st, row, channel, now)

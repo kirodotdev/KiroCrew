@@ -6,6 +6,7 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '../api/client'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
 import { useReducedMotion } from '../hooks/useReducedMotion'
+import { useExplorePreview } from '../hooks/usePreviewFlag'
 import MarkdownRenderer from './MarkdownRenderer'
 
 import { i18nT } from '../i18n/t'
@@ -422,10 +423,11 @@ export function useTipTrigger(isRunning: boolean, suppressed = false, slotKey: s
     return () => clearTimeout(timer)
   }, [isRunning, slotKey, clientGateMs, blocked])
 
+  const exploreShown = useExplorePreview()
   const { data: tipResponse } = useQuery({
     queryKey: ['tips-next'],
     // A tip waits for the curated copy's load, so it shows localized from its first frame.
-    queryFn: () => Promise.all([api.tipsNext(), loadCuratedTips()]).then(([next]) => next),
+    queryFn: () => Promise.all([exploreShown ? api.tipsNext(true) : api.tipsNext(), loadCuratedTips()]).then(([next]) => next),
     enabled: enabled && isRunning && !suppressed && !blocked && !shownThisTurnRef.current,
     staleTime: 20 * 60 * 1000,
     retry: false,
