@@ -1091,15 +1091,16 @@ class TestCleanupTouchesOnlyWhatThisImportCreated:
 
 
 class TestFacetsDroppedOnImportAreReported:
-    """A V1 destination cannot hold facets, so the drop has to be said out loud.
+    """An import writes no facets, so the drop has to be said out loud.
 
-    A V2 export reads the canonical relation, so its rows carry scope, surface, crew,
-    session_key and derived_from, and ``import_memory`` writes none of them. The rows
-    still land -- that is what makes a V1 store the recovery destination -- but an
-    operation reporting only success would make the attribution loss invisible.
+    An export's rows carry scope, surface, crew, session_key and derived_from (a V2
+    store's from the canonical relation, a named V1 store's copied on from
+    ``memory_items``), and ``import_memory`` writes none of them. The rows still land
+    -- that is what makes a V1 store the recovery destination -- but an operation
+    reporting only success would make the attribution loss invisible.
     """
 
-    def test_a_facet_bearing_payload_reports_what_the_destination_cannot_hold(
+    def test_a_facet_bearing_payload_reports_the_attribution_the_import_drops(
         self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
     ) -> None:
         dump = tmp_path / "rows.json"
@@ -1123,12 +1124,22 @@ class TestFacetsDroppedOnImportAreReported:
         assert "1 payload row(s) carried carve facets" in out
         assert "the export file still holds it" in out
 
+    @pytest.mark.parametrize(
+        "facets",
+        [{}, dict.fromkeys(cc._IMPORT_FACET_KEYS, "")],
+        ids=["no-facet-keys", "every-facet-empty"],
+    )
     def test_a_payload_without_facets_says_nothing(
-        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+        self, seeded, tmp_path: Path, capsys: pytest.CaptureFixture[str], facets: dict
     ) -> None:
-        """Control: the note must not fire on an ordinary V1-to-V1 copy."""
+        """Control: the note must not fire on an ordinary V1-to-V1 copy.
+
+        A named V1 store's export writes every facet key, ``""`` on a row no writer
+        stamped, and an empty facet attributes nothing.
+        """
         dump = tmp_path / "rows.json"
-        dump.write_text(json.dumps({"semantic": [{"key": "pref.k1", "value": "v1"}]}), "utf-8")
+        row = {"key": "pref.k1", "value": "v1", **facets}
+        dump.write_text(json.dumps({"semantic": [row]}), "utf-8")
 
         cc._memory_cmd(_ns(mem_action="import", file=str(dump), store=_BETA))
         out = capsys.readouterr().out

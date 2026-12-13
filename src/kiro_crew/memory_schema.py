@@ -694,6 +694,17 @@ DEFAULT_FACET_PAGE: Final = 50
 #: reports the most populous values, not all of them.
 MAX_FACET_GROUPS: Final = 200
 
+#: Every live row's identity and carve facets, in one statement. A named V1 store's
+#: export reads its rows through the views, which omit the facets, and copies these
+#: onto them (``attach_export_facets``). Not a carve page and not capped like one: it
+#: reads the facets of every live row, and the export reads every one of those rows too
+#: (every live fact and lesson, and every live episode: past its own cap it reads the
+#: rest to count them).
+LIVE_FACETS_SQL: Final = (
+    f"SELECT id, {_KIND_COLUMN}, key, {', '.join(FACET_NAMES)} "
+    "FROM memory_items WHERE is_deleted = 0"
+)
+
 
 class UnknownFacet(ValueError):
     """A facet name, group axis or ``kind`` value outside its closed set.
