@@ -406,7 +406,8 @@ def archive_config_to_install(vetted_settings: Mapping[str, object]) -> object:
     if not isinstance(base, dict) or not isinstance(effective, dict):
         return base
     out = dict(base)
-    held = base.get("agents") if isinstance(base.get("agents"), dict) else {}
+    agents = base.get("agents")
+    held: Mapping[str, Any] = agents if isinstance(agents, dict) else {}
     for name, entry in _archive_agents(effective).items():
         if same_bot(name, entry, held):
             continue
@@ -452,10 +453,12 @@ def merge_roster_step(
     """
     archive_config = archive_effective_config(vetted_settings)
     agents = _archive_agents(archive_config)
+    # Every Bot either archive config file names: the rows of a Merge that imports none.
+    named = _archive_agents(archive_config_to_install(vetted_settings)) or agents
     if "config.json" not in summary.get("settings_kept", ()):
-        return RosterStep() if config_installed else _rejected_step(agents)
+        return RosterStep() if config_installed else _rejected_step(named)
     if not agents or not isinstance(archive_config, Mapping):
-        return _rejected_step(_archive_agents(vetted_settings.get("config.json")))
+        return _rejected_step(named)
     try:
         merged = portability_bot_roster.merge_roster(
             archive_config,

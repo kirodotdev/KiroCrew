@@ -74,14 +74,14 @@ def crew_template_refs(config_path: Path) -> list[tuple[str, str]]:
     from kiro_crew.config.resolution import _deep_merge
 
     data: dict = {}
-    both = (config_path, config_path.with_name("config.local.json"))
     try:
-        for path in filter(Path.is_file, both):  # the loader reads a regular file only
+        for path in (config_path, config_path.with_name("config.local.json")):
             with contextlib.suppress(OSError, ValueError):
-                doc = json.loads(strip_utf8_bom(path.read_text(encoding="utf-8")))
+                # As the loader: a name that is no regular file is no config.
+                doc = path.is_file() and json.loads(strip_utf8_bom(path.read_text("utf-8")))
                 if isinstance(doc, dict):
                     data = _deep_merge(data, doc)
-    except (OSError, RecursionError):
+    except RecursionError:
         return []
     rows = data.get("agents")
     named = [

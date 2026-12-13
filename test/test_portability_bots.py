@@ -584,14 +584,15 @@ class TestTemplateWarning:
         ):
             overlay.write_text(text)
             assert crew_template_refs(cfg) == refs
+        if hasattr(os, "mkfifo"):  # not a regular file: not read, and config.json still is
+            overlay.unlink()
+            os.mkfifo(overlay)
+            assert crew_template_refs(cfg) == [("a", "t1")]
+            overlay.unlink()
         cfg.unlink()
         assert crew_template_refs(cfg) == []
         overlay.write_text('{"agents": {"n": {"kiro_agent": "t9"}}}')
         assert crew_template_refs(cfg) == [("n", "t9")]
-        if hasattr(os, "mkfifo"):  # not a regular file: not read
-            overlay.unlink()
-            os.mkfifo(overlay)
-            assert crew_template_refs(cfg) == []
 
     def test_a_crew_only_the_overlay_names_gets_the_template_warning(self, tmp_path, monkeypatch):
         from kiro_crew import portability_templates as pt
@@ -1530,6 +1531,7 @@ def test_the_archives_effective_config_with_one_document_is_that_document():
     [
         ({"config.json": _ARCHIVE, "config.local.json": {"agents": []}}, True, ["Atlas", "Zed"]),
         ({"config.json": _ARCHIVE, "config.local.json": {"agents": None}}, True, ["Atlas", "Zed"]),
+        ({"config.json": _ARCHIVE, "config.local.json": {"agents": []}}, False, ["Atlas", "Zed"]),
         ({"config.local.json": {"agents": {"Nova": {}}}}, False, ["Nova"]),
     ],
 )
