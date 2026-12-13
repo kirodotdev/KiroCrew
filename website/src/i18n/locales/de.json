@@ -425,6 +425,7 @@
       "server_refused_with_status": "Der Server hat sie abgelehnt (HTTP {{status}}) – versuche es gleich noch einmal.",
       "chat_message": "Chat-Nachricht",
       "connection_lost": "Verbindung zu diesem Chat verloren. Angezeigt wird der letzte Stand.",
+      "draft_hold_refused": "Es sind zu viele Entwürfe offen. App-Nachrichten können in diesem Chat ankommen, während du tippst.",
       "message": "Nachricht...",
       "reconnect": "Neu verbinden",
       "send": "Senden",

@@ -406,6 +406,7 @@
       "server_refused_with_status": "서버가 거부했습니다 (HTTP {{status}}). 잠시 후 다시 시도하세요.",
       "chat_message": "채팅 메시지",
       "connection_lost": "이 채팅과의 연결이 끊겼습니다. 마지막 업데이트를 표시합니다.",
+      "draft_hold_refused": "열린 초안이 너무 많습니다. 입력하는 동안 앱 메시지가 이 채팅에 도착할 수 있습니다.",
       "message": "메시지…",
       "reconnect": "다시 연결",
       "send": "보내기",

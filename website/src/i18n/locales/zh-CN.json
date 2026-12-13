@@ -406,6 +406,7 @@
       "server_refused_with_status": "服务器拒绝了它（HTTP {{status}}），请稍后再试。",
       "chat_message": "聊天消息",
       "connection_lost": "与此聊天的连接已断开，显示的是最后一次更新。",
+      "draft_hold_refused": "打开的草稿过多。你输入时，应用消息可能会发送到此聊天。",
       "message": "输入消息…",
       "reconnect": "重新连接",
       "send": "发送",
