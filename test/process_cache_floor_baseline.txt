@@ -524,7 +524,6 @@ mcp_gateway/daemon/identity.py::_CONN_INDEX
 mcp_gateway/daemon/identity.py::_SESSION_MOUNTS
 mcp_gateway/daemon/identity.py::_SESSION_MOUNTS_EVICTED
 mcp_gateway/daemon/identity.py::_TOKEN_BINDINGS
-mcp_gateway/folder_scope.py::_FOLDERS
 mcp_gateway/footprint_probe.py::_reading
 mcp_gateway/gatewayd.py::_AGENT_BINDING_EVENT
 mcp_gateway/gatewayd.py::_OWNER_PORT_EVENT
