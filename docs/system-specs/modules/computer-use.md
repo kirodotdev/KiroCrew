@@ -6,7 +6,7 @@ into an indexed accessibility tree, then act on an element by index (press,
 type, set a value, scroll, perform a named action) or — for UI that exposes no
 addressable element — on a screen point (click, drag). macOS and Windows both drive the
 full tool set, differing in how input is delivered rather than in what is
-supported (see [The Windows driver](#the-windows-driver)); Linux runs the open-source driver by default and Kiro Crew's own X11 driver when the owner chooses it (see [The native Linux driver](#the-native-linux-driver)).
+supported (see [The Windows driver](#the-windows-driver)); Linux runs Kiro Crew's own X11 driver by default and the open-source driver when the owner chooses it (see [The native Linux driver](#the-native-linux-driver)).
 
 Two things this module is NOT, stated up front because both are load-bearing
 product decisions rather than implementation gaps:
@@ -172,8 +172,15 @@ mirror case, a session open across a disable, holds no stale usage text: the
 instructions left with the server, and the next compaction restores the pointer.
 A user prompt override under the data home (`prompt.md` there) is the user's own
 text: one copied before the slot existed still carries the section inline and
-keeps it whatever the gate says. Pinned by `test_context_computer_use_block.py`,
-`test_prompt_compact_contract.py` and `test_mcp_instructions.py`.
+keeps it whatever the gate says. The usage text names what each built-in driver
+does with a keystroke and a coordinate click, so the model can relay it: on Windows
+a keystroke takes the user's keyboard focus and a coordinate click presses the
+control under the point or is refused; on Linux a keystroke takes the keyboard
+focus, a coordinate click reaches the window without moving the pointer, and a
+Wayland desktop runs element-addressed actions only. Its summary line names what
+Linux `auto` drives: X11, and a Wayland desktop by element only. Pinned by
+`test_context_computer_use_block.py`, `test_prompt_compact_contract.py` and
+`test_mcp_instructions.py`.
 
 `tools` is **not** touched. The `@kirocrew-computer` ref the shipped
 `defaults.json` grants stays where it is: a ref resolves against the agent's own
@@ -236,10 +243,10 @@ attribution, **not** as an authorization input: an unresolved key does not refus
 call, because there is no per-surface ceiling left for it to select.
 
 That is enforced in the SHIM as well as the gateway, and it has to be: neither
-accepted source exists for a GUI-launched kiro-cli on **macOS** or **Windows**, the
-two platforms with a default native driver (`select_default_backend` builds `MacOSBackend`
-and `WindowsBackend`), nor on **Linux** under `driver: native`, which builds the X11
-`LinuxBackend` in `linux_driver.py` (Linux otherwise runs the upstream backend). `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
+accepted source exists for a GUI-launched kiro-cli on **macOS**, **Windows** or
+**Linux**, the three platforms whose `auto` driver is native (`select_default_backend`
+builds `MacOSBackend`, `WindowsBackend` and the X11 `LinuxBackend` in `linux_driver.py`;
+only `driver: upstream` builds the upstream backend, on Linux and Windows). `KIROCREW_SESSION_KEY` reaches a child only from a launcher that
 already knows which session it is spawning for — the ACP spawn path
 (`acp/client.py`) and the script-cron launcher (`cron_script.py`, which spawns one
 process per job under `cron:<job id>`) — and `KIROCREW_HOST_PID` only from the Linux
@@ -3440,9 +3447,21 @@ values.**
 
 | Platform | State |
 |---|---|
-| macOS | Supported. ApplicationServices AX + CoreGraphics + ImageIO via ctypes. The upstream driver is not offered on macOS yet: `driver: upstream` there selects an `UnsupportedBackend` (`backend.MACOS_UPSTREAM_REASON`) and setup reports `unsupported`; `auto` and `native` are the native driver. |
+| macOS | Supported. ApplicationServices AX + CoreGraphics + ImageIO via ctypes. The upstream driver is not offered on macOS, and is being retired: `driver: upstream` there selects an `UnsupportedBackend` (`backend.MACOS_UPSTREAM_REASON`) and setup reports `unsupported`; `auto` and `native` are the native driver. |
 | Windows | **Full tool set.** UIAutomationCore over raw ctypes COM (no `comtypes`) + `PrintWindow`/GDI+. Element-addressed actions go through UIA control patterns: the pointer does not move, no keystroke is sent and the driver writes no focus, but the app can still take keyboard focus and the foreground in response (an `Invoke` on a background Edge window did), and the result says so: the foreground window is read before and after the call ([When the target comes to the front](#when-the-target-comes-to-the-front)); the pointer and keyboard routes exist but are opt-in by name, because Windows has no per-process input delivery. A right or middle click by element refuses and names `global`. A left single or double `auto` click at a point presses the control UI Automation's hit test finds on top there, once the cached snapshot confirms it by role, title and frame, or refuses, and never moves the pointer. A scroll on an element that does not scroll moves its nearest scrolling container and names it. See [The Windows driver](#the-windows-driver). `auto` stays on this driver even with the upstream one installed; only `driver: upstream` in the owner-only `computer_use.json` selects the upstream driver ([The upstream driver](#the-upstream-driver)), which delivers in the background only and refuses `global`. |
-| Linux | **Upstream driver** (`driver_runtime.backend.CuaBackend`, see [The upstream driver](#the-upstream-driver)). X11, or apps under XWayland on a Wayland desktop; a Wayland session with no X server refuses. Element actions run over AT-SPI in the background; raw background keys and coordinate gestures need a writable `/dev/uinput`, otherwise they refuse with `background_unavailable`; `global` is refused, so nothing has a foreground path. `driver: native` selects Kiro Crew's own driver (`linux_driver.LinuxBackend`, see [The native Linux driver](#the-native-linux-driver)): X11, and a Wayland desktop observed only: the accessibility tree of native Wayland windows with no `DISPLAY` (route `wa`), and of X clients and native Wayland windows listed together on Xwayland or with a local `DISPLAY` (route `wx`), each with `observe_tree` only, no capture and no raw input. |
+| Linux | **Native driver** for `auto` and `native` (`linux_driver.LinuxBackend`, see [The native Linux driver](#the-native-linux-driver)): X11, and a Wayland desktop observed only: the accessibility tree of native Wayland windows with no `DISPLAY` (route `wa`), and of X clients and native Wayland windows listed together on Xwayland or with a local `DISPLAY` (route `wx`), each with `observe_tree` only, no capture and no raw input. Only `driver: upstream` in the owner-only `computer_use.json` selects the upstream driver (`driver_runtime.backend.CuaBackend`, see [The upstream driver](#the-upstream-driver)), kept as the way back for two releases: X11, or apps under XWayland on a Wayland desktop; a Wayland session with no X server refuses. Element actions run over AT-SPI in the background; raw background keys and coordinate gestures need a writable `/dev/uinput`, otherwise they refuse with `background_unavailable`; `global` is refused, so nothing has a foreground path. Under `auto` an installed upstream tree stays on disk, sealed and unused. |
+
+**What the Linux proof hosts cannot show.** The Linux default is proven under Xvfb
+with openbox on Ubuntu 24.04, and under Xvfb with no window manager on Amazon Linux
+2023 and Amazon Linux 2, each with an AT-SPI bus. Those hosts leave these unproven:
+`/dev/uinput` hotplug as X input; capture of an obscured window, since no compositor
+runs; a real input seat, the keyboard and pointer of a signed-in user; a window
+manager, and any desktop service other than `dbus-daemon`, on Amazon Linux; any
+depth other than 24, since every fixture is depth 24; and a desktop shell's
+accessibility switch, since no desktop shell runs. A GNOME Shell 46 desktop on Xorg
+on Ubuntu 24.04 covers part of that list: setup read the shell's accessibility
+switch as off and said so. It runs a compositor but captured no obscured window,
+and it has no physical keyboard or pointer.
 
 Every unimplemented path **refuses rather than raises**, mirroring how
 `dashboard/handlers/terminal.py` handles the Windows PTY, and names what is
@@ -3582,28 +3601,43 @@ behind the same seam. No upstream code ships in the wheel.
   latched in the supervisor's memory with no automatic retry until an explicit
   restart (Restart driver, Reset setup, a new install, or a gateway restart): one
   attempt per gateway life. Nothing about the block is persisted for driver
-  selection; Windows `auto` never selects the upstream driver, so a block cannot
-  take Computer Use away from it. So after a gateway restart a launch-blocked
+  selection; `auto` never selects the upstream driver on any platform, so a block
+  cannot take Computer Use away from it. So after a gateway restart a launch-blocked
   `upstream` driver reads `ready` until its first call meets the block and
   latches it again; that call is refused with the named reason, so the gap fails
   closed. An install's failure or block is reported from memory for the gateway's
   life: after a gateway restart setup reads Install again, and one owner click
-  re-runs the install and shows the reason again (on Windows, with **Use the
-  built-in driver** when the block recurs). Kiro Crew never tries to get around
+  re-runs the install and shows the reason again (on Linux and Windows, with
+  **Use the built-in driver** when the block recurs). Kiro Crew never tries to get around
   the block.
-- **macOS**: the upstream driver is not offered on macOS yet. The work that ran it
+- **macOS**: the upstream driver is not offered on macOS. The work that ran it
   there (an `/Applications` app copy and a fenced per-user daemon) was split out of
   this change by the owner's decision and lives on the branch
   `feat/computer-use-upstream-driver-macos-preview`.
+- **Retirement texts**: the upstream driver is kept on Linux and Windows only as the
+  way back from `auto`, and its texts say so. Every upstream setup document there
+  lists `setup.LIMIT_UPSTREAM_RETIRING` last (it will be removed; set `auto`), and
+  `MACOS_UPSTREAM_REASON` names the removal too. A Linux session the upstream driver
+  supports also lists, last among its own limitations, what the built-in driver
+  does with it: `LIMIT_BUILTIN_REFUSES` and that driver's own reason when the
+  environment alone refuses it (a TCP or `ssh -Y` `DISPLAY`, a socket path, a
+  malformed one), without the way back that `R_TCP` and `R_PATH` end with, since
+  its reader is on the upstream driver already, or `LIMIT_BUILTIN_OBSERVES` for a Wayland session with a local
+  `DISPLAY` (Xwayland apps, or a nested X server started with the Wayland
+  variables: route `wx`, no raw input and no capture). Both come from
+  `linux_session.env_refusal` and `env_route`, which read only the environment, so
+  a status read opens no X connection; an Xwayland server started with no Wayland
+  variable gets no line, because only the server or /proc tells it apart. No
+  product text names a release number.
 - **Install dir protection**: `<data-home>/computer-use/` is a READONLY crew-home
   leaf and a protected path, like the keystone and the Browser Harness prefix, so a
   sandboxed process cannot replace the driver, rewrite its record, edit setup
   progress or write a pass into the built-in Linux driver's desktop check record
   (`desktop-check.json`).
 - **Selection** (`backend.select_default_backend`): the keystone's `driver` key
-  (`auto` / `native` / `upstream`). Linux `auto` is upstream; Linux `native` is the built-in X11 driver; Windows `auto` and
-  `native` are the native driver, and only `upstream` (set in the owner-only
-  `computer_use.json`) selects the open-source driver there; macOS `auto` and
+  (`auto` / `native` / `upstream`). Linux and Windows `auto` and `native` are the
+  native driver, and only `upstream` (set in the owner-only `computer_use.json`)
+  selects the open-source driver there; macOS `auto` and
   `native` are the native driver, and macOS `upstream` is refused with a plain
   reason. A changed `driver` takes effect on the next call, without a restart:
   `get_shared_backend` drops a backend built for an earlier choice as
@@ -4643,8 +4677,9 @@ beside those windows on Xwayland or with a local `DISPLAY` (route `wx`), in plai
 Python over `struct` and sockets (no ctypes, no libX11, no libdbus; the one library it
 uses is Pillow, for the JPEG).
 
-- **Selection.** Only `driver: native` in the keystone selects it; `auto` keeps
-  the open-source driver on Linux and `policy.resolve_click_method` is unchanged.
+- **Selection.** `driver: auto`, `native`, no `driver` key and a keystone that
+  cannot be read all select it; only `driver: upstream` selects the open-source
+  driver on Linux, and `policy.resolve_click_method` is unchanged.
   A `linux_driver` that will not import degrades to an `UnsupportedBackend` with
   `DRIVER_IMPORT_REASON`, as on macOS and Windows.
 - **Sessions** (`linux_session`). The session's kind (its `DISPLAY` and whether
@@ -4690,7 +4725,10 @@ uses is Pillow, for the JPEG).
   refusal with or without W (`R_TCP`, `R_PATH`, `R_MALFORMED`) and route `none`,
   with the session's kind (`wayland` under W): Kiro Crew uses no such server on
   either, so the nested-X sentence, which says to restart without the Wayland
-  variables, would lead only to that same refusal.
+  variables, would lead only to that same refusal. `R_TCP` and `R_PATH` end with
+  the way back to `driver: upstream`, whose open-source driver takes such a
+  display, so a Linux `auto` session that driver ran (an `ssh -Y` one) is told how
+  to return to it; `R_MALFORMED` names none, as no X client reads that form.
 
   Every text of route `wa` or `wx` starts with one limitation sentence, the same
   on every compositor (`LIMIT_WAYLAND`). `R_WAYLAND`, the text of route `wa`, adds
@@ -4701,9 +4739,11 @@ uses is Pillow, for the JPEG).
   first: under W, `R_WAYLAND_DISPLAY` adds the nested-X sentence (a `DISPLAY`
   that is not Xwayland, such as a nested Xvfb, gains input once Kiro Crew starts
   without the Wayland variables; an Xwayland one is still caught by XW), and under
-  XW alone `R_XWAYLAND` names the display as Xwayland. Both point at `driver: auto`, whose
-  open-source driver captures Xwayland apps, for as long as Linux `auto` selects
-  that driver, and a pin test fails once it does not. A `wa` session whose bus does
+  XW alone `R_XWAYLAND` names the display as Xwayland. Both point at
+  `driver: upstream`, whose open-source driver captures Xwayland apps, and so do
+  `R_TCP` and `R_PATH` (above), for as long as Linux `upstream` selects that
+  driver: a pin test builds the Linux backend for `upstream` and fails once it is
+  not that driver. A `wa` session whose bus does
   not answer refuses with the missing-bus reason and no such pointer, because that
   driver refuses a session with no `DISPLAY` too. No text offers a setting that
   makes the built-in driver send raw input or capture on a Wayland desktop.
@@ -5537,11 +5577,14 @@ the next step appended, through `ErrorNotice`; a plain `user_action` line is
 shown only when there is no problem. A launch the system blocked
 (`install_blocked`, `launch_blocked`) shows the localized blocked reason (in the
 dialog under its own heading, "Something on this computer stopped the driver",
-never "The driver is not answering") and, on Windows, a **Use the built-in
-driver** button; macOS `driver: upstream`
+never "The driver is not answering") and a **Use the built-in driver** button,
+and the reason ends "or keep using the built-in driver" (`install.blocked_message`,
+`blockedKey`). Only the upstream driver is ever blocked, and it runs only on Linux
+and Windows, which both have a built-in driver, so neither the text nor the button
+has a second form; macOS `driver: upstream`
 (`unsupported_platform`) shows the same button. The `use_builtin_driver` action
-sets the keystone's `driver` back to `auto` (the built-in driver there) and
-uninstalls nothing; on Linux, where `auto` is the open-source driver, it does nothing.
+sets the keystone's `driver` back to `auto` (the built-in driver on Linux, macOS
+and Windows) and uninstalls nothing; on an OS with no built-in driver it does nothing.
 Native Linux walks `verify`, `ready` (its desktop check, see below), and its
 session comes from `linux_session.setup_session_info`: once the bus answers, a
 plain X11 session (route `x`) lists `LIMIT_FOREGROUND_INPUT` when its server has
@@ -5579,6 +5622,12 @@ probe; switching to the built-in driver re-reads the payload on its own
 (`ComputerUsePanel.poll.test.tsx`). `kirocrew computer setup` prints the same
 document, so it has no `permissions` key either; `kirocrew computer doctor`
 keeps its own report.
+The panel's **More** section adds one sentence under its shared paragraph on
+Windows and Linux, about the built-in driver. On Windows a key press takes the
+keyboard focus, a click at a point presses the control under it or is refused,
+and the real cursor moves only for a click or drag the agent names as a
+real-cursor one. On Linux one short line says the agent's key presses take the
+keyboard focus; the guide explains the rest (`ComputerUsePanel.test.tsx`).
 Check again in the dialog re-reads the document (every read re-detects the
 session and the driver), or posts `verify` after a failed desktop check.
 
@@ -5719,10 +5768,12 @@ The UI is three pieces under `website/src/pages/settings/`:
   notice carries the backend's reason; `unsupported` always reads as unsupported),
   `readinessFor(doc, permissions)` derives the card's badge, `runsDesktopCheck(doc)`
   says whether the driver has a desktop check to run (the open-source driver and
-  the built-in Linux driver), `stepsFor` falls back to the platform's
-  walk (macOS: ready alone, since its only driver is the built-in one, which has
-  no install step and no desktop check yet; Windows and Linux: install, session,
-  verify, ready, never a permission step),
+  the built-in Linux driver), `stepsFor` falls back to the driver's
+  walk when the document carries no steps (the open-source driver: install,
+  session, verify, ready; the built-in driver, which is also the walk for an early
+  error document that names no driver: verify, ready on Linux, and ready alone on
+  macOS and Windows, where it has no install step and no desktop check yet; never
+  a permission step),
   `setupPollInterval` / `waitExpired` bound every wait, and
   `openSystemSettings` is the only opener of the two panes (used by the card).
 - `ComputerUseSetupDialog.tsx`: the progressive dialog. Progress is the server's
@@ -6308,7 +6359,7 @@ runner's display.
 | `computer_use/launch_linux.py` | The Linux launch catalog, under either driver: root-owned system desktop entries only, the launched app's environment (`spawn_env`), the detached spawn, and the program file and Flatpak id a running pid is named by |
 | `computer_use/desktop_env.py` | The environment a launched desktop app may inherit (`desktop_env`): display, session bus, locale, accessibility switches and the GTK renderer, by an allowlist that never holds `NO_AT_BRIDGE` and copies a switch that can also turn the bridge off only with the value that keeps it on (`BRIDGE_ON_VALUES`) |
 | `computer_use/desktop_session.py` | The desktop session facts every driver shares: `SessionInfo` and its kinds, the five named capabilities a session claims (`capability_flags`), the Linux session's kind from the environment (`env_facts`), the macOS session through `session_macos`, the Windows session check over `windows_desktop`'s facts (`detect_windows`), and `detect`, which asks the driver in use for its Linux claim |
-| `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: native`. The import path and patch surface (a `_facade_mirror` facade over the five owners below) and the one class body, which binds the owners' members by name and keeps the session and AT-SPI client plumbing, the lane it picks by route, the X connection a raw-input verb must open (`_input_session`), `status`, `probe_permissions`, `snapshot`, `window_bounds` and `close` |
+| `computer_use/linux_driver.py` | `LinuxBackend`: the X11 and AT-SPI driver behind `driver: auto` and `native`. The import path and patch surface (a `_facade_mirror` facade over the five owners below) and the one class body, which binds the owners' members by name and keeps the session and AT-SPI client plumbing, the lane it picks by route, the X connection a raw-input verb must open (`_input_session`), `status`, `probe_permissions`, `snapshot`, `window_bounds` and `close` |
 | `computer_use/linux_driver_texts.py` | Every result, refusal and note text of the Linux driver, and how a failure is worded without its message (`failure_text`, `_named`) |
 | `computer_use/linux_driver_apps.py` | Listing, resolving and launching apps, the launched window matched on a root-owned program file (`exe_is_trusted`), the bounded wait for its tree, and the dispatch and launch deadlines |
 | `computer_use/linux_driver_keys.py` | Typing and key presses, the verified X and AT-SPI focus they take first, and what one call moved of focus and the real pointer (`_Moves`) |

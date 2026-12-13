@@ -8300,7 +8300,7 @@
         "unsupported_title": "Computer Use is not available here",
         "unsupported_body": "This computer cannot run Computer Use yet.",
         "upstream_not_offered_macos_title": "The open-source driver is not offered on macOS",
-        "upstream_not_offered_macos": "The open-source driver is not offered on macOS yet. Computer Use works on this Mac with the built-in driver.",
+        "upstream_not_offered_macos": "The open-source driver is not offered on macOS. Computer Use works on this Mac with the built-in driver.",
         "error_title": "Setup ran into a problem",
         "error_body": "Check again. If it keeps failing, reset setup and start over. Resetting does not remove any permission you granted.",
         "reset_action": "Reset setup",
@@ -8355,7 +8355,6 @@
         "desktop_line": "Desktop: {{kind}}",
         "restart_hint": "Stops and starts the open-source driver. Use it only if Computer Use stops responding.",
         "driver_blocked": "The driver was stopped as soon as it started ({{how}}). Security software on this computer is probably blocking it. Ask your IT team to allow the open-source driver, or keep using the built-in driver.",
-        "driver_blocked_no_native": "The driver was stopped as soon as it started ({{how}}). Security software on this computer is probably blocking it. Ask your IT team to allow the open-source driver.",
         "upstream_blocked_native": "The open-source driver was stopped as soon as it started ({{how}}), probably by security software on this computer. Computer Use is using the built-in driver.",
         "installing_keeps_going": "You can close this window; the install keeps going.",
         "use_builtin_action": "Use the built-in driver"

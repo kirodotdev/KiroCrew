@@ -228,9 +228,9 @@ def unsupported_backend(monkeypatch):
     """Pin the process to a driverless platform and install its backend.
 
     An operating system Kiro Crew does not know is the driverless platform: macOS,
-    Windows and Linux each have a driver (Linux runs the upstream driver by default,
-    covered in ``test_computer_use_cua_backend.py``, and its built-in one under
-    ``driver: native``, covered in ``test_computer_use_linux_driver.py``), so
+    Windows and Linux each have a driver (Linux runs its built-in one by default,
+    covered in ``test_computer_use_linux_driver.py``, and the upstream one only under
+    ``driver: upstream``, covered in ``test_computer_use_cua_backend.py``), so
     pointing this fixture at any of them would assert a refusal no driver gives.
     """
     monkeypatch.setattr(platform_compat, "IS_MACOS", False)

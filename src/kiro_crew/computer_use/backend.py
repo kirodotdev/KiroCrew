@@ -40,7 +40,6 @@ from kiro_crew.computer_use.types import (
     ANCHOR_LAUNCH_TARGET,
     ANCHOR_UNSET,
     DRIVER_AUTO,
-    DRIVER_NATIVE,
     DRIVER_UPSTREAM,
     ERR_LAUNCH_ALREADY_RUNNING,
     ERR_LAUNCH_AMBIGUOUS,
@@ -89,8 +88,9 @@ logger = logging.getLogger(__name__)
 #: a partial install, not a missing implementation.
 WINDOWS_REASON = "the Windows UI Automation driver could not be loaded on this host"
 MACOS_UPSTREAM_REASON = (
-    "the open-source driver is not offered on macOS yet; set the computer-use "
-    "driver to auto or native to use the built-in macOS driver"
+    "the open-source driver is not offered on macOS and will be removed in a coming "
+    "release; set the computer-use driver to auto or native to use the built-in macOS "
+    "driver"
 )
 UNKNOWN_PLATFORM_REASON = "this operating system has no computer-use driver"
 DRIVER_IMPORT_REASON = "the native computer-use driver could not be loaded ({detail})"
@@ -1017,7 +1017,7 @@ def select_default_backend(choice: "str | None" = None) -> ComputerUseBackend:
             logger.warning("Windows computer-use driver unavailable: %s", exc)
             return UnsupportedBackend(PLATFORM_WINDOWS, WINDOWS_REASON)
     if platform_compat.IS_LINUX:
-        if choice != DRIVER_NATIVE:
+        if choice == DRIVER_UPSTREAM:
             return _upstream_backend(PLATFORM_LINUX)
         try:
             # Deferred + circular: linux_driver subclasses ComputerUseBackend.

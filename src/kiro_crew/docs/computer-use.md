@@ -55,13 +55,15 @@ of the page. Nothing else turns it on or off, and an agent cannot.
 
 ## The driver
 
-Kiro Crew has two drivers: the **built-in driver** (its own, on macOS and
-Windows, and on Linux when you choose it) and the **open-source driver** (the
-MIT-licensed cua-driver project). On Linux it uses the open-source driver by
-default. On Windows it uses the built-in driver
+Kiro Crew has two drivers: the **built-in driver** (its own, on macOS, Windows
+and Linux) and the **open-source driver** (the MIT-licensed cua-driver project).
+On Windows and Linux it uses the built-in driver
 unless you set `"driver": "upstream"` in `computer_use.json` in Kiro Crew's data
-folder; the setup dialog then installs the open-source driver. On macOS Kiro Crew
-uses the built-in driver; the open-source driver is not offered on macOS yet, and choosing it there
+folder; the setup dialog then installs the open-source driver. On Linux the
+open-source driver stays available this way for now, as a way back if the
+built-in driver does not work for you, until a coming release removes it (see
+[Linux](#linux)). On macOS Kiro Crew
+uses the built-in driver; the open-source driver is not offered on macOS, and choosing it there
 shows as not supported. The open-source driver is not bundled: the install
 downloads one pinned release from the project's official GitHub releases, and
 Kiro Crew checks its size and checksums before it
@@ -229,7 +231,19 @@ result says why there is no picture.
 
 ## Linux
 
-Linux uses the open-source driver. Setup installs it, then detects your desktop:
+Linux uses Kiro Crew's built-in driver (see
+[The built-in Linux driver](#the-built-in-linux-driver)). Setup installs nothing:
+it checks your desktop session, then runs the desktop check.
+
+For now the open-source driver is still available as a way back, until a coming
+release removes it: set `"driver": "upstream"` in `computer_use.json` in
+Kiro Crew's data folder (`~/.kiro/crew` by default). Where Kiro Crew's sandbox
+protects that file, a hand edit is held for review and is not in effect until you
+apply it: the bell shows a note, and **Settings → Security** or
+`kirocrew config pending` applies it. If you need it, please also file an issue
+saying what the built-in driver could not do.
+
+With the open-source driver, setup installs it, then detects your desktop:
 an X11 session, or a Wayland desktop with XWayland, plus the accessibility
 (AT-SPI) bus that apps use to describe their controls. On Wayland only apps that
 run under XWayland are visible; native Wayland windows are not listed or
@@ -245,9 +259,8 @@ your desktop.
 
 ### The built-in Linux driver
 
-Kiro Crew also has its own Linux driver. It is off unless you choose it: set
-`"driver": "native"` in `computer_use.json` in Kiro Crew's data folder. The
-setting `auto` keeps the open-source driver.
+Kiro Crew's own Linux driver runs with the setting `auto`, the default, and with
+`"driver": "native"` in `computer_use.json`.
 
 The built-in driver drives an X11 desktop session, and it always needs the
 accessibility (AT-SPI) bus. It treats the session as Wayland when
@@ -271,7 +284,7 @@ window as the one capability.
   and the native Wayland windows together. An XWayland app that
   publishes no accessibility tree, such as a Tk, Java or Wine app, is still
   listed, and reading it says it has no tree, since nothing else reaches it
-  there. For screenshots of XWayland apps, set the driver back to `auto` to use
+  there. For screenshots of XWayland apps, set `"driver": "upstream"` to use
   the open-source driver. If you run an X server of its own (such as Xvfb) inside
   a Wayland session, start Kiro Crew without the Wayland variables to drive that
   X server with input; this does not help on XWayland, which Kiro Crew recognises
@@ -288,8 +301,9 @@ Launching an app that is running in such an app is refused rather than starting
 a second copy, and a launch whose window does not appear adds the same note.
 Close windows you do not need, then list again.
 
-A `DISPLAY` that names an X server over the network or by a socket path is
-refused as on an X11 desktop, because Kiro Crew does not use such a server.
+A `DISPLAY` that names an X server over the network, such as an `ssh -Y` one, or
+by a socket path is refused as on an X11 desktop, because Kiro Crew does not use
+such a server. The refusal names the way back to the open-source driver.
 
 When Kiro Crew runs as a service (the installed Linux service, or a systemd user
 unit), it does not inherit `DISPLAY` or `XAUTHORITY` from your desktop login. The
@@ -424,8 +438,17 @@ reopen the app the card names (the one that started Kiro Crew). Make sure the
 switch you turned on is for that app.
 
 **macOS says the open-source driver is not supported.** It is not offered on
-macOS yet. Choose **Use the built-in driver** in the setup dialog, or set the
-driver to **auto** or **native**.
+macOS, and it will be removed from Kiro Crew. Choose **Use the built-in driver**
+in the setup dialog, or set the driver to **auto** or **native**.
+
+**Setup says the open-source driver will be removed.** You chose it with
+`"driver": "upstream"`. It stays available for now, but a coming release removes
+it. Set the driver back to **auto** to use the built-in driver, and report
+anything it cannot do for you. On Linux, the Setup card also says when the
+built-in driver refuses your session (a `DISPLAY` over the network, such as an
+`ssh -Y` one, or a socket path) or only reads it (a Wayland desktop with
+`DISPLAY` set, where XWayland apps get no key presses, clicks at a point or
+screenshots).
 
 **The driver is not answering.** Choose **Restart driver** on the dialog or the
 Setup card. If it keeps happening, include the **Diagnostics** list when you
@@ -462,7 +485,7 @@ every check passed, but the system stopped the driver the moment it ran (on
 Linux this shows as "signal 9", on Windows as "access denied" or "blocked by
 policy"). On a managed computer this is usually endpoint security software that
 has not been told to allow it. Ask your IT team to allow the open-source driver. Until then,
-on Windows choose **Use the built-in driver**, which sets the driver back to
+on Linux or Windows choose **Use the built-in driver**, which sets the driver back to
 **auto**: Computer Use keeps working on the built-in driver. Kiro Crew tries the
 open-source driver once per install, **Restart driver** or Kiro Crew restart,
 and never tries to get around the block.
@@ -521,7 +544,7 @@ choose **Check again**.
 keystrokes or clicks at a point or capture a window on a Wayland desktop. It still
 reads windows and acts on their controls. On a session with no `DISPLAY`, log in
 with an X11 session for keystrokes, clicks at a point and window capture. With
-`DISPLAY` set, or on XWayland, set the driver back to `auto` to use the
+`DISPLAY` set, or on XWayland, set `"driver": "upstream"` to use the
 open-source driver, which captures XWayland apps, or log in with an X11 session.
 If the display it names is an X server of its own, such as Xvfb, start Kiro Crew
 without `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE=wayland`.
@@ -535,7 +558,7 @@ itself, rather than at a point or with a key press.
 tree.** Tk, Java without its accessibility bridge and Wine apps publish none, and
 on a Wayland desktop the built-in driver reaches a window only through its tree.
 Log in with an X11 session, where Kiro Crew can click such a window at a point,
-or set the driver back to `auto` to use the open-source driver, which captures
+or set `"driver": "upstream"` to use the open-source driver, which captures
 XWayland apps.
 
 **The built-in Linux driver says an app was started with `NO_AT_BRIDGE` set.**

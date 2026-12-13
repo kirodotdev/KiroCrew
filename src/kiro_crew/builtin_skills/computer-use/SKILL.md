@@ -1,6 +1,6 @@
 ---
 name: computer-use
-description: Read and drive native desktop apps through the accessibility layer — list apps, snapshot a window as a numbered element tree, then click/type/scroll/drag by element index or screen coordinates. Use for a desktop app, not a web page. macOS, Windows and Linux (X11); off unless enabled in Settings.
+description: Read and drive desktop apps through the accessibility layer. Snapshot a window as numbered elements, then click/type/scroll/drag by index or coordinates. Use for a desktop app, not a web page. macOS, Windows and Linux (X11, and a Wayland desktop by element only); off unless enabled in Settings.
 triggers: desktop, desktop app, native app, app window, on screen, click button, type into, accessibility, a11y, AXUIElement, computer use, drive the app, =Finder, =Preview, TextEdit, =Excel, =Word, System Events, !browser, !web page, !playwright
 ---
 
@@ -41,15 +41,14 @@ Internalise these before your first call:
   result says so, a refusal included. Nothing moves either back, so tell the user.
   On macOS and on the built-in Windows driver a result also says when the app came
   to the front during the call or as it started: tell the user, since their next
-  keystrokes go to it. On the open-source driver no result says so: when the next
-  state shows it, tell the user.
+  keystrokes go to it. On Linux and on the open-source driver no result says so:
+  when the next state shows it, tell the user.
 
 ### Which driver runs
 
-Kiro Crew drives the desktop with one of two drivers, chosen in Settings: its
-built-in driver, or the open-source driver it downloads and checks
-when the owner installs it (the default on Linux; on Windows only when the owner
-chose it).
+Kiro Crew drives the desktop with one of two drivers, chosen in `computer_use.json`:
+its built-in driver (the default everywhere), or the open-source driver it
+downloads and checks when the owner chose it on Linux or Windows.
 The tools, element indexes and refusals are the same with either. What
 differs:
 

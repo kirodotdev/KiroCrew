@@ -86,7 +86,8 @@ SESSION_CONTROL = (
 
 COMPUTER = (
     "Read and drive the user's real desktop apps through the accessibility layer, "
-    "for work outside a web page; macOS, Windows and Linux (X11, or XWayland apps).\n"
+    "for work outside a web page; macOS, Windows and Linux (X11, and a Wayland desktop "
+    "by element only).\n"
     "\n"
     "For a web page use the browser tool, and for files the file tools: both are "
     "faster and more exact than driving a window. Do not assume the platform from your own knowledge — CALL the tool and act on "
@@ -97,7 +98,10 @@ COMPUTER = (
     "user's real cursor or took their keyboard focus, the result text says so, and you "
     "should pass that on rather than silently succeeding. With Kiro Crew's own Windows "
     "driver there is no per-process input, so a keystroke takes the user's keyboard "
-    "focus and a coordinate click moves their real cursor.\n"
+    "focus, and a coordinate click presses the control under the point or is refused. "
+    "With its own Linux driver a keystroke takes their keyboard focus too and a "
+    "coordinate click reaches the window without moving the pointer; on a Wayland "
+    "desktop only element-addressed actions run.\n"
     "\n"
     "**Tree first, always.** The loop is: snapshot, act on one element, read the "
     "refreshed tree. Call `computer_get_state(app=...)` before any action — it returns "

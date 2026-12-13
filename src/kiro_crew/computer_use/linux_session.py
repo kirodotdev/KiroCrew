@@ -124,8 +124,10 @@ LIMIT_WAYLAND = (
     "On a Wayland desktop Kiro Crew's built-in Linux driver never sends keystrokes or "
     "clicks at a point and never captures a window."
 )
-#: Holds only while Linux ``auto`` selects the open-source driver, which a pin checks.
-_USE_AUTO = "Set the driver to auto to use the open-source driver, which captures Xwayland apps."
+#: The way back to the open-source driver. Every text that names it holds only while
+#: ``driver: upstream`` selects that driver on Linux, which a pin checks.
+_SET_UPSTREAM = 'set "driver": "upstream" in computer_use.json.'
+_USE_UPSTREAM = "The open-source driver captures Xwayland apps: " + _SET_UPSTREAM
 #: The one step that lifts :data:`LIMIT_WAYLAND`; the guide's Wayland entry names it too.
 _USE_X11 = "Log in with an X11 session for keystrokes, clicks at a point and window capture."
 #: W with no ``DISPLAY``: the limitation and the step that lifts it. There is no X
@@ -140,28 +142,34 @@ R_WAYLAND = LIMIT_WAYLAND + " " + _USE_X11
 R_WAYLAND_DISPLAY = (
     LIMIT_WAYLAND
     + " If DISPLAY {display} is not Xwayland, start Kiro Crew without WAYLAND_DISPLAY and "
-    "XDG_SESSION_TYPE=wayland for input. " + _USE_AUTO
+    "XDG_SESSION_TYPE=wayland for input. " + _USE_UPSTREAM
 )
 #: Route ``wx`` by XW: the X server itself is Xwayland, with no Wayland variable. A
 #: supported session's first limitation.
 R_XWAYLAND = (
     LIMIT_WAYLAND
     + " DISPLAY {display} is Xwayland, the X server of a Wayland desktop. "
-    + _USE_AUTO
+    + _USE_UPSTREAM
 )
 R_NO_DISPLAY = (
     "no X11 display was found: DISPLAY is not set. Start Kiro Crew from inside your "
     "graphical session, so it sees DISPLAY."
 )
-R_TCP = (
+#: A network or socket path ``DISPLAY``, which the open-source driver takes and this
+#: driver does not. :data:`R_TCP` and :data:`R_PATH` add the way back to it;
+#: :func:`env_refusal` gives the cause alone, as its reader is on that driver already.
+_TCP_CAUSE = (
     "DISPLAY {display} names an X server over the network, which Kiro Crew does not use. "
     "Run Kiro Crew on the computer whose desktop it should control, with a local DISPLAY "
     "such as :0."
 )
-R_PATH = (
+_PATH_CAUSE = (
     "DISPLAY {display} names an X server by a socket path, which Kiro Crew does not use. "
     "Run Kiro Crew inside an X11 desktop session, with a local DISPLAY such as :0."
 )
+_TRY_UPSTREAM = " To try the open-source driver, " + _SET_UPSTREAM
+R_TCP = _TCP_CAUSE + _TRY_UPSTREAM
+R_PATH = _PATH_CAUSE + _TRY_UPSTREAM
 R_MALFORMED = (
     "DISPLAY {display} is not a display name Kiro Crew can read. Start Kiro Crew from "
     "inside your graphical session, so it sees a DISPLAY such as :0."
@@ -379,29 +387,36 @@ def _unsupported(
 # ---------------------------------------------------------------------------
 
 
-def _display_verdict(raw: str, *, kind: str) -> SessionVerdict | None:
+def _display_verdict(raw: str, *, kind: str, way_back: bool) -> SessionVerdict | None:
     """The refusal a ``DISPLAY`` that is not a local display gets, or ``None``.
 
     Only parses *raw*: a network, path or malformed form names no server this
-    computer's local socket reaches, so nothing connects to find that out.
+    computer's local socket reaches, so nothing connects to find that out. With
+    *way_back* false a network or path form gets its cause without the way back to
+    the open-source driver.
     """
     try:
         xw.parse_display(raw)
     except xw.X11DisplayError as exc:
         shown = _shown(raw)
         if exc.kind == xw.DISPLAY_TCP:
-            return _unsupported(R_TCP.format(display=shown), kind=kind, display=raw)
+            text = R_TCP if way_back else _TCP_CAUSE
+            return _unsupported(text.format(display=shown), kind=kind, display=raw)
         if exc.kind == xw.DISPLAY_PATH:
-            return _unsupported(R_PATH.format(display=shown), kind=kind, display=raw)
+            text = R_PATH if way_back else _PATH_CAUSE
+            return _unsupported(text.format(display=shown), kind=kind, display=raw)
         return _no_desktop(R_MALFORMED.format(display=shown), raw)
     return None
 
 
-def _env_verdict(facts: desktop_session.EnvFacts) -> SessionVerdict | None:
+def _env_verdict(
+    facts: desktop_session.EnvFacts, *, way_back: bool = True
+) -> SessionVerdict | None:
     """The refusal the environment alone gives, or ``None`` to go on.
 
     W with no ``DISPLAY`` is route ``wa``'s verdict: :func:`connect` refuses it,
     since there is no X server, and :func:`classify` asks the bus for it.
+    *way_back* reaches :func:`_display_verdict`.
     """
     raw = facts.display
     if not raw:
@@ -413,7 +428,7 @@ def _env_verdict(facts: desktop_session.EnvFacts) -> SessionVerdict | None:
             return _no_desktop(R_DISPLAY_SEARCH_CUT)
         return _no_desktop(R_NO_DISPLAY)
     kind = desktop_session.KIND_WAYLAND if facts.wayland else desktop_session.KIND_X11
-    return _display_verdict(raw, kind=kind)
+    return _display_verdict(raw, kind=kind, way_back=way_back)
 
 
 def env_route(env: Mapping[str, str]) -> Route | None:
@@ -429,6 +444,20 @@ def env_route(env: Mapping[str, str]) -> Route | None:
     if refused is not None:
         return ROUTE_WA if refused.route == ROUTE_WA else None
     return ROUTE_WX if facts.wayland else None
+
+
+def env_refusal(env: Mapping[str, str]) -> str:
+    """Why this driver refuses the session *env* names, from *env* alone, or ``""``.
+
+    Reads only *env* and opens nothing, like :func:`env_route`, so the open-source
+    driver's status can say which of its sessions this driver will not take. A
+    Wayland session with no ``DISPLAY`` is route ``wa``, which this driver reads.
+    Its reader is on the open-source driver, so the reason leaves out the way back.
+    """
+    refused = _env_verdict(desktop_session.env_facts(env), way_back=False)
+    if refused is None or refused.route == ROUTE_WA:
+        return ""
+    return refused.reason
 
 
 def _cmdline(proc_dir: str) -> list[bytes]:
@@ -1059,6 +1088,7 @@ __all__ = [
     "capabilities",
     "classify",
     "connect",
+    "env_refusal",
     "env_route",
     "refusal_text",
     "server_argvs",

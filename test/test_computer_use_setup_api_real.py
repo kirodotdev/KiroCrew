@@ -40,7 +40,7 @@ _LOCAL_ONLY = ("choice",)
 def _status(**kw):  # type: ignore[no-untyped-def]
     args = dict(
         platform="linux",
-        choice="auto",
+        choice="upstream",
         keystone_enabled=True,
         locked=False,
         install_state=INSTALLED,
@@ -211,7 +211,7 @@ async def test_install_verify_ready_through_the_routes(
     monkeypatch.setattr(setup, "_supervisor", lambda root: driver)
     monkeypatch.setattr(setup_api, "_audit", lambda *a, **k: None)
     monkeypatch.setattr(setup_api, "_inflight", None)
-    enable_state.save_state({"enabled": True})
+    enable_state.save_state({"enabled": True, "driver": "upstream"})
 
     async with TestClient(TestServer(_app())) as client:
         first = await (await client.get("/api/computer-use/setup")).json()
