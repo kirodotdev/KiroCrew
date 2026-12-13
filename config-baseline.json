@@ -11563,6 +11563,7 @@
         "tips_recency_decay": 0.6,
         "tips_model": "auto",
         "tips_explore_ratio": 0.2,
+        "tips_contextual": false,
         "github_hosts": [],
         "gitlab_hosts": [],
         "jira_hosts": [],
@@ -13899,6 +13900,20 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.2
+    },
+    {
+      "path": "dashboard.tips_contextual",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Contextual Tips",
+      "help": "Pick the feature tip from what you just did instead of at random. Never reads your messages. No effect while tips are off.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
     },
     {
       "path": "dashboard.github_hosts",

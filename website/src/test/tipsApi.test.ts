@@ -33,6 +33,16 @@ describe('tips API auth recovery (jNullable)', () => {
     expect(result).toBeNull()
   })
 
+  it('tipsNext says whether this browser shows the Explore panel', async () => {
+    fetchMock.mockImplementation(async () => new Response(null, { status: 204 }))
+    const { api } = await import('../api/client')
+    await api.tipsNext()
+    await api.tipsNext(true)
+    const urls = fetchMock.mock.calls.map(c => String(c[0]))
+    expect(urls[0]).toMatch(/\/api\/tips\/next$/)
+    expect(urls[1]).toMatch(/\/api\/tips\/next\?explore=1$/)
+  })
+
   it('tipsNext throws ApiError on 500', async () => {
     fetchMock.mockResolvedValue(
       new Response('Internal Server Error', { status: 500, headers: { 'content-type': 'text/plain' } }),
