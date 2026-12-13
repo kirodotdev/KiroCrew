@@ -116,7 +116,8 @@ QUOTE_UNMEASURED: Final = "unmeasured"
 QUOTE_UNSTATED: Final = "unstated"
 
 #: A quote needs at least this many significant tokens (the shared relevance
-#: tokenizer: Latin or digit words of 3+ characters, CJK character pairs).
+#: tokenizer: Latin or digit words of 3+ characters, two-syllable Hangul words,
+#: CJK character pairs).
 MIN_QUOTE_TOKENS: Final = 3
 #: A ``learn_add`` this close to a would-be demoted lesson is a re-teach.
 RETEACH_COSINE: Final = 0.85

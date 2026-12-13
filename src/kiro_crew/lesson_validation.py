@@ -346,10 +346,27 @@ class _NonWordToSpace(dict[int, int]):
 _NON_WORD_TO_SPACE = _NonWordToSpace()
 
 
+def _is_hangul_pair(piece: str) -> bool:
+    """A two-character piece holding a Hangul syllable: an ordinary Korean word.
+
+    Hangul is spaced, so it is not split into pairs, but two syllables are a whole
+    word (``설정``, ``로그``), as ``text_scoring._is_selective_keyword`` counts it for
+    ``memory.relevance_rule``; the three-character floor is for Latin function words.
+    """
+    return len(piece) == 2 and any(0xAC00 <= ord(ch) <= 0xD7A3 for ch in piece)
+
+
 def _cjk_word_tokens(word: str) -> frozenset[str]:
     """Non-CJK pieces (length rule applied) and CJK pairs of one non-ASCII word."""
     pieces, pairs = split_cjk_word(word)
-    return frozenset(piece for piece in pieces if len(piece) >= _RELEVANCE_MIN_TOKEN) | pairs
+    return (
+        frozenset(
+            piece
+            for piece in pieces
+            if len(piece) >= _RELEVANCE_MIN_TOKEN or _is_hangul_pair(piece)
+        )
+        | pairs
+    )
 
 
 # The caches hold stored rows only: a request (a pasted log, say) is tokenized by
@@ -390,8 +407,9 @@ def _relevance_tokens(text: str) -> frozenset[str]:
     """Lowercase tokens for a cheap lexical overlap score, never cached.
 
     The result is a superset of the plain word split: every alphanumeric word
-    of length >= 3 is kept whole, and a word holding CJK text adds its non-CJK
-    pieces (same length rule) and the pairs of its CJK runs (``split_cjk_word``).
+    of length >= 3 is kept whole, a two-syllable Hangul word too, and a word
+    holding CJK text adds its non-CJK pieces (same length rule) and the pairs of
+    its CJK runs (``split_cjk_word``).
     A word with no CJK character contributes only itself. A word that holds a
     combining mark (a Devanagari, Bengali, Tamil or Telugu word, whose vowel signs
     the alphanumeric split cuts at) is kept whole as well.
