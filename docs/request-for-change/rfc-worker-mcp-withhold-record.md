@@ -210,6 +210,10 @@ The reason in words, by code:
 | `insecure_url` | its url is not https |
 | `stub_withdrawn` | removed by the worker's latest settings |
 | `feature_off` | its feature is off |
+| `no_transport` | it has no command or url |
+| `tool_limit` | one of its tools is switched off, and this harness cannot switch off one tool |
+| `name_refused` | pi refuses its name (letters, digits, - and _ only) |
+| `transport_refused` | pi rejects an sse url, and would expand a ${...} or a leading ! in its env or headers |
 | `settings_ungoverned` | the worker's folder has a .claude/settings.local.json Kiro Crew does not govern; a new session in another folder gets it |
 | host or owner `disabled` | switched off |
 
