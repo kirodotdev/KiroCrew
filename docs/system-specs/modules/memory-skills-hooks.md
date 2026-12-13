@@ -5012,8 +5012,10 @@ Three bounds make it acceptable, and each is pinned by
   is empty, so its vector browser and statistics refresh after restoration.
 
 The listing keys on the `conflict_retire` / `semantic_update` event pair rather than on
-`is_deleted` alone, so a user's own delete is **not** offered for restoration — the two
-deletions mean different things and only one of them was a guess.
+`is_deleted` alone, and drops a row with a `restore` or `delete` event newer than its
+last retirement, so a user's own delete is **not** offered for restoration, even of a
+row they restored once — the two deletions mean different things and only one of them
+was a guess.
 
 Reversibility is only worth what its surfaces reach. `GET /api/memory/retired` and
 `POST /api/memory/retired/restore` take the shared `?store=` / `"store"` field, so the
@@ -6363,7 +6365,7 @@ the unconditional gate is the stronger check layered in front of it.
 | POST | `/api/memory/retired/restore` | Body `{"id", "store"}` — clears the tombstone in place. 400 `invalid_episode_id`, 404 `unknown_retired_episode` for an id that is not a restorable retirement in that store |
 | GET | `/api/memory/backups?store=` | That store's hot copies: `name`, `size_bytes`, `taken_at` |
 | POST | `/api/memory/backup` | Body `{"store"}` — take one now; `{"backed_up", "skipped", "pruned", "failed"}` |
-| POST | `/api/memory/restore` | Body `{"store", "name"}` returns `{"ok": true, "superseded": null, "pending": true, "restart_required": true}` for both versions; startup performs activation. 400 `invalid_backup_name` for a name outside the store's backup directory, 404 `backup_not_found`, 409 `restore_refused` for integrity or pending-restore conflicts. Staging changes no live memory |
+| POST | `/api/memory/restore` | Body `{"store", "name"}` returns `{"ok": true, "superseded": null, "pending": true, "restart_required": true}` for both versions; startup performs activation. 400 `invalid_backup_name` for a name outside the store's backup directory, 404 `backup_not_found` when neither the name nor, for a `.db` name, its `.db.gz` (the disk reclaim's copy under the same stamp, resolved by the same rule) is on disk, 409 `restore_refused` for integrity or pending-restore conflicts. Staging changes no live memory |
 
 - **A POST names its store in the BODY, under the same `store` key the query string
   uses.** One spelling for both transports, read only by `_admin_store`: a second
