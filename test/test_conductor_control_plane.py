@@ -1300,3 +1300,23 @@ async def test_a_bar_the_read_tool_would_elide_settles_against_itself(tmp_path, 
     doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
     assert doc["settled"] == {"accepted": 1}, doc
     assert [body["acceptance"] for body in sent] == [big, big]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_result_is_fenced_by_the_bar_it_was_refused_on(tmp_path, monkeypatch):
+    (item_id,) = _done_items(CONDUCTOR_A, tmp_path, 1)
+    wl.apply_acceptance_update(
+        CONDUCTOR_A, item_id, acceptance={"kind": "file", "path": "rel/x.md"}
+    )
+    settle = _through_the_routes(monkeypatch, asyncio.get_running_loop())
+    post = mcp_work._post
+
+    def _post(path, body, **kw):
+        if body.get("action") == "verdict":
+            wl.apply_acceptance_update(CONDUCTOR_A, item_id, acceptance={"kind": "human_approval"})
+        return post(path, body, **kw)
+
+    monkeypatch.setattr(mcp_work, "_post", _post)
+    doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
+    assert wl.read_work_item(CONDUCTOR_A, item_id).verdict is None
+    assert [(f["id"], f["action"]) for f in doc["write_failed"]] == [(item_id, "verdict")]
