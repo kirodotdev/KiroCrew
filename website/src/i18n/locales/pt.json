@@ -449,7 +449,7 @@
       "server_refused_with_status": "O servidor recusou (HTTP {{status}}) — tente novamente em instantes.",
       "chat_message": "Mensagem do chat",
       "connection_lost": "A conexão com este chat foi perdida. Mostrando a última atualização.",
-      "draft_hold_refused": "Há rascunhos abertos demais. Mensagens de apps podem chegar a este chat enquanto você digita.",
+      "draft_hold_refused": "Envie ou apague um rascunho em outro chat para manter as mensagens de apps fora deste. Há rascunhos abertos demais.",
       "message": "Mensagem...",
       "reconnect": "Reconectar",
       "send": "Enviar",

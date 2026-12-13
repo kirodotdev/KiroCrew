@@ -1909,8 +1909,8 @@ refuses for a cap (`registry_full`) is answered on that socket alone with
 `shared_crew.kept_draft_refused` (`session_key`, `reason`). The browser marks the
 session refused, tells its holders (`useDraftReport(onRefused)`), and sends it again
 when the tab releases another kept draft, a holder reports it open again, or the
-socket reopens. While the embed holds a refused draft, `ChatEmbed` shows an
-`ErrorNotice` above the composer (`appSdk.chatEmbed.draft_hold_refused`,
+socket reopens. While the embed holds a refused draft, `ChatEmbed` shows a
+`partial` `ErrorNotice` above the composer (`appSdk.chatEmbed.draft_hold_refused`,
 `sharedCrewSocket.keptDraftRefused`).
 
 `GET /api/chat/slots` reads it live into each row as `owner_drafting`. It is not

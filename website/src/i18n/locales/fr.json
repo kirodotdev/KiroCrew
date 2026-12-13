@@ -449,7 +449,7 @@
       "server_refused_with_status": "Le serveur l'a refusé (HTTP {{status}}) — réessaie dans un instant.",
       "chat_message": "Message de chat",
       "connection_lost": "Connexion à ce chat perdue. Dernière mise à jour affichée.",
-      "draft_hold_refused": "Trop de brouillons sont ouverts. Des messages d'apps peuvent arriver dans ce chat pendant que tu écris.",
+      "draft_hold_refused": "Envoie ou efface un brouillon dans un autre chat pour que les messages d'apps n'arrivent pas dans celui-ci. Trop de brouillons sont ouverts.",
       "message": "Message...",
       "reconnect": "Se reconnecter",
       "send": "Envoyer",
