@@ -66,10 +66,10 @@ export function CrewWorkerSortSwitch({ sort, onChange }: { sort: CrewWorkerSort;
   const { t } = useTranslation()
   return <RadioChipGroup ariaLabel={t('commandCenter.workers_sort_label')} className="flex gap-1 rounded-lg border border-border bg-bg-hover/40 p-0.5" data-testid="crew-worker-sort">
     {CREW_WORKER_SORTS.map(s => (
-      <button key={s} type="button" {...radioChip(sort === s)} data-testid={`crew-worker-sort-${s}`} onClick={() => onChange(s)}
-        className={`rounded-md px-2 py-1 text-[12px] font-medium transition-colors ${sort === s ? 'bg-bg-elevated text-text shadow-sm' : 'text-muted hover:text-text'}`}>
+      <Btn key={s} type="button" {...radioChip(sort === s)} data-testid={`crew-worker-sort-${s}`} onClick={() => onChange(s)}
+        className={`rounded-md border-transparent px-2 py-1 text-[12px] font-medium transition-colors ${sort === s ? 'bg-bg-elevated text-text shadow-sm hover:border-transparent hover:bg-bg-elevated' : 'bg-transparent text-muted hover:border-transparent hover:bg-transparent hover:text-text'}`}>
         {t(CREW_WORKER_SORT_LABEL[s])}
-      </button>
+      </Btn>
     ))}
   </RadioChipGroup>
 }
