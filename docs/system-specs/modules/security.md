@@ -700,7 +700,7 @@ lock; a hold already running ends within the budget. Every call writes one Secur
 Log row as `app:<name>` that never carries the credential.
 
 An app's pull request reads go through the in-process `ctx.source` (`apps/source_sdk.py`,
-App Kit seam level 96, [app-kit-platform](app-kit-platform.md) section 40), for an app that
+App Kit seam level 97, [app-kit-platform](app-kit-platform.md) section 40), for an app that
 declares `permissions.pullRequests`, whose enable is read from the sealed marker on this
 floor on every call. The seam changes no disposition and no fence and adds no route:
 `/api/source/pull-request` still refuses an app token. What it adds is a gateway-side path

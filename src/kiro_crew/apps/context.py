@@ -234,7 +234,7 @@ class AppContext:
     # the owner's approval and the owner's enable.
     pods: AppPodsSDK | None = None
     # A pull request, and its checks, read through core's own provider cache for a URL
-    # the app names (seam level 96, ``source_sdk``). None unless the manifest declares
+    # the app names (seam level 97, ``source_sdk``). None unless the manifest declares
     # ``permissions.pullRequests``; every call re-reads that declaration, the owner's
     # approval and the owner's enable.
     source: AppSourceSDK | None = None

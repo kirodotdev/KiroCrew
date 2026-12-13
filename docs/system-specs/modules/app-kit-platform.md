@@ -9421,7 +9421,7 @@ roots that mask hides (§40).
 level 96 adds the backend SDK's `redact_log_line`, the gateway's own log-line pass
 (`platform.context.redact_log_via_context`) for an app's own log lines, run in full
 whatever the owner's redaction setting (§40).
-level 96 adds `permissions.pullRequests` and the gateway-only `ctx.source`: a pull request
+level 97 adds `permissions.pullRequests` and the gateway-only `ctx.source`: a pull request
 and its checks read through the dashboard's own provider cache, with the answer redacted
 for the app and the provider sign-in kept in core (§40).
 Several seams
@@ -12586,7 +12586,7 @@ that wants one helper does not pay for the security stack.
 | In-process context (level 31) | `ctx.is_local_internal_caller(request)` | `apps.local_caller_sdk.is_local_internal_caller`: `request.get("internal_auth") is True`, the claim `token_auth` writes, then not `dashboard.origin.is_ssm_request(request)`, then `dashboard.origin.request_is_unix_socket(request)` or `dashboard.urls.is_loopback(request.remote)`; each refusal one `<app>.local_internal_caller` denial row |
 | In-process context (level 26) | `ctx.data_home`, `await ctx.model_list(request)`, `await ctx.agent_roster(request)`, `ctx.entry_point_admission(ep)`, `ctx.lifecycle.host_exec_granted()` | `config.paths.config_dir()`; `apps.host_lists_sdk.host_list_response`: `dashboard.handlers.api_models` and `dashboard.handlers.agent_catalog.api_agent_catalog`, given the request unchanged; `apps.entry_point_admission_sdk.entry_point_admission`: `platform.admission.evaluate_admission(ep, load_admission_policy())`, the allowed row through `AuditSDK.record_or_raise`; `apps.host_exec_grants.host_exec_granted(ctx.name)` (§32b) |
 | In-process context (level 79) | `await ctx.pods.api(name, method, path, body=None, *, expected_checkout)`, `await ctx.pods.mint_token(name, *, expected_checkout, request)`, `ctx.pods.Refused`, `ctx.pods.Failed` | `apps.pods_sdk.AppPodsSDK`, gated by `pods_grant.PODS.refusal` (`permissions.pods`) on every call: `pod.runtime.validate_name`, then for `api` a method that is not an exact `str` in `pods_sdk.READ_METHODS` (`"GET"`, `"HEAD"`) refused as `write_not_allowed` (reads only, no write switch), then `api_path`, a body refused, and a route `dashboard.instance_pane_route_class.is_credential_route` or `is_owner_only_read` names refused, all before the lock; then, in one call on the seam's own pool (`mc-pods`), `pod_name_mutex(cfg, name)` held across `PODS.refusal` read again, `pod.read_json.pin_refusal(cfg, name, expected_checkout)` and `pod.runtime.pod_api` with `GET` for either read, its write switch off and no body (a `HEAD` answer's body dropped; its answer through `app_redaction.redacted_for_app`) or `pod.runtime.mint_token(cfg, name, "2h")` with `read_json.url`; `mint_token` first refuses a request with an app claim, then runs `dashboard.handlers._shared.require_owner_dashboard_request` and `source_providers.is_host_owner_dashboard_request` on it; one `pod.api` or `pod.token` row as `app:<name>` per call |
-| In-process context (level 96) | `await ctx.source.pull_request(url, *, refresh=False)`, `await ctx.source.pull_request_checks(url)`, `ctx.source.Refused`, `ctx.source.Failed` | `apps.source_sdk.AppSourceSDK`, gated by `pull_requests_grant.PULL_REQUESTS.refusal` (`permissions.pullRequests`) on every call, in a worker thread, after a *url* that is not a `str` or a *refresh* that is not a `bool` is refused; then `dashboard.source_providers.cache.fetch_pull_request` or `fetch_pull_request_checks`, looked up on the module at each call, whose `links.parse_source_url` and `_require_change_ref` refuse any URL that is not a pull request on an accepted host; the answer through `app_redaction.redacted_value_for_app`, a new structure; one `source.pull_request.read` or `source.pull_request.checks` row as `app:<name>` per call, with no URL |
+| In-process context (level 97) | `await ctx.source.pull_request(url, *, refresh=False)`, `await ctx.source.pull_request_checks(url)`, `ctx.source.Refused`, `ctx.source.Failed` | `apps.source_sdk.AppSourceSDK`, gated by `pull_requests_grant.PULL_REQUESTS.refusal` (`permissions.pullRequests`) on every call, in a worker thread, after a *url* that is not a `str` or a *refresh* that is not a `bool` is refused; then `dashboard.source_providers.cache.fetch_pull_request` or `fetch_pull_request_checks`, looked up on the module at each call, whose `links.parse_source_url` and `_require_change_ref` refuse any URL that is not a pull request on an accepted host; the answer through `app_redaction.redacted_value_for_app`, a new structure; one `source.pull_request.read` or `source.pull_request.checks` row as `app:<name>` per call, with no URL |
 | In-process context (level 66) | `ctx.seams.register(seam, provider)` | `apps.seams_sdk.SeamsSDK.register`: `seams.register_from_context(seam, ctx.name, provider, current=...)`, refused unless `seam` is in `seams.DECLARED_SEAMS`, nothing but the same app's own context holds it, and the context's `module_loader._current_generation` is unchanged; removed by `seams.release_app` from `module_loader.unload_app_modules` (§30) |
 | Settings (level 26) | `ui_language()`, `normalize_ui_language_tag(value)`, `is_model_picker_id(value)` | `context.ui_language_tag(KiroCrewConfig.load())`, `""` on a raise; `context.normalize_ui_language_tag`; `validation.MODEL_PICKER_HIDDEN_MODEL_ID_RE`, matched whole, `False` for a non-`str` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
@@ -14392,7 +14392,7 @@ a caller outside its gateway's namespaces (`member_owner_token_refused`). So
 
 Pinned by `test/test_app_pods_sdk.py` and `website/src/test/TrustAppModalPods.test.tsx`.
 
-**Pull request reads in the gateway** (level 96, #26967). An app that tracks the pull
+**Pull request reads in the gateway** (level 97, #26967). An app that tracks the pull
 requests its work opens needs the same normalized read the dashboard's pull request card
 shows: state, mergeability, branches, size, checks and review comments, for GitHub,
 GitLab, Bitbucket Server, Gerrit and any registered provider. Before this seam the one
@@ -14437,10 +14437,11 @@ app that declares `permissions.pullRequests`:
   (`redaction_unavailable`).
 * *Audited.* One Security Event Log row per call, caller `app:<name>`, source
   `app_context`, under the route's own operation names (`source.pull_request.read`,
-  `source.pull_request.checks`) and outcome words (`completed`, `denied` with the refusal
-  code, `failed` with `provider_error`, `capacity_exhausted`, `request_cancelled` or
-  `redaction_unavailable`), with no `resources`: never the URL, its host or its
-  repository. A fill that starts a provider CLI still writes core's own `provider_cli`
+  `source.pull_request.checks`) and outcome words (`completed`, `denied` with the grant's
+  refusal code, `failed` with `invalid_request`, `provider_error`, `capacity_exhausted`,
+  `request_cancelled` or `redaction_unavailable`), with no `resources`: never the URL, its
+  host or its repository. An `invalid_request` is written `failed` because the route
+  writes the same input that way, though the app gets `ctx.source.Refused` for it. A fill that starts a provider CLI still writes core's own `provider_cli`
   tool row.
 * *Not the route.* `/api/source/pull-request` still refuses an app token
   (`source_providers._authorize_owner_request`), so §18g's account of Code Review Sage's

@@ -725,14 +725,14 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             },
             {"ctx.pods": 79},
         ),
-        ({"permissions": {"pullRequests": True}}, {}, {"app.json permissions.pullRequests": 96}),
+        ({"permissions": {"pullRequests": True}}, {}, {"app.json permissions.pullRequests": 97}),
         ({"permissions": {"pullRequests": "true"}}, {}, {}),
         (
             {},
             {
                 "backend/_host.py": "async def f(ctx, url):\n    return await ctx.source.pull_request(url)\n"
             },
-            {"ctx.source": 96},
+            {"ctx.source": 97},
         ),
         (
             {},

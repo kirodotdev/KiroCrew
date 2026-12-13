@@ -5,7 +5,7 @@ dashboard's pull request card shows: state, mergeability, branches, size, checks
 review comments, for GitHub, GitLab, Bitbucket Server, Gerrit and any registered
 provider. Before this seam such an app imported ``dashboard.handlers.source_providers``
 by private name, and a read of its own through ``gh`` or ``glab`` would be a second
-copy of the provider logic and the cache. So this seam (App Kit level 96):
+copy of the provider logic and the cache. So this seam (App Kit level 97):
 
 * is a declared capability: ``permissions.pullRequests`` as the literal ``true``, a
   staged grant family (``apps/pull_requests_grant.py``): shown at the trust prompt and
@@ -29,8 +29,10 @@ copy of the provider logic and the cache. So this seam (App Kit level 96):
 Every call, completed, refused or failed, writes one Security Event Log row with the app as
 the caller (``app:<name>``) and source ``app_context``, under the route's own operation
 name (``source.pull_request.read`` or ``source.pull_request.checks``) and outcome words,
-so one filter finds the owner's reads and the apps'. The row has no ``resources``: never
-the URL, its host or its repository.
+so one filter finds the owner's reads and the apps'. A grant refusal is ``denied`` with
+its code. An ``invalid_request`` is written ``failed``, as the route writes the same input,
+though the app still gets :class:`AppSourceRefused` for it. The row has no ``resources``:
+never the URL, its host or its repository.
 
 It is gateway-only: the sandboxed backend has no context, so nothing in the backend SDK
 names it. It adds no route and no MCP tool, and ``/api/source/pull-request`` still refuses
@@ -187,7 +189,9 @@ class AppSourceSDK:
             _audit(self._app_name, operation, "failed", _REQUEST_CANCELLED)
             raise
         except AppSourceRefused as exc:
-            await asyncio.to_thread(_audit, self._app_name, operation, "denied", exc.code)
+            # The route writes its own invalid input as failed, not as a denial.
+            outcome = "failed" if exc.code == INVALID_REQUEST else "denied"
+            await asyncio.to_thread(_audit, self._app_name, operation, outcome, exc.code)
             raise
         except AppSourceFailed as exc:
             reason = _AUDIT_REASONS.get(exc.code, exc.code)

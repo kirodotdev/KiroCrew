@@ -1,4 +1,4 @@
-"""``permissions.pullRequests`` (App Kit level 96): shown at install, held back on an update.
+"""``permissions.pullRequests`` (App Kit level 97): shown at install, held back on an update.
 
 An app that declares it may read a pull request, and its checks, through ``ctx.source``
 (``apps/source_sdk.py``), served by the dashboard's own provider cache under the owner's

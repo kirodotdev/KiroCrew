@@ -3,7 +3,7 @@
  *
  * An app that declares it reads a pull request, and its checks, under the owner's
  * code site sign-in, through the gateway's own provider cache (App Kit seam level
- * 96). The prompt says so in its own box. Every entry point builds the gate's target
+ * 97). The prompt says so in its own box. Every entry point builds the gate's target
  * through `trustGrants`, which reads only the manifest's literal `true`. An install
  * approves what the prompt showed; an update that adds it waits on the app's page
  * with the other held-back grants.

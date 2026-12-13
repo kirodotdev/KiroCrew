@@ -3003,7 +3003,7 @@ tools or `kirocrew pod`.
 
 ### Pull requests (`ctx.source`)
 
-Level 96. A pull request, and its checks, read through the dashboard's own provider
+Level 97. A pull request, and its checks, read through the dashboard's own provider
 cache, so your app never runs `gh` or `glab` for it and never holds a code site
 credential.
 Declare [`permissions.pullRequests`](manifest-reference.md) as `true`; the trust prompt
@@ -4625,7 +4625,7 @@ and level 95 adds the page SDK's [`useDraftReport`](#drafts), and `ChatEmbed` re
 its composer's draft;
 and level 96 adds the backend SDK's `redact_log_line`, the Gateway's own pass for
 one of your backend's log lines;
-and level 96 adds [`ctx.source`](#pull-requests-ctxsource) and `permissions.pullRequests`,
+and level 97 adds [`ctx.source`](#pull-requests-ctxsource) and `permissions.pullRequests`,
 a pull request and its checks read through the dashboard's own provider cache;
 each level
 includes every level below it. Several seams

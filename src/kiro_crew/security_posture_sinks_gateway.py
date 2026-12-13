@@ -1236,7 +1236,7 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "An app's pull request reads",
         "apps/source_sdk.py",
         "A pull request and its checks an app reads through `ctx.source`, and a failed "
-        "read's reason, on their way to the app (App Kit seam level 96). Core's own cache "
+        "read's reason, on their way to the app (App Kit seam level 97). Core's own cache "
         "answers; the result passes `redacted_value_for_app` as a new structure, and the "
         "provider sign-in never leaves core.",
     ),

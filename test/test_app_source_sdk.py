@@ -1,4 +1,4 @@
-"""``ctx.source`` (seam level 96): a pull request, and its checks, read through core's cache.
+"""``ctx.source`` (seam level 97): a pull request, and its checks, read through core's cache.
 
 What is pinned: the capability exists only for a manifest that declares
 ``permissions.pullRequests`` as the literal ``true``, a staged flag grant an install
@@ -9,8 +9,9 @@ refuses (an issue URL, plain HTTP, userinfo, a host it does not know) is refused
 provider asked; the answer passes the app credential pass whatever the owner's
 redaction setting and comes back as a new structure; a failure carries its code and its
 redacted, bounded message and none of the provider's remedy fields; every call writes
-exactly one Security Event Log row under ``app:<name>`` with no URL; and nothing of the
-seam is in the backend SDK, the sandboxed backend's surface.
+exactly one Security Event Log row under ``app:<name>`` with no URL, and an invalid URL
+writes the outcome and error the route writes for it; and nothing of the seam is in the
+backend SDK, the sandboxed backend's surface.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from typing import Any
 
 import pytest
 from test_mcp_slim_entry import _child_env
+from test_source_providers_refactor_handlers import _Request
 
 import kiro_crew.platform as crew_platform
 from kiro_crew.apps import backend_sdk as sdk
@@ -40,6 +42,7 @@ from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
 from kiro_crew.apps.source_sdk import AppSourceFailed, AppSourceRefused, AppSourceSDK
 from kiro_crew.apps.update_consent import widened_permissions
+from kiro_crew.dashboard.handlers import source_providers as source_routes
 from kiro_crew.dashboard.source_providers import cache, chip_status, contract, plugins
 from kiro_crew.platform.context import PlatformCompositionError
 from kiro_crew.security import redaction_switch
@@ -461,9 +464,49 @@ def test_a_url_the_parser_refuses_is_refused_with_no_provider_asked(
     assert _refused(seam.pull_request_checks(url)) == source_sdk.INVALID_REQUEST
     assert no_provider == []
     assert _seen(rows) == [
-        (source_sdk.OP_READ, "denied", source_sdk.INVALID_REQUEST),
-        (source_sdk.OP_CHECKS, "denied", source_sdk.INVALID_REQUEST),
+        (source_sdk.OP_READ, "failed", source_sdk.INVALID_REQUEST),
+        (source_sdk.OP_CHECKS, "failed", source_sdk.INVALID_REQUEST),
     ]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/octo-org/octo-repo/issues/42",
+        "http://github.com/octo-org/octo-repo/pull/42",
+    ],
+    ids=["issue", "http"],
+)
+def test_an_invalid_url_writes_the_outcome_and_error_the_route_writes(
+    granted, no_provider, monkeypatch, url: str
+) -> None:
+    """One filter on operation, outcome and error finds the owner's row and the app's."""
+    sink = _Rows()
+    monkeypatch.setattr("kiro_crew.sel.sel", lambda: sink)
+    monkeypatch.setattr(source_routes, "_sel", lambda: sink)
+    seam = AppSourceSDK(APP)
+    assert _refused(seam.pull_request(url)) == source_sdk.INVALID_REQUEST
+    assert _refused(seam.pull_request_checks(url)) == source_sdk.INVALID_REQUEST
+    app_rows = list(sink.rows)
+    sink.rows.clear()
+
+    async def _owner_reads() -> list[int]:
+        read = await source_routes.api_pull_request_source(_Request({"url": url}))
+        checks = await source_routes.api_pull_request_checks(_Request({"url": url}))
+        return [read.status, checks.status]
+
+    assert _run(_owner_reads()) == [400, 400]
+    assert no_provider == []
+    assert [(r["caller"], r["source"]) for r in app_rows] == [(f"app:{APP}", "app_context")] * 2
+    assert [(r["caller"], r["source"]) for r in sink.rows] == [("U_OWNER", "dashboard")] * 2
+    assert (
+        _seen(app_rows)
+        == _seen(sink.rows)
+        == [
+            (source_sdk.OP_READ, "failed", source_sdk.INVALID_REQUEST),
+            (source_sdk.OP_CHECKS, "failed", source_sdk.INVALID_REQUEST),
+        ]
+    )
 
 
 @pytest.mark.parametrize(
@@ -476,7 +519,7 @@ def test_a_malformed_argument_is_refused_before_the_grant_is_read(
 ) -> None:
     assert _refused(AppSourceSDK(APP).pull_request(url, refresh=refresh)) == "invalid_request"
     assert granted["reads"] == 0 and fake.calls == []
-    assert _seen(rows) == [(source_sdk.OP_READ, "denied", source_sdk.INVALID_REQUEST)]
+    assert _seen(rows) == [(source_sdk.OP_READ, "failed", source_sdk.INVALID_REQUEST)]
 
 
 @pytest.mark.parametrize("refusal", [source_sdk.NOT_DECLARED, source_sdk.NOT_APPROVED])
