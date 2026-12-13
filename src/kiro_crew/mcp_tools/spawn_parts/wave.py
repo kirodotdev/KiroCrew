@@ -474,6 +474,13 @@ class _SubAgentsStep(DeferredTool):
                     }
                 )
             )
+        self._append_unsettled(sa_results)
+        if self.mcp_notes:
+            sa_results.append(json.dumps({"status": "mcp_servers", "notes": self.mcp_notes}))
+        return "\n\n".join(sa_results)
+
+    def _append_unsettled(self, sa_results: list[str]) -> None:
+        """The members of unknown acceptance, then the plain refusals."""
         if self.sa_unknown:
             sa_results.append(
                 json.dumps(
@@ -491,9 +498,6 @@ class _SubAgentsStep(DeferredTool):
             )
         if self.sa_errors:
             sa_results.append(json.dumps({"status": "spawn_errors", "errors": self.sa_errors}))
-        if self.mcp_notes:
-            sa_results.append(json.dumps({"status": "mcp_servers", "notes": self.mcp_notes}))
-        return "\n\n".join(sa_results)
 
     def _submit_one(self) -> str | None:
         if self._submit_index < len(self.agents_input):
@@ -522,8 +526,8 @@ class _SubAgentsStep(DeferredTool):
             self._submit_index += 1
             if data.get("transport_error"):
                 line = f"{redact(prompt)[:60]}: {redact(str(data.get('error', '')))}"
+                # Never in ``sa_errors`` too: that list reads as "did not start".
                 self.sa_unknown.append(line[:_SA_ERROR_MAX_CHARS])
-                self.sa_errors.append(line[:_SA_ERROR_MAX_CHARS])
             elif data.get("error"):
                 self.sa_errors.append(
                     f"{redact(prompt)[:60]}: {redact(data['error'])}"[:_SA_ERROR_MAX_CHARS]
@@ -541,6 +545,24 @@ class _SubAgentsStep(DeferredTool):
         self.next_due = now
         if self._submit_index < len(self.agents_input):
             return None
+        if not self.sa_ids and self.sa_unknown:
+            # No confirmed start, yet some may run: ``spawn_run``'s wording.
+            refused = "".join(f"  - {e}\n" for e in self.sa_errors)
+            return (
+                (f"Error spawning sub-agents:\n{refused}" if refused else "")
+                + f"Error: acceptance status is unknown for {len(self.sa_unknown)} "
+                + "sub-agent(s):\n"
+                + "".join(f"  - {e}\n" for e in self.sa_unknown)
+                + "The gateway may have accepted these before the response failed. Do not "
+                "retry automatically. Check spawn_list"
+                # A ``subagent:`` parent gets no completion event (``spawn_run`` too).
+                + (
+                    " and wait for completion events"
+                    if self.parent_session and not self.parent_session.startswith("subagent:")
+                    else " and read a listed run with spawn_status"
+                )
+                + " before spawning them again."
+            )
         if not self.sa_ids and self.sa_errors:
             return "Error spawning sub-agents:\n" + "\n".join(f"  - {e}" for e in self.sa_errors)
         if not self.sa_ids:
@@ -793,8 +815,7 @@ class _SubAgentsStep(DeferredTool):
             sa_results.append(json.dumps({"status": "budget_forecast", "note": self.forecast}))
         if self.resume_note:
             sa_results.append(json.dumps(self.resume_note))
-        if self.sa_errors:
-            sa_results.append(json.dumps({"status": "spawn_errors", "errors": self.sa_errors}))
+        self._append_unsettled(sa_results)
         self._carried_ids = _carried_in_reply(sa_results, _block_of)
         self._counts = {
             "completed": completed,

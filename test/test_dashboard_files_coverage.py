@@ -1737,9 +1737,9 @@ class TestDashboardConfigPut:
                 assert (await resp.json())["code"] == code, field
 
     @pytest.mark.asyncio
-    async def test_default_approval_mode_takes_normal_or_reads_only(self, config_client_app):
+    async def test_default_approval_mode_takes_a_start_mode_only(self, config_client_app):
         async with TestClient(TestServer(config_client_app)) as client:
-            for bad in ("trust", "yolo", "", 1, None):
+            for bad in ("yolo", "trust_all", "", 1, None):
                 resp = await client.put(
                     "/api/dashboard/config", json={"default_approval_mode": bad}
                 )
@@ -1815,7 +1815,7 @@ class TestDashboardConfigPut:
             "restore_window_minutes": 30,
             "merge_queued_messages": True,
             "default_memory_mode": "temporary",
-            "default_approval_mode": "trust_reads",
+            "default_approval_mode": "trust",
             "widget_density": "less",
             "verbosity": "answer_only",
             "quick_send": True,
