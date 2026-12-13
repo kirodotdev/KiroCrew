@@ -80,12 +80,15 @@ release only drops a reference.
 
 **A shared process is recycled by draining, never by a kill that takes its
 co-tenants down.** It is closed to joins, keeps its holders, and dies with the last
-of them, in four cases: a join's session start failed MCP init there
+of them, in five cases: a join's session start failed MCP init there
 (`chat_share._close_poisoned`: one failed init left an engine failing every later
 join, 213 and 192 in the 1000-worker run), unless the same server also failed on an
 engine its own start founded within the last 10 minutes, which is a broken MCP
 config, so the error goes to the chat and the engine stays open rather than every
-next chat founding one that fails; its tree is over the scaled RSS ceiling (`rss_limit_for`,
+next chat founding one that fails; a session start there timed out (an
+`AcpRequestTimeout` marked `session_start_failed`, joiner or founder, no memo: a
+SIGSTOPped engine took the timed-out session straight back on its resume, by its
+sticky placement, and timed it out again); its tree is over the scaled RSS ceiling (`rss_limit_for`,
 where the watchdog then resets one idle co-tenant per tick); it is past its
 `max_age_secs` (`RuntimeOwnership._drained_for_age`, checked at placement, cheap
 and without I/O); or a co-tenant's `session/close` went unconfirmed

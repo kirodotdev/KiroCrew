@@ -1441,10 +1441,16 @@ async def _start_kiro_runtime_impl(
             # redacted and folded to one printable, bounded line: a newline or
             # an escape sequence in it must not forge or recolor a log line.
             logger.warning(
-                "Kiro session setup failed on runtime PID %s (%s: %s); killing the runtime",
+                "Kiro session setup failed on runtime PID %s (%s: %s); %s",
                 runtime.pid,
                 type(setup_exc).__name__,
                 sanitize_sink_text(str(setup_exc), _SETUP_FAILURE_LOG_CAP),
+                # A shared start leaves it (``abandon``): killed only by its last lease.
+                (
+                    "leaving the shared runtime"
+                    if share is not None and share.lease is not None
+                    else "killing the runtime"
+                ),
             )
         try:
             if share is not None and share.lease is not None:

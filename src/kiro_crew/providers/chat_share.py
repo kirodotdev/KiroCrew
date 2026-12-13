@@ -68,7 +68,7 @@ from kiro_crew.acp.chat_runtime_sharing import (
     trust_scope_for,
 )
 from kiro_crew.acp.mcp_session_report import sanitize_sink_text
-from kiro_crew.acp.runtime import AcpRuntimeError
+from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
     ACP_BACKEND_CODEX,
@@ -1081,16 +1081,23 @@ def _close_poisoned(runtime: object, joined: bool, failure: BaseException | None
     start founded is recorded instead, and while the same server failed on a fresh
     engine within :data:`_FRESH_FAILURE_WINDOW_SECS` a joiner's failure is that
     same fault (a broken MCP config): the error goes to the chat, and the engine
-    stays open so each next chat does not found another that fails. Never raises.
+    stays open so each next chat does not found another that fails. A session start
+    that timed out closes it too, joiner or founder and with no memo: an engine that
+    did not answer one (stopped, wedged) took the same session back on its resume.
+    Never raises.
     """
     server = _failed_mcp_server(failure)
-    if not server:
+    timed_out = isinstance(failure, AcpRequestTimeout) and failure.session_start_failed
+    if not server and not timed_out:
         return
     now = time.monotonic()
-    if not joined:
+    if server and not joined:
         _FRESH_MCP_FAILURES[server] = now
         return
-    if now - _FRESH_MCP_FAILURES.get(server, float("-inf")) <= _FRESH_FAILURE_WINDOW_SECS:
+    if (
+        server
+        and now - _FRESH_MCP_FAILURES.get(server, float("-inf")) <= _FRESH_FAILURE_WINDOW_SECS
+    ):
         logger.warning(
             "chat runtime sharing: %s fails MCP init on fresh engines too; "
             "keeping the engine open to joins",
@@ -1101,9 +1108,13 @@ def _close_poisoned(runtime: object, joined: bool, failure: BaseException | None
     try:
         if isinstance(pid, int) and RUNTIME_OWNERSHIP.close_to_joins(pid):
             logger.warning(
-                "chat runtime sharing: closed PID %s to joins after %s failed MCP init",
+                "chat runtime sharing: closed PID %s to joins after %s",
                 pid,
-                sanitize_sink_text(server, 120),
+                (
+                    f"{sanitize_sink_text(server, 120)} failed MCP init"
+                    if server
+                    else "a start timed out"
+                ),
             )
     except Exception:  # noqa: BLE001 - a failed close never masks the start's error
         logger.debug("chat runtime sharing: close to joins failed", exc_info=True)

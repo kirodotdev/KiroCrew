@@ -1,0 +1,239 @@
+"""A session start that timed out on a shared engine closes that engine to joins.
+
+A SIGSTOPped shared engine with 8 tenants mid-turn: the timed-out session's resume
+took it back. A 10th session's
+``session/new`` timed out after 90 s; its cleanup released one lease of ten, sent
+no signal, and left the engine open, so the session's resume took the same engine
+back by its sticky placement and timed out again. Each test names the change that
+turns it red:
+
+* the resumed session and any other start found another engine, the tenant keeps
+  its lease and nothing is killed -- drop the ``timed_out`` arm of
+  ``chat_share._close_poisoned``;
+* a founder's timeout with co-tenants closes the engine too, they keep their leases
+  and nothing is killed -- put back ``if not joined:`` in ``_close_poisoned``;
+* a sole holder's timeout still kills its engine (the last-lease path);
+* a failure that is not a timed-out start leaves the engine open, as before;
+* the close line names its cause: ``a start timed out`` or ``<server> failed MCP init``;
+* the start path's log line says what it did: ``leaving the shared runtime`` for a
+  shared start, ``killing the runtime`` (main's words) for an unshared one.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from chat_runtime_sharing_helpers import confirming, make_placement
+from test_chat_runtime_sharing import spawner
+from test_chat_runtime_sharing_cleanup import _PlacedRuntime, fresh_table_fixture  # noqa: F401
+from test_failed_start_keeps_runtime import _kiro_provider, _runtime
+
+from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeError
+from kiro_crew.acp.runtime_session_create import AcpSessionStartTimeout
+from kiro_crew.acp.session_handle_runtime_contract import AcpFrameTooLarge
+from kiro_crew.acp_backends import ACP_BACKEND_KAS
+from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, runtime_fabric_on
+
+_OK = ("gen-1", "acct-A", "auto", False, True)
+_FOUNDER = "dashboard:chat-1-1790000000"
+_JOINER = "dashboard:chat-2-1790000000"
+_OTHER = "dashboard:chat-3-1790000000"
+
+
+def _new_timeout() -> AcpSessionStartTimeout:
+    return AcpSessionStartTimeout("Request session/new timed out after 90s", collector=None)
+
+
+def _load_timeout() -> AcpRequestTimeout:
+    # The replacement ``_session_start_stalled`` raises for a session/load.
+    exc = AcpRequestTimeout("Request session/load timed out after 90s (no MCP reports)")
+    exc.session_start_failed = True
+    return exc
+
+
+def _placement(session_key: str):
+    p = make_placement(session_key=session_key)
+    p._read_confirmation = confirming(_OK)
+    return p
+
+
+@pytest.fixture(params=["0", "1"], ids=["fabric-off", "fabric-on"])
+def fabric(request, monkeypatch):
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, request.param)
+    assert runtime_fabric_on() is (request.param == "1")
+    return request.param == "1"
+
+
+@pytest.mark.parametrize("failure", [_new_timeout, _load_timeout], ids=["new", "load"])
+def test_a_timed_out_join_closes_the_engine_and_the_resume_founds_another(
+    fresh_table, fabric, failure
+):
+    stopped = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
+    fresh = _PlacedRuntime(pid=7586, backend=ACP_BACKEND_KAS)
+    spawn = spawner(stopped, fresh)
+
+    async def scenario():
+        founder, joiner = _placement(_FOUNDER), _placement(_JOINER)
+        await founder.place(spawn)
+        assert await joiner.place(spawn) is stopped and joiner.joined
+        await joiner.abandon(stopped, "sess-joiner", failure())
+        resumed = _placement(_JOINER)
+        other = _placement(_OTHER)
+        return await resumed.place(spawn), await other.place(spawn)
+
+    resumed_on, other_on = asyncio.run(scenario())
+    assert resumed_on is fresh, "the timed-out session was seated on the engine again"
+    assert other_on is fresh, "another start was seated on the closed engine"
+    assert stopped.kills == [] and stopped.evicted == ["sess-joiner"]
+    assert fresh_table.leases_on_runtime(stopped) == 1, "the tenant lost its lease"
+
+
+def test_a_second_joiner_timing_out_on_the_closed_engine_kills_nothing(fresh_table, fabric):
+    rt = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
+    spawn = spawner(rt)
+
+    async def scenario():
+        founder, first, second = _placement(_FOUNDER), _placement(_JOINER), _placement(_OTHER)
+        for p in (founder, first, second):
+            await p.place(spawn)
+        await first.abandon(rt, "sess-1", _new_timeout())
+        await second.abandon(rt, "sess-2", _new_timeout())
+
+    asyncio.run(scenario())
+    assert rt.kills == []
+    assert fresh_table.leases_on_runtime(rt) == 1
+
+
+def test_a_timed_out_sole_holder_still_kills_its_engine(fresh_table, fabric):
+    rt = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
+
+    async def scenario():
+        only = _placement(_FOUNDER)
+        await only.place(spawner(rt))
+        await only.abandon(rt, None, _new_timeout())
+
+    asyncio.run(scenario())
+    assert rt.kills == ["failed session setup cleanup (last holder)"]
+
+
+def test_a_founders_timeout_with_cotenants_closes_the_engine_and_kills_nothing(fresh_table, fabric):
+    rt = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
+    fresh = _PlacedRuntime(pid=7586, backend=ACP_BACKEND_KAS)
+    spawn = spawner(rt, fresh)
+
+    async def scenario():
+        founder, first, second = _placement(_FOUNDER), _placement(_JOINER), _placement(_OTHER)
+        for p in (founder, first, second):
+            assert await p.place(spawn) is rt
+        await founder.abandon(rt, "sess-founder", _new_timeout())
+        return await _placement("dashboard:chat-4-1790000000").place(spawn)
+
+    assert asyncio.run(scenario()) is fresh, "the next start was seated on the closed engine"
+    assert rt.kills == []
+    assert fresh_table.leases_on_runtime(rt) == 2, "a co-tenant lost its lease"
+
+
+_MCP_FAILURE = "KAS managed MCP initialization failed: kirocrew-core: failed (401 Unauthorized)"
+
+
+@pytest.mark.parametrize(
+    "failure,words",
+    [
+        (_new_timeout, "after a start timed out"),
+        (lambda: AcpRuntimeError(_MCP_FAILURE), "after kirocrew-core failed MCP init"),
+    ],
+    ids=["timeout", "mcp-init"],
+)
+def test_the_close_line_names_its_cause(fresh_table, fabric, failure, words, monkeypatch, caplog):
+    import kiro_crew.providers.chat_share as share_mod
+
+    monkeypatch.setattr(share_mod, "_FRESH_MCP_FAILURES", {})
+    rt = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
+    spawn = spawner(rt)
+
+    async def scenario():
+        founder, joiner = _placement(_FOUNDER), _placement(_JOINER)
+        await founder.place(spawn)
+        await joiner.place(spawn)
+        await joiner.abandon(rt, "sess-joiner", failure())
+
+    with caplog.at_level(logging.WARNING, logger=share_mod.__name__):
+        asyncio.run(scenario())
+    lines = [r.getMessage() for r in caplog.records if "to joins after" in r.getMessage()]
+    assert lines == [f"chat runtime sharing: closed PID 7011 to joins {words}"]
+
+
+def _frame_too_large() -> Exception:
+    exc = AcpFrameTooLarge("session/new reply dropped as oversize")
+    exc.session_start_failed = True
+    return exc
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        lambda: AcpRuntimeError("session/new timed out"),
+        lambda: AcpRequestTimeout("session/set_mode timed out"),
+        _frame_too_large,
+        lambda: None,
+    ],
+    ids=["text-only", "unmarked-timeout", "frame-too-large", "no-error"],
+)
+def test_a_failure_that_is_not_a_timed_out_start_leaves_the_engine_open(
+    fresh_table, fabric, failure
+):
+    rt = _PlacedRuntime(pid=7011, backend=ACP_BACKEND_KAS)
+    spawn = spawner(rt)
+
+    async def scenario():
+        founder, joiner = _placement(_FOUNDER), _placement(_JOINER)
+        await founder.place(spawn)
+        await joiner.place(spawn)
+        await joiner.abandon(rt, "sess-joiner", failure())
+        return await _placement(_JOINER).place(spawn)
+
+    assert asyncio.run(scenario()) is rt
+    assert rt.kills == []
+
+
+@pytest.mark.asyncio
+async def test_an_unshared_failed_start_keeps_mains_words(monkeypatch, caplog):
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    assert runtime_fabric_on() is False
+    provider = _kiro_provider()
+    rt = _runtime(AsyncMock())
+    with (
+        patch("kiro_crew.providers.acp.AcpRuntime", return_value=rt),
+        patch("kiro_crew.providers.acp.AcpSessionProvider"),
+        caplog.at_level(logging.WARNING, logger="kiro_crew.providers.acp"),
+    ):
+        with pytest.raises(TimeoutError):
+            await provider._start_kiro_runtime()
+    lines = [r.getMessage() for r in caplog.records if "session setup failed" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].endswith("; killing the runtime")
+    rt.kill.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_shared_failed_start_says_it_leaves_the_runtime(monkeypatch, caplog):
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "1")
+    assert runtime_fabric_on() is True
+    provider = _kiro_provider()
+    rt = _runtime(AsyncMock())
+    share = MagicMock(lease="lease-1", joined=True, leases_on_runtime=10)
+    share.place = AsyncMock(return_value=rt)
+    share.abandon = AsyncMock()
+    with (
+        patch("kiro_crew.providers.chat_share.resolve_chat_share", AsyncMock(return_value=share)),
+        patch("kiro_crew.providers.acp.AcpSessionProvider"),
+        caplog.at_level(logging.WARNING, logger="kiro_crew.providers.acp"),
+    ):
+        with pytest.raises(TimeoutError):
+            await provider._start_kiro_runtime()
+    lines = [r.getMessage() for r in caplog.records if "session setup failed" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].endswith("; leaving the shared runtime")
+    share.abandon.assert_awaited_once()
+    rt.kill.assert_not_awaited()
