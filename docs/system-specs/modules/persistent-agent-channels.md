@@ -40,7 +40,7 @@ ChannelAgent
   └── inbox: asyncio.Queue[ChannelMessage]
 ```
 
-`Channel.add_agent` makes the first member an orchestrator when the request supplies none and forces an orchestrator to listen to all messages; this guarantees that an unmentioned human request has a coordinator. `test/test_channel.py::TestChannelRouting::test_human_no_mention_reaches_orchestrator_only` pins the routing invariant.
+`Channel.add_agent` makes the first member an orchestrator when the request supplies none, forces an orchestrator to listen to all messages, and demotes the previous orchestrator when a new one is promoted; this guarantees that an unmentioned human request has exactly one coordinator. `test/test_channel.py::TestChannelRouting::test_human_no_mention_reaches_orchestrator_only` pins the routing invariant.
 
 `ChannelManager.create` and `Channel.add_agent` enforce configured channel and member capacities, and `test/test_channel.py::TestChannelManager::test_create_capacity` plus `TestChannel::test_add_agent_capacity` pin those boundaries. `agent.max_channels` defaults to 1 and is clamped to 1–5; `agent.max_channel_agents` defaults to 3 and is clamped to 1–10. Both update live and gate only new channels or members, so lowering a cap does not evict existing work. `api_channel_create` and `api_channel_add_agent` return HTTP 409 Conflict with a remediation message and the codes `channel_limit_reached` and `channel_agent_limit_reached`, because each cap clears only when the user closes a channel or dismisses an agent; `test/test_channel_capacity_status.py` pins both.
 

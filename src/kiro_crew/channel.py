@@ -445,10 +445,8 @@ class Channel:
             except ValueError:
                 listen_mode = ListenMode.MENTION
         # First agent is orchestrator by default
-        if not self.orchestrator_id and not is_orchestrator and len(self.members) == 0:
-            is_orchestrator = True
-        if is_orchestrator:
-            listen_mode = ListenMode.ALL
+        if is_orchestrator or (not self.orchestrator_id and not self.members):
+            is_orchestrator, listen_mode = True, ListenMode.ALL
         agent_id = uuid.uuid4().hex[:8]
         agent = ChannelAgent(
             id=agent_id,
@@ -462,6 +460,8 @@ class Channel:
         )
         self.members[agent_id] = agent
         if is_orchestrator:
+            for member in self.members.values():
+                member.is_orchestrator = member is agent
             self.orchestrator_id = agent_id
         self._broadcast(
             "channel_agent_joined",
