@@ -881,13 +881,20 @@ def _published_tab_names(state: "DashboardState") -> dict[str, str]:
     to between turns (``_displaying_slot``), so a lookup with no state in hand
     (:func:`subagent_event_slot`) names the tab they pick. Call under
     ``_PUBLISHED_SLOT_KEYS_LOCK``.
+
+    Only a string key is folded. A session map that answers with something else
+    can bind it as a slot's link; such a key is published as it always was, by
+    identity, and names no tab to prefer.
     """
     tabs: dict[str, str] = {}
     for name, slot in state._slots.items():
         key = effective_session_key(slot)
-        fold = cron_tab_name(key) if key.startswith("cron:") else key
-        if key not in tabs or name == _normalize_slot_key(fold):
+        if key not in tabs:
             tabs[key] = name
+        elif isinstance(key, str):
+            fold = cron_tab_name(key) if key.startswith("cron:") else key
+            if name == _normalize_slot_key(fold):
+                tabs[key] = name
     return tabs
 
 

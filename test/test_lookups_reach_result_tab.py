@@ -34,7 +34,11 @@ from test_session_notices_reach_named_tab import _FOLDED_TABS, _IDS, _RESULT_TAB
 
 from kiro_crew.dashboard import slot_retention
 from kiro_crew.dashboard import task_run_notices as origin
-from kiro_crew.dashboard.chat_utils import slot_history_key, subagent_event_slot
+from kiro_crew.dashboard.chat_utils import (
+    _sync_dashboard_slots,
+    slot_history_key,
+    subagent_event_slot,
+)
 from kiro_crew.dashboard.handlers.messaging import _publishing_session_meta
 from kiro_crew.dashboard.state_parts.slots_frame import (
     _published_queued_by_slot,
@@ -139,6 +143,24 @@ def test_a_tab_linked_after_it_opened_gets_the_frames_from_the_next_slot_sync(st
     state.get_or_create_slot("chat-2")
 
     assert subagent_event_slot(_CLOSED_CHAT) == "workflow-r1"
+
+
+class _NotAString:
+    """What a broken session map can answer for a channel stem: hashable, not a string."""
+
+
+def test_two_tabs_linked_to_one_key_that_is_not_a_string_are_published_unfolded(state):
+    # ``surface_channel_session`` binds what the session map answers, and a test
+    # double's map answers every stem with one object. The sync must publish it
+    # by identity, as it always did, and never fold it as a string.
+    key = _NotAString()
+    first = state.get_or_create_slot("chat-a")
+    second = state.get_or_create_slot("chat-b")
+    first.linked_session_key = second.linked_session_key = key
+
+    _sync_dashboard_slots(state)
+
+    assert dashboard_tab_name(key) == "chat-a"
 
 
 @pytest.mark.parametrize("key", _NO_TAB, ids=_NO_TAB_IDS)
