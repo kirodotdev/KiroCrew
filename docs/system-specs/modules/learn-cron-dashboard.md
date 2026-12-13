@@ -533,7 +533,13 @@ or a dead turn still being read). On a bound worker such a Stop is told at once,
 first press only, through the same `stopped` path: the turn's row is saved as told
 before the bell and the item is `blocked` with `needs_human`, so a restart pass before
 the resume skips it, and a
-person's later Resume of that turn (no new turn count) is not taken for the Stop. A
+person's later Resume of that turn (no new turn count) is not taken for the Stop.
+Known limit: a Stop after a death that was already told and filed (the item's summary is
+the auto-resume-off or give-up report) is told the same way, so it rings its own bell,
+a second one after the off report's (the give-up rang none), and files the item again as a
+person's Stop (`blocked`, `needs_human`). No turn starts. After a give-up report, a person's
+Resume that dies signed out with a Stop while that death is read starts nothing either when
+the sign-in is back. A
 worker that is not interrupted yet tells nothing there and keeps the mark, which the
 dispatch check (`_Recovery._claim`, the signed-out release's declined drain included)
 reads: a resume of the stopped turn starts nothing and tells the Stop instead, so every

@@ -186,3 +186,85 @@ def test_a_turn_a_person_resumed_after_a_stop_is_resumed_when_it_dies(
     assert w.dispatched == [w.worker.key]
     assert w.rung == ["chat_stopped_error"]  # the Stop's own tell, once
     assert sum(wr.work_vocab.RECOVERY_PERSON_STOPPED in f for f in w.filed) == 1
+
+
+async def _give_up_at_one_try(w, rec) -> None:
+    """The dead turn is resumed once, dies again, and the one try is spent: the
+    give-up report is the item's summary, and its bell was not rung."""
+    await rec.on_dead_turn(w.turn, "runtime_died", "", "chat_stopped_error")
+    if rec.task:
+        rec.task.cancel()
+    await _resume_now(rec, w.worker.key, "runtime_died")
+    await rec.on_dead_turn(w.turn, "runtime_died", "", "chat_stopped_error")
+    await _settled(rec)
+
+
+@pytest.mark.parametrize("told", ["auto_resume_off", "tries_given_up"])
+def test_a_stop_after_a_death_already_told_and_filed_is_told_again(
+    tmp_path, monkeypatch, told
+) -> None:
+    """The death was told and filed: auto-resume off, or the give-up report. A Stop
+    on the idle worker then rings its own bell and files the item as a person's
+    Stop. No turn starts."""
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+    w = _world(tmp_path, monkeypatch)
+    if told == "auto_resume_off":
+        monkeypatch.setattr(wr, "auto_resume_on", lambda: False)
+    else:
+        monkeypatch.setattr(wr, "max_tries", lambda: 1)
+
+    async def main() -> object:
+        rec = wr.recovery(w.state)
+        if told == "auto_resume_off":
+            await rec.on_dead_turn(w.turn, "runtime_died", "", "chat_stopped_error")
+            await _settled(rec)
+        else:
+            await _give_up_at_one_try(w, rec)
+        before = (wl.read_work_item(CONDUCTOR, w.item), list(w.rung), list(w.dispatched))
+        await stop_slot_turn(w.state, w.worker)
+        await _settled(rec)
+        if rec.task:
+            rec.task.cancel()
+        return before
+
+    item, rung, dispatched = asyncio.run(main())
+    got = wl.read_work_item(CONDUCTOR, w.item)
+    assert wr.work_vocab.is_death_report(item.summary) and item.reason is None
+    assert w.rung == rung + ["chat_stopped_error"]
+    assert w.dispatched == dispatched
+    assert (got.status, got.reason) == ("blocked", "needs_human")
+    assert got.summary.startswith(wr.work_vocab.RECOVERY_PERSON_STOPPED)
+
+
+def test_a_stop_while_a_signed_out_death_after_a_give_up_is_read_starts_nothing(
+    tmp_path, monkeypatch
+) -> None:
+    """After the give-up report, a person's Resume runs the turn and it dies signed
+    out. A Stop lands while that death is read, and the sign-in comes back: no turn
+    starts, and the item stays a person's Stop."""
+    from kiro_crew.dashboard.chat_handlers import stop_slot_turn
+
+    w = _world(tmp_path, monkeypatch)
+    monkeypatch.setattr(wr, "max_tries", lambda: 1)
+
+    async def main() -> list[str]:
+        rec = wr.recovery(w.state)
+        await _give_up_at_one_try(w, rec)
+        dispatched = list(w.dispatched)
+        await stop_slot_turn(w.state, w.worker)  # no wait: the death is not read yet
+        await _settled(rec)
+        await rec.on_dead_turn(w.turn, "signed_out", "", "chat_stopped_signed_out")
+        if rec.task:
+            rec.task.cancel()
+        await _settled(rec)
+        if w.worker.key in rec.signed_out:  # the sign-in is back: the poll sends it
+            rec.signed_out.discard(w.worker.key)
+            await rec._send_signed_out(w.worker.key)
+            await _settled(rec)
+        return dispatched
+
+    dispatched = asyncio.run(main())
+    got = wl.read_work_item(CONDUCTOR, w.item)
+    assert w.dispatched == dispatched
+    assert (got.status, got.reason) == ("blocked", "needs_human")
