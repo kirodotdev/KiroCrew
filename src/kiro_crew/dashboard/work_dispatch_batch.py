@@ -194,20 +194,25 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
     # Each field's cap is the one it meets later (an acceptance's is one crew-log line,
     # which that step counts in bytes; characters here bound the memory).
     from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
+    from kiro_crew.dashboard.handlers import work_ledger as routes
     from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
     from kiro_crew.validation_parts.input_bounds import MAX_LONG_STRING
-    from kiro_crew.work_ledger_records import MAX_TITLE_CHARS
 
-    caps = dict(title=MAX_TITLE_CHARS, acceptance=MAX_ENTRY_BYTES, seed=MAX_SEND_MESSAGE_CHARS)
+    caps = dict(
+        title=routes.work_ledger.MAX_TITLE_CHARS,
+        acceptance=MAX_ENTRY_BYTES,
+        seed=MAX_SEND_MESSAGE_CHARS,
+    )
     caps["session_title"] = MAX_LONG_STRING  # the create scrubs it, then cuts it to 200
-    shapes = {name: placeholder_counts(template[name]) for name in caps if name in template}
+    try:  # the template is every item's, so a template too deep to walk refuses the call
+        shapes = {name: placeholder_counts(template[name]) for name in caps if name in template}
+    except RecursionError:
+        raise BatchError("acceptance is nested too deeply") from None
 
     def _size(shape: Counter[str], values: dict[str, Any]) -> int:  # nothing is built
-        if any(name and name not in values for name in shape):
-            return 0
         return sum(c * len(str(values[n])) if n else c for n, c in shape.items())
 
-    # An item missing a value counts 0: render refuses it on its own, as it always has.
+    # An item missing a value counts 0: it is refused on its own, as it always has been.
     needed = {name for shape in shapes.values() for name in shape if name}
     plain = (
         {k: v for k, v in r.items() if isinstance(v, (str, int))}
@@ -224,6 +229,9 @@ def plan(body: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any] | st
             if not isinstance(raw, dict):
                 raise BatchError("an item must be an object of values")
             values = {str(k): _value(v) for k, v in raw.items()}
+            missing = next((n for s in shapes.values() for n in s if n and n not in values), "")
+            if missing:  # render's own error, before it builds the whole leaves ahead of it
+                raise BatchError(f"no value for {{{{{missing}}}}}")
             for name, shape in shapes.items():  # each field's size, before it is built
                 if _size(shape, values) > caps[name]:
                     raise BatchError(f"{name} would be over {caps[name]} characters")

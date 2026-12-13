@@ -15,7 +15,7 @@ from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
 from kiro_crew.validation_parts.input_bounds import MAX_LONG_STRING
-from kiro_crew.work_ledger_records import MAX_TITLE_CHARS
+from kiro_crew.work_ledger import MAX_TITLE_CHARS
 
 V = batch.MAX_VALUE_CHARS
 
@@ -149,3 +149,12 @@ def test_an_item_with_a_value_of_another_type_counts_nothing_toward_the_bound(mo
     _template, specs = batch.plan(_body(items, seed="{{s}}"))
     assert specs[0]["seed"] == "a" * 100
     assert specs[1] == "item 1: every per-item value must be a string or an integer"
+
+
+def test_a_missing_value_is_refused_before_any_leaf_is_built(monkeypatch):
+    """A large complete leaf ahead of one naming a missing value: the item is refused
+    with render's own text, and render is never reached."""
+    _never_built(monkeypatch)
+    acceptance = {"kind": "file", "a": "{{v}}" * 50, "z": "{{m}}"}
+    _template, specs = batch.plan(_body([{"v": "a" * V}], acceptance=acceptance))
+    assert specs == ["item 0: no value for {{m}}"]

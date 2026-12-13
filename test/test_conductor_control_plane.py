@@ -1320,3 +1320,29 @@ async def test_a_refused_result_is_fenced_by_the_bar_it_was_refused_on(tmp_path,
     doc = json.loads(await asyncio.to_thread(settle, CONDUCTOR_A))
     assert wl.read_work_item(CONDUCTOR_A, item_id).verdict is None
     assert [(f["id"], f["action"]) for f in doc["write_failed"]] == [(item_id, "verdict")]
+
+
+@pytest.mark.asyncio
+async def test_a_batch_whose_acceptance_is_too_deep_to_read_is_refused_whole():
+    """Two thousand levels parse, but no walk of the template reaches the bottom: the call
+    is refused as a whole, before any item or stored spec."""
+    status, _ = await _record(CONDUCTOR_A, {"action": "goal", "goal": "fleet", "round": 1})
+    assert status == 200
+    acceptance: Any = "{{n}}"
+    for _ in range(2000):
+        acceptance = {"k": acceptance}
+    body = {
+        "title": "t",
+        "acceptance": acceptance,
+        "agent": "a",
+        "seed": "s",
+        "items": [{"n": "1"}],
+    }
+    resp = await routes.api_work_dispatch_batch(
+        _req("POST", "/api/work-ledger/dispatch", body=body, sk=CONDUCTOR_A)
+    )
+    assert resp.status == 400
+    reply = json.loads(resp.text)
+    assert (reply["code"], reply["error"]) == ("invalid_value", "acceptance is nested too deeply")
+    assert wl.list_work_items(CONDUCTOR_A) == []
+    assert not list((wl.conductor_dir(CONDUCTOR_A) / batch.BATCH_DIR).glob("*.json"))

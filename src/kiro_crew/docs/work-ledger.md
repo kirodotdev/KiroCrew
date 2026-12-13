@@ -203,7 +203,9 @@ built: an item whose title would pass 200 characters, whose acceptance would pas
 65,536 (one crew-log line, which the create counts in bytes), whose seed would pass
 50,000 (what a send takes) or whose session title would pass 50,000 is refused on
 its own, and the rest go on. A call that would render more than 16,000,000
-characters over all its items is refused whole: split it into smaller calls. At
+characters over all its items is refused whole: split it into smaller calls. An
+item missing a value for a placeholder is refused on its own before any field is
+built, and an acceptance nested too deeply to read refuses the whole call. At
 that bound one call's measured peak is about 0.45 GB with characters outside the
 Basic Multilingual Plane, most of it the stored copy of the batch, whose JSON
 writes each such character as 12 bytes.
