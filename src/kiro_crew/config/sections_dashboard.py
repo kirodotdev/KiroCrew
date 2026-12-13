@@ -220,6 +220,7 @@ PREFERRED_LANGUAGES: dict[str, str] = {
     "ru": "Russian",
     "de": "German",
     "ja": "Japanese",
+    "tr": "Turkish",
     "ko": "Korean",
     "it": "Italian",
 }
