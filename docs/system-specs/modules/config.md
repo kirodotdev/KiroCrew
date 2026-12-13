@@ -3782,8 +3782,8 @@ the shared-spec primitive (`agent_parts/spec_files.py` `_atomic_json_write`) is 
 `SharedAgentHomeRefused` when the data home does not own the shared agents directory. The
 derived worker, conductor and service-agent specs and the read-only side spec all take
 that refusal, so the worker's stale mirror raises `DerivedSpecStale` rather than
-re-deriving, and the dashboard spec editor and the MCP toggle, remove, sync and apply
-handlers answer HTTP 409 `agent_home_not_owned` (listed in learn-cron-dashboard.md)
+re-deriving, and the dashboard spec editor and the MCP toggle, per-tool toggle, remove,
+sync and apply handlers answer HTTP 409 `agent_home_not_owned` (listed in learn-cron-dashboard.md)
 instead of recording a change the file never took. Every admitted or refused shared-home
 write is audited as the SEL `agent_home_write` operation, allowed or denied.
 The provider applier only schedules the switch: `reload_provider_factory` clears
