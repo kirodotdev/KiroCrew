@@ -702,10 +702,10 @@ def _placement_refuses(session_key: str, execution: Any, cfg: Any, backend: str)
     share: ``chat_sharing_ineligible_reason`` asked with this record's own inputs.
     Readiness is :func:`engine_shares_now`'s half. Blocking (reads the session's
     environment choice)."""
+    from kiro_crew.acp.chat_runtime_sharing_fabric import chat_sharing_ineligible_reason
     from kiro_crew.agent_sdk.chat_runtime_sharing import (
         chat_runtime_sharing_enabled,
         chat_runtime_sharing_harness_enabled,
-        chat_sharing_ineligible_reason,
     )
     from kiro_crew.coder.session_launch import SessionEnvironmentChoices
     from kiro_crew.session_environment import choices_path, session_environments_enabled
