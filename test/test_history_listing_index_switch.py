@@ -8,12 +8,11 @@ index warns each time it goes off.
 from __future__ import annotations
 
 import json
-import logging
 import os
 
 import pytest
 
-from kiro_crew import history_listing_memo
+from kiro_crew import history_listing_index, history_listing_memo
 from kiro_crew.history import ConversationLog
 from kiro_crew.history_listing_index import SessionListingIndex
 
@@ -61,12 +60,16 @@ def test_a_pass_keys_every_stem_and_off_rebuilds_the_maps(tmp_path, monkeypatch,
 
 
 @pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
-def test_off_the_index_warns_once_in_its_life(tmp_path, monkeypatch, caplog, fabric) -> None:
+def test_off_the_index_warns_once_in_its_life(tmp_path, monkeypatch, fabric) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     _, index = _indexed(tmp_path)
-    caplog.set_level(logging.WARNING, logger="kiro_crew.history_listing_index")
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        history_listing_index.logger, "warning", lambda msg, *args: warnings.append(msg % args)
+    )
     for _ in range(2):
         index._stop("over")
         index._over = False  # as a build that fit again leaves it
-    warnings = [r for r in caplog.records if "Session listing index off" in r.getMessage()]
-    assert len(warnings) == (2 if fabric == "1" else 1)
+    assert len([w for w in warnings if "Session listing index off" in w]) == (
+        2 if fabric == "1" else 1
+    )
