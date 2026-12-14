@@ -1438,6 +1438,36 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "code with no chance to inspect the script first."
         ),
     ),
+    # The PowerShell spellings of download-and-run: the rows above need the word
+    # sh or bash, and PowerShell runs fetched text through ``iex`` / ``Invoke-Expression``.
+    # The applied row needs ``iex`` to open a bracket, so a search or a help lookup
+    # that only names the cmdlets stays allowed.
+    DeniedCommandRule(
+        id="pipe-to-shell-powershell-download-iex",
+        pattern=(
+            "(?:\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\\b|"
+            "\\.downloadstring\\b).*\\|\\s*(?:iex|invoke-expression)\\b"
+        ),
+        category="pipe-to-shell",
+        description=(
+            "Blocks piping a PowerShell download (iwr, irm, Invoke-WebRequest, "
+            "Invoke-RestMethod, curl, wget or DownloadString) into iex or Invoke-Expression, "
+            "which executes arbitrary remote code with no chance to inspect the script first."
+        ),
+    ),
+    DeniedCommandRule(
+        id="pipe-to-shell-powershell-iex-download",
+        pattern=(
+            "\\b(?:iex|invoke-expression)(?:\\s+-c[a-z]*)?[\\s\"'$&{]*\\(.*"
+            "(?:\\.downloadstring\\b|\\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\\b)"
+        ),
+        category="pipe-to-shell",
+        description=(
+            "Blocks iex or Invoke-Expression applied to a download, such as "
+            "iex (New-Object Net.WebClient).DownloadString(...) or iex (irm ...), which "
+            "executes arbitrary remote code with no chance to inspect the script first."
+        ),
+    ),
     # The ``restart`` / ``update`` / ``cloud <lifecycle>`` /
     # ``gateway restart`` self-management commands have NO catalog row.  A regex row opening
     # with an unbounded any-run before the product name matches the name in a worktree path
