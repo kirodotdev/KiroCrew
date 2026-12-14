@@ -707,10 +707,11 @@ def _note_native_child(self: NativeChildIds, child_sid: object) -> bool:
 
 
 def _note_never_parks(handle: Any) -> None:
-    """Tell the agent budget *handle*'s turn cannot park (switch on only)."""
-    from kiro_crew.acp.turn_park import note_park_state  # noqa: PLC0415 -- on only
+    """With the switch on, tell the agent budget *handle*'s turn cannot park."""
+    if runtime_fabric_on():
+        from kiro_crew.acp.turn_park import note_park_state  # noqa: PLC0415 -- on only
 
-    note_park_state(handle, parkable=False)
+        note_park_state(handle, parkable=False)
 
 
 def _note_native_roster(self: AcpSessionHandle, subagents: object) -> None:
