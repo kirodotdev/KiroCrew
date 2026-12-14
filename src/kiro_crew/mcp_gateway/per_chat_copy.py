@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 MAX_LAUNCH_BYTES = 256 * 1024
 #: The most environment entries a launch may carry.
 MAX_ENV_ENTRIES = 2048
+#: The launch field with the digest of the engine's ``agent.env`` map, ``""`` for none.
+AGENT_ENV_FIELD = "agent_env"
 
 #: The wrap keyword arguments ``acp.launch.launch`` passes, and their kinds. A key
 #: outside this table refuses the launch: nothing reaches ``wrap_argv`` unchecked.
@@ -76,6 +78,8 @@ class PerChatLaunch:
     #: The ``KIROCREW_MCP_SESSION_SCOPE`` value the launcher would set for this chat
     #: (``kas_mcp_session_scope.session_scope``), computed by the gateway.
     session_scope: str = ""
+    #: The digest of the engine's ``agent.env`` map (:func:`launch_wire`).
+    agent_env_digest: str = ""
 
     def __repr__(self) -> str:
         return (
@@ -91,7 +95,9 @@ def launch_wire(record: Any, work_dir: str, scope_owner: str) -> dict[str, Any]:
     function, so the copy carries the name a launcher-started server carries.
     """
     from kiro_crew.agent_sdk.kas_mcp_sessions import session_scope
+    from kiro_crew.mcp_gateway.hashing import hash_effective_env
 
+    agent_env = getattr(record, "agent_env", None) or {}
     wrap = {
         k: (list(v) if isinstance(v, (tuple, list)) else v) for k, v in record.wrap_kwargs.items()
     }
@@ -106,6 +112,7 @@ def launch_wire(record: Any, work_dir: str, scope_owner: str) -> dict[str, Any]:
         "scope_owner": str(scope_owner),
         "slice": str(getattr(record, "scope_slice", "") or ""),
         "session_scope": session_scope(scope_owner),
+        AGENT_ENV_FIELD: hash_effective_env(agent_env) if agent_env else "",
     }
 
 
@@ -147,7 +154,7 @@ def parse_launch(raw: Any) -> Optional[PerChatLaunch]:
         return None
     if not raw["work_dir"] or not raw["scope_owner"]:
         return None
-    extras = [raw.get(k, "") for k in ("slice", "session_scope")]
+    extras = [raw.get(k, "") for k in ("slice", "session_scope", AGENT_ENV_FIELD)]
     if not all(isinstance(e, str) for e in extras):
         return None
     return PerChatLaunch(
@@ -161,6 +168,7 @@ def parse_launch(raw: Any) -> Optional[PerChatLaunch]:
         scope_owner=raw["scope_owner"],
         scope_slice=extras[0],
         session_scope=extras[1],
+        agent_env_digest=extras[2],
     )
 
 

@@ -18,7 +18,8 @@ from typing import Any, Iterator
 import pytest
 from test_per_chat_copy import _wire
 
-from kiro_crew.mcp_gateway import http_front, http_per_chat, per_chat_copy, per_chat_record
+from kiro_crew.acp import child_spawn_record
+from kiro_crew.mcp_gateway import hashing, http_front, http_per_chat, per_chat_copy, per_chat_record
 
 _REGISTER = {
     "type": "register",
@@ -37,6 +38,10 @@ _FOLDER_A = {"resources": [{"uri": "file:///work/a/notes.md", "name": "notes.md"
 @pytest.fixture
 def record_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setattr(per_chat_record, "record_dir", lambda: str(tmp_path))
+    # Held records are keyed by the directory, and a parametrized test's tmp_path can
+    # repeat: each test starts with none.
+    monkeypatch.setattr(per_chat_record, "_HELD", {})
+    monkeypatch.setattr(per_chat_record, "_SIZES", {})
     yield tmp_path
     for copy in list(http_per_chat._COPIES.values()):
         copy.close()
@@ -142,3 +147,95 @@ def test_no_two_inputs_give_one_record_key() -> None:
         "files", "id", "/w", "standard:True\0x"
     )
     assert key("a\0b", "c", "/w", "s") != key("a", "b\0c", "/w", "s")
+
+
+def _agent_env_chat(owner: str, agent_env: dict[str, str]) -> tuple[Any, list[str]]:
+    """A chat in ``/work/a`` whose engine applied *agent_env* (``agent.env``)."""
+    record = child_spawn_record.ChildSpawnRecord(
+        wrap_kwargs=_wire()["wrap"],
+        background_scope=True,
+        scoped=True,
+        rlimit_profile="session-host",
+        env={"PATH": "/usr/bin", **agent_env},
+        agent_env=agent_env,
+    )
+    launch = per_chat_copy.parse_launch(per_chat_copy.launch_wire(record, "/work/a", owner))
+    assert launch is not None
+    copy_key, record_key, _ = http_front._per_chat_keys("files", dict(_REGISTER), launch)
+    started: list[str] = []
+    return (
+        http_per_chat.copy_for(copy_key, "files", record_key, lambda: started.append(owner)),
+        started,
+    )
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ({"INDEX": "old"}, {"INDEX": "new"}),
+        ({"INDEX": "old"}, {"INDEX": "old", "EXTRA": "1"}),
+        ({"INDEX": "old", "EXTRA": "1"}, {"INDEX": "old"}),
+        ({"INDEX": "old"}, {}),
+    ],
+    ids=["changed", "added", "removed", "emptied"],
+)
+@pytest.mark.asyncio
+async def test_a_chat_whose_agent_environment_changed_is_not_answered_from_the_old_record(
+    record_dir: Path, before: dict[str, str], after: dict[str, str]
+) -> None:
+    """``agent.env`` reaches the copy through the engine's environment, so a list made
+    under one never answers a chat whose copy would start under another: its own copy
+    answers it (``answer_from_record`` is ``None``)."""
+    first, _ = _agent_env_chat("dashboard:chat-a", before)
+    per_chat_record.note_list(first.record_key, "resources/list", {}, _FOLDER_A)
+    copy, started = _agent_env_chat("dashboard:chat-b", after)
+    assert await copy.answer_from_record(dict(_LIST)) is None
+    assert started == []
+
+
+@pytest.mark.parametrize("agent_env", [{}, {"INDEX": "same"}], ids=["none", "unchanged"])
+@pytest.mark.asyncio
+async def test_a_chat_with_the_same_agent_environment_is_answered_with_no_copy_started(
+    record_dir: Path, agent_env: dict[str, str]
+) -> None:
+    first, _ = _agent_env_chat("dashboard:chat-a", agent_env)
+    per_chat_record.note_list(first.record_key, "resources/list", {}, _FOLDER_A)
+    copy, started = _agent_env_chat("dashboard:chat-b", agent_env)
+    answer = await copy.answer_from_record(dict(_LIST))
+    assert answer is not None and answer["result"] == _FOLDER_A
+    assert started == []
+
+
+def test_the_launch_carries_the_agent_environment_as_a_digest_only() -> None:
+    record = child_spawn_record.ChildSpawnRecord(
+        wrap_kwargs=_wire()["wrap"],
+        background_scope=True,
+        scoped=True,
+        rlimit_profile="session-host",
+        env={},
+        agent_env={"INDEX": "value-1"},
+    )
+    wire = per_chat_copy.launch_wire(record, "/work/a", "dashboard:chat-a")
+    digest = wire[per_chat_copy.AGENT_ENV_FIELD]
+    assert digest == hashing.hash_effective_env({"INDEX": "value-1"})
+    assert "INDEX" not in digest and "value-1" not in digest
+    no_agent_env = dict(record.__dict__, agent_env={})
+    assert (
+        per_chat_copy.launch_wire(
+            child_spawn_record.ChildSpawnRecord(**no_agent_env), "/work/a", "dashboard:chat-a"
+        )[per_chat_copy.AGENT_ENV_FIELD]
+        == ""
+    )
+
+
+def test_a_grant_without_the_field_reads_as_no_agent_environment_and_keeps_its_key() -> None:
+    """A daemon and a gateway one release apart: no field, no failure, today's key."""
+    raw = _wire(work_dir="/work/a")
+    raw.pop(per_chat_copy.AGENT_ENV_FIELD, None)
+    launch = per_chat_copy.parse_launch(raw)
+    assert launch is not None and launch.agent_env_digest == ""
+    _copy, record_key, _ = http_front._per_chat_keys("files", dict(_REGISTER), launch)
+    from kiro_crew.mcp_gateway import hazards
+
+    identity = hazards.launch_identity("c" * 64, "e" * 64, "b")
+    assert record_key == per_chat_record.record_key("files", identity, "/work/a", "standard:True")

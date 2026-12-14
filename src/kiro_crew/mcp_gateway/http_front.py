@@ -632,7 +632,7 @@ def _per_chat_keys(name: str, register: dict[str, Any], launch: Any) -> tuple[st
         ),
         per_chat_record.record_key(
             name,
-            identity,
+            f"{identity}:{launch.agent_env_digest}" if launch.agent_env_digest else identity,
             launch.work_dir,
             f"{launch.wrap_kwargs['mode']}:{launch.wrapped_by_crew}",
         ),
