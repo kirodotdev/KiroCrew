@@ -12652,6 +12652,8 @@
       "filter_chip_resume_hint": "sürdür",
       "filter_crew": "Conductor mode",
       "filter_crew_description": "Yalnızca Conductor mode sohbetlerini göster",
+      "filter_cron": "Zamanlanmış görevler",
+      "filter_cron_description": "Yalnızca zamanlanmış görev sohbetlerini göster",
       "filter_crew_hint": "Bir Conductor mode sohbetinin ekip üyeleri burada listelenmez; sohbetin kendisi listelenir.",
       "filter_hide_named": "{{filter}} ile eşleşen oturumları gizle",
       "filter_manage_tags": "Etiketleri filtrele ve yönet",
