@@ -22,7 +22,7 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures regist
 )
 
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.handlers import work_ledger_conductor as conductor_routes
+from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as batch_fabric
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 #: Main's answer to a ``close`` carrying ``close_worker``.
@@ -54,7 +54,7 @@ async def test_a_close_with_close_worker_is_refused_off_and_closes_nothing(fabri
     )
     assert status == 200
     closed = AsyncMock(side_effect=lambda state, key, item_id, resp: resp)
-    monkeypatch.setattr(conductor_routes, "_close_worker_chat", closed)
+    monkeypatch.setattr(batch_fabric, "_close_worker_chat", closed)
     body = {
         "action": "close",
         "item_id": item,

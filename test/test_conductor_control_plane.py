@@ -29,6 +29,7 @@ from kiro_crew import ledger_wake, mcp_work, mcp_work_eval, work_board_summary
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as batch_fabric
 from kiro_crew.testing.wait import default_timeout
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
@@ -868,7 +869,7 @@ async def test_a_conductor_at_its_own_seat_cap_does_not_hold_the_start_lane(monk
     )
     reached: list[str] = []
     monkeypatch.setattr(
-        routes, "batch_item_unstarted", lambda key, item_id: reached.append(key) and False
+        batch_fabric, "batch_item_unstarted", lambda key, item_id: reached.append(key) and False
     )
 
     def _start(key: str) -> "asyncio.Task[None]":
@@ -953,8 +954,8 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
     monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(routes, "batch_item_unstarted", lambda key, item_id: True)
-    monkeypatch.setattr(routes, "batch_note_start", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
     def _start(item_id: str) -> "asyncio.Future[None]":
         return asyncio.ensure_future(
@@ -1020,8 +1021,8 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
     monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(routes, "batch_item_unstarted", lambda key, item_id: True)
-    monkeypatch.setattr(routes, "batch_note_start", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
     await finished(
         batch.start_items(
             object(),

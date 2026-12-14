@@ -681,16 +681,17 @@ def _dispatch_route(body: dict) -> Any:
 
 
 def test_off_the_batch_route_is_not_found_and_creates_nothing(monkeypatch):
+    from aiohttp import web
+
     from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
 
     async def never(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("the batch route read its caller with the runtime fabric off")
 
     monkeypatch.setattr(ledger_routes, "_caller_key", never)
-    response = _dispatch_route({"items": [{"name": "a"}], "title": "t"})
-    body = json.loads(response.text)
-    assert (response.status, body["code"]) == (404, "not_found")
-    assert "Runtime Fabric feature preview, which is off" in body["error"]
+    # Main has no such route: off the handler answers as a path the router does not hold.
+    with pytest.raises(web.HTTPNotFound):
+        _dispatch_route({"items": [{"name": "a"}], "title": "t"})
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")

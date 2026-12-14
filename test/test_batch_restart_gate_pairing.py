@@ -36,6 +36,7 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.dashboard.handlers import work_ledger_conductor_fabric as batch_fabric
 from kiro_crew.dashboard.session_control_parts import code_channel_exemption as cce
 from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.slack import handler as slack_handler
@@ -84,7 +85,7 @@ def started(monkeypatch) -> list[str]:
     async def passes(state, slot, sk, *, answers=None) -> str:
         return ""
 
-    monkeypatch.setattr(routes, "retry_unbound_as", record)
+    monkeypatch.setattr(batch_fabric, "retry_unbound_as", record)
     monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
     # The tool gate's own pairing is test_batch_restart_tool_gate.py.
     monkeypatch.setattr(batch, "_tool_gate_refusal", passes)
