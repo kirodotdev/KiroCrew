@@ -1252,9 +1252,14 @@ async def create_session(
     # a slot whose birth write fails is never broadcast at all. Same pattern the
     # move path uses ("file the slot before the coalesced broadcast").
     with state.suspend_slots_push():
-        slot = state.get_or_create_slot(
-            None, agent=agent_name, workspace=workspace, origin=child_origin, crew_log_fresh=True
-        )
+        create_slot = state.get_or_create_slot
+        if runtime_fabric_on():
+            from kiro_crew.dashboard.state_parts.slot_directory_fabric import (  # noqa: PLC0415 -- on only
+                fresh_creator,
+            )
+
+            create_slot = fresh_creator(state)
+        slot = create_slot(None, agent=agent_name, workspace=workspace, origin=child_origin)
         # Attribute the slot to the caller that asked for it, which is what makes the
         # per-creator ceiling above countable. Written here, inside the synchronous
         # window that follows the mint, so no suspension point separates the cap test

@@ -24,6 +24,7 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_runner import _slot_predecessor_store
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.state import _ChatSlot
+from kiro_crew.dashboard.state_parts import slot_directory_fabric
 
 #: The fresh-slot mark is the runtime fabric's: it runs only with the switch on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -102,10 +103,11 @@ async def test_a_second_claim_after_an_open_answers_from_the_slot_s_own_record(
 def test_only_a_minted_key_is_marked(tmp_path):
     state = _make_state(tmp_path)
 
-    minted = state.get_or_create_slot(None, crew_log_fresh=True)
+    fresh = slot_directory_fabric.fresh_creator(state)
+    minted = fresh(None)
     unflagged = state.get_or_create_slot(None)
     # Revive, restore and channel-born slots pass the key they were given.
-    given = state.get_or_create_slot("chat-7-1700000000", crew_log_fresh=True)
+    given = fresh("chat-7-1700000000")
 
     assert (minted._crew_log_fresh, unflagged._crew_log_fresh, given._crew_log_fresh) == (
         True,

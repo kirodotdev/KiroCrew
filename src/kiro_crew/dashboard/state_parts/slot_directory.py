@@ -836,11 +836,6 @@ def get_or_create_slot(
     # delays the survey (lost signal); defaulting to count would let
     # unattended agent activity satisfy the gate (corrupted signal).
     count_user_session: bool = False,
-    # A minted key only: the slot's first predecessor read answers from the
-    # store's empty answer instead of listing it (``_crew_log_fresh``). Only the
-    # new-chat and session-create paths pass True; a path that copies or reuses
-    # history (fork, import, restore) reads the store as before.
-    crew_log_fresh: bool = False,
 ) -> _ChatSlot:
     """Return existing slot or create a new one.
 
@@ -908,7 +903,16 @@ def get_or_create_slot(
         pretty_title, _ = redact_credentials(pretty_title)
         slot.title = pretty_title
     slot._tab_id = uuid.uuid4().hex[:12]
-    slot._crew_log_fresh = minted_new and crew_log_fresh
+    if runtime_fabric_on():
+        # A minted key only: the slot's first predecessor read answers from the
+        # store's empty answer instead of listing it (``_crew_log_fresh``). Only the
+        # new-chat and session-create paths ask (``slot_directory_fabric.fresh_creator``);
+        # a path that copies or reuses history (fork, import, restore) reads the store.
+        from kiro_crew.dashboard.state_parts.slot_directory_fabric import (  # noqa: PLC0415 -- on only
+            fresh_requested,
+        )
+
+        slot._crew_log_fresh = minted_new and fresh_requested()
     slot._on_message = self._broadcast_chat_message
     slot._on_row = self._record_member_row
     slot._on_card_event = self.notify_dashboard_card

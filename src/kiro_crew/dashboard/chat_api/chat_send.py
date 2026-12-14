@@ -492,8 +492,17 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 {"error": "this session is being deleted; try again", "code": "delete_in_flight"},
                 status=409,
             )
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    create_slot = state.get_or_create_slot
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.state_parts.slot_directory_fabric import (  # noqa: PLC0415 -- on only
+            fresh_creator,
+        )
+
+        create_slot = fresh_creator(state)
     try:
-        slot = state.get_or_create_slot(
+        slot = create_slot(
             slot_name,
             app=request.get("app", ""),
             origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
@@ -503,7 +512,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
             # slot an attested cron opens is not a person's and is not counted.
             count_user_session=_person_send,
-            crew_log_fresh=True,
         )
     except ValueError as exc:
         sel().log_api_access(

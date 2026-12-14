@@ -814,8 +814,17 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.transcript_binding import agent_holders, joined_agent_holder
 
         held = agent_holders(state)
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        create_slot = state.get_or_create_slot
+        if runtime_fabric_on():
+            from kiro_crew.dashboard.state_parts.slot_directory_fabric import (  # noqa: PLC0415 -- on only
+                fresh_creator,
+            )
+
+            create_slot = fresh_creator(state)
         try:
-            slot = state.get_or_create_slot(
+            slot = create_slot(
                 name,
                 agent=agent,
                 workspace=workspace,
@@ -830,7 +839,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 # A slot an attested cron opens is not a person's and is not
                 # counted.
                 count_user_session=not cron_creator,
-                crew_log_fresh=True,
             )
         except ValueError as exc:
             if request_app:
