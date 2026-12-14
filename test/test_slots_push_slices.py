@@ -624,6 +624,24 @@ async def test_a_redaction_change_during_the_pass_builds_every_row_again(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_no_redaction_stamp_before_or_after_the_pass_builds_each_row_once(
+    monkeypatch, built, clock
+):
+    from kiro_crew.dashboard import chat_utils_display
+
+    state = _state(monkeypatch, built, clock)
+    _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    _sliced(state)
+    built.clear()
+    monkeypatch.setattr(chat_utils_display, "display_redaction_stamp", lambda: None)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _settle(state)
+    assert built.count("chat-0") == 1 and len(built) == SLOTS
+
+
+@pytest.mark.asyncio
 async def test_a_slot_whose_construction_ends_mid_pass_is_in_that_pass_s_frame(
     monkeypatch, built, clock
 ):
