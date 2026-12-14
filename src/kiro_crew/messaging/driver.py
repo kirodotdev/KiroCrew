@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (
     EVENT_AGENT_SWITCHED,
     EVENT_COMPACTION_STATUS,
     EVENT_COMPLETE,
+    EVENT_MODEL_FALLBACK,
     EVENT_PERMISSION_REQUEST,
     EVENT_STEER_CONSUMED,
     EVENT_SUBAGENT_ACTIVITY,
@@ -80,6 +81,8 @@ from kiro_crew.messaging.renderer import (
     COMPACTION,
     DONE,
     PROMPT_CHOICE,
+    REFUSAL_HOP,
+    REFUSAL_KEPT,
     STEER_CONSUMED,
     TEXT_CHUNK,
     THINKING,
@@ -827,6 +830,9 @@ class TurnDriver:
         # How much raw text had been fed when ``segment_tail`` was taken: a
         # second call before any MORE text keeps the run the first one saw.
         tail_fed_at = 0
+        # ``RefusalHopText``'s state on ``accumulated``: where the text since the last call starts.
+        refused_start = 0
+        refusal_kept = ""
         pending_steer_events = 0
         unmatched_marker_events = 0
         # The last compaction status this turn was ``started``, and its notice
@@ -947,7 +953,9 @@ class TurnDriver:
             the rest comes, so the run is handed over whole. ``final`` closes a
             pending tail even when nothing is left.
             """
-            nonlocal accumulated, segment_tail, tail_released
+            nonlocal accumulated, segment_tail, tail_released, refused_start, refusal_kept
+            if refusal_kept and safe.strip():
+                refusal_kept = ""  # a model answered after the hop
             if segment_tail is not None and (safe or final):
                 if safe.startswith(segment_tail):
                     cut = len(segment_tail)
@@ -965,6 +973,7 @@ class TurnDriver:
                 safe = safe[cut:]
                 segment_tail, tail_released = None, ""
                 accumulated += head
+                refused_start = len(accumulated)
                 self.partial_text = accumulated
                 await self.renderer.dispatch(
                     OutputEvent(
@@ -1018,6 +1027,37 @@ class TurnDriver:
             if fed_raw:
                 await emit_text("\n")
                 await flush_redactor()
+
+        async def drain_filters() -> None:
+            """Release what the compaction, quoted-marker and steering filters hold, in order."""
+            pending = quoted_marker_filter.feed(compaction_filter.flush())
+            pending += quoted_marker_filter.flush()
+            if pending:
+                await dispatch_frames(steering_filter.feed(pending))
+            await dispatch_frames(steering_filter.flush())
+
+        async def take_back_refused() -> None:
+            """Cut the refused text since the last tool call, here and on the renderer.
+
+            What the filters and the redactor hold is released first, ended as at a
+            steer boundary, so none of the run comes out later in front of the answer.
+            """
+            nonlocal accumulated, refusal_kept
+            await drain_filters()
+            await settle_echo_hold()
+            if stream_redactor.held or segment_tail is not None:
+                await emit_text("\n")
+                await flush_redactor()
+            run = accumulated[refused_start:]
+            if not run.strip():
+                return
+            # Its leading whitespace (the tool-call break) stays.
+            cut = refused_start + len(run) - len(run.lstrip())
+            refused = accumulated[cut:]
+            refusal_kept = refused
+            accumulated = accumulated[:cut]
+            self.partial_text = accumulated
+            await self.renderer.dispatch(OutputEvent(kind=REFUSAL_HOP, text=refused))
 
         async def dispatch_frames(frames: list[tuple[str, str]]) -> None:
             nonlocal pending_steer_events, unmatched_marker_events
@@ -1199,6 +1239,8 @@ class TurnDriver:
                 if segment_tail is None and stream_redactor.held:
                     segment_tail = stream_redactor.held
                     tail_fed_at = len(fed_raw)
+                if segment_tail is None:
+                    refused_start = len(accumulated)
                 if refines_titles and event.tool_call_id:
                     card_titles[str(event.tool_call_id)] = (
                         _title,
@@ -1602,6 +1644,10 @@ class TurnDriver:
                     source="messaging",
                     resources=f"request_id={event.request_id} mode={self.approval_mode}",
                 )
+            elif kind == EVENT_MODEL_FALLBACK:
+                notice = event.model_fallback
+                if notice is not None and not notice.promoted and notice.cause == "refused":
+                    await take_back_refused()
             elif kind == EVENT_COMPACTION_STATUS:
                 # Before the dispatch, so a renderer that raises cannot lose it.
                 if event.text == "completed":
@@ -1636,13 +1682,15 @@ class TurnDriver:
                             "monitor turn completion callback failed",
                             exc_info=True,
                         )
-                pending = quoted_marker_filter.feed(compaction_filter.flush())
-                pending += quoted_marker_filter.flush()
-                if pending:
-                    await dispatch_frames(steering_filter.feed(pending))
-                await dispatch_frames(steering_filter.flush())
+                await drain_filters()
                 await settle_echo_hold()
                 await flush_redactor()
+                if refusal_kept and event.stop_reason == STOP_REASON_REFUSAL:
+                    # Nothing answered the hop: the refused text is the reply.
+                    accumulated += refusal_kept
+                    self.partial_text = accumulated
+                    await self.renderer.dispatch(OutputEvent(kind=REFUSAL_KEPT, text=refusal_kept))
+                    refusal_kept = ""
                 # After the flushes: ``accumulated`` is final only now, and the
                 # verdict must read the same text the renderer was handed. A
                 # turn that ended on a terminal directive AND closed cleanly
