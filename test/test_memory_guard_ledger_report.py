@@ -181,3 +181,18 @@ def test_a_rebound_worker_gets_no_report_about_its_earlier_item(
     assert wl.read_work_item(CONDUCTOR, item_id).status == "blocked"
     got = asyncio.run(record_guard_report(SimpleNamespace(), WORKER, SUMMARY, expect_item=item_id))
     assert got == item_id
+
+
+def test_the_guards_log_lines_keep_mains_prefix(
+    caplog: pytest.LogCaptureFixture, _recorded: Any
+) -> None:
+    """``memory guard:`` starts the route's log lines, as on main (B=41b3bb88f3c)."""
+    import logging
+
+    from kiro_crew.dashboard.memory_guard_report import record_guard_report
+
+    item_id = _bound_item_with_pointers()
+    wl.apply_worker_report(CONDUCTOR, item_id, status="done", summary="theirs", pr=123)
+    with caplog.at_level(logging.INFO, logger="kiro_crew.dashboard.memory_guard_report"):
+        assert asyncio.run(record_guard_report(SimpleNamespace(), WORKER, SUMMARY)) == ""
+    assert f"memory guard: item {item_id} holds a done or reasoned report" in caplog.messages
