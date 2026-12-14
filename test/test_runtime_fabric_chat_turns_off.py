@@ -1,0 +1,458 @@
+"""With the runtime fabric switch off, the chat-turn seams answer as main (41b3bb88f3c).
+
+Each test drives one seam off and asserts main's answer; every expected value was
+taken by running the same test against a ``git archive`` of 41b3bb88f3c. A seam whose
+on branch imports a fabric-only module gets a tripwire in that module's place, so a
+seam that took the fabric branch off is named even when the product swallows the
+error.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import importlib
+import logging
+import sys
+import tempfile
+import types
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from chat_test_helpers import _make_state
+from test_crew_log_previous_latch import _store as crew_store  # noqa: F401 -- fixture
+
+#: Main's answer to a Stop on a slot with no turn (run on 41b3bb88f3c).
+_MAIN_STOP_IDLE = {"ok": True, "info": "not running", "already_stopping": False}
+
+
+class _Tripwire(types.ModuleType):
+    """A fabric-only module stand-in: a public attribute read is recorded and raises."""
+
+    def __init__(self, name: str, trips: list[str], real: types.ModuleType | None) -> None:
+        super().__init__(name)
+        self._trips, self._real = trips, real
+
+    def __getattr__(self, attr: str):
+        if attr.startswith("_"):  # the suite's own resets read private names
+            return getattr(self._real, attr)
+        self._trips.append(f"{self.__name__}.{attr}")
+        raise AssertionError(f"switch off reached {self.__name__}.{attr}")
+
+
+@pytest.fixture
+def tripwire(monkeypatch):
+    """Put a tripwire in place of each named fabric-only module; returns the trips."""
+    trips: list[str] = []
+
+    def lay(*names: str) -> list[str]:
+        for name in names:
+            pkg_name, _, leaf = name.rpartition(".")
+            try:
+                real = importlib.import_module(name)  # main's archive has none
+            except ImportError:
+                real = None
+            wire = _Tripwire(name, trips, real)
+            monkeypatch.setitem(sys.modules, name, wire)
+            monkeypatch.setattr(importlib.import_module(pkg_name), leaf, wire, raising=False)
+        return trips
+
+    return lay
+
+
+# ── identity and the creator stamps (``shared_crew``) ──────────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform == "win32", reason="a unix socket")
+async def test_off_a_unix_socket_caller_is_unknown():
+    """Main's rule: a request over the unix socket names no person, token or not."""
+    from aiohttp import ClientSession, UnixConnector, web
+
+    from kiro_crew.shared_crew import identity
+
+    seen = []
+
+    @web.middleware
+    async def subject(request, handler):
+        request["user"] = "owner"  # the token middleware's subject
+        return await handler(request)
+
+    async def handler(request):
+        actor = await identity._derive_actor(request, trust=None, serve_peer=None, internal=False)
+        seen.append((actor.principal.kind.value, actor.principal.is_unknown))
+        return web.Response(text="ok")
+
+    app = web.Application(middlewares=[subject])
+    app.router.add_get("/", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    folder = tempfile.mkdtemp(prefix="rfoff", dir="/tmp")
+    path = str(Path(folder) / "s.sock")
+    try:
+        await web.UnixSite(runner, path).start()
+        async with ClientSession(connector=UnixConnector(path=path)) as client:
+            async with client.get("http://localhost/") as resp:
+                assert resp.status == 200
+    finally:
+        await runner.cleanup()
+        Path(path).unlink(missing_ok=True)
+        Path(folder).rmdir()
+    assert seen == [("unknown", True)]
+
+
+def _actor(login: str = "alice@example.test"):
+    from kiro_crew.shared_crew.contracts import (
+        ActorContext,
+        DisplaySnapshot,
+        Principal,
+        PrincipalKind,
+        Provenance,
+        Transport,
+        principal_id_for,
+    )
+
+    person = Principal(
+        id=principal_id_for("tailscale", "tailnet", login),
+        kind=PrincipalKind.HUMAN,
+        provider="tailscale",
+        issuer="tailnet",
+        subject=login,
+        provenance=Provenance.TAILSCALE_SERVE,
+        display=DisplaySnapshot(name=login.split("@")[0], login=login),
+    )
+    return ActorContext(principal=person, request_id="r", transport=Transport.HTTP)
+
+
+def test_off_stamp_creator_writes_only_the_attribution():
+    from kiro_crew.shared_crew import attribution
+
+    slot = SimpleNamespace(key="chat-a")
+    kept = attribution.stamp_creator(slot, _actor(), now=1.0)
+    assert sorted(vars(slot)) == ["_attribution", "key"]
+    assert kept.availability.value == "recorded"
+
+
+def test_off_the_live_creator_stamps_do_nothing():
+    """New names (main has neither): off they return at once and write nothing."""
+    from kiro_crew.shared_crew import attribution
+
+    parent = SimpleNamespace(key="chat-p")
+    attribution.stamp_creator(parent, _actor(), now=1.0)
+    parent._live_attribution = parent._attribution  # a live parent, as the fabric stamps it
+    child = SimpleNamespace(key="chat-c")
+    assert attribution.inherit_live_creator(child, parent) is None
+    assert vars(child) == {"key": "chat-c"}
+    before = dict(vars(parent))
+    assert attribution.restamp_live_creator(parent, _actor()) is False
+    assert vars(parent) == before
+
+
+# ── create rate (``dashboard/create_rate_limit.py``) ───────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_off_the_create_window_ignores_the_owners_setting(tripwire, monkeypatch):
+    """Main's window: a caller at the session_create budget is refused."""
+    from kiro_crew.dashboard import create_rate_limit as crl
+
+    trips = tripwire("kiro_crew.dashboard.create_rate_limit_fabric")
+    crl.reset_for_tests()
+    budget = crl._BUDGETS["session_create"]
+    for i in range(budget):
+        assert crl.allow_create("session_create", "k", now=100.0 + i * 0.001)
+    assert crl.has_create_budget("session_create", "k", now=101.0) is False
+    assert crl.allow_create("session_create", "k", now=101.0) is False
+    if hasattr(crl, "wait_for_create"):
+        assert await crl.wait_for_create("session_create", "k") is False
+    crl.reset_for_tests()
+    assert trips == []
+
+
+# ── Stop (``chat_api/turn_stop.py``) ────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_off_a_stop_with_no_turn_answers_main_and_drops_nothing(tmp_path, tripwire):
+    from kiro_crew.dashboard import chat_handlers
+
+    trips = tripwire("kiro_crew.dashboard.worker_recovery")
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("stop-idle")
+    slot._queue.append({"content": "a queued message", "id": "q1"})
+    with _quiet_sel(chat_handlers):
+        answer = await chat_handlers.stop_slot_turn(state, slot)
+    assert answer == _MAIN_STOP_IDLE
+    assert [e["id"] for e in slot._queue] == ["q1"]
+    assert trips == []
+
+
+class _quiet_sel:
+    def __init__(self, module) -> None:
+        self._module, self._old = module, None
+
+    def __enter__(self):
+        self._old = self._module.sel
+        self._module.sel = lambda: MagicMock()
+
+    def __exit__(self, *exc):
+        self._module.sel = self._old
+
+
+# ── queue drain, close, summary (fabric-only branches) ─────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_off_a_queued_message_drains_with_no_held_retry_check(
+    tmp_path, tripwire, monkeypatch
+):
+    """Main starts the queued turn; nothing asks whether a worker retry is held."""
+    from kiro_crew.dashboard import chat_runner
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    trips = tripwire("kiro_crew.dashboard.worker_recovery")
+    state = _make_state(tmp_path)
+    state.broadcast_ws = MagicMock()
+    slot = state.get_or_create_slot("drain-one")
+    slot._queue.append({"id": "q1", "content": "the next message"})
+    started: list[str] = []
+
+    async def run_chat(_state, _slot, msg, *args, **kwargs):
+        started.append(msg)
+
+    monkeypatch.setattr(chat_runner, "_run_chat", run_chat)
+    monkeypatch.setattr(chat_runner, "_gateway_shutdown_requested", lambda _s: False)
+    assert await chat_runner._start_next_queued_turn(state, slot) is True
+    if slot.task is not None:
+        await slot.task
+    assert started == ["the next message"] and slot._queue == []
+    assert trips == []
+
+
+@pytest.mark.asyncio
+async def test_off_a_close_runs_no_transient_resume(tmp_path, tripwire, monkeypatch):
+    from kiro_crew.dashboard import chat_handlers
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    trips = tripwire("kiro_crew.dashboard.transient_resume")
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("close-me")
+    with _quiet_sel(chat_handlers):
+        await chat_handlers._close_slot(state, slot, "close-me")
+    assert state.get_slot("close-me") is None
+    assert trips == []
+
+
+@pytest.mark.asyncio
+async def test_off_a_summary_reads_no_worker_state(tmp_path, tripwire, monkeypatch):
+    """Main summarises a slot its gates pass, opened by a person or not."""
+    from kiro_crew.dashboard import chat_summary
+
+    trips = tripwire("kiro_crew.dashboard.quiet_workers")
+    state = _make_state(tmp_path)
+    slot = state.get_or_create_slot("summary-me")
+    monkeypatch.setattr(chat_summary, "_should_summarize", lambda *_a, **_k: "")
+    monkeypatch.setattr(chat_summary, "_generate_locked", AsyncMock(return_value=True))
+    cfg = SimpleNamespace()
+    assert await chat_summary.generate_session_summary(state, slot, cfg=cfg) is True
+    assert trips == []
+
+
+# ── ask wait, queued send, embed priority ──────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_off_a_queued_send_writes_no_info_line(tmp_path, monkeypatch, caplog):
+    from aiohttp.test_utils import TestClient, TestServer
+    from chat_test_helpers import _make_app
+
+    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+    state = _make_state(tmp_path)
+    state.broadcast_ws = MagicMock()
+    slot = state.get_or_create_slot("queued-off")
+    slot.task = MagicMock(done=MagicMock(return_value=False))
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", MagicMock())
+    with caplog.at_level(logging.INFO, logger="kiro_crew.dashboard.chat_handlers"):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post("/api/chat", json={"slot": "queued-off", "message": "hi"})
+            receipt = await resp.json()
+    slot.task = None
+    assert receipt.get("queued") is True
+    assert not [r for r in caplog.records if "queued a send" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name", ["_prefetch_session_memory_off_loop", "_embed_startup_query_off_loop"]
+)
+async def test_off_the_early_embed_runs_at_mains_interactive_priority(name, tripwire, monkeypatch):
+    """Off, the embed's priority is main's ``PRIORITY_INTERACTIVE``; nothing reads the lane."""
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.embeddings import PRIORITY_INTERACTIVE, embedding_work
+
+    trips = tripwire("kiro_crew.cpu_lane")
+    seen = []
+
+    async def pool(func, *args, **kwargs):
+        seen.append(embedding_work.get().priority)
+
+    monkeypatch.setattr(chat_runner, "run_in_embed_pool", pool)
+    await getattr(chat_runner, name)(object(), "hello", workspace=None, memory_store=None)
+    assert seen == [PRIORITY_INTERACTIVE]
+    assert trips == []
+
+
+#: The fabric's turn_timing points (new names; main has none), each with call arguments.
+_TIMING_POINTS = [
+    ("own_first_ready", (None, 0.0)),
+    ("lap_start", ("prep",)),
+    ("lap", ("prep", "x")),
+    ("tool_event", (SimpleNamespace(kind="tool_call"),)),
+    ("note_attended", (True,)),
+    ("segment", ("x",)),
+    ("prep_window_open", ()),
+    ("prep_window_close", (object(),)),
+    ("note_runtime", (object(),)),
+    ("note_first_event", ()),
+    ("stage_open", ()),
+    ("stage_mark", ({}, "x")),
+    ("stage_emit", ({}, "stage", "chat-a")),
+    ("begin", ("chat-a", "dashboard")),
+    ("gate_acquired", ("cold-start", 5.0)),
+]
+
+
+@pytest.mark.parametrize("name, args", _TIMING_POINTS, ids=[p[0] for p in _TIMING_POINTS])
+def test_off_a_turn_timing_point_returns_at_once_and_adds_nothing(
+    name, args, tripwire, monkeypatch
+):
+    """Timing on, switch off: each point leaves main's record as main's calls make it."""
+    from kiro_crew import turn_timing
+
+    monkeypatch.setattr(turn_timing, "ENABLED", True)
+    trips = tripwire("kiro_crew.turn_timing_fabric", "kiro_crew.turn_timing_probe")
+    token = turn_timing._current.set(None)
+    try:  # the record never outlives this test, red or green
+        turn_timing.begin("chat-a", "dashboard", 0.0)
+        before = dict(turn_timing._current.get())
+        assert getattr(turn_timing, name)(*args) is None
+        if name not in _MAINS_OWN:  # main's own begin and gate_acquired write main's fields
+            assert turn_timing._current.get() == before
+        assert trips == []
+    finally:
+        turn_timing._current.reset(token)
+
+
+_MAINS_OWN = ("begin", "gate_acquired")
+
+
+# ── resume from History and the throttle retry ────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_off_a_history_resume_drops_no_grant(tmp_path, monkeypatch, tripwire):
+    """Main's resume: one hop of three reads, no work-grant check (main has no grants)."""
+    from chat_test_helpers import close_before_resume
+
+    from kiro_crew.dashboard.chat_handlers import close_slot, resume_slot_from_history
+    from kiro_crew.dashboard.chat_utils import slot_history_key
+    from kiro_crew.history import ConversationLog
+
+    monkeypatch.setattr("kiro_crew.autonudge._INSTANCE", None)
+    state = _make_state(tmp_path)
+    state.conversation_log = ConversationLog()
+    state.sessions.get_provider.return_value = None
+    state.sessions.remove = AsyncMock()
+    slot = state.get_or_create_slot("archived")
+    key = slot_history_key(slot)
+    slot.messages.extend(
+        [{"role": "user", "content": "m0"}, {"role": "assistant", "content": "m1"}]
+    )
+    slot._dirty = True
+    await close_slot(state, slot, slot.key)
+    await asyncio.to_thread(close_before_resume, state.conversation_log, key)
+    trips = tripwire(
+        "kiro_crew.dashboard.chat_resume_fabric", "kiro_crew.dashboard.handlers.work_grant_mcp"
+    )
+
+    outcome = await resume_slot_from_history(state, name=slot.key, history_key=key)
+
+    assert outcome.refusal is None and outcome.slot is not None
+    assert [m["content"] for m in outcome.slot.messages] == ["m0", "m1"]
+    assert trips == []
+
+
+def test_off_a_throttle_retry_sleeps_in_the_turn_and_reports_to_no_budget(monkeypatch, tripwire):
+    """Main's arm: one shared delay keyed on the slot, and no agent budget hears it."""
+    from kiro_crew.dashboard import chat_runner
+
+    trips = tripwire("kiro_crew.dashboard.chat_recovery_fabric")
+    calls: list[tuple] = []
+    slept: list[float] = []
+
+    def delay(exc, local, **kwargs):
+        calls.append(tuple(sorted(kwargs)))
+        return 0.25
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(chat_runner, "_shared_dependency_delay", delay)
+    monkeypatch.setattr(chat_runner, "_recovery_delay", sleep)
+    monkeypatch.setattr(chat_runner, "_should_suppress_requeue", lambda slot: True)
+    slot = SimpleNamespace(
+        key="chat-1-1",
+        _transient_5xx_retries=0,
+        _transient_ladder_started=0.0,
+        _turn_retries={},
+        purge_chunks=lambda: None,
+    )
+    turn = SimpleNamespace(
+        _is_synthetic=False,
+        _message_without_merge_cards="go",
+        _msg="go",
+        _prompt_depth=0,
+        client=None,
+        slot=slot,
+        session_key="dashboard:chat-1-1",
+        state=None,
+    )
+    asyncio.run(chat_runner._on_acp_transient_retry(turn, RuntimeError("429")))
+    # 41b3bb88f3c: one delay with main's keyword only; this suppressed requeue sleeps none.
+    assert calls == [("slot_key",)] and slept == []
+    assert trips == []
+
+
+# ── first claim of a fresh slot, and the ask wait ─────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_off_a_marked_fresh_slot_still_lists_the_store(crew_store, monkeypatch):  # noqa: F811
+    """Main lists the crew log store on a slot's first claim, whatever marks it carries."""
+    from test_crew_log_previous_latch import SLOT, _Sessions
+
+    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard.state import _ChatSlot
+
+    calls: list[str] = []
+    real = chat_runner.crew_log_emit.slot_previous_store
+
+    def listing(slot: str):
+        calls.append(slot)
+        return real(slot)
+
+    monkeypatch.setattr(chat_runner.crew_log_emit, "slot_previous_store", listing)
+    slot = _ChatSlot(SLOT)
+    # The mint mark and its answered latch, read only with the switch on (main's slot
+    # class has no such attributes, so on 41b3bb88f3c the slot simply carries none).
+    for attr, value in (
+        ("_crew_log_fresh", True),
+        ("_crew_log_fresh_answered", True),
+        ("_crew_log_previous_undecided", False),
+    ):
+        with contextlib.suppress(AttributeError):
+            setattr(slot, attr, value)
+    await chat_runner._slot_predecessor_store(_Sessions(""), slot, SLOT)
+    assert calls == [SLOT]

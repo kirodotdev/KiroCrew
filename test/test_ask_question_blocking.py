@@ -784,6 +784,26 @@ def test_wait_ignores_the_request_body(attested):
     assert _run(go()) == [attested.ASK_WAIT_SLICE_SECS] * 3
 
 
+def test_off_a_wait_with_peek_waits_mains_slice(attested):
+    """Switch off, main ignores the body: a ``peek`` wait still takes the fixed slice."""
+
+    async def go():
+        st = _HandlerState()
+        await QuestionCoordinator.open_agent_ask(st, "a1", "chat-1", SK, QUESTIONS)
+        seen: list[float] = []
+        orig = st.wait_agent_ask
+
+        async def spy(ask_id, session_key, slice_secs):
+            seen.append(slice_secs)
+            return await orig(ask_id, session_key, 0.01)
+
+        st.wait_agent_ask = spy
+        resp = await attested.api_agent_ask_wait(_request(st, {"peek": True}, ask_id="a1"))
+        return _json_body(resp), seen
+
+    assert _run(go()) == ((200, {"status": "pending"}), [attested.ASK_WAIT_SLICE_SECS])
+
+
 @pytest.mark.usefixtures("runtime_fabric_on")  # the peek body is the runtime fabric's
 def test_wait_with_peek_reads_the_card_without_waiting(attested):
     """A watched call told its card ended reads it at once (``/api/agent-ask/watch``)."""
