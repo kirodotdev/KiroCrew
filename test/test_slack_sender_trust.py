@@ -504,10 +504,28 @@ async def test_native_ladder_yolo_keeps_the_soft_confirm_hold_for_a_shared_user(
 
 @pytest.mark.asyncio
 async def test_native_ladder_asks_when_yolo_ends_during_the_awaited_gates(monkeypatch):
-    reads = iter([True, False])
+    reads = iter([True, False, False])
     client, prompt = await _native_call(monkeypatch, OWNER, Sessions(), yolo=lambda: next(reads))
     client.approve_tool.assert_not_awaited()
     prompt.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_native_ladder_soft_confirm_follows_yolo_after_the_held_rule_await(monkeypatch):
+    """A timed YOLO that ends while the held rules load still gets the soft-confirm hold."""
+    from kiro_crew import person_ask
+
+    seen: list[bool] = []
+
+    async def _held(event, *, soft_confirm):
+        seen.append(soft_confirm)
+        return []
+
+    monkeypatch.setattr(person_ask, "held_phrases", _held)
+    session_trust.add_trusted_session(KEY)
+    reads = iter([True, False, False])
+    await _native_call(monkeypatch, OWNER, Sessions(), yolo=lambda: next(reads))
+    assert seen == [True]
 
 
 @pytest.mark.asyncio

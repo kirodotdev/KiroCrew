@@ -211,7 +211,7 @@ async def _answer_permission_request(
         await asyncio.to_thread(
             mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
         )
-    ) + await person_ask.held_phrases(event, soft_confirm=not _yolo_now)
+    ) + await person_ask.held_phrases(event, soft_confirm=not (is_yolo_mode() and not _shared))
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
