@@ -30,7 +30,13 @@ from typing import TYPE_CHECKING, Any, AsyncGenerator, AsyncIterator, Collection
 
 from kiro_crew import mediated_request_capability
 from kiro_crew import sel as sel_module
-from kiro_crew.acp import batch_guard, launch_tuning, pi_steer_turn, transport_framing
+from kiro_crew.acp import (
+    batch_guard,
+    claude_queued_steer,
+    launch_tuning,
+    pi_steer_turn,
+    transport_framing,
+)
 from kiro_crew.acp.client_claude_session import (  # noqa: F401 -- CLAUDE_ACP_TESTED_VERSION
     CLAUDE_ACP_STEERING_MIN_VERSION,
     CLAUDE_ACP_TESTED_INSTALL,
@@ -114,12 +120,22 @@ class _ConcurrentSteerTurn:
     write; ``answers`` holds each answer read, with whether another loop's output
     came first; ``accepted`` is the ids whose ``steer()`` returned True. Once
     ``closed``, every id not in ``answers`` has been made an orphan.
+
+    A claude turn goes on past its own answer while a steer it queued is
+    unanswered (``acp.claude_queued_steer``): ``handed_off`` says it did,
+    ``reported`` is the ids already reported consumed, ``next_unreported`` says
+    a hand-off came and no cycle output has been read since, and ``end_reason``
+    is the stop reason of the last clean answer read.
     """
 
     steers: dict[int, str] = field(default_factory=dict)
     answers: dict[int, tuple[JsonRpcMessage, bool]] = field(default_factory=dict)
     accepted: set[int] = field(default_factory=set)
     closed: bool = False
+    handed_off: bool = False
+    reported: set[int] = field(default_factory=set)
+    next_unreported: bool = False
+    end_reason: str = ""
 
 
 # Named by the path callers import it from, as it was before the split.
@@ -674,7 +690,11 @@ async def steer(self: AcpClient, message: str, *, origin: str = STEER_ORIGIN_USE
 
     A backend in ``ACP_BACKENDS_STEER_CONCURRENT_PROMPT`` takes the steer as
     a second ``session/prompt`` instead (:meth:`_steer_via_concurrent_prompt`),
-    whose answer the turn's own read loop settles.
+    whose answer the turn's own read loop settles. So does claude when its
+    adapter advertises its prompt queue (:mod:`kiro_crew.acp.claude_queued_steer`):
+    Claude Code reads the steer at its next step, beside the next tool result,
+    without moving a running tool to the background, so no steer waits for a
+    tool call to close.
 
     A steer that went out gets a point span in the turn it went into
     (``tracing/steps.py``): its mode, never its text.
@@ -691,6 +711,14 @@ async def steer(self: AcpClient, message: str, *, origin: str = STEER_ORIGIN_USE
             batch_guard.note_prompt(getattr(self, "_batch_window", None), text)
     elif self._speaks_steering_request:
         sent = await self._steer_via_request(_CLIENT_STEERING_REQUEST_METHODS[self.backend], text)
+    elif claude_queued_steer.ready(self):
+        sent = await self._steer_via_concurrent_prompt(text)
+        logger.info(
+            "steer %s: turn %s, %d tool call(s) open",
+            "queued as a prompt" if sent else "not queued",
+            self._steering_turn_req,
+            len(self._active_tool_calls),
+        )
     elif self.backend in ACP_BACKENDS_STEERING_REQUEST:
         # A steer held behind an open tool call is not delivered yet: its span is
         # written where it is injected (``_send_steering_request``), not here.
@@ -1455,7 +1483,8 @@ async def _settle_concurrent_steers(
         return []
     consumed = []
     for rid, wrapped in turn.steers.items():
-        if rid in ran_alone or rid not in turn.accepted:
+        # A claude steer is reported where the turn read it, never twice.
+        if rid in ran_alone or rid not in turn.accepted or rid in turn.reported:
             continue
         answer, after_other_output = turn.answers[rid]
         result = answer.result if isinstance(answer.result, dict) else {}

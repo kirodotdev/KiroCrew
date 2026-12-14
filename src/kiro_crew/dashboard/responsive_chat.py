@@ -45,7 +45,9 @@ logger = logging.getLogger(__name__)
 CANCEL_ACK_SECONDS = 1.0
 CANCEL_CALL_SECONDS = 1.5
 # A steer the running turn has not consumed by then earns the exact-owner cancel.
-# Most tool calls finish well inside it, so their result is not thrown away.
+# Most tool calls finish well inside it, so their result is not thrown away. A
+# client whose steer reaches the model at its next step (``steer_reaches_next_step``)
+# is never cancelled for it.
 STEER_GRACE_SECONDS = 3.0
 # The grace timer's clock; tests replace it with a gate they release.
 _grace_sleep = asyncio.sleep
@@ -942,6 +944,11 @@ async def _grace(
     turn.grace = None
     turn.grace_steers.clear()
     if not waiting or turn.protected or turn.attempted:
+        return
+    if getattr(slot._acp_client, "steer_reaches_next_step", False) is True:
+        # The model reads the steer at its next step without the running tool
+        # being cut (a claude steer queued as a prompt), so a cancel would only
+        # throw the turn's work away.
         return
     # The unconsumed steer stays registered: the cancelled turn's teardown
     # requeues it once, as protected priority, onto its existing row.

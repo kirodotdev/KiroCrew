@@ -5337,7 +5337,11 @@ requeue, RPC unwind, hard stop) end or replace the owner, which the cancel
 rechecks. When the timer fires and any joined steer is still registered, it
 claims the turn's single cancel and runs the same exact-owner
 `cancel_owned_turn` below, with every recheck. A consumed steer, a changed owner,
-session or Stop generation, or a claimed cancel ends it with no cancel. The
+session or Stop generation, or a claimed cancel ends it with no cancel, and so
+does a client whose `steer_reaches_next_step` is True (a claude steer queued as a
+`session/prompt`, `acp/claude_queued_steer.py`): the model reads that steer at its
+next step without the running tool being cut, so a cancel would only throw the
+turn's work away. The
 unconsumed steer stays registered, so the cancelled turn's teardown requeues it
 once through `_requeue_unconsumed_steers` as protected priority on its existing
 row; a turn that ends during the grace requeues it the same way. The turn-end

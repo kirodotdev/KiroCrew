@@ -564,6 +564,7 @@ _CLAUDE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "release_settings_seed_claim": ("function", False, "b60c5fea256e", "client_seed_ownership"),
     "settings_withheld_cause": ("function", False, "bb418bb7ece8", "client_seed_ownership"),
     "settings_withheld_reason": ("function", False, "e5abe83e2f2f", "client_seed_ownership"),
+    "steer_reaches_next_step": ("property", False, "a6632a57e602", "client_claude"),
 }
 
 #: ``GooseAcpClient``'s own members: what only a goose session does, bound from the goose

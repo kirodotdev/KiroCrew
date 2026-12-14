@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import pinned_fs
+from kiro_crew.acp import claude_queued_steer as _claude_queued_steer
 from kiro_crew.acp import client_claude_mode as _client_claude_mode
 from kiro_crew.acp import client_claude_mode_seams as _client_claude_mode_seams
 from kiro_crew.acp import client_claude_seed as _client_claude_seed
@@ -300,6 +301,16 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         ``settingSources``, so the adapter's default user, project and local sources
         apply and Claude Code loads the project's ``CLAUDE.md`` files itself."""
         return getattr(self, "_claude_project_memory_loaded", False)
+
+    @property
+    def steer_reaches_next_step(self) -> bool:
+        """Whether a steer this session accepts reaches the model at its next step.
+
+        True when the steer goes out as a queued ``session/prompt``
+        (``acp.claude_queued_steer``): Claude Code reads it beside the next tool
+        result without cancelling the running tool, so a caller must not cancel
+        the turn to deliver it sooner (the Bot chat's steer grace)."""
+        return _claude_queued_steer.ready(self)
 
     @property
     def _permission_surface_governed(self) -> bool:
