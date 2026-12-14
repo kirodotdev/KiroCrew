@@ -19,7 +19,7 @@ from dashboard_source_link_unlink_helpers import PR_A, _identity_key, _request, 
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_source_link_unlink
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_push, slots_push_fabric
+from kiro_crew.dashboard.state_parts import slots_push_fabric
 
 SLOTS = 40
 

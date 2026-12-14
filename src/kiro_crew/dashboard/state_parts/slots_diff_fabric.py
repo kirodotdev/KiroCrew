@@ -90,16 +90,15 @@ def delta_messages(
     if isinstance(delta, str):
         return None, delta, (None, delta)
     changed, removed, moved, added = delta
-    adds_msg: str | None = _adds_frame_text(base.seq, seq, changed, removed, moved, added)
-    adds_reason = "no_base"
-    if len(adds_msg) > full_len * slots_diff._MAX_DIFF_SHARE:
-        adds_msg, adds_reason = None, "over_share"
+    limit = full_len * slots_diff._MAX_DIFF_SHARE
+    text = _adds_frame_text(base.seq, seq, changed, removed, moved, added)
+    adds: tuple[str | None, str] = (text, "no_base") if len(text) <= limit else (None, "over_share")
     if added:
-        return None, "rows_added_or_moved", (adds_msg, adds_reason)
-    diff_msg: str | None = _diff_frame_text(base.seq, seq, changed, removed, moved)
-    if len(diff_msg) > full_len * slots_diff._MAX_DIFF_SHARE:
-        return None, "over_share", (adds_msg, adds_reason)
-    return diff_msg, "no_base", (adds_msg, adds_reason)
+        return None, "rows_added_or_moved", adds
+    diff_msg = _diff_frame_text(base.seq, seq, changed, removed, moved)
+    if len(diff_msg) > limit:
+        return None, "over_share", adds
+    return diff_msg, "no_base", adds
 
 
 def pick_adds(
