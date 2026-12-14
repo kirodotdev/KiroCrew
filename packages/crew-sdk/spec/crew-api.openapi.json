@@ -4710,15 +4710,26 @@
       "OwnerApproval": {
         "properties": {
           "arguments": {
+            "description": "input: the tool call's input; length: the whole input's length; truncated: whether input is cut. While pending, input is the first 1,000,000 characters; once ended, the first 2,000. Proposed, not accepted.",
             "properties": {
               "input": {
-                "description": "The tool call's input as the approval card shows it, redacted and cut short.",
-                "maxLength": 2000,
+                "description": "The tool call's input as the approval card shows it, redacted. While the approval is pending, its first 1,000,000 characters (the whole input for every input shorter than that); once it has ended, its first 2,000 characters. Proposed, not accepted.",
                 "type": "string"
+              },
+              "length": {
+                "description": "The whole input's length in characters. Proposed, not accepted.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "truncated": {
+                "description": "Whether input is shorter than the whole input. A client shows a pending approval whose input is truncated as cut before it offers allow. Proposed, not accepted.",
+                "type": "boolean"
               }
             },
             "required": [
-              "input"
+              "input",
+              "length",
+              "truncated"
             ],
             "type": "object"
           },
