@@ -296,7 +296,7 @@ _STORE_SIGNATURES = {
     "_fts5_episodic_search": "(self, query: 'str', limit: 'int', tag_filter: 'list[str] | None' = None) -> 'list[dict]'",
     "_get_episodic": "(self, mem_id: 'str') -> 'dict | None'",
     "_get_episodic_batch": "(self, mem_ids: 'list[str]') -> 'dict[str, dict]'",
-    "_ineligible_ids": "(self, record_ids: 'list[str] | None' = None) -> 'set[str]'",
+    "_ineligible_ids": "(self, record_ids: 'list[str] | None' = None, written: 'dict[str, Any] | None' = None) -> 'set[str]'",
     "_infer_semantic_key": "(text: 'str') -> 'str | None'",
     "_init_database": "(self) -> 'None'",
     "_invalidate_episodic_scoring": "(self) -> 'None'",
