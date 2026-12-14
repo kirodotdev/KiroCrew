@@ -162,7 +162,8 @@ def _scan_cli_log(path: Path) -> tuple[int, int]:
     """Stream a kiro-cli event log and count (user_turns, images).
 
     User turns are lines with ``kind == "Prompt"``.
-    Images are content items with ``kind == "image"`` in any record.
+    Images are the image blocks in any record's ``data.content``, those a tool
+    returned included (see :func:`_content_images`).
     Records over ``_RECORD_CAP`` bytes are skipped (see
     :func:`kiro_crew.jsonl_util.bounded_records`).
     Never raises.
@@ -191,15 +192,41 @@ def _scan_cli_log(path: Path) -> tuple[int, int]:
                 # Count images in any record's content array
                 data = record.get("data")
                 if isinstance(data, dict):
-                    content = data.get("content")
-                    if isinstance(content, list):
-                        for item in content:
-                            if isinstance(item, dict) and item.get("kind") == "image":
-                                images += 1
+                    images += _content_images(data.get("content"))
     except OSError:
         logger.debug("digest: cannot read cli log %r", path)
 
     return turns, images
+
+
+def _content_images(content: object) -> int:
+    """The image blocks in one record's ``data.content``, those a tool returned included.
+
+    A ``ToolResults`` record puts a tool's blocks one level down, in a
+    ``toolResult`` block's own ``data.content`` (the shapes
+    :func:`kiro_crew.session_image_repair._iter_image_blocks` lists from its
+    survey of real logs). That one level is all this reads, where the repair walk
+    recurses per container: the log is agent-writable, and a line nested past
+    the recursion limit still parses. A ``Compaction`` snapshot is not read, since
+    it repeats images already counted.
+    """
+    if not isinstance(content, list):
+        return 0
+    images = 0
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("kind") == "image":
+            images += 1
+        elif block.get("kind") == "toolResult":
+            inner = block.get("data")
+            if isinstance(inner, dict) and isinstance(inner.get("content"), list):
+                images += sum(
+                    1
+                    for item in inner["content"]
+                    if isinstance(item, dict) and item.get("kind") == "image"
+                )
+    return images
 
 
 def _first_message_from_cli(path: Path) -> str:
