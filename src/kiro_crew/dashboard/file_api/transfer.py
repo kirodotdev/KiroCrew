@@ -8,6 +8,7 @@ import functools
 import json
 import mimetypes
 import os
+import stat as stat_mod
 import threading
 import urllib.parse
 from typing import TYPE_CHECKING, BinaryIO, Literal
@@ -113,9 +114,21 @@ async def api_file_watch(request: web.Request) -> web.StreamResponse:
     last_content = ""
 
     def _read_file(p: str, cap: int) -> str:
-        # Not the builtin open: on Windows that is the CRT open, which grants no
-        # delete sharing, so it fails while Word or Excel holds the file.
-        fd = platform_compat.open_file_for_shared_read(p)
+        # On POSIX, open with O_NONBLOCK so a watched path replaced by a FIFO
+        # cannot block a default-executor thread waiting for a writer, and
+        # verify the opened descriptor is a regular file before reading.
+        if platform_compat.IS_POSIX:
+            fd = os.open(p, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+            try:
+                if not stat_mod.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError(f"refusing to read non-regular file: {p}")
+            except BaseException:
+                os.close(fd)
+                raise
+        else:
+            # Not the builtin open: on Windows that is the CRT open, which grants no
+            # delete sharing, so it fails while Word or Excel holds the file.
+            fd = platform_compat.open_file_for_shared_read(p)
         with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as f:
             return f.read(cap)
 
