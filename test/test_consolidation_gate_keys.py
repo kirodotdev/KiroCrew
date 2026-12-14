@@ -7,6 +7,11 @@ fabric off, and treats it as the consolidation session with it on.
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
+
 import pytest
 
 from kiro_crew import consolidation_gate
@@ -70,3 +75,62 @@ def test_the_lane_keys_are_stateless_only_on(monkeypatch, fabric) -> None:
         else frozenset({"_consolidate"})
     )
     assert allocation == lifecycle == want
+
+
+# Each reader called once for a lane key in a fresh interpreter; prints its answer
+# and whether ``consolidation_gate`` got loaded.
+_READERS = {
+    "sel._infer_source": "from kiro_crew.sel import _infer_source as f; a = f(k)",
+    "link.telemetry_channel_of": "from kiro_crew.messaging.link import telemetry_channel_of as f; a = f(k)",
+    "governance_profiles.resolve_active_scope": (
+        "from kiro_crew.platform.governance_profiles import resolve_active_scope as f; "
+        "p = f(k); a = None if p is None else p.name"
+    ),
+}
+# B=41b3bb88f3c value: [_infer_source(k), telemetry_channel_of(k), resolve_active_scope(k)]
+# for k = "_consolidate-2", each in a fresh interpreter
+_MAIN_ANSWER = {
+    "sel._infer_source": "slack",
+    "link.telemetry_channel_of": "other",
+    "governance_profiles.resolve_active_scope": None,
+}
+
+
+def _fresh_reader(tmp_path, reader: str, fabric: str) -> dict:
+    code = (
+        "import json, sys\n"
+        "k = '_consolidate-2'\n"
+        f"{_READERS[reader]}\n"
+        "print(json.dumps({'answer': a, 'gate': 'kiro_crew.consolidation_gate' in sys.modules}))\n"
+    )
+    env = {**os.environ, "KIROCREW_HOME": str(tmp_path), "KIROCREW_RUNTIME_FABRIC": fabric}
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        timeout=120,
+        check=True,
+    )
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.parametrize("reader", sorted(_READERS))
+def test_off_a_lane_key_reader_does_not_load_the_gate(tmp_path, reader) -> None:
+    """Off, the switch is read before the gate is imported: main's answer, and
+    ``consolidation_gate`` stays unloaded, as on main."""
+    got = _fresh_reader(tmp_path, reader, "0")
+    assert got == {"answer": _MAIN_ANSWER[reader], "gate": False}
+
+
+_ON_ANSWER = {
+    "sel._infer_source": "background",
+    "link.telemetry_channel_of": "consolidation",
+    "governance_profiles.resolve_active_scope": "_deny_all:background",
+}
+
+
+@pytest.mark.parametrize("reader", sorted(_READERS))
+def test_on_a_lane_key_reader_answers_the_consolidation_session(tmp_path, reader) -> None:
+    got = _fresh_reader(tmp_path, reader, "1")
+    assert got == {"answer": _ON_ANSWER[reader], "gate": True}

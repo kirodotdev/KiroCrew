@@ -65,6 +65,7 @@ from kiro_crew import sel_trust_root as _sel_trust_root
 from kiro_crew.atomic_write import atomic_write  # noqa: F401
 from kiro_crew.config.paths import config_dir
 from kiro_crew.credential_patterns import AWS_KEY_ID_PREFIXES
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.sel_chain_lock import _on_event_loop
 from kiro_crew.sel_request_provenance import current_request_forwarded
@@ -1112,7 +1113,7 @@ def _infer_source(session_key: str) -> str:
         return "background"
     if session_key == "_consolidate":
         return "background"
-    if session_key.startswith("_consolidate-"):
+    if runtime_fabric_on() and session_key.startswith("_consolidate-"):
         # A consolidation lane past the first; only the runtime fabric runs them.
         from kiro_crew.consolidation_gate import keys
 

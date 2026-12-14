@@ -36,6 +36,7 @@ from typing import Any
 # (does this key SHAPE belong to a channel rather than a dashboard slot), so do not
 # assume the two have diverged, and do not assume they are kept in step either.
 from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES, SLACK_NAMESPACE
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -189,7 +190,7 @@ def telemetry_channel_of(key: str | None) -> str:
         return "unknown"
     if key in _TELEMETRY_EXACT_KEYS:
         return _TELEMETRY_EXACT_KEYS[key]
-    if key.startswith("_consolidate-"):
+    if runtime_fabric_on() and key.startswith("_consolidate-"):
         # A consolidation lane past the first; only the runtime fabric runs them.
         from kiro_crew.consolidation_gate import keys
 
