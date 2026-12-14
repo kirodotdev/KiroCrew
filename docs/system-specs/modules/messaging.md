@@ -5426,9 +5426,10 @@ space server-side). Outbound markdown is bounded in UTF-8 BYTES, not
 characters — Webex's limit is 7439 bytes. Every Webex leg — the renderer's own
 final answer, the mirror and the proactive sends — is chunked by the byte path of
 `chunk_for_transport`: the fence-safe `messaging.split.split_markdown_bytes`
-(the shared splitter against a character budget, shrunk until every chunk measures
-under Webex's byte cap, with the `chunk_utf8_bytes` primitive for a fragment
-admitting no clean cut), graded for credential seams. A code fence spanning a cut
+(the shared splitter against a character budget, shrunk a bounded number of times
+while a chunk measures over Webex's byte cap, then again on its own for any chunk
+still over, with the `chunk_utf8_bytes` primitive for a fragment admitting no clean
+cut), graded for credential seams. A code fence spanning a cut
 is sealed in one chunk and reopened in the next, and a line is cut only when it
 cannot fit a chunk at all. Each chunk is its own message, so the blank line a cut
 lands on is consumed rather than shipped as empty space; an oversized safe-raw grid
