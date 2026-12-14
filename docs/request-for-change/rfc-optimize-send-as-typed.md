@@ -1,6 +1,6 @@
 ---
 title: Optimize Before Sending — a send-as-typed chord, and text the optimizer must leave alone (suggested prompts, paste blocks, fenced code, block quotes)
-status: draft
+status: in-progress
 author: tmack8001
 created: 2026-11-25
 last-audited: 2026-11-25
@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Optimize Before Sending — a send-as-typed chord, and text the optimizer must leave alone (suggested prompts, paste blocks, fenced code, block quotes)
 
-Status: draft. Acceptance requested from a maintainer of the dashboard chat composer. This answers the request on [#39145](https://github.com/kirodotdev/KiroCrew/issues/39145#issuecomment-6985505981) to propose the design through the request-for-change process. Code references were read on main at `a2d7d28328`. This document changes no code.
+Status: in-progress. Acceptance requested from a maintainer of the dashboard chat composer. This answers the request on [#39145](https://github.com/kirodotdev/KiroCrew/issues/39145#issuecomment-6985505981) to propose the design through the request-for-change process. Code references were read on main at `a2d7d28328`. This document changes no code.
 
 ## Summary
 
