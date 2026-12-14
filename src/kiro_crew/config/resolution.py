@@ -536,6 +536,33 @@ def drop_extra_section_keys(document: dict, extra_keys: dict) -> None:
             node.pop(k, None)
 
 
+#: The runtime fabric's settings main's loader dropped from a stored file
+#: (``ResourceLimitsConfig.from_raw`` keeps only the keys it models), so main's
+#: ``to_dict()`` never held them. Main kept the others as keys it does not read.
+_FABRIC_KEYS_MAIN_DROPPED = frozenset({"resource_limits.background_cpu_weight"})
+
+
+def drop_unserved_fabric_keys(document: dict, *, main_kept: bool) -> None:
+    """Remove from *document* (a ``to_dict()`` copy a reader shows or checks) the
+    runtime fabric's settings :func:`schema.served` refuses: the ones main kept
+    when *main_kept*, else the ones main's loader dropped.
+
+    Off, a stored one is still in ``to_dict()`` (:func:`drop_fabric_fields` keeps
+    it, so a save does not lose it), yet it is a modelled field, so
+    :func:`drop_extra_section_keys` does not remove it. A reader that shows main's
+    view calls this after that drop: with both halves when main dropped the key
+    everywhere, with ``main_kept=False`` when main showed its unread keys.
+    """
+    from kiro_crew.config.schema import served
+
+    for section, name in _FABRIC_FIELDS:
+        path, block = f"{section}.{name}", document.get(section)
+        if (path in _FABRIC_KEYS_MAIN_DROPPED) == main_kept or not isinstance(block, dict):
+            continue
+        if not served(path):
+            block.pop(name, None)
+
+
 def _deep_merge(base: dict, overlay: dict) -> dict:
     """Recursively merge *overlay* into *base*, returning a new dict.
 

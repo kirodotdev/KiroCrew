@@ -81,12 +81,20 @@ async def test_off_session_extras_reads_no_worker_selection_and_takes_no_cpu_lan
     assert entry["tools"] == ["@kept", "@kirocrew-core", "@kirocrew-cron"]
 
 
-@pytest.mark.usefixtures("off", "fabric_helpers_refused")
-def test_off_the_projection_narrows_nothing_by_a_worker_selection(kas_layout):
+def _project_with_a_selection(kas_layout):
+    """The projected agent when its spec declares ``kept`` and the session's
+    selection keeps only ``kirocrew-cron``: with the switch "1" this drops ``@kept``."""
     from kiro_crew.acp.harness import kas_projection
     from kiro_crew.acp.harness.kas import KasHarness
 
-    _user, checkout = kas_layout
+    user, checkout = kas_layout
+    spec = {
+        "name": "mine",
+        "prompt": "p",
+        "tools": ["@kept"],
+        "mcpServers": {"kept": {"command": "kept-mcp"}},
+    }
+    (user / "mine.json").write_text(json.dumps(spec), encoding="utf-8")
     harness = KasHarness()
     request = kas_projection.ProjectionRequest(
         agent="mine",
@@ -103,14 +111,23 @@ def test_off_the_projection_narrows_nothing_by_a_worker_selection(kas_layout):
         remote_workspace=False,
         session_head_sent=bool(harness.session_head_sent),
         spawn_sandbox_mode=harness.spawn_sandbox_mode,
-        # A selection that would narrow the agent, were it read.
         mcp_scope=(["kirocrew-cron"], False),
         marks_pointers=False,
         required=None,
     )
     [entry] = kas_projection.project(request).custom_agents
-    # B=41b3bb88f3c value: the same agent's projected tools
-    assert entry["tools"] == ["@kept", "@kirocrew-core", "@kirocrew-cron"]
+    return entry["tools"]
+
+
+@pytest.mark.usefixtures("off", "fabric_helpers_refused")
+def test_off_the_projection_narrows_nothing_by_a_worker_selection(kas_layout):
+    # B=41b3bb88f3c value: session_extras of the same spec (main reads no selection)
+    assert _project_with_a_selection(kas_layout) == ["@kept", "@kirocrew-core", "@kirocrew-cron"]
+
+
+def test_on_the_same_selection_narrows_the_agent(kas_layout, monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    assert _project_with_a_selection(kas_layout) == ["@kirocrew-core", "@kirocrew-cron"]
 
 
 @pytest.mark.usefixtures("off", "fabric_helpers_refused")
@@ -177,3 +194,30 @@ def test_off_a_flip_of_the_stored_runtime_fabric_preview_counts_no_toggle(monkey
         apply(ConfigChange(old=cfg(old), new=cfg(new), changed=changed))
     # B=41b3bb88f3c value: the counts of the same three flips
     assert counted == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("off", "fabric_helpers_refused")
+async def test_off_the_build_reads_the_head_flag_where_main_did(kas_layout, monkeypatch):
+    from kiro_crew.acp.harness import kas as kas_mod
+    from kiro_crew.acp.harness.kas import KasHarness
+
+    _user, checkout = kas_layout
+    harness = KasHarness()
+    harness.session_head_sent = False
+    build = kas_mod.kas_agents_mod.build_kas_custom_agents
+
+    def build_then_flip(*a, **k):
+        # A loop write that lands while the build thread runs.
+        harness.session_head_sent = True
+        return build(*a, **k)
+
+    headed: list[bool] = []
+    monkeypatch.setattr(kas_mod.kas_agents_mod, "build_kas_custom_agents", build_then_flip)
+    monkeypatch.setattr(kas_mod.session_head, "head_blocks", lambda *a, **k: [])
+    monkeypatch.setattr(
+        kas_mod.session_head, "with_head", lambda agents, head: headed.append(True) or agents
+    )
+    await harness.session_extras("mine", work_dir=str(checkout), session_key="chat-abc")
+    # B=41b3bb88f3c value: main's _build reads self.session_head_sent after the write
+    assert headed == [True]

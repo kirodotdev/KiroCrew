@@ -3960,7 +3960,12 @@ differs stays, as main kept a key it did not know;
 `resolution.drop_fabric_fields`), and the settings help of a key main has is main's.
 `kirocrew config get` and `config set` answer for the fabric's own settings as main
 did: `config set` exits 1 with `Unknown key`, and `config get` shows a stored value
-main kept (`cli_config._drop_unserved_fabric_keys`).
+main kept. The other readers of the loaded document show main's view of a stored
+fabric setting too: `GET /api/config/kirocrew` (and each PATCH reply) holds none of
+them, the guide's `diagnose_settings` lists the ones main kept, and the config watch
+sees no change to `resource_limits.background_cpu_weight`, which main's loader
+dropped. All of them call `resolution.drop_unserved_fabric_keys`; the stored values
+stay in `config.json`.
 With it on, the watcher's snapshot answers `adopted()`, and the fabric's help for
 such a key is in its section's `config/<section>_fabric.py` `HELP` table.
 
