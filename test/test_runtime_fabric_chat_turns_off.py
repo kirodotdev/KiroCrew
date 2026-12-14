@@ -430,6 +430,56 @@ def test_off_a_throttle_retry_sleeps_in_the_turn_and_reports_to_no_budget(monkey
     assert trips == []
 
 
+def test_off_a_dispatched_workers_throttle_retry_sleeps_in_the_turn(monkeypatch, tripwire):
+    """A bound worker's retry: main sleeps ``_recovery_delay`` in the turn; nothing holds it."""
+    from kiro_crew import session_ledger, work_ledger
+    from kiro_crew.dashboard import chat_runner
+
+    key = "dashboard:chat-2-2"
+    # A slot the fabric's hold would take: the work-item binding file of a dispatched worker.
+    bound = work_ledger.binding_path(session_ledger.ledger_key(key))
+    bound.parent.mkdir(parents=True, exist_ok=True)
+    bound.write_text("{}", encoding="utf-8")
+    trips = tripwire(
+        "kiro_crew.dashboard.chat_recovery_fabric", "kiro_crew.dashboard.worker_recovery"
+    )
+    slept: list[float] = []
+    rows: list[str] = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+
+    monkeypatch.setattr(chat_runner, "_shared_dependency_delay", lambda exc, local, **kw: 0.25)
+    monkeypatch.setattr(chat_runner, "_recovery_delay", sleep)
+    # Not stopped before the wait; a Stop after it, so the turn ends without a re-send.
+    monkeypatch.setattr(chat_runner, "_should_suppress_requeue", lambda slot: bool(slept))
+    monkeypatch.setattr(chat_runner, "_stop_pressed", lambda turn: False)
+    slot = SimpleNamespace(
+        key="chat-2-2",
+        messages=[],
+        append=lambda role, text, *a, meta=None: rows.append((meta or {}).get("kind", role)),
+        _transient_5xx_retries=0,
+        _transient_ladder_started=0.0,
+        _turn_retries={},
+        purge_chunks=lambda: None,
+    )
+    turn = SimpleNamespace(
+        _is_synthetic=False,
+        _message_without_merge_cards="go",
+        _msg="go",
+        _prompt_depth=0,
+        client=None,
+        slot=slot,
+        session_key=key,
+        state=None,
+    )
+    asyncio.run(chat_runner._on_acp_transient_retry(turn, RuntimeError("429")))
+    # 41b3bb88f3c: the retrying row, one in-turn sleep of the shared delay, the give-up row.
+    assert slept == [0.25]
+    assert rows == ["transient_retry", "error"]
+    assert trips == []
+
+
 # ── first claim of a fresh slot, and the ask wait ─────────────────────────────
 
 
