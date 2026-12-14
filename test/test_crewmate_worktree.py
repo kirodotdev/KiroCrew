@@ -789,6 +789,212 @@ def test_removal_keeps_a_worktree_git_will_not_remove(repo, tmp_path, monkeypatc
     assert cw._ignored_files(wt, found.path) == "unknown"
 
 
+def _kept_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.name == cw.__name__]
+
+
+@pytest.mark.parametrize(
+    ("where", "hide", "name", "why"),
+    [
+        (
+            "repo",
+            ("config", "status.showUntrackedFiles", "no"),
+            "notes.md",
+            "it holds changed, untracked or ignored files (notes.md)",
+        ),
+        (
+            "tree",
+            ("update-index", "--skip-worktree", "README.md"),
+            "README.md",
+            "it holds files flagged assume-unchanged or skip-worktree (README.md)",
+        ),
+        (
+            "tree",
+            ("update-index", "--assume-unchanged", "README.md"),
+            "README.md",
+            "it holds files flagged assume-unchanged or skip-worktree (README.md)",
+        ),
+    ],
+    ids=["new-file-status-hides", "skip-worktree", "assume-unchanged"],
+)
+def test_removal_keeps_a_worktree_whose_edits_status_hides(
+    repo, tmp_path, caplog, where, hide, name, why
+):
+    """``git worktree remove`` misses what ``status`` hides, and deletes it with the folder."""
+    caplog.set_level(logging.WARNING, logger=cw.__name__)
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    _git(repo if where == "repo" else found.path, *hide)
+    with open(os.path.join(found.path, name), "a", encoding="utf-8") as fh:
+        fh.write("unsaved work\n")
+    assert _git(found.path, "status", "--porcelain") == ""
+
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
+    with open(os.path.join(found.path, name), encoding="utf-8") as fh:
+        assert fh.read().endswith("unsaved work\n")
+    assert f"Bot worktree {found.path} kept: {why}" in _kept_lines(caplog)
+
+
+def _a_commit_on_a_detached_head(_repo: str, tree: str) -> str:
+    _git(tree, "checkout", "-q", "--detach")
+    _commit_in(tree, "work.txt", "work on a detached HEAD")
+    return _git(tree, "rev-parse", "HEAD")
+
+
+def _a_rebase_stopped_part_way(repo: str, tree: str) -> str:
+    """The Bot's commit replayed onto a moved ``main``, stopped before the branch moves."""
+    _commit_in(tree, "work.txt", "work")
+    _commit_in(repo, "upstream.txt", "upstream")
+    _git(tree, "-c", "sequence.editor=sh -c 'echo break >> \"$1\"' -", "rebase", "-i", "main")
+    return _git(tree, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("detach", [_a_commit_on_a_detached_head, _a_rebase_stopped_part_way])
+def test_removal_keeps_a_worktree_whose_head_holds_a_commit_no_branch_has(
+    repo, tmp_path, caplog, detach
+):
+    """The removal deletes the HEAD and the reflog that are the commit's only record."""
+    caplog.set_level(logging.WARNING, logger=cw.__name__)
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    work = detach(repo, found.path)
+    assert _git(repo, "for-each-ref", "--contains", work) == ""
+    assert _git(found.path, "status", "--porcelain", "--untracked-files=all") == ""
+
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
+    assert _git(found.path, "rev-parse", "HEAD") == work
+    assert f"Bot worktree {found.path} kept: its HEAD is detached" in _kept_lines(caplog)
+
+
+def test_removal_keeps_a_worktree_whose_reflog_alone_holds_a_commit(repo, tmp_path, caplog):
+    """Back on its branch, a commit made while detached is left in its reflog alone."""
+    caplog.set_level(logging.WARNING, logger=cw.__name__)
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    work = _a_commit_on_a_detached_head(repo, found.path)
+    _git(found.path, "switch", "-q", "-")
+    assert _git(repo, "for-each-ref", "--contains", work) == ""
+    assert _git(found.path, "status", "--porcelain", "--untracked-files=all") == ""
+
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
+    assert _git(found.path, "rev-parse", "HEAD@{1}") == work
+    why = f"it holds a commit no shared branch, tag or reflog keeps ({work[:12]})"
+    assert f"Bot worktree {found.path} kept: {why}" in _kept_lines(caplog)
+
+
+def _an_untracked_file(_repo: str, tree: str) -> None:
+    with open(os.path.join(tree, "notes.md"), "w", encoding="utf-8") as fh:
+        fh.write("unsaved work\n")
+
+
+def _a_merge_not_yet_committed(repo: str, tree: str) -> None:
+    """An empty side commit, so the paused merge changes no file ``status`` would list."""
+    tip = _git(repo, "commit-tree", "-m", "side", "-p", "HEAD", "HEAD^{tree}")
+    _git(repo, "branch", "side", tip)
+    _git(tree, "merge", "-q", "--no-commit", "--no-ff", "side")
+
+
+def _a_detached_head_a_branch_has(_repo: str, tree: str) -> None:
+    _git(tree, "checkout", "-q", "--detach")
+
+
+#: A paused merge leaves MERGE_HEAD, MERGE_MODE and MERGE_MSG, and the reason names
+#: the first of them its git folder lists.
+_A_PAUSED_MERGE = tuple(
+    f"its own git folder holds {name}, not known to be safe to remove"
+    for name in ("MERGE_HEAD", "MERGE_MODE", "MERGE_MSG")
+)
+
+
+@pytest.mark.parametrize(
+    ("leave", "whys"),
+    [
+        (_an_untracked_file, ("it holds changed, untracked or ignored files (notes.md)",)),
+        (_a_merge_not_yet_committed, _A_PAUSED_MERGE),
+        (_a_detached_head_a_branch_has, ("its HEAD is detached",)),
+    ],
+)
+def test_removal_keeps_a_worktree_holding_work_and_says_why(repo, tmp_path, caplog, leave, whys):
+    caplog.set_level(logging.WARNING, logger=cw.__name__)
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    leave(repo, found.path)
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([], [found.path])
+    said = {f"Bot worktree {found.path} kept: {why}" for why in whys}
+    assert said & set(_kept_lines(caplog)), _kept_lines(caplog)
+
+
+def _a_stash(_repo: str, tree: str) -> tuple[str, str]:
+    with open(os.path.join(tree, "README.md"), "a", encoding="utf-8") as fh:
+        fh.write("stashed work\n")
+    _git(tree, "stash", "-q")
+    return "refs/stash", _git(tree, "rev-parse", "refs/stash")
+
+
+def _a_commit_on_another_branch(_repo: str, tree: str) -> tuple[str, str]:
+    _git(tree, "switch", "-q", "-c", "crew/atlas/other")
+    _commit_in(tree, "work.txt", "work on another branch")
+    return "refs/heads/crew/atlas/other", _git(tree, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("leave", [_a_stash, _a_commit_on_another_branch])
+def test_removal_removes_a_worktree_whose_work_a_shared_ref_keeps(repo, tmp_path, leave):
+    """A stash and every branch are the repository's, so they outlive the worktree."""
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    ref, work = leave(repo, found.path)
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([found.path], [])
+    assert not os.path.exists(found.path)
+    assert _git(repo, "rev-parse", ref) == work
+
+
+def _a_rebase_onto_a_moved_main(repo: str, tree: str) -> None:
+    """The Bot's commit replayed onto a moved ``main``, as before a push (git 2.47 leaves
+    ``AUTO_MERGE`` naming ``HEAD``'s tree in the worktree's own git folder; the next
+    commit removes it)."""
+    _commit_in(tree, "work.txt", "work")
+    _commit_in(repo, "upstream.txt", "upstream")
+    _git(tree, "rebase", "-q", "main")
+
+
+def _a_rebase_that_stopped_on_a_conflict_and_went_on(repo: str, tree: str) -> None:
+    """Resolved and continued: the finished rebase leaves ``REBASE_HEAD`` behind."""
+    _commit_in(tree, "README.md", "the Bot's side")
+    _commit_in(repo, "README.md", "main's side")
+    with pytest.raises(subprocess.CalledProcessError):
+        _git(tree, "rebase", "main")
+    with open(os.path.join(tree, "README.md"), "w", encoding="utf-8") as fh:
+        fh.write("both sides\n")
+    _git(tree, "add", "README.md")
+    _git(tree, "rebase", "--continue")
+
+
+@pytest.mark.parametrize(
+    ("finish", "left"),
+    [
+        (_a_rebase_onto_a_moved_main, "AUTO_MERGE"),
+        (_a_rebase_that_stopped_on_a_conflict_and_went_on, "REBASE_HEAD"),
+    ],
+)
+def test_removal_removes_a_worktree_a_finished_rebase_left_on_its_branch(
+    repo, tmp_path, monkeypatch, finish, left
+):
+    """What a finished rebase leaves in the worktree's own git folder loses nothing."""
+    monkeypatch.setenv("GIT_EDITOR", "true")  # ``rebase --continue`` edits the message
+    ws = str(tmp_path / "ws-atlas")
+    found = cw.ensure("atlas", ws, repo)
+    finish(repo, found.path)
+    if not os.path.isfile(os.path.join(_git(found.path, "rev-parse", "--absolute-git-dir"), left)):
+        pytest.skip(f"this git leaves no {left} after the rebase, so there is nothing to show")
+    tip = _git(found.path, "rev-parse", "HEAD")
+    assert _git(found.path, "symbolic-ref", "--short", "HEAD") == found.branch
+    assert _git(found.path, "status", "--porcelain", "--untracked-files=all") == ""
+
+    assert cw.remove_crewmate_worktrees(ws, "atlas") == ([found.path], [])
+    assert not os.path.exists(found.path)
+    assert _git(repo, "rev-parse", found.branch) == tip
+
+
 def test_the_ignored_list_is_bounded(monkeypatch):
     many = "\0".join(f"f{i}" for i in range(8)) + "\0"
     wt = SimpleNamespace(_run_git=lambda *_a, **_k: subprocess.CompletedProcess([], 0, many, ""))
