@@ -12,7 +12,7 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "fea283d6d34"
+MAIN_BASE = "d4fa08b4e84"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
@@ -44,7 +44,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.dashboard.handlers.agent_ask_watch": "L9",
     "kiro_crew.dashboard.handlers.work_grant_mcp": "L5b-2",
     "kiro_crew.dashboard.quiet_workers": "L7b",
-    "kiro_crew.dashboard.session_control_parts.worker_mcp_servers": "L5b-2",
+    "kiro_crew.fabric_worker_mcp_servers": "L5b-2",
     "kiro_crew.dashboard.setup_failure_report": "L8b",
     "kiro_crew.dashboard.spawn_mcp_scope": "L5b-2",
     "kiro_crew.dashboard.transient_resume": "L8a",
@@ -55,7 +55,7 @@ FABRIC_ONLY: dict[str, str] = {
     "kiro_crew.kas_mcp_lazy": "L5b-1",
     "kiro_crew.learned_throttle_cap": "L3",
     "kiro_crew.limits_off": "L0",
-    "kiro_crew.llm_helpers_parts.person_background_turns": "L6b",
+    "kiro_crew.fabric_person_background_turns": "L6b",
     "kiro_crew.mcp_ask_watch": "L5b-2",
     "kiro_crew.mcp_gateway.crew_placement": "L5a",
     "kiro_crew.mcp_gateway.http_front": "L5a",
@@ -149,8 +149,32 @@ SEAM_STUBS: dict[str, str] = {
 
 #: Guard 2, the ONE allowlist: modules a switch-off start may load that main's own
 #: start does not. Everything else new in ``sys.modules`` off is a red.
+#: Main modules a real switch-off gateway boot loads that main's boot does not
+#: (``int-3-check.md`` S1), each with the line that loads it. None is fabric-only, and
+#: no import at module scope loads any of them, in this tree or in main's.
+OFF_BOOT_EXCEPTIONS: dict[str, str] = {
+    "kiro_crew.dashboard.chat_api.resume_redact": (
+        "a line-cap split of main's resume.py; the chat_handlers facade imports it at module"
+        " scope (chat_handlers.py:107, :265), as it does every owner"
+    ),
+    "kiro_crew.dashboard.stop_report_hold": (
+        "imported only inside main's own functions (chat_turn/queue_cycle.py:115, :246, :363,"
+        " and 14 more files, the same files as on main)"
+    ),
+    "kiro_crew.memory_self_repair": (
+        "imported only inside main's own functions (memory_lifecycle.py:467,"
+        " vector_memory_inventory.py:182)"
+    ),
+    "kiro_crew.notifications.web_push": (
+        "imported only inside main's own functions (dashboard_services.py:941, :976)"
+    ),
+}
+
 OFF_LOAD_ALLOWED: frozenset[str] = frozenset(
-    {"kiro_crew.edition_locks", "kiro_crew.config.live"} | set(SEAM_STUBS) | set(BYTE_MOVE)
+    {"kiro_crew.edition_locks", "kiro_crew.config.live"}
+    | set(SEAM_STUBS)
+    | set(BYTE_MOVE)
+    | set(OFF_BOOT_EXCEPTIONS)
 )
 
 #: Guard 1, the seam table: (module, function) pairs that may read the switch.
@@ -195,6 +219,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.context_assembly.turn", "rail_parts"),
         ("kiro_crew.fabric_fields", "granted"),
         ("kiro_crew.fabric_fields", "schema_of"),
+        ("kiro_crew.fabric_fields", "table_served"),
+        # Main's ToolTable.call with the seam at its top, pinned so a change to it is seen.
+        ("kiro_crew.mcp_tools.table", "ToolTable.call"),
         ("kiro_crew.fabric_texts", "_on_text"),
         ("kiro_crew.fabric_texts", "rules_block"),
         ("kiro_crew.hook_runtime.gate_tiers", "_rule_sensitive_path"),
@@ -543,9 +570,9 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.ledger_wake", "_max_tracked_items"),
         ("kiro_crew.ledger_wake", "_read_for_write"),
         ("kiro_crew.ledger_wake", "_read_shared"),
+        ("kiro_crew.ledger_wake", "note_wake"),
         ("kiro_crew.ledger_wake", "_write_rate"),
         ("kiro_crew.ledger_wake", "repeats_wait"),
-        ("kiro_crew.mcp_dashboard", "_table"),
         ("kiro_crew.mcp_dashboard_session_runs", "_create_session"),
         ("kiro_crew.mcp_dashboard_session_runs", "_dispatch_cleanup"),
         ("kiro_crew.mcp_dashboard_session_runs", "_dispatch_create_fields"),
@@ -928,7 +955,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/dashboard/session_control_parts/session_revive.py": "L8b",
     "src/kiro_crew/dashboard/session_control_parts/session_tree.py": "L8b",
     "src/kiro_crew/dashboard/session_control_parts/spawn_edge.py": "L8b",
-    "src/kiro_crew/dashboard/session_control_parts/worker_mcp_servers.py": "L5b-2",
+    "src/kiro_crew/fabric_worker_mcp_servers.py": "L5b-2",
     "src/kiro_crew/dashboard/session_memory.py": "L7b",
     "src/kiro_crew/dashboard/session_transfer_install.py": "L9",
     "src/kiro_crew/dashboard/setup_failure_report.py": "L8b",
@@ -974,7 +1001,7 @@ FILE_LANE: dict[str, str] = {
     "src/kiro_crew/limits_off.py": "L0",
     "src/kiro_crew/llm_helpers.py": "L6b",
     "src/kiro_crew/llm_helpers_parts/background_turns.py": "L6b",
-    "src/kiro_crew/llm_helpers_parts/person_background_turns.py": "L6b",
+    "src/kiro_crew/fabric_person_background_turns.py": "L6b",
     "src/kiro_crew/llm_helpers_parts/turn_stream.py": "L6b",
     "src/kiro_crew/mate_capability_catalog.py": "L5b-2",
     "src/kiro_crew/mcp_ask_watch.py": "L5b-2",

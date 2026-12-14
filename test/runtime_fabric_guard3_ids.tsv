@@ -20,7 +20,7 @@ test/test_acp_liveness.py::test_pipe_reader_without_a_writer_is_still_stuck_inpu
 test/test_acp_liveness.py::test_producer_blocked_on_tty_behind_a_pipe_reader_is_still_stuck	OFF-BEHAVIOUR	L5a	liveness says 'unknown' where main says 'stuck_input'/'working'; shell-child grace differs
 test/test_acp_liveness.py::test_socket_blocked_child_is_not_stuck	OFF-BEHAVIOUR	L5a	liveness says 'unknown' where main says 'stuck_input'/'working'; shell-child grace differs
 test/test_acp_liveness.py::test_stuck_input_detected_on_flat_tty_blocked_child	OFF-BEHAVIOUR	L5a	liveness says 'unknown' where main says 'stuck_input'/'working'; shell-child grace differs
-test/test_acp_provider_swap_in_place.py::test_a_bot_chat_swap_keeps_its_mount_channel_and_effort	UNKNOWN	L6b	expected await not found on swap call
+test/test_acp_provider_swap_in_place.py::test_a_bot_chat_swap_keeps_its_mount_channel_and_effort	RULED	L6b	ruled allowed: providers/acp.py:1413 passes end_old_in_background=False off, a False-default keyword
 test/test_acp_refactor_facade.py::test_every_facade_patch_the_scan_cannot_resolve_is_a_listed_one	MOVED-SEAM	L6b	patched/imported name moved, or shape/inventory test
 test/test_acp_runtime_load_session.py::TestAcpRuntimeLoadSession::test_the_kas_resume_report_reads_the_hoisted_array	MOVED-SEAM	L6b	test double signature no longer matches the call
 test/test_acp_session_provider_unconfirmed.py::test_shutdown_confirms_unconfirmed_when_process_tree_fully_dead	MOVED-SEAM	L6b	patched/imported name moved, or shape/inventory test
@@ -36,7 +36,7 @@ test/test_agent_refactor_contracts.py::test_the_member_grants_extend_the_conduct
 test/test_agent_spec_hardened_reads.py::TestCallSiteLabelRatchet::test_every_call_site_carries_the_expected_label[parsed_agent_specs]	MOVED-SEAM	L6b	patched/imported name moved, or shape/inventory test
 test/test_backend_bindings.py::test_each_member_keeps_its_kind_shape_and_owner[forward_from_stub]	MOVED-SEAM	L5a	patched/imported name moved, or shape/inventory test
 test/test_bot_chat_app_tools.py::test_every_harness_settles_the_record_after_its_own_withholding	MOVED-SEAM	L1	source-text check: call moved out of acp/harness/kas.py
-test/test_bot_chat_start_scope.py::test_every_harness_mounts_through_the_one_test	UNKNOWN	L6b	0 calls where main expects 2
+test/test_bot_chat_start_scope.py::test_every_harness_mounts_through_the_one_test	RULED	L6b	ruled allowed, a moved seam: carries_app_tools moved with main's projection to acp/harness/kas_projection.py:246, :413, reached off
 test/test_channel_turn_structure.py::test_the_exported_names_are_the_pinned_set	MOVED-SEAM	L8b	patched/imported name moved, or shape/inventory test
 test/test_chat_handlers_composition_contract.py::test_a_moved_name_keeps_its_kind_and_owner[chat_send:_send_harness_command]	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
 test/test_chat_handlers_composition_contract.py::test_a_moved_name_keeps_its_kind_and_owner[chat_send:_sweep_stale_permissions]	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
@@ -209,7 +209,7 @@ test/test_probe_work_ledger.py::TestTwoWatchesShareOneRateFile::test_closing_an_
 test/test_probe_work_ledger.py::TestTwoWatchesShareOneRateFile::test_every_charge_that_reports_landed_is_in_the_stored_budget	MOVED-SEAM	L8a	test double read() signature
 test/test_project_hooks_consent_cron.py::test_an_in_place_conversation_swap_keeps_the_batch_kind[False]	HELPER	L6b	test double lacks an attribute the head code now reads
 test/test_project_hooks_consent_cron.py::test_an_in_place_conversation_swap_keeps_the_batch_kind[True]	HELPER	L6b	test double lacks an attribute the head code now reads
-test/test_resource_limits_schema.py::TestSchemaShape::test_the_dataclass_covers_every_key_a_consumer_reads	OFF-BEHAVIOUR	L1	resource limits schema has new keys
+test/test_resource_limits_schema.py::TestSchemaShape::test_the_dataclass_covers_every_key_a_consumer_reads	RULED	L1	ruled allowed: background_cpu_weight stays on the dataclass (a stored value is kept) and to_dict drops it off
 test/test_resource_limits_schema.py::TestSchemaShape::test_the_section_round_trips_through_load_and_to_dict	OFF-BEHAVIOUR	L1	resource limits schema has new keys
 test/test_resource_pressure_sharing_hint.py::TestWhichSwitchIsOffered::test_no_button_when_mcp_cannot_turn_on_and_acp_is_on	OFF-BEHAVIOUR	L7b	sharing hint points at feature-previews off
 test/test_resource_pressure_sharing_hint.py::TestWhichSwitchIsOffered::test_nothing_is_offered_when_both_are_on	OFF-BEHAVIOUR	L7b	sharing hint points at feature-previews off
@@ -277,7 +277,7 @@ test/test_spawn_schema_hints.py::test_a_core_tool_lists_exactly_the_fields_it_se
 test/test_spawn_schema_hints.py::test_a_core_tool_lists_exactly_the_fields_it_serves[spawn_sub_agents]	OFF-BEHAVIOUR	L2	spawn tool schemas have extra fields
 test/test_spawn_schema_hints.py::test_a_core_tool_lists_exactly_the_fields_it_serves[task_run]	OFF-BEHAVIOUR	L2	spawn tool schemas have extra fields
 test/test_stall_enrichment.py::test_loop_thread_capture_names_a_native_callback	MOVED-SEAM	L7b	stack frame names
-test/test_stall_enrichment.py::test_loop_thread_capture_shows_a_python_callback_frame	MOVED-SEAM	L7b	stack frame names
+test/test_stall_enrichment.py::test_loop_thread_capture_shows_a_python_callback_frame	RUN-ARTIFACT	L7b	run artifact: asserts the frame names test_stall_enrichment.py, and Guard 3's copy is test_stall_enrichment__on_main.py; green with main's bytes under the real name
 test/test_state_parts_dashboard_state.py::test_the_state_keeps_every_base_member_with_its_kind_and_signature	MOVED-SEAM	L9	DashboardState __init__ attrs
 test/test_state_parts_facade.py::test_a_fresh_slot_has_every_base_default	MOVED-SEAM	L9	patched/imported name moved, or shape/inventory test
 test/test_subagent_config_hot_reload.py::TestSubscription::test_watched_paths_are_under_the_subscribed_prefixes	OFF-BEHAVIOUR	L0	hot-reload key differs (feature_previews vs pool_size)
@@ -298,7 +298,7 @@ test/test_typed_words_readers.py::test_every_reader_of_the_persons_typed_words_i
 test/test_validation_parts_facade.py::test_every_base_name_resolves_as_the_object_its_one_owner_defines	MOVED-SEAM	L2	patched/imported name moved, or shape/inventory test
 test/test_wait_elapsed_records.py::test_a_long_unbounded_admission_wait_logs_one_debug_line	UNKNOWN	L7a	no records
 test/test_windows_kill_probe_audit.py::test_no_ungated_signal_zero_probe	MOVED-SEAM	L5b-2	patched/imported name moved, or shape/inventory test
-test/test_work_ledger.py::test_only_the_phase_2_seams_import_the_module	MOVED-SEAM	L8a	new module imports ledger store; also L8b: session_create_fabric imports the ledger store (row on the branch _PERMITTED_STORE_IMPORTERS)
+test/test_work_ledger.py::test_only_the_phase_2_seams_import_the_module	MOVED-SEAM	L8a	new module imports ledger store; also L8b: fabric_session_create imports the ledger store (row on the branch _PERMITTED_STORE_IMPORTERS)
 test/test_work_ledger_depth_config.py::test_the_setting_round_trips_through_to_dict	OFF-BEHAVIOUR	L1	work ledger config has new keys (auto_resume...)
 test/test_work_ledger_handler_facade.py::test_every_route_the_deferred_binder_names_is_served_by_an_owner	MOVED-SEAM	L8a	patched/imported name moved, or shape/inventory test
 test/test_work_ledger_handler_facade.py::test_the_audit_row_is_held_by_every_owner_that_writes_one	MOVED-SEAM	L8a	patched/imported name moved, or shape/inventory test
@@ -322,3 +322,16 @@ test/test_workflows_architecture.py::test_layering_no_backward_or_unexpected_sib
 test/test_workflows_conformance.py::test_ctx_method_signature[agent]	MOVED-SEAM	L4	patched/imported name moved, or shape/inventory test
 test/test_config_api.py::TestSchemaApiEndpoint::test_unfiltered_returns_all_entries	MOVED-SEAM	L1	inventory: SCHEMA_REGISTRY is built at import and holds the fabric's 8 extra entries off (1015 vs main's 1007); main's count would need an import-time switch read (L1 check S5/S6)
 test/test_crew_config_unreadable.py::test_every_raw_config_reader_is_on_the_table	MOVED-SEAM	L1	inventory of raw config readers: a reader moved to the fabric's config modules (L1 check S5)
+test/test_chat_handlers_composition_contract.py::test_a_moved_name_keeps_its_kind_and_owner[resume:_normalise_structured_content]	MOVED-SEAM	L9	ruled allowed: a line-cap split of main's two functions into dashboard/chat_api/resume_redact.py (821ba7e5733), byte-equal
+test/test_chat_handlers_composition_contract.py::test_a_moved_name_keeps_its_kind_and_owner[resume:_redact_history_rows]	MOVED-SEAM	L9	ruled allowed: a line-cap split of main's two functions into dashboard/chat_api/resume_redact.py (821ba7e5733), byte-equal
+test/test_chat_handlers_composition_contract.py::test_the_sync_io_gate_reports_a_blocking_call_planted_in_an_owner[resume_redact-os]	MOVED-SEAM	L9	ruled allowed: a line-cap split of main's two functions into dashboard/chat_api/resume_redact.py (821ba7e5733), byte-equal; main's gate plants a call in the new owner
+test/test_chat_handlers_composition_contract.py::test_the_sync_io_gate_reports_a_blocking_call_planted_in_an_owner[resume_redact-time]	MOVED-SEAM	L9	ruled allowed: a line-cap split of main's two functions into dashboard/chat_api/resume_redact.py (821ba7e5733), byte-equal; main's gate plants a call in the new owner
+test/test_mcp_core_coverage.py::TestPostTransportClassification::test_connection_refused_is_not_a_transport_error	RUN-ARTIFACT	L10	run artifact: test/conftest.py exempts test_mcp_core_coverage by module name (_REAL_MCP_POST_MODULES); Guard 3's copy is named test_mcp_core_coverage__on_main, so _post is stubbed; green with main's bytes under the real name
+test/test_mcp_core_coverage.py::TestPostTransportClassification::test_http_error_is_not_flagged_transport_error	RUN-ARTIFACT	L10	run artifact: test/conftest.py exempts test_mcp_core_coverage by module name (_REAL_MCP_POST_MODULES); Guard 3's copy is named test_mcp_core_coverage__on_main, so _post is stubbed; green with main's bytes under the real name
+test/test_mcp_core_coverage.py::TestPostTransportClassification::test_other_urlerror_is_flagged_transport_error	RUN-ARTIFACT	L10	run artifact: test/conftest.py exempts test_mcp_core_coverage by module name (_REAL_MCP_POST_MODULES); Guard 3's copy is named test_mcp_core_coverage__on_main, so _post is stubbed; green with main's bytes under the real name
+test/test_mcp_core_coverage.py::TestPostTransportClassification::test_unexpected_exception_is_flagged_transport_error	RUN-ARTIFACT	L10	run artifact: test/conftest.py exempts test_mcp_core_coverage by module name (_REAL_MCP_POST_MODULES); Guard 3's copy is named test_mcp_core_coverage__on_main, so _post is stubbed; green with main's bytes under the real name
+test/test_dashboard_server_composition_contract_reach.py::test_no_owner_captures_a_name_tests_rebind_on_the_facade[2]	RUN-ARTIFACT	L10	run artifact: the census reads test files, and Guard 3's __on_main copies sit beside the head's; green with main's bytes under the real name
+test/test_dashboard_server_composition_contract_reach.py::test_no_owner_captures_a_name_tests_rebind_on_the_facade[3]	RUN-ARTIFACT	L10	run artifact: the census reads test files, and Guard 3's __on_main copies sit beside the head's; green with main's bytes under the real name
+test/test_dashboard_server_composition_contract_reach.py::test_the_whole_census_holds_the_known_rebinds_and_an_owner_s_definitions	RUN-ARTIFACT	L10	run artifact: the census reads test files, and Guard 3's __on_main copies sit beside the head's; green with main's bytes under the real name
+test/test_dashboard_server_composition_contract_reach.py::test_no_owner_captures_a_name_tests_rebind_on_the_facade[0]	RUN-ARTIFACT	L10	run artifact: the census reads test files, and Guard 3's __on_main copies sit beside the head's; green with main's bytes under the real name
+test/test_dashboard_server_composition_contract_reach.py::test_no_owner_captures_a_name_tests_rebind_on_the_facade[1]	RUN-ARTIFACT	L10	run artifact: the census reads test files, and Guard 3's __on_main copies sit beside the head's; green with main's bytes under the real name
