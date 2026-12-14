@@ -247,7 +247,10 @@ upstream before each run (`gh repo sync <your-username>/KiroCrew`, then
 against your fork's older `main`.
 
 PRs are squash-merged by default, and PR Hygiene does not count a branch's
-commits. If your branch falls behind the base while the PR is open, **Update branch**,
+commits. It does check the PR title and each commit subject on the branch against
+`<type>: <summary>`: a known type, a summary of at most 72 characters that does
+not start with a capital letter, and no final period (see
+[Commit Messages](#commit-messages)). If your branch falls behind the base while the PR is open, **Update branch**,
 a local `git merge main` or a rebase all work.
 
 ## Pull Request Workflow
