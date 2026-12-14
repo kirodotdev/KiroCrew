@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -557,12 +558,14 @@ async def test_the_profile_stays_locked_while_part_of_the_cli_tree_survives(
 
     alive = {4242}
     monkeypatch.setattr(session_pid, "_pid_gone_or_unmanaged", lambda pid: pid not in alive)
+    # A fixed identity, so the host's own process 4242 (if any) decides nothing.
+    monkeypatch.setattr(session_pid, "_pid_start_token", lambda pid: "start-a")
     (tmp_path / "work" / ".git").mkdir(parents=True)
     client = AcpClient(acp_backend=ACP_BACKEND_AGY)
     client._spawn_work_dir = str(tmp_path / "work")
     client._prepare_session_mcp = AsyncMock()  # type: ignore[method-assign]
     await AntigravityCliLaunch().resolve_spawn(_ctx(tmp_path, client))
-    client._child_pids = {4242: {}}
+    client._child_pids = {4242: ("start-a", "agy")}
     client._reset_state()
     assert client._agy_profile_lock_fd is None  # type: ignore[attr-defined]
     nxt = _spawn_session(tmp_path)
@@ -702,7 +705,7 @@ async def test_the_sandbox_hides_only_hook_and_plugin_leaves_along_the_chain(
     assert plan.extra_hidden_dirs == ("/h", *_hook_masks(sub, repo))
     skills = str(repo.resolve() / ".agents" / "skills")
     assert not any(
-        skills == mask or skills.startswith(mask + "/") for mask in plan.extra_hidden_dirs
+        skills == mask or skills.startswith(mask + os.sep) for mask in plan.extra_hidden_dirs
     )
     cli_mod.release_profile_lock(session)
 
@@ -738,10 +741,13 @@ def test_the_linux_plan_hides_an_existing_hook_and_leaves_tracked_skills_writabl
     assert hooks in plan.sensitive_files
     skills = str(repo.resolve() / ".agents" / "skills")
     hidden = (*plan.sensitive_dirs, *plan.sensitive_files)
-    assert not any(skills == path or skills.startswith(path + "/") for path in hidden)
+    assert not any(skills == path or skills.startswith(path + os.sep) for path in hidden)
     assert str(repo.resolve() / ".agents") not in hidden
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Seatbelt is macOS; its rules spell POSIX paths"
+)
 def test_macos_denies_a_hook_written_mid_turn_and_not_the_skills(tmp_path: Path) -> None:
     """Seatbelt denies by name, so a ``hooks.json`` absent at spawn is denied when it
     appears; nothing denies the folder itself or the skills beside it."""
