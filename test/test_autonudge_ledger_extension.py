@@ -315,14 +315,33 @@ def test_open_items_reads_positive_evidence_only(monkeypatch):
     assert firing._ledger_has_open_items("chat-7-777") is False
 
 
-def test_backstop_falls_back_to_seven_days(monkeypatch):
+def test_backstop_falls_back_to_the_idle_backstop_when_config_fails(monkeypatch):
+    from kiro_crew import conductor_patrol
     from kiro_crew.monitoring import limits
 
     def _boom():
         raise RuntimeError("no config")
 
     monkeypatch.setattr(limits, "runtime_ceiling_secs", _boom)
-    assert firing._ledger_backstop_secs() == limits.DEFAULT_RUNTIME_CEILING_SECS
+    assert firing._ledger_backstop_secs() == min(
+        limits.DEFAULT_RUNTIME_CEILING_SECS, conductor_patrol.PATROL_LEDGER_IDLE_BACKSTOP_SECS
+    )
+
+
+def test_backstop_is_the_idle_backstop_under_the_shipped_ceiling(monkeypatch):
+    from kiro_crew import conductor_patrol
+    from kiro_crew.monitoring import limits
+
+    monkeypatch.setattr(limits, "runtime_ceiling_secs", lambda: limits.DEFAULT_RUNTIME_CEILING_SECS)
+    assert firing._ledger_backstop_secs() == conductor_patrol.PATROL_LEDGER_IDLE_BACKSTOP_SECS
+    assert conductor_patrol.PATROL_LEDGER_IDLE_BACKSTOP_SECS == 12 * 3600
+
+
+def test_a_lower_operator_ceiling_still_wins(monkeypatch):
+    from kiro_crew.monitoring import limits
+
+    monkeypatch.setattr(limits, "runtime_ceiling_secs", lambda: 3600)
+    assert firing._ledger_backstop_secs() == 3600
 
 
 @pytest.mark.asyncio
