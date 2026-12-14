@@ -557,7 +557,7 @@ async def fork_session(
     }
 
 
-def _slot_tree_parent(slot_key: str, *walked: str) -> "tuple[bool, str, dict[str, Any]]":
+def _slot_tree_parent(slot_key: str) -> "tuple[bool, str, dict[str, Any]]":
     """Whether the tree is KNOWN right now, *slot_key*'s parent in it, and the tree.
 
     The first value is the one that must not be collapsed into the others. "This slot
@@ -578,6 +578,10 @@ def _slot_tree_parent(slot_key: str, *walked: str) -> "tuple[bool, str, dict[str
     seeding itself here -- a seed is a disk read, and a verb that blocks the loop is
     the wrong trade when refusing is honest and the next call succeeds.
     """
+    if runtime_fabric_on():  # a spawn-only cut may still hold the walked chains
+        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+
+        return fab.slot_tree_parent(slot_key)
     try:
         from kiro_crew.crew_log import emit as crew_log_emit
 
@@ -595,12 +599,7 @@ def _slot_tree_parent(slot_key: str, *walked: str) -> "tuple[bool, str, dict[str
         # confident wrong answer, and the shape it admits is the cycle this guard
         # exists to refuse -- so an incomplete fold is treated as no tree at all.
         reading = proj.reading()
-        if runtime_fabric_on():  # a spawn-only cut may still hold the walked chains
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
-
-            if not fab.tree_reading_known(reading, (slot_key, *walked)):
-                return False, "", {}
-        elif reading.incomplete:
+        if reading.incomplete:
             return False, "", {}
         nodes = reading.nodes
     except Exception:
@@ -948,7 +947,12 @@ async def adopt_target(
             )
         async with _tree_mutation_lock():
             _refuse_if_append_pending(slot.key, operation="adoption")
-            tree_known, previous_parent, nodes = _slot_tree_parent(slot.key, caller_key)
+            if runtime_fabric_on():  # the caller's chain must be held too
+                from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+
+                tree_known, previous_parent, nodes = fab.slot_tree_parent(slot.key, caller_key)
+            else:
+                tree_known, previous_parent, nodes = _slot_tree_parent(slot.key)
             if not tree_known:
                 # REFUSED rather than adopted past the guard. The cycle check below is the
                 # only thing standing between a takeover and a loop the fold cannot present,

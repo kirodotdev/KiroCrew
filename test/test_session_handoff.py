@@ -21,6 +21,7 @@ from session_control_helpers import (  # noqa: F401 -- autouse fixtures apply by
 
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import session_managers
+from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 
 #: Spelled out rather than read from the production set, so a change to it fails here.
 WIDENED = (
@@ -172,7 +173,9 @@ def test_a_handoff_moves_the_target_under_the_new_manager_in_the_tree(tmp_path, 
     monkeypatch.setattr(emit, "enabled", lambda: True)
     monkeypatch.setattr(emit, "on_session_adopted", _adopted)
     monkeypatch.setattr(sc, "_live_sid_of", lambda _state, key: f"sid-{key}")
-    monkeypatch.setattr(sc, "_slot_tree_parent", lambda key, *_: (True, lead.key, {}))
+    monkeypatch.setattr(sc, "_slot_tree_parent", lambda key: (True, lead.key, {}))
+    # With the fabric on the handoff reads the tree through its own reader.
+    monkeypatch.setattr(fab, "slot_tree_parent", lambda key, *_: (True, lead.key, {}))
     monkeypatch.setattr(sc, "_recorded_sid_of", _sid)
 
     result = _hand(state, lead, worker, conductor)

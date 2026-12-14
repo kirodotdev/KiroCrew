@@ -74,3 +74,17 @@ async def test_a_telegram_turn_is_a_person_turn_only_from_its_person_origin(pers
     d, _, _sess = _dispatcher({7})
     await d.handle_message(replace(_dm("start two sub-agents"), person_origin=person))
     assert d.ctx_builder.build_calls[-1]["person_turn"] is person
+
+
+@pytest.mark.parametrize("person", [True, False])
+@pytest.mark.asyncio
+async def test_off_a_telegram_build_is_not_told_it_is_a_persons_turn(person, monkeypatch) -> None:
+    """Main's ``build_message`` call: no ``person_turn`` keyword, whoever sent it."""
+    from dataclasses import replace
+
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    d, _, _sess = _dispatcher({7})
+    await d.handle_message(replace(_dm("start two sub-agents"), person_origin=person))
+    assert "person_turn" not in d.ctx_builder.build_calls[-1]

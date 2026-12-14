@@ -302,7 +302,16 @@ async def take(
                     return None
                 # Now it is the conductor's worker: the edge and the audit row a create
                 # writes at birth.
-                recorded = await sc._record_spawn(caller_key, slot)
+                from kiro_crew.edition_locks import runtime_fabric_on
+
+                if runtime_fabric_on():
+                    from kiro_crew.dashboard.session_control_parts import (  # noqa: PLC0415 -- on only
+                        session_create_fabric,
+                    )
+
+                    recorded = await session_create_fabric.record_spawn(caller_key, slot)
+                else:
+                    recorded = await sc._record_spawn(caller_key, slot)
                 sc._audit(
                     caller_session_key=caller_key,
                     operation="create",

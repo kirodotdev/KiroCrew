@@ -18,6 +18,7 @@ from kiro_crew.crew_log import session_tree_projection as stp
 from kiro_crew.crew_log.holders import is_ancestor
 from kiro_crew.crew_log.session_tree import EdgeRecord, OpenedRecord, fold_tree
 from kiro_crew.dashboard import session_control as sc
+from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 
 #: The projection's total cap, patched small at its own binding, so evictions happen in
 #: a few dozen steps while records stay under it (a record eviction is a real unknown).
@@ -124,7 +125,7 @@ def _run(seed: int) -> int:
             target, parent = rng.choice(logged), rng.choice(slots)
             if target == parent:
                 continue
-            known, _prev, nodes = sc._slot_tree_parent(target, parent)
+            known, _prev, nodes = fab.slot_tree_parent(target, parent)
             if known and not is_ancestor(target, parent, nodes):
                 assert not is_ancestor(target, parent, disk.nodes()), (seed, target, parent)
                 tick = next(clock)

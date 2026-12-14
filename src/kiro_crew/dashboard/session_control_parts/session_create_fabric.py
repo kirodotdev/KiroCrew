@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -34,22 +35,19 @@ from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 # The original module's logger name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
 
+# The children whose creating edge landed (:func:`checked_edge`), for :func:`withdrawn`.
+_EDGE_LANDED: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
 
 async def birth_and_edge(
     birth: Callable[[], Awaitable[Any]], edge: Callable[[], Awaitable[Any]]
 ) -> Any:
     """Await *edge*, then *birth*, as one unit: a cancel waits for both. Returns *edge*'s
-    answer. A *birth* that raises after an edge that landed is logged, since no record
-    withdraws the edge (a creator's workers panel keeps a ``starting`` row for it)."""
+    answer."""
 
     async def _both() -> Any:
         landed = await edge()
-        try:
-            await birth()
-        except BaseException:
-            if landed:
-                logger.warning("session_control: a child was withdrawn after its edge landed")
-            raise
+        await birth()
         return landed
 
     return await run_to_completion(_both())
@@ -128,11 +126,8 @@ async def _ledger_dispatch_exempt(caller_key: str, item_id: str) -> bool:
     """
     if not item_id or not isinstance(item_id, str):
         return False
-    from kiro_crew import session_ledger
-    from kiro_crew.dashboard.handlers import work_ledger as routes
+    from kiro_crew import session_ledger, work_ledger
 
-    # The store, read through the facade: only the phase-2 seams import it.
-    work_ledger = routes.work_ledger
     pair = (caller_key, item_id)
     if pair in _LEDGER_EXEMPT_USED:
         return False
@@ -192,6 +187,35 @@ async def spend_create_rate(
     return await wait_for_create(SESSION_CREATE, rate_key)
 
 
+def birth_refusals(
+    caller_history_key: str,
+    caller_execution: Any,
+    child_execution: Any,
+    session_key: str,
+    native_context: bool,
+    log: Any,
+) -> None:
+    """The refusals main's ``create_session._persist_birth`` raises before it writes,
+    asked once more before the creating edge so they rarely leave an edge behind.
+
+    shortcut: a copy of main's first lines of ``_persist_birth`` (41b3bb88f3c), which
+    still asks them itself; keep the two equal until the fabric's edge-first order
+    becomes main's.
+    """
+    from kiro_crew.dashboard.session_control_parts import session_create as sc
+
+    if sc.read_session_execution(caller_history_key) != caller_execution:
+        raise SessionControlError(
+            "caller execution context changed during creation",
+            code="caller_memory_changed",
+        )
+    if child_execution.member_id is not None and sc.read_session_execution(session_key) is None:
+        if native_context or log.has_messages(session_key):
+            from kiro_crew.memory_stores import UnknownMemoryStore
+
+            raise UnknownMemoryStore("Existing session context requires a new conversation")
+
+
 async def checked_edge(check: Callable[[], None], caller_key: str, child: Any) -> bool:
     """The creating edge of a create, after the birth's own refusals (*check*, off the
     loop), so they rarely leave an edge behind. A ready worker's edge is written when a
@@ -200,7 +224,17 @@ async def checked_edge(check: Callable[[], None], caller_key: str, child: Any) -
     from kiro_crew.dashboard.ready_worker import edge_waits_for_take
 
     await drained_to_thread(check)
-    return not edge_waits_for_take() and await record_spawn(caller_key, child)
+    landed = not edge_waits_for_take() and await record_spawn(caller_key, child)
+    if landed:
+        _EDGE_LANDED.add(child)
+    return landed
+
+
+def withdrawn(child: Any) -> None:
+    """A create retracted *child* after its creating edge landed: logged, since no record
+    withdraws the edge (a creator's workers panel keeps a ``starting`` row for it)."""
+    if child in _EDGE_LANDED:
+        logger.warning("create_session: %s withdrawn after its edge", child.key)
 
 
 async def fork_edge(landed: list[bool], caller_key: str, child: Any) -> bool:
@@ -244,6 +278,36 @@ def create_asks(body: dict[str, Any]) -> dict[str, Any]:
         "ledger_item_id": str(body.get("ledger_item_id") or ""),
         "mcp_servers": body.get("mcp_servers"),
     }
+
+
+def slot_tree_parent(slot_key: str, *walked: str) -> "tuple[bool, str, dict[str, Any]]":
+    """``session_tree._slot_tree_parent`` with the fabric's reading rule: a fold cut only
+    of evicted spawns still answers for a chain it holds whole (:func:`tree_reading_known`,
+    over *slot_key* and the other slots its caller walks from).
+
+    shortcut: main's body (41b3bb88f3c) with its ``reading.incomplete`` test swapped;
+    keep the two equal until the rule becomes main's.
+    """
+    try:
+        from kiro_crew.crew_log import emit as crew_log_emit
+
+        if not crew_log_emit.enabled():
+            return False, "", {}
+        from kiro_crew.crew_log.session_tree_projection import projection
+
+        proj = projection()
+        if not proj.seeded_for_current_store:
+            return False, "", {}
+        reading = proj.reading()
+        if not tree_reading_known(reading, (slot_key, *walked)):
+            return False, "", {}
+        nodes = reading.nodes
+    except Exception:
+        logger.debug("session tree parent could not be resolved", exc_info=True)
+        return False, "", {}
+    node = nodes.get(slot_key)
+    parent = getattr(node, "parent_slot", None) if node is not None else None
+    return True, (parent or ""), nodes
 
 
 def tree_reading_known(reading: Any, walked: "tuple[str, ...]") -> bool:

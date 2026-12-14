@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import follow_engine_promotion
 from kiro_crew.context import build_cancelled_turn_preamble, session_store_for_turn
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
     EmbedAdmissionTimeout,
@@ -57,7 +58,6 @@ from kiro_crew.messaging.dispatch import (
     driver_reinjection_landed,
     driver_turn_landed,
     open_turn_crew_log,
-    person_built,
     rearm_reinjection,
     requested_model_sid,
     rollback_skill_bodies,
@@ -545,7 +545,10 @@ async def _run_turn(
             resumed=resumed,
             needs_reinjection=_needs_reinjection,
             runtime_source="telegram",
-            person_turn=person_built(msg.person_origin),
+            # With the runtime fabric on, a person's message builds as their turn.
+            **cast(
+                "dict[str, Any]", {"person_turn": msg.person_origin} if runtime_fabric_on() else {}
+            ),
             context_provider=provider,
             # Temporary mode reads NO memory, which is the half the transcript
             # gate cannot cover: refusing to WRITE still leaves yesterday's
