@@ -610,7 +610,7 @@ with the conductor gone too. So the conductor's patrol leaves it to the person
 (`work_ask_record`), never sends the step again, and `open_item` refuses the reasoned
 item: no later start resumes it; the worker's own next report clears the reason. Each such report wakes the conductor, after the
 worker's own `blocked` too, since a death report never repeats the wait before it
-(`work_vocab.is_death_report`, read by `ledger_wake.repeats_wait` and the probe's
+(`ledger_wake_fabric.is_death_report`, read by `ledger_wake.repeats_wait` and the probe's
 back-to-back rule); as a `blocked` item it holds no stale flag, and its log line reads
 `item <id> blocked: <summary>`. It is filed once per death, not once per item state: a
 live death (`on_dead_turn`, one call per death) always files one; a restart's replay
@@ -800,7 +800,7 @@ meanwhile has nothing left to run and ends quietly. Past the bound
 the item gets a `blocked` report, `Cause: <WHY>. Automatic resume gave up after <cap>
 tries; sending the step again resumes it. Last error: <the error>`
 (`apply_setup_failure_report`), which wakes the conductor, after the worker's own `blocked`
-too (`work_vocab.is_death_report`): the cause comes first and the
+too (`ledger_wake_fabric.is_death_report`): the cause comes first and the
 provider's own words last. That summary (or an earlier build's, which started with
 `GAVE_UP_PREFIX`) counts as every try spent (`tries_spent`) on a `blocked` item, as that report leaves
 it, so a later restart files nothing more and resumes nothing until the worker's own
