@@ -1011,6 +1011,7 @@ class TestCompactionReinjection:
         ],
     )
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("runtime_fabric_on")  # a person turn is the fabric's
     async def test_only_a_persons_first_attempt_is_a_person_turn(self, priority, replay, person):
         from kiro_crew.start_priority import StartPriority
 

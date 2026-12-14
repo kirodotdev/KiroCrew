@@ -15,6 +15,7 @@ from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generatio
 from kiro_crew.dashboard.live_thinking import flush_live_thinking, note_live_thinking
 from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.security import redact
@@ -842,10 +843,11 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
     resumed by ``dashboard/worker_recovery.py`` instead, and the conductor hears
     through the item. Every other session rings :func:`_ring_turn_died` as before.
     """
-    from kiro_crew.dashboard import worker_recovery
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import worker_recovery
 
-    if worker_recovery.takes_dead_turn(turn, note):
-        return
+        if worker_recovery.takes_dead_turn(turn, note):
+            return
     _ring_turn_died(turn, note)
 
 

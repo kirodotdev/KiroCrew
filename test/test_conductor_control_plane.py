@@ -915,7 +915,7 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
     waits for the next seat instead of writing a failed start on its item."""
     from kiro_crew import cpu_lane, shutdown_event
     from kiro_crew.dashboard import session_control as sc
-    from kiro_crew.dashboard.session_control_parts import caller_access
+    from kiro_crew.dashboard.session_control_parts import session_create_fabric
     from kiro_crew.testing.wait import async_wait_until, finished
 
     shutdown_event.clear()
@@ -953,7 +953,7 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
     monkeypatch.setattr(sc, "create_session", _create)
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
-    monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
+    monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
     monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
     monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
@@ -995,7 +995,7 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
     check outside the lane raises, and nothing is written as a failed start."""
     from kiro_crew import cpu_lane, shutdown_event
     from kiro_crew.dashboard import session_control as sc
-    from kiro_crew.dashboard.session_control_parts import caller_access
+    from kiro_crew.dashboard.session_control_parts import session_create_fabric
     from kiro_crew.testing.wait import finished
 
     shutdown_event.clear()
@@ -1020,7 +1020,7 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
     monkeypatch.setattr(sc, "create_session", _create)
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
-    monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
+    monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
     monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
     monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
     await finished(

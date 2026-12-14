@@ -24,7 +24,7 @@ from kiro_crew.acp import runtime_session_registry as registry
 from kiro_crew.acp.runtime import AcpRuntimeError
 from kiro_crew.acp.types import ACP_BACKENDS_SESSION_EVICTION
 from kiro_crew.dashboard import crew_work
-from kiro_crew.dashboard.handlers import crew_log
+from kiro_crew.dashboard.handlers import crew_log, crew_work_fabric
 
 
 def _failing_handle(sid: str) -> MagicMock:
@@ -102,7 +102,7 @@ def test_b16_on_one_patch_per_row_when_the_window_ends(monkeypatch, runtime_fabr
     for slot in ("chat-7", "chat-9", "chat-7"):
         publisher.on_crew_work(slot)
     assert _rows(state) == []
-    assert [delay for delay, _fn, _args in timers] == [crew_log.CREW_WORK_COALESCE_SECONDS]
+    assert [delay for delay, _fn, _args in timers] == [crew_work_fabric.CREW_WORK_COALESCE_SECONDS]
     _delay, fn, args = timers.pop()
     fn(*args)
     assert _rows(state) == ["chat-7", "chat-9"]

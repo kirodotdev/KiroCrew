@@ -566,6 +566,7 @@ def test_only_a_sharing_backend_lifts_the_cold_start_width(
     """A Kiro CLI or Claude gateway starts a full process per chat, so its
     ``auto`` cold-start width stays main's (here 8 at a start width of 8). Only a
     backend whose chats share processes, by positive identity, lifts it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")  # off, main's width whatever shares
     _pin_auto_width(monkeypatch, 8)
     monkeypatch.setattr(limits_off, "_shares", lambda: shares)
     assert _widths(_agent(session_start_concurrency="auto")) == (cold, 4)

@@ -11,6 +11,7 @@ names from :mod:`kiro_crew.messaging.dispatch`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from typing import Any, Awaitable, Callable
 
@@ -292,3 +293,33 @@ def hook_auto_reply(ctx_builder: Any, text: str) -> str | None:
     if getattr(result, "action", "") != HOOK_REPLY:
         return None
     return redact(str(getattr(result, "text", "") or ""))
+
+
+def person_built(person: bool) -> bool:
+    """Whether the turn's prompt builds as a person's turn (``build_message``'s
+    ``person_turn``): *person*, with the runtime fabric on; False off, as on main."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    return bool(person) and runtime_fabric_on()
+
+
+def person_window(person: bool) -> "contextlib.AbstractContextManager[object]":
+    """``cpu_lane.person_turn()`` for a person's message with the runtime fabric on: its
+    builds go first and background builds narrow until its prompt is built. Off, nothing."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not (person and runtime_fabric_on()):
+        return contextlib.nullcontext()
+    from kiro_crew import cpu_lane
+
+    return cpu_lane.person_turn()
+
+
+def end_person_window() -> None:
+    """End :func:`person_window`'s count once the prompt is built (fabric on only)."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane
+
+        cpu_lane.end_person_window()

@@ -52,14 +52,15 @@ from kiro_crew.messaging.dispatch import (
     build_directive_consumer,
     charge_turn_failure,
     consume_reinjection,
+    conv_gen_at_claim,
     delivery_is_muted,
     driver_reinjection_landed,
     driver_turn_landed,
     open_turn_crew_log,
+    person_built,
     rearm_reinjection,
     requested_model_sid,
     rollback_skill_bodies,
-    session_conversation_generation,
     slot_workspace,
     store_predecessor,
     turn_still_due,
@@ -333,7 +334,7 @@ async def _run_turn(
             model=(None if resumed_key is not None else _pick_before or None),
         )
         _acquired = True
-        _conv_gen = session_conversation_generation(self.sessions, session_key)  # at the claim
+        _conv_gen = conv_gen_at_claim(self.sessions, session_key)  # at the claim
         # Whose chat this turn answers and on which provider, for the mid-turn
         # steer check. A tuple of this turn's own, so the finally removes this
         # record and never a later turn's that took the key after a reset.
@@ -544,7 +545,7 @@ async def _run_turn(
             resumed=resumed,
             needs_reinjection=_needs_reinjection,
             runtime_source="telegram",
-            person_turn=msg.person_origin,
+            person_turn=person_built(msg.person_origin),
             context_provider=provider,
             # Temporary mode reads NO memory, which is the half the transcript
             # gate cannot cover: refusing to WRITE still leaves yesterday's

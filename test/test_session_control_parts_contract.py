@@ -61,9 +61,16 @@ def test_the_facade_serves_a_mirror_over_its_owner_package() -> None:
     assert {"create_session", "stop_target"} <= set(_MIRROR.exports), "moved verbs are served"
 
 
+#: Runtime Fabric modules of the package: loaded only with the fabric on, so no facade
+#: owner (the facade imports every owner at import, with the fabric off too).
+_FABRIC_ONLY = frozenset({"session_create_fabric", "worker_mcp_servers"})
+
+
 def test_the_owners_are_the_package_modules_lowest_layer_first() -> None:
     package_modules = {
-        f"{_PACKAGE}.{info.name}" for info in pkgutil.iter_modules(session_control_parts.__path__)
+        f"{_PACKAGE}.{info.name}"
+        for info in pkgutil.iter_modules(session_control_parts.__path__)
+        if info.name not in _FABRIC_ONLY
     }
     assert set(_MIRROR.owners) == package_modules
     assert _MIRROR.owners[0] == f"{_PACKAGE}.caller_access", "the identity layer sits lowest"

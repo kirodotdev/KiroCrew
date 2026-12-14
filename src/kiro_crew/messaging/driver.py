@@ -48,7 +48,6 @@ from kiro_crew.acp.types import (
     STOP_REASON_STALE_RECOVER,
     STOP_REASON_TOOL_STALL,
     TERMINAL_TOOL_STATUSES,
-    AcpEvent,
     classify_stop_reason,
 )
 from kiro_crew.constants import (
@@ -60,6 +59,7 @@ from kiro_crew.constants import (
     STEER_NOTICE_BOUND_SECS,
 )
 from kiro_crew.deny_notice import host_reject_kwargs, steer_refusal_notice
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
@@ -111,15 +111,6 @@ from kiro_crew.tracing import surfaces as trace_surfaces
 from kiro_crew.wrapper_chain import effective_agent
 
 logger = logging.getLogger(__name__)
-# The provider events a person sees (``dispatch._EMITTED_KINDS`` and a thought): after
-# one, nothing is re-sent.
-_SEEN = frozenset({EVENT_TEXT_CHUNK, EVENT_THINKING_CHUNK, EVENT_TOOL_CALL})
-_SEEN |= {EVENT_PERMISSION_REQUEST, EVENT_STEER_CONSUMED}
-
-
-class _NotDue(Exception):
-    """``still_due`` answered False before a re-send or under its write lock."""
-
 
 # Approval modes (mirrors slack/handler APPROVAL_* + the dashboard ladder).
 APPROVAL_AUTO = "auto"
@@ -664,7 +655,7 @@ class TurnDriver:
         soft_confirm_yolo: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
-        self.still_due = still_due  # opts in to the pre-output re-send (_events)
+        self.still_due = still_due  # opts in to the pre-output re-send (driver_fabric)
         # A surface a person drives passes its own YOLO check: a cloud command
         # that cannot be undone then waits for its decider unless that YOLO is on
         # (``security.soft_confirm``). None (a background wake) runs it as before
@@ -762,43 +753,6 @@ class TurnDriver:
         ):
             return await self._drive(message)
 
-    def _resend_gate(self) -> None:  # a re-send's prompt_gate: under the write lock, no await
-        if self.prompt_gate is not None:
-            self.prompt_gate()
-        if self.still_due is not None and not self.still_due():
-            raise _NotDue
-
-    async def _events(self, open_prompt: Callable[[str], Any], message: str) -> Any:
-        """Opted in, a throttle or 5xx before output is re-sent (messaging.md, "Re-send")."""
-        # Bound here, not at module scope, for the reason ``_drive`` gives: each of these
-        # imports ``kiro_crew.acp``, which imports this package while it initialises.
-        from kiro_crew import llm_helpers as be
-        from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
-        from kiro_crew.messaging import dispatch as due
-
-        self.resends, delay, still_due = 0, 0.0, self.still_due or bool  # bool: never asked
-        while True:
-            emitted, self.opened = False, 0
-            try:  # a re-send waits, then asks the due rule before it opens a prompt
-                if self.resends and not await due.wait_while_due(delay, still_due):
-                    raise _NotDue
-                async for event in continue_timed_out_calls(open_prompt, message):
-                    emitted = emitted or event.kind in _SEEN
-                    yield event
-                return
-            except _NotDue:  # a Stop or /new since the claim: end as a Stop ends a live turn
-                yield AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_CANCELLED)
-                return
-            except Exception as exc:
-                cause = "" if emitted or self.still_due is None else be.acp_error_resume_cause(exc)
-                if not cause or self.resends >= be.TRANSIENT_RETRIES:
-                    raise
-                if not await due.drop_failed_prompt(self.provider, exc, self.audit_session_key):
-                    raise
-                self.resends += 1
-                curve = be.throttle_retry_delay if cause == "throttle" else be.transient_retry_delay
-                delay = curve(self.resends)
-
     def _soft_confirm_asks(self) -> bool:
         """Whether a cloud command that cannot be undone waits for this turn's person."""
         if self.decider is None or self.soft_confirm_yolo is None:
@@ -820,6 +774,7 @@ class TurnDriver:
         # Bound here, not at module scope: ``kiro_crew.acp`` imports this package
         # while it initialises (``acp.prompt_blocks`` reads ``messaging.raster``).
         from kiro_crew.agent_sdk.capabilities import capabilities_of
+        from kiro_crew.agent_sdk.drivers.acp_vocab import continue_timed_out_calls
 
         accumulated = ""
         self.empty_turn_notice = ""
@@ -1155,15 +1110,21 @@ class TurnDriver:
         gated = {} if self.prompt_gate is None else {"prompt_gate": self.prompt_gate}
         # ``drop_echo`` drops a continuation's opening placeholder; the first prompt's is held in
         # ``dispatch_frames``, after ``text_after_terminal`` counts text past a terminal directive.
-        # ``_events`` restarts ``opened`` at a re-send, the only send gated by ``_resend_gate``.
+        opened = 0
 
         def open_prompt(prompt: str) -> Any:
-            self.opened += 1
-            kwargs = {"prompt_gate": self._resend_gate} if self.resends else gated
-            stream = self.provider.stream(prompt, **kwargs)
-            return stream if self.opened == 1 else drop_echo(stream)
+            nonlocal opened
+            opened += 1
+            stream = self.provider.stream(prompt, **gated)
+            return stream if opened == 1 else drop_echo(stream)
 
-        async for event in self._events(open_prompt, message):
+        if self.still_due is not None and runtime_fabric_on():  # the pre-output re-send
+            from kiro_crew.messaging.driver_fabric import resend_events
+
+            events = resend_events(self, gated, message)
+        else:
+            events = continue_timed_out_calls(open_prompt, message)
+        async for event in events:
             if self.event_tap is not None:
                 try:
                     self.event_tap(event)

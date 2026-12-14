@@ -354,20 +354,11 @@ def _restore_queue(state: DashboardState, keys: list[object]) -> "Iterator[tuple
         index += 1
 
 
-def _over_restore_budget(
-    state: DashboardState, key: str, looped: set[str] | None, work_kept: set[str]
-) -> bool:
-    """Whether *key* is past the restore budget and not driven by a loop.
-
-    A live slot in *work_kept* (a crew worker bound to an open work item) does not
-    use the budget: it is built whatever the count, so counting it would let a
-    fleet push the person's own tabs into History at every restart.
-    """
+def _over_restore_budget(state: DashboardState, key: str, looped: set[str] | None) -> bool:
+    """Whether *key* is past the restore budget and not driven by a loop."""
     if looped is None or key in looped:
         return False
-    return (
-        state.live_slot_count() - len(work_kept.intersection(state._slots)) >= RESTORE_SLOT_BUDGET
-    )
+    return state.live_slot_count() >= RESTORE_SLOT_BUDGET
 
 
 def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
@@ -376,16 +367,17 @@ def _kept_past_budget(conv_log: ConversationLog, key: str) -> bool:
     True for a pinned tab, for a tab in a folder (the recent-sessions restore
     and the channel reconciler rebuild every foldered tab whatever its age, so
     leaving one out here would neither hold the budget nor keep it in History),
-    and for one with no
+    for a crew worker tab bound to an open work item (the wake gate reads a
+    worker with no slot as closed), and for one with no
     readable local metadata: an unreadable read or an absent transcript costs
     the normal path no transcript read, and that path's own guards decide
     whether the key stays in the reopen seed (unreadable, or remote-only after a
-    remote authority restore) or goes. A crew worker tab bound to an open work
-    item never reaches here: the drivers keep it first (``crew_bound_on_disk``;
-    the wake gate reads a worker with no slot as closed).
+    remote authority restore) or goes.
     """
     meta, readable = conv_log.get_metadata_status(slot_transcript_key(key))
-    return not readable or not meta or bool(meta.get("pinned")) or bool(meta.get("folder_id"))
+    if not readable or not meta or bool(meta.get("pinned")) or bool(meta.get("folder_id")):
+        return True
+    return crew_bound_on_disk(key)
 
 
 def _report_restore_budget(state: DashboardState, skipped: int) -> None:
@@ -447,10 +439,14 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     # stay in history, out of the reopen seed.
     keys, looped = _open_slot_restore_plan(state.conversation_log, keys)
     skipped = 0
-    # The keys asked whether they hold open work, and those that do (see
-    # _over_restore_budget).
-    classified: set[str] = set()
-    work_kept: set[str] = set()
+    work = None
+    # Imported here: this module's functions run in ``chat_persistence``'s namespace.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():  # open-work worker tabs do not use the budget
+        from kiro_crew.dashboard.restore_budget_fabric import WorkKept
+
+        work = WorkKept()
     # Which key the loop is on, so an abort can name the ones it never read. A
     # generator is ABANDONED by a GeneratorExit thrown AT its yield rather than by
     # returning, so this driver reaches the same half-done state the async one does
@@ -464,13 +460,7 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
             # Past the budget only a pinned or crew-bound tab is still built. The
             # rest stay in history, out of the reopen seed: they were not shown to
             # be unreadable.
-            if _over_restore_budget(state, key, looped, work_kept):
-                # Only once the count reaches the budget, and each key once: the live
-                # slots and this key not yet asked whether they hold open work.
-                fresh = [n for n in dict.fromkeys((*state._slots, key)) if n not in classified]
-                classified.update(fresh)
-                work_kept.update(filter(crew_bound_on_disk, fresh))
-            if key not in work_kept and _over_restore_budget(state, key, looped, work_kept):
+            if work.over(state, key, looped) if work else _over_restore_budget(state, key, looped):
                 try:
                     pinned = _kept_past_budget(state.conversation_log, key)
                 except Exception:
@@ -661,11 +651,10 @@ def restore_open_slots(state: DashboardState) -> int:
     (``meta.closed``) are skipped via _rehydrate_slot_from_history's own
     guard, so closing a tab and then restarting still loses the tab.
 
-    Tabs are built newest first. Once ``live_slot_count()``, less the crew worker
-    tabs bound to an open work item, reaches ``RESTORE_SLOT_BUDGET`` only pinned
-    tabs, tabs an armed auto-nudge loop drives and those worker tabs are still
-    built; the rest stay in history, unrestored and undeleted, and one
-    notification says so.
+    Tabs are built newest first. Once ``live_slot_count()`` reaches
+    ``RESTORE_SLOT_BUDGET`` only pinned tabs, tabs an armed auto-nudge loop
+    drives and crew worker tabs bound to an open work item are still built; the
+    rest stay in history, unrestored and undeleted, and one notification says so.
 
     Blocking: restores every tab without yielding. Startup on the event loop must
     use :func:`restore_open_slots_async` instead — see the note there.
@@ -769,8 +758,13 @@ async def restore_open_slots_async(state: DashboardState) -> int:
         # means none, which is what the model-map await below needs it to mean.
         reached = 0
         skipped = 0
-        classified: set[str] = set()
-        work_kept: set[str] = set()
+        work = None
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():  # open-work worker tabs do not use the budget
+            from kiro_crew.dashboard.restore_budget_fabric import WorkKept
+
+            work = WorkKept()
         try:
             # Read once per restore (see _transcripts_may_be_remote_only).
             preserve_remote_only = _transcripts_may_be_remote_only()
@@ -785,13 +779,12 @@ async def restore_open_slots_async(state: DashboardState) -> int:
                 key = _sanitize_open_slot_key(raw)
                 if key is None or key in state._slots:
                     continue
-                # Same budget as the inline driver, with the ledger and pin reads off
-                # the loop.
-                if _over_restore_budget(state, key, looped, work_kept):
-                    fresh = [n for n in dict.fromkeys((*state._slots, key)) if n not in classified]
-                    classified.update(fresh)
-                    work_kept |= await asyncio.to_thread(set, filter(crew_bound_on_disk, fresh))
-                if key not in work_kept and _over_restore_budget(state, key, looped, work_kept):
+                # Same budget as the inline driver, with the pin read off the loop.
+                if (
+                    await work.over_async(state, key, looped)
+                    if work
+                    else _over_restore_budget(state, key, looped)
+                ):
                     try:
                         pinned = await asyncio.to_thread(_kept_past_budget, conv_log, key)
                     except Exception:
