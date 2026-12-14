@@ -53,7 +53,8 @@ CI loads `pr_status.py` too: copy the whole `kirocrew-prepare-pr/` directory, ne
 entry point. `local_review.py` needs the siblings `_review_base_files.py`,
 `_review_models.py` (which model each review lane runs on) and
 `_review_quoting.py` (the commands that run the base commit's copy, and their POSIX,
-PowerShell and cmd.exe lines, which `resolve_profile.py` needs for its refusal too). The first reads a
+PowerShell and cmd.exe lines, which `resolve_profile.py` needs for its refusal too,
+`push_guard.py` for its refusals and `regen_shared.py` for its amend hint). The first reads a
 review's base-side files through one `git cat-file --batch` process, and leaves to
 `git show` whatever is not a file of the base commit. `pre_push_gate.py` asks git for
 the work tree's root once a run. Its `rev-parse --absolute-git-dir` needs git 2.13;
