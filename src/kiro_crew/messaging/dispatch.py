@@ -40,7 +40,7 @@ import importlib as _importlib
 import logging
 import sys as _sys
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, cast
 
 from kiro_crew import _facade_mirror
 from kiro_crew.acp.types import STOP_REASON_COMPACTION_FAILED
@@ -1248,13 +1248,16 @@ class ChannelTurns:
                     minimal_context=minimal_context,
                     blocks_reads=blocks_reads,
                     runtime_source=channel,
-                    **(  # with the runtime fabric on, a person's message builds as their turn
-                        {
-                            "person_turn": asker.start_priority is StartPriority.FOREGROUND
-                            and not (replaying or text_injected)
-                        }
-                        if runtime_fabric_on()
-                        else {}
+                    **cast(  # with the runtime fabric on, a person's message builds as their turn
+                        "dict[str, Any]",
+                        (
+                            {
+                                "person_turn": asker.start_priority is StartPriority.FOREGROUND
+                                and not (replaying or text_injected)
+                            }
+                            if runtime_fabric_on()
+                            else {}
+                        ),
                     ),
                     context_provider=provider,
                     user_display_name=asker.display_name,

@@ -1130,10 +1130,13 @@ async def handle_message_transport(
                 # between the two modes.
                 blocks_reads=is_thread_temporary(session_key),
                 runtime_source="slack",
-                **(  # with the runtime fabric on, a person's message builds as their turn
-                    {"person_turn": start_priority is StartPriority.FOREGROUND}
-                    if runtime_fabric_on()
-                    else {}
+                **cast(  # with the runtime fabric on, a person's message builds as their turn
+                    "dict[str, Any]",
+                    (
+                        {"person_turn": start_priority is StartPriority.FOREGROUND}
+                        if runtime_fabric_on()
+                        else {}
+                    ),
                 ),
                 context_provider=client,
                 thread_parent_text=(

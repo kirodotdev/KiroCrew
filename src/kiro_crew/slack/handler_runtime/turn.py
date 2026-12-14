@@ -951,13 +951,16 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 blocks_reads=_slack_blocks_reads,
                 model_window=_model_window,
                 runtime_source="slack",
-                **(  # with the runtime fabric on, a person's message builds as their turn
-                    {
-                        "person_turn": start_priority is StartPriority.FOREGROUND
-                        and _compaction_replay is None
-                    }
-                    if runtime_fabric_on()
-                    else {}
+                **cast(  # with the runtime fabric on, a person's message builds as their turn
+                    "dict[str, Any]",
+                    (
+                        {
+                            "person_turn": start_priority is StartPriority.FOREGROUND
+                            and _compaction_replay is None
+                        }
+                        if runtime_fabric_on()
+                        else {}
+                    ),
                 ),
                 user_text_range=_user_text_range,
                 context_provider=client,
