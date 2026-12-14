@@ -1510,17 +1510,17 @@ def snapshot() -> "KiroCrewConfig | None":
 def adopted() -> "KiroCrewConfig":
     """The config the gateway runs on, for a hot read-only path.
 
-    The watcher's snapshot when it is armed, which every in-process write wakes
-    (:func:`notify_config_written`) and a hand edit reaches within one poll; else
-    ``KiroCrewConfig.load()``. The snapshot is shared, so a caller reads it and
-    never changes it. Raises what the load raises.
+    With the runtime fabric on, the watcher's snapshot when it is armed (every
+    in-process write wakes it, a hand edit reaches it within one poll); else, and
+    always with the fabric off (main's read), ``KiroCrewConfig.load()``. The
+    snapshot is shared, so a caller reads it and never changes it. Raises what the
+    load raises.
     """
-    snap = snapshot()
-    if snap is not None:
-        return snap
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    return KiroCrewConfig.load()
+    snap = snapshot() if runtime_fabric_on() else None
+    return snap if snap is not None else KiroCrewConfig.load()
 
 
 def current(fallback: "KiroCrewConfig", *, log_prefix: str) -> "KiroCrewConfig":
