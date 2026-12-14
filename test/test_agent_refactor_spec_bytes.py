@@ -716,54 +716,55 @@ GOLDEN: dict[str, dict[str, Any]] = {
 
 #: With the runtime fabric on: the specs whose bytes the fabric changes (its texts and the
 #: ``work_grant_mcp`` grant). Every other byte, and every spec off, is main's ``GOLDEN``.
+#: The ``kirocrew-worker.json`` ones carry main d4fa08b4e84's ``reply_ends_turn`` (#52694).
 GOLDEN_ON: dict[str, dict[str, str]] = {
     "clean_over_customized": {
         "kirocrew-conductor.json": "d19610e5f5d0abecd1caeeeadba62215ea0c19c64f7fb3eda05e8971f1442089",
         "kirocrew-ledger-conductor.json": "f57558ad90cf799bdc8ea48a113b49852ae0b80279d3f3b54d3d114f25415c16",
         "kirocrew-team-lead.json": "be297803296474eb37fb23ca5d7cec3f277605978e732c48337996b3f9e51bf4",
-        "kirocrew-worker.json": "a77fbcfbcf5b28600b149f958b22f64a86818f1a152491931245976741b40d4d",
+        "kirocrew-worker.json": "8822d7c8196a3d8384a5e5bcbe46a384efa411c58dfe7e67cf41e5d417b6b53d",
     },
     "customized": {
         "kirocrew-conductor.json": "d19610e5f5d0abecd1caeeeadba62215ea0c19c64f7fb3eda05e8971f1442089",
         "kirocrew-ledger-conductor.json": "f57558ad90cf799bdc8ea48a113b49852ae0b80279d3f3b54d3d114f25415c16",
         "kirocrew-team-lead.json": "be297803296474eb37fb23ca5d7cec3f277605978e732c48337996b3f9e51bf4",
-        "kirocrew-worker.json": "92990e19299bdf311af357ebb2615d2503b8f0bbd6b2301886c27a219559459b",
+        "kirocrew-worker.json": "b4a2fa4a5aa7c549908ad015b64bc8927f268776111dc0e48ad9c7b8e9dd2c7f",
     },
     "forks": {
         "kirocrew-conductor.json": "7831d57d06e654523c4b59bdd62aadaaf29f5bdef57f59318f7658e4de91c8b9",
         "kirocrew-ledger-conductor.json": "f9c93fcc7181d7cfcc1f2c074db3a84d3d0c4da1696392dbb348f0c6187f3e80",
         "kirocrew-team-lead.json": "b505aa3465bb5dbbf4e28f81bbeacaad3cfe518b5d53ed0625b893922277b7e8",
-        "kirocrew-worker.json": "19bd716e6f6c4fcf5db2fd616d90521b3210fff2a96e4806f6c87aa0017f089d",
+        "kirocrew-worker.json": "ddf00b1209c1eef2654e545ce1651eb604caa644c5c227570d301df2fae7180b",
     },
     "fresh": {
         "kirocrew-conductor.json": "7831d57d06e654523c4b59bdd62aadaaf29f5bdef57f59318f7658e4de91c8b9",
         "kirocrew-ledger-conductor.json": "f9c93fcc7181d7cfcc1f2c074db3a84d3d0c4da1696392dbb348f0c6187f3e80",
         "kirocrew-team-lead.json": "c9a0f2f34fe981183a1a562031d47fac8a7382a9a1917743237f2d3b8dad8f4d",
-        "kirocrew-worker.json": "07d8ae5675eb6f57eca9ef8379be8dccd4fc5e12f8676a13ae33adad8de1ae61",
+        "kirocrew-worker.json": "5ae472061d8af159c25ecfd266ce06a9ab1e2ca7927709d3da2cc3731d48415e",
     },
     "governed": {
         "kirocrew-conductor.json": "249b9965a9f65d131e07f32b7b8e29643a30801d9110ab7ec6a96e7fefb6a0df",
         "kirocrew-ledger-conductor.json": "83f4f3798c48cc69696545eeafd764605b1928000c2567e9c98a6b826e3c4db7",
         "kirocrew-team-lead.json": "198250109a309211de1fea5453f4fbb3320abe4adcaa796fd6005a0cc331aaa4",
-        "kirocrew-worker.json": "27d3e0ae9b00485576f7263b17bb28f5dcf5ad177146f969a425f76a3282db34",
+        "kirocrew-worker.json": "945432e8b4d5d2d47a08d8acf9902f779991a89542d33cd5d6be94047da8f155",
     },
     "object_hooks": {
         "kirocrew-conductor.json": "49bee689419ccabb10da32c62f24030e2812ea5078ff0fc76274bcbf84c61c67",
         "kirocrew-ledger-conductor.json": "92939d588ed9fe0ea5eb40f7a45699c2b8d920950e17c26679e0d8527d5c4b34",
         "kirocrew-team-lead.json": "a6b4502ce32d165e7d8070f243463bf0080467595b7b308828e85d638ea2d42a",
-        "kirocrew-worker.json": "a5dc121a6869975e843f7d2ea3637881e05185b41b8a9ee6c47eac50d8d8373d",
+        "kirocrew-worker.json": "b23cb8bb47d6e9f13f087b3993425adaa55e90738784bfc7da85048fe3d80247",
     },
     "registry_mode": {
         "kirocrew-conductor.json": "e120e1207e061e366973959573a412a29cacf63009e55cfd6fa4a363af65c63a",
         "kirocrew-ledger-conductor.json": "3f1c0208943c0cd6131c0346f2c3a3bdc4884b5834b587d2ea5026111c005b14",
         "kirocrew-team-lead.json": "1a8f63f299c951979191c8cb6672ca67c6816c396a90b769c9a02a56b3e6bf48",
-        "kirocrew-worker.json": "cd7a973e0679ef3d20d7c90cea3652888a3741d9fb253f84a387c8bb70ffc436",
+        "kirocrew-worker.json": "87c0cfd14cbac30a48460dc5ae56c5e3869511e22dbf55a272fc621eb3532a47",
     },
     "user_hooks": {
         "kirocrew-conductor.json": "da3520c21f9377ab8b276fe7ed5f6499a22dfcb46c4fa61f9caae293d3fd21f2",
         "kirocrew-ledger-conductor.json": "2de9117ff0512948a2351e49f776e58780a68b9bb509a1efb00145006a1bdc58",
         "kirocrew-team-lead.json": "05f83bd0f2875c2fa682bc2da3b3ad481ae59f3eb2a96aef73eadd98baf7ccea",
-        "kirocrew-worker.json": "a1f4ed731bc5aa44fc30484ed2d243c73a7174c9a443688694382246cee6d617",
+        "kirocrew-worker.json": "f7f04c46ae9d976336376198b35aa5c2c985013fdcfa450cd9be1ae78a00b281",
     },
 }
 

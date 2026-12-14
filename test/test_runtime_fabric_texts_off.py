@@ -9,7 +9,9 @@ and member patrol ones are main 7c8d101d998's and this line's on that main, and 
 conductor and team-lead specs' and the member patrol's main add36d38c6d's (its first-step
 paragraph in the conductor's, its time sentence and its wake-check wording in all three,
 carried as written into the on text too), and every hash main 41b3bb88f3c's (one worker
-per independent line, and the plan check when an item closes).
+per independent line, and the plan check when an item closes), and the worker spec's
+and ``crewmate:worker.principles`` main d4fa08b4e84's (#52694's report-and-end-the-turn
+rule, carried as written into the on text too).
 """
 
 from __future__ import annotations
@@ -41,8 +43,8 @@ HASHES = {
         "a1c39bbd8ee0f1d3589470ec80ad2b13b4e14b914a27cbe9bcf1dec75df1411d",
     ),
     "worker_spec": (
-        "8e7023576a63cf94097f0a617f8653e58ef2be66a572d567110941346cf7cd65",
-        "2663335889c8e3f1840b601094ba8bb1f0d1bc227ce662ed87ebdf0be2d8b2ad",
+        "d53c60c74d5bb6c92460b82abd044e36c1c8089de54c97b5863566887b001269",
+        "ea6576c2e0ba29f4c8bae06112790c1cc867c5bbf65b5c4f4563bed6bc3707af",
     ),
     "member:conductor.patrol": (
         "f0fa4e9c3874f278b4b2c56d333be793282641fbe0369600cde4af8cfa5a059f",
@@ -65,8 +67,8 @@ HASHES = {
         "a3e9a9cd92aab85695134a7b56436d0b251df8976a6431538474bb94bcdcf966",
     ),
     "crewmate:worker.principles": (
-        "19ac466061c0d166ea1c597a71b107cf7ecb6c51faa1bc16a77c8219ff8181f9",
-        "06ce5e272eeba7270df3dcb21701c5cadda5f4a554b199257f6f7bff3f44a818",
+        "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
+        "c5c0e500bfaa97dd1e47d70b06f5519a9cf1fe3c35bc6b9045a73dc563612818",
     ),
 }
 
@@ -99,7 +101,7 @@ RECORDED = {
 MAINS_TEXT_SHAS = {
     "crewmate:conductor.patrol": "08e2dbe9dd50736fcc6768896fdda24a8f9da65503b0bfc3a3b8a0c1b53a1a2d",
     "crewmate:worker.conducts": "a951ae512063b4505490d83959d115b7abe739eae68d0ac2c7ac80380136c63f",
-    "crewmate:worker.principles": "19ac466061c0d166ea1c597a71b107cf7ecb6c51faa1bc16a77c8219ff8181f9",
+    "crewmate:worker.principles": "4bc312745a65044ed3f14597b3ad2012189b226f974a63e9ecf03a893466a506",
     "desc:accept_eval": "3c38025179bfe30893705770309575cbee4ae64f3b764bd18e3e5025cc5231ba",
     "desc:accept_eval.items": "2257dd13ccc70a6bf23b1a8a5270dde6e252377d5229ee9f516d5e5e52b3ebf3",
     "desc:work_dispatch": "762803ac730f1f90cd6f76e6aea51e9418b0e567467a621eb66f67a5741da6d5",
@@ -248,7 +250,8 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkey
 #: The model-read files a person or the Guide reads in either state, by sha256 of
 #: main's copy: a static file cannot follow the switch, so each is main's, byte for
 #: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
-# B=fea283d6d34 value: sha256 of `git show fea283d6d34:src/kiro_crew/<path>`
+# B=fea283d6d34 value: sha256 of `git show fea283d6d34:src/kiro_crew/<path>`;
+# docs/session-control.md is d4fa08b4e84's (#52691).
 MAINS_STATIC_FILE_SHAS = {
     "config/prompt.md": "77e0155443fb47f5982d5d175a3d00e0f9aef1409c82a9708b63929e352a68ed",
     "builtin_skills/goal-conductor/SKILL.md": "e04e9284d59c37af2fa96cb7f10503dab858418d72476d17a1ed560c3a695a9e",
@@ -261,7 +264,7 @@ MAINS_STATIC_FILE_SHAS = {
     "docs/configuration.md": "97b1c01c6c318f1a4aff1a25dc58180e1d5bc0f4879e125adef7dd43beeb676c",
     "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
     "docs/memory-and-learning.md": "0f8428d9912da7066763b29379302ccbecacce35a61600dc0f88c544b690fbf2",
-    "docs/session-control.md": "8ef5d2abb255f934e8e2f80c1ea3a4ab3189559b0dfb47bbd45f0dcfa48dde74",
+    "docs/session-control.md": "4ea003355ee8ab6a7b6729ee6769899ec743edfe8f3cee3580925e79b2b71722",
     "docs/subagents.md": "8c16e441c3f5d3e3d1f7112b95ea314059e04de834015b4344fa3fa3639036b9",
     "docs/work-ledger.md": "55188d89fb34caaa2b4cb6dcbbae9f8e9d51a4fc2b4d585af0f18fb7a77fbf7d",
 }
