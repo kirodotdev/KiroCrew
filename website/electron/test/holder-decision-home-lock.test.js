@@ -77,6 +77,8 @@ function homeHolder({
     psPpid: async () => "99",
     sameHomeGatewayPid: async () => (dialogShown && lockPidAfterDialog !== null ? lockPidAfterDialog : lockPid),
     async askGatewayIdle(options = {}) { idleAsks.push(options); return idle; },
+    // No cron job: the idle answer alone decides here.
+    async askGatewayCronJobs() { return { state: "none" }; },
     async postShutdown() { stops.push("shutdown"); return false; },
     async runPortStop() { stops.push("port"); port.held = false; return true; },
     async runGatewayStop() { throw new Error("an older gateway is stopped through its port, not its pid"); },

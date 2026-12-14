@@ -9,7 +9,7 @@ const { EventEmitter } = require("node:events");
 const { test } = require("node:test");
 const assert = require("node:assert");
 
-const { askGatewayIdle } = require("../gateway-stop");
+const { askGatewayCronJobs, askGatewayIdle } = require("../gateway-stop");
 
 const HOME = "/virtual/kirocrew-home";
 const URL_V4 = "http://127.0.0.1:5476";
@@ -182,4 +182,47 @@ test("a plain ask waits 5 seconds, a commit longer than the gateway's 30 second 
   assert.strictEqual(await timeout({ commit: true }), 40_000);
   assert.ok(await timeout({ commit: true }) > 30_000, "a commit that is still draining is not read as no answer");
   assert.strictEqual(await timeout({ commit: true, timeoutMs: 1234 }), 1234);
+});
+
+test("an idle answer carries the gateway's cron_claims count; a missing or malformed one is dropped", async () => {
+  assert.deepStrictEqual((await ask([{ status: 200, body: '{"idle": true, "cron_claims": 0}' }], { commit: true })).result,
+    { state: "idle", cronClaims: 0 });
+  assert.deepStrictEqual((await ask([{ status: 200, body: '{"idle": true, "cron_claims": 3}' }], { commit: true })).result,
+    { state: "idle", cronClaims: 3 });
+  for (const claims of ["-1", "1.5", '"0"', "null", "true"]) {
+    assert.deepStrictEqual((await ask([{ status: 200, body: `{"idle": true, "cron_claims": ${claims}}` }], { commit: true })).result,
+      { state: "idle" }, claims);
+  }
+});
+
+async function cronJobs(answers, { secrets = { "127.0.0.1": "live" } } = {}) {
+  const httpMod = fakeHttp(answers);
+  const result = await askGatewayCronJobs({
+    backendUrl: URL_V4, kirocrewHome: HOME, httpMod, fsMod: fakeFs(secrets), pathMod: path.posix,
+  });
+  return { result, requests: httpMod.requests };
+}
+
+test("the job list proves no cron run only when every job is disabled and none is running", async () => {
+  const list = (jobs) => [{ status: 200, body: JSON.stringify({ jobs }) }];
+  assert.deepStrictEqual((await cronJobs(list([]))).result, { state: "none" });
+  assert.deepStrictEqual((await cronJobs(list([{ enabled: false }, { enabled: false, is_running: false }]))).result,
+    { state: "none" });
+  for (const job of [{ enabled: true }, { enabled: false, is_running: true }, {}, { enabled: "false" }]) {
+    assert.deepStrictEqual((await cronJobs(list([{ enabled: false }, job]))).result, { state: "some" }, JSON.stringify(job));
+  }
+});
+
+test("the job list is a GET with the listener's secret; any failure is unknown", async () => {
+  const { requests } = await cronJobs([{ status: 200, body: '{"jobs": []}' }]);
+  assert.strictEqual(requests[0].options.method, "GET");
+  assert.strictEqual(requests[0].options.path, "/api/crons");
+  assert.strictEqual(requests[0].options.headers["X-Internal-Secret"], "live");
+  for (const answers of [
+    [{ status: 403, body: "{}" }], [{ status: 200, body: "not json" }], [{ status: 200, body: '{"jobs": {}}' }],
+    [{ error: true }], [{ timeout: true }],
+  ]) {
+    assert.deepStrictEqual((await cronJobs(answers)).result, { state: "unknown" }, JSON.stringify(answers));
+  }
+  assert.deepStrictEqual((await cronJobs([], { secrets: {} })).result, { state: "unknown" }, "no secret, no ask");
 });

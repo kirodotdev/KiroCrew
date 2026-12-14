@@ -27,7 +27,8 @@ The app will:
    holds this data folder's `gateway.lock`, with no service manager behind it
    (whatever path it runs from, a separate CLI install included). It asks that
    gateway whether work is running. One that stays idle when asked to hold new
-   turns is replaced with no dialog. One that is running work, or cannot say,
+   turns, and proves that no cron run would be cut, is replaced with no
+   dialog. One that is running work, or cannot say or prove it,
    gets one dialog with two choices: stop the work and update, or keep using
    the old version. The app never stops a gateway that may be running work
    without the user's choice. Service-managed older gateways and older gateways

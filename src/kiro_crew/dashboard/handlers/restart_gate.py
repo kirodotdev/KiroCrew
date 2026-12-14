@@ -75,7 +75,10 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
     committed latch), present only while one is. The
     optional body ``{"commit": true}`` makes an idle answer a promise: admission
     stays closed (paused and fenced) for the restart that follows, and the answer is
-    ``idle: false`` when that could not be taken. ``{"release": true}`` reopens it.
+    ``idle: false`` when that could not be taken. A commit answer also carries
+    ``cron_claims``, the cron runs a stop would cut that ``idle`` leaves out
+    (claimed runs, one waiting out its jitter included, and unfinished cron
+    fires). ``{"release": true}`` reopens it.
     ``{"restart": true}`` restarts the gateway in place, from the host owner's CLI
     only (:func:`_restart_in_place`: ``403 restart_caller_not_cli`` for a caller
     that declares a session or an app, ``403 restart_in_place_unsupported`` off
@@ -197,6 +200,13 @@ async def api_restart_when_idle(request: web.Request) -> web.Response:
         # pid), so the CLI can tell that a service restart would reach it.
         "service_managed": service_managed,
     }
+    cron_claims = getattr(state, "_cron_claims", None)
+    if body.commit and callable(cron_claims):
+        # Claimed cron runs (one waiting out its jitter included) and unfinished
+        # cron fires: a stop cuts them and nothing reruns them, and `idle` does
+        # not count them. The desktop app stops an idle older gateway with no
+        # dialog only when this is 0. Read after the hold is taken.
+        answer["cron_claims"] = max(0, int(cron_claims()))
     named = getattr(census, "named_holders", None)
     if not idle and callable(named) and _is_host_cli_caller(request):
         answer["holders"], answer["holders_more"] = named()

@@ -36,6 +36,7 @@ const {
   TOKEN_MINT_MAX_RETRIES,
 } = require("./token-acquire");
 const {
+  askGatewayCronJobs,
   askGatewayIdle,
   classifyPortOwner,
   probePortBinding,
@@ -477,6 +478,9 @@ function createGatewaySupervisor({
     askGatewayIdle: (options) => askGatewayIdle({
       backendUrl: BACKEND_URL, kirocrewHome: KIROCREW_HOME,
       httpMod: http, fsMod: fs, pathMod: path, ...options,
+    }),
+    askGatewayCronJobs: () => askGatewayCronJobs({
+      backendUrl: BACKEND_URL, kirocrewHome: KIROCREW_HOME, httpMod: http, fsMod: fs, pathMod: path,
     }),
     isLaunchdJob: IS_MAC ? isLaunchdJob : null,
     windowsCommand: IS_WIN ? (pid) => windowsProcessCommand(pid, { execFileFn: execFile }) : null,

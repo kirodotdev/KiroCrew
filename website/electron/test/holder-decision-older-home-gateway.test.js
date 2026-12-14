@@ -36,7 +36,8 @@ const NEW_PID = 5151;
 // an event after which a new gateway of the app's own version holds the port.
 // `stallAfter` names an event after which the app's clock jumps `stallMs`
 // ahead, `stalls` times: the app was held up there while the gateway kept
-// running. `remoteHost` configures a remote crew on the app's port.
+// running. `remoteHost` configures a remote crew on the app's port. `crons`
+// is what the gateway's job list answers ("none", "some" or "unknown").
 function olderHomeGateway({
   idle = {},
   respond = () => 0,
@@ -51,6 +52,7 @@ function olderHomeGateway({
   stallMs = 121_000,
   stalls = 1,
   remoteHost = "",
+  crons = "none",
 } = {}) {
   const answers = { plain: { state: "idle" }, commit: { state: "idle" }, release: { state: "released" }, ...idle };
   const events = [];
@@ -59,6 +61,7 @@ function olderHomeGateway({
   const ownership = [];
   const port = { held: true, pid: OLD_PID };
   const logs = [];
+  const cronAsks = [];
   const clock = { ms: 5_000, stallsLeft: stalls };
   const record = (event) => {
     events.push(event);
@@ -104,6 +107,10 @@ function olderHomeGateway({
       record(`idle:${kind}`);
       return answers[kind];
     },
+    async askGatewayCronJobs() {
+      cronAsks.push(crons);
+      return { state: crons };
+    },
     async runPortStop() {
       record("port-stop");
       if (portStopWorks) port.held = false;
@@ -123,7 +130,7 @@ function olderHomeGateway({
   const idleAsks = () => events.filter((event) => event.startsWith("idle:"));
   // The log lines about a release, which is all the app does with its answer.
   const releaseLogs = () => logs.filter((line) => /release/.test(line));
-  return { decision, makeDecision, events, dialogs, statuses, ownership, stops, idleAsks, releaseLogs };
+  return { decision, makeDecision, events, dialogs, statuses, ownership, stops, idleAsks, releaseLogs, cronAsks };
 }
 
 const BUSY = { state: "busy", turns: 2, background: 1 };
@@ -159,6 +166,47 @@ test("the commit is asked before the stop, so no turn starts in between", async 
   const state = olderHomeGateway();
   await state.decision.resolveGatewayConflict();
   assert.deepStrictEqual(state.events, ["idle:plain", "idle:commit", "port-stop"]);
+});
+
+// `idle` leaves out a claimed cron run (one waiting out its jitter) and an
+// unfinished cron fire, so no cron run may be cut by a stop nobody clicked.
+
+test("a commit answer that counts no cron claims is replaced with no dialog and no job list read", async () => {
+  const state = olderHomeGateway({ idle: { commit: { state: "idle", cronClaims: 0 } }, crons: "some" });
+  assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn");
+  assert.strictEqual(state.dialogs.length, 0);
+  assert.deepStrictEqual(state.cronAsks, [], "the count is the proof");
+  assert.deepStrictEqual(state.stops(), ["port-stop"]);
+});
+
+test("a commit answer that counts cron claims is running work: one dialog, no stop without the click", async () => {
+  const state = olderHomeGateway({ idle: { commit: { state: "idle", cronClaims: 2 } }, respond: () => 1 });
+  assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse");
+  assertOneTwoButtonDialog(state.dialogs);
+  assert.match(state.dialogs[0].detail, /2 background jobs/);
+  assert.deepStrictEqual(state.stops(), []);
+  assert.deepStrictEqual(state.idleAsks(), ["idle:plain", "idle:commit", "idle:release"], "Keep releases the hold");
+});
+
+test("an older gateway with no cron count is replaced with no dialog only when it has no enabled or running job", async () => {
+  const quiet = olderHomeGateway({ crons: "none" });
+  assert.strictEqual(await quiet.decision.resolveGatewayConflict(), "spawn");
+  assert.strictEqual(quiet.dialogs.length, 0);
+  assert.deepStrictEqual(quiet.cronAsks, ["none"], "the job list is read after the commit");
+  for (const crons of ["some", "unknown"]) {
+    const state = olderHomeGateway({ crons, respond: () => 1 });
+    assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse", crons);
+    assertOneTwoButtonDialog(state.dialogs);
+    assert.match(state.dialogs[0].detail, /could not tell/, crons);
+    assert.deepStrictEqual(state.stops(), [], crons);
+    assert.deepStrictEqual(state.idleAsks(), ["idle:plain", "idle:commit", "idle:release"], `${crons}: Keep releases`);
+  }
+});
+
+test("a click on stop after an unproven cron list stops the gateway with no deadline", async () => {
+  const state = olderHomeGateway({ crons: "some", respond: (options) => options.defaultId, stallAfter: "dialog" });
+  assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn");
+  assert.deepStrictEqual(state.events, ["idle:plain", "idle:commit", "dialog", "port-stop"]);
 });
 
 test("a gateway that cannot commit after an idle answer is asked about, never stopped without the click", async () => {

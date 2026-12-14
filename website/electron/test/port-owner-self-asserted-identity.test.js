@@ -245,6 +245,16 @@ const NON_PORT_SITES = [
     code: 'if (verdict === "none") {',
     times: 1,
   },
+  {
+    what: "the cron job list's answer when no reader is wired, not a port reading",
+    code: 'askGatewayCronJobs = async () => ({ state: "unknown" }),',
+    times: 1,
+  },
+  {
+    what: "the cron job list's answer that no job could run, not a port reading",
+    code: 'if (crons.state === "none") return answer;',
+    times: 1,
+  },
 ];
 
 const ALL_SITES = [...OCCUPANCY_SITES, ...IDENTITY_SITES, ...NON_PORT_SITES];

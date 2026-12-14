@@ -955,7 +955,17 @@ waiting. An answer, plain or `commit`, idle or busy, that carries `held_off`
 (the gateway reports a worktree removal or a cutover's writes in progress)
 stops nothing and shows no dialog: the shell sends `release` under the rule
 described below, keeps using the old gateway, and the next launch decides
-again. Only a committed idle answer replaces the gateway with no dialog, and
+again. The gateway's idle answer does not count a cron run that is claimed
+(one waiting out its start jitter included) or a cron fire still under way, and
+a stop cuts such a run with nothing to rerun it. So a committed idle answer
+must also prove that no cron run would be cut. A gateway that sends
+`cron_claims` on its `commit` answer proves it with 0; a count above 0 is
+running work and gets the dialog with that count as background jobs. An older
+gateway, which sends no such count, proves it only when its job list (`GET
+/api/crons`, same secret) has no enabled and no running job; any other list,
+or a list it cannot read, gets the dialog in its could-not-tell form, with the
+hold released if the person keeps the old gateway. Only a committed idle
+answer with that proof replaces the gateway with no dialog, and
 only while that hold can still be in force: the shell starts such a stop no
 later than 80 seconds after it sent the `commit`, which leaves a stop it
 started 40 seconds to reach the gateway (`kirocrew stop` gets 30). Past the

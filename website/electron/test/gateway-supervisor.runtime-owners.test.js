@@ -899,6 +899,7 @@ function adoptedGatewayHarness({
     cliStops: [],
     dialogs: [],
     idleAsks: [],
+    cronLists: [],
     secretReads: [],
   };
   const releasePort = () => {
@@ -986,6 +987,21 @@ function adoptedGatewayHarness({
           };
           return req;
         }
+        if (options.path === "/api/crons") {
+          // The job list an older gateway is asked for after an idle commit: no job.
+          req.end = () => {
+            state.cronLists.push({ method: options.method, headers: options.headers });
+            queueMicrotask(() => {
+              const res = new EventEmitter();
+              res.statusCode = 200;
+              res.resume = () => {};
+              callback(res);
+              res.emit("data", Buffer.from(JSON.stringify({ jobs: [] })));
+              res.emit("end");
+            });
+          };
+          return req;
+        }
         req.end = () => {
           state.shutdowns.push({
             method: options.method,
@@ -1061,6 +1077,10 @@ test("at launch an idle older orphan that holds the lock is replaced through the
   assert.equal(await supervisor.start(), true);
   assert.equal(state.dialogs.length, 0, "an idle gateway is replaced with no dialog");
   assert.deepStrictEqual(state.idleAsks.map(({ body }) => body), ["{}", '{"commit":true}']);
+  // The answer has no cron count, so the job list (empty) is the cron proof,
+  // read with the same listener secret.
+  assert.deepStrictEqual(state.cronLists.map(({ method }) => method), ["GET"]);
+  assert.strictEqual(state.cronLists[0].headers["X-Internal-Secret"], state.idleAsks[0].headers["X-Internal-Secret"]);
   assert.equal(state.cliStops.length, 1, "one CLI stop");
   assert.ok(state.cliStops[0].includes("--keeps-grants"), "the stop keeps the gateway's grants");
   assert.deepStrictEqual(state.shutdowns, [], "no POST /api/shutdown at launch");

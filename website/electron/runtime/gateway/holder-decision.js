@@ -95,6 +95,9 @@ function createHolderDecision({
   fetchGatewayReadiness,
   resolveFamilyConflict,
   askGatewayIdle,
+  // Whether the gateway has a cron job that could run (gateway-stop.js
+  // askGatewayCronJobs); without it no older gateway is proven cron-free.
+  askGatewayCronJobs = async () => ({ state: "unknown" }),
   isLaunchdJob = null,
   windowsCommand = null,
   windowsStopPid = null,
@@ -305,7 +308,8 @@ function createHolderDecision({
    * `prove`), asking the person only when the gateway says work is running
    * or cannot say. An idle gateway is asked again with `commit`, so no turn
    * starts between the answer and the stop; only a committed idle answer
-   * replaces it with no dialog. Every stop here is the lock-checked port stop
+   * that also proves no cron run would be cut (provenCronFree) replaces it
+   * with no dialog. Every stop here is the lock-checked port stop
    * (`kirocrew stop --port <port> --keeps-grants`), never POST /api/shutdown,
    * which has none of the CLI's refusals. A stop with no dialog is started
    * only while the gateway's hold can still be in force
@@ -329,6 +333,7 @@ function createHolderDecision({
       const sentAt = now();
       answer = await askGatewayIdle({ commit: true });
       mayHold = answer.state === "idle" || answer.state === "down";
+      if (answer.state === "idle" && !answer.heldOff) answer = await provenCronFree(answer);
       if (answer.state === "idle") silentStopUntil = sentAt + SILENT_STOP_BUDGET_MS;
     }
     // The gateway takes new turns again when it stays, but only the one that
@@ -379,6 +384,25 @@ function createHolderDecision({
   }
 
   /**
+   * A committed idle answer stops a gateway with no dialog only when no cron
+   * run would be cut, which `idle` does not count. A gateway that sends
+   * `cron_claims` proves it with 0, and a count above 0 is running work. An
+   * older one proves it only by a job list with no enabled or running job.
+   * Anything else is an answer the person is asked about.
+   */
+  async function provenCronFree(answer) {
+    if (answer.cronClaims !== undefined) {
+      if (answer.cronClaims === 0) return answer;
+      glog(`older gateway: ${answer.cronClaims} cron run(s) claimed or firing, asking`);
+      return { state: "busy", turns: 0, background: answer.cronClaims };
+    }
+    const crons = await askGatewayCronJobs();
+    if (crons.state === "none") return answer;
+    glog(`older gateway: no proof that no cron run would be cut (cron jobs: ${crons.state}), asking`);
+    return { state: "unproven" };
+  }
+
+  /**
    * The one dialog about an older gateway the app may stop that is running
    * work (`busy`, with the gateway's counts) or cannot say whether it is.
    * Stop is the default; Keep, also Escape, adopts the old gateway.
@@ -396,7 +420,7 @@ function createHolderDecision({
       message: running
         ? `Kiro Crew was updated to ${appVersion}, but work is still running on ${oldVersion}`
         : `Kiro Crew was updated to ${appVersion}, but the gateway is still running ${oldVersion}`,
-      detail: `${running ? `Still running: ${running}.` : "It could not say whether work is running."}\n`
+      detail: `${running ? `Still running: ${running}.` : "Kiro Crew could not tell whether work is running."}\n`
         + "Chats that are stopped keep their history and a Resume button.",
       buttons: ["Stop work and update", `Keep using ${oldVersion}`],
       defaultId: 0,
