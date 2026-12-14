@@ -65,6 +65,7 @@ async def test_the_next_telegram_turn_carries_the_stopped_turn_once() -> None:
     assert "user_text_range" not in d.ctx_builder.build_calls[-1]
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # a person turn is the fabric's
 @pytest.mark.parametrize("person", [True, False])
 @pytest.mark.asyncio
 async def test_a_telegram_turn_is_a_person_turn_only_from_its_person_origin(person) -> None:

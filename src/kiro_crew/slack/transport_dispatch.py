@@ -46,11 +46,12 @@ from kiro_crew.messaging.dispatch import (
     build_directive_consumer,
     charge_turn_failure,
     consume_reinjection,
+    conv_gen_at_claim,
     driver_reinjection_landed,
     driver_turn_landed,
+    person_built,
     rearm_reinjection,
     rollback_skill_bodies,
-    session_conversation_generation,
     session_stop_generation,
     turn_still_due,
 )
@@ -864,7 +865,7 @@ async def handle_message_transport(
         )
         _acquired = True
         _stop_gen_at_entry = _claim_token.stop_gen
-        _conv_gen_at_entry = session_conversation_generation(sessions, session_key)
+        _conv_gen_at_entry = conv_gen_at_claim(sessions, session_key)
         hook_turn = (
             ScriptHookTurn.stoppable(sessions, session_key, text)
             if runs_script_hooks(channel, user_id)
@@ -1129,7 +1130,7 @@ async def handle_message_transport(
                 # between the two modes.
                 blocks_reads=is_thread_temporary(session_key),
                 runtime_source="slack",
-                person_turn=start_priority is StartPriority.FOREGROUND,
+                person_turn=person_built(start_priority is StartPriority.FOREGROUND),
                 context_provider=client,
                 thread_parent_text=(
                     parent_prompt_text(_thread_parent) if _thread_parent is not None else None

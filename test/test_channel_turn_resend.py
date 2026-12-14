@@ -33,7 +33,7 @@ from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.types import METHOD_PROMPT, STOP_REASON_CANCELLED, STOP_REASON_COMPACTION_FAILED
 from kiro_crew.dashboard import transient_resume
 from kiro_crew.messaging import dispatch as D
-from kiro_crew.messaging import dispatch_recovery
+from kiro_crew.messaging import dispatch_recovery, driver_fabric
 from kiro_crew.messaging.dispatch_contract import MonitorWake, Verdict
 from kiro_crew.messaging.driver import TurnDriver
 from kiro_crew.testing.wait import default_timeout
@@ -399,7 +399,7 @@ def test_a_stop_ends_the_wait_within_a_second(monkeypatch) -> None:
         slept.append(secs)
         stopped[0] = len(slept) == 2  # the Stop lands during the second slice
 
-    monkeypatch.setattr(dispatch_recovery, "_sleep", one_slice)
+    monkeypatch.setattr(driver_fabric, "_sleep", one_slice)
     kas, renderer = _Kas([_throttle()]), RecordingRenderer()
     _drive(kas, renderer, still_due=lambda: not stopped[0])
     assert slept == [1.0, 1.0] and len(kas.gates) == 1
@@ -466,7 +466,7 @@ def test_a_throttled_monitor_wake_is_not_resent(monkeypatch, taught) -> None:
     async def one_slice(secs: float) -> None:
         slept.append(secs)
 
-    monkeypatch.setattr(dispatch_recovery, "_sleep", one_slice)
+    monkeypatch.setattr(driver_fabric, "_sleep", one_slice)
     provider = _KasScripted([_throttle()])
     outcome = _answer(
         _turns(FakeSessions(provider), drift=D.DISCORD_DRIFT),
@@ -536,12 +536,12 @@ def slices(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     async def one_slice(secs: float) -> None:
         slept.append(secs)
 
-    monkeypatch.setattr(dispatch_recovery, "_sleep", one_slice)  # undone after the test
+    monkeypatch.setattr(driver_fabric, "_sleep", one_slice)  # undone after the test
     return slept
 
 
 def test_the_wait_does_not_sleep_when_not_due_at_entry(slices) -> None:
-    assert asyncio.run(dispatch_recovery.wait_while_due(6.0, lambda: False)) is False
+    assert asyncio.run(driver_fabric.wait_while_due(6.0, lambda: False)) is False
     assert slices == []
 
 
@@ -549,17 +549,17 @@ def test_a_stop_in_slice_n_ends_the_wait_in_that_slice(slices) -> None:
     def due() -> bool:
         return len(slices) < 3  # the Stop lands during the third slice
 
-    assert asyncio.run(dispatch_recovery.wait_while_due(24.0, due)) is False
+    assert asyncio.run(driver_fabric.wait_while_due(24.0, due)) is False
     assert slices == [1.0, 1.0, 1.0]
 
 
 def test_a_fractional_delay_sleeps_its_remainder_once(slices) -> None:
-    assert asyncio.run(dispatch_recovery.wait_while_due(2.5, lambda: True)) is True
+    assert asyncio.run(driver_fabric.wait_while_due(2.5, lambda: True)) is True
     assert slices == [1.0, 1.0, 0.5]
 
 
 def test_the_sleep_seam_is_restored_between_tests() -> None:
-    assert dispatch_recovery._sleep is asyncio.sleep
+    assert driver_fabric._sleep is asyncio.sleep
 
 
 # ── a /new during the wait, per builder ──────────────────────────────────────
