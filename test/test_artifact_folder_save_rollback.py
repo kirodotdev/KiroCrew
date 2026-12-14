@@ -4,6 +4,7 @@ Otherwise every later read reports a tree that a restart would not load.
 """
 
 import pytest
+import short_write_fakes
 
 from kiro_crew.artifact_store.folders import ArtifactFolderStore
 from kiro_crew.artifacts import ArtifactStore
@@ -72,6 +73,31 @@ def test_failed_save_leaves_in_memory_tree_matching_disk(tmp_path, monkeypatch, 
     assert path.read_text() == on_disk_before
     assert _tree(store) == before
     assert _tree(store) == _tree(ArtifactFolderStore(path))
+
+
+@pytest.mark.parametrize("kind", short_write_fakes.KINDS)
+@pytest.mark.parametrize("op", ["create", "set_color", "resolve_path", "delete"])
+def test_a_save_the_disk_cuts_short_publishes_the_whole_tree_or_none_of_it(
+    tmp_path, monkeypatch, folders, op, kind
+):
+    """``write(2)`` may store part of the file and report the count with no error."""
+    store, keep, other = folders
+    path = tmp_path / "folders.json"
+    on_disk_before = path.read_bytes()
+    before = _tree(store)
+    with monkeypatch.context() as patched:
+        short_write_fakes.install(patched, tmp_path, kind)
+        if kind == "partial":
+            _run(op, store, keep, other, tmp_path)
+        else:
+            with pytest.raises(OSError):
+                _run(op, store, keep, other, tmp_path)
+    if kind == "partial":
+        assert _tree(store) != before
+    else:
+        assert path.read_bytes() == on_disk_before
+        assert _tree(store) == before
+    assert _tree(ArtifactFolderStore(path)) == _tree(store)
 
 
 def test_reorder_with_a_bad_value_changes_nothing(folders):

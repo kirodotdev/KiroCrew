@@ -1,0 +1,58 @@
+"""A fake ``os.write`` for a disk that fills while a file in one folder is written.
+
+Each kind is one way ``write(2)`` answers on a nearly full disk, and so one case a
+writer must handle:
+
+* ``partial``: every call stores part of the buffer and returns that count, as a
+  write that crosses the space left, or that a signal cuts, does;
+* ``then_enospc``: the first call stores part and the next raises ``ENOSPC``, the
+  trace of a disk that fills during the write;
+* ``zero``: every call reports 0 bytes and stores nothing;
+* ``enospc``: the first call raises ``ENOSPC`` with nothing stored.
+
+Only a write to a file directly inside the given folder is faked, so every other
+writer in the worker keeps the real ``os.write``.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+from pathlib import Path
+
+import pytest
+
+KINDS = ("partial", "then_enospc", "zero", "enospc")
+
+
+def _in_folder(fd: int, folder: Path) -> bool:
+    try:
+        opened = os.fstat(fd)
+        with os.scandir(folder) as entries:
+            return any(
+                os.path.samestat(opened, os.stat(entry.path, follow_symlinks=False))
+                for entry in entries
+            )
+    except OSError:
+        return False
+
+
+def install(monkeypatch: pytest.MonkeyPatch, folder: Path, kind: str) -> None:
+    """Fake ``os.write`` as *kind* says for the files directly inside *folder*."""
+    if kind not in KINDS:
+        raise ValueError(f"unknown short-write kind {kind!r}")
+    real_write = os.write
+    calls = 0
+
+    def fake_write(fd: int, data: bytes | memoryview) -> int:
+        nonlocal calls
+        if not _in_folder(fd, folder):
+            return real_write(fd, data)
+        calls += 1
+        if kind == "zero":
+            return 0
+        if kind == "enospc" or (kind == "then_enospc" and calls > 1):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return real_write(fd, bytes(data[: max(1, len(data) // 2)]))
+
+    monkeypatch.setattr(os, "write", fake_write)
