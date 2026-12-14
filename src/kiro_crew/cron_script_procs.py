@@ -80,6 +80,19 @@ def _begin_spawn(job_id: str | None) -> bool:
         return True
 
 
+def _contain_suspended_child(proc: subprocess.Popen) -> None:
+    """Put a suspended Windows cron child in the agent job, then resume it, or kill it."""
+    from kiro_crew import windows_agent_job
+
+    if windows_agent_job.join(proc.pid) and platform_compat.resume_process_main_thread(proc.pid):
+        return
+    logger.warning("cron child pid %d could not join the agent job or resume; killing it", proc.pid)
+    try:
+        proc.kill()
+    except OSError:
+        logger.debug("kill of cron child pid %d failed", proc.pid, exc_info=True)
+
+
 def _finish_spawn(job_id: str | None, proc: subprocess.Popen) -> bool:
     """Atomically move *job_id* from spawning to registered.
 
@@ -94,13 +107,14 @@ def _finish_spawn(job_id: str | None, proc: subprocess.Popen) -> bool:
     CONSUMED here: leaving it set would make ``_unregister_proc`` attribute this
     cancellation to a later run of the same job.
 
-    On Windows the child also joins the agent job (``windows_agent_job``): a cron
-    body is agent-writable, so the owner-token check treats it as an agent.
+    On Windows the child was created suspended. It joins the agent job
+    (``windows_agent_job``) before it runs a single instruction, because a cron
+    body is agent-writable and the owner-token check treats it as an agent. A
+    child that cannot join is killed without ever running; the run then ends
+    as a failure.
     """
     if platform_compat.IS_WINDOWS:
-        from kiro_crew import windows_agent_job
-
-        windows_agent_job.join(proc.pid)
+        _contain_suspended_child(proc)
     if job_id is None:
         return False
     with _PROCS_LOCK:

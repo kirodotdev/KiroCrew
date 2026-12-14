@@ -205,6 +205,9 @@ def _record_agent_root(pid: int, token: str | None) -> None:
     If the number is already recorded under another identity, the new record
     replaces it only while the number still names the process *token* names.
     """
+    # Only the Windows owner-token check reads the roster, and only it prunes it.
+    if not platform_compat.IS_WINDOWS:
+        return
     if not (isinstance(pid, int) and not isinstance(pid, bool) and pid > 1):
         return
     token = token or None

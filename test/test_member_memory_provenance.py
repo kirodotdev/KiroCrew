@@ -8,6 +8,7 @@ gateway or mints an owner token.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import subprocess
@@ -305,6 +306,7 @@ def test_windows_refuses_when_the_gateway_user_is_unreadable(windows_peer):
 def test_agent_roots_are_recorded_at_spawn_and_dropped_once_gone(monkeypatch):
     from kiro_crew import session_pid_tracking as spt
 
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
     starts = {70: "start-70", 71: "start-71"}
     monkeypatch.setattr(pc, "get_process_start_id", lambda pid: starts.get(pid))
     monkeypatch.setattr(pc, "pid_exists", lambda pid: pid in starts)
@@ -319,6 +321,7 @@ def test_agent_roots_are_recorded_at_spawn_and_dropped_once_gone(monkeypatch):
 def test_a_late_tracker_does_not_replace_a_live_successor(monkeypatch):
     from kiro_crew import session_pid_tracking as spt
 
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
     monkeypatch.setattr(pc, "get_process_start_id", lambda pid: "successor")
     spt._record_agent_root(70, "successor")
     spt._record_agent_root(70, "predecessor")
@@ -439,7 +442,8 @@ def test_windows_real_agent_job_keeps_an_orphan_and_the_session_list_names_users
         assert auth._windows_host_process(sibling.pid) is True
     finally:
         if orphan_pid is not None:
-            pc.kill_pid(orphan_pid)
+            with contextlib.suppress(ProcessLookupError):
+                pc.kill_pid(orphan_pid)
         for proc in (agent, sibling):
             proc.kill()
             proc.wait(timeout=30)
@@ -464,14 +468,38 @@ def test_an_agent_runtime_joins_the_agent_job_before_its_ceiling(monkeypatch):
     assert calls == [("join", _AGENT), ("ceiling", _AGENT)]
 
 
-def test_a_script_cron_child_joins_the_agent_job(monkeypatch):
-    from kiro_crew import cron_script_procs, windows_agent_job
+@pytest.mark.parametrize("joins", [True, False], ids=["joined", "refused"])
+def test_a_suspended_script_cron_child_joins_the_agent_job_before_it_runs(monkeypatch, joins):
+    """A cron child is resumed only once it is in the job; otherwise it never runs."""
+    from kiro_crew import cron_script, windows_agent_job
 
-    joined = []
-    monkeypatch.setattr(cron_script_procs.platform_compat, "IS_WINDOWS", True)
-    monkeypatch.setattr(windows_agent_job, "join", joined.append)
-    cron_script_procs._finish_spawn(None, SimpleNamespace(pid=_AGENT))
-    assert joined == [_AGENT]
+    calls = []
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    monkeypatch.setattr(windows_agent_job, "join", lambda pid: calls.append(("join", pid)) or joins)
+    monkeypatch.setattr(
+        pc, "resume_process_main_thread", lambda pid: calls.append(("resume", pid)) or True
+    )
+    child = SimpleNamespace(pid=_AGENT, kill=lambda: calls.append(("kill", _AGENT)))
+    cron_script._finish_spawn(None, child)
+    expected = "resume" if joins else "kill"
+    assert calls == [("join", _AGENT), (expected, _AGENT)]
+
+
+def test_a_windows_script_cron_is_spawned_suspended():
+    """Both cron spawn sites pass CREATE_SUSPENDED (0 off Windows), so nothing runs before joining."""
+    from kiro_crew import cron_script
+
+    source = Path(cron_script.__file__).read_text(encoding="utf-8")
+    assert source.count("platform_compat.CREATE_SUSPENDED") == 2
+
+
+def test_the_agent_root_roster_is_windows_only(monkeypatch):
+    """Only the Windows owner-token check reads and prunes it, so elsewhere nothing is kept."""
+    from kiro_crew import session_pid_tracking as spt
+
+    monkeypatch.setattr(pc, "IS_WINDOWS", False)
+    spt._record_agent_root(70, "start-70")
+    assert spt._AGENT_ROOTS == {}
 
 
 def test_the_agent_job_is_inert_off_windows(monkeypatch):

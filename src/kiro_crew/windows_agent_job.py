@@ -11,16 +11,12 @@ The gateway creates the job on first use and keeps its only handle in memory,
 so no other process can open it (it has no name) or remove a member. Agent
 runtime roots join while still suspended, before the resource-ceiling job
 (``platform_compat.apply_job_limits``) is applied, so that ceiling job nests
-inside this one. Script cron children join right after their spawn.
+inside this one. Script cron children are also created suspended and join
+before they run (``cron_script_procs._finish_spawn``).
 
 It also reads a process's user SID from the session's process list
 (:func:`session_process_user_sid`), for a peer whose token the gateway may not
 open.
-
-shortcut: a script cron child joins after it has started, so a process it
-starts in its first instructions can be outside the job; the parent-pid walk
-still covers that child while its parent lives. Upgrade by spawning cron
-children suspended, as the agent runtimes are.
 
 Every function here is a no-op that answers ``False`` off Windows.
 """
@@ -80,7 +76,6 @@ def _job(kernel32: Any, *, create: bool) -> int | None:
 
 
 _WTS_CURRENT_SERVER_HANDLE = 0
-_WTS_CURRENT_SESSION = 0xFFFFFFFF
 _WTS_TYPE_PROCESS_INFO_LEVEL_1 = 1  # WTSTypeProcessInfoLevel1
 
 
@@ -137,13 +132,21 @@ def session_process_user_sid(pid: int) -> str | None:
         kernel32.LocalFree.argtypes = [ctypes.c_void_p]
         kernel32.LocalFree.restype = ctypes.c_void_p
 
+        kernel32.GetCurrentProcessId.argtypes = []
+        kernel32.GetCurrentProcessId.restype = wintypes.DWORD
+        kernel32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.ProcessIdToSessionId.restype = wintypes.BOOL
+        # The enumeration takes an explicit session id; this process's own.
+        session = wintypes.DWORD(0)
+        if not kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(session)):
+            return None
         level = wintypes.DWORD(_WTS_TYPE_PROCESS_INFO_LEVEL_1)
         buffer = ctypes.c_void_p()
         count = wintypes.DWORD(0)
         if not wtsapi32.WTSEnumerateProcessesExW(
             wintypes.HANDLE(_WTS_CURRENT_SERVER_HANDLE),
             ctypes.byref(level),
-            wintypes.DWORD(_WTS_CURRENT_SESSION),
+            session,
             ctypes.byref(buffer),
             ctypes.byref(count),
         ):
