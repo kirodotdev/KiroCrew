@@ -19,7 +19,8 @@ before. Unlike the chunk scope this holds from the socket's first frame, before 
 first ``chunk_watch``: a tab opening onto a worker names it within the same
 connect, and the ack's ``catchup`` covers a turn already running. A capable socket
 that never sends a ``chunk_watch`` (a second socket one tab keeps open) gets no
-bound worker's turn at all. A person's own chats are never bound, and a socket
+bound worker's turn at all. Loaded only with the Runtime Fabric on
+(``websocket_hub``'s seams). A person's own chats are never bound, and a socket
 without the capability (an older bundle, an app token) gets every frame as before.
 """
 
@@ -95,3 +96,23 @@ def holds_back(ws: Any, slot: str) -> bool:
     if not ws.get(chunk_scope.CHUNK_SCOPE_WS_FLAG, False):
         return False
     return slot not in (ws.get(SEEN_WS_KEY) or ())
+
+
+def send_quiet_owners(hub: Any, msg: str, slot: str) -> None:
+    """Send a bound worker's frame to the owner sockets of *hub* (a ``WebSocketHub``)
+    that have shown *slot*."""
+    dead: list[Any] = []
+    spawn = hub._owner_method("_spawn_ws_send", hub._spawn_ws_send)
+    remove = hub._owner_method("_remove_ws", hub._remove_ws)
+    for ws in list(hub._owner._owner_ws_clients):
+        if ws.closed:
+            dead.append(ws)
+            continue
+        if holds_back(ws, slot):
+            continue
+        try:
+            spawn(ws, msg)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        remove(ws)

@@ -28,7 +28,6 @@ import time
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Callable
 
-from kiro_crew import turn_timing
 from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.loader import (
     _raw_config,
@@ -57,6 +56,7 @@ from kiro_crew.dashboard.state_parts.notification_log import (
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import _mark_permission_resolved
 from kiro_crew.dashboard.websocket_hub import WebSocketHub
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.preview_text import strip_markdown_preview
@@ -317,10 +317,6 @@ def effective_max_background_turns(self: DashboardState) -> int:
     except Exception:
         self._log.debug("background-turn cap config unavailable; using default", exc_info=True)
         val = self.MAX_BACKGROUND_TURNS
-    from kiro_crew import limits_off
-
-    if limits_off.lifted(limits_off.BACKGROUND_TURNS):
-        return limits_off.UNLIMITED
     return max(1, min(val, self.MAX_BACKGROUND_TURNS_CEIL))
 
 
@@ -418,7 +414,10 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
         if queued:
             self._bg_turns_waiting -= 1
     self._bg_turns_running += 1
-    turn_timing.mark("background_admitted")
+    if runtime_fabric_on():  # the turn-timing mark is Runtime Fabric telemetry
+        from kiro_crew import turn_timing  # noqa: PLC0415 -- on only
+
+        turn_timing.mark("background_admitted")
     try:
         if start_limit is not None:
             try:

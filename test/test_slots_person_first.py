@@ -627,7 +627,7 @@ async def test_a_send_whose_push_starts_the_pass_before_dispatch_opens_the_gate_
     assert at_gate == [0], (
         f"the pass built {at_gate} rows before the person's turn opened its gate: the dispatch "
         "now takes more task hops than the two (spawn_guarded_turn's wrapper, then the turn) "
-        "that slots_push._sliced_slots_pass yields for before a round's first gate check"
+        "that slots_push_fabric._sliced_slots_pass yields for before a round's first gate check"
     )
     assert at_close == at_gate, (
         f"rows built at the gate's open {at_gate} and close {at_close}: the pass built rows "

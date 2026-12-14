@@ -19,7 +19,7 @@ from dashboard_source_link_unlink_helpers import PR_A, _identity_key, _request, 
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_source_link_unlink
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_push
+from kiro_crew.dashboard.state_parts import slots_push_fabric
 
 SLOTS = 40
 
@@ -27,7 +27,7 @@ SLOTS = 40
 def _long_failing_state(monkeypatch, tmp_path) -> DashboardState:
     """A real state on the running loop: its last pass took a second, its broadcast raises."""
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
-    monkeypatch.setattr(slots_push, "_SLICED_PASS_MIN_ROWS", 0)
+    monkeypatch.setattr(slots_push_fabric, "_SLICED_PASS_MIN_ROWS", 0)
     state = DashboardState(
         sessions=MagicMock(count=0),
         crons=MagicMock(list_jobs=MagicMock(return_value=[]), status=MagicMock(return_value={})),

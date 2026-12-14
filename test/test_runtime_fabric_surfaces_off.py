@@ -105,13 +105,20 @@ def test_a_slot_diff_2_tab_is_served_slot_diff_1_off(monkeypatch, fabric) -> Non
     declared = {ws_hub.SLOT_DIFF_CAPABILITY, ws_hub.SLOT_DIFF_ADDS_CAPABILITY}
     ws_slot_diff.set_flags(ws, True, declared)
     assert ws[ws_hub.SLOT_DIFF_WS_FLAG] is True
-    assert ws[ws_hub.SLOT_DIFF_ADDS_WS_FLAG] is fabric
+    # Off the socket carries only main's flag.
+    assert (ws_hub.SLOT_DIFF_ADDS_WS_FLAG in ws) is fabric
+    assert ws.get(ws_hub.SLOT_DIFF_ADDS_WS_FLAG, False) is fabric
 
 
-def test_off_a_long_last_pass_still_broadcasts_inline() -> None:
+def test_off_a_long_last_pass_still_broadcasts_inline(monkeypatch) -> None:
     """Main has no sliced pass: every push builds and sends the list in one step."""
+    import sys
+
     from kiro_crew.dashboard.state_parts import slots_push
 
+    monkeypatch.delitem(
+        sys.modules, "kiro_crew.dashboard.state_parts.slots_push_fabric", raising=False
+    )
     loop = asyncio.new_event_loop()
     try:
         fake = SimpleNamespace(
@@ -120,13 +127,56 @@ def test_off_a_long_last_pass_still_broadcasts_inline() -> None:
             _slots_last_pass_secs=60.0,
             _slots={f"s{i}": object() for i in range(500)},
             _slots_pass_task=None,
+            _slots_push_suspend=False,
+            _slots_broadcast_lock=None,
             _do_slots_broadcast=MagicMock(),
         )
-        slots_push._run_slots_pass(fake)
+        slots_push._trailing_slots_flush(fake)
     finally:
         loop.close()
     fake._do_slots_broadcast.assert_called_once_with()
     assert fake._slots_pass_task is None
+    assert "kiro_crew.dashboard.state_parts.slots_push_fabric" not in sys.modules
+
+
+def test_off_a_leading_edge_push_after_a_long_pass_broadcasts_inline(monkeypatch) -> None:
+    """The first push after an idle window sends the list in one step, as on main."""
+    import sys
+    import threading
+
+    from kiro_crew.dashboard.state_parts import slots_push
+    from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
+
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
+    monkeypatch.delitem(
+        sys.modules, "kiro_crew.dashboard.state_parts.slots_push_fabric", raising=False
+    )
+    loop = asyncio.new_event_loop()
+    try:
+        fake = SimpleNamespace(
+            _complete_slot_list_rebuild_if_ready=lambda: None,
+            _slots_broadcast_lock=threading.Lock(),
+            _slots_push_suspend=False,
+            _slots_push_all_owed=False,
+            _slots_push_legacy_owed=False,
+            serving_loop=loop,
+            _serving_loop=loop,
+            _running_loop=lambda: loop,
+            _slots_broadcast_interval=0.2,
+            _slots_broadcast_last=float("-inf"),
+            _slots_broadcast_timer=None,
+            _slots_last_pass_secs=60.0,
+            _slots={f"s{i}": object() for i in range(500)},
+            _slots_pass_task=None,
+            _do_slots_broadcast=MagicMock(),
+        )
+        slots_push.push_slots_update(fake)
+    finally:
+        loop.close()
+    fake._do_slots_broadcast.assert_called_once_with()
+    assert fake._slots_broadcast_timer is None
+    assert fake._slots_pass_task is None
+    assert "kiro_crew.dashboard.state_parts.slots_push_fabric" not in sys.modules
 
 
 # -- resource_status -------------------------------------------------------------

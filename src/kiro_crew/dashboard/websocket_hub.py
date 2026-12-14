@@ -13,10 +13,10 @@ from aiohttp import WSCloseCode, web
 
 from kiro_crew.dashboard import redaction_audience
 from kiro_crew.dashboard import ws_chunk_scope as chunk_scope
-from kiro_crew.dashboard import ws_quiet_scope as quiet_scope
 from kiro_crew.dashboard import ws_snapshot_hold as snapshot_hold
 from kiro_crew.dashboard.turn_heartbeat import TurnHeartbeat
 from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY, close_from_server
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.gateway_shutdown_budget import SHUTDOWN_WS_CLOSE_SECS
 from kiro_crew.write_buffer_level import level_is_progress_signal
 
@@ -655,8 +655,11 @@ class WebSocketHub:
             data.get("slot") if isinstance(data, dict) and msg_type != "chat_thinking" else None
         )
         held_text: dict[str, str] = {}
-        # A bound worker's per-turn frame skips tabs that never showed it (ws_quiet_scope).
-        quiet = quiet_scope.quiet_slot(self._owner, msg_type, data)
+        quiet: str | None = None
+        if runtime_fabric_on():  # a bound worker's per-turn frame skips tabs that never showed it
+            from kiro_crew.dashboard import ws_quiet_scope as quiet_scope  # noqa: PLC0415
+
+            quiet = quiet_scope.quiet_slot(self._owner, msg_type, data)
         for ws in list(self._owner._ws_clients):
             if ws.closed:
                 dead.append(ws)
@@ -949,30 +952,15 @@ class WebSocketHub:
                 self._send_slot_fold(_LazyFrame(msg_type, data), slot)
                 return
         msg = json.dumps({"type": msg_type, "data": data})
-        quiet = quiet_scope.quiet_slot(self._owner, msg_type, data)
-        if quiet is not None:
-            self._send_quiet_owners(msg, quiet)
-            return
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import ws_quiet_scope as quiet_scope  # noqa: PLC0415
+
+            quiet = quiet_scope.quiet_slot(self._owner, msg_type, data)
+            if quiet is not None:
+                quiet_scope.send_quiet_owners(self, msg, quiet)
+                return
         send_owners = self._owner_method("_send_ws_owners", self._send_ws_owners)
         send_owners(msg)
-
-    def _send_quiet_owners(self, msg: str, slot: str) -> None:
-        """Send a bound worker's frame to the owner sockets that have shown *slot*."""
-        dead: list[web.WebSocketResponse] = []
-        spawn = self._owner_method("_spawn_ws_send", self._spawn_ws_send)
-        remove = self._owner_method("_remove_ws", self._remove_ws)
-        for ws in list(self._owner._owner_ws_clients):
-            if ws.closed:
-                dead.append(ws)
-                continue
-            if quiet_scope.holds_back(ws, slot):
-                continue
-            try:
-                spawn(ws, msg)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            remove(ws)
 
     # -- per-tab fold watch ------------------------------------------------- #
 
@@ -1169,7 +1157,10 @@ class WebSocketHub:
         watched = chunk_scope.clean_watch(slots)
         before = ws.get(chunk_scope.CHUNK_WATCH_WS_KEY) or frozenset()
         ws[chunk_scope.CHUNK_WATCH_WS_KEY] = watched
-        quiet_scope.note_watch(ws, watched)
+        if runtime_fabric_on():
+            from kiro_crew.dashboard import ws_quiet_scope as quiet_scope  # noqa: PLC0415
+
+            quiet_scope.note_watch(ws, watched)
         phases = ws.get(chunk_scope.CHUNK_PHASE_WS_KEY)
         if isinstance(phases, dict):
             for slot in before ^ watched:

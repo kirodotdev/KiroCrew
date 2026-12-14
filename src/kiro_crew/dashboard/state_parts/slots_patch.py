@@ -6,7 +6,7 @@ of a whole slot-list pass, and stamps the crew a row belongs to.
 Instance fields of ``DashboardState`` this module reads and writes:
 
 Writes: ``_lineage_sent``.
-Reads only: ``_dynamic_cards``, ``_slots``, ``_slots_pass_patched``, ``_slots_pass_subagents``.
+Reads only: ``_dynamic_cards``, ``_slots``.
 
 A function whose first parameter is ``self`` is a ``DashboardState`` method: the
 class binds it under the same name (``state_parts/dashboard_state.py``), so it reads
@@ -26,6 +26,7 @@ from kiro_crew.dashboard.state_parts.slots_frame import (
     _running_by_slot,
     _subagent_row_fields,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
@@ -43,13 +44,6 @@ logger = logging.getLogger("kiro_crew.dashboard.state")
 _SLOT_PATCH_FIELDS = frozenset(
     {"pinned", "mutes_opened", "muted", "title", "folder_id", "work_aggregate"}
 )
-
-
-def _note_restated(self: DashboardState, keys: Iterable[str]) -> None:
-    """Rows a frame re-stated while a sliced pass runs: the pass builds them again."""
-    patched = self._slots_pass_patched
-    if patched is not None:
-        patched.update(keys)
 
 
 def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> None:
@@ -108,7 +102,12 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
     for field in field_names:
         if field in row:
             patch[field] = row[field]
-    _note_restated(self, (key,))
+    if runtime_fabric_on():  # a sliced pass in flight builds this row again
+        from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+            note_restated,
+        )
+
+        note_restated(self, (key,))
     self._send_slot_patch({"slots": [patch]})
 
 
@@ -209,10 +208,12 @@ def push_subagent_patch(self: DashboardState) -> None:
     if self._has_legacy_slots_audience():
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():
-        if self._slots_pass_subagents is not None:  # a sliced pass copies them onto its rows
-            self._slots_pass_subagents.update(
-                (row["key"], {k: v for k, v in row.items() if k != "key"}) for row in rows
+        if runtime_fabric_on():  # a sliced pass in flight copies them onto its rows
+            from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+                note_subagent_rows,
             )
+
+            note_subagent_rows(self, rows)
         self._send_slot_patch({"slots": rows})
 
 
