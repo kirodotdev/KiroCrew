@@ -6,11 +6,10 @@ slot_directory function it stands in for.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import logging
-from collections.abc import Callable
-from types import SimpleNamespace
-from typing import Any
+from collections.abc import Iterator
 
 from kiro_crew import limits_off
 from kiro_crew.config.sections_defaults import FABRIC_MAX_PER_CREATOR
@@ -22,33 +21,24 @@ from kiro_crew.dashboard.state import (
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
 
-#: Set by :func:`fresh_creator`'s callable for the ``get_or_create_slot`` call it makes.
+#: Set by :func:`fresh_scope` for the ``get_or_create_slot`` call it wraps.
 _FRESH: contextvars.ContextVar[bool] = contextvars.ContextVar("crew_log_fresh", default=False)
 
 
-def fresh_creator(state: Any) -> Callable[..., Any]:
-    """``state.get_or_create_slot`` for a new-chat or session-create path: a key that
-    call mints is marked ``_crew_log_fresh``, so its first predecessor read answers
-    from the store's empty answer instead of listing it."""
-
-    def create(*args: Any, **kwargs: Any) -> Any:
-        token = _FRESH.set(True)
-        try:
-            return state.get_or_create_slot(*args, **kwargs)
-        finally:
-            _FRESH.reset(token)
-
-    return create
-
-
-def fresh_minter(state: Any) -> Any:
-    """*state* for a new-chat path's ``get_or_create_slot`` call: that attribute is
-    :func:`fresh_creator`'s callable, so the handler keeps main's call."""
-    return SimpleNamespace(get_or_create_slot=fresh_creator(state))
+@contextlib.contextmanager
+def fresh_scope() -> Iterator[None]:
+    """Wraps a new-chat or session-create path's ``state.get_or_create_slot`` call: a
+    key that call mints is marked ``_crew_log_fresh``, so its first predecessor read
+    answers from the store's empty answer instead of listing it."""
+    token = _FRESH.set(True)
+    try:
+        yield
+    finally:
+        _FRESH.reset(token)
 
 
 def fresh_requested() -> bool:
-    """Whether the running ``get_or_create_slot`` came from :func:`fresh_creator`."""
+    """Whether the running ``get_or_create_slot`` runs inside :func:`fresh_scope`."""
     return _FRESH.get()
 
 

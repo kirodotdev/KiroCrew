@@ -5,6 +5,7 @@ human send asks for.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
@@ -494,25 +495,24 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             )
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-    minter = state
+    scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
     if runtime_fabric_on():
-        from kiro_crew.fabric_slot_directory import (  # noqa: PLC0415 -- on only
-            fresh_minter,
-        )
+        from kiro_crew.fabric_slot_directory import fresh_scope  # noqa: PLC0415 -- on only
 
-        minter = fresh_minter(state)
+        scope = fresh_scope()
     try:
-        slot = minter.get_or_create_slot(
-            slot_name,
-            app=request.get("app", ""),
-            origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
-            mode=requested_mode,
-            memory_mode=requested_memory_mode,
-            # Human request-layer path: a person sending a chat message. The
-            # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
-            # slot an attested cron opens is not a person's and is not counted.
-            count_user_session=_person_send,
-        )
+        with scope:
+            slot = state.get_or_create_slot(
+                slot_name,
+                app=request.get("app", ""),
+                origin=request_slot_origin(request.get("app", ""), cron_creator=cron_creator),
+                mode=requested_mode,
+                memory_mode=requested_memory_mode,
+                # Human request-layer path: a person sending a chat message. The
+                # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
+                # slot an attested cron opens is not a person's and is not counted.
+                count_user_session=_person_send,
+            )
     except ValueError as exc:
         sel().log_api_access(
             caller=request.get("app", ""),

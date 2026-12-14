@@ -103,11 +103,12 @@ async def test_a_second_claim_after_an_open_answers_from_the_slot_s_own_record(
 def test_only_a_minted_key_is_marked(tmp_path):
     state = _make_state(tmp_path)
 
-    fresh = slot_directory_fabric.fresh_creator(state)
-    minted = fresh(None)
+    with slot_directory_fabric.fresh_scope():
+        minted = state.get_or_create_slot(None)
     unflagged = state.get_or_create_slot(None)
     # Revive, restore and channel-born slots pass the key they were given.
-    given = fresh("chat-7-1700000000")
+    with slot_directory_fabric.fresh_scope():
+        given = state.get_or_create_slot("chat-7-1700000000")
 
     assert (minted._crew_log_fresh, unflagged._crew_log_fresh, given._crew_log_fresh) == (
         True,
