@@ -537,7 +537,7 @@ async def _apply_abort(frame: dict[str, Any], pool: "BackendPool") -> dict[str, 
         facade._audit_abort_applied([], "no valid pids", "denied")
         return {"type": "abort-rejected", "reason": "no valid pids"}
     reason = str(frame.get("reason", "session hard-stop"))
-    token = frame.get("stub_session_token")
+    token = frame.get("stub_session_token") if runtime_fabric_on() else None
     token = token if isinstance(token, str) else ""
 
     total_cancelled = 0

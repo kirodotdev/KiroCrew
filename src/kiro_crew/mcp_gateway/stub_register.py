@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Optional
 
 from kiro_crew import platform_compat
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import CallerContext, _parent_pid
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
@@ -467,11 +468,15 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     # background, and the field is then omitted below.
     start_priority = priority_from_wire(os.environ.pop(START_PRIORITY_ENV, ""))
     # A conductor's session (``call_origin.attach_origin``): its calls go ahead of
-    # workers' on a shared backend's queue. Read once and removed, as above.
-    from kiro_crew.call_origin import ORIGIN_ENV
-    from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR
+    # workers' on a shared backend's queue. Read once and removed, as above. Only
+    # with the runtime fabric on: off, no start stamps it.
+    origin = ""
+    if runtime_fabric_on():
+        from kiro_crew.call_origin import ORIGIN_ENV  # noqa: PLC0415 -- on only
+        from kiro_crew.mcp_caller import ORIGIN_CONDUCTOR  # noqa: PLC0415
 
-    origin = os.environ.pop(ORIGIN_ENV, "")
+        if os.environ.pop(ORIGIN_ENV, "") == ORIGIN_CONDUCTOR:
+            origin = ORIGIN_CONDUCTOR
 
     payload = {
         "type": "register",
@@ -561,7 +566,7 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     if start_priority is StartPriority.FOREGROUND:
         # Queue order at the daemon's spawn gate, never a PoolKey dimension.
         payload["start_priority"] = start_priority.value
-    if origin == ORIGIN_CONDUCTOR:
+    if origin:
         # Queue order on a shared backend, never a PoolKey dimension.
         payload["origin"] = origin
     if stub_code_fingerprint and args.server in KIROCREW_BIN_MCP_SERVERS:

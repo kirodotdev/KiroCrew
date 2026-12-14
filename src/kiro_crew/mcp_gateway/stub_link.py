@@ -77,13 +77,14 @@ _HANDSHAKE_TIMEOUT_SECS = 3.0
 #
 #   detection   ``manager._LIVENESS_PING_INTERVAL_SECS`` (30)
 #               x ``manager._LIVENESS_MAX_CONSECUTIVE_FAILURES`` (3)  =  90s
-#   shutdown    ``TOTAL_SHUTDOWN_BUDGET_SECS`` (SIGTERM->SIGKILL grace) =  25s
+#   shutdown    ``TOTAL_SHUTDOWN_BUDGET_SECS`` (SIGTERM->SIGKILL grace) =  20s
 #   backoff     ``manager._RESPAWN_BACKOFF_MAX_SECS``                  =  60s
 #   start       cold daemon start until the endpoint is bound          ~  10s
 #                                                                        ----
-#                                                                        185s
+#                                                                        180s
 #
-# Three cycles is 555s, rounded up to 600s. The manager values are MIRRORED by
+# Three cycles is 540s, rounded up to 600s (555s with the runtime fabric's
+# 5s copy-scope stops in the grace, ``shutdown_budget.shutdown_grace_secs``). The manager values are MIRRORED by
 # name, not imported: ``manager`` is too heavy for the stub's cold-start import
 # budget. ``test_stub_reconnect_budget.py`` pins the mirrors to the real values.
 # Past ten minutes the honest signal is that the tools are gone.

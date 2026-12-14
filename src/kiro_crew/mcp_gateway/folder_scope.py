@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
-from kiro_crew.mcp_gateway import live_bound
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger("kiro_crew.mcp_gateway.backend")
 
@@ -168,7 +168,8 @@ def tools_confinable(tools: Any) -> Optional[bool]:
 #: session key -> (folder, the claiming runtime's pid, that pid's start id).
 _FOLDERS: "OrderedDict[str, tuple[str, int, Optional[str]]]" = OrderedDict()
 _LOCK = threading.Lock()
-#: How many session folders the table has dropped at its bound (runtime gone).
+#: How many session folders the table has dropped at its bound (oldest first; with
+#: the runtime fabric on, runtime gone).
 _EVICTED = [0]
 
 
@@ -190,10 +191,11 @@ def record_session_folder(
 
     *if_unknown* keeps a folder already recorded: a replayed HTTP re-grant never
     replaces the one a newer claim set. *pid* and *pid_start_id* name the session's
-    runtime: past the bound only an entry whose runtime is gone is dropped
-    (``live_bound``), so a live session in a long turn keeps its folder. With no
-    *pid* (0) the entry counts as gone, so past the bound the write that made it
-    may drop it at once; the claim and the grant always pass theirs.
+    runtime. Past the bound the oldest entry is dropped; with the runtime fabric on,
+    only an entry whose runtime is gone is (``live_bound``), so a live session in a
+    long turn keeps its folder. With no *pid* (0) the entry counts as gone, so past
+    the bound the write that made it may drop it at once; the claim and the grant
+    always pass theirs.
     """
     clean = _valid_folder(folder)
     if not isinstance(session_key, str) or not session_key or not clean:
@@ -205,9 +207,21 @@ def record_session_folder(
             return False
         _FOLDERS.pop(session_key, None)
         _FOLDERS[session_key] = (os.path.normpath(clean), pid, pid_start_id)
-        _EVICTED[0] += live_bound.drop_gone_over(
-            _FOLDERS, _MAX_SESSIONS, lambda v: (v[1], v[2]), "folder scope"
-        )
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import live_bound  # noqa: PLC0415 -- on only
+
+            _EVICTED[0] += live_bound.drop_gone_over(
+                _FOLDERS, _MAX_SESSIONS, lambda v: (v[1], v[2]), "folder scope"
+            )
+            return True
+        while len(_FOLDERS) > _MAX_SESSIONS:
+            _FOLDERS.popitem(last=False)
+            _EVICTED[0] += 1
+            if _EVICTED[0] == 1:
+                logger.warning(
+                    "folder scope: over %d sessions; the oldest session's folder is forgotten",
+                    _MAX_SESSIONS,
+                )
     return True
 
 

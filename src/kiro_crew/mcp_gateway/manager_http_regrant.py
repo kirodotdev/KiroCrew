@@ -2,7 +2,9 @@
 
 ``GatewayManager._reconcile_http_grants`` and ``_replay_bindings_when_ready`` are
 bound to :func:`reconcile_http_grants` and :func:`replay_bindings_when_ready` in the
-class body; this owner holds the bodies.
+class body; this owner holds the bodies. With the runtime fabric off the replay is
+main's body and nothing here loads an HTTP front module; on, the replay and the
+spawn carry the loopback front (``http_session``, ``http_listener``).
 """
 
 from __future__ import annotations
@@ -10,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import TYPE_CHECKING
+
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway.manager import GatewayManager
@@ -23,9 +27,12 @@ async def reconcile_http_grants(self: GatewayManager, pong: dict) -> None:
 
     A restarted daemon has no grant (it serves the same held socket), while each
     KAS session keeps the URL and token it was given; only the daemon spawned with
-    that socket is granted again (``http_session.regrant_after_restart``).
+    that socket is granted again (``http_session.regrant_after_restart``). Off,
+    nothing: main has no HTTP front.
     """
-    from kiro_crew.mcp_gateway.http_session import regrant_after_restart
+    if not runtime_fabric_on():
+        return
+    from kiro_crew.mcp_gateway.http_session import regrant_after_restart  # noqa: PLC0415
 
     try:
         await regrant_after_restart(str(self._spec.socket_path), pong.get("pid"))
@@ -37,11 +44,33 @@ async def replay_bindings_when_ready(self: GatewayManager) -> None:
     """Replay a spawned daemon's session claims, agent bindings and HTTP re-grants, once it serves.
 
     Bound as ``GatewayManager._replay_bindings_when_ready``; scheduled by
-    ``_schedule_binding_replay``.
+    ``_schedule_binding_replay``. Off, main's replay: claims, then agent bindings.
     """
+    if runtime_fabric_on():
+        await _replay_on(self)
+        return
+    from kiro_crew.mcp_gateway import claim as _claim  # noqa: PLC0415
+    from kiro_crew.mcp_gateway import manager as _manager  # noqa: PLC0415
+
+    try:
+        # The startup path's own window: a daemon slower than the 5s fast
+        # poll is still starting, and its live stubs need these bindings.
+        if await self._wait_for_socket(
+            self._spec.socket_path, _manager._SOCKET_READY_SLOW_START_SECS
+        ):
+            # Claims first, as a turn's own re-push sends them: a stub that
+            # reconnects is refused until a claim names its token.
+            await _claim.replay_claims(str(self._spec.socket_path))
+            await _claim.replay_agent_bindings(str(self._spec.socket_path))
+    except Exception:
+        logger.debug("mcp-gateway: claim and agent-binding replay failed", exc_info=True)
+
+
+async def _replay_on(self: GatewayManager) -> None:
     # Deferred: this module is imported by ``manager`` (the cycle), and the tests patch
     # ``claim``, ``http_session`` and ``manager`` module attributes these read.
     from kiro_crew.mcp_gateway import claim as _claim
+    from kiro_crew.mcp_gateway import http_listener
     from kiro_crew.mcp_gateway import manager as _manager
     from kiro_crew.mcp_gateway.http_session import claim_may_wait, regrant_after_restart
 
@@ -72,10 +101,30 @@ async def replay_bindings_when_ready(self: GatewayManager) -> None:
                 await _claim.replay_claims(path, set(_claim._SENT_CLAIMS) - waits)
             except Exception as exc:  # noqa: BLE001 - logged by its lane below
                 failed = exc
-            regrant = regrant_after_restart(path, _manager.http_listener.serving_daemon(path))
+            regrant = regrant_after_restart(path, http_listener.serving_daemon(path))
             chain = claims_then_bindings(path, waits, failed)
             for lane in await asyncio.gather(regrant, chain, return_exceptions=True):
                 if isinstance(lane, Exception):
                     logger.debug("mcp-gateway: restart replay failed", exc_info=lane)
     except Exception:
         logger.debug("mcp-gateway: claim and agent-binding replay failed", exc_info=True)
+
+
+def spawn_args(socket_path: str) -> "tuple[list[str], tuple[int, ...]]":
+    """The daemon argv and fds for the loopback MCP front's held socket.
+
+    ``([], ())`` off, so the spawn is main's (``pass_fds=()`` is Popen's default).
+    """
+    if not runtime_fabric_on():
+        return [], ()
+    from kiro_crew.mcp_gateway import http_listener  # noqa: PLC0415 -- on only
+
+    return http_listener.spawn_args(socket_path)
+
+
+def note_spawned(socket_path: str, pid: int) -> None:
+    """Record which daemon holds the front's socket; nothing off."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import http_listener  # noqa: PLC0415 -- on only
+
+        http_listener.note_spawned(socket_path, pid)

@@ -71,7 +71,6 @@ from kiro_crew.mcp_gateway.daemon.wire import (
     _write_json_line,
 )
 from kiro_crew.mcp_gateway.hashing import queue_session_digest
-from kiro_crew.mcp_gateway.http_front import VirtualIdentity
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
 from kiro_crew.metrics.events import MCP_RECONNECTS, emit_counter
@@ -79,6 +78,7 @@ from kiro_crew.start_priority import priority_from_wire
 
 if TYPE_CHECKING:
     from kiro_crew.mcp_gateway import gatewayd as facade
+    from kiro_crew.mcp_gateway.http_front import VirtualIdentity
 else:
     from kiro_crew.mcp_gateway.daemon import facade
 

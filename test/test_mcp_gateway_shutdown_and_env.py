@@ -93,14 +93,27 @@ class TestShutdownBudget:
     def test_gatewayd_drain_uses_shared_budget(self):
         assert gatewayd._SHUTDOWN_DRAIN_SECS == DRAIN_SECS
 
+    @pytest.mark.usefixtures("runtime_fabric_on")
     def test_the_whole_ending_with_its_copy_scope_stops_fits_the_grace(self):
-        """The clean stop's wait for the copies' scope stops is a
-        phase of the ending, counted in the total the supervisor waits for."""
+        """With the runtime fabric on, the clean stop's wait for the copies' scope
+        stops is a phase of the ending, counted in the total the supervisor waits for."""
         from kiro_crew.mcp_gateway import shutdown_budget as sb
 
         assert gatewayd._COPY_SCOPE_STOPS_SECS == sb.COPY_SCOPE_STOPS_SECS
         ending = sb.DRAIN_SECS + sb.POOL_SHUTDOWN_SECS + sb.COPY_SCOPE_STOPS_SECS
-        assert ending < sb.TOTAL_SHUTDOWN_BUDGET_SECS == manager._SHUTDOWN_GRACE_SECS
+        assert ending < manager._SHUTDOWN_GRACE_SECS + sb.copy_scope_stops_secs() == 25.0
+
+    @pytest.mark.parametrize("fabric", ["0", "1"])
+    def test_with_the_fabric_off_the_supervisor_waits_mains_twenty_seconds(
+        self, monkeypatch: pytest.MonkeyPatch, fabric: str
+    ):
+        from kiro_crew.mcp_gateway import shutdown_budget as sb
+
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+        # B=41b3bb88f3c value: shutdown_budget.TOTAL_SHUTDOWN_BUDGET_SECS
+        assert sb.TOTAL_SHUTDOWN_BUDGET_SECS == 20.0
+        grace = manager._SHUTDOWN_GRACE_SECS + sb.copy_scope_stops_secs()
+        assert grace == (25.0 if fabric == "1" else 20.0)
 
 
 class TestInFlightRequests:

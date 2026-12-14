@@ -73,6 +73,7 @@ from kiro_crew.config.loader import (  # noqa: F401 - patched as gatewayd.KiroCr
     KiroCrewConfig,
 )
 from kiro_crew.config.loader import config_dir as _config_dir
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.env import (
     REGISTERED_PATH_DIRS_ENV,
     adopt_registered_path_dirs,
@@ -93,16 +94,7 @@ from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS  # noqa: F401 - not a
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import socketsec  # noqa: F401
 from kiro_crew.mcp_gateway import tool_surface  # noqa: F401 - not a seam
-from kiro_crew.mcp_gateway import (
-    backend_record,
-    credwatch,
-    hazards,
-    http_front,
-    http_listener,
-    launch_approval,
-    per_chat_copy,
-    transport,
-)
+from kiro_crew.mcp_gateway import backend_record, credwatch, hazards, launch_approval, transport
 from kiro_crew.mcp_gateway.admission import SpawnGateClosed  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.admission import SpawnGateTimeout  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway.admission import (
@@ -641,10 +633,10 @@ def _has_outstanding_work(pool: BackendPool) -> bool:
          critical section, so invisible to both the pending map and the queue
          depth.
 
-    5.   :func:`http_front.calls_in_flight` -- a loopback HTTP call whose answer
-         the front has not handed to its client yet, the HTTP form of 1-4.
+    5.   With the runtime fabric on, ``http_front.calls_in_flight`` -- a loopback
+         HTTP call whose answer the front has not handed to its client yet.
 
-    Stage 4 is the LAST application-level stage of a stub's reply: once ``drain()`` returns the
+    Stage 4 is the LAST application-level stage: once ``drain()`` returns the
     bytes are in the kernel socket buffer and delivery is not ours to
     guarantee. So this predicate is complete, not merely one stage deeper.
 
@@ -652,9 +644,13 @@ def _has_outstanding_work(pool: BackendPool) -> bool:
     credential cutover may be mid-flight), so a restart cannot cut a call a
     draining backend still serves.
     """
-    if _active_stub_writes or http_front.calls_in_flight():
-        # 5. A loopback HTTP call whose answer the front has not handed back yet.
+    if _active_stub_writes:
         return True
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+        if gatewayd_fabric.calls_in_flight():
+            return True
     return any(backend.outstanding_work for backend in pool.all_backends())
 
 
@@ -915,23 +911,6 @@ async def run_gatewayd(
     # socket readiness and every task already on this loop.
     await asyncio.to_thread(hazards.install_sink, records_dir(socket_path))
 
-    def _shared_backend_up(register: dict[str, Any]) -> bool:
-        """Whether *register* would attach to a shared backend already up (no wait).
-
-        A connection asking for its own backend, or one a hazard retreat sends to
-        one, gets a backend started for it, so it is never already up.
-        """
-        if register.get("poolable") is not True:
-            return False
-        key = PoolKey.from_register(register)
-        return not observed_retreat(key) and pool.shared_backend_up(key)
-
-    def _retreated(register: dict[str, Any]) -> bool:
-        """Whether a hazard retreat is on record for the launch a pooled *register* names."""
-        if register.get("poolable") is not True:
-            return False
-        return bool(observed_retreat(PoolKey.from_register(register)))
-
     async def _handle(
         reader: asyncio.StreamReader, writer: asyncio.StreamWriter, virtual: Any = None
     ) -> None:
@@ -1037,23 +1016,11 @@ async def run_gatewayd(
         # the per-connection peer check in _handle_connection is the second
         # layer.
         transport.harden_endpoint(socket_path)
-        # Kiro Crew's own servers over loopback HTTP, so a session needs no stub
-        # process for them. A listener that cannot start leaves every session on
-        # its stubs (the gateway's grant is refused), so it never stops the daemon.
-        # Only on the socket the gateway handed in (``http_listener``): one the daemon
-        # bound itself would be free again after its exit, for anyone to bind.
-        # A copy the front starts writes the record before the first heartbeat.
-        backend_record.set_target(backend_record.record_path(socket_path), pool)
-        try:
-            handed = http_listener.adopt_handed(http_listen_fd)
-            if handed is None:
-                logger.info("no http MCP listener handed in; sessions keep their stubs")
-            else:
-                await http_front.start(_handle, handed, _shared_backend_up, _retreated)
-        except Exception:
-            logger.warning(
-                "http MCP endpoint did not start; sessions keep their stubs", exc_info=True
-            )
+        if runtime_fabric_on():
+            # Kiro Crew's own servers over loopback HTTP (``gatewayd_fabric``).
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            await gatewayd_fabric.start_front(_handle, http_listen_fd, socket_path, pool)
         # Clean up stale spill files from prior runs (older than 24h).
         try:
             await asyncio.get_running_loop().run_in_executor(
@@ -1220,17 +1187,18 @@ async def run_gatewayd(
         # into a spawn that the pool teardown below would immediately reap.
         with contextlib.suppress(Exception):
             await admission.close()
-        # Stop accepting before anything below awaits, so no stub registers on a
-        # daemon that is already stopping; do NOT await wait_closed() yet: since
+        # Stop accepting first, but do NOT await wait_closed() yet: since
         # Python 3.12 it waits for every accepted connection to finish, so
         # awaiting it here would block for as long as any stub stayed
         # connected -- the drain and cancel below are what let it return.
         if server is not None:
             server.close()
-        # The HTTP front takes no new work either; its calls in flight are drained
-        # below with the stubs' and it is torn down after the drain.
-        with contextlib.suppress(Exception):
-            await http_front.begin_stop()
+        fabric = runtime_fabric_on()
+        if fabric:
+            # The HTTP front takes no new work either; drained below, then torn down.
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            await gatewayd_fabric.begin_stop()
 
         # Phase 1: let outstanding CLIENT WORK finish. The wait condition is
         # deliberately "some backend still owes a response", NOT "the connection
@@ -1243,14 +1211,12 @@ async def run_gatewayd(
         # (awaiting the backend, mid-MCP-Apps delivery, queued for the stub
         # writer), so a completed-but-undelivered reply still holds the drain
         # open. An idle bridge owes nothing and is cancelled in Phase 2 below.
-        if connections or http_front.calls_in_flight():
+        if connections or (fabric and gatewayd_fabric.calls_in_flight()):
             drain_deadline = time.monotonic() + _SHUTDOWN_DRAIN_SECS
             while time.monotonic() < drain_deadline and _has_outstanding_work(pool):
                 await asyncio.sleep(0.05)
-        # What the drain left: each HTTP call still running gets the ended session's
-        # error, as a stub's call is cancelled below.
-        with contextlib.suppress(Exception):
-            await http_front.stop()
+        if fabric:
+            await gatewayd_fabric.stop()
 
         # Phase 2: cancel whatever is still in-flight.
         for task in list(connections):
@@ -1279,7 +1245,8 @@ async def run_gatewayd(
         ):
             await _retire_task(background)
         credential_watchers.clear()
-        backend_record.set_target(None, pool)
+        if fabric:
+            gatewayd_fabric.drop_record_target(pool)
 
         # Cancel any in-flight warm passes (startup / top-up / credential-triggered)
         # so a slow handshake cannot stall shutdown.
@@ -1298,18 +1265,11 @@ async def run_gatewayd(
 
         await pool.shutdown_all(timeout=POOL_SHUTDOWN_SECS)
         mcp_gateway_gauges.unbind_pool(pool)
-        # The copies' processes are gone; their scope stops run now, under one
-        # bound. A scope still live after it stays on the record the next
-        # gatewayd reaps, so a clean stop leaves none unstopped and unrecorded.
-        left = await per_chat_copy.finish_scope_stops(_COPY_SCOPE_STOPS_SECS)
-        if left:
-            with contextlib.suppress(OSError):
-                await asyncio.to_thread(
-                    backend_record.write,
-                    Path(f"{socket_path}.backends"),
-                    backend_record.render_units(left),
-                )
-        else:
+        # With the runtime fabric on, a per-chat copy's scope still live after its
+        # bounded stop keeps the record, for the next gatewayd's boot reap.
+        if not (
+            fabric and await gatewayd_fabric.finish_scope_stops(socket_path, _COPY_SCOPE_STOPS_SECS)
+        ):
             # Clean shutdown drained every backend; drop the out-of-band reap list
             # so a supervising manager never killpg's now-dead pids.
             with contextlib.suppress(OSError):
@@ -1428,7 +1388,9 @@ async def _acquire_backend(
         raise _TargetUnknown(_target_unknown_reason(pool_key))
     command, args, env, work_dir = target
     resolver_env = env
-    if per_chat is not None:
+    if runtime_fabric_on() and per_chat is not None:
+        from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
+
         env, work_dir = per_chat_copy.copy_env(per_chat), per_chat.work_dir
 
     was_spawned = False
@@ -1640,9 +1602,11 @@ async def _acquire_backend(
         # Resolve secret:// URIs in env values — ephemeral, in-memory only.
         # The sidecar on disk retains the raw URI template; resolution happens
         # at spawn time so values are always fresh from the vault.
-        if per_chat is not None:
+        if runtime_fabric_on() and per_chat is not None:
             # A per-chat copy runs in the chat's sandbox: no secret is resolved
             # into it, and one whose environment names one does not start.
+            from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
+
             secret_keys = per_chat_copy.secret_reference_names(spawn_env)
             if secret_keys:
                 raise _TargetUnknown(
@@ -1779,7 +1743,10 @@ async def _acquire_backend(
         # gateway answers them (``backend_caller_scope``).
         _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
-        per_chat_copy.remember_launch(backend, per_chat)
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
+
+            per_chat_copy.remember_launch(backend, per_chat)
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
         # Backend and cancelled at shutdown().

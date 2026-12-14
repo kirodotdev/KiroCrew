@@ -33,7 +33,7 @@ POOL_SHUTDOWN_SECS = 5.0
 #: reap stops it and nothing is lost by keeping the wait short.
 COPY_SCOPE_STOPS_SECS = 5.0
 
-#: Headroom on top of the phases above: signal delivery, event-loop
+#: Headroom on top of the two phases above: signal delivery, event-loop
 #: wakeups, the hot-key flush, socket unlink and flock release.
 SIGNAL_MARGIN_SECS = 5.0
 
@@ -41,6 +41,15 @@ SIGNAL_MARGIN_SECS = 5.0
 #: (:mod:`kiro_crew.mcp_gateway.manager`) waits at least this long after
 #: SIGTERM before escalating to SIGKILL, so a daemon that is shutting down
 #: correctly is never killed mid-drain.
-TOTAL_SHUTDOWN_BUDGET_SECS = (
-    DRAIN_SECS + POOL_SHUTDOWN_SECS + COPY_SCOPE_STOPS_SECS + SIGNAL_MARGIN_SECS
-)
+TOTAL_SHUTDOWN_BUDGET_SECS = DRAIN_SECS + POOL_SHUTDOWN_SECS + SIGNAL_MARGIN_SECS
+
+
+def copy_scope_stops_secs() -> float:
+    """What the supervisor adds to its SIGTERM->SIGKILL wait, read per call.
+
+    ``0.0``; with the runtime fabric on, :data:`COPY_SCOPE_STOPS_SECS`, the
+    per-chat copies' scope stops, a phase only the fabric's clean stop has.
+    """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    return COPY_SCOPE_STOPS_SECS if runtime_fabric_on() else 0.0

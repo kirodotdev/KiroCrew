@@ -74,6 +74,7 @@ async def test_past_the_bound_a_live_sessions_call_still_lands_in_its_own_folder
 
 
 @_POSIX
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_past_the_bound_a_folder_of_a_gone_runtime_is_dropped(tmp_path: Path):
     gone = reaped_pid()  # an exited child's pid
     folder_scope.record_session_folder("live-old", str(tmp_path / "l"), pid=ME, pid_start_id=START)
@@ -97,6 +98,7 @@ def test_past_the_bound_a_live_sessions_token_binding_is_kept():
 
 
 @_POSIX
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_past_the_bound_a_token_binding_of_a_gone_runtime_is_dropped():
     gone = reaped_pid()  # an exited child's pid
     gw._bind_token("tok-live-old", CallerContext(session_key="l"), ME, START)
@@ -110,6 +112,7 @@ def test_past_the_bound_a_token_binding_of_a_gone_runtime_is_dropped():
     assert len(gw._TOKEN_BINDINGS) == gw._MAX_TOKEN_BINDINGS
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_pass_that_drops_the_last_gone_entry_back_to_the_bound_says_nothing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ):

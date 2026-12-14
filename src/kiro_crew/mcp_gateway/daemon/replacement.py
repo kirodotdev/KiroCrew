@@ -14,9 +14,10 @@ import contextlib
 import time
 from typing import TYPE_CHECKING, Any, NoReturn, Optional
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import CallerContext
 from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
-from kiro_crew.mcp_gateway import hazards, per_chat_copy, tool_surface
+from kiro_crew.mcp_gateway import hazards, tool_surface
 from kiro_crew.mcp_gateway.admission import Admission, SpawnGateClosed, SpawnGateTimeout
 from kiro_crew.mcp_gateway.backend import _DEFAULT_INITIALIZE_TIMEOUT_SECS, Backend, BackendGone
 from kiro_crew.mcp_gateway.daemon import logger
@@ -281,10 +282,15 @@ async def _respawn_backend_for_stub_unrecorded(
     # release keyed on a different predicate than the acquire would decrement a
     # digest this respawn never reserved and drop a concurrent pooled
     # connection's eviction protection.
-    if per_chat_copy.launch_of(old_backend) is None and conn is not None and conn.per_chat:
-        # A per-chat copy's backend that lost its launch comes back from its
-        # connection's, never as a private backend of the daemon's environment.
-        per_chat_copy.remember_launch(old_backend, conn.per_chat)
+    per_chat = None
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
+
+        if per_chat_copy.launch_of(old_backend) is None and conn is not None and conn.per_chat:
+            # A per-chat copy's backend that lost its launch comes back from its
+            # connection's, never as a private backend of the daemon's environment.
+            per_chat_copy.remember_launch(old_backend, conn.per_chat)
+        per_chat = per_chat_copy.launch_of(old_backend)
     respawn_exclusive_uuid = stub_uuid if old_backend.exclusive_token else ""
     if not respawn_exclusive_uuid and hazards.retreat_codes(
         pool_key.server_name,
@@ -319,7 +325,7 @@ async def _respawn_backend_for_stub_unrecorded(
             declaring_agent=old_agent,
             # A per-chat copy comes back as one, from the same chat engine's
             # launch: never as a backend of the daemon's own environment.
-            per_chat=per_chat_copy.launch_of(old_backend),
+            per_chat=per_chat,
             admission=admission,
             wait_deadline=(
                 None if admission is None else time.monotonic() + admission.spawn_queue_wait_secs
