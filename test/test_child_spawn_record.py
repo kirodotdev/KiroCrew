@@ -138,3 +138,27 @@ def test_the_record_equals_what_the_spawn_passed(tmp_path: Path, scoped: bool) -
         RLIMIT_PROFILE_SESSION_HOST if scoped else RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
     )
     assert "gw-only" not in repr(record) and "SLACK" not in repr(record)
+
+
+def test_off_a_launch_leaves_no_record_on_the_host(tmp_path: Path) -> None:
+    """Main keeps no child spawn record. Red with the seam's switch read forced on:
+    the launch set ``child_spawn_record.HOST_ATTR`` on the host."""
+    host = _Host(tmp_path)
+    seen: dict[str, Any] = {}
+    request = launch.LaunchRequest(
+        argv=["/opt/bin/engine", "acp"],
+        backend="kas",
+        sandbox_mode="standard",
+        extra_env={},
+        scratch_label="probe",
+        env_before_scrub=_passthrough_env,
+    )
+    with (
+        patch("kiro_crew.aws_vend.wiring.apply", lambda h, env: None),
+        pytest.raises(_Stop),
+    ):
+        asyncio.run(launch.launch(host, request, _tools(seen, scoped=True)))
+
+    # B=41b3bb88f3c value: main's host has no such attribute; agent.env still applied
+    assert getattr(host, child_spawn_record.HOST_ATTR, None) is None
+    assert seen["env"]["FROM_AGENT_ENV"] == "1"
