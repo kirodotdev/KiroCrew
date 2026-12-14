@@ -87,11 +87,14 @@ def _lean_start_id(pid: int) -> str | None:
     return None if start is None or _proctable._stat_token_int(tokens, 1) is None else str(start)
 
 
-def capture_child_records_on(pids: list[int]) -> dict[int, ChildRecord]:
-    """``_capture_child_records`` with the lean start id on the real Linux ``/proc``."""
-    from kiro_crew.acp.client import platform_compat
+def capture_child_records_on(
+    pids: list[int], start_id: Callable[[int], str | None]
+) -> dict[int, ChildRecord]:
+    """``_capture_child_records`` with the lean start id on the real Linux ``/proc``.
 
-    start_id = platform_compat.get_process_start_id
+    *start_id* is the facade's ``platform_compat.get_process_start_id``, read by the
+    caller so a facade rebinding reaches it there.
+    """
     if _stock_linux_start_id(start_id):
         start_id = _lean_start_id
     return {p: (start_id(p), _rpt._read_basename(p)) for p in pids}

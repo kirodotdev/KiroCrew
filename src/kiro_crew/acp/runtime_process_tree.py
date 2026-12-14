@@ -310,14 +310,14 @@ def _capture_child_records(pids: list[int]) -> dict[int, ChildRecord]:
     worker thread and never wedge the loop. Only the basename half needs that:
     the identity half spawns nothing on any platform.
     """
+    from kiro_crew.acp.client import platform_compat
+
     if runtime_fabric_on():
         from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
             capture_child_records_on,
         )
 
-        return capture_child_records_on(pids)
-    from kiro_crew.acp.client import platform_compat
-
+        return capture_child_records_on(pids, platform_compat.get_process_start_id)
     return {p: (platform_compat.get_process_start_id(p), _read_basename(p)) for p in pids}
 
 
