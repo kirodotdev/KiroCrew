@@ -28,7 +28,6 @@ from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import sections as _sections
 from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import tool_names as _tool_names
-from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -928,6 +927,7 @@ def rail_parts(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import turn_timing
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     parts: list[str] = []
     # Project context — inject on every message so the LLM always knows
@@ -1006,7 +1006,7 @@ def rail_parts(
     turn_timing.segment("rails.lines")
     _fabric = None
     if runtime_fabric_on():
-        from kiro_crew.context_assembly.turn_fabric import Rail  # noqa: PLC0415 -- on only
+        from kiro_crew.context_turn_fabric import Rail  # noqa: PLC0415 -- on only
 
         _fabric = Rail(producer_is_user_facing)
         if _fabric.queued_line:

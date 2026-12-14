@@ -15,10 +15,11 @@ from typing import Any
 import pytest
 from aiohttp.test_utils import make_mocked_request
 
-from kiro_crew import agent_budget, budget_report, limits_off, mcp_core
+from kiro_crew import agent_budget, budget_report
+from kiro_crew import context_turn_fabric as turn_fabric
+from kiro_crew import limits_off, mcp_core
 from kiro_crew.agent_budget import LEAN_WEIGHT, PERSON_BURST_SLOTS, SESSION_COST_MB, AgentBudget
 from kiro_crew.context_assembly import turn as turn_parts
-from kiro_crew.context_assembly import turn_fabric
 
 #: Each case plants the budget's free-memory reading (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("budget_reads_planted_memory")

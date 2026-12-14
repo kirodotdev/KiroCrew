@@ -49,7 +49,7 @@ _CONTAINERS = (
     ("kiro_crew.acp.liveness_proc", "_tree_pruned"),
     ("kiro_crew.acp.liveness_proc", "_tree_walk_locks"),
     ("kiro_crew.agent_parts.spec_lookup", "_SCANNED_NAMES"),
-    ("kiro_crew.context_assembly.turn_fabric", "_PROBE_HELD"),
+    ("kiro_crew.context_turn_fabric", "_PROBE_HELD"),
     ("kiro_crew.dashboard.create_rate_limit", "_waiters"),
     ("kiro_crew.dashboard.work_dispatch_batch", "_TASKS"),
     ("kiro_crew.dashboard.session_control_parts.caller_access", "_LEDGER_EXEMPT_USED"),

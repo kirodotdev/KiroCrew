@@ -1,8 +1,10 @@
 """The runtime fabric's part of the per-turn ``[RESOURCES]`` rail.
 
-Loaded only with the runtime fabric on, by ``turn.rail_parts``: the agent budget's
-waiting line, its clause on a tight or critical line, and one resource reading kept
-for :data:`_PROBE_REUSE_SECS` for every message built on this host.
+Loaded only with the runtime fabric on, by ``context_assembly.turn.rail_parts``: the
+agent budget's waiting line, its clause on a tight or critical line, and one resource
+reading kept for :data:`_PROBE_REUSE_SECS` for every message built on this host. It
+sits beside ``context`` rather than inside ``context_assembly``, whose owners are a
+fixed, composed set.
 """
 
 from __future__ import annotations

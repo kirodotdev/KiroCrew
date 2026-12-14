@@ -1,6 +1,6 @@
 """A message build reuses one resource reading for at most two seconds, host-wide.
 
-Only the build's own call site (``context_assembly.turn_fabric``, the runtime fabric's
+Only the build's own call site (``context_turn_fabric``, the runtime fabric's
 rail) reuses it; every other
 caller of ``resource_status.probe`` stays fresh. The clock is the module's own
 binding, replaced here, so no test sleeps.
@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import pytest
 
+from kiro_crew import context_turn_fabric as turn_fabric
 from kiro_crew import resource_status
-from kiro_crew.context_assembly import turn, turn_fabric
+from kiro_crew.context_assembly import turn
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -85,7 +86,7 @@ def test_with_the_fabric_off_the_rails_read_fresh_and_load_no_fabric_module(monk
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     for name in ("kiro_crew.agent_budget", "kiro_crew.budget_report"):
         monkeypatch.delitem(sys.modules, name, raising=False)
-    monkeypatch.delitem(sys.modules, "kiro_crew.context_assembly.turn_fabric", raising=False)
+    monkeypatch.delitem(sys.modules, "kiro_crew.context_turn_fabric", raising=False)
     for _ in range(2):
         turn.rail_parts(
             project=None,
@@ -101,5 +102,5 @@ def test_with_the_fabric_off_the_rails_read_fresh_and_load_no_fabric_module(monk
     assert not {
         "kiro_crew.agent_budget",
         "kiro_crew.budget_report",
-        "kiro_crew.context_assembly.turn_fabric",
+        "kiro_crew.context_turn_fabric",
     } & set(sys.modules)
