@@ -31,6 +31,7 @@ from kiro_crew.dashboard.chat_utils import (
     mint_options_token,
     remember_slack_options,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
     EmbedAdmissionTimeout,
@@ -49,7 +50,6 @@ from kiro_crew.messaging.dispatch import (
     conv_gen_at_claim,
     driver_reinjection_landed,
     driver_turn_landed,
-    person_built,
     rearm_reinjection,
     rollback_skill_bodies,
     session_stop_generation,
@@ -1130,7 +1130,11 @@ async def handle_message_transport(
                 # between the two modes.
                 blocks_reads=is_thread_temporary(session_key),
                 runtime_source="slack",
-                person_turn=person_built(start_priority is StartPriority.FOREGROUND),
+                **(  # with the runtime fabric on, a person's message builds as their turn
+                    {"person_turn": start_priority is StartPriority.FOREGROUND}
+                    if runtime_fabric_on()
+                    else {}
+                ),
                 context_provider=client,
                 thread_parent_text=(
                     parent_prompt_text(_thread_parent) if _thread_parent is not None else None

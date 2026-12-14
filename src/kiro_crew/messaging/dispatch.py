@@ -46,6 +46,7 @@ from kiro_crew import _facade_mirror
 from kiro_crew.acp.types import STOP_REASON_COMPACTION_FAILED
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCELLED
 from kiro_crew.context import session_store_for_turn
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.executors import (
     TURN_BUILD_ADMISSION_TIMEOUT_SECS,
     EmbedAdmissionTimeout,
@@ -60,7 +61,6 @@ from kiro_crew.messaging.dispatch_admission import (
     end_person_window,
     hook_auto_reply,
     inbound_permitted,
-    person_built,
     person_window,
 )
 from kiro_crew.messaging.dispatch_contract import (
@@ -1248,9 +1248,13 @@ class ChannelTurns:
                     minimal_context=minimal_context,
                     blocks_reads=blocks_reads,
                     runtime_source=channel,
-                    person_turn=person_built(
-                        asker.start_priority is StartPriority.FOREGROUND
-                        and not (replaying or text_injected)
+                    **(  # with the runtime fabric on, a person's message builds as their turn
+                        {
+                            "person_turn": asker.start_priority is StartPriority.FOREGROUND
+                            and not (replaying or text_injected)
+                        }
+                        if runtime_fabric_on()
+                        else {}
                     ),
                     context_provider=provider,
                     user_display_name=asker.display_name,
