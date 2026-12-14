@@ -846,8 +846,11 @@ async def test_a_skip_permissions_child_is_refused_at_the_handshake(monkeypatch)
     )
     client = _client()
     client._process = SimpleNamespace(pid=UNALLOCATABLE_PID)
-    with pytest.raises(AcpToolGateUnroutable, match=f"process {UNALLOCATABLE_PID}"):
+    with pytest.raises(AcpToolGateUnroutable, match=f"process {UNALLOCATABLE_PID}") as raised:
         await _refuse_unverified_antigravity_cli_runtime(client)
+    # The remedy is the flag's source, not a reinstall of a release already verified.
+    assert "AGY_BIN" in str(raised.value)
+    assert "Install agy" not in str(raised.value)
 
 
 def test_the_pair_check_does_not_run_for_the_cli() -> None:

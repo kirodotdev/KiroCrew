@@ -98,7 +98,15 @@ def _refuse_unverified_cli(client: AcpClient, tree_issue: str) -> None:
     else:
         if not tree_issue:
             return
-        what = f"Kiro Crew refused this chat: {tree_issue}."
+        # The release is verified, so a reinstall changes nothing: the remedy is
+        # whatever started the CLI with the flag, or kept its arguments unreadable.
+        raise AcpToolGateUnroutable(
+            f"Kiro Crew refused this chat: {tree_issue}. Remove "
+            "--dangerously-skip-permissions from whatever starts the CLI (a wrapper named "
+            "by AGY_BIN, or a process the CLI runs), then start a new chat.",
+            transient=False,
+            user_worded=True,
+        )
     raise AcpToolGateUnroutable(
         f"{what} Install agy {verified} (the CLI updates itself, so a newer release is "
         "refused until Kiro Crew verifies it), then start a new chat.",
