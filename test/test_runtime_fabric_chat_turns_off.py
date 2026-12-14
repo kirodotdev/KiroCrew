@@ -350,7 +350,8 @@ def test_off_a_turn_timing_point_returns_at_once_and_adds_nothing(
 
     monkeypatch.setattr(turn_timing, "ENABLED", True)
     trips = tripwire("kiro_crew.turn_timing_fabric", "kiro_crew.turn_timing_probe")
-    token = turn_timing._current.set(None)
+    previous = turn_timing._current.get()
+    turn_timing._current.set(None)
     try:  # the record never outlives this test, red or green
         turn_timing.begin("chat-a", "dashboard", 0.0)
         before = dict(turn_timing._current.get())
@@ -359,7 +360,7 @@ def test_off_a_turn_timing_point_returns_at_once_and_adds_nothing(
             assert turn_timing._current.get() == before
         assert trips == []
     finally:
-        turn_timing._current.reset(token)
+        turn_timing._current.set(previous)
 
 
 _MAINS_OWN = ("begin", "gate_acquired")
