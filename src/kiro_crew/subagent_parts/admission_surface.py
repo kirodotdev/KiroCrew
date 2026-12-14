@@ -342,7 +342,7 @@ def spawn(
 ) -> SubagentInfo | None:
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    spawn_impl: Any = self._admission.spawn_impl
+    admission: Any = self._admission
     if runtime_fabric_on():
         from kiro_crew.agent_budget import admitting, person_child  # noqa: PLC0415
 
@@ -355,9 +355,11 @@ def spawn(
             again = _from_queue or _store_accepted or _recovering_row or _claimed is not None
             _person_child = _memory_reading is None and not again
             _person_child = _person_child and person_child(parent_session_key, self._sessions)
-        latch, impl = _person_child, spawn_impl
-        spawn_impl = lambda *a, **k: admitting(latch, impl, *a, **k)  # noqa: E731
-    result = spawn_impl(
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        latch, impl = _person_child, admission.spawn_impl
+        admission = SimpleNamespace(spawn_impl=lambda *a, **k: admitting(latch, impl, *a, **k))
+    result = admission.spawn_impl(
         task,
         parent_session_key,
         agent,

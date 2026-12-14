@@ -32,11 +32,7 @@ class GatedEnqueueOnlyThreadPoolExecutor(EnqueueOnlyThreadPoolExecutor):
         #: ``cpu_lane.ThreadGate`` or ``None``: background calls wait there for a place
         #: while a person's turn runs.
         self._gate = gate
-        super().__init__(
-            max_workers=max_workers,
-            thread_name_prefix=thread_name_prefix,
-            join_at_exit=join_at_exit,
-        )
+        super().__init__(max_workers, thread_name_prefix, join_at_exit=join_at_exit)
 
     def submit(self, fn: Callable[..., _T], /, *args: Any, **kwargs: Any) -> Future[_T]:
         future: Future[_T] = Future()
