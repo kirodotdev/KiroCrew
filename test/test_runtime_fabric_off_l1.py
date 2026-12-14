@@ -73,3 +73,35 @@ def test_the_tenant_buckets_are_mains_off_and_the_fabrics_on(fabric, expected, m
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
     assert [tenants_bucket(n) for n in (10, 11, 33, 65, 500)] == expected
+
+
+_FABRIC_KEYS = (
+    ("agent", "chat_runtime_sharing_isolate_people"),
+    ("agent", "learned_throttle_cap"),
+    ("agent", "workflow_default_width"),
+    ("dashboard", "session_create_rate"),
+    ("memory", "consolidate_dispatched_workers"),
+    ("resource_limits", "background_cpu_weight"),
+    ("work_ledger", "auto_resume"),
+    ("work_ledger", "auto_resume_tries"),
+)
+
+
+@pytest.mark.parametrize("fabric", ["0", "1"], ids=["off", "on"])
+def test_the_document_carries_the_fabrics_keys_only_on(fabric, monkeypatch):
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    d = KiroCrewConfig().to_dict()
+    # B=41b3bb88f3c value: a default to_dict() carries none of these keys
+    present = [(s, k) for s, k in _FABRIC_KEYS if k in d.get(s, {})]
+    assert present == ([] if fabric == "0" else list(_FABRIC_KEYS))
+
+
+def test_off_a_stored_value_that_differs_from_the_default_is_kept(monkeypatch):
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    cfg = KiroCrewConfig()
+    cfg.work_ledger.auto_resume = not cfg.work_ledger.auto_resume
+    assert cfg.to_dict()["work_ledger"]["auto_resume"] is cfg.work_ledger.auto_resume
