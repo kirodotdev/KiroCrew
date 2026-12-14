@@ -12,7 +12,7 @@ import { api } from '../api/client'
 import { resolveApprovalRow, sseChatMessage } from '../store/chatSlice'
 import { SlotProvider } from '../providers/SlotContext'
 import { installInitialResizeObserver } from './initialResizeObserver'
-import { defaultProps, rejectVia, openTrust, rowLabel, chooseDuration, clickTrustRow, trustAllTools, stateWithApproval, reduceMotion, CARD_FADE_SETTLED } from './approvalCardFixtures'
+import { defaultProps, rejectVia, openTrust, rowLabel, chooseDuration, clickTrustRow, trustAllTools, stateWithApproval, reduceMotion, CARD_FADE_SETTLED, passConfirmDeadTime } from './approvalCardFixtures'
 
 vi.mock('../api/client', () => {
   // Declared INSIDE the factory: vi.mock is hoisted above module-level
@@ -65,7 +65,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     openTrust()
-    clickTrustRow('This exact command — for this session')
+    clickTrustRow('This exact command')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
         'slot-1', 'trust_command', { response_id: expect.stringMatching(/^r_/), request_id: 'ap-123', origin: 'native', request_mid: 'mid-123', pattern: 'ls /tmp' }
@@ -78,7 +78,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     openTrust()
-    clickTrustRow('Any ls command — for this session')
+    clickTrustRow('Any ls command')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
         'slot-1', 'trust_base', { response_id: expect.stringMatching(/^r_/), request_id: 'ap-123', origin: 'native', request_mid: 'mid-123', pattern: 'ls *' }
@@ -88,11 +88,16 @@ describe('ChatInput approval Trust menu and receipts', () => {
   })
 
   it('Trust dropdown timed command row sends ttl_seconds and says when it ends', async () => {
+    // The row sends the seconds left to the end chosen a moment ago: a frozen
+    // clock keeps that the whole hour, however slowly the test runs.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 0, 15, 10, 0, 0))
+    onTestFinished(() => { vi.useRealTimers() })
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     openTrust()
     chooseDuration('1 hour')
-    clickTrustRow('This exact command — for 1 hour')
+    clickTrustRow('This exact command')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
         'slot-1', 'trust_command', { response_id: expect.stringMatching(/^r_/), request_id: 'ap-123', origin: 'native', request_mid: 'mid-123', pattern: 'ls /tmp', ttl_seconds: 3600 }
@@ -116,7 +121,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
     openTrust()
     chooseDuration('1 hour')
-    clickTrustRow('This exact command — for 1 hour')
+    clickTrustRow('This exact command')
     const chip = await screen.findByText(cmd, { selector: '[role="status"] span' })
     expect(chip.closest('[role="status"]')!.textContent).toMatch(/^ApprovedTrusted echo “hi” until .+, then it asks again$/)
     // The plain pane: a grant is not a warning, so no warn tint.
@@ -126,11 +131,16 @@ describe('ChatInput approval Trust menu and receipts', () => {
   })
 
   it('Trust dropdown timed family row names the family it trusted', async () => {
+    // The row sends the seconds left to the end chosen a moment ago: a frozen
+    // clock keeps that the whole hour, however slowly the test runs.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 0, 15, 10, 0, 0))
+    onTestFinished(() => { vi.useRealTimers() })
     const store = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store })
     openTrust()
     chooseDuration('1 hour')
-    clickTrustRow('Any ls command — for 1 hour')
+    clickTrustRow('Any ls command')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
         'slot-1', 'trust_base', { response_id: expect.stringMatching(/^r_/), request_id: 'ap-123', origin: 'native', request_mid: 'mid-123', pattern: 'ls *', ttl_seconds: 3600 }
@@ -151,6 +161,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     clickTrustRow('All tools')
     expect(api.approveChatSlot).not.toHaveBeenCalled()
     expect(screen.getAllByRole('menuitem').map(b => b.textContent)).not.toContain('All tools')
+    passConfirmDeadTime()
     clickTrustRow('Click again to confirm — every tool runs without asking')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
@@ -158,21 +169,22 @@ describe('ChatInput approval Trust menu and receipts', () => {
       )
     })
     expect(api.decideApproval).not.toHaveBeenCalled()
-    expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('ApprovedTrusted all tools for the rest of this session')
+    expect(await screen.findByTestId('approval-receipt')).toHaveTextContent('ApprovedTrusted all tools until this chat ends')
   })
 
   it('choosing a lifetime disarms the all-tools row', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     openTrust()
-    // A rule under the rows the duration covers, and a heading over the session-long ones.
+    // A rule under the rows the duration covers, a heading over the chat-long ones,
+    // and All tools in a section of its own.
     const menu = screen.getByRole('menu')
     const order = Array.from(menu.querySelectorAll('[role="menuitem"], [role="separator"], [data-testid="trust-session-rows"]')).map(el => el.getAttribute('role') === 'separator' ? '---' : el.getAttribute('role') === 'menuitem' ? rowLabel(el) : el.textContent)
-    expect(order).toEqual(['This exact command — for this session', 'Any ls command — for this session', '---', 'Until this chat ends', 'Read-only commands', 'All tools'])
+    expect(order).toEqual(['This exact command', 'Any ls command', '---', 'Until this chat ends', 'Read-only commands', '---', 'All tools'])
     clickTrustRow('All tools')
-    chooseDuration('Until midnight')
+    chooseDuration('Today')
     expect(screen.getAllByRole('menuitem').map(rowLabel)).toEqual([
-      'This exact command — until midnight',
-      'Any ls command — until midnight',
+      'This exact command',
+      'Any ls command',
       // The lifetime above covers the two command rows only.
       'Read-only commands',
       'All tools',
@@ -190,16 +202,17 @@ describe('ChatInput approval Trust menu and receipts', () => {
     delete meta.base_command
     meta.is_read_only = ''
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
-    fireEvent.click(screen.getByRole('button', { name: 'Trust all tools for this session' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Trust all tools until this chat ends' }))
     expect(api.approveChatSlot).not.toHaveBeenCalled()
+    passConfirmDeadTime()
     fireEvent.click(screen.getByRole('button', { name: 'Click again to confirm — every tool runs without asking' }))
     await waitFor(() => expect(api.approveChatSlot).toHaveBeenCalledWith('slot-1', 'trust', expect.objectContaining({ request_id: 'ap-123' })))
   })
 
   it.each([
-    ['This exact command — for this session', 'ApprovedTrusted ls /tmp for the rest of this session'],
-    ['Any ls command — for this session', 'ApprovedTrusted any ls command for the rest of this session'],
-    ['Read-only commands', 'ApprovedTrusted read-only commands for the rest of this session'],
+    ['This exact command', 'ApprovedTrusted ls /tmp until this chat ends'],
+    ['Any ls command', 'ApprovedTrusted any ls command until this chat ends'],
+    ['Read-only commands', 'ApprovedTrusted read-only commands until this chat ends'],
   ])('after %s, one line says what was granted and that it ends with the session', async (row, line) => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     openTrust()
@@ -248,7 +261,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const standing = createTestStore(stateWithApproval())
     renderWithProviders(<ChatInput {...defaultProps} />, { store: standing })
     openTrust()
-    clickTrustRow('Any ls command — for this session')
+    clickTrustRow('Any ls command')
     const receiptPill = await waitFor(() => screen.getByTestId('approval-receipt').querySelector('[data-layout-id]')!)
     next(standing)
     await waitFor(() => expect(screen.getByTestId('approval-command')).toHaveTextContent('ls /var'))
@@ -327,14 +340,14 @@ describe('ChatInput approval Trust menu and receipts', () => {
   // main sends at 06345d8ebb, option by option. The site row is the command
   // tier for the host, with no lifetime: no Duration choice, no ttl_seconds.
   it.each([
-    ['read', 'Trust reading pages on www.example.com for this session', 'ApprovedTrusted reading pages on www.example.com for the rest of this session'],
-    ['act', 'Trust reading, clicking, typing and uploading on www.example.com for this session', 'ApprovedTrusted reading, clicking, typing and uploading on www.example.com for the rest of this session'],
+    ['read', 'Trust reading pages on www.example.com until this chat ends', 'ApprovedTrusted reading pages on www.example.com until this chat ends'],
+    ['act', 'Trust reading, clicking, typing and uploading on www.example.com until this chat ends', 'ApprovedTrusted reading, clicking, typing and uploading on www.example.com until this chat ends'],
   ] as const)('a %s site grant is the command tier for the host, for the session only, as on main', async (cls, label, receipt) => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(siteCard(cls)) })
     openTrust()
     expect(screen.queryAllByRole('menuitemradio')).toHaveLength(0)
     const rows = screen.getAllByRole('menuitem').map(b => b.textContent)
-    expect(rows).toEqual([label, 'Trust all tools for this session'])
+    expect(rows).toEqual([label, 'Trust all tools until this chat ends'])
     clickTrustRow(label)
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
@@ -358,9 +371,10 @@ describe('ChatInput approval Trust menu and receipts', () => {
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(siteCard('act')) })
     openTrust()
     // The first click only arms the row, as on every other card: nothing is sent.
-    clickTrustRow('Trust all tools for this session')
+    clickTrustRow('Trust all tools until this chat ends')
     expect(api.approveChatSlot).not.toHaveBeenCalled()
-    expect(screen.getAllByRole('menuitem').map(b => b.textContent)).not.toContain('Trust all tools for this session')
+    expect(screen.getAllByRole('menuitem').map(b => b.textContent)).not.toContain('Trust all tools until this chat ends')
+    passConfirmDeadTime()
     clickTrustRow('Click again to confirm — every tool runs without asking')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
@@ -469,8 +483,8 @@ describe('ChatInput approval Trust menu and receipts', () => {
     vi.setSystemTime(new Date(2026, 10, 17, 22, 0, 0))
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
     openTrust()
-    chooseDuration('Until midnight')
-    clickTrustRow('This exact command — until midnight')
+    chooseDuration('Today')
+    clickTrustRow('This exact command')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
         'slot-1', 'trust_command', { response_id: expect.stringMatching(/^r_/), request_id: 'ap-123', origin: 'native', request_mid: 'mid-123', pattern: 'ls /tmp', ttl_seconds: 7200 }
@@ -544,9 +558,9 @@ describe('ChatInput approval Trust menu and receipts', () => {
     msg.meta = { ...msg.meta, is_shell: '', is_read_only: '', tool_name: 'list_channels', mcp_server: 'slack-mcp', tool_input: '', full_command: 'mcp__slack-mcp__list_channels', base_command: undefined, trust_base_grantable: undefined }
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(state) })
     const texts = openTrust().map(b => b.textContent)
-    expect(texts).toContain('mcp__slack-mcp__list_channels — for this session')
+    expect(texts).toContain('mcp__slack-mcp__list_channels')
     expect(texts.some(t => t?.includes('exact'))).toBe(false)
-    clickTrustRow('mcp__slack-mcp__list_channels — for this session')
+    clickTrustRow('mcp__slack-mcp__list_channels')
     await waitFor(() => {
       expect(api.approveChatSlot).toHaveBeenCalledWith(
         'slot-1', 'trust_command', { response_id: expect.stringMatching(/^r_/), request_id: 'ap-123', origin: 'native', request_mid: 'mid-123', pattern: 'mcp__slack-mcp__list_channels' }
@@ -578,7 +592,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     const store = createTestStore(state)
     const { rerender } = renderWithProviders(<SlotProvider slotId="slot-1"><ChatInput {...defaultProps} /></SlotProvider>, { store })
     openTrust()
-    clickTrustRow('This exact command — for this session')
+    clickTrustRow('This exact command')
     rerender(<SlotProvider slotId="slot-2"><ChatInput {...defaultProps} /></SlotProvider>)
     await act(async () => { land({}) })
     expect(screen.queryByTestId('approval-receipt')).not.toBeInTheDocument()
@@ -755,6 +769,25 @@ describe('ChatInput approval Trust menu and receipts', () => {
     })
   }
 
+  it('a command its box cuts off offers Show full command, which opens the box whole', () => {
+    clipCommandBox(['approval-command'])
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
+    const box = screen.getByTestId('approval-command')
+    expect(box).toHaveClass('max-h-[30vh]')
+    const toggle = screen.getByRole('button', { name: 'Show full command' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).toHaveAttribute('aria-controls', box.id)
+    fireEvent.click(toggle)
+    expect(box).not.toHaveClass('max-h-[30vh]')
+    expect(screen.getByRole('button', { name: 'Show less' })).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('a command that fits its box offers no Show full command', () => {
+    renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
+    expect(screen.getByTestId('approval-command')).toBeInTheDocument()
+    expect(screen.queryByTestId('approval-command-toggle')).not.toBeInTheDocument()
+  })
+
   it('a command taller than its box fades at the foot and is printed whole in the exact-command row', () => {
     clipCommandBox()
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
@@ -762,7 +795,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     expect(screen.getByTestId('approval-command')).toHaveAttribute('data-more-below')
     openTrust()
     // The row the grant is chosen from carries the string it grants.
-    const row = screen.getAllByRole('menuitem').find(b => b.textContent?.startsWith('This exact command — for this session'))!
+    const row = screen.getAllByRole('menuitem').find(b => b.textContent?.startsWith('This exact command'))!
     const reprint = within(row).getByTestId('trust-command-full')
     expect(reprint).toHaveTextContent('ls /tmp')
     // The reprint is bounded too, and cues its own clip, so the rows stay in view.
@@ -850,7 +883,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
     // Room 200 - 68 - 40 = 92px, above the floor: the card's controls stay live.
     shortPane({ cardTop: -40, regionTop: 0, regionBottom: 200 })
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    const row = openTrust().find(b => rowLabel(b) === 'This exact command — for this session')!
+    const row = openTrust().find(b => rowLabel(b) === 'This exact command')!
     expect(within(row).getByTestId('trust-command-full')).toHaveTextContent('ls /tmp')
   })
 
@@ -1055,7 +1088,7 @@ describe('ChatInput approval Trust menu and receipts', () => {
   it('PageDown on the exact-command row pages through the command', () => {
     clipCommandBox(['trust-command-full'])
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(stateWithApproval()) })
-    const row = openTrust().find(b => rowLabel(b) === 'This exact command — for this session')!
+    const row = openTrust().find(b => rowLabel(b) === 'This exact command')!
     const box = within(row).getByTestId('trust-command-full')
     fireEvent.keyDown(row, { key: 'PageDown' })
     expect(box.scrollTop).toBeGreaterThan(0)
