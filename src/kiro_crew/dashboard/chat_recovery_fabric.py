@@ -148,7 +148,8 @@ def end_dropped_transient_replay(slot: Any, throttled: bool) -> None:
     budget refresh, as the in-turn Stop arm of ``_on_acp_transient_retry`` writes them."""
     from kiro_crew.dashboard import chat_runner
 
-    chat_runner._append_transient_give_up(slot, throttled)
+    # The runner binds every owner name at compose time; mypy sees only its imports.
+    getattr(chat_runner, "_append_transient_give_up")(slot, throttled)
     slot._transient_5xx_retries = 0
     slot._turn_retries = {}
     slot._infra_retries = 0
