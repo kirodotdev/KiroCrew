@@ -27,6 +27,7 @@ from kiro_crew.mcp_gateway import stub as stub_mod
 from kiro_crew.mcp_gateway import stub_register
 from kiro_crew.mcp_gateway.daemon import identity
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
@@ -93,7 +94,13 @@ def test_past_the_bound_with_every_agent_binding_live_the_oldest_goes_with_mains
         for token in ("a1", "a2", "a3"):
             identity._bind_agents(token, frozenset({"x"}), me)
     assert list(identity._AGENT_BINDINGS) == ["a2", "a3"]
-    assert sum("evicted the oldest binding" in r.getMessage() for r in caplog.records) == 1
+    assert (
+        sum(
+            r.name == identity.logger.name and "evicted the oldest binding" in r.getMessage()
+            for r in caplog.records
+        )
+        == 1
+    )
 
 
 def test_the_claim_table_drops_a_dead_entry_at_once_and_logs_nothing(
@@ -119,7 +126,13 @@ def test_an_agent_binding_table_full_of_live_entries_warns_on_every_insert(
         for token in ("c1", "c2", "c3"):
             claim_mod._BOUND_AGENTS[token] = (me, None, frozenset())
             claim_mod._evict_dead_bindings_over_cap()
-    assert sum("agent-binding cache holds" in r.getMessage() for r in caplog.records) == 2
+    assert (
+        sum(
+            r.name == claim_mod.logger.name and "agent-binding cache holds" in r.getMessage()
+            for r in caplog.records
+        )
+        == 2
+    )
 
 
 @pytest.mark.asyncio
@@ -193,7 +206,7 @@ def test_the_daemon_loads_no_fabric_module_off(tmp_path: Path) -> None:
         encoding="utf-8",
         env=env,
         check=True,
-        timeout=120,
+        timeout=FALLBACK_TIMEOUT_SECS,
     )
     assert json.loads(out.stdout.strip().splitlines()[-1]) == []
 
