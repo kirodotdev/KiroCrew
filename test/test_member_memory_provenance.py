@@ -402,9 +402,12 @@ def test_windows_real_agent_job_keeps_an_orphan_and_the_session_list_names_users
 
     Also checks the session process list reports the same user SID as the token.
     """
+    from conftest_resets_agent_roots import REAL_JOIN
+
     from kiro_crew import session_pid_tracking as spt
     from kiro_crew import windows_agent_job
 
+    monkeypatch.setattr(windows_agent_job, "join", REAL_JOIN[0])
     grandchild = "import time; time.sleep(60)"
     helper = (
         "import subprocess, sys\n"
@@ -436,9 +439,9 @@ def test_windows_real_agent_job_keeps_an_orphan_and_the_session_list_names_users
         assert auth._windows_inside_agent_tree(orphan_pid, {agent.pid: None}) is False
         assert auth._windows_host_process(orphan_pid) is False
         assert windows_agent_job.contains(sibling.pid) is False
-        assert windows_agent_job.session_process_user_sid(sibling.pid) == pc.process_owner_sid(
-            sibling.pid
-        )
+        # Called unwrapped, so a failed step raises with its Windows error code.
+        listed = windows_agent_job._session_process_sids()
+        assert listed.get(sibling.pid) == pc.process_owner_sid(sibling.pid), sorted(listed)[:20]
         assert auth._windows_host_process(sibling.pid) is True
     finally:
         if orphan_pid is not None:
@@ -457,7 +460,7 @@ def test_an_agent_runtime_joins_the_agent_job_before_its_ceiling(monkeypatch):
     monkeypatch.setattr(pc, "IS_WINDOWS", True)
     monkeypatch.setattr(pc, "get_ppid", lambda pid: os.getpid())
     monkeypatch.setattr(pc, "resume_process_main_thread", lambda pid: True)
-    monkeypatch.setattr(windows_agent_job, "join", lambda pid: calls.append(("join", pid)))
+    monkeypatch.setattr(windows_agent_job, "join", lambda pid: calls.append(("join", pid)) or True)
     # Through the facade, which writes the patch into every module holding the name.
     monkeypatch.setattr(
         acp_client,
@@ -466,6 +469,25 @@ def test_an_agent_runtime_joins_the_agent_job_before_its_ceiling(monkeypatch):
     )
     acp_client.finish_suspended_spawn(SimpleNamespace(), _AGENT, label="agent")
     assert calls == [("join", _AGENT), ("ceiling", _AGENT)]
+
+
+def test_an_agent_runtime_that_cannot_join_the_agent_job_never_runs(monkeypatch):
+    """Killed unresumed with an AcpError, so no orphan of it can escape both checks."""
+    from kiro_crew import windows_agent_job
+    from kiro_crew.acp import client as acp_client
+
+    calls = []
+    monkeypatch.setattr(pc, "IS_WINDOWS", True)
+    monkeypatch.setattr(pc, "get_ppid", lambda pid: os.getpid())
+    monkeypatch.setattr(
+        pc, "resume_process_main_thread", lambda pid: calls.append("resume") or True
+    )
+    monkeypatch.setattr(windows_agent_job, "join", lambda pid: False)
+    monkeypatch.setattr(acp_client, "apply_windows_resource_ceiling", lambda pid, **_kw: None)
+    process = SimpleNamespace(kill=lambda: calls.append("kill"))
+    with pytest.raises(acp_client.AcpError):
+        acp_client.finish_suspended_spawn(process, _AGENT, label="agent")
+    assert calls == ["kill"]
 
 
 @pytest.mark.parametrize("joins", [True, False], ids=["joined", "refused"])
@@ -503,10 +525,12 @@ def test_the_agent_root_roster_is_windows_only(monkeypatch):
 
 
 def test_the_agent_job_is_inert_off_windows(monkeypatch):
+    from conftest_resets_agent_roots import REAL_JOIN
+
     from kiro_crew import windows_agent_job
 
     monkeypatch.setattr(pc, "IS_WINDOWS", False)
-    assert windows_agent_job.join(_AGENT) is False
+    assert REAL_JOIN[0](_AGENT) is False
     assert windows_agent_job.contains(_AGENT) is False
     assert windows_agent_job.session_process_user_sid(_AGENT) is None
 

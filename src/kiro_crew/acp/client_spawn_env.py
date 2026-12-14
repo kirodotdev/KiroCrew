@@ -832,12 +832,13 @@ def finish_suspended_spawn(
     reach this child and needs no ownership check.
     """
     owned = not platform_compat.IS_WINDOWS or platform_compat.get_ppid(pid) == os.getpid()
+    contained = True
     try:
         if owned and platform_compat.IS_WINDOWS:
             # Before the ceiling job, so that job nests inside the agent job.
             from kiro_crew import windows_agent_job
 
-            windows_agent_job.join(pid)
+            contained = windows_agent_job.join(pid)
         if owned and background:
             apply_windows_resource_ceiling(pid, background=True)
         elif owned:
@@ -849,6 +850,17 @@ def finish_suspended_spawn(
                 pid,
             )
     finally:
+        if not contained:
+            # The owner-token check tells an agent's process apart by this job;
+            # a runtime outside it must not run.
+            logger.error(
+                "Could not add suspended %s (PID %d) to the agent job; killing it unresumed",
+                label,
+                pid,
+            )
+            with contextlib.suppress(OSError, ProcessLookupError):
+                process.kill()
+            raise AcpError(f"failed to add {label} (PID {pid}) to the Windows agent job")
         if platform_compat.IS_WINDOWS and before_resume is not None and not before_resume():
             logger.warning(
                 "agent-scratch: the shared scratch directory of suspended %s (PID %d) was "

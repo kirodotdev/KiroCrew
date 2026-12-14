@@ -19,3 +19,13 @@ def _no_recorded_agent_roots(_floor_monkeypatch):
     # A Windows test that joined a real process to the agent job must not make
     # every later test's peer read as an agent.
     _floor_monkeypatch.setattr(windows_agent_job, "_JOB", [])
+    # Spawn tests drive ``finish_suspended_spawn`` and the cron spawn with
+    # synthetic pids, which no real job accepts; joining is pinned to succeed. A
+    # test of the job itself puts ``REAL_JOIN`` back.
+    if not REAL_JOIN:
+        REAL_JOIN.append(windows_agent_job.join)
+    _floor_monkeypatch.setattr(windows_agent_job, "join", lambda pid: True)
+
+
+#: The unpinned ``windows_agent_job.join``, kept the first time the guard runs.
+REAL_JOIN: list = []

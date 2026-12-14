@@ -91,85 +91,92 @@ def session_process_user_sid(pid: int) -> str | None:
     if not platform_compat.IS_WINDOWS or type(pid) is not int or pid <= 0:
         return None
     try:
-        from ctypes import wintypes
-
-        ctypes = platform_compat.ctypes
-
-        class _ProcessInfoEx(ctypes.Structure):
-            _fields_ = [
-                ("SessionId", wintypes.DWORD),
-                ("ProcessId", wintypes.DWORD),
-                ("pProcessName", wintypes.LPWSTR),
-                ("pUserSid", ctypes.c_void_p),
-                ("NumberOfThreads", wintypes.DWORD),
-                ("HandleCount", wintypes.DWORD),
-                ("PagefileUsage", wintypes.DWORD),
-                ("PeakPagefileUsage", wintypes.DWORD),
-                ("WorkingSetSize", wintypes.DWORD),
-                ("PeakWorkingSetSize", wintypes.DWORD),
-                ("UserTime", ctypes.c_int64),
-                ("KernelTime", ctypes.c_int64),
-            ]
-
-        wtsapi32 = ctypes.WinDLL("wtsapi32", use_last_error=True)  # type: ignore[attr-defined]
-        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
-        wtsapi32.WTSEnumerateProcessesExW.argtypes = [
-            wintypes.HANDLE,
-            ctypes.POINTER(wintypes.DWORD),
-            wintypes.DWORD,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.POINTER(wintypes.DWORD),
-        ]
-        wtsapi32.WTSEnumerateProcessesExW.restype = wintypes.BOOL
-        wtsapi32.WTSFreeMemoryExW.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        wtsapi32.WTSFreeMemoryExW.restype = wintypes.BOOL
-        advapi32.ConvertSidToStringSidW.argtypes = [
-            ctypes.c_void_p,
-            ctypes.POINTER(wintypes.LPWSTR),
-        ]
-        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
-        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-        kernel32.LocalFree.restype = ctypes.c_void_p
-
-        kernel32.GetCurrentProcessId.argtypes = []
-        kernel32.GetCurrentProcessId.restype = wintypes.DWORD
-        kernel32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
-        kernel32.ProcessIdToSessionId.restype = wintypes.BOOL
-        # The enumeration takes an explicit session id; this process's own.
-        session = wintypes.DWORD(0)
-        if not kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(session)):
-            return None
-        level = wintypes.DWORD(_WTS_TYPE_PROCESS_INFO_LEVEL_1)
-        buffer = ctypes.c_void_p()
-        count = wintypes.DWORD(0)
-        if not wtsapi32.WTSEnumerateProcessesExW(
-            wintypes.HANDLE(_WTS_CURRENT_SERVER_HANDLE),
-            ctypes.byref(level),
-            session,
-            ctypes.byref(buffer),
-            ctypes.byref(count),
-        ):
-            return None
-        try:
-            rows = ctypes.cast(buffer, ctypes.POINTER(_ProcessInfoEx * count.value)).contents
-            for row in rows:
-                if row.ProcessId != pid or not row.pUserSid:
-                    continue
-                text = wintypes.LPWSTR()
-                if not advapi32.ConvertSidToStringSidW(row.pUserSid, ctypes.byref(text)):
-                    return None
-                try:
-                    sid = text.value
-                finally:
-                    kernel32.LocalFree(text)
-                return sid if sid and sid.startswith("S-1-") else None
-            return None
-        finally:
-            wtsapi32.WTSFreeMemoryExW(_WTS_TYPE_PROCESS_INFO_LEVEL_1, buffer, count)
+        return _session_process_sids().get(pid)
     except Exception:
         logger.debug("WTS user SID read failed for pid %s", pid, exc_info=True)
         return None
+
+
+def _session_process_sids() -> dict[int, str]:
+    """``{pid: user SID}`` for this session's processes; raises ``OSError`` naming the step."""
+    from ctypes import wintypes
+
+    ctypes = platform_compat.ctypes
+
+    class _ProcessInfoEx(ctypes.Structure):
+        _fields_ = [
+            ("SessionId", wintypes.DWORD),
+            ("ProcessId", wintypes.DWORD),
+            ("pProcessName", wintypes.LPWSTR),
+            ("pUserSid", ctypes.c_void_p),
+            ("NumberOfThreads", wintypes.DWORD),
+            ("HandleCount", wintypes.DWORD),
+            ("PagefileUsage", wintypes.DWORD),
+            ("PeakPagefileUsage", wintypes.DWORD),
+            ("WorkingSetSize", wintypes.DWORD),
+            ("PeakWorkingSetSize", wintypes.DWORD),
+            ("UserTime", ctypes.c_int64),
+            ("KernelTime", ctypes.c_int64),
+        ]
+
+    wtsapi32 = ctypes.WinDLL("wtsapi32", use_last_error=True)  # type: ignore[attr-defined]
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    wtsapi32.WTSEnumerateProcessesExW.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(wintypes.DWORD),
+        wintypes.DWORD,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    wtsapi32.WTSEnumerateProcessesExW.restype = wintypes.BOOL
+    wtsapi32.WTSFreeMemoryExW.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    wtsapi32.WTSFreeMemoryExW.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+
+    kernel32.GetCurrentProcessId.argtypes = []
+    kernel32.GetCurrentProcessId.restype = wintypes.DWORD
+    kernel32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.ProcessIdToSessionId.restype = wintypes.BOOL
+    # The enumeration takes an explicit session id; this process's own.
+    session = wintypes.DWORD(0)
+    if not kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(session)):
+        raise OSError(ctypes.get_last_error(), "ProcessIdToSessionId failed")
+    level = wintypes.DWORD(_WTS_TYPE_PROCESS_INFO_LEVEL_1)
+    buffer = ctypes.c_void_p()
+    count = wintypes.DWORD(0)
+    if not wtsapi32.WTSEnumerateProcessesExW(
+        wintypes.HANDLE(_WTS_CURRENT_SERVER_HANDLE),
+        ctypes.byref(level),
+        session,
+        ctypes.byref(buffer),
+        ctypes.byref(count),
+    ):
+        raise OSError(ctypes.get_last_error(), "WTSEnumerateProcessesExW failed")
+    sids: dict[int, str] = {}
+    try:
+        rows = ctypes.cast(buffer, ctypes.POINTER(_ProcessInfoEx * count.value)).contents
+        for row in rows:
+            if not row.pUserSid:
+                continue
+            text = ctypes.c_void_p()
+            if not advapi32.ConvertSidToStringSidW(row.pUserSid, ctypes.byref(text)):
+                continue
+            try:
+                sid = ctypes.wstring_at(text.value)
+            finally:
+                kernel32.LocalFree(text)
+            if sid.startswith("S-1-"):
+                sids[int(row.ProcessId)] = sid
+    finally:
+        wtsapi32.WTSFreeMemoryExW(_WTS_TYPE_PROCESS_INFO_LEVEL_1, buffer, count)
+    return sids
 
 
 def join(pid: int) -> bool:
