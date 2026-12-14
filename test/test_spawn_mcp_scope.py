@@ -264,9 +264,9 @@ def test_a_bare_starters_run_takes_kirocrew_core_only_from_the_starters_set(star
     assert _kept(execution) == {"kirocrew-core"}
 
 
-def test_every_mcp_servers_schema_caps_a_name_as_the_validators_do():
+def test_every_mcp_servers_schema_caps_a_name_as_the_validators_do(runtime_fabric_on):
     """The tool schemas say what ``item_max_len=128`` enforces."""
-    from kiro_crew.mcp_dashboard_session_tools import _MCP_SERVERS_PROPERTY
+    from kiro_crew.fabric_fields_on import _MCP_SERVERS_PROPERTY
     from kiro_crew.mcp_tools.control_parts.schemas import schemas as control_schemas
     from kiro_crew.mcp_tools.spawn_parts.schemas import schemas as spawn_schemas
 

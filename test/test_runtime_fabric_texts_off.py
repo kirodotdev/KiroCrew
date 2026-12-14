@@ -27,7 +27,7 @@ from kiro_crew import agent, edition_locks, fabric_fields, fabric_texts
 HASHES = {
     "conductor_spec": (
         "8ce231f2958db7706f5219c30a80b4ca6c153040247d01e436ba62173d7c8f3c",
-        "bec268baede4779d1e443010f2fbf45525a239688ca26e69c3c79619551539a1",
+        "b933d57eb56ba63d7bbda265f8df8b7548406d782ac91153dc88f0001686fc82",
     ),
     "team_lead_spec": (
         "385c19fe4bc85a204e06e7cca809ffecd847de3fcbb71e97d28e44e4115895b0",
@@ -234,44 +234,34 @@ def test_an_off_install_replaces_the_prompt_an_on_install_wrote(tmp_path, monkey
     assert _sha(worker_prompt()) == HASHES["worker_spec"][0]
 
 
-#: Gated names that are also everyday words in other skills (a `settle` animation, an
-#: `items` array field): only their set form (``name=``) or their ``work_dispatch``
-#: forms count as a mention.
-_COMMON_WORDS = {"items", "summary", "limit", "after", "settle"}
+#: The model-read files a person or the Guide reads in either state, by sha256 of
+#: main's copy: a static file cannot follow the switch, so each is main's, byte for
+#: byte, and the fabric's guidance rides the texts above (``fabric_texts_on``).
+# B=41b3bb88f3c value: sha256 of `git show 41b3bb88f3c:src/kiro_crew/<path>`
+MAINS_STATIC_FILE_SHAS = {
+    "config/prompt.md": "77e0155443fb47f5982d5d175a3d00e0f9aef1409c82a9708b63929e352a68ed",
+    "builtin_skills/goal-conductor/SKILL.md": "e04e9284d59c37af2fa96cb7f10503dab858418d72476d17a1ed560c3a695a9e",
+    "builtin_skills/goal-conductor/references/dispatch.md": "1caa4945b1bf196509e567198f2073824c3d829a299ddb91a9dd3d8e62ee368a",
+    "builtin_skills/goal-conductor/references/patrol-statuses.md": "090323861c2b99d6887d826ad5a898b10efc11e3d3b668c7e7355af8ec71738b",
+    "builtin_skills/goal-conductor/references/round-close.md": "edf4fa2683813f1cd5cc5d3b482e85562c4876454ebb70c5fc63a3b9250f2e93",
+    "builtin_skills/goal-conductor/references/tools-and-evaluator.md": "012debbef55ede2e709de7bed9bcf8e8ecdb6ea73884b0c815873bc10f00a656",
+    "builtin_skills/kirocrew-dev/writing-tests/references/memory.md": "b60f89c71328cdf8064dbdd2eb01bbb9c9556bb53561e5f8cca6af02221e8808",
+    "docs/agent-spec-fields.md": "ba0dc14248c528610f5e57fa83761a1a84ae6009ecfbf483e7c0e58505d13d6a",
+    "docs/configuration.md": "22070c390af6cf6272a4d88d79c44dcead2bfbdc46526020bf165dc3efc16d0c",
+    "docs/dynamic-subagent-sizing.md": "536006674d26ee91cffb6620ae2ce4379de14df98516c592d47f54cd6a16e485",
+    "docs/memory-and-learning.md": "0f8428d9912da7066763b29379302ccbecacce35a61600dc0f88c544b690fbf2",
+    "docs/session-control.md": "59be411ad0750c240b1515ac65eda8fe0680f17d2de104d3878f05690244bab6",
+    "docs/subagents.md": "8c16e441c3f5d3e3d1f7112b95ea314059e04de834015b4344fa3fa3639036b9",
+    "docs/work-ledger.md": "d9394ab57ece04bc44a085086d2e2a7bb99bba9016f6e3ed2a101b846b06fe1c",
+}
 
 
-@pytest.mark.parametrize(
-    "tree, mains_own", [("builtin_skills", set()), ("docs", {"limit"})], ids=["skills", "docs"]
-)
-def test_every_skill_line_naming_a_gated_name_carries_the_on_condition(tree, mains_own):
-    """The skills and the packaged docs are static files: a paragraph that names a fabric
-    argument or tool says it needs the preview (in itself or its section's lead), so off
-    it teaches nothing main refuses. Main's name none of them this way, except the docs'
-    ``spawn_status(limit=...)``, main's own argument (*mains_own*)."""
+@pytest.mark.parametrize("rel", sorted(MAINS_STATIC_FILE_SHAS))
+def test_the_prompt_skills_and_docs_are_mains_byte_for_byte(rel):
     from pathlib import Path
 
-    names = {f for fields in fabric_fields.FABRIC_FIELDS.values() for f in fields}
-    names |= set(fabric_fields.FABRIC_TOOLS) | {"mcp_request"}
-    plain = sorted(names - _COMMON_WORDS)
-    mention = re.compile(
-        r"\b(" + "|".join(map(re.escape, sorted(names - mains_own))) + r")=(?!\")"
-        r"|`(" + "|".join(map(re.escape, plain)) + r")`"
-        r"|\b(" + "|".join(map(re.escape, sorted(fabric_fields.FABRIC_TOOLS))) + r")\b"
-        r"|with `items`|Pass `items`|\(`items`\)|`items` and templates"
-    )
-    condition = re.compile(r"Runtime\s+Fabric")
-    root = Path(fabric_fields.__file__).parent / tree
-    unconditioned, seen = [], 0
-    for path in sorted(root.rglob("*.md")):
-        for section in re.split(r"\n(?=#{1,6} )", path.read_text(encoding="utf-8")):
-            paragraphs = section.split("\n\n")
-            lead = condition.search("\n\n".join(paragraphs[:2]))
-            for paragraph in paragraphs:
-                if mention.search(paragraph):
-                    seen += 1
-                    if not (lead or condition.search(paragraph)):
-                        unconditioned.append(f"{path.relative_to(root)}: {paragraph[:80]}")
-    assert seen and unconditioned == []
+    path = Path(fabric_fields.__file__).parent / rel
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == MAINS_STATIC_FILE_SHAS[rel]
 
 
 @pytest.mark.asyncio

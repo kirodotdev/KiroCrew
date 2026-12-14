@@ -138,3 +138,42 @@ def test_an_on_list_after_an_off_one_in_one_process_still_carries_the_arguments(
     assert {"items", "retry_unbound", "mcp_servers"} <= _props(dash["work_dispatch"])
     assert {"summary", "limit", "after"} <= _props(work["work_ledger_read"])
     assert {"settle", "close_workers"} <= _props(work["accept_eval"])
+
+
+#: Each server's whole ``tools/list`` with the fabric off, by sha256 of its sorted JSON,
+#: as a fresh process on a fresh home lists it (this suite's own floor changes a list).
+# B=41b3bb88f3c value: sha256(json.dumps(<module>._list_tools(), sort_keys=True)) in a fresh home
+MAINS_LIST_SHAS = {
+    "mcp_core_tool_list": "0335c84dd6eaddb00ba852c9afa0e1ce10dd9ee0fd2268ce92e9db2ea5089058",
+    "mcp_dashboard_tool_list": "bd66b6c5da17c182a28bdc784457e36c35ec78652a0aa2a74ac4dda992b03032",
+    "mcp_work_tool_list": "f197169ff5e4552836f363d2161a7cde7e311e901a61d4822c86622a454a45f3",
+}
+_LIST_SHAS_SCRIPT = """
+import hashlib, json, importlib
+for name in ("mcp_core_tool_list", "mcp_dashboard_tool_list", "mcp_work_tool_list"):
+    tools = importlib.import_module("kiro_crew." + name)._list_tools()
+    print(name, hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest())
+"""
+
+
+def test_an_off_list_is_mains_byte_for_byte(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import kiro_crew
+
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KIROCREW_")}
+    env["KIROCREW_HOME"] = str(tmp_path)
+    env["PYTHONPATH"] = str(Path(kiro_crew.__file__).parent.parent)
+    out = subprocess.run(
+        [sys.executable, "-c", _LIST_SHAS_SCRIPT],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+        check=True,
+    ).stdout
+    assert dict(line.split() for line in out.splitlines()) == MAINS_LIST_SHAS
