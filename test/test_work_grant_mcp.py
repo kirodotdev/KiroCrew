@@ -765,10 +765,12 @@ async def test_dropping_grants_on_a_reload_host_says_servers_were_removed(
 # ── the tool and the conductor's grant ────────────────────────────────
 
 
-async def test_the_conductor_may_call_it_unasked():
+async def test_the_conductor_may_call_it_unasked(monkeypatch):
     from kiro_crew.agent_parts.spec_grants import _CONDUCTOR_DASHBOARD_GRANTS
+    from kiro_crew.fabric_fields import granted
 
-    assert "@kirocrew-dashboard/work_grant_mcp" in _CONDUCTOR_DASHBOARD_GRANTS
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    assert "@kirocrew-dashboard/work_grant_mcp" in granted(_CONDUCTOR_DASHBOARD_GRANTS)
 
 
 async def test_the_tool_forwards_and_says_when():

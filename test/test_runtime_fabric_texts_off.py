@@ -173,6 +173,7 @@ def test_only_the_recorded_names_differ_between_the_two_texts(tmp_path, monkeypa
         f"crewmate:{k}" for k in json.loads(_crewmate_fabric_file()) if not k.startswith("_")
     }
     assert names == RECORDED
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     off = _renderings(tmp_path / "off", monkeypatch)
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     on = _renderings(tmp_path / "on", monkeypatch)

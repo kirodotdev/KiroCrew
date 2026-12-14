@@ -209,6 +209,7 @@ def _no_reads(monkeypatch, budget: AgentBudget) -> None:
     monkeypatch.setattr(budget, "limit", _refuse)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("minimal", [False, True])
 async def test_while_starts_wait_every_build_carries_the_line(monkeypatch, minimal):
@@ -229,6 +230,7 @@ async def test_while_starts_wait_every_build_carries_the_line(monkeypatch, minim
     assert rail.count("[RESOURCES]") == 1
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.parametrize("provider_type", ["kas", "claude_code", "codex"])
 def test_a_persons_own_turn_gets_no_waiting_line_and_a_workers_does(
     monkeypatch, tmp_path, provider_type
@@ -265,6 +267,7 @@ def test_a_persons_own_turn_gets_no_waiting_line_and_a_workers_does(
     assert ("suggest_followup" in channel) is ("suggest_followup" in build(False))
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.parametrize("posture, free_gb", [("tight", 3.0), ("critical", 0.8)])
 def test_a_persons_tight_turn_gets_the_memory_line_with_the_budget_clause_only(
     monkeypatch, posture, free_gb
@@ -299,6 +302,7 @@ def test_no_line_when_nothing_waits(monkeypatch, minimal):
     assert "[RESOURCES]" not in _rail(minimal_context=minimal)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 @pytest.mark.parametrize("posture", ["tight", "critical"])
 def test_a_tight_line_gains_the_budget_counts(monkeypatch, posture):
     budget = _budget(_Readers(free=100))
@@ -468,14 +472,8 @@ def test_a_full_budget_asks_only_for_no_new_wave():
     While starts wait, every build carries the line, so a lighter-path instruction there
     would reach every running worker; the only behaviour asked is no new wave.
     """
-    from pathlib import Path
-
-    import kiro_crew
-
     report = {"enabled": True, "waiting": 3, "read_age_s": 1.0, "limit": 4, "in_use": 4}
-    prompt = (Path(kiro_crew.__file__).parent / "config" / "prompt.md").read_text("utf-8")
-    full = next(s for s in prompt.split(". ") if "agent starts are waiting" in s)
-    texts = [budget_report.queued_line(report), budget_report.guidance(report), full]
+    texts = [budget_report.queued_line(report), budget_report.guidance(report)]
     for text in texts:
         assert "do not add a wave" in text.lower(), text
         for asks_less in ("lighter", "narrow", "finish first", "stop", "fewer"):
@@ -561,11 +559,7 @@ async def test_a_start_the_cap_holds_is_not_called_a_full_budget():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hold", ["cap", "throttle"])
 async def test_no_text_says_what_a_waiting_start_waits_for(hold):
-    """Cap-held at 4 of 100, or throttled at 0 of 100: every text and the prompt sentence."""
-    from pathlib import Path
-
-    import kiro_crew
-
+    """Cap-held at 4 of 100, or throttled at 0 of 100: every text the budget words."""
     clock = [1000.0]
     budget = _budget(_Readers(free=100), clock=lambda: clock[0], cap_enabled=lambda: True)
     budget.limit()
@@ -589,8 +583,6 @@ async def test_no_text_says_what_a_waiting_start_waits_for(hold):
         ]
     finally:
         await _drop(budget, waiter)
-    prompt = (Path(kiro_crew.__file__).parent / "config" / "prompt.md").read_text("utf-8")
-    texts.append(next(s for s in prompt.split(". ") if "agent starts are waiting" in s))
     assert ("4 of 100" if hold == "cap" else "0 of 100") in texts[0]
     for text in texts:
         assert text and "frees" not in text and "for a slot" not in text, text

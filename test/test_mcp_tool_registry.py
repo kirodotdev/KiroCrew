@@ -191,15 +191,19 @@ def _dashboard_table():
     return TABLE
 
 
-def test_every_dashboard_tool_is_validated() -> None:
+def test_every_dashboard_tool_is_validated(monkeypatch) -> None:
     """A row whose name is missing from the dashboard registry runs on raw args.
 
     ``ToolTable.validate`` passes an unregistered tool's arguments through as
-    sent, so the registry and the table must name the same tools.
+    sent, so the registry and the table must name the same tools. With the runtime
+    fabric on, its own tools' schemas come from ``fabric_fields.schema_of``.
     """
+    from kiro_crew.fabric_fields import schema_of
     from kiro_crew.validation import MCP_DASHBOARD_SCHEMAS
 
-    assert set(_dashboard_table().names()) == set(MCP_DASHBOARD_SCHEMAS)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    names = set(_dashboard_table().names())
+    assert names == set(MCP_DASHBOARD_SCHEMAS) | {n for n in names if schema_of(n) is not None}
 
 
 def test_the_session_control_rows_are_the_strict_rows() -> None:
