@@ -244,6 +244,56 @@ describe('requestRegionCap', () => {
     expect(result.current).toEqual({ cap: REQUEST_REGION_MIN_PX, cramped: true })
   })
 
+  it('re-measures when the pinned prompt mounts after the card, with no scroll or resize after it', async () => {
+    // The banner mounts a frame after the scroll that pins it, so the scroll's
+    // own measure ran before it existed.
+    const { card, region } = layout({ paneTop: 0, cardTop: 10, regionTop: 50, regionBottom: 400 })
+    const pane = card.parentElement!
+    pane.setAttribute('data-chat-pane', '')
+    const { result } = renderHook(() => useRequestRegionCap(card, region))
+    expect(result.current).toEqual({ cap: 360, cramped: false })
+    // A 360px banner in the card's pane: 400 - (360 + 8) - 40 < 64.
+    const banner = document.createElement('div')
+    banner.setAttribute('data-testid', 'pinned-prompt')
+    banner.getBoundingClientRect = () => box(0, 360)
+    await act(async () => { pane.appendChild(banner); await Promise.resolve() })
+    expect(result.current).toEqual({ cap: REQUEST_REGION_MIN_PX, cramped: true })
+    // And it gives the room back when the banner goes.
+    await act(async () => { banner.remove(); await Promise.resolve() })
+    expect(result.current).toEqual({ cap: 360, cramped: false })
+  })
+
+  it('in a chat an app hosts, the card still keeps below its pane\'s title row, pinned prompt and host band', () => {
+    // AppHost wraps an app's routed page in its guide root, which carries
+    // `data-guide-untrusted` with `data-guide-app`; the chat page inside it
+    // (the SDK's ChatPanel) is the app's own, not message content.
+    const { card, region } = layout({ paneTop: 0, cardTop: 10, regionTop: 50, regionBottom: 400 })
+    const pane = card.parentElement!
+    pane.setAttribute('data-chat-pane', '')
+    const appRoot = document.createElement('div')
+    appRoot.setAttribute('data-guide-untrusted', '')
+    appRoot.setAttribute('data-guide-app', 'ledger-lens')
+    pane.replaceWith(appRoot)
+    appRoot.appendChild(pane)
+    const title = document.createElement('div')
+    title.setAttribute('data-pane-title-row', '')
+    title.getBoundingClientRect = () => box(0, 40)
+    pane.prepend(title)
+    // The title row: 40 + 8 = 48.
+    expect(topBound(card)).toBe(48)
+    const banner = document.createElement('div')
+    banner.setAttribute('data-testid', 'pinned-prompt')
+    banner.getBoundingClientRect = () => box(0, 120)
+    pane.appendChild(banner)
+    // The pinned prompt, lower: 120 + 8 = 128.
+    expect(topBound(card)).toBe(128)
+    pane.setAttribute('data-pane-top-inset', '200')
+    // The host band's inset, lower still: 200 + 8 = 208.
+    expect(topBound(card)).toBe(208)
+    // 400 - 208 - (50 - 10) = 152
+    expect(requestRegionCap(card, region)).toBe(152)
+  })
+
   it('a short request that is fully on screen is not cramped, however little room is left above it', () => {
     // A call with no input: a 38px region with the card's top 12px below the
     // pane's. Room 400 - 350 - 0 = 50, under the 64px floor, but the region
