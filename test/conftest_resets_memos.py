@@ -38,7 +38,7 @@ def _fresh_keyed_memos(_floor_monkeypatch):
 #: object (``kiro_crew.agent._SCANNED_NAMES``, ``session_control._LEDGER_EXEMPT_USED``)
 #: is emptied with it. Each is empty at import.
 _CONTAINERS = (
-    ("kiro_crew.acp.kas_hook_coverage", "_HELD_GRANTS"),
+    ("kiro_crew.acp.fabric_kas_hook_coverage", "_HELD_GRANTS"),
     ("kiro_crew.acp.kas_mcp_list_ask", "_IN_FLIGHT"),
     ("kiro_crew.acp.kas_mcp_session_scope", "_OWNER_GENERATIONS"),
     ("kiro_crew.acp.kas_mcp_session_scope", "_PARENT_SCOPES"),
