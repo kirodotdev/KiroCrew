@@ -540,7 +540,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             body.get("auto_approve") is True,
             include_memory,
             memory_default,
-            None if mcp_servers is None else list(mcp_servers),
+            *((None if mcp_servers is None else list(mcp_servers),) if fabric else ()),
         ),
     )
     if run_admission.rejected:
