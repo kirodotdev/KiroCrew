@@ -327,7 +327,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
     if action == "get":
 
         cfg = KiroCrewConfig.load()
-        d = cfg.to_dict()
+        d = cfg.to_dict(live=True)
         key = getattr(args, "key", None)
         _show_policy_registry_mode(d, key)
         sel().log_api_access(
