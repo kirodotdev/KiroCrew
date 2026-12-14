@@ -9,16 +9,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.mcp_gateway.abort import RuntimeAbortTarget
 
-
-def runtime_abort_target_on(provider: Any, client: Any) -> RuntimeAbortTarget | None:
-    """The abort target for *provider*'s *client*, scoped to its stub token.
+def abort_token(provider: Any, client: Any) -> str | None:
+    """The stub token the abort frame names for *provider*'s *client*, or ``None``.
 
     The token is read where the provider keeps it: on a shared runtime the client's
     handle (``_client._handle.stub_session_token``), on a per-session client the
     client itself (``_client._stub_session_token``), else a handle the provider
-    holds directly.
+    holds directly. ``None`` means send no frame at all.
     """
     token = (
         getattr(getattr(client, "_handle", None), "stub_session_token", "")
@@ -30,8 +28,4 @@ def runtime_abort_target_on(provider: Any, client: Any) -> RuntimeAbortTarget | 
         # several chats share that is the other chats' calls, and a session
         # with no token has none of its own there, so it sends nothing.
         return None
-    return RuntimeAbortTarget.build(
-        getattr(client, "_pid", None),
-        getattr(client, "_mcp_gateway_socket", None),
-        token if isinstance(token, str) else "",
-    )
+    return token if isinstance(token, str) else ""

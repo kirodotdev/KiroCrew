@@ -709,20 +709,24 @@ class LLMProvider(ABC):
         it cancels in-flight tool calls for every session on that process. At a
         runtime cap of 1 the process has one tenant and the two scopes coincide.
         With the Runtime Fabric on, the frame also names the session's stub token
-        (``providers.base_fabric.runtime_abort_target_on``).
+        (``providers.base_fabric.abort_token``).
         """
         client = getattr(self, "_client", None)
         if client is None:
             return None
         from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
+        token = ""
         if runtime_fabric_on():
-            from kiro_crew.providers.base_fabric import runtime_abort_target_on  # noqa: PLC0415
+            from kiro_crew.providers.base_fabric import abort_token  # noqa: PLC0415
 
-            return runtime_abort_target_on(self, client)
+            token = abort_token(self, client)
+            if token is None:
+                return None
         return RuntimeAbortTarget.build(
             getattr(client, "_pid", None),
             getattr(client, "_mcp_gateway_socket", None),
+            token,
         )
 
     def billing_stats(self) -> object | None:
