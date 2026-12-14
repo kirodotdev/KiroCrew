@@ -1256,6 +1256,7 @@ class GatewayOrchestrator:
     _wheel_apply_module = staticmethod(_upd_sched._wheel_apply_module)
     _settle_update_work = _upd_sched._settle_update_work
     _unresumable_work = _upd_sched._unresumable_work
+    _look_again_tonight = _upd_sched._look_again_tonight
     _run_update_checks = _upd_sched._run_update_checks
     _check_for_updates = _upd_sched._check_for_updates
     _auto_update_effect = _upd_sched._auto_update_effect

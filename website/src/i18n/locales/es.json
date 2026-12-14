@@ -16909,7 +16909,7 @@
         "armed_why_host": "Solo alguien en el host del gateway puede aprobar esta actualización. Una vez aprobada, el progreso aparece aquí.",
         "overnight_update": "Actualizar por la noche",
         "overnight_update_description": "Cuando hay una actualización lista, {{productName}} se reinicia con ella poco después de la medianoche en tu zona horaria. Los chats que estaban en curso continúan donde se quedaron y cada chat conserva su configuración. Si está desactivado, las actualizaciones esperan a que reinicies tú.",
-        "overnight_update_did_not_come_in": "La versión {{version}} no se instaló durante la noche, así que no se vuelve a intentar de noche. Se instala la próxima vez que cierres {{productName}}."
+        "overnight_update_did_not_come_in": "La versión {{version}} no se instaló durante la noche. Se vuelve a intentar la noche siguiente, o se instala la próxima vez que cierres {{productName}}."
       },
       "botChannelPanel": {
         "allowed_user_ids": "IDs de usuario permitidos",

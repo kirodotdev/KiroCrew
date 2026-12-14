@@ -787,6 +787,35 @@ def test_crew_bound_tab_past_the_budget_is_built(tmp_path, monkeypatch, driver):
     _assert_one_history_notice(state, "moved_to_history_startup", count=1, limit=1)
 
 
+@pytest.mark.parametrize("driver", ["sync", "async"])
+def test_a_tab_a_restart_record_names_is_built_past_the_budget(tmp_path, monkeypatch, driver):
+    """The resume acts only on built tabs: a recorded chat left in History never resumes."""
+    from kiro_crew.dashboard import restart_resume
+
+    monkeypatch.setattr("kiro_crew.autonudge.get_instance", lambda: None)
+    monkeypatch.setattr("kiro_crew.dashboard.chat_persistence.RESTORE_SLOT_BUDGET", 1)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    seed = _make_state(tmp_path / "sessions")
+    log = seed.conversation_log
+    keys = ["chat-1-new", "chat-2-cut", "chat-3-old"]
+    for i, key in enumerate(keys):
+        log.append(_history_key_for(key), "user", "hello")
+        mtime = 1_700_000_000 - i
+        os.utime(log._path(_history_key_for(key)), (mtime, mtime))
+    (tmp_path / "open_slots.json").write_text(json.dumps({"keys": keys, "ts": 0.0}))
+    restart_resume.write_intent(["chat-2-cut"])
+    state = _make_state(tmp_path / "sessions")
+    if driver == "sync":
+        restored = restore_open_slots(state)
+    else:
+        restored = asyncio.run(restore_open_slots_async(state))
+    assert restored == 2
+    assert {"chat-1-new", "chat-2-cut"} <= set(state._slots)
+    assert "chat-3-old" not in state._slots
+    # Read, not taken: the resume still finds its record.
+    assert restart_resume.take_intent() == {"chat-2-cut"}
+
+
 def test_crew_bound_reads_an_open_item_bound_to_the_worker(monkeypatch):
     from kiro_crew import work_ledger
 

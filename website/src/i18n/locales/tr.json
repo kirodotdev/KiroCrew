@@ -17808,7 +17808,7 @@
         "open_source_under_the_apache_2_0_license": "Apache 2.0 lisansı altında açık kaynak",
         "overnight_update": "Gece güncelle",
         "overnight_update_description": "Bir güncelleme hazır olduğunda {{productName}}, saat diliminize göre gece yarısından kısa süre sonra bu güncellemeyle yeniden başlar. Çalışmakta olan sohbetler kaldıkları yerden sürer ve her sohbet ayarlarını korur. Kapalıyken güncellemeler sizin yeniden başlatmanızı bekler.",
-        "overnight_update_did_not_come_in": "{{version}} sürümü gece yüklenemedi, bu nedenle gece yeniden denenmeyecek. {{productName}} uygulamasından bir sonraki çıkışınızda yüklenir.",
+        "overnight_update_did_not_come_in": "{{version}} sürümü gece yüklenemedi. Sonraki gece yeniden denenecek veya {{productName}} uygulamasından bir sonraki çıkışınızda yüklenecek.",
         "platform": "Platform",
         "prerelease_report_prompt": "Erken derlemeleri kullandığınız için teşekkürler. Bunlar Stable kadar test edilmediğinden bozulmalar olur — bir şey yanlış göründüğünde herkese ulaşmadan düzeltilebilmesi için lütfen <report>GitHub'da bildirin</report>.",
         "published": "{{when}} yayımlandı",

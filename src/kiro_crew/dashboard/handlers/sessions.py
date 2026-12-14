@@ -66,6 +66,7 @@ if TYPE_CHECKING:
         _SHORT_SLOT_NAME_RE,
         _AppOwnedKeys,
         _app_search,
+        _detail_corpus_unreadable,
         _filed_in_folder,
         _guarded_tail_wanted,
         _is_machine_only_session,

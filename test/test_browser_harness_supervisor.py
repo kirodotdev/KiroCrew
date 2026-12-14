@@ -784,7 +784,7 @@ def test_the_socket_path_guard_measures_the_resolved_home(tmp_path: Path) -> Non
     try:
         link = short_root / "k"
         link.symlink_to(deep, target_is_directory=True)
-        assert len(str(link / supervisor.IPC_LEAF / "run" / "bu.sock")) <= 100
+        assert len(str(link / supervisor.IPC_LEAF / "run" / supervisor._SOCK_FILE)) <= 100
         sup = HarnessSupervisor(link, config_reader=lambda: {})
         with pytest.raises(supervisor.BrowserUnavailable, match="too deep") as info:
             sup.runtime_dir()
