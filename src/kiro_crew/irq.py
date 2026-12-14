@@ -65,7 +65,7 @@ import math
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 
@@ -243,7 +243,9 @@ class Observation:
             the same key describe the same anomaly, and the kernel fires it
             at most once per re-alert window.
         severity: See :class:`Severity`.
-        brief: Operator-facing text delivered if this observation wakes.
+        brief: Operator-facing text delivered if this observation wakes. A
+            brief that is not text is delivered as its ``str()``, and a falsy
+            one (``None``, ``0``) as an empty brief is.
         resets_on: What clears this observation, and therefore whether a new
             revision of the subject wipes its dedupe memory or it outlives one.
             See :class:`ResetsOn`. Defaults to :attr:`ResetsOn.REVISION`, the
@@ -268,7 +270,10 @@ class Tick:
         epoch: Identity token of the subject as observed *this* tick. When it
             differs from the persisted epoch the kernel wipes all dedupe
             memory before evaluating. Empty means "this subject has no
-            identity token", which disables epoch resets for it.
+            identity token", which disables epoch resets for it, and so does
+            any falsy epoch (``None``, ``0``). Any other epoch is compared and
+            stored as its ``str()``, so a number (a deploy or build id) works
+            as well as text.
         observations: Everything seen this tick.
         pending: Count of sub-observations not yet settled. Drives the coalescing
             window's convergence close.
@@ -760,7 +765,18 @@ def run(
         # alerts promptly instead of inheriting up to realert_secs of dedupe.
         state.get("alerted", {}).pop("blind", None)
 
-    epoch_changed = bool(tick.epoch and state.get("epoch") != tick.epoch)
+    # The epoch and every brief are compared and stored as TEXT, the only type
+    # ``load_state`` reads back. Stored as given, a number (a deploy, build or run
+    # id) is gone on the next read, so every tick reads as a new epoch and wipes
+    # the REVISION dedupe memory, and a window entry whose brief is not text is
+    # reopened on every tick and never fires. Joining such a brief into a wake
+    # raises, too.
+    epoch = str(tick.epoch) if tick.epoch else ""
+    observations = [
+        o if isinstance(o.brief, str) else replace(o, brief=str(o.brief) if o.brief else "")
+        for o in tick.observations
+    ]
+    epoch_changed = bool(epoch and state.get("epoch") != epoch)
     if epoch_changed:
         # The subject became a different subject: fresh epoch, fresh memory.
         #
@@ -799,7 +815,7 @@ def run(
             and isinstance(row, dict)
             and isinstance(row.get("brief"), str)
         }
-        state = {"epoch": tick.epoch, "alerted": carried, "errors": 0}
+        state = {"epoch": epoch, "alerted": carried, "errors": 0}
         if carried_window:
             state["coalescing"] = carried_window
 
@@ -834,7 +850,7 @@ def run(
     def with_warning(body: str) -> str:
         return body if persist_ok else f"{body}\n\n{_PERSIST_WARNING}"
 
-    terminal = [o for o in tick.observations if o.severity is Severity.TERMINAL]
+    terminal = [o for o in observations if o.severity is Severity.TERMINAL]
     if terminal:
         persist()
         done = Done(with_warning(body([o.brief for o in terminal if o.brief])))
@@ -847,7 +863,7 @@ def run(
         done.keys = tuple(o.key for o in terminal)  # type: ignore[attr-defined]
         raise done
 
-    for obs in tick.observations:
+    for obs in observations:
         if obs.severity is Severity.IMMEDIATE and should_alert(_dedupe_key(obs)):
             alerted[_dedupe_key(obs)] = now
             persist()
@@ -855,7 +871,7 @@ def run(
 
     fresh_wakes = {
         _dedupe_key(o): o.brief
-        for o in tick.observations
+        for o in observations
         if o.severity is Severity.WAKE and should_alert(_dedupe_key(o))
     }
 
@@ -893,7 +909,7 @@ def run(
     # alongside its successor rather than vanishing. Both land in one brief and
     # the woken agent reads live state regardless, which is strictly better than
     # never being told a human had blocked the PR.
-    observed_wakes = {_dedupe_key(o) for o in tick.observations if o.severity is Severity.WAKE}
+    observed_wakes = {_dedupe_key(o) for o in observations if o.severity is Severity.WAKE}
     window: dict[str, dict] = {
         key: row
         for key, row in (state.get("coalescing") or {}).items()
