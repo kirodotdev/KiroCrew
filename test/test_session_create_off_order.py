@@ -90,8 +90,14 @@ def _fork_order(tmp_path, monkeypatch) -> list[str]:
 
 
 def test_off_a_create_saves_its_birth_before_its_edge(tmp_path, monkeypatch):
+    # Unload the fabric module (another test in this worker may have loaded it), so
+    # that a create which imports it, either spelling, puts it back.
+    from kiro_crew.dashboard import session_control_parts
+
+    monkeypatch.delitem(sys.modules, _FABRIC, raising=False)
+    monkeypatch.delattr(session_control_parts, "session_create_fabric", raising=False)
     assert _create_order(tmp_path, monkeypatch) == ["birth", "edge"]
-    assert _FABRIC not in sys.modules or sys.modules[_FABRIC] is not None
+    assert _FABRIC not in sys.modules, "off, a create loads no fabric module"
 
 
 def test_off_a_fork_saves_its_birth_before_its_edge(tmp_path, monkeypatch):
