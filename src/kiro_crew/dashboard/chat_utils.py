@@ -855,6 +855,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _owe_listing_refresh,
         _pay_listing_refresh,
         _published_keys_of,
+        _published_tab_names,
         _resettle_restricted_key,
         _sync_dashboard_slots,
         apply_pending_slot_memory_mode,

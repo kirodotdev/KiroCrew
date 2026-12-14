@@ -75,12 +75,12 @@ def test_the_recorded_bash_call_is_not_a_shell_event():
 def test_an_irreversible_delete_is_held():
     event = _deepseek_event(_DELETE)
     assert soft_confirm.event_command(event) == _DELETE
-    row = soft_confirm.held_row(event)
-    assert row is not None and row.id == "aws-s3-rm-rb"
+    hit = soft_confirm.held_hit(event)
+    assert hit is not None and hit.row.id == "aws-s3-rm-rb"
 
 
 def test_a_read_is_not_held():
-    assert soft_confirm.held_row(_deepseek_event("aws s3 ls")) is None
+    assert soft_confirm.held_hit(_deepseek_event("aws s3 ls")) is None
 
 
 @pytest.mark.asyncio

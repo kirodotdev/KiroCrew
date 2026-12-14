@@ -1129,7 +1129,7 @@ def _build_permission_event(self: AcpSessionHandle, msg: JsonRpcMessage) -> AcpE
     frame_sid = str((msg.params or {}).get("sessionId") or "")
     # Whether the child marks below can be trusted for this backend: only a
     # backend this transport is proven to tell sub-agent calls apart for
-    # (``security.deny_waiver``) is offered a deny override at all.
+    # (``security.deny_waiver``) lets "Trust all tools" answer a deny override card.
     event.child_calls_marked = child_calls_marked(
         getattr(self._runtime, "acp_backend", None), ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED
     )

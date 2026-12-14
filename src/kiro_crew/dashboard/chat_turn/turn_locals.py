@@ -194,6 +194,8 @@ class _ChatTurn:
     # No auto-approve answers this request: a card's turn, a held Bot limit or an
     # organisation's web ``ask``; set with ``_web_ask``.
     _no_auto_approve: "bool"
+    # A held Bot limit covers this request (``mate_held_rules``); set with ``_web_ask``.
+    _bot_limit_held: "bool"
     _dir_consumed_out: "dict[str, str]"
     _dispatch_lock: "Lock"
     _dispatch_lock_held: "bool"

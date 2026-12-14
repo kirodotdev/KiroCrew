@@ -296,6 +296,7 @@ PATCH /api/chat/slots/{slot}/work-item
 PATCH /api/knowledge/items/{id}
 PATCH /api/knowledge/sources/{id}
 PATCH /api/memory/provider/items/{id}
+PATCH /api/security/soft-confirm-allows
 PATCH /v1/crew/artifacts/{artifact_id}
 PATCH /v1/crew/owner/grants/{grant_id}
 POST /api/agent-ask/open

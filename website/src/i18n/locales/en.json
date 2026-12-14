@@ -8721,7 +8721,12 @@
           "all_off_body": "These {{number}} commands will then run with no card in every chat, in Normal and Trust modes too. You can turn rows back on here one by one, or all at once with Turn all on.",
           "cancel": "Cancel",
           "all_off_notice": "Turned all off: these commands run with no card. Turn a row back on below, or use Turn all on.",
-          "switch_label": "Ask first"
+          "switch_label": "Ask first",
+          "allows_title": "Allowed by you",
+          "allow_exact": "This exact command",
+          "allow_root": "Any arguments",
+          "remove_allow": "Remove",
+          "remove_allow_label": "Remove the allow for “{{command}}”"
         }
       },
       "shortcutsPanel": {

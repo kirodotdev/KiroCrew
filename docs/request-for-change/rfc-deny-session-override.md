@@ -26,8 +26,14 @@ behind a "Technical details" disclosure. The card offers three answers: **Allow 
 Every rule of the deny list can be overridden this way, floors included, except the
 rules that guard the agent's own controls (see *Rules that are never overridable*).
 A rule that an enterprise governance policy pins, or that the companion
-`SecurityOverlay` adds, can never be overridden either. The card is offered only on a backend whose sub-agent calls
-its transport is proven to tell apart. Nothing outside the deny list changes.
+`SecurityOverlay` adds, can never be overridden either. Nothing outside the deny list changes.
+
+Since the decision
+[2026-12-13](../decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md),
+a sub-agent's call and a call on the chat's background turns follow the chat's mode on
+every backend: the card (or, under YOLO, the pass) reaches them too. Where this RFC
+below keeps them out, or requires a proven child-call mark, it now decides only
+whether "Trust all tools" answers the card with no card.
 
 Owner rulings, by the security owner Bolin Chen (@bolichen97), are on the issue:
 [the first ruling](https://github.com/kirodotdev/KiroCrew/issues/26984#issuecomment-6563928608)

@@ -8606,8 +8606,11 @@
       "high_risk": "Rischio alto: questo comando cloud non si può annullare. Consenti una volta lascia passare solo questa chiamata.",
       "manage_link": "Scegli nelle Impostazioni quali comandi cloud chiedono prima",
       "always_allow": "Consenti sempre",
-      "always_hint": "Smetti di chiedere per questo comando in tutte le chat. Puoi riattivarlo nelle Impostazioni.",
-      "always_failed": "Impossibile disattivare questo comando. Nulla è stato approvato."
+      "always_failed": "Impossibile salvare questo consenso. Non è stato approvato nulla.",
+      "always_exact": "Esegui ora e consenti sempre questo comando esatto",
+      "always_root": "Esegui ora e consenti sempre questo comando con qualsiasi argomento",
+      "always_rule": "Esegui ora e consenti sempre tutti questi comandi",
+      "always_hint": "Puoi rimuovere un consenso in qualsiasi momento nelle Impostazioni."
     }
   },
   "hooks": {
@@ -12783,7 +12786,7 @@
       "testing": "Verifica…",
       "unknown_error": "Errore sconosciuto",
       "value_prop_atlassian": "Cercare issue Jira e leggere pagine Confluence.",
-      "value_prop_github": "Leggere i tuoi repository, pull request e issue.",
+      "value_prop_github": "Leggere i tuoi repository, pull request e issue — questa autorizzazione può anche scrivere.",
       "value_prop_gitlab": "Leggere i tuoi issue, merge request e pipeline GitLab — questa autorizzazione può anche scrivere.",
       "value_prop_linear": "Leggere i tuoi issue, progetti e cicli di Linear — sola lettura.",
       "value_prop_notion": "Cercare nel tuo workspace Notion e leggere pagine e database.",
@@ -19028,7 +19031,12 @@
           "all_off_body": "Questi {{number}} comandi verranno quindi eseguiti senza scheda in tutte le chat, anche nelle modalità Normale e Fiducia. Puoi riattivare le righe qui una alla volta, o tutte insieme con Attiva tutti.",
           "cancel": "Annulla",
           "all_off_notice": "Tutti disattivati: questi comandi vengono eseguiti senza scheda. Riattiva una riga qui sotto o usa Attiva tutti.",
-          "switch_label": "Chiedi prima"
+          "switch_label": "Chiedi prima",
+          "allows_title": "Consentiti da te",
+          "allow_exact": "Questo comando esatto",
+          "allow_root": "Qualsiasi argomento",
+          "remove_allow": "Rimuovi",
+          "remove_allow_label": "Rimuovi il consenso per «{{command}}»"
         }
       },
       "shortcutsPanel": {

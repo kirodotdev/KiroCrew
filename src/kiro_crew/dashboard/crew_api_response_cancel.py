@@ -177,8 +177,9 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     (``POST /oauth/revoke``), or the store revokes it because an authorization code
     or a rotated-out refresh token came back (``POST /oauth/token``). Those calls do
     not say which grant ended, so each running turn's grant is asked for again
-    (``LocalAuthorization._working_grant``). An installed grant must also be active
-    and its App admitted now. Local grants keep the ``works_now`` check unchanged.
+    (``LocalAuthorization._working_grant``). An installed grant must also be active,
+    its App admitted now, and keep a scope the owner approves (:func:`_withdrawn`).
+    Local grants keep the ``works_now`` check unchanged.
     Returns how many turns were running under an ended grant. Background app updates
     use the same gateway store without an HTTP request; their approval refusals are
     attributed to Unknown.
@@ -210,6 +211,7 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
                 and (
                     grant["status"] != local_authorization.ACTIVE
                     or local_authorization._app_off(grant)
+                    or _withdrawn(grant)
                 )
             ):
                 ended_ids.append(grant_id)
@@ -220,6 +222,20 @@ async def stop_ended_grant_turns(state: Any, request: web.Request | None = None)
     for grant_id in await asyncio.to_thread(ended):
         stopped += await _stop_turns_of_grant(state, store, grant_id, request, snapshot)
     return stopped
+
+
+def _withdrawn(grant: dict[str, Any]) -> bool:
+    """Whether the owner's approval, read and settled now, keeps none of installed
+    *grant*'s stored scopes: the grant a narrowing write that failed left active.
+    Never while the approval cannot be told (``crew_api_grant.settled_scopes``)."""
+    # Deferred: the apps package imports dashboard modules.
+    from kiro_crew.apps.crew_api_grant import settled_scopes
+
+    approved = settled_scopes(str(grant.get("app", "")))
+    try:
+        return approved is not None and not set(grant.get("scopes", ())) & set(approved)
+    except TypeError:  # a damaged stored record withdraws nothing
+        return False
 
 
 async def stop_ended_grant_turns_after(

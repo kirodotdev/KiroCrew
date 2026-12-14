@@ -790,11 +790,11 @@ async def steer_into_running_turn(
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
     if not owner_origin:
-        # And for "the owner sent this turn": text that is not the owner's --
-        # a peer's, an app's, a channel user's who holds a dashboard token --
-        # can ask the model for a crew-scoped session read, which only the
-        # owner's own turn may make. Same timing, same reset.
+        # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
+        # make a crew-scoped read; unless a loop wake's, it ends ``deny_override``'s chat mode.
         slot._turn_owner_sent = False
+        if nudge_meta is None:
+            slot._turn_foreign_steered = slot._others_wrote = True
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (

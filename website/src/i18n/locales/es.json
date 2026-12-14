@@ -8606,8 +8606,11 @@
       "high_risk": "Riesgo alto: este comando de la nube no se puede deshacer. Permitir una vez solo deja pasar esta llamada.",
       "manage_link": "Elige en Configuración qué comandos de la nube preguntan antes",
       "always_allow": "Permitir siempre",
-      "always_hint": "Deja de preguntar por este comando en todos los chats. Puedes volver a activarlo en Configuración.",
-      "always_failed": "No se pudo desactivar este comando. No se aprobó nada."
+      "always_failed": "No se pudo guardar este permiso. No se aprobó nada.",
+      "always_exact": "Ejecutar ahora y permitir siempre este comando exacto",
+      "always_root": "Ejecutar ahora y permitir siempre este comando con cualquier argumento",
+      "always_rule": "Ejecutar ahora y permitir siempre todos estos comandos",
+      "always_hint": "Puedes quitar cualquier permiso más tarde en Configuración."
     }
   },
   "hooks": {
@@ -12783,7 +12786,7 @@
       "testing": "Probando…",
       "unknown_error": "Error desconocido",
       "value_prop_atlassian": "Buscar issues de Jira y leer páginas de Confluence.",
-      "value_prop_github": "Leer tus repositorios, pull requests e issues.",
+      "value_prop_github": "Leer tus repositorios, pull requests e issues — este permiso también puede escribir.",
       "value_prop_gitlab": "Leer tus incidencias, merge requests y pipelines de GitLab — este permiso también puede escribir.",
       "value_prop_linear": "Leer tus issues, proyectos y ciclos de Linear — solo lectura.",
       "value_prop_notion": "Buscar en tu espacio de Notion y leer páginas y bases de datos.",
@@ -19028,7 +19031,12 @@
           "all_off_body": "Estos {{number}} comandos se ejecutarán sin tarjeta en todos los chats, también en los modos Normal y Confianza. Puedes volver a activar filas aquí una a una, o todas a la vez con Activar todos.",
           "cancel": "Cancelar",
           "all_off_notice": "Todos desactivados: estos comandos se ejecutan sin tarjeta. Vuelve a activar una fila abajo o usa Activar todos.",
-          "switch_label": "Preguntar antes"
+          "switch_label": "Preguntar antes",
+          "allows_title": "Permitidos por ti",
+          "allow_exact": "Este comando exacto",
+          "allow_root": "Cualquier argumento",
+          "remove_allow": "Quitar",
+          "remove_allow_label": "Quitar el permiso de “{{command}}”"
         }
       },
       "shortcutsPanel": {

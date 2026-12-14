@@ -349,14 +349,14 @@ with no row here.
    * - ``ACP_BACKENDS_DIRECT_CLIENT_CHILD_CALLS_MARKED``,
        ``ACP_BACKENDS_SHARED_RUNTIME_CHILD_CALLS_MARKED``
      - driver-internal (whether that transport's permission events say
-       ``child_calls_marked``, which a deny-rule override card and a session
-       waiver require; read per frame by each transport's permission builder)
+       ``child_calls_marked``, which "Trust all tools" answering a deny-rule
+       override card requires; read per frame by each transport's permission builder)
    * - ``ACP_BACKENDS_PERMISSION_REQUESTS_NAME_CHILD``
      - semantic question (``SessionCapabilities.permission_requests_name_child``:
        whether the dashboard's native-crew auto-approve rung may treat a request
        raised while a native sub-agent card is open as that sub-agent's. Not the
        two ``..._CHILD_CALLS_MARKED`` sets above: those let a transport mark one
-       request for a deny-rule override, and claude is in them but not here)
+       request as the agent's own, and claude is in them but not here)
    * - ``ACP_BACKENDS_HOOKS_LIST``
      - driver-internal (whether this harness's agent asks its client for the hooks
        matching a trigger and to run one, read by the session dispatch loop that
@@ -1568,6 +1568,7 @@ from kiro_crew.agent_sdk.backends_routing import (  # noqa: E402,F401 - re-expor
     KnownLimitation,
     Readback,
     Routing,
+    codex_external_sandbox_enabled,
     gate_probe_command_for,
     gate_readback_for,
     known_limitation_issue,

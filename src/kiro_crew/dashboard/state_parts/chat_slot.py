@@ -387,6 +387,9 @@ class _ChatSlot:
         "_steer_channel_origin",
         "_steer_owner_origin",
         "_turn_channel_narrowed",
+        "_turn_foreign_steered",
+        "_turn_mode_opener",
+        "_others_wrote",
         "_turn_channel_origin",
         "_turn_run_from_channel",
         "_turn_user_sent",
@@ -801,6 +804,9 @@ class _ChatSlot:
     _steer_channel_origin: dict[str, bool]
     _steer_owner_origin: dict[str, bool]
     _turn_channel_narrowed: bool
+    _turn_foreign_steered: bool
+    _turn_mode_opener: bool
+    _others_wrote: bool
     _turn_channel_origin: bool
     _turn_run_from_channel: bool
     _turn_user_sent: bool

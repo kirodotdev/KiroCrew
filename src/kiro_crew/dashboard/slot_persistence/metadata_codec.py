@@ -670,6 +670,9 @@ def _read_participants(r: _Read) -> None:
     from kiro_crew.shared_crew import participants as shared_crew_participants
 
     shared_crew_participants.restore_from_metadata(r.slot, r.meta)
+    # Who wrote before the restore is unknown, so its background turns keep the
+    # deny-rule refusal (``deny_override.note_turn_opener``).
+    r.slot._others_wrote = True
 
 
 def _participants_value(slot: Any, folds: SaveFolds) -> object:

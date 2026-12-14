@@ -426,8 +426,11 @@ project, terminating an instance, releasing an address, and similar commands for
 
 - In Normal and Trust modes the call waits on a card that says it is high risk
   and cannot be undone. **Allow once** runs this one call. **Reject** refuses it.
-  **Always allow** (on your own dashboard chat only) stops asking about that
-  command in every chat.
+  **Always allow** (on your own dashboard chat only) stops asking in every chat,
+  at the reach you pick: **this exact command**, **this command with any arguments**
+  (shown as its root, for example `gcloud compute instances delete`), or **all of these commands** (the
+  whole rule). Global options such as `--region` do not change what an allow
+  matches.
 - YOLO never asks.
 - A run with nobody to ask (a cron job, the task runner, a workflow step, a
   background sub-agent) runs the command as before and records it in the
@@ -435,7 +438,8 @@ project, terminating an instance, releasing an address, and similar commands for
 - Reads (`describe`, `get`, `list`, `show`) never ask.
 
 Manage the list in **Settings > Security > Irreversible cloud commands**: the
-rows you turned off are listed first, and turning one back on makes it ask again.
+single commands you allowed are listed first, each with **Remove**, then the
+rows you turned off, and turning one back on makes it ask again.
 **Turn all off** stops every row from asking at once, after a confirm step;
 you can still turn single rows back on, and **Turn all on** makes every row ask
 again.

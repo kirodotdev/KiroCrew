@@ -1174,13 +1174,13 @@ def _already_running(
 
     The window is read as ``computer_get_state`` reads it for this session: the target
     policy on the window the launch found, then :func:`_refusal_with_state`. A window
-    the policy refuses gets the plain refusal and no read. The read is audited with the
-    window it reads, as a launch is with the one it started: the call's row had none.
+    the policy refuses is not reported as the app's: it gets the refusal any verb gives
+    for it, and no read. The read is audited with the window it reads, as a launch is
+    with the one it started: the call's row had none.
     """
-    if policy.check_app(exc.running, cfg, verify_anchor=verify_anchor):
-        return _refusal(
-            str(exc), session_key=session_key, agent=agent, app=app, tool_name=tool_name
-        )
+    refusal = policy.check_app(exc.running, cfg, verify_anchor=verify_anchor)
+    if refusal:
+        return _refusal(refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name)
     _audit_allowed(session_key, agent, tool_name, exc.running)
     return _refusal_with_state(
         exc, svc, exc.running, session_key=session_key, agent=agent, app=app, tool_name=tool_name
