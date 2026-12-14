@@ -39,6 +39,13 @@ from kiro_crew.staging import IMPORT_STAGING_DIRNAME, staging_dir
 
 logger = logging.getLogger(__name__)
 
+_active_imports: int = 0
+
+
+def active_import_count() -> int:
+    """Return the number of dashboard portability imports currently running."""
+    return _active_imports
+
 #: Pieces buffered between the (threaded) zip builder and the async response write
 #: loop. With the per-piece byte cap below, depth x cap bounds the bytes the queue
 #: retains, so a slow client cannot make the builder run ahead and hold the whole
@@ -622,15 +629,20 @@ async def api_portability_import(request: web.Request) -> web.Response:
         # The running gateway's notification-settings store, so restored mutes apply at
         # once instead of being written back over by its in-memory copy.
         channel_settings = getattr(request.app.get("state"), "notification_channel_settings", None)
-        summary = await asyncio.to_thread(
-            apply_import_zip,
-            zip_path,
-            mode,
-            channel_settings=channel_settings,
-            folder_merge=live_folder_merge(request.app.get("state"), asyncio.get_running_loop()),
-            memory_only=memory_only or manifest_is_memory_only(manifest),
-            **({"agent_templates": picked_templates} if picked_templates else {}),
-        )
+        global _active_imports
+        _active_imports += 1
+        try:
+            summary = await asyncio.to_thread(
+                apply_import_zip,
+                zip_path,
+                mode,
+                channel_settings=channel_settings,
+                folder_merge=live_folder_merge(request.app.get("state"), asyncio.get_running_loop()),
+                memory_only=memory_only or manifest_is_memory_only(manifest),
+                **({"agent_templates": picked_templates} if picked_templates else {}),
+            )
+        finally:
+            _active_imports = max(0, _active_imports - 1)
 
         # `staging` is recorded here, not only returned. Nothing renders it, and
         # whether an import was pinned, mixed or unpinned is a security property of the

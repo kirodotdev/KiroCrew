@@ -205,6 +205,18 @@ def _in_flight_work_census(self: GatewayOrchestrator) -> list[work_holders.Holde
         except Exception:
             logger.warning("in-flight count: TaskRunner state failed", exc_info=True)
             unreadable("task runner")
+
+    import sys
+
+    portability = sys.modules.get("kiro_crew.dashboard.handlers.portability")
+    if portability is not None:
+        try:
+            active_imports = max(0, int(portability.active_import_count()))
+            if active_imports:
+                held.append(Holder(work_holders.IMPORT, count=active_imports))
+        except Exception:
+            logger.warning("in-flight count: portability import state failed", exc_info=True)
+            unreadable("import")
     return held
 
 
