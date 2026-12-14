@@ -125,9 +125,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         update_app,
     )
     from kiro_crew.apps.manager_lookup import (  # noqa: F401
-        _DECLARED_MEMO,
-        _DECLARED_MEMO_MAX,
-        _RACY_WINDOW_NS,
         _READS,
         AgentOwner,
         _absence_is_genuine,
@@ -139,11 +136,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_display_name,
         _app_registered_agent,
         _declared_agents,
+        _declared_reader,
         _note_read,
         _owner_json,
-        _remembered_declared_agents,
         _screened_spec_path,
-        _stamps,
         app_agent_backend_refusal,
         app_agent_launch_refusal,
         app_command_agent_refusal,
