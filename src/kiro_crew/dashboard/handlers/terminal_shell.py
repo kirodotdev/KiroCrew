@@ -99,6 +99,41 @@ def _resolve_shell(cfg: dict) -> tuple[str, str | None]:
     return candidates[-1], rejected
 
 
+#: Printed by a cmd terminal opened on a UNC folder. cmd.exe usually refuses one and
+#: starts elsewhere, so it says why and how to get a terminal in the project. One word
+#: per argument, so no argument holds a space and nothing is quoted or reparsed by cmd.
+_CMD_UNC_NOTICE = (
+    "Kiro Crew: cmd.exe may not start in a network UNC folder. If this is not your"
+    " project folder set the terminal shell to PowerShell."
+)
+
+
+def _is_unc(path: str) -> bool:
+    """Whether *path* names a network share: ``\\\\host\\share`` or ``\\\\?\\UNC\\``,
+    not another device path (``\\\\?\\C:``, ``\\\\.\\``)."""
+    p = path.replace("/", "\\")
+    if p[:8].upper() == "\\\\?\\UNC\\":
+        return True
+    return p.startswith("\\\\") and not p.startswith(("\\\\?\\", "\\\\.\\"))
+
+
+def _windows_shell_argv(shell: str, cwd: str) -> list[str]:
+    """The ConPTY argv for *shell* started in *cwd* on Windows.
+
+    cmd.exe refuses a UNC working directory: it prints "UNC paths are not
+    supported" and starts in its system folder. For cmd on a UNC *cwd* the argv
+    adds ``/k echo <notice>`` so the terminal also says what to do; the notice holds
+    true where cmd's UNC check is turned off too. The notice is fixed text with none
+    of cmd's special characters, never the path.
+    """
+    if "powershell" in shell.lower():
+        return [shell, "-NoLogo"]
+    name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name not in {"cmd", "cmd.exe"} or not _is_unc(cwd):
+        return [shell]
+    return [shell, "/k", "echo", *_CMD_UNC_NOTICE.split()]
+
+
 def _is_bash_shell(shell: str) -> bool:
     """Whether *shell* supports the injected post-profile readiness marker."""
     name = shell.replace("\\", "/").rsplit("/", 1)[-1].lower()
