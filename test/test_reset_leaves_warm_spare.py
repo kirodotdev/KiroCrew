@@ -34,6 +34,9 @@ from kiro_crew.session_parts.policy import _CIRCUIT_BREAKER_THRESHOLD
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import finished
 
+#: The spare and the close to joins on reset are the runtime fabric's (main keeps no spare).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 _PIDS = itertools.count(UNALLOCATABLE_PID + 7000)
 _CHILD = UNALLOCATABLE_PID + 6999
 

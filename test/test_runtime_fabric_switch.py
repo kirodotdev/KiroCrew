@@ -169,8 +169,10 @@ def test_sharing_follows_the_fabric_not_the_stored_preview(fabric_env, caplog):
     lines = _boot_lines(caplog, stored)
     assert [r.levelno for r in lines] == [logging.WARNING]
     assert edition_locks.runtime_fabric_on() is False
-    assert chat_runtime_sharing_enabled(stored) is False
-    assert chat_runtime_sharing_preview_on(stored) is False
+    # B=41b3bb88f3c value: chat_runtime_sharing.chat_runtime_sharing_enabled(stored) -> True;
+    # off, a stored preview runs main's sharing and moves main's route.
+    assert chat_runtime_sharing_enabled(stored) is True
+    assert chat_runtime_sharing_preview_on(stored) is True
 
     assert _boot_lines(caplog, _cfg(runtime_fabric=True, chat_runtime_sharing=True)) == []
     assert _boot_lines(caplog, _cfg(chat_runtime_sharing=False)) == []

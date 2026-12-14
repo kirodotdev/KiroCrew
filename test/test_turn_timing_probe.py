@@ -201,7 +201,7 @@ def test_every_await_of_the_session_preparation_is_named():
 
 
 def test_every_await_of_the_placement_is_named():
-    from kiro_crew.providers import chat_share
+    from kiro_crew.providers import chat_share_fabric as chat_share  # the fabric's placement
 
     assert _awaits_without_a_lap(chat_share.__file__, "place", "place") == []
     assert _awaits_without_a_lap(chat_share.__file__, "_place", "place") == []
