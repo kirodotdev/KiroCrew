@@ -914,7 +914,10 @@ class TestGitStatus:
         )
         assert before["head"] and after["head"] and before["head"] != after["head"]
         newest = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=str(repo), env=_fixture_git_env()
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo),
+            env=_fixture_git_env(),
+            timeout=FALLBACK_TIMEOUT_SECS,
         )
         assert after["head"] == newest.decode().strip()
 
