@@ -357,6 +357,32 @@ def record_resumes(
     return stop_build is None or stop_build != build
 
 
+def recorded_slot_names() -> frozenset[str]:
+    """The chats this start's records would resume, read without consuming them. BLOCKING.
+
+    The open-tab restore builds these past its budget: a recorded chat it left in
+    History would be dropped by the resume, which acts only on built tabs. Same
+    freshness rules as the takes; an unreadable record names nothing.
+    """
+    names: list[str] = []
+    try:
+        found = _read(intent_path())
+        if found is not None and record_resumes(found[0]):
+            names += _names(found[1])
+        stop = _stop_record()
+        if stop is not None and stop[1].get("boot_seen") is not True:
+            stop_build = stop[1].get("build")
+            if record_resumes(
+                stop[0],
+                stop_build=stop_build if isinstance(stop_build, str) else "",
+                build=running_build(),
+            ):
+                names += _names_of(stop[1])
+    except OSError:
+        logger.warning("Could not read the restart records for the restore", exc_info=True)
+    return frozenset(names)
+
+
 def take_stop_cut_by_update() -> frozenset[str]:
     """:func:`take_stop_cut_by_update_ordered` as a set."""
     return frozenset(take_stop_cut_by_update_ordered())
