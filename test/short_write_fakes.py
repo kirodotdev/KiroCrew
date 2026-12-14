@@ -12,6 +12,9 @@ writer must handle:
 
 Only a write to a file directly inside the given folder is faked, so every other
 writer in the worker keeps the real ``os.write``.
+
+:func:`install_swap` adds a second writer: it takes the name of the file being written
+before the disk fills, so a cleanup that removes the name rather than its own file is seen.
 """
 
 from __future__ import annotations
@@ -25,16 +28,21 @@ import pytest
 KINDS = ("partial", "then_enospc", "zero", "enospc")
 
 
-def _in_folder(fd: int, folder: Path) -> bool:
+def _entry_for(fd: int, folder: Path) -> Path | None:
+    """The entry directly inside *folder* that *fd* is open on, if there is one."""
     try:
         opened = os.fstat(fd)
         with os.scandir(folder) as entries:
-            return any(
-                os.path.samestat(opened, os.stat(entry.path, follow_symlinks=False))
-                for entry in entries
-            )
+            for entry in entries:
+                if os.path.samestat(opened, os.stat(entry.path, follow_symlinks=False)):
+                    return Path(entry.path)
     except OSError:
-        return False
+        return None
+    return None
+
+
+def _in_folder(fd: int, folder: Path) -> bool:
+    return _entry_for(fd, folder) is not None
 
 
 def install(monkeypatch: pytest.MonkeyPatch, folder: Path, kind: str) -> None:
@@ -56,3 +64,29 @@ def install(monkeypatch: pytest.MonkeyPatch, folder: Path, kind: str) -> None:
         return real_write(fd, bytes(data[: max(1, len(data) // 2)]))
 
     monkeypatch.setattr(os, "write", fake_write)
+
+
+def install_swap(monkeypatch: pytest.MonkeyPatch, folder: Path, replacement: bytes) -> list[Path]:
+    """Fake a disk that fills while another writer takes the name of the file being written.
+
+    The first write to a file directly inside *folder* stores part of the buffer; the file
+    then moves aside to ``<name>.moved``, a file holding *replacement* takes its name, and
+    the next write raises ``ENOSPC``. The names taken are listed in the list returned.
+    """
+    real_write = os.write
+    taken: list[Path] = []
+
+    def fake_write(fd: int, data: bytes | memoryview) -> int:
+        entry = _entry_for(fd, folder)
+        if entry is None:
+            return real_write(fd, data)
+        if taken:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        stored = real_write(fd, bytes(data[: max(1, len(data) // 2)]))
+        os.replace(entry, entry.with_name(entry.name + ".moved"))
+        entry.write_bytes(replacement)
+        taken.append(entry)
+        return stored
+
+    monkeypatch.setattr(os, "write", fake_write)
+    return taken
