@@ -1478,15 +1478,19 @@ async def _prefetch_session_memory_off_loop(
     builder: Any, text: str, *, workspace: str | None, memory_store: str | None
 ) -> None:
     """Run ``prefetch_session_memory`` on the recall pool. A failure only costs the head start."""
-    from kiro_crew import cpu_lane
-    from kiro_crew.embeddings import EmbeddingWork, embedding_work
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+    from kiro_crew.embeddings import PRIORITY_INTERACTIVE, EmbeddingWork, embedding_work
 
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+        _priority = cpu_lane.embed_priority()  # the turn's own class
+    else:
+        _priority = PRIORITY_INTERACTIVE
     # Same deadline as the early embed it joins, so the reads wait for that vector
     # rather than rank by keyword while the session is still starting.
     token = embedding_work.set(
-        EmbeddingWork(
-            time.monotonic() + _STARTUP_QUERY_PREWARM_SECS, priority=cpu_lane.embed_priority()
-        )
+        EmbeddingWork(time.monotonic() + _STARTUP_QUERY_PREWARM_SECS, priority=_priority)
     )
     try:
         await run_in_embed_pool(
@@ -1503,15 +1507,19 @@ async def _embed_startup_query_off_loop(
     builder: Any, text: str, *, workspace: str | None, memory_store: str | None
 ) -> None:
     """Run ``embed_startup_query`` on the recall pool. A failure only costs the head start."""
-    from kiro_crew import cpu_lane
-    from kiro_crew.embeddings import EmbeddingWork, embedding_work
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+    from kiro_crew.embeddings import PRIORITY_INTERACTIVE, EmbeddingWork, embedding_work
 
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+        _priority = cpu_lane.embed_priority()  # the turn's own class
+    else:
+        _priority = PRIORITY_INTERACTIVE
     # A deadline of its own also routes the job to the recall pool, so the embed
     # never holds a worker a prompt build needs.
     token = embedding_work.set(
-        EmbeddingWork(
-            time.monotonic() + _STARTUP_QUERY_PREWARM_SECS, priority=cpu_lane.embed_priority()
-        )
+        EmbeddingWork(time.monotonic() + _STARTUP_QUERY_PREWARM_SECS, priority=_priority)
     )
     try:
         await run_in_embed_pool(

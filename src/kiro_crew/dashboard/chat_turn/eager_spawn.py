@@ -17,7 +17,7 @@ from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
 )
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, is_shared_chat_runtime
+from kiro_crew.runtime_ownership import is_shared_chat_runtime
 from kiro_crew.security import redact_and_truncate
 from kiro_crew.session import SessionEndingError
 from kiro_crew.session_capabilities import CapabilityStartupError
@@ -506,43 +506,6 @@ async def _cap_armed_prefetches(
     await _evict_prefetches_beyond(sessions, cap - 1, keep=new_key)
 
 
-async def _eager_start_place(priority: StartPriority) -> bool:
-    """Wait until this pre-warm may start; True when it joins a shared process.
-
-    A start that joins a shared process already running or launching takes no
-    permit: with a shared runtime there is no start limit. One that would found a
-    process waits in ``_eager_spawn_sem`` at *priority* (FIFO, foreground first)
-    rather than being skipped, and goes without a permit the moment a shared place
-    opens while it waits. False means it holds a permit at *priority*, which the
-    caller releases. A person's message does not wait here: their turn starts the
-    session itself, and this start then stands down.
-    """
-    ownership = RUNTIME_OWNERSHIP
-    if ownership.join_place_free():
-        return True
-    acquire = asyncio.create_task(_eager_spawn_sem.acquire(priority))
-    try:
-        while not acquire.done():
-            change = asyncio.create_task(ownership.wait_for_place_change())
-            try:
-                await asyncio.wait({acquire, change}, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                change.cancel()
-            if not acquire.done() and ownership.join_place_free():
-                acquire.cancel()
-                try:
-                    await acquire
-                except asyncio.CancelledError:
-                    return True
-    except BaseException:
-        acquire.cancel()
-        if acquire.done() and not acquire.cancelled() and acquire.exception() is None:
-            _eager_spawn_sem.release(priority)
-        raise
-    acquire.result()
-    return False
-
-
 def schedule_eager_spawn(
     state: "DashboardState",
     slot: "_ChatSlot",
@@ -581,8 +544,8 @@ def schedule_eager_spawn(
     the other reloads and app callers stay BACKGROUND (rule:
     ``kiro_crew.start_priority``).
 
-    ``focus_resume`` is set by the focus-driven resume prefetch and a person's own
-    ``/clear`` respawn. Its start takes a person's engine and
+    ``focus_resume`` is set by the focus-driven resume prefetch alone (with the
+    runtime fabric on, also by a person's own ``/clear`` respawn). Its start
     keeps that BACKGROUND place in the queues, and the session layer is told the
     owner came back to the chat, so the re-open is done as one a person is about
     to wait on (rule: ``acp.mcp_start_wait.person_waits``).
@@ -764,26 +727,20 @@ async def _eager_spawn(
             return
         if state.get_slot(slot.key) is not slot or slot.running:
             return
-        # This task's own class, as its claim will set it, so the prediction reads the same.
-        from kiro_crew import cpu_lane
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-        cpu_lane.PRIORITY.set(start_priority)
-        from kiro_crew.edition_locks import runtime_fabric_on
+        _permit: Any = _eager_spawn_sem
+        if runtime_fabric_on():
+            # Joins a shared place, or waits its turn to found one (``chat_eager_spawn_fabric``).
+            from kiro_crew.dashboard import chat_eager_spawn_fabric  # noqa: PLC0415 -- on only
 
-        if not runtime_fabric_on():
-            # Main's: a pre-warm past the cap is skipped, one under it takes a permit
-            # at once (nothing awaited between the two), and none joins a shared place.
-            if _eager_spawn_sem.locked():
-                logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
-                return
-            await _eager_spawn_sem.acquire(start_priority)
-            joins_shared = False
-        else:
-            cpu_lane.PERSON_PLACEMENT.set(focus_resume)
-            joins_shared = await _eager_start_place(start_priority)
-        try:
-            if state.get_slot(slot.key) is not slot or slot.running:
-                return  # replaced, or a person's own turn started it while this waited
+            _permit = chat_eager_spawn_fabric.start_place(start_priority, focus_resume)
+        elif _eager_spawn_sem.locked():
+            logger.info("Eager spawn: concurrency cap reached, skipping slot %s", slot.key)
+            return
+        async with _permit as joins_shared:
+            if joins_shared is not None and (state.get_slot(slot.key) is not slot or slot.running):
+                return  # on: replaced, or a person's own turn started it while this waited
             await _consume_pending_reset(state, slot)
             if slot._pending_reset_history_key:
                 # The deferred reset could not land (busy channel turn,
@@ -1089,9 +1046,6 @@ async def _eager_spawn(
                 # creator won, slot vanished, bindings changed, spawn raised,
                 # cancelled -- gives the reserved allowance back.
                 _release_prefetch_reservation(session_key)
-        finally:
-            if not joins_shared:
-                _eager_spawn_sem.release(start_priority)
     except asyncio.CancelledError:
         cancelled = True
         raise

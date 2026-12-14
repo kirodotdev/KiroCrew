@@ -8,7 +8,7 @@ import asyncio
 import functools
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import cpu_lane, turn_timing
+from kiro_crew import turn_timing
 from kiro_crew.agent_sdk.kas_telemetry_notice import deliver as deliver_kas_telemetry_note
 from kiro_crew.config.loader import normalize_agent_model
 from kiro_crew.context import discard_memory_prefetch
@@ -258,12 +258,17 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _prompt_depth = turn._prompt_depth
     _synthetic_recovery_turn = turn._synthetic_recovery_turn
     _turn_priority = turn._turn_priority
-    cpu_lane.set_priority(_turn_priority)  # this turn's builds wait in line at its priority
-    if _turn_priority is StartPriority.FOREGROUND:
-        # A person waits on this turn: no new background build starts until its prompt
-        # is built (released at ``prompt_built`` in _run_chat), so its work is not starved.
-        cpu_lane.person_turn_begin(turn)
-        cpu_lane.person_frame_open(turn)  # closed at its stream's first event, or its end
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    if runtime_fabric_on():
+        from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+        cpu_lane.set_priority(_turn_priority)  # this turn's builds wait at its priority
+        if _turn_priority is StartPriority.FOREGROUND:
+            # A person waits on this turn: no new background build starts until its prompt
+            # is built (released at ``prompt_built`` in _run_chat), so it is not starved.
+            cpu_lane.person_turn_begin(turn)
+            cpu_lane.person_frame_open(turn)  # closed at its stream's first event, or its end
     client = turn.client
     first_word = turn.first_word
     is_slash = turn.is_slash
@@ -449,10 +454,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             return _Flow.END
 
     try:
-        from kiro_crew.config import live as _live
+        if runtime_fabric_on():
+            from kiro_crew.config import live as _live  # noqa: PLC0415 -- on only
 
-        cfg = _live.snapshot()
-        if not cfg:
+            cfg = _live.snapshot()
+            if not cfg:
+                cfg = await asyncio.to_thread(KiroCrewConfig.load)
+        else:
             cfg = await asyncio.to_thread(KiroCrewConfig.load)
         loaded_cfg = cfg
         provider_name = cfg.agent.provider
@@ -1158,11 +1166,14 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             # claim consumed the one-shot resume, so every later exit owes it.
             turn._slim_resume_pending = bool(is_new and resumed)
             turn.client = client
-            if cpu_lane.PRIORITY.get() is StartPriority.FOREGROUND:
-                # A conductor's own turn: its claim raised it to the person's lane
-                # (``session_parts.claims``), so background work narrows for it too.
-                # Counted once; ``_run_chat``'s finally uncounts it.
-                cpu_lane.person_turn_begin(turn)
+            if runtime_fabric_on():
+                from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+                if cpu_lane.PRIORITY.get() is StartPriority.FOREGROUND:
+                    # A conductor's own turn: its claim raised it to the person's lane
+                    # (``session_parts.claims``), so background work narrows for it too.
+                    # Counted once; ``_run_chat``'s finally uncounts it.
+                    cpu_lane.person_turn_begin(turn)
             settle_effort_overlay_clear(slot, _overlay_mark, is_new=is_new, provider=client)
             if is_new:
                 # A Bot chat that just started on a harness without its app tools

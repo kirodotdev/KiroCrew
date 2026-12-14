@@ -453,14 +453,15 @@ async def _third_prewarm(monkeypatch) -> tuple[list[str], int]:
     from eager_spawn_helpers import _bindings, _cfg
     from test_eager_spawn_shared_runtime import _sessions, _slots
 
-    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard import chat_eager_spawn_fabric, chat_runner
     from kiro_crew.dashboard.chat_runner import _eager_spawn
     from kiro_crew.start_priority import PrioritySemaphore
     from kiro_crew.testing.wait import async_wait_until
 
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     sem = PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
-    monkeypatch.setattr(chat_runner, "_eager_spawn_sem", sem)
+    monkeypatch.setattr(chat_runner, "_eager_spawn_sem", sem)  # off: main's permits
+    monkeypatch.setattr(chat_eager_spawn_fabric, "_SEM", sem)  # on: the fabric's
     gate = asyncio.Event()
     sessions = _sessions(gate)
     pairs = _slots(3, sessions)
