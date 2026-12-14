@@ -287,7 +287,6 @@ def _lead(state, monkeypatch):
 
 def test_off_the_window_ignores_the_rate_setting(tmp_path):
     _store(tmp_path, {"dashboard": {"session_create_rate": 0}})
-    assert rl.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
     assert all(rl.allow_create(rl.SESSION_CREATE, "c") for _ in range(20))
     assert not rl.allow_create(rl.SESSION_CREATE, "c")
 

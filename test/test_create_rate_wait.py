@@ -27,6 +27,7 @@ from kiro_crew import session_ledger
 from kiro_crew import work_ledger as wl
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard import create_rate_limit as rl
+from kiro_crew.dashboard import create_rate_limit_fabric as rlf
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.session_control_parts import caller_access
 
@@ -133,7 +134,7 @@ def test_a_woken_waiter_keeps_the_fifo_a_newcomer_queues_on():
 
     async def run() -> list[str]:
         key = (id(asyncio.get_running_loop()), rl.SESSION_CREATE, "chat-lead")
-        budget = rl.session_create_budget()
+        budget = rlf.session_create_budget()
         fill(budget)
         order: list[str] = []
         first = asyncio.create_task(one(order, "a"))
@@ -152,22 +153,22 @@ def test_a_woken_waiter_keeps_the_fifo_a_newcomer_queues_on():
         fake.now += rl.WINDOW_SECS + 1
         gates[1].set()
         await finished(asyncio.gather(second, third), "second and third")
-        assert key not in rl._waiters  # dropped at zero
+        assert key not in rlf._waiters  # dropped at zero
         return order
 
     assert asyncio.run(run()) == ["a", "b", "c"]
 
 
 def test_the_rate_is_a_setting_and_zero_turns_the_window_off(tmp_path):
-    assert rl.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
+    assert rlf.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
     _set_rate(tmp_path, 5)
-    assert rl.session_create_budget() == 5
+    assert rlf.session_create_budget() == 5
     assert all(rl.allow_create(rl.SESSION_CREATE, "c") for _ in range(5))
     assert not rl.allow_create(rl.SESSION_CREATE, "c")
     _set_rate(tmp_path, 0)
     assert all(rl.allow_create(rl.SESSION_CREATE, "c") for _ in range(500))
     _set_rate(tmp_path, "lots")
-    assert rl.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
+    assert rlf.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
 
 
 def test_a_create_loop_through_the_verb_is_slowed_but_never_refused(tmp_path, monkeypatch):
