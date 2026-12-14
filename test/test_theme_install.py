@@ -1383,6 +1383,27 @@ class TestInstalledThemePersona:
         monkeypatch.setattr(loader_mod, "config_dir", lambda: tmp_path)
         assert _installed_theme_persona("nosuchtheme") == ""
 
+    @pytest.mark.parametrize("newline", ["\r\n", "\r"])
+    def test_consented_persona_with_cr_line_endings_injects(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, newline: str
+    ) -> None:
+        # The descriptor's consent hash must cover the folded text the injector reads.
+        import hashlib
+
+        from kiro_crew.dashboard.chat_utils import _installed_theme_persona, _maybe_inject_persona
+
+        self._setup(tmp_path, monkeypatch, "")
+        theme = tmp_path / "themes" / "mytheme"
+        raw = f"{_VALID_PERSONA}{newline}Speak in short lines.{newline}"
+        (theme / "persona.md").write_bytes(raw.encode("utf-8"))
+        info = _theme_asset_descriptor(theme, {}, 2)["personaInfo"]
+        injected = _installed_theme_persona("mytheme")
+        assert injected == f"{_VALID_PERSONA}\nSpeak in short lines.\n"
+        assert info["sha256"] == hashlib.sha256(injected.encode("utf-8")).hexdigest()
+        assert (info["chars"], info["text"]) == (len(injected), injected)
+        out = _maybe_inject_persona("hello", "custom-mytheme", True, info["sha256"])
+        assert "[THEME PERSONA]" in out
+
 
 class TestCopyOverwrite:
     def test_reinstall_overwrites_same_name_file(self, tmp_path: Path) -> None:
