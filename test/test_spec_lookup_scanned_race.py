@@ -18,7 +18,9 @@ class _ClearedMeanwhile(dict):
         return held
 
 
-def test_a_name_cleared_between_check_and_read_is_read_again(tmp_path, _floor_monkeypatch):
+def test_a_name_cleared_between_check_and_read_is_read_again(
+    tmp_path, _floor_monkeypatch, runtime_fabric_on
+):
     spec = tmp_path / "a.json"
     spec.write_text(json.dumps({"name": "a"}), encoding="utf-8")
     os.utime(spec, (1_000_000_000, 1_000_000_000))
