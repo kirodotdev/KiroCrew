@@ -72,6 +72,9 @@ logger = logging.getLogger("kiro_crew.providers.chat_share")
 class ChatSharePlacement(main.ChatSharePlacement):
     """Main's placement with the fabric's key and start path; every other method is main's."""
 
+    #: The fabric's key, a class of its own: it never equals a key of main's.
+    key: ChatRuntimeKey  # type: ignore[assignment]
+
     def __init__(
         self,
         provider: AcpProvider,
@@ -167,7 +170,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
         self.leases_on_runtime = 0
         self.key = self._build_key()
 
-    def _build_key(self) -> ChatRuntimeKey:
+    def _build_key(self) -> ChatRuntimeKey:  # type: ignore[override]
         """This session's key from the state as it stands NOW."""
         p = self._provider
         return ChatRuntimeKey.build(

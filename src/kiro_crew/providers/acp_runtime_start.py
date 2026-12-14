@@ -31,7 +31,7 @@ import os
 import re
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import turn_timing
 from kiro_crew.acp import kiro_signin_hold
@@ -1468,7 +1468,13 @@ async def _start_kiro_runtime_impl(
                 # the lease released, and the runtime killed only when this
                 # start held its last lease.
                 if runtime_fabric_on():
-                    await share.abandon(runtime, getattr(handle, "session_id", None), setup_exc)
+                    from kiro_crew.providers.chat_share_fabric import (
+                        ChatSharePlacement as FabricPlacement,
+                    )
+
+                    await cast(FabricPlacement, share).abandon(
+                        runtime, getattr(handle, "session_id", None), setup_exc
+                    )
                 else:
                     await share.abandon(runtime, getattr(handle, "session_id", None))
                 _keep_abandoned_close(self, runtime, getattr(handle, "session_id", None), setup_exc)
