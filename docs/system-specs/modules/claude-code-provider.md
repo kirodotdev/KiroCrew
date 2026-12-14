@@ -1530,7 +1530,9 @@ A new dashboard session shows one row per folder
 hook commands, with the KAS row's Turn on link; the choice applies from the next
 session, and the row says it covers that folder only and that Turn off undoes it. A row
 that offers no Turn on (`claude_project_settings_text(turn_on=False)`) names neither
-Show commands nor Turn on. When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
+Show commands nor Turn on. Every `kirocrew project-settings` command the row or the CLI
+prints carries its folder through `shell_quoting.shell_quoted`, so a pasted folder with a
+space or `;` stays one argument. When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
 how many more there are and offers no Turn on: it names `kirocrew project-settings
 status <folder>`, which lists every value and command, and `allow <folder>`. The row carries `project_hooks_tier: "claude"`, and its card reads back
 `GET /api/project-hooks/consent?tier=claude&files=<names>`, whose `enabled` is false

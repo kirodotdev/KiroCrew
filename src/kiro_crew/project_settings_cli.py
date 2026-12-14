@@ -20,6 +20,8 @@ import argparse
 import sys
 from typing import Any
 
+from kiro_crew.shell_quoting import shell_quoted
+
 _ACTIONS = (
     ("status", "Show which of a folder's Claude Code settings files wait for your yes"),
     ("allow", "Let a folder's own Claude Code settings files load, as they are now"),
@@ -86,7 +88,7 @@ def _status(folder: str) -> int:
     # Each file is covered by its own folder's yes: a repository root's
     # settings.local.json by the root's, not the sub-folder's.
     for owner in dict.fromkeys(str(item.folder) for item in held):
-        print(f"To let them load: kirocrew project-settings allow {_shown(owner)}")
+        print(f"To let them load: kirocrew project-settings allow {_shown(shell_quoted(owner))}")
     return 0
 
 
@@ -137,7 +139,7 @@ def _run(args: argparse.Namespace) -> int:
             for item in left:
                 owner = project_hooks_consent.folder_key(item.folder) or str(item.folder)
                 fix = (
-                    f" (run: kirocrew project-settings allow {_shown(owner)})"
+                    f" (run: kirocrew project-settings allow {_shown(shell_quoted(owner))})"
                     if owner != key
                     else ""
                 )

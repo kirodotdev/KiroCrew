@@ -22,10 +22,10 @@ _PLANTED = {
 
 
 @pytest.fixture(autouse=True)
-def _store(monkeypatch, tmp_path):
+def _store(_floor_monkeypatch, tmp_path):
     store = tmp_path / "crew-home" / "project_hooks_consent.json"
     store.parent.mkdir()
-    monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store)
+    _floor_monkeypatch.setattr(consent, "project_hooks_consent_path", lambda: store)
 
 
 def _settings(repo, text: str) -> str:
@@ -59,7 +59,7 @@ def test_the_turn_on_row_says_this_folder_only_and_turn_off_undoes_it(tmp_path, 
 
     assert kwargs["meta"]["project_hooks"] == "off"
     assert "Open Show commands to read them first." in args[3]
-    assert "for this folder only. Turn off undoes it." in args[3]
+    assert "for this folder only. After you turn them on, Turn off undoes it." in args[3]
 
 
 def test_a_too_many_rows_row_names_no_show_commands_or_turn_on(tmp_path, monkeypatch):
@@ -101,6 +101,8 @@ def test_a_file_over_the_bound_is_named_with_the_one_change(tmp_path, monkeypatc
     _no_turn_on(args[3])
     assert gate.TOO_LARGE not in args[3] and "Do what its name says" not in args[3]
     assert f"{path} is over 2 MB; make it smaller." in args[3]
+    assert "here or with" not in args[3]
+    assert "Until then, kirocrew project-settings allow cannot turn it on either." in args[3]
     assert "project-settings allow /" not in args[3]
 
 
@@ -115,3 +117,60 @@ def test_a_protected_link_is_named_with_the_one_change():
         "with a real file."
     )
     assert "project-settings allow /work/repo" not in text
+
+
+# --- a printed command quotes its folder as one shell argument ----------------------
+
+_ODD_NAME = "my repo; touch x"
+
+
+def test_the_row_commands_quote_a_folder_with_a_space_and_a_semicolon(tmp_path, monkeypatch):
+    from kiro_crew.dashboard.chat_runner import _PROJECT_HOOK_ROWS
+    from kiro_crew.shell_quoting import shell_quoted
+
+    entries = [{"type": "command", "command": f"echo {i}"} for i in range(_PROJECT_HOOK_ROWS + 1)]
+    many = tmp_path / _ODD_NAME
+    _settings(many, json.dumps({"hooks": {"SessionStart": [{"hooks": entries}]}}))
+    unread = tmp_path / "b" / _ODD_NAME
+    _settings(unread, "{not json")
+
+    for repo in (many, unread):
+        [(args, _kwargs)] = _rows(repo, monkeypatch)
+        real = os.path.realpath(repo)
+        assert shell_quoted(real) != real
+        assert f"kirocrew project-settings allow {shell_quoted(real)}" in args[3]
+        assert f"allow {real}" not in args[3]
+    [(args, _kwargs)] = _rows(many, monkeypatch)
+    assert f"kirocrew project-settings status {shell_quoted(os.path.realpath(many))}." in args[3]
+
+
+def test_the_cli_commands_quote_a_folder_with_a_space_and_a_semicolon(
+    tmp_path, monkeypatch, capsys
+):
+    import argparse
+
+    import kiro_crew.cloud.aws as cloud_aws
+    from kiro_crew import project_settings_cli
+    from kiro_crew.shell_quoting import shell_quoted
+
+    monkeypatch.setattr(cloud_aws, "_in_agent_session", lambda: False)
+
+    def cli(action: str, folder) -> int:
+        namespace = argparse.Namespace(project_settings_action=action, folder=str(folder))
+        return project_settings_cli._run(namespace)
+
+    root = tmp_path / _ODD_NAME
+    (root / ".git").mkdir(parents=True)
+    path = root / ".claude" / "settings.local.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(_PLANTED), encoding="utf-8")
+    sub = root / "sub"
+    sub.mkdir()
+    quoted = shell_quoted(os.path.realpath(root))
+
+    assert cli("status", sub) == 0
+    assert f"To let them load: kirocrew project-settings allow {quoted}\n" in (
+        capsys.readouterr().out
+    )
+    assert cli("allow", sub) == 1
+    assert f"(run: kirocrew project-settings allow {quoted})" in capsys.readouterr().err

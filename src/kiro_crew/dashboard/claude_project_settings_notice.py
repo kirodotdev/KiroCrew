@@ -71,17 +71,22 @@ def claude_project_settings_text(
         return lead + tail
     return (
         lead + " Open Show commands to read them first. Turn on loads them from your "
-        "next session, for this folder only. Turn off undoes it." + tail
+        "next session, for this folder only. After you turn them on, Turn off undoes "
+        "it." + tail
     )
 
 
 def too_many_rows_text(folder: str, count: int, limit: int) -> str:
     """The row's English when its commands and values do not all fit: no Turn on here."""
+    from kiro_crew.shell_quoting import shell_quoted
+
+    # The folder is pasted into a shell, so it is quoted as one argument.
+    quoted = shell_quoted(folder)
     return (
         f" It sets {count} commands and values, {count - limit} more than this row can "
         f"list, so it cannot be turned on here. Read them all with: kirocrew "
-        f"project-settings status {folder}. Then turn them on with: kirocrew "
-        f"project-settings allow {folder}"
+        f"project-settings status {quoted}. Then turn them on with: kirocrew "
+        f"project-settings allow {quoted}"
     )
 
 
@@ -106,12 +111,14 @@ def cannot_show_text(folder: str, blocked: list[tuple[str, str]]) -> str:
             parts.append(f" This row cannot show what {path} sets.")
     if any(key in (gate.TOO_LARGE, gate.SENSITIVE) for _path, key in blocked):
         return "".join(parts) + (
-            " It cannot be turned on until then, here or with kirocrew project-settings "
-            "allow. A new chat then lists it again."
+            " Until then, kirocrew project-settings allow cannot turn it on either. A new "
+            "chat then lists it again."
         )
+    from kiro_crew.shell_quoting import shell_quoted
+
     return "".join(parts) + (
         " Read the file yourself, then turn it on with: kirocrew project-settings "
-        f"allow {folder}"
+        f"allow {shell_quoted(folder)}"
     )
 
 
