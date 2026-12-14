@@ -16200,7 +16200,7 @@ install summary, approved by an install and held when an update adds or changes 
 `commands()` lists commands only. `GithubCliSDK.run` calls `ownership_refusal` after the
 host check, with the approved prefix (`approved_branch_prefix`) and a reader that runs the
 gateway's own fixed read through `run_gh`, recorded as `<command id> ownership read
-host=<host>`. No approved prefix refuses (`branch_prefix_missing`). An open's stdin is read
+host=<host>`. No approved prefix refuses the three (`branch_prefix_missing`). An open's stdin is read
 as JSON: an object whose keys are only `title`, `body`, `head`, `base`, `draft` and
 `maintainer_can_modify` (no `head_repo`, no `issue`), whose `head` is a branch under the
 prefix (no `owner:` form) and whose `base` is a branch that is not, both short names
@@ -16216,7 +16216,9 @@ under the prefix (`branch_not_owned`); a read that fails or does not parse is
 something after it and is a plain short name of `[A-Za-z0-9._/-]`, not `refs/`-led, with no
 `..`, no empty or `.`-led segment, no `.lock` segment end and no trailing `/` or `.`. A pull request's head
 ref and head repository do not change after it opens, so the read and the write agree.
-`PATCH repos/{owner}/{repo}/pulls/{number}` is not held this way yet (#50492). A later
+`PATCH repos/{owner}/{repo}/pulls/{number}` (`EDIT_PULL`) is held the same way, with the
+re-request review's REST read and refusals, when the app has an approved prefix; an app
+with none owns no pull request, so its edit is not held. A later
 Crew API endpoint that writes pull requests for an app calls the same `ownership_refusal`.
 
 **Not here.** No backend SDK spelling ships: both apps that run `gh` serve their routes
@@ -18081,8 +18083,12 @@ a failed `onEnable` that turns the App off, a registry install, the background u
 a change of `dashboard.feature_previews`), the gateway runs one sweep
 (`crew_api_response_cancel.stop_ended_grant_turns`) that stops every running turn whose
 installed grant cannot run a turn now: not active, or its App off or reinstalled, or the
-preview off. A rollback, or a narrowing that keeps a scope, stops none; a local grant is
-judged as before (`works_now`). The sweep stops the turns live when it starts, before it
+preview off, or the owner's approval, read and settled, keeps none of its scopes
+(`crew_api_grant.settled_scopes`), as when the write that narrows it failed. An approval
+or record that cannot be read, an update in flight in any process (its marker or its
+open tree swap) and a re-registration that can still roll back stop none. A rollback,
+or a narrowing that keeps a scope, stops
+none; a local grant is judged as before (`works_now`). The sweep stops the turns live when it starts, before it
 reads the grants, so a turn an App turned on again starts during an earlier cancel's wait
 is not stopped; a turn that registers later under a grant that ended is refused by its own
 admission (`runs_listed_bot`), which runs after it registers. A committed change whose
@@ -18099,9 +18105,11 @@ read of the record, so an App installed and enabled after that read keeps its ne
 a grant whose App folder is gone or holds another install; an App whose folder is still
 there but whose record or install cannot be read keeps its grant. While its install
 cannot be read `verify` refuses that grant's token, and while its record cannot be read
-the grant has no effective scope. An unreadable or unparsable protected approval record
-leaves the stored grant unchanged on enable and record writes but gives requests no scopes;
-a missing record still confirms that nothing is approved.
+the grant has no effective scope. An unreadable or unparsable protected approval record,
+a record that cannot be read beside the App's files, or an update's tree swap
+during the read leaves the stored grant unchanged on enable and record writes (an enable
+then leaves a paused grant paused) but gives requests no scopes; a missing record still
+confirms that nothing is approved.
 An owner's revoke on the Owner routes takes the
 credential only: the App stays on, and its next enable makes a new grant.
 
@@ -18121,11 +18129,13 @@ set is empty. It is empty too for a grant made for an earlier install of the nam
 view shows neither the replacement's approval nor its ticked Bots; its token verifies
 as paused, whose scopes are the grant's own and reach only its own view. Scope-gated requests and Bot turns are refused until approval can be
 read again; this does not write or revoke the stored grant, so an update rollback
-restores access. Local grants keep their existing behavior. Known limit: when a change
-leaves no approved scope and the write that narrows the grant fails, a turn already
-running is not stopped, because the approval reader cannot yet tell a settled empty set
-from one it could not read; new requests are refused
-([#50750](https://github.com/kirodotdev/KiroCrew/issues/50750)).
+restores access. Local grants keep their existing behavior. When a change leaves no
+approved scope and the write that narrows the grant fails, new requests are refused and
+the sweep above stops a turn already running: the approval reader
+(`manager._known_app_grants`, through `crew_api_grant._approved_now`) answers that it
+cannot tell, rather than an empty set, while the approval, the record or the manifest
+cannot be read or an update swaps the App's files, and the sweep reads no set while an
+update of the App runs in any process, so only a settled set it read stops a turn.
 
 **The token.** A 5-minute access token signed like a local grant's; no refresh token is
 issued, and the refresh grant refuses an installed grant. The backend sends

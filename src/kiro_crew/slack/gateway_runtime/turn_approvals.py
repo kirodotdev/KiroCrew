@@ -591,7 +591,12 @@ def _interactive_approval(
                     _PendingApproval,
                 )
 
-                blocks = _build_approval_blocks(event, is_dm=is_dm, source=source)
+                blocks = _build_approval_blocks(
+                    event,
+                    is_dm=is_dm,
+                    source=source,
+                    notice=person_ask.soft_card_text(_person_only),
+                )
                 if requester_md:
                     blocks.append(
                         {"type": "context", "elements": [{"type": "mrkdwn", "text": requester_md}]}

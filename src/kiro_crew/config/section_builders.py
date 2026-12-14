@@ -316,9 +316,10 @@ def _work_ledger_max_depth(work_ledger_data: dict) -> int:
     raw = work_ledger_data["max_depth"]
     depth = _safe_int(raw, -1)  # -1 is below the floor, so an unreadable value is refused
     # Refused, not clamped: a clamped cap would read as configured while allowing a
-    # different number of levels. The default applies and the log says why.
+    # different number of levels. The default applies and the log says why, once per
+    # disk read of the config files: ``load()`` runs this on every call.
     if isinstance(raw, bool) or not (WORK_MAX_DEPTH_MIN <= depth <= WORK_MAX_DEPTH_MAX):
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config: work_ledger.max_depth %r is not an integer from %d to %d; using %d",
             raw,
             WORK_MAX_DEPTH_MIN,
@@ -340,20 +341,21 @@ def _history_idle_hours(section: SectionReader) -> float:
     Consumers multiply it by 3600, so a stored string repeats and ``None`` raises.
     A number read from an older file (``"3"`` included) is kept; one that is not a
     positive finite number takes the default, and a positive one below
-    ``HISTORY_IDLE_HOURS_MIN`` is raised to it. Either change is logged.
+    ``HISTORY_IDLE_HOURS_MIN`` is raised to it. Either change is logged once per disk
+    read of the config files, since ``load()`` runs this on every call.
     """
     raw = section.get("history_idle_hours")
     default = float(section.default("history_idle_hours"))
     hours = _safe_float(raw, -1.0)  # -1 is below zero, so an unreadable value is refused
     if hours <= 0:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config: memory.history_idle_hours %r is not a positive number; using %s",
             raw,
             default,
         )
         return default
     if hours < HISTORY_IDLE_HOURS_MIN:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "Config: memory.history_idle_hours %r is below %s; using %s",
             raw,
             HISTORY_IDLE_HOURS_MIN,

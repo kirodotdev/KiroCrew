@@ -8,11 +8,13 @@ and the sharing plan they follow (``start_kwargs``), the session it runs on, sha
 dedicated
 (``acquire_session``, which holds a new session until its agent spec's MCP servers report,
 at most ``mcp_problems.unattended_mcp_wait``), the cleanup identity of that session (``capture_cleanup_identity``),
-the child's memory, crew activity and folder steering (``prepare_child_context``), the
+the refusal of a run whose model pin that session withheld (``refuse_withheld_pin``), the
+child's memory, crew activity and folder steering (``prepare_child_context``), the
 records and the spawn event a restart and the panel read (``persist_spawn_records``), and
 the ``AgentSpawn`` and ``UserPromptSubmit`` hooks with their clock bookkeeping
 (``fire_prompt_hooks``). Each takes the run's ``RunEventCoordinator`` as ``self``, except
-``restore_memory_mode``, which needs only the run's record, and
+``restore_memory_mode``, which needs only the run's record, ``refuse_withheld_pin``, which
+needs the record and the session, and
 ``spec_builtin_tools_notice``, the line naming a named agent's ``model`` pin a claude
 session does not apply, which needs only the session, and ``harness_servers``, the servers
 a fused-name harness was handed, read at each tool dispatch, which needs only the client.
@@ -637,6 +639,22 @@ def capture_cleanup_identity(
         )
     except Exception:
         _sa.logger.debug("Failed to capture live cleanup identity for %s", info.id, exc_info=True)
+
+
+def refuse_withheld_pin(info: SubagentInfo, client: Any) -> None:
+    """Fail CLOSED on a spawn whose own model pin the session withheld: the backend
+    default would answer in its place, and the parent would read that answer as the
+    named model's."""
+    _sa = _facade()
+    refused_pin = _sa._refused_spawn_pin(info, client)
+    if refused_pin:
+        info.error_code = "model_unavailable"
+        raise RuntimeError(
+            f"model_unavailable: model {_sa._redact(refused_pin)!r} is not served to this "
+            "account on this backend, so the run stopped before its prompt instead of "
+            "running on the backend default. Spawn again with a model from the "
+            "backend's list, or without model."
+        )
 
 
 async def prepare_child_context(

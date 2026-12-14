@@ -1622,8 +1622,8 @@ def _build_permission_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     ).get(event.tool_call_id):
         event.mcp_identity_unreadable = True
     if _is_child_permission_frame(msg, getattr(self, "_session_id", "") or ""):
-        # A native sub-agent's request: the dashboard keeps the parent's deny
-        # overrides away from it (``dashboard.deny_override.slot_may_override``).
+        # A native sub-agent's request: "Trust all tools" does not answer its deny
+        # override card (``dashboard.grant_answers.override_answered_by``).
         event.native_child_call = True
         # And a Stop on that child's card settles it (``client_native_children``).
         self._note_native_child_request(msg)

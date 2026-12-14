@@ -117,7 +117,7 @@ CloudFormation stack, one `aws cloudformation deploy` (change-set based), atomic
 rollback, one-command `delete-stack` teardown. AMI resolves from the public
 `resolve:ssm` Amazon-Linux-2023 alias per arch (no hardcoded AMI ids). A
 `WaitCondition` + `cfn-signal` blocks the deploy until the gateway is healthy; a
-failed bootstrap folds the on-box setup-log tail into the signal reason so the cause survives the rollback. Bootstrap failure reasons are normalized to printable ASCII before CloudFormation receives them; otherwise CloudFormation replaces the setup error with a charset error and masks it during rollback (`test_cloud_ec2.py::test_failure_reason_is_filtered_to_printable_ascii`).
+failed bootstrap folds the on-box setup-log tail into the signal reason so the cause survives the rollback. Bootstrap failure reasons are normalized to printable ASCII before CloudFormation receives them; otherwise CloudFormation replaces the setup error with a charset error and masks it during rollback (`test_cloud_ec2.py::test_failure_reason_is_filtered_to_printable_ascii`). Before its first download the bootstrap appends `precedence ::ffff:0:0/96  100` to `/etc/gai.conf` when that line is absent, so the box sorts IPv4 addresses first for its whole life: the launcher checks only the subnet's IPv4 default route, and on a dual-stack subnet with no IPv6 route a client that tries a host's addresses one by one (Python's urllib, which fetches the engine) would stall on each IPv6 address in turn.
 
 Bootstrap is reboot-resilient. UserData performs no package or build work directly:
 it first copies its already-rendered script to

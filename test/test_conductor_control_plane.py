@@ -1247,7 +1247,10 @@ def _bar_as_written(tmp_path, monkeypatch, written: str) -> dict[str, Any]:
     (real / "x").mkdir(parents=True)
     (real / "notes.md").write_text("ok")
     link.symlink_to(real, target_is_directory=True)
+    # ``~`` is the profile folder: HOME on POSIX, USERPROFILE on Windows
+    # (``os.path.expanduser`` reads that one there).
     monkeypatch.setenv("HOME", str(link))
+    monkeypatch.setenv("USERPROFILE", str(link))
     if written.startswith("file"):
         path = {
             "file ~": "~/notes.md",

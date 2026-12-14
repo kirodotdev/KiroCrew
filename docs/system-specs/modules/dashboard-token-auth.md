@@ -1422,8 +1422,10 @@ update tree swap, gives no effective scopes, and so does a grant made for an ear
 install of the App's name; no token is issued for such a grant, and its earlier token
 verifies as paused, with the grant's own stored scopes, which reach only its own view. Issuance then returns a token with an
 empty scope set, and scope-gated requests and new Bot turns are refused. A turn already
-running is not ended for an empty effective set, known limit
-[#50750](https://github.com/kirodotdev/KiroCrew/issues/50750). The stored grant
+running on such a grant is ended when its App is off or reinstalled, or when the
+approval, read and settled, keeps none of the grant's scopes (app-kit-platform, the
+running-turn sweep); an approval that cannot be read or an update in flight ends none.
+The stored grant
 is unchanged, so access recovers when approval is readable again. This rule does not
 change local (non-installed) grants.
 

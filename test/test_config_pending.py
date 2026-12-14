@@ -863,6 +863,40 @@ async def test_a_large_held_slack_edit_still_rings_a_bounded_note() -> None:
     assert '"slack.shared_access.user_ids"' in note["body"]
 
 
+_SLACK_ROW = {"change": "added", "path": ["slack", "shared_access", "user_ids"], "after": ["U1"]}
+_OTHER_ROW = {"change": "changed", "path": ["agent", "model"], "before": "a", "after": "b"}
+
+
+@pytest.mark.parametrize(
+    ("leaf", "rows", "title"),
+    [
+        (lp.LEAF_CONFIG, [], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_CONFIG, [_OTHER_ROW], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_CONFIG_LOCAL, [_OTHER_ROW], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_DENIED_COMMANDS, [], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_COMPUTER_USE, [], "Your config was changed outside Kiro Crew"),
+        # A slack-looking row in a leaf that holds no Slack settings keeps the plain note.
+        (lp.LEAF_DENIED_COMMANDS, [_SLACK_ROW], "Your config was changed outside Kiro Crew"),
+        (lp.LEAF_CONFIG, [_SLACK_ROW], "A Slack settings edit is held for review"),
+        (
+            lp.LEAF_CONFIG_LOCAL,
+            [_SLACK_ROW, _OTHER_ROW],
+            "A Slack settings edit is held for review",
+        ),
+    ],
+)
+def test_every_note_names_the_cli_and_the_raising_machines_settings(
+    leaf: str, rows: list[dict], title: str
+) -> None:
+    """A hub's relayed crew window refuses the review routes, so no branch says "here"."""
+    got_title, body = config_pending._note_text({"leaf": leaf, "changes": rows})
+    assert got_title == title
+    assert body.startswith(f"{leaf} was edited outside Kiro Crew")
+    assert body.endswith("in Settings > Security on that machine's own dashboard.")
+    assert "`kirocrew config pending` in a terminal on the machine that raised this note" in body
+    assert "or here" not in body and "pending apply" not in body
+
+
 def test_a_listed_value_cannot_close_the_code_block() -> None:
     fenced = config_pending._fenced(['added "slack.x": "````[link](http://x)"'])
     fence = fenced.splitlines()[0]

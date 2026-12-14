@@ -45,10 +45,9 @@ once, counted with lock files under ``DIR/starts`` (POSIX only). An engine
 process that starts every server of 99 sessions at once otherwise ran out of
 process ids (``spawn ... EAGAIN``).
 
-``npx -y <pkg>@<version>`` and ``uvx <pkg>`` are started without their launcher
-when the package is already where that launcher would run it from, and nothing
-npm would find first stands in the way (:func:`direct_command`), since ``npm
-exec`` and ``uv`` only wait for the server while it lives.
+The server command runs as the declaration names it: an ``npx`` or ``uvx`` server
+starts through its launcher, which picks the package against settings and
+registry state only it reads.
 
 A server that exits on its own ends this launcher with the server's exit status,
 so KAS sees the same failure it saw without it. Only a stop this launcher chose
@@ -159,176 +158,6 @@ try:
     import fcntl
 except ImportError:  # Windows: starts are not taken in turns there.
     fcntl = None  # type: ignore[assignment]
-
-
-def _read_json(path: str) -> Any:
-    try:
-        with open(path, "rb") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
-
-
-def _executable(path: str) -> bool:
-    return os.path.isfile(path) and os.access(path, os.X_OK)
-
-
-def _spec_name(spec: str) -> str:
-    """The package name of an npm *spec*: ``@scope/name@1`` -> ``@scope/name``."""
-    at = spec.find("@", 1 if spec.startswith("@") else 0)
-    return spec if at < 0 else spec[:at]
-
-
-def _launcher_operands(argv: list[str]) -> tuple[str, list[str]] | None:
-    """The package and the server's arguments of ``LAUNCHER [-y|--yes]... PKG ARG...``."""
-    i = 1
-    while i < len(argv) and argv[i] in ("-y", "--yes"):
-        i += 1
-    if i >= len(argv) or argv[i].startswith("-"):
-        return None
-    return argv[i], argv[i + 1 :]
-
-
-def _npm_env(env: dict[str, str], key: str) -> str:
-    """npm's *key* setting from *env*: npm reads ``npm_config_*`` in any case."""
-    return next((v for k, v in env.items() if k.lower() == "npm_config_" + key and v), "")
-
-
-def _npmrc_sets(path: str, keys: tuple[str, ...]) -> bool:
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            lines = f.read(65536).splitlines()
-    except OSError:
-        return False
-    return any(line.partition("=")[0].strip().lower() in keys for line in lines)
-
-
-def _npx_resolves_elsewhere(
-    spec: str, name: str, env: dict[str, str], cwd: str, launcher: str
-) -> bool:
-    """Whether ``npx`` run in *cwd* would take *spec* from somewhere other than its
-    ``_npx`` cache, by npm's own order: a package or bin in the project tree (*cwd* and
-    every folder above it, workspaces' root included), then a global install. An
-    ``.npmrc`` that sets ``cache`` or ``prefix`` moves both places, so it counts too."""
-    short = name.rsplit("/", 1)[-1]
-    home = env.get("HOME") or os.path.expanduser("~")
-    npmrcs = [_npm_env(env, "userconfig") or os.path.join(home, ".npmrc")]
-    here = os.path.abspath(cwd)
-    while True:
-        modules = os.path.join(here, "node_modules")
-        if os.path.exists(os.path.join(modules, name)) or os.path.exists(
-            os.path.join(modules, ".bin", spec)
-        ):
-            return True
-        own = _read_json(os.path.join(here, "package.json"))
-        bins = own.get("bin") if isinstance(own, dict) else None
-        if (isinstance(bins, dict) and spec in bins) or (
-            isinstance(bins, str) and own.get("name") in (spec, name)
-        ):
-            return True
-        npmrcs.append(os.path.join(here, ".npmrc"))
-        up = os.path.dirname(here)
-        if up == here:
-            break
-        here = up
-    found = launcher if os.sep in launcher else shutil.which(launcher, path=env.get("PATH") or "")
-    prefixes = [_npm_env(env, "prefix")]
-    if found:
-        # npm's default global prefix: the folder above the bin dir node is in.
-        prefixes.append(os.path.dirname(os.path.dirname(os.path.abspath(found))))
-    for prefix in filter(None, prefixes):
-        npmrcs.append(os.path.join(prefix, "etc", "npmrc"))
-        for bin_dir in (os.path.join(prefix, "bin"), prefix):
-            if os.path.exists(os.path.join(bin_dir, spec)) or os.path.exists(
-                os.path.join(bin_dir, short)
-            ):
-                return True
-        if os.path.exists(os.path.join(prefix, "lib", "node_modules", name)):
-            return True
-    npmrcs.append(_npm_env(env, "globalconfig"))
-    return any(_npmrc_sets(path, ("cache", "prefix")) for path in filter(None, npmrcs))
-
-
-def _npx_direct(argv: list[str], env: dict[str, str], cwd: str) -> tuple[list[str], str] | None:
-    operands = _launcher_operands(argv)
-    if operands is None:
-        return None
-    spec, rest = operands
-    name = _spec_name(spec)
-    version = spec[len(name) + 1 :]
-    if not version or (version[:1].isalpha() and not version[:2].lstrip("v").isdigit()):
-        # A name alone or a tag (``@latest``, ``@next``): npm asks the registry which
-        # release that is now, on every run.
-        return None
-    if _npx_resolves_elsewhere(spec, name, env, cwd, argv[0]):
-        return None
-    home = env.get("HOME") or os.path.expanduser("~")
-    cache = _npm_env(env, "cache") or os.path.join(home, ".npm")
-    root = os.path.join(cache, "_npx")
-    try:
-        entries = sorted(os.listdir(root))
-    except OSError:
-        return None
-    for entry in entries:
-        install = os.path.join(root, entry)
-        manifest = _read_json(os.path.join(install, "package.json"))
-        npx = manifest.get("_npx") if isinstance(manifest, dict) else None
-        if not isinstance(npx, dict) or npx.get("packages") != [spec]:
-            continue
-        package = _read_json(os.path.join(install, "node_modules", name, "package.json"))
-        bins = package.get("bin") if isinstance(package, dict) else None
-        short = name.rsplit("/", 1)[-1]
-        if isinstance(bins, dict) and short not in bins:
-            short = next(iter(bins)) if len(bins) == 1 else ""
-        elif not isinstance(bins, (dict, str)):
-            short = ""
-        bin_dir = os.path.join(install, "node_modules", ".bin")
-        if short and _executable(os.path.join(bin_dir, short)):
-            return [os.path.join(bin_dir, short), *rest], bin_dir
-    return None
-
-
-def _uvx_direct(argv: list[str], env: dict[str, str]) -> tuple[list[str], str] | None:
-    operands = _launcher_operands(argv)
-    if operands is None or not all(c.isalnum() or c in "-_." for c in operands[0]):
-        return None
-    name, rest = operands
-    tools = env.get("UV_TOOL_DIR") or os.path.join(
-        env.get("XDG_DATA_HOME")
-        or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".local", "share"),
-        "uv",
-        "tools",
-    )
-    bin_dir = os.path.join(tools, name, "bin")
-    if _executable(os.path.join(bin_dir, name)):
-        return [os.path.join(bin_dir, name), *rest], bin_dir
-    return None
-
-
-def direct_command(argv: list[str], env: dict[str, str], cwd: str) -> tuple[list[str], str] | None:
-    """*argv* without its ``npx``/``uvx`` launcher, and the bin dir to put on ``PATH``.
-
-    ``npx -y PKG@VERSION ARG...`` started in *cwd* runs ``PKG``'s bin from the
-    ``_npx`` install npm made for exactly that spec, and ``uvx NAME ARG...`` runs
-    ``NAME`` from a ``uv tool install``, which is what ``uvx`` itself runs when one
-    is there. ``None`` means the launcher must run: any other flag, nothing
-    installed yet, Windows, and every case where npm would answer otherwise (a spec
-    with no version or with a tag, which npm checks against the registry; the
-    package in the project tree above *cwd* or installed globally; an ``.npmrc``
-    that moves the cache or the prefix).
-
-    shortcut: a ``uvx`` package that is only in uv's ephemeral cache (never
-    ``uv tool install``-ed) still runs through ``uvx``; resolve those archives too
-    if they turn out to be common.
-    """
-    if os.name == "nt" or not argv:
-        return None
-    launcher = os.path.basename(argv[0])
-    if launcher == "npx":
-        return _npx_direct(argv, env, cwd)
-    if launcher == "uvx":
-        return _uvx_direct(argv, env)
-    return None
 
 
 class _DiskCache:
@@ -568,13 +397,6 @@ class _Backend:
             argv = [resolved, *argv[1:]]
         else:
             kwargs["process_group"] = 0
-            # No ``cwd`` on the start below: the server runs where this launcher does.
-            direct = direct_command(argv, dict(os.environ), os.getcwd())
-            if direct is not None:
-                argv, bin_dir = direct
-                env = dict(os.environ)
-                env["PATH"] = os.pathsep.join(p for p in (bin_dir, env.get("PATH", "")) if p)
-                kwargs["env"] = env
         #: The start turn this run holds until its handshake is answered or it ends.
         self.slot = slot
         try:

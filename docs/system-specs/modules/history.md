@@ -1660,7 +1660,8 @@ posted-note checks read, and content bounded to
 window replay redacts it, and is read with `read_messages_chained_tail`.
 Both open-tab restore drivers build tabs newest first and stop
 building ordinary ones at `slot_retention.RESTORE_SLOT_BUDGET`; pinned,
-foldered, loop-driven and crew-bound tabs are always built, a crew-bound tab does not
+foldered, loop-driven and crew-bound tabs, and tabs a restart record names
+(`restart_resume.recorded_slot_names`), are always built, a crew-bound tab does not
 count toward the budget, and one notification reports
 the tabs left in history (see the `slot_retention.py` entry in
 learn-cron-dashboard):
@@ -1786,7 +1787,17 @@ no longer destroy older turns.
 
 - **Frozen prefix**: the first `slot._disk_older_count` on-disk message lines —
   the turns OLDER than the in-memory window (set at restore/resume/rehydrate
-  from `len(disk) - window`). A save never changes their count or order. The
+  from `len(disk) - window`). A save never changes their count or order,
+  except after a size rotation by another writer: the slot records the
+  `rotation_generation` that count was taken under (`_disk_older_generation`),
+  and a save that finds another one under the lock counts the prefix again
+  (`write_guards.prefix_rows_after_rotation`: the rows above the last copy of
+  the window's first row, else above the first copy of another window row, 0
+  when no window row is left, every row when no window row was saved yet;
+  never more than the count), so the rows the rotation kept are not written a
+  second time above the window. That save lowers the count and records the
+  generation it wrote; a rewind's or a regenerate's own snapshot save that
+  counted again leaves both to the next save. The
   one change it makes to their bytes is the **file-change copy bound**
   (`transcript_merge._file_change_prefix_bound`), applied when the prefix is
   read from disk and never on the cached fast path or a rewrite save. After a

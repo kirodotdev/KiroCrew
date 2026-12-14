@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from kiro_crew import kas_mcp_lazy
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, default_timeout
 
 _POSIX_ONLY = pytest.mark.skipif(
     os.name == "nt" or not hasattr(socket, "AF_UNIX"), reason="POSIX socket and flock"
@@ -274,45 +274,16 @@ def test_a_windows_command_is_found_only_on_absolute_path_entries(tmp_path: Path
     assert kas_mcp_lazy.windows_child_command(given, env) == given
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the direct start is POSIX only")
-def test_a_launcher_command_that_cannot_be_resolved_runs_as_given(tmp_path: Path) -> None:
-    env = {"HOME": str(tmp_path), "UV_TOOL_DIR": str(tmp_path / "uv")}
-
-    def direct(argv, env):
-        return kas_mcp_lazy.direct_command(argv, env, str(tmp_path / "work"))
-
-    assert direct([], env) is None
-    assert direct(["npx", "-y"], env) is None
-    assert direct(["npx", "--flag", "pkg"], env) is None
-    assert direct(["npx", "pkg"], env) is None  # no ``_npx`` cache yet
-    assert direct(["uvx", "bad/name"], env) is None
-    assert direct(["uvx", "absent"], env) is None
-
-    install = tmp_path / ".npm" / "_npx" / "a1"
-    install.mkdir(parents=True)
-    (install / "package.json").write_text("{not json")
-    assert direct(["npx", "pkg"], env) is None
-
-
-@pytest.mark.skipif(os.name == "nt", reason="the direct start is POSIX only")
-def test_an_npx_package_with_one_bin_of_another_name_runs_that_bin(tmp_path: Path) -> None:
-    install = tmp_path / "_npx" / "b2"
-    pkg = install / "node_modules" / "@s" / "srv"
-    pkg.mkdir(parents=True)
-    (install / "package.json").write_text(json.dumps({"_npx": {"packages": ["@s/srv@1"]}}))
-    (pkg / "package.json").write_text(json.dumps({"bin": {"other": "x.js"}}))
-    bin_dir = install / "node_modules" / ".bin"
-    bin_dir.mkdir()
-    (bin_dir / "other").write_text("")
-    (bin_dir / "other").chmod(0o755)
-    env = {"npm_config_cache": str(tmp_path), "HOME": str(tmp_path / "home")}
-    cwd = str(tmp_path / "work")
-    assert kas_mcp_lazy.direct_command(["npx", "--yes", "@s/srv@1", "a"], env, cwd) == (
-        [str(bin_dir / "other"), "a"],
-        str(bin_dir),
-    )
-    (pkg / "package.json").write_text(json.dumps({"bin": 3}))
-    assert kas_mcp_lazy.direct_command(["npx", "@s/srv@1"], env, cwd) is None
+@pytest.mark.skipif(os.name == "nt", reason="a folder in use cannot be removed on Windows")
+def test_a_server_starts_from_a_folder_that_was_removed(tmp_path: Path, monkeypatch) -> None:
+    """Nothing reads the launcher's folder before the start, so a folder removed
+    under it fails no start: the server itself decides what that means."""
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+    backend = kas_mcp_lazy._Backend([sys.executable, "-c", "pass"])
+    assert backend.proc.wait(timeout=FALLBACK_TIMEOUT_SECS) == 0
 
 
 # -- the server process --------------------------------------------------------

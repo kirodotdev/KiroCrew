@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 from collections.abc import Awaitable, Callable
 from itertools import islice
 from typing import TYPE_CHECKING, Any
@@ -18,8 +17,6 @@ if TYPE_CHECKING:
         _REOPEN_REREAD_EXTRA_ATTEMPTS,
         _REOPEN_REREAD_RETRY_SECS,
         _RESUME_APP_NOT_FOUND,
-        _STRUCTURED_CONTENT_MAX_CHARS,
-        _STRUCTURED_CONTENT_PLACEHOLDER,
         MERGED_FROM_MAX_CREATED_AT_CHARS,
         METADATA_LINE_CORRUPT,
         DashboardState,
@@ -42,6 +39,7 @@ if TYPE_CHECKING:
         _normalize_slot_key,
         _pinned_live_outcome,
         _prepare_messages,
+        _redact_history_rows,
         _redact_meta_for_role,
         _restore_model_fields,
         _restored_agent_name,
@@ -63,8 +61,6 @@ if TYPE_CHECKING:
         queue_view,
         read_bounded_json,
         record_deferred_dismissal,
-        redact_credentials,
-        redact_exfiltration_urls,
         refused_durable_ids,
         remember_unknown_row_fields,
         retry_owed_unstamp,
@@ -74,97 +70,6 @@ if TYPE_CHECKING:
         string_field_error,
         time,
     )
-
-
-def _normalise_structured_content(value: object) -> str:
-    """Return a redacted STRING for a non-string ``content`` value.
-
-    Serialises the value to JSON (so nested dict keys AND values are captured as
-    text), then runs the same exfil-URL + credential redaction applied to a
-    plain string ``content``. Never raises and never returns a non-string: a
-    value that cannot be serialised (or is unexpectedly huge) collapses to a
-    fixed placeholder, which is fail-closed (no unredacted bytes escape) and
-    keeps the row serialisable by every downstream path.
-    """
-    try:
-        text = json.dumps(value, ensure_ascii=False, default=str)
-    except Exception:
-        # Must never raise: ``default=str`` invokes ``str()``/``__repr__`` on
-        # unknown objects, which a hostile/corrupt row can make raise anything
-        # (not just TypeError/ValueError). Any failure collapses to the
-        # placeholder -- fail-closed, no unredacted bytes escape.
-        return _STRUCTURED_CONTENT_PLACEHOLDER
-    # A pathologically large serialisation is dropped rather than run through the
-    # GIL-held redactors: the row is malformed either way, and a placeholder is
-    # the safe, cheap result.
-    if len(text) > _STRUCTURED_CONTENT_MAX_CHARS:
-        return _STRUCTURED_CONTENT_PLACEHOLDER
-    text, _ = redact_exfiltration_urls(text)
-    text, _ = redact_credentials(text)
-    return text
-
-
-def _redact_history_rows(rows: list[dict], *, window_limit: int | None = None) -> list[dict]:
-    """Content-redact non-user rows BEFORE construction, returning new rows.
-
-    Redaction is regex-heavy and holds the GIL, so it must run where a yield
-    corrupts nothing -- BEFORE any slot exists -- and it must be bounded by the
-    rows that actually enter the live window, not the whole transcript.
-
-    ``window_limit`` mirrors the materialiser's own windowing: only the newest
-    ``window_limit`` rows become the live window that is re-serialized on the next
-    save, so only those need redacting here. The older prefix is the FROZEN
-    prefix -- already redacted at the write boundary, left verbatim on disk, and
-    used only for ``_disk_older_count`` accounting (its content is never
-    re-serialized) -- so redacting it would be transcript-sized GIL work on the
-    loop for bytes that are never rewritten. Resume passes 500, so its cost is
-    bounded by the window regardless of transcript length; import passes ``None``
-    (every row enters the window and is persisted by its own save), and runs this
-    off the loop (``asyncio.to_thread``) so its larger pass yields freely.
-
-    Read-side redaction is DEFENSE-IN-DEPTH, not the primary protection: non-user
-    content is redacted at the write boundary (``chat_runner``), so this covers
-    rows written before a redaction rule existed, a hand-edited or legacy JSONL,
-    or any write path that bypassed the boundary. It must not be dropped.
-
-    User rows are left untouched (matching the write boundary, which redacts
-    non-user text). A non-string ``content`` (legacy/corrupt JSONL, or nested
-    multi-part content) is NORMALISED to a single redacted string by
-    ``_normalise_structured_content`` rather than being passed through
-    unredacted or kept as structure: resume is reachable for such rows precisely
-    because this pass is defense-in-depth for transcripts a write-time rule never
-    covered, so leaving a non-string row unscrubbed would let a credential in
-    nested content (a value OR a dict key) reach a broadcaster, and keeping the
-    structure would crash the downstream save/display paths that redact
-    ``content`` as a string. Row dicts in the redacted window are shallow-copied so the
-    caller's input is not mutated; a normalised structured row replaces only the
-    top-level ``content`` on the copy, so no shared nested object is touched
-    either. Prefix rows are returned as-is.
-    """
-    if window_limit is None or len(rows) <= window_limit:
-        prefix: list[dict] = []
-        window = rows
-    else:
-        prefix = rows[:-window_limit]
-        window = rows[-window_limit:]
-    out: list[dict] = list(prefix)
-    for m in window:
-        if m.get("role", "assistant") != "user":
-            content = m.get("content", "")
-            if isinstance(content, str):
-                content, _ = redact_exfiltration_urls(content)
-                content, _ = redact_credentials(content)
-                m = {**m, "content": content}
-            else:
-                # Legacy/corrupt or nested multi-part content: normalise it to a
-                # single redacted STRING (scrubbing dict keys and values alike)
-                # rather than passing the structure through. Keeping the structure
-                # would (a) leave dict keys unredacted and (b) crash the downstream
-                # save/display paths, which call the string-only redactors on
-                # ``content``. See ``_normalise_structured_content``.
-                m = {**m, "content": _normalise_structured_content(content)}
-        out.append(m)
-    return out
 
 
 def _materialise_slot_from_history(
@@ -391,7 +296,7 @@ def _hydrate_slot_from_history(
     metadata field set resume has always applied and never the remote binding
     (RFC 7.1b); see the parameter docs on the public function.
     """
-    from kiro_crew.dashboard.slot_persistence import metadata_codec
+    from kiro_crew.dashboard.slot_persistence import metadata_codec, write_guards
 
     # Every field a resume reads from the line goes through the one field table
     # (``slot_persistence.metadata_codec``), from the SNAPSHOT the guards
@@ -435,6 +340,7 @@ def _hydrate_slot_from_history(
         messages = all_messages[-window_limit:]
     # Stable count of messages older than what we loaded into memory
     slot._disk_older_count = max(0, disk_total - len(messages))
+    slot._disk_older_generation = write_guards.rotation_generation(meta)
     # Durable-only view of the same prefix, recomputed from the on-disk rows —
     # the base absolute message positions are built over. ``islice`` avoids
     # copying the whole prefix on the event loop. See ``init_transcript_fields`` in
@@ -1151,6 +1057,7 @@ async def _resume_slot_from_history_noted(
     # loop, before the synchronous construction below.
     _prefetched_effort = meta.get("reasoning_effort")
     from kiro_crew.apps.hidden_sessions import resume_keeps_mode
+    from kiro_crew.dashboard.slot_persistence import write_guards
     from kiro_crew.dashboard.slot_persistence.metadata_values import first_row_time
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
@@ -1458,7 +1365,8 @@ async def _resume_slot_from_history_noted(
         # restore, and nothing of ours that would reopen at the next start.
         return not current or not _same_transcript(current) or "closed" in current
 
-    meta = post_read_meta
+    # The rows were read under the first line's generation; a later one recounts.
+    rows_generation, meta = write_guards.rotation_generation(meta), post_read_meta
     # Late twin of the transcript-ownership refusal above, on the post-await
     # snapshot: a delete and same-key recreate inside the reads replaces the
     # metadata line, so ownership the old snapshot earned says nothing about the
@@ -1560,6 +1468,7 @@ async def _resume_slot_from_history_noted(
         keeps_mode=keeps_mode,
         first_row_at=first_row_at,
     )
+    slot._disk_older_generation = rows_generation
     if _member_binding is None:
         # Restore the protected choice read before construction, not the
         # editable transcript's provisional agent name.

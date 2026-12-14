@@ -467,6 +467,28 @@ def test_stage_filter_prints_counts_by_day(home: Path, capsys) -> None:
     assert f"  {DAY}  facts=1, gated=2" in out
 
 
+@pytest.mark.parametrize("since", [None, DAY])
+def test_the_dream_by_day_table_starts_at_the_first_dreaming_day(home: Path, capsys, since) -> None:
+    # Every kind that changes rows is first listed on day 4, so each of their cards
+    # starts there; the stage's table must still start on Dreaming's first day.
+    from kiro_crew.memory_dream import KINDS
+
+    _config(home, dream="propose")
+    days = [f"2026-11-0{d}" for d in range(1, 6)]
+    rows: dict[str, object] = {f"memory_dream:counts:{d}": {"runs": 1, "rows": 100} for d in days}
+    rows[f"memory_dream:counts:{days[0]}"] = {"runs": 1, "rows": 100, "proposed_legacy_tier": 3}
+    rows[f"memory_dream:ids:{days[3]}"] = [
+        {"key": f"lesson.{kind}", "path": kind, "at": f"{days[3]}T03:00:00+00:00"}
+        for kind in KINDS
+        if kind not in msr._DREAM_LABEL_ONLY
+    ]
+    _write_meta(rows)
+    out = _run(capsys, stage="dream", since=since).splitlines()
+    table = out[out.index("dream by day:") + 1 :]
+    assert [line.split()[0] for line in table] == days
+    assert table[0] == f"  {days[0]}  proposed_legacy_tier=3, rows=100, runs=1"
+
+
 def test_since_moves_the_window_start(home: Path, capsys) -> None:
     _config(home, fact_origin_gate="shadow")
     _write_meta(

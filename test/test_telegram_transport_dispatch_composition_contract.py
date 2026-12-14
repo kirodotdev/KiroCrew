@@ -299,6 +299,8 @@ MOVED_MEMBERS = {
         "_apply_model",
         "_consume_picker",
         "_handle_agent",
+        "_handle_bot",
+        "_apply_pick",
         "_handle_model",
         "_installed_agent_names",
         "_model_choices",
@@ -392,7 +394,8 @@ BASE_MEMBERS = {
     "_handle_compact": (
         "function",
         "(self, route: 'tuple[str, str]', chat_id: 'int', *, "
-        "session_key: 'str | None' = None, focus: 'str' = '') -> 'None'",
+        "session_key: 'str | None' = None, focus: 'str' = '', "
+        "target: 'CommandTarget | None' = None) -> 'None'",
     ),
     "_handle_cron": (
         "function",
@@ -417,7 +420,8 @@ BASE_MEMBERS = {
     "_handle_spawn": (
         "function",
         "(self, route: 'tuple[str, str]', chat_id: 'int', arg: 'str', *, "
-        "thread: 'int | None' = None, session_key: 'str | None' = None) -> 'None'",
+        "thread: 'int | None' = None, session_key: 'str | None' = None, "
+        "user_id: 'int | None' = None, target: 'CommandTarget | None' = None) -> 'None'",
     ),
     "_handle_stop": (
         "function",
@@ -427,7 +431,8 @@ BASE_MEMBERS = {
     "_handle_task": (
         "function",
         "(self, chat_id: 'int', arg: 'str', *, route: 'tuple[str, str]', "
-        "thread: 'int | None' = None, session_key: 'str | None' = None) -> 'None'",
+        "thread: 'int | None' = None, session_key: 'str | None' = None, "
+        "user_id: 'int | None' = None, target: 'CommandTarget | None' = None) -> 'None'",
     ),
     "_handle_title": (
         "function",
@@ -556,8 +561,21 @@ BASE_MEMBERS = {
 
 #: Members the composition added: the turn engine ``handle_message`` hands an admitted
 #: message to, and the midturn owner's hand-off of a message into a busy RESUMED
-#: dashboard session. Anything else new on the class is unexplained surface.
-ADDED_MEMBERS = frozenset({"_run_turn", "_handle_resumed_busy"})
+#: dashboard session. The three key-composition helpers keep a ``/bots`` Bot's
+#: conversation off the cross-channel ``unified`` key, for ``_session_key``,
+#: ``_seed_gen`` and the generation bucket alike. Anything else new on the class is
+#: unexplained surface.
+ADDED_MEMBERS = frozenset(
+    {
+        "_run_turn",
+        "_handle_resumed_busy",
+        "_handle_bot",
+        "_apply_pick",
+        "_route_runs_bot",
+        "_key_dm_scope",
+        "_conv_bucket",
+    }
+)
 
 
 def _owner(stem: str) -> ModuleType:

@@ -1432,7 +1432,7 @@ class TurnDriver:
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.person_ask import held_phrases
+                from kiro_crew.person_ask import held_phrases, soft_card_line
 
                 # A held Bot limit (``mate_held_rules``), or a call only a person
                 # may approve (``person_ask``): only a person
@@ -1582,6 +1582,8 @@ class TurnDriver:
                             tool_input=_redact(getattr(event, "tool_input", "") or ""),
                             mcp_server=_redact(_mcp_server),
                             tool_name=_redact(_mcp_tool),
+                            # A held irreversible cloud command's high-risk line.
+                            notice=await soft_card_line(_held, event),
                         )
                     )
                 approved = await self._approve(event, asked=_asked, held=_held)

@@ -23,6 +23,8 @@ from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _UNIT = "kirocrew-rt-00000000feedface.scope"
+#: Read at import, before the Linux-only skip: Windows has no ``signal.SIGKILL``.
+_SIGKILL = getattr(signal, "SIGKILL", 9)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="systemd scopes are Linux only")
@@ -31,8 +33,8 @@ _UNIT = "kirocrew-rt-00000000feedface.scope"
     "fabric, returncode",
     [
         ("1", 1),  # an earlier tool's OOM kill, then the engine exits on its own
-        ("1", -signal.SIGKILL),  # the kernel killed the root itself
-        ("", -signal.SIGKILL),  # the same, the preview off
+        ("1", -_SIGKILL),  # the kernel killed the root itself
+        ("", -_SIGKILL),  # the same, the preview off
     ],
 )
 async def test_a_dead_roots_exit_stops_no_scope(

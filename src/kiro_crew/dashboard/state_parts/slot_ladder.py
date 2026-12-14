@@ -437,6 +437,20 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the turn, a declined or requeued steer included (narrowing is the direction
     # that cannot be wrong); the turn resets it at its end and at the next start.
     self._turn_channel_narrowed = False
+    # Whether text neither the owner's nor a loop wake's was steered into the turn
+    # this slot runs (`steer_into_running_turn`): its deny-rule refusals then stop
+    # following the chat's mode (`deny_override.turn_follows_chat_mode`). Reset
+    # beside `_turn_channel_narrowed`.
+    self._turn_foreign_steered = False
+    # Whether the running turn's opener lets its deny-rule refusals follow the
+    # chat's mode (`deny_override.turn_opens_in_chat_mode`); set at the turn's
+    # start, cleared with `_turn_owner_sent` at every exit.
+    self._turn_mode_opener = False
+    # Whether a turn neither the owner's nor a background one ran here (a teammate's,
+    # a cron's, an app's, a peer chat's), or such text was steered in, since the slot
+    # was made: the chat's background turns then keep today's deny-rule refusal
+    # (`deny_override.note_turn_opener`). In memory only; a restored slot starts True.
+    self._others_wrote = False
     # The running turn's OPENER provenance: True while a turn a channel message
     # opened (`_run_chat(_directive_channel_origin=True)`) is in flight. Set at
     # the turn's outermost start and cleared at its end, beside

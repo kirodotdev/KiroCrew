@@ -17,6 +17,7 @@ answered in the dashboard. Every other
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from collections.abc import Awaitable, Callable
@@ -35,6 +36,11 @@ CHANNEL_REPLY = "Add or remove MCP servers on the MCP Servers page in the Kiro C
 _SCOPE_TARGETS = {"default": "crew", "global": "kiro-cli"}
 _VALUE_FLAGS = frozenset({"name", "scope", "command", "url", "args", "env", "agent", "timeout"})
 _REPEATABLE = frozenset({"args", "env"})
+#: Whether a backslash outside quotes is a path separator here, not an escape (``_split``).
+_WINDOWS = os.name == "nt"
+#: A quoted word, or one backslash outside quotes. An unclosed quote runs to the end of
+#: the text, so the split still refuses it.
+_QUOTED_OR_BACKSLASH = re.compile(r"""'[^']*'?|"(?:\\.|[^"\\])*"?|\\""", re.DOTALL)
 
 
 class TypedMcpUnreadable(ValueError):
@@ -128,10 +134,25 @@ def _flags(tokens: list[str]) -> tuple[dict[str, list[str]], set[str]]:
     return values, switches
 
 
+def _split(text: str) -> list[str]:
+    """*text* split as a shell would split it; raises ``ValueError`` on an unclosed quote.
+
+    On Windows a backslash outside quotes is kept as typed, so ``C:\\tools\\server.exe``
+    stays one path (as ``kas_local_commands._split_words`` keeps it). A quoted word
+    splits as it does on every other platform.
+    """
+    if _WINDOWS:
+        # shortcut: a double-quoted word keeps the POSIX escapes, so "\\host\x" gives
+        # \host\x and "C:\x\" stays unclosed (single quotes keep every backslash); give
+        # double quotes Windows rules if a quoted path is reported losing a backslash.
+        text = _QUOTED_OR_BACKSLASH.sub(lambda m: "\\\\" if m[0] == "\\" else m[0], text)
+    return shlex.split(text)
+
+
 def parse_typed_mcp(message: str) -> TypedMcpRequest:
     """Read a typed ``/mcp add|remove`` in kiro-cli's flag spelling. Raises :class:`TypedMcpUnreadable`."""
     try:
-        tokens = shlex.split(message.strip())
+        tokens = _split(message.strip())
     except ValueError as exc:
         raise TypedMcpUnreadable("unbalanced quotes") from exc
     if len(tokens) < 2 or tokens[0] != "/mcp" or tokens[1] not in SUBCOMMANDS:

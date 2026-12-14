@@ -104,6 +104,7 @@ from kiro_crew.dashboard.chat_api import prompt_queue as _owner_prompt_queue
 from kiro_crew.dashboard.chat_api import resume as _owner_resume
 from kiro_crew.dashboard.chat_api import resume_identity as _owner_resume_identity
 from kiro_crew.dashboard.chat_api import resume_live as _owner_resume_live
+from kiro_crew.dashboard.chat_api import resume_redact as _owner_resume_redact
 from kiro_crew.dashboard.chat_api import resume_window as _owner_resume_window
 from kiro_crew.dashboard.chat_api import send_binding as _owner_send_binding
 from kiro_crew.dashboard.chat_api import send_decision as _owner_send_decision
@@ -248,8 +249,6 @@ from kiro_crew.dashboard.chat_api.prompt_queue import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.resume import (  # noqa: F401
     _hydrate_slot_from_history,
     _materialise_slot_from_history,
-    _normalise_structured_content,
-    _redact_history_rows,
     _resume_refusal_response,
     _resume_slot_from_history_noted,
     api_chat_slot_resume,
@@ -262,6 +261,10 @@ from kiro_crew.dashboard.chat_api.resume_live import (  # noqa: F401
     _live_slot_for_resume,
     _live_slot_resume_payload,
     _resume_session_identity,
+)
+from kiro_crew.dashboard.chat_api.resume_redact import (  # noqa: F401
+    _normalise_structured_content,
+    _redact_history_rows,
 )
 from kiro_crew.dashboard.chat_api.resume_window import (  # noqa: F401
     _reconcile_slot_window,
@@ -1619,6 +1622,7 @@ _facade_compose(
         _owner_resume,
         _owner_resume_identity,
         _owner_resume_live,
+        _owner_resume_redact,
         _owner_resume_window,
         _owner_send_binding,
         _owner_session_relaunch,

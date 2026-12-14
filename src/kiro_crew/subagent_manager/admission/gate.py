@@ -1784,8 +1784,8 @@ class _GateMixin(ManagerComponent):
         self._manager._shared_claims.pop(agent_id, None)
         info._raw_task = task  # unredacted prompt for kiro-cli execution
         info._memory_mode_ready = not bool(conversation_key)
-        info._taskq_generation = taskq_generation
-        info._taskq_attempt = taskq_generation
+        info._taskq_generation = info._taskq_attempt = taskq_generation
+        info._deny_follows_chat_mode = False if _from_queue else None  # deny_override
         self._manager._agents[agent_id] = info
         # A member that waited in the queue gets the parent turn attempt its
         # ``POST /api/spawn`` named (``carry_spawn_attempt``), before the pending

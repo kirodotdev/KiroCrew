@@ -24,7 +24,7 @@ def compose_scope(client: Any) -> None:
     so the unresolved-ref guard judges this array's own. One spec-side read serves both
     halves of the assembly (:func:`without_spec_side`).
     """
-    client._mcp_ref_scope = guard_scope(client._session_key or "")
+    client._mcp_ref_scope = guard_scope(getattr(client, "_session_key", None) or "")
     setattr(client, SPEC_SIDE_ATTR, crew_spec_side_of(client))
 
 
