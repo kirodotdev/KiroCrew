@@ -507,7 +507,8 @@ def test_windows_real_agent_job_keeps_an_orphan_and_the_session_list_names_users
     grandchild = "import time; time.sleep(60)"
     helper = (
         "import subprocess, sys\n"
-        f"p = subprocess.Popen([sys.executable, '-c', {grandchild!r}])\n"
+        f"p = subprocess.Popen([sys.executable, '-c', {grandchild!r}],"
+        " stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
         "print(p.pid, flush=True)\n"
     )
     agent_program = (
