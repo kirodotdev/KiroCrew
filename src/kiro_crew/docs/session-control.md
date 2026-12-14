@@ -1438,8 +1438,7 @@ sessions open past the limit is refused with `bot_worker_cap_reached` (HTTP
 `spawn_sub_agents` are not counted: `agent.max_subagents` bounds them (a spawn
 past it waits in the queue), and so does the spawn depth limit. A session keeps
 its seat until it is closed, even after its work is done: close one that has
-finished (`session_close`), then try again. If the limit was lowered while more
-sessions were open, the refusal says how many to close.
+finished (`session_close`), then try again.
 
 ## Combining two chats
 

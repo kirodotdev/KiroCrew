@@ -96,15 +96,20 @@ def bot_max_workers(member_id: str) -> int:
 
 
 def bot_worker_cap_refusal(
-    state: "DashboardState", member_id: str, cap: int, exclude: str = ""
+    state: "DashboardState",
+    member_id: str,
+    cap: int,
+    exclude: str = "",
+    *,
+    conducting: bool = False,
 ) -> str | None:
     """Why Bot *member_id* may not open another session under *cap*, or ``None``.
 
     *exclude* is a slot key left out of the count: a fork's own just-minted child.
-    The reason names the setting behind *cap*: the owner's ``max_workers``, or, when
-    the owner set none, the bound Workers can conduct sets
-    (``mate_worker_conducts.effective_worker_cap_refusal``). It asks for as many
-    closes as free one seat.
+    The reason names the setting behind *cap*: the owner's ``max_workers``, or, with
+    *conducting*, the bound Workers can conduct sets when the owner set none (the
+    caller says which: ``mate_worker_conducts.effective_worker_cap_refusal``). It
+    asks for as many closes as free one seat.
     """
     from kiro_crew.members import _slot_part, crewmate_worker_member_id
 
@@ -121,19 +126,20 @@ def bot_worker_cap_refusal(
     )
     if held < cap:
         return None
-    if bot_max_workers(member_id):
-        limit = f"its owner allows {cap} at once"
-        change = "Only the owner can change this limit, on the Bot's settings page."
-    else:
+    if conducting:
         limit = (
-            f"allows {cap} at once: the limit Workers can conduct sets when no number "
-            "is set under Workers at once"
+            f'allows {cap} at once: the limit "Workers can conduct" sets when no number '
+            'is set under "Workers at once"'
         )
+        # Not "turn Workers can conduct off": a conducting worker keeps the bound until
+        # its next start, so for it the switch may already be off.
         change = (
             "Only the owner can change this limit, on the Bot's settings page: a number "
-            "under Workers at once replaces it, and turning Workers can conduct off "
-            "removes it."
+            'under "Workers at once" replaces it.'
         )
+    else:
+        limit = f"its owner allows {cap} at once"
+        change = "Only the owner can change this limit, on the Bot's settings page."
     # Above the limit (it was lowered while more were open) one close frees no seat.
     closes = held - cap + 1
     close = "one that has finished" if closes == 1 else f"{closes} sessions that have finished"

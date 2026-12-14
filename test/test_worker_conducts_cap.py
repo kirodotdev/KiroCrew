@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -251,12 +252,38 @@ def test_the_refusal_names_the_two_settings_behind_the_bound(crewmate, tmp_path)
     _bot(tmp_path, worker_conducts=True)
     _open_workers(state, caller, FOUR)
     assert _refused(lambda: _create(state, caller)).message == (
-        "this Bot already has 4 sessions open and allows 4 at once: the limit Workers "
-        "can conduct sets when no number is set under Workers at once. A session "
+        'this Bot already has 4 sessions open and allows 4 at once: the limit "Workers '
+        'can conduct" sets when no number is set under "Workers at once". A session '
         "keeps its seat until it is closed: close one that has finished "
         "(session_close), then try again. Only the owner can change this limit, on "
-        "the Bot's settings page: a number under Workers at once replaces it, and "
-        "turning Workers can conduct off removes it."
+        'the Bot\'s settings page: a number under "Workers at once" replaces it.'
+    )
+
+
+def test_a_worker_that_keeps_the_bound_is_told_what_lifts_it(crewmate, tmp_path):  # noqa: F811
+    """The switch is off but the worker keeps the bound until its next start: its
+    refusal offers no switch to turn off, and the number it names lifts it at once."""
+    state, caller, _execution = crewmate
+    worker = _conducting_worker(state, caller, tmp_path)
+    _open_workers(state, caller, 2)
+    _template_child(state, worker)
+    _bot(tmp_path, worker_conducts=False)
+    assert _refused(lambda: _template_child(state, worker)).message.endswith(
+        'on the Bot\'s settings page: a number under "Workers at once" replaces it.'
+    )
+    _bot(tmp_path, max_workers=FOUR + 1)
+    assert _template_child(state, worker) in state._slots
+
+
+def test_a_cap_its_caller_does_not_name_reads_as_the_owners(crewmate, tmp_path):  # noqa: F811
+    """The caller says which bound it asks under: with no number set, a cap asked
+    without ``conducting`` still reads as the owner's, never as the switch's."""
+    from kiro_crew.dashboard.state import bot_worker_cap_refusal
+
+    state, caller, _execution = crewmate
+    _open_workers(state, caller, 2)
+    assert bot_worker_cap_refusal(state, "pixel", 2).startswith(
+        "this Bot already has 2 sessions open and its owner allows 2 at once."
     )
 
 
@@ -327,9 +354,10 @@ def test_the_texts_that_name_the_limit_name_the_constant():
     )
     # The Settings page prints that number as the Workers at once value.
     page = Path(__file__).resolve().parents[1] / "website/src/pages/members/CrewProfileSettings.tsx"
-    assert f"\nconst CONDUCTING_WORKER_LIMIT = {BOT_MAX_WORKERS_CONDUCTING}\n" in page.read_text(
-        encoding="utf-8"
+    copies = re.findall(
+        r"\bconst CONDUCTING_WORKER_LIMIT\b[^=\n]*=\s*(\d+)", page.read_text(encoding="utf-8")
     )
+    assert copies == [str(BOT_MAX_WORKERS_CONDUCTING)]
 
 
 def test_a_workers_child_on_another_template_is_held_to_four(
