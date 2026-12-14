@@ -139,6 +139,14 @@
     ]
    ]
   },
+  "spawn_async_queued": {
+   "info": [
+    true,
+    "concurrency_limit",
+    ""
+   ],
+   "store": true
+  },
   "starts": {
    "done": true,
    "error": "RuntimeError: memory_unavailable: could not persist this run's memory binding",

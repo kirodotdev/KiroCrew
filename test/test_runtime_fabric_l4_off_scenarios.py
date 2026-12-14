@@ -349,6 +349,39 @@ def _shared_spawn(mgr: Any) -> list[Any]:
     return ["spawn", got, seen]
 
 
+def _spawn_async_case(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The production spawn route: ``spawn_async`` on a manager with a task store,
+    which runs ``prepare_spawn`` before the row is written. Queued by the stagger, so
+    no run starts that would outlive the loop."""
+    from kiro_crew import platform_compat
+
+    harness = _TestSpawnAdmissionGateHarness()
+    mgr = harness._mgr()
+    mgr._is_yolo = lambda: True
+    mgr._last_spawn_ts = time.monotonic()
+    mgr._spawn_stagger_secs = 3600.0
+    monkeypatch.setattr(platform_compat, "memory_pressure_level", lambda: None)
+    monkeypatch.setattr(platform_compat, "IS_MACOS", False)
+
+    async def go() -> list[Any]:
+        with (
+            patch("kiro_crew.subagent.KiroCrewConfig") as cfg,
+            patch("kiro_crew.subagent.sel") as sel,
+            patch("kiro_crew.subagent.check_memory_available", return_value=(True, 32.0)),
+        ):
+            cfg.load.return_value.agent.spawn_min_memory_gb = 4.0
+            cfg.load.return_value.agent.subagent_cost_gb = 0.5
+            sel.return_value.log_tool_invocation = MagicMock()
+            has_store = mgr._admission.taskq_store() is not None
+            info = await mgr.spawn_async("t", parent_session_key="sess-1")
+            row = None if info is None else [info.queued, info.queued_reason, info.error]
+        await mgr.cancel_all()
+        return [has_store, row]
+
+    got = asyncio.run(go())
+    return {"store": got[0], "info": got[1]}
+
+
 def scenario_admission(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     cases = {
         "tree": _tree_case(),  # first: the gate cases below share the data home's store
@@ -361,6 +394,7 @@ def scenario_admission(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[s
         "pressure_nested": _gate_case(
             monkeypatch, free=(True, 8.0), busy=True, level=2, parent="subagent:busy"
         ),
+        "spawn_async_queued": _spawn_async_case(monkeypatch),
         "shared": _shared_case(tmp_path),
     }
     return _plain(cases)
