@@ -14,13 +14,16 @@ import contextlib
 import functools
 import json
 import os
+import shlex
 import stat
 import sys
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
 
+from kiro_crew import platform_compat
 from kiro_crew.boxd_session import cli as boxd_cli
 from kiro_crew.boxd_session.cli import BoxdCLI, BoxdError
 from kiro_crew.coder.remote_worker import RemoteWorkerError
@@ -28,7 +31,7 @@ from kiro_crew.session_environment import SessionEnvironmentUnavailable
 from kiro_crew.sprites_session import terminal
 from kiro_crew.sprites_session.client import SpritesClient, SpritesError, _ws_base
 from kiro_crew.sprites_session.shell import SpritesShell, SpritesWorkerLaunch
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 
 @pytest.fixture(autouse=True)
@@ -43,10 +46,15 @@ TOKEN = "my-org/tok-1/s3cret-value"
 NAME = "kc-0123456789abcdef"
 
 
+#: Each test's lost-run ceiling. It sits above the named waits' default bound (half the
+#: runner's 120 s timeout) and below that timeout, so a hang fails by the wait's name.
+_SYNC_CEILING_SECS = 90
+
+
 def sync(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        return asyncio.run(asyncio.wait_for(fn(*args, **kwargs), 60))
+        return asyncio.run(asyncio.wait_for(fn(*args, **kwargs), _SYNC_CEILING_SECS))
 
     return wrapper
 
@@ -144,6 +152,62 @@ async def test_a_hung_cli_is_killed_and_reported_unavailable(scripted):
     answer(sleep=30)
     with pytest.raises(BoxdError, match="did not finish in time"):
         await cli._run("machine", "list", timeout=0.5)
+
+
+@pytest.fixture
+def forking(tmp_path, monkeypatch):
+    """A boxd that forks a child holding its stdout and stderr, as a wrapper that
+    runs the real binary without exec-ing it would. Each call's deadline starts
+    only once that child exists, and teardown kills a child that survived."""
+    pid_file = tmp_path / "child.pid"
+    binary = tmp_path / "boxd"
+    binary.write_text(
+        f"#!/bin/sh\nsleep 600 &\necho $! > {shlex.quote(str(pid_file))}\nexec sleep 600\n",
+        encoding="utf-8",
+    )
+    binary.chmod(binary.stat().st_mode | stat.S_IXUSR)
+    children: list[tuple[int, str | None]] = []
+    spawn = asyncio.create_subprocess_exec
+
+    async def spawn_and_wait(*args, **kwargs):
+        process = await spawn(*args, **kwargs)
+        await async_wait_until(
+            lambda: pid_file.exists() and pid_file.read_text(encoding="utf-8").strip(),
+            off_loop=True,
+            describe=lambda: "the fake boxd has not written its child's pid",
+        )
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        children.append((pid, platform_compat.get_process_start_id(pid)))
+        return process
+
+    fake = SimpleNamespace(**{**vars(asyncio), "create_subprocess_exec": spawn_and_wait})
+    monkeypatch.setattr(boxd_cli, "asyncio", fake)
+    yield BoxdCLI(str(binary)), children
+    for pid, identity in children:
+        if identity is not None and platform_compat.get_process_start_id(pid) == identity:
+            with contextlib.suppress(ProcessLookupError):
+                platform_compat.kill_pid_pinned(pid, identity, platform_compat.SIGKILL)
+
+
+@pytest.mark.parametrize("arm", ["timeout", "cancel"])
+@sync
+async def test_a_stopped_call_ends_the_children_the_cli_left(forking, arm):
+    cli, children = forking
+    if arm == "timeout":
+        with pytest.raises(BoxdError, match="did not finish in time"):
+            await finished(cli._run("machine", "list", "--json", timeout=0), "the timed-out call")
+    else:
+        call = asyncio.ensure_future(cli._run("machine", "hibernate", NAME, "--json"))
+        await async_wait_until(lambda: children, describe=lambda: "the call has not started")
+        call.cancel()
+        await await_until(asyncio.gather(call, return_exceptions=True), what="the cancelled call")
+        assert call.cancelled()
+    pid, _identity = children[0]
+    await async_wait_until(
+        lambda: not platform_compat.pid_exists(pid) or platform_compat.pid_is_zombie(pid),
+        off_loop=True,
+        describe=lambda: f"the boxd call's child {pid} is still running",
+    )
 
 
 @sync
