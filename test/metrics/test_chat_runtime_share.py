@@ -135,16 +135,21 @@ def test_turn_labels_come_from_the_shared_classifiers():
     assert harness_for_backend("") == "kiro"
 
 
-@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
 @pytest.mark.parametrize(
-    ("fn", "values"),
+    ("fabric", "fn", "values"),
     [
-        (crs.tenants_bucket, crs.TENANT_BUCKETS),
-        (crs.delay_bucket, crs.DELAY_BUCKETS),
-        (crs.rss_bucket, crs.RSS_BUCKETS),
+        # Off: main's buckets.
+        (False, crs.tenants_bucket, crs.TENANT_BUCKETS),
+        (False, crs.delay_bucket, crs.DELAY_BUCKETS),
+        (False, crs.rss_bucket, crs.RSS_BUCKETS),
+        # On: the fabric's tenant buckets, whose caps reach 64 and more.
+        (True, crs.tenants_bucket, crs.FABRIC_TENANT_BUCKETS),
+        (True, crs.delay_bucket, crs.DELAY_BUCKETS),
+        (True, crs.rss_bucket, crs.RSS_BUCKETS),
     ],
 )
-def test_every_bucket_answers_inside_its_own_set(fn, values):
+def test_every_bucket_answers_inside_its_own_set(monkeypatch, fabric, fn, values):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1" if fabric else "0")
     for raw in (
         0,
         1,
@@ -232,16 +237,28 @@ def _toggle_applier():
     return subs["dashboard.chat_runtime_sharing_toggle"].callback()
 
 
-def test_a_flip_of_the_retired_preview_counts_nothing(rec):
-    """Sharing follows the runtime fabric, frozen at gateway start, so no edit of the
-    retired ``chat_runtime_sharing`` preview moves it."""
+def _flip_the_sharing_preview(rec) -> list[dict]:
     from kiro_crew.config.live import ConfigChange
 
     apply = _toggle_applier()
     changed = frozenset({"dashboard.feature_previews.chat_runtime_sharing"})
     for old, new in ((False, True), (True, True), (True, False)):
         apply(ConfigChange(old=_cfg(old), new=_cfg(new), changed=changed))
-    assert _named(rec, crs.TOGGLED) == []
+    return _named(rec, crs.TOGGLED)
+
+
+def test_off_each_flip_of_the_sharing_preview_counts_once_as_on_main(rec, monkeypatch):
+    """Off, the ``chat_runtime_sharing`` preview is main's: each flip counts once and
+    an unchanged value counts nothing."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    assert _flip_the_sharing_preview(rec) == [{"state": "on"}, {"state": "off"}]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_flip_of_the_retired_preview_counts_nothing(rec):
+    """On, sharing follows the runtime fabric, frozen at gateway start, so no edit of
+    the retired ``chat_runtime_sharing`` preview moves it."""
+    assert _flip_the_sharing_preview(rec) == []
 
 
 def _fabric_cfg(on: bool):
