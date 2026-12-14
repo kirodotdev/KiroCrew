@@ -328,8 +328,8 @@ own-engine start (pinned by `test_subagent_auto_cap_bound.py::
 test_a_kas_engine_that_cannot_share_keeps_64`). A start, root or nested, on a backend outside
 `chat_runtime_sharing.SHARING_ON_BY_DEFAULT` (a `spawn_run backend=claude`, a crewmate
 pin) on such a gateway also waits (`fairness.root_start_ok`; the child reserve stays the roots' alone), at the gate and in the pump's pick, at main's cap for its own backend
-(`gate_execution.main_cap`: 32, or the owner's number), against which only running sub-agents that
-are main-capped themselves count (`fairness.waits_for_main_cap`: a KAS run, and a run that yielded
+(`admission/start_backend.main_cap`: 32, or the owner's number), against which only running sub-agents that
+are main-capped themselves count (`fairness_fabric.waits_for_main_cap`: a KAS run, and a run that yielded
 its slot, do not). A run's backend is the one it starts on, read once and kept
 (`SubagentInfo.start_backend`; a failover hop drops it, so a run moved off KAS counts where it now
 runs); a queued row's is kept on the row (`_start_backend`, process-local like `_lane`: popped
@@ -338,12 +338,26 @@ is resolved once at its first pick. A resident run's resume asks the same cap as
 (`fairness.resume_ready`): a held one stays queued in its place, the pump's resume phase goes on
 to the next ready one and then the pick, and it is granted once a main-capped run ends or yields.
 Where the gateway keeps main's auto cap (`unless_unshared`: the fabric off, a claude or codex
-gateway) none of this reads anything, since the gateway's own cap is main's. A KAS start, and any
-start while `KIROCREW_NO_LIMITS` lifts `subagent_queue`, meets only the gateway's own cap, as before. On macOS the pressure hold is
+gateway) none of this reads anything, since the gateway's own cap is main's. A KAS start meets only
+the gateway's own cap, as before. On macOS the pressure hold is
 not read for a start whose floor is lifted (a KAS one), so it leaves the gateway-wide episode and the
-held claude rows alone. The manager re-resolves the cap on a live
-switch of `agent.acp_backend`, `agent.chat_runtime_sharing_harnesses` or
-`dashboard.feature_previews` (`SIZING_CONFIG_PATHS`). A home storing the old default 32 adopts 64 once
+held claude rows alone. A start that shares its parent's process is judged for that process's
+backend, not the gateway's default: on a KAS gateway, a sub-agent sharing a Kiro CLI parent's
+process keeps the spawn floor (`fairness_fabric.floor_lifted_for`) and the pressure hold
+(`fairness_fabric.pressure_for`). With the runtime fabric on, the manager also watches
+`agent.acp_backend`, `agent.chat_runtime_sharing_harnesses` and `dashboard.feature_previews`
+and re-resolves the cap on a live switch of them; off it watches main's `LIVE_CONFIG_PATHS`, and
+`SIZING_CONFIG_PATHS` is main's six keys.
+
+With the runtime fabric off, admission, the run and the turn take main's path. The
+`_FairnessMixin` seams (`resume_ready`, `root_start_ok`, `floor_lifted_for`, `pressure_for`)
+answer main's value without importing the fabric, and their fabric half lives in
+`subagent_manager/admission/fairness_fabric.py`. A run's agent-budget slot is
+`admission/start_backend.run_held`, which `run_lifecycle._run_impl` enters only with the fabric on.
+The turn body's park, retry sleep, shared-slot check and throttle lesson go through `turn_session`
+seams that load `turn_off_cap` only with the fabric on. Off, `run_start` shares a sub-agent on a
+process holding an unconfirmed close, takes no budget weigh before a dedicated start and writes no
+parent MCP scope, as on main. A home storing the old default 32 adopts 64 once
 (`config.superseded_defaults`, `auto_adopt`); a 32 stored after that wins. It is
 a fixed runaway bound, not sized from host memory: memory is the agent budget's
 job (`agent_budget`, every start priced at grant), and where chats do not share
@@ -5013,7 +5027,7 @@ keeps `spawned`. Optional keys are `effort_dropped` / `effort_applied` / `effort
 `runtime_note` when a pin takes the shared runtime away, `light` and `warning` for a
 `light` spawn, `conversation` for a `keep` spawn, and `forecast` (the agent budget's
 `AgentBudget.forecast` for that many lean starts, a forecast and not a grant) only on a
-request that sent `forecast_n`: `spawn_run` and `spawn_sub_agents` send it, the wave's
+request that sent `forecast_n`, with the runtime fabric on: `spawn_run` and `spawn_sub_agents` send it, the wave's
 size, on a wave of two or more's first request only, and print the forecast once in
 their reply, so the route keeps no state between requests. Refusals carry a
 `code`: `400 invalid_target_member` (conflicting `target_member` and `crew`),
