@@ -42,7 +42,6 @@ import re
 import subprocess
 from collections import Counter
 from pathlib import Path
-from typing import Union
 
 from source_corpus import repo_files_named, repo_root
 
@@ -103,9 +102,6 @@ _CLOSING_LINE = re.compile(r"^\s*[)\]}]+[:,]?\s*(#.*)?$")
 #: Per file, the sites it may still hold. A count may only go down: lower an entry
 #: when a site is fixed, and a file not listed is held to zero.
 _BASELINE: dict[str, int] = {}
-
-_Fn = Union[ast.FunctionDef, ast.AsyncFunctionDef]
-
 
 def _call_name(call: ast.Call) -> str:
     func = call.func
@@ -169,36 +165,86 @@ def _bound_names(target: ast.AST) -> list[str]:
     return [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]
 
 
-def _bindings(scope: ast.AST) -> list[tuple[float, list[str], ast.expr]]:
-    """``(line, names, value)`` for each assignment and loop in *scope*, in line order."""
-    found: list[tuple[float, list[str], ast.expr]] = []
-    for node in ast.walk(scope):
-        if isinstance(node, ast.Assign):
-            names = [n for target in node.targets for n in _bound_names(target)]
-            found.append((node.lineno, names, node.value))
-        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
-            found.append((node.lineno, _bound_names(node.target), node.value))
-        elif isinstance(node, (ast.For, ast.AsyncFor)):
-            found.append((node.lineno, _bound_names(node.target), node.iter))
-        elif isinstance(node, ast.comprehension):
-            # Bound before the comprehension's own line reads it.
-            found.append((node.iter.lineno - 0.5, _bound_names(node.target), node.iter))
-    return sorted(found, key=lambda binding: binding[0])
+def _binding(node: ast.AST) -> tuple[float, list[str], ast.expr] | None:
+    """``(line, names, value)`` when *node* binds names, else ``None``."""
+    if isinstance(node, ast.Assign):
+        names = [n for target in node.targets for n in _bound_names(target)]
+        return node.lineno, names, node.value
+    if isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+        return node.lineno, _bound_names(node.target), node.value
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return node.lineno, _bound_names(node.target), node.iter
+    if isinstance(node, ast.comprehension):
+        # Bound before the comprehension's own line reads it.
+        return node.iter.lineno - 0.5, _bound_names(node.target), node.iter
+    return None
+
+
+class _Facts:
+    """What one function (or the module) holds directly, outside its nested functions."""
+
+    def __init__(self, node: ast.AST) -> None:
+        self.node = node
+        self.compares: list[ast.Compare] = []
+        self.bindings: list[tuple[float, list[str], ast.expr]] = []
+        self.returns: list[ast.Return] = []
+
+
+#: Nodes with nothing below them this ratchet reads; skipping them halves the walk.
+_LEAVES = (
+    ast.Name,
+    ast.Constant,
+    ast.expr_context,
+    ast.operator,
+    ast.unaryop,
+    ast.cmpop,
+    ast.boolop,
+    ast.alias,
+)
+_BINDERS = (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.For, ast.AsyncFor, ast.comprehension)
+
+
+def _collect(tree: ast.Module) -> list[_Facts]:
+    """Every scope of *tree* with its compares, bindings and returns, in one pass."""
+    module = _Facts(tree)
+    scopes = [module]
+    stack: list[tuple[ast.AST, _Facts]] = [(tree, module)]
+    while stack:
+        node, facts = stack.pop()
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, _LEAVES):
+                continue
+            here = facts
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                here = _Facts(child)
+                scopes.append(here)
+            elif isinstance(child, ast.Compare):
+                if any(isinstance(op, (ast.In, ast.NotIn)) for op in child.ops):
+                    facts.compares.append(child)
+            elif isinstance(child, ast.Return):
+                facts.returns.append(child)
+            elif isinstance(child, _BINDERS):
+                binding = _binding(child)
+                if binding is not None:
+                    facts.bindings.append(binding)
+            stack.append((child, here))
+    return scopes
 
 
 class _Scope:
-    """What one function (or the module) binds: git's text by line, and its path names."""
+    """What one scope binds: git's text by line, and its path names."""
 
-    def __init__(self, scope: ast.AST, helpers: frozenset[str]) -> None:
+    def __init__(self, facts: _Facts, helpers: frozenset[str]) -> None:
         self.helpers = helpers
-        bindings = _bindings(scope)
-        paths = {
-            arg.arg
-            for fn in [scope]
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
-            for arg in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs
-            if isinstance(arg.annotation, ast.Name) and arg.annotation.id in _PATH_TYPES
-        }
+        bindings = sorted(facts.bindings, key=lambda binding: binding[0])
+        fn = facts.node
+        paths: set[str] = set()
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            paths = {
+                arg.arg
+                for arg in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs
+                if isinstance(arg.annotation, ast.Name) and arg.annotation.id in _PATH_TYPES
+            }
         for _, names, value in bindings:
             if isinstance(value, ast.Call) and _call_name(value) in _PATH_TYPES:
                 paths.update(names)
@@ -240,38 +286,41 @@ class _Scope:
         return False
 
 
-def _may_read_git(lines: list[str], fn: ast.AST, helpers: frozenset[str]) -> bool:
-    """Whether the text of *fn* names git or one of *helpers*: else it holds no git text."""
-    text = "\n".join(lines[fn.lineno - 1 : fn.end_lineno]) if isinstance(fn, ast.stmt) else ""
+def _may_read_git(lines: list[str], facts: _Facts, helpers: frozenset[str]) -> bool:
+    """Whether a function's text names git or one of *helpers*: else it holds no git text.
+
+    The module is always read.
+    """
+    fn = facts.node
+    if not isinstance(fn, ast.stmt):
+        return True
+    text = "\n".join(lines[fn.lineno - 1 : fn.end_lineno])
     return _names_git(text) or any(f"{name}(" in text for name in helpers)
 
 
-def _git_helpers(fns: list[_Fn], returns: list[ast.Return], lines: list[str]) -> frozenset[str]:
-    """The names of *fns* that return git's text, as ``_worktrees(run)`` does."""
-    by_fn: dict[int, list[ast.Return]] = {}
-    for node in returns:
-        holder = _innermost(fns, node)
-        if holder is not None:
-            by_fn.setdefault(id(holder), []).append(node)
-    returning = [(fn, by_fn[id(fn)]) for fn in fns if id(fn) in by_fn]
+def _git_helpers(scopes: list[_Facts], lines: list[str]) -> frozenset[str]:
+    """The names of the functions that return git's text, as ``_worktrees(run)`` does."""
+    returning = [
+        facts
+        for facts in scopes
+        if isinstance(facts.node, (ast.FunctionDef, ast.AsyncFunctionDef)) and facts.returns
+    ]
     helpers: frozenset[str] = frozenset()
     while True:
         found = set()
-        for fn, returns in returning:
-            if not _may_read_git(lines, fn, helpers):
+        for facts in returning:
+            if not _may_read_git(lines, facts, helpers):
                 continue
-            scope = _Scope(fn, helpers)
-            if any(scope.git_text(r.value, r.lineno + 1) for r in returns if r.value):
-                found.add(fn.name)
+            scope = _Scope(facts, helpers)
+            node = facts.node
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
+                r.value is not None and scope.git_text(r.value, r.lineno + 1)
+                for r in facts.returns
+            ):
+                found.add(node.name)
         if found == helpers:
             return helpers
         helpers = frozenset(found)
-
-
-def _innermost(fns: list[_Fn], node: ast.AST) -> ast.AST | None:
-    line = getattr(node, "lineno", 0)
-    holding = [fn for fn in fns if fn.lineno <= line <= (fn.end_lineno or fn.lineno)]
-    return max(holding, key=lambda fn: fn.lineno) if holding else None
 
 
 _TOP_LEVEL = ("def ", "async def ", "class ", "@")
@@ -351,41 +400,27 @@ def offenders_in(source: str, label: str) -> list[str]:
     """``<label>:<line>: <compare>`` for every path looked up in git's text."""
     if not _names_git(source):
         return []
-    tree = _parse_calling_git(source)
-    compares: list[ast.Compare] = []
-    fns: list[_Fn] = []
-    returns: list[ast.Return] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Compare):
-            if any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
-                compares.append(node)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            fns.append(node)
-        elif isinstance(node, ast.Return) and node.value is not None:
-            returns.append(node)
-    if not compares:
+    scopes = _collect(_parse_calling_git(source))
+    if not any(facts.compares for facts in scopes):
         return []
     lines = source.split("\n")
-    helpers = _git_helpers(fns, returns, lines)
-    scopes: dict[int, _Scope] = {}
+    helpers = _git_helpers(scopes, lines)
     out: list[str] = []
-    for compare in compares:
-        holder = _innermost(fns, compare) or tree
-        if holder is not tree and not _may_read_git(lines, holder, helpers):
+    for facts in scopes:
+        if not facts.compares or not _may_read_git(lines, facts, helpers):
             continue
-        if id(holder) not in scopes:
-            scopes[id(holder)] = _Scope(holder, helpers)
-        scope = scopes[id(holder)]
-        operands = [compare.left, *compare.comparators]
-        if not any(
-            isinstance(op, (ast.In, ast.NotIn))
-            and _pathish(left, scope.paths)
-            and scope.git_text(right, compare.lineno)
-            for op, left, right in zip(compare.ops, operands, operands[1:])
-        ):
-            continue
-        if not _marked(lines, compare):
-            out.append(f"{label}:{compare.lineno}: {ast.unparse(compare)}")
+        scope = _Scope(facts, helpers)
+        for compare in facts.compares:
+            operands = [compare.left, *compare.comparators]
+            if not any(
+                isinstance(op, (ast.In, ast.NotIn))
+                and _pathish(left, scope.paths)
+                and scope.git_text(right, compare.lineno)
+                for op, left, right in zip(compare.ops, operands, operands[1:])
+            ):
+                continue
+            if not _marked(lines, compare):
+                out.append(f"{label}:{compare.lineno}: {ast.unparse(compare)}")
     return sorted(out, key=lambda site: int(site.split(":")[1]))
 
 
