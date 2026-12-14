@@ -341,6 +341,20 @@ def push_slots_update(self: DashboardState, *, legacy_only: bool = False) -> Non
             self._do_slots_broadcast()
 
 
+def push_slots_reading_failure(state: DashboardState) -> None:
+    """``state.push_slots_update()`` for a caller that reads a failed pass (it raises).
+    With the runtime fabric on, ``slots_push_fabric.push_inline``: the pass is kept
+    inline instead of being sliced, so its failure still raises here."""
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+            push_inline,
+        )
+
+        push_inline(state)
+    else:
+        state.push_slots_update()
+
+
 def _running_loop() -> asyncio.AbstractEventLoop | None:
     """Return the running loop, or None when called off the event loop."""
     try:
