@@ -294,3 +294,17 @@ html:lang(ko) {
   color-scheme:light;
 }
 
+
+/* Wrapped share images. Fixed brand colors in every theme, never per-theme:
+   the cards are pictures posted to social feeds, so they must look the same
+   whatever theme their author runs (the same exception ShareCard.tsx makes).
+   Flat fills only, no gradients. */
+:root{
+  --wrapped-purple:#7c3aed;--wrapped-ink:#1a1230;--wrapped-yellow:#fde047;
+  --wrapped-deep:#2e1065;--wrapped-violet:#4c1d95;--wrapped-lilac:#a78bfa;
+  --wrapped-mist:#e4dcff;--wrapped-paper:#f5f3ff;--wrapped-white:#fff;
+  --wrapped-glass:rgba(255,255,255,.12);--wrapped-glass-strong:rgba(255,255,255,.18);
+  --wrapped-line:rgba(255,255,255,.22);--wrapped-tint:rgba(46,16,101,.12);
+  --wrapped-scrim:rgba(8,6,14,.92);--wrapped-backdrop:rgba(0,0,0,.55);
+  --wrapped-shadow:0 10px 30px rgba(0,0,0,.35);
+}
