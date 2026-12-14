@@ -183,19 +183,29 @@ def removed_install_slots(state: DashboardState | None, skip: set[str]) -> list[
     No agent could start since, so the restart (or the stop) about to run is
     what lets their turns run again: they resume with the turns it cuts itself.
     The chats in *skip* (already recorded) are left out. Same predicate as the
-    next start's resume (``chat_resume_all.restart_can_resume``).
+    next start's resume (``chat_resume_all.restart_can_resume``). Only a card
+    this process wrote counts: one from an earlier process already had its
+    restart, so its chat is left to the person.
     """
     from kiro_crew.dashboard.chat_resume_all import restart_can_resume
 
+    since = getattr(state, "start_time", None)
+    if not isinstance(since, (int, float)):
+        return []
     return [
         name
         for name, slot in list(getattr(state, "_slots", {}).items())
-        if name not in skip and restart_can_resume(slot) and cut_by_removed_install(slot)
+        if name not in skip
+        and restart_can_resume(slot)
+        and cut_by_removed_install(slot, since=since)
     ]
 
 
-def cut_by_removed_install(slot: Any) -> bool:
+def cut_by_removed_install(slot: Any, *, since: float | None = None) -> bool:
     """Whether *slot*'s last turn ended on the "install removed" card, unanswered.
+
+    With *since*, the card must also be stamped at or after that epoch time; a
+    card whose stamp cannot be read does not count.
 
     The card a turn gets when an update removed the folder this gateway runs
     from (``acp.install_removed``, ``GATEWAY_NOTICE_INSTALL_REMOVED``): the
@@ -205,6 +215,7 @@ def cut_by_removed_install(slot: Any) -> bool:
     from kiro_crew.dashboard import gateway_notice as gn
     from kiro_crew.dashboard.slot_projection import summary_rows
     from kiro_crew.dashboard.state_parts.transcript_rows import is_turn_interrupted
+    from kiro_crew.history_schema import transcript_sort_key
 
     try:
         rows = summary_rows(slot)
@@ -218,9 +229,15 @@ def cut_by_removed_install(slot: Any) -> bool:
             continue
         if row.get("role") == "error":
             meta = row.get("meta")
-            return isinstance(meta, dict) and (
-                meta.get(gn.GATEWAY_NOTICE_META_KEY) == gn.GATEWAY_NOTICE_INSTALL_REMOVED
-            )
+            if not (
+                isinstance(meta, dict)
+                and meta.get(gn.GATEWAY_NOTICE_META_KEY) == gn.GATEWAY_NOTICE_INSTALL_REMOVED
+            ):
+                return False
+            if since is None:
+                return True
+            bucket, at = transcript_sort_key(str(row.get("ts") or ""))
+            return bucket == 0 and at >= since
         if row.get("role") in ("user", "assistant"):
             return False
     return False

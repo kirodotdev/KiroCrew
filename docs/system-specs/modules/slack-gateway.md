@@ -760,7 +760,9 @@ task, so the check, a staging build and the restart never overlap:
   a running turn in the order its run started, then every chat whose last turn
   ended on the "install removed" card (`restart_resume.cut_by_removed_install`:
   an update deleted the folder the gateway runs from, so no agent could start
-  until this restart), and the next start resumes them in that order. A desktop
+  until this restart; only a card stamped after this process started counts, so
+  a card an earlier process wrote is left to the person), and the next start
+  resumes them in that order. A desktop
   app's stop records the same set in the last-stop record.
 
 `test_update_overnight.py` pins the zone, the trigger, the guards and the route
