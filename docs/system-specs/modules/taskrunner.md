@@ -1132,7 +1132,7 @@ returns it in `task_details`, and `format_completion_summary` counts only
 
 ## Notifications
 
-Notifications with a run are prefixed with `[run.name]`, falling back to the spec path stem, via `_notify(title, body, run=run)`. The table lists the main events; it is not exhaustive (approval, denial and context-compression notices also exist).
+Notifications with a run are prefixed with `[run.name]`, falling back to the spec path stem, via `_notify(title, body, run=run)`. The table lists the main events; it is not exhaustive (approval, denial and context-compression notices also exist). The `kirocrew run` console callback (`cli_server._cli_notify`) renders the title and each line of the body through `terminal_safe.safe_terminal_line`, so a step title the model wrote cannot drive the terminal.
 
 | Event | Title | Body |
 |-------|-------|------|

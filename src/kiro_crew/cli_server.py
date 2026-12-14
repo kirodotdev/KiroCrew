@@ -113,6 +113,7 @@ from kiro_crew.skill_usage import register_skill_read_observer
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.taskrunner import TaskRunner
+from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.vector_memory import VectorMemoryStore
 
 # NOTE: wheel_engine is imported lazily inside _update_wheel(), not here — it
@@ -540,9 +541,10 @@ async def _run_task(args: argparse.Namespace) -> None:
     )
 
     async def _cli_notify(title: str, body: str, task_id: str = "") -> None:
-        print(f"\n{title}")
+        print(f"\n{safe_terminal_line(title)}")
         if body:
-            print(f"  {body}")
+            rendered = "\n".join(safe_terminal_line(line) for line in body.split("\n"))
+            print(f"  {rendered}")
 
     # Opt-out state is sourced from the keystone denied_commands.json, not
     # config.json's hooks section (the agent cannot write the keystone file).
