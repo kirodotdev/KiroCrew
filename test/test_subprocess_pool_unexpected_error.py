@@ -67,6 +67,7 @@ def test_with_the_fabric_off_an_unexpected_error_keeps_the_child(
     pool, tmp_path: pathlib.Path, monkeypatch
 ) -> None:
     """Off, main's request: the error reaches the caller and the child stays in service."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     target = tmp_path / "real"
     target.mkdir()
     assert pool.realpath_spellings(str(target))  # spawns the one child

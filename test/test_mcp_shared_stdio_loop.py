@@ -266,6 +266,7 @@ class TestStdioLoopBusyQueue:
     def test_with_the_fabric_off_a_long_wait_is_never_answered_busy(self, monkeypatch):
         """Off, main's queue: a buffered call waits as long as its caller does, whatever
         bound the server names (the bound is the fabric's)."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         spy = _ReadSpy(monkeypatch)
         call_tool, started, release = _slow_then_ahead(monkeypatch)
         harness = _LoopHarness(monkeypatch, call_tool, {"pending_wait_max_secs": 0.0})

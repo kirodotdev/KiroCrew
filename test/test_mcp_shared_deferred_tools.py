@@ -1657,6 +1657,7 @@ def test_with_the_fabric_off_a_parked_step_is_queued_with_no_rank(monkeypatch, r
 def test_with_the_fabric_off_the_parked_table_holds_a_lower_patched_bound(monkeypatch):
     """With the runtime fabric off the parked table's bound is main's 64 or a lower one
     patched in: at 2 the third parked call is refused busy and the first two settle."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     monkeypatch.setattr(mcp_shared, "DEFERRED_PARKED_MAX", 2)
     release = threading.Event()
     parked = [_Parked(f"slept-{i}", release=release) for i in range(3)]
