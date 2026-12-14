@@ -424,7 +424,7 @@ def test_main_tests_skips_source_paths_and_files_main_does_not_have() -> None:
     assert [why.split(":")[0] for _, why in skipped] == [
         "not a test/**/test_*.py file",
         "not a test/**/test_*.py file",
-        "not on main at 41b3bb88f3c",
+        f"not on main at {DATA.MAIN_BASE}",
     ]
 
 
