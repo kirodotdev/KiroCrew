@@ -53,6 +53,7 @@ _CONTAINERS = (
     ("kiro_crew.dashboard.create_rate_limit", "_waiters"),
     ("kiro_crew.dashboard.work_dispatch_batch", "_TASKS"),
     ("kiro_crew.dashboard.session_control_parts.session_create_fabric", "_LEDGER_EXEMPT_USED"),
+    ("kiro_crew.dashboard.session_control_parts.session_create_fabric", "_EDGE_LANDED"),
     ("kiro_crew.mcp_gateway.backend_record", "_TARGET"),
     ("kiro_crew.mcp_gateway.folder_scope", "_FOLDERS"),
     ("kiro_crew.mcp_gateway.http_front", "_GRANTS"),

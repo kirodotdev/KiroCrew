@@ -8,6 +8,7 @@ waits for, lives in ``session_create_fabric``; with the switch on it applies.
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from unittest.mock import MagicMock
 
@@ -147,3 +148,67 @@ def test_off_a_cancel_during_a_forks_birth_save_cancels_it(tmp_path, monkeypatch
 
     asyncio.run(_run())
     assert finished == []
+
+
+def _withdrawn_logs(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "withdrawn" in r.getMessage()]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+@pytest.mark.parametrize("kept", [False, True], ids=["retracted", "slot_kept"])
+def test_on_a_failed_birth_logs_the_child_only_when_it_is_retracted(
+    tmp_path, monkeypatch, caplog, kept
+):
+    """The base 1118ae7d471's log: the slot key, and only for a slot really retracted."""
+    state = _make_state(tmp_path)
+    caller = _caller(state)
+    _agent_resolves(monkeypatch, "default")
+    before = set(state._slots)
+    real = state.conversation_log.update_metadata
+
+    def _boom(session_key, metadata):
+        if metadata.get("created_by") != caller.key:
+            return real(session_key, metadata)
+        if kept:  # a message landed meanwhile: the slot stays
+            (child,) = set(state._slots) - before
+            state._slots[child].messages.append({"role": "user", "content": "hi"})
+        raise OSError("disk full")
+
+    monkeypatch.setattr(state.conversation_log, "update_metadata", _boom)
+    keys: list[str] = []
+    real_record = sc._record_spawn
+
+    async def _edge(caller_key, child):
+        keys.append(child.key)
+        return await real_record(caller_key, child)
+
+    from kiro_crew.dashboard.session_control_parts import session_create_fabric
+
+    monkeypatch.setattr(session_create_fabric, "_record_spawn", _edge)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.session_control"):
+        with pytest.raises(OSError):
+            asyncio.run(sc.create_session(state, caller_session_key=_key(caller)))
+    want = [] if kept else [f"create_session: {keys[0]} withdrawn after its edge"]
+    assert _withdrawn_logs(caplog) == want
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_on_a_failed_fork_birth_logs_no_withdrawal(tmp_path, monkeypatch, caplog):
+    """The base's fork wrote no such log; the withdrawal is ``_withdraw_fork_child``'s."""
+    state = _make_state(tmp_path)
+    caller = _caller(state)
+    _agent_resolves(monkeypatch, "default")
+    caller.messages.extend(
+        [{"role": "user", "content": "m0"}, {"role": "assistant", "content": "m1"}]
+    )
+
+    async def _save(state_, slot, *a, **kw):
+        if slot is not caller and getattr(slot, "_lineage_minted", False):
+            raise OSError("disk full")
+        return True
+
+    monkeypatch.setattr(chat_fork, "save_slot_off_loop", _save)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.session_control"):
+        with pytest.raises(Exception):
+            asyncio.run(sc.fork_session(state, caller_session_key=_key(caller), source=caller.key))
+    assert _withdrawn_logs(caplog) == []

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -34,22 +35,19 @@ from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 # The original module's logger name, which log filters and caplog assertions key on.
 logger = logging.getLogger("kiro_crew.dashboard.session_control")
 
+# The children whose creating edge landed (:func:`checked_edge`), for :func:`withdrawn`.
+_EDGE_LANDED: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
 
 async def birth_and_edge(
     birth: Callable[[], Awaitable[Any]], edge: Callable[[], Awaitable[Any]]
 ) -> Any:
     """Await *edge*, then *birth*, as one unit: a cancel waits for both. Returns *edge*'s
-    answer. A *birth* that raises after an edge that landed is logged, since no record
-    withdraws the edge (a creator's workers panel keeps a ``starting`` row for it)."""
+    answer."""
 
     async def _both() -> Any:
         landed = await edge()
-        try:
-            await birth()
-        except BaseException:
-            if landed:
-                logger.warning("session_control: a child was withdrawn after its edge landed")
-            raise
+        await birth()
         return landed
 
     return await run_to_completion(_both())
@@ -226,7 +224,17 @@ async def checked_edge(check: Callable[[], None], caller_key: str, child: Any) -
     from kiro_crew.dashboard.ready_worker import edge_waits_for_take
 
     await drained_to_thread(check)
-    return not edge_waits_for_take() and await record_spawn(caller_key, child)
+    landed = not edge_waits_for_take() and await record_spawn(caller_key, child)
+    if landed:
+        _EDGE_LANDED.add(child)
+    return landed
+
+
+def withdrawn(child: Any) -> None:
+    """A create retracted *child* after its creating edge landed: logged, since no record
+    withdraws the edge (a creator's workers panel keeps a ``starting`` row for it)."""
+    if child in _EDGE_LANDED:
+        logger.warning("create_session: %s withdrawn after its edge", child.key)
 
 
 async def fork_edge(landed: list[bool], caller_key: str, child: Any) -> bool:

@@ -1627,6 +1627,12 @@ async def create_session(
                     and state._slots.get(slot.key) is slot
                 ):
                     state._slots.pop(slot.key, None)
+                    if runtime_fabric_on():  # no record withdraws an edge that landed
+                        from kiro_crew.dashboard.session_control_parts import (
+                            session_create_fabric as fab,
+                        )
+
+                        fab.withdrawn(slot)
                 if birth_persisted and pct_override is not None:
                     _seed_live_pct()
                 state.push_slots_update()
