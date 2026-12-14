@@ -16,7 +16,6 @@ import hashlib
 import importlib
 import logging
 import sys
-import tempfile
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -70,7 +69,7 @@ def tripwire(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(sys.platform == "win32", reason="a unix socket")
-async def test_off_a_unix_socket_caller_is_unknown(monkeypatch):
+async def test_off_a_unix_socket_caller_is_unknown(monkeypatch, short_sock_dir):
     """Main's rule: a request over the unix socket names no person, token or not."""
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from aiohttp import ClientSession, UnixConnector, web
@@ -93,16 +92,15 @@ async def test_off_a_unix_socket_caller_is_unknown(monkeypatch):
     app.router.add_get("/", handler)
     runner = web.AppRunner(app)
     await runner.setup()
-    # A short /tmp folder: an AF_UNIX path is capped near 104 bytes, which tmp_path can pass.
-    with tempfile.TemporaryDirectory(prefix="rfoff", dir="/tmp") as folder:
-        path = str(Path(folder) / "s.sock")
-        try:
-            await web.UnixSite(runner, path).start()
-            async with ClientSession(connector=UnixConnector(path=path)) as client:
-                async with client.get("http://localhost/") as resp:
-                    assert resp.status == 200
-        finally:
-            await runner.cleanup()
+    # ``short_sock_dir``: an AF_UNIX path is capped near 104 bytes, which tmp_path can pass.
+    path = str(short_sock_dir / "s.sock")
+    try:
+        await web.UnixSite(runner, path).start()
+        async with ClientSession(connector=UnixConnector(path=path)) as client:
+            async with client.get("http://localhost/") as resp:
+                assert resp.status == 200
+    finally:
+        await runner.cleanup()
     assert seen == [("unknown", True)]
 
 
