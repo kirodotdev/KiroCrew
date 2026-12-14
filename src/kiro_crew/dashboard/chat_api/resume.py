@@ -557,11 +557,9 @@ async def api_chat_slot_resume(request: web.Request) -> web.Response:
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
     if runtime_fabric_on():
-        # Its creator reopening it, by the auth middleware's actor, shares its process again.
-        from kiro_crew.shared_crew.attribution import restamp_live_creator  # noqa: PLC0415
-        from kiro_crew.shared_crew.identity import actor_of  # noqa: PLC0415
+        from kiro_crew.dashboard.chat_resume_fabric import restamp  # noqa: PLC0415
 
-        restamp_live_creator(outcome.slot, actor_of(request))
+        restamp(outcome.slot, request)
     if outcome.already_live:
         return web.json_response(await _live_slot_resume_payload(state, outcome.slot))
     slot, total = outcome.slot, outcome.total
@@ -1157,17 +1155,9 @@ async def _resume_slot_from_history_noted(
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
     if runtime_fabric_on():
-        # The same hop also drops a grant no open item of this chat holds.
-        from kiro_crew.dashboard.handlers.work_grant_mcp import drop_closed_grant  # noqa
+        from kiro_crew.dashboard.chat_resume_fabric import restore_hop  # noqa: PLC0415
 
-        restore_cfg, effort_marker, keeps_mode, _dropped = await asyncio.to_thread(
-            lambda: (
-                _load_restore_cfg(),
-                _has_validated_effort_marker(_prefetched_effort),
-                resume_keeps_mode(meta.get("mode")),
-                drop_closed_grant(name, history_key),
-            )
-        )
+        restore_cfg, effort_marker, keeps_mode = await restore_hop(meta, name, history_key)
     else:
         restore_cfg, effort_marker, keeps_mode = await asyncio.to_thread(
             lambda: (
