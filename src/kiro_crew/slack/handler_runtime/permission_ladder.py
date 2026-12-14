@@ -199,6 +199,9 @@ async def _answer_permission_request(
     _agent = turn._agent
     answer = turn.answer
     task = turn.task
+    # YOLO is the owner's grant: it never covers a listed shared user's calls.
+    _shared = is_shared_listed(turn.user_id)
+    _yolo_now = is_yolo_mode() and not _shared
     from kiro_crew import mate_held_rules, person_ask
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
@@ -208,7 +211,7 @@ async def _answer_permission_request(
         await asyncio.to_thread(
             mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
         )
-    ) + await person_ask.held_phrases(event, soft_confirm=not is_yolo_mode())
+    ) + await person_ask.held_phrases(event, soft_confirm=not _yolo_now)
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
@@ -382,8 +385,7 @@ async def _answer_permission_request(
     # Session Trust is the owner's grant: a shared user's turn still asks, unless
     # that sender holds a grant of their own on this session and the call is the
     # turn's own, not a helper agent's.
-    _yolo_now = is_yolo_mode()
-    if is_shared_listed(turn.user_id):
+    if _shared:
         from kiro_crew.slack import thread_trust
 
         _session_trusted = thread_trust.holds_grant(
@@ -391,6 +393,8 @@ async def _answer_permission_request(
         ) and thread_trust.sender_trusted(turn.sessions, session_key, turn.user_id, event)
     else:
         _session_trusted = is_session_trusted(session_key)
+    # Read again: the gates above awaited, and a timed YOLO may have ended meanwhile.
+    _yolo_now = is_yolo_mode() and not _shared
     if not _held and (_yolo_now or _session_trusted):
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:

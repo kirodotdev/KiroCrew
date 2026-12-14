@@ -127,6 +127,7 @@ async def _answer(
         _agent=f"{agent}-record",
         spec_agent=agent,
         answer=SimpleNamespace(accumulated=""),
+        user_id="UOWNER0001",
         task=MagicMock(),
     )
     event = LLMEvent(

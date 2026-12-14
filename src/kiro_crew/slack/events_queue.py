@@ -36,6 +36,7 @@ from kiro_crew.slack.handler import (
     APPROVAL_AUTO,
     APPROVAL_INTERACTIVE,
     handle_message,
+    is_shared_listed,
     is_yolo_mode,
     slack_cfg,
 )
@@ -633,20 +634,21 @@ async def _drain_slack_queue(orch: GatewayOrchestrator, session_key: str) -> Non
     task.add_done_callback(_after)
 
 
-def _resolve_approval_mode(orch: "GatewayOrchestrator") -> str:
+def _resolve_approval_mode(orch: "GatewayOrchestrator", sender_id: str = "") -> str:
     """Slack dispatch approval mode: CLI --approval flag wins, else config.
 
     Normalized to handle_message's auto/interactive contract; reads/yolo are
     gated separately (gateway approval-event path, global YOLO/trust).
     A native turn started by a click or modal uses ``_configured_approval_mode``
-    instead, which leaves the YOLO fold below out.
+    instead, which leaves the YOLO fold below out. YOLO is the owner's grant, so it
+    is not folded in for a listed shared user (*sender_id*); the configured mode is.
     """
     # Runtime YOLO (owner-toggled via the `yolo` slash command, TTL-capped safety_override)
     # auto-approves all tools. The native loop checks is_yolo_mode() inline; the
     # transport TurnDriver only sees this resolved mode, so fold YOLO in here at
     # the single per-message chokepoint (evaluated fresh each message) — both
     # paths then honor the runtime toggle consistently.
-    if is_yolo_mode():
+    if is_yolo_mode() and not is_shared_listed(sender_id):
         return APPROVAL_AUTO
     return _configured_approval_mode(orch)
 
@@ -759,7 +761,7 @@ async def _dispatch_queued(
                 kwargs.get("sender_id", ""),
                 context_builder=orch.ctx_builder,
                 conversation_log=orch.conv_log,
-                approval_mode=_resolve_approval_mode(orch),
+                approval_mode=_resolve_approval_mode(orch, kwargs.get("sender_id", "")),
                 agent_override=kwargs.get("agent_override"),
                 subagent_manager=orch.subagent_mgr,
                 task_runner=orch.task_runner,
@@ -796,7 +798,7 @@ async def _dispatch_queued(
             msg_ts,
             kwargs.get("sender_id", ""),
             team_id=kwargs.get("team_id", ""),
-            approval_mode=_resolve_approval_mode(orch),
+            approval_mode=_resolve_approval_mode(orch, kwargs.get("sender_id", "")),
             context_builder=orch.ctx_builder,
             cron_service=orch.cron_svc,
             conversation_log=orch.conv_log,

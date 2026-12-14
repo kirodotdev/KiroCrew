@@ -1202,7 +1202,7 @@ def test_a_dispatch_keeps_the_client_its_drain_read(monkeypatch) -> None:
     )
     monkeypatch.setattr(slack_events, "handle_message", _handle)
     monkeypatch.setattr(slack_events, "slack_cfg", lambda orch: cfg)
-    monkeypatch.setattr(slack_events, "_resolve_approval_mode", lambda orch: "auto")
+    monkeypatch.setattr(slack_events, "_resolve_approval_mode", lambda orch, sender_id="": "auto")
     orch = MagicMock()
     client = MagicMock()
 

@@ -9,6 +9,7 @@ user's turn.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -397,7 +398,7 @@ def test_the_owner_never_reads_as_a_trusted_sender():
 
 
 async def _native_call(
-    monkeypatch, sender: str, sessions: Sessions, **marks
+    monkeypatch, sender: str, sessions: Sessions, *, yolo: bool | Callable[[], bool] = False, **marks
 ) -> tuple[MagicMock, AsyncMock]:
     """One permission request of *sender*'s native turn on ``KEY``."""
     import test_slack_ladder_held_bot_limit as ladder
@@ -415,7 +416,7 @@ async def _native_call(
     turn.user_id = sender
     turn.sessions = sessions
     assert turn.session_key == KEY
-    monkeypatch.setattr(handler, "is_yolo_mode", lambda: False)
+    monkeypatch.setattr(handler, "is_yolo_mode", yolo if callable(yolo) else (lambda: yolo))
     monkeypatch.setattr(handler, "_should_auto_approve_spawn", lambda cb, ev: False)
     await handler._answer_permission_request(turn, client, _call(**marks))
     return client, prompt
@@ -468,6 +469,87 @@ async def test_native_ladder_asks_a_shared_user_under_the_owners_session_grant(m
 
 
 @pytest.mark.asyncio
+async def test_native_ladder_yolo_and_shared_user(monkeypatch):
+    """The owner's YOLO grant covers the owner's calls, never a shared user's."""
+    client, prompt = await _native_call(monkeypatch, OWNER, Sessions(), yolo=True)
+    client.approve_tool.assert_awaited_once_with("r1")
+    prompt.assert_not_awaited()
+    client, prompt = await _native_call(monkeypatch, FRIEND, Sessions(), yolo=True)
+    client.approve_tool.assert_not_awaited()
+    prompt.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sender, soft_confirm", [(OWNER, False), (FRIEND, True)])
+async def test_native_ladder_yolo_keeps_the_soft_confirm_hold_for_a_shared_user(
+    monkeypatch, sender, soft_confirm
+):
+    from kiro_crew import person_ask
+
+    seen: list[bool] = []
+
+    async def _held(event, *, soft_confirm):
+        seen.append(soft_confirm)
+        return []
+
+    monkeypatch.setattr(person_ask, "held_phrases", _held)
+    await _native_call(monkeypatch, sender, Sessions(), yolo=True)
+    assert seen == [soft_confirm]
+
+
+@pytest.mark.asyncio
+async def test_native_ladder_asks_when_yolo_ends_during_the_awaited_gates(monkeypatch):
+    reads = iter([True, False])
+    client, prompt = await _native_call(monkeypatch, OWNER, Sessions(), yolo=lambda: next(reads))
+    client.approve_tool.assert_not_awaited()
+    prompt.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_native_ladder_yolo_keeps_a_shared_users_own_grant(monkeypatch):
+    sessions = Sessions()
+    _grant(sessions)
+    client, _ = await _native_call(monkeypatch, FRIEND, sessions, yolo=True)
+    client.approve_tool.assert_awaited_once_with("r1")
+
+
+@pytest.mark.parametrize("approval", ["auto", "interactive"])
+def test_yolo_grant_approves_shared_user(monkeypatch, approval):
+    """Transport path: YOLO is folded into auto for the owner, not a shared user."""
+    from kiro_crew.slack import events as slack_events
+    from kiro_crew.slack import events_queue
+
+    monkeypatch.setattr(slack_events, "is_yolo_mode", lambda: True)
+    orch = MagicMock()
+    orch._approval_mode = approval
+    assert events_queue._resolve_approval_mode(orch, OWNER) == "auto"
+    assert events_queue._resolve_approval_mode(orch) == "auto"
+    # A shared user gets the configured mode (auto stays auto, by design).
+    assert events_queue._resolve_approval_mode(orch, FRIEND) == approval
+
+
+def test_every_slack_dispatch_names_the_sender_when_it_resolves_the_mode():
+    """A call that leaves the sender out would fold the owner's YOLO into a shared user's turn."""
+    import ast
+    import pathlib
+
+    from kiro_crew.slack import events, events_queue
+
+    for mod in (events, events_queue):
+        calls = 0
+        tree = ast.parse(pathlib.Path(mod.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "_resolve_approval_mode"
+            ):
+                calls += 1
+                assert len(node.args) == 2, f"{mod.__name__}:{node.lineno}"
+        assert calls > 0, mod.__name__
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("ended_by", ["removed", "session"])
 async def test_native_ladder_asks_a_grantee_whose_grant_ended(monkeypatch, ended_by):
     sessions = Sessions()
@@ -507,6 +589,7 @@ def _transport_predicate(monkeypatch, sender: str, sessions: Sessions):
     class _Recorder:
         def __init__(self, *_a, **kw) -> None:
             session, sender_rung = kw["auto_approve_session"], kw["auto_approve_sender"]
+            _transport_predicate.driver_kwargs = kw
             captured.append(
                 (
                     lambda event=None: session() or sender_rung(event or _call()),
@@ -555,6 +638,18 @@ def test_transport_driver_runs_only_the_grantees_own_turn(monkeypatch, sender, r
     session_trust.drop_trusted_senders(key)
     session_trust.add_trusted_session(key)
     assert predicate() is (sender == OWNER)
+
+
+@pytest.mark.parametrize("sender, soft_confirm", [(OWNER, False), (FRIEND, True)])
+def test_transport_driver_keeps_the_soft_confirm_hold_for_a_shared_user_under_yolo(
+    monkeypatch, sender, soft_confirm
+):
+    from kiro_crew.slack import transport_dispatch
+
+    monkeypatch.setattr(transport_dispatch, "is_yolo_mode", lambda: True)
+    _transport_predicate(monkeypatch, sender, Sessions())
+    yolo_for_this_sender = _transport_predicate.driver_kwargs["soft_confirm_yolo"]
+    assert (not yolo_for_this_sender()) is soft_confirm
 
 
 @pytest.mark.parametrize("marks", _NOT_THE_TURNS_OWN, ids=_NOT_OWN_IDS)

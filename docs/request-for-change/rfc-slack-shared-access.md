@@ -98,9 +98,10 @@ owner's:
 | Every other button | Settings, sessions, resume, links and the allowlist |
 
 **Approval mode (owner decision).** A shared user's turn runs under the owner's
-approval mode. `agent.approval_mode` (default `auto`) and an active owner
-`!yolo` cover a shared user's turns, so under either their tool calls run
-without a prompt. The deny rules, sensitive-path checks and governance ceiling
+approval mode. `agent.approval_mode` (default `auto`) covers a shared user's
+turns, so under `auto` their tool calls run without a prompt. An active owner
+`!yolo` is the owner's grant and does not cover them (amended 2026-12-14, as
+for Telegram, Teams and Webex). The deny rules, sensitive-path checks and governance ceiling
 run first and are not overridable. The owner's session Trust does not cover a
 shared user; their own `!trust` covers only their own turns in that thread. A
 shared user cannot turn `!yolo` on or off or change the mode.

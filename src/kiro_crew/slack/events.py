@@ -1704,7 +1704,7 @@ async def _route_message(
                 # configured mode + operator YOLO/SafetyOverride TTL, rather
                 # than an unconditional auto-approve. Deny-by-default unless
                 # auto-approve is explicitly active.
-                approval_mode=_resolve_approval_mode(orch),
+                approval_mode=_resolve_approval_mode(orch, sender_id),
                 # Per-channel agent override (slack.channels.<id>.agent), same
                 # as native handle_message's channel_agent, so a channel-pinned
                 # agent is honored on the transport path too.
@@ -1796,7 +1796,7 @@ async def _route_message(
                 msg_ts,
                 sender_id,
                 team_id=team_id,
-                approval_mode=_resolve_approval_mode(orch),
+                approval_mode=_resolve_approval_mode(orch, sender_id),
                 context_builder=orch.ctx_builder,
                 cron_service=orch.cron_svc,
                 conversation_log=orch.conv_log,
