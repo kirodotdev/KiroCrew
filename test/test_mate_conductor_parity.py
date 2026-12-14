@@ -448,6 +448,12 @@ def test_a_mapped_crewmate_conductor_loads_only_its_mapped_skills(
 
 
 @pytest.fixture
+def _fabric_off_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The switch off before a spec is written: requested ahead of the spec fixture."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
+@pytest.fixture
 def specs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
     return _install(tmp_path, monkeypatch)
 
@@ -483,6 +489,7 @@ def test_conductor_mode_runs_the_charter_this_file_compares() -> None:
     )
 
 
+@pytest.mark.usefixtures("_fabric_off_first")
 def test_every_shared_rule_renders_on_both_installed_conductors(specs) -> None:
     """Each shared rule is in the prompt the root's spec file carries AND in the text
     the crewmate's chat is given, so neither side can lose one alone."""

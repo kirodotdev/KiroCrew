@@ -59,6 +59,12 @@ _DISPATCH_SERVERS = {
 
 
 @pytest.fixture
+def _fabric_off_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The switch off before a spec is written: requested ahead of the spec fixture."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+
+@pytest.fixture
 def installed(tmp_path, monkeypatch) -> dict:
     """The spec this installer actually writes, read back off disk."""
     monkeypatch.setattr(agent, "kiro_agents_dir_path", lambda: tmp_path)
@@ -86,6 +92,7 @@ def _reachable(spec: dict, server: str, tool: str) -> bool:
 class TestTheInstallerWritesADefaultAgent:
     """Mirrors what ``_install_research_agent`` is held to, on the same three fields."""
 
+    @pytest.mark.usefixtures("_fabric_off_first")
     def test_the_file_carries_this_agent_name_and_charter(self, installed):
         assert installed["name"] == "kirocrew-team-lead"
         assert installed["prompt"] == _INSTALLED_PROMPT
@@ -281,6 +288,7 @@ class TestTheLeadCanDispatch:
         assert "kirocrew-panel" not in installed["mcpServers"]
         assert not any("kirocrew-panel" in t for t in installed["tools"])
 
+    @pytest.mark.usefixtures("_fabric_off_first")
     def test_the_charter_points_at_both_skills_and_stays_short(self, installed):
         prompt = installed["prompt"]
         assert "`team-lead` skill" in prompt
