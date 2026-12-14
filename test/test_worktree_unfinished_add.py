@@ -2,7 +2,7 @@
 
 A SIGKILL between git's ``initializing`` lock and its lifting leaves the lock, the claimed branch,
 a half tree and ``index.lock`` (read by nothing here), no receipt: the route answers 409
-``worktree_unfinished`` for it and nothing is removed. Real git throughout."""
+``worktree_unfinished``, a Slack bind settles on it, nothing is removed. Real git throughout."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ from kiro_crew.slack.code_channels.workspace import git_ops
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 BRANCH, ORIGIN = "feat/x", "refs/remotes/origin/HEAD"
+CHANNEL_BRANCH = "slack/fix-the-widget-c0ffee12"
+TEAM, CHANNEL = "T0TEAM", "C0CHANNEL"
 FILES = ("a.txt", "b.txt", "c.txt")
 
 
@@ -250,3 +252,72 @@ def test_an_unfinished_tree_another_branch_holds_is_someone_elses(root):
     taken = {"error": f"Directory already exists: {dest}"}
     assert wt._create_worktree_sync(root, BRANCH) == (taken, 409)
     assert _state(root, dest, "fix/x") == before
+
+
+def test_a_bind_over_an_add_killed_partway_is_refused_and_never_adopted(root):
+    dest = _killed_add(root, CHANNEL_BRANCH)
+    before = _state(root, dest, CHANNEL_BRANCH)
+    made = git_ops.create_or_adopt_worktree(root, CHANNEL_BRANCH)
+    assert isinstance(made, git_ops.WorktreeRefused)
+    assert made == _unfinished(root, dest, CHANNEL_BRANCH)["error"][:300]
+    assert _state(root, dest, CHANNEL_BRANCH) == before
+
+
+@pytest.mark.parametrize(("reason", "found"), [(wt._GIT_ADD_LOCK_REASON, False), ("kept", True)])
+def test_the_channel_tree_lookup_passes_over_only_gits_add_lock(root, reason, found):
+    dest = _killed_add(root, CHANNEL_BRANCH, reason)
+    expected = wt._norm_path(dest) if found else None
+    assert git_ops._registered_path_for(root, CHANNEL_BRANCH) == expected
+
+
+def test_a_finished_channel_tree_with_uncommitted_work_is_still_adopted(root):
+    dest = _claimed_tree(root, CHANNEL_BRANCH, checkout=True)
+    Path(dest, FILES[0]).write_bytes(b"a session's edit\n")
+    made = git_ops.create_or_adopt_worktree(root, CHANNEL_BRANCH)
+    assert isinstance(made, git_ops.CreatedWorktree)
+    assert (wt._norm_path(made.path), made.adopted) == (wt._norm_path(dest), True)
+
+
+def test_a_confirmed_channel_tree_an_add_killed_partway_left_is_refused(root):
+    """The confirmation reads only the registration; the adoption gives the route's refusal."""
+    branch = git_ops.channel_branch("Fix the widget", TEAM, CHANNEL)
+    dest = _killed_add(root, branch)
+    assert git_ops.is_channel_worktree(root, dest, branch, TEAM, CHANNEL)
+    before = _state(root, dest, branch)
+    made = git_ops.adopt_confirmed_worktree(root, dest, branch)
+    assert isinstance(made, git_ops.WorktreeRefused)
+    assert made == _unfinished(root, dest, branch)["error"][:300]
+    assert _state(root, dest, branch) == before
+
+
+def test_a_confirmed_channel_tree_whose_lock_cannot_be_read_is_not_adopted(root, monkeypatch):
+    """Without git's listing nothing shows the add: git's failure is a plain, retried reason."""
+    branch = git_ops.channel_branch("Fix the widget", TEAM, CHANNEL)
+    dest = _killed_add(root, branch)
+    assert git_ops.is_channel_worktree(root, dest, branch, TEAM, CHANNEL)
+    monkeypatch.setattr(wt, "_worktree_records", lambda _root: wt._WORKTREE_LIST_FAILED)
+    made = git_ops.adopt_confirmed_worktree(root, dest, branch)
+    assert (made, type(made)) == (wt._WORKTREE_LIST_FAILED, str)
+
+
+def test_the_channel_tree_lookup_passes_over_a_tree_whose_lock_cannot_be_read(root, monkeypatch):
+    _killed_add(root, CHANNEL_BRANCH, "kept")
+    listed, reads = wt._worktree_records, []
+
+    def listing(top):  # the lookup's listing, then the lock's, which fails
+        reads.append(top)
+        return listed(top) if len(reads) == 1 else wt._WORKTREE_LIST_FAILED
+
+    monkeypatch.setattr(wt, "_worktree_records", listing)
+    assert git_ops._registered_path_for(root, CHANNEL_BRANCH) is None
+    assert len(reads) == 2
+
+
+@pytest.mark.parametrize("reason", ["kept", wt._WORKTREE_LIST_FAILED], ids=["kept", "failure-text"])
+def test_a_finished_confirmed_channel_tree_someone_locked_is_still_adopted(root, reason):
+    branch = git_ops.channel_branch("Fix the widget", TEAM, CHANNEL)
+    dest = _claimed_tree(root, branch, checkout=True)
+    _git(root, "worktree", "lock", "--reason", reason, dest)
+    made = git_ops.adopt_confirmed_worktree(root, dest, branch)
+    assert isinstance(made, git_ops.CreatedWorktree)
+    assert (made.path, made.adopted) == (dest, True)

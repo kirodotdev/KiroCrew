@@ -773,12 +773,12 @@ def _c_locale_env() -> dict[str, str]:
     return {**os.environ, "LC_ALL": "C", "LANGUAGE": "C"}
 
 
-def _lock_reason(root: str, dest: str) -> str | None:
+def _lock_reason(root: str, dest: str, unread: str | None = None) -> str | None:
     """The lock reason git records for the worktree at ``dest``, "" when locked
-    without one, None when it is not locked, not listed, or the listing failed."""
+    without one, None when it is not locked or not listed, ``unread`` when the listing failed."""
     records = _worktree_records(root)
     if isinstance(records, str):
-        return None
+        return unread
     for record in records:
         if _norm_path(record[0][len("worktree ") :]) != _norm_path(dest):
             continue
