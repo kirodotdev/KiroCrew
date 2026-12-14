@@ -1225,7 +1225,7 @@ def test_no_off_branch_in_src_assigns_drops_or_replaces_the_fields() -> None:
         ("_durable_vouch.py", "_off_form", "filter"): "a compare of the raw file; stores nothing",
         ("_durable_vouch.py", "_off_form", "names"): "the same compare",
         ("execution_context.py", "_compared", "names"): "equality skips them off; stores nothing",
-        ("execution_context.py", "_oversized_retained_field", "names"): "a size check; reads only",
+        ("execution_context_fabric.py", "oversized_servers", "names"): "a size check, on only",
         ("execution_context.py", "execution_from_record", "keyword"): "decodes as stored",
         ("execution_context.py", "to_record", "subscript"): "omits only an empty field",
         ("execution_context.py", "derive_execution", "keyword"): "copies the parent as found",
