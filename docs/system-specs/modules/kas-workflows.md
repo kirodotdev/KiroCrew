@@ -624,6 +624,10 @@ The restart census counts each `running` run a live process here drives as one
 `workflow` holder, as it counts a running Crew engine run; a run paused on a person
 is not counted, since a restart stops no step of it and the boot pass reconnects it
 ([slack-gateway.md](slack-gateway.md)).
+The census holds the regular automatic update and the in-app restart; the overnight
+update restart waits for no work, a running run included (decision
+[2026-12-13](../../decisions/2026-12-13-the-overnight-restart-waits-for-nothing-and-resumes-every-chat.md)),
+so it cuts the running step and the boot pass reconnects the run after KAS's owner window.
 
 - `reattach(slot, runtime, session_id)` loads each of the chat's undriven runs on the
   chat's live process. A run KAS reconciled to paused with
