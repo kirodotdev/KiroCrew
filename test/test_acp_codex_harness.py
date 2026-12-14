@@ -1552,8 +1552,11 @@ class TestTheRuntimeArmsCodexPermissionRouting:
         )
 
     @pytest.mark.asyncio
-    async def test_external_sandbox_is_written_when_the_adapter_offers_it(self):
+    async def test_external_sandbox_is_written_when_offered_and_turned_on(self, monkeypatch):
         """read-only nests Codex's own sandbox inside Crew's, which cannot start."""
+        from kiro_crew.agent_sdk import backends_routing
+
+        monkeypatch.setattr(backends_routing, "codex_external_sandbox_enabled", lambda: True)
         response = _codex_session_new_response()
         response["configOptions"][0]["options"].append({"value": "external-sandbox"})
         rt = _codex_runtime()
@@ -1565,6 +1568,24 @@ class TestTheRuntimeArmsCodexPermissionRouting:
 
         writes = plane.params_for(METHOD_SET_CONFIG_OPTION)
         assert [(w["configId"], w["value"]) for w in writes] == [("mode", "external-sandbox")]
+
+    @pytest.mark.asyncio
+    async def test_an_offer_alone_keeps_read_only_while_the_setting_is_off(self, monkeypatch):
+        """agent.codex_external_sandbox defaults off, so an offer alone changes nothing."""
+        from kiro_crew.agent_sdk import backends_routing
+
+        monkeypatch.setattr(backends_routing, "codex_external_sandbox_enabled", lambda: False)
+        response = _codex_session_new_response()
+        response["configOptions"][0]["options"].append({"value": "external-sandbox"})
+        rt = _codex_runtime()
+        plane = _ControlPlane(response)
+
+        with ExitStack() as stack:
+            plane.install(rt, stack)
+            await rt.create_session(cwd="/w", agent="kirocrew")
+
+        writes = plane.params_for(METHOD_SET_CONFIG_OPTION)
+        assert [(w["configId"], w["value"]) for w in writes] == [("mode", "read-only")]
 
     @pytest.mark.asyncio
     async def test_a_rejected_write_terminates_the_session_and_refuses(self):

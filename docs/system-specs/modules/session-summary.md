@@ -3,7 +3,9 @@
 ## Overview
 
 The session summary is an intent-level description of a chat session, generated
-after a turn completes and rendered in the chat right panel. Its purpose is
+after a turn completes and rendered in the chat right panel; a chat the person
+returns to on a current summary also shows its newest live intent as one row at
+the end of the transcript ([the "Where you left off" row](#the-where-you-left-off-row)). Its purpose is
 narrow: make **re-entering** a session cheap. A person who kicked off work, got
 pulled away, and came back needs three things — why they asked for this, what
 happened, and what to do next — without re-reading the transcript.
@@ -27,13 +29,25 @@ to pay for, so the whole subsystem is inert until `session_summary.enabled`.
 
 Summaries live in `~/.kiro/crew/sessions/.intents/<safe_key>.json`, keyed by the
 session's **transcript** key, with the payload shape below plus the `sig` and
-`gen` fields that together identify the transcript it describes.
+`gen` fields that together identify the content it describes, and the
+`transcript_created_at` field that names the transcript it was cut from.
 
 ```json
 {"sig": 1760000000.5, "gen": 3, "generated_at": 1760000123.1, "user_turns": 7,
  "last_activity": "2026-08-10T10:00:00+00:00",
+ "transcript_created_at": "2026-08-10T09:00:00+00:00",
  "intents": [ … ], "constraints": [ … ]}
 ```
+
+`transcript_created_at` is the transcript's metadata `created_at` at the write
+(`thread_transcript_identity`). Session Storage's reclaim leaves this sidecar in
+place and a key can be used again (a Bot's DM chat is `dashboard:member-<slug>`),
+so a payload whose recorded identity differs from the current transcript's reads
+as no summary, never as a stale one; so does one that carries the field (`null`
+included) when no transcript is on disk (a chat opened again and not saved yet).
+A missing identity on either side compares as `""`, so a `null` payload is not
+served to a recreated chat after its first save either. A sidecar without the
+field keeps the `sig` + `gen` contract alone.
 
 Three properties of this arrangement are load-bearing:
 
@@ -46,9 +60,12 @@ mtime for the same reason — see `history.md`. `test_session_summary_storage.py
 pins that writing and reading a summary leaves the transcript's bytes and mtime
 untouched.
 
-**Identity is `sig` + `gen`, and freshness requires BOTH to match.** `sig` is the
-session file's mtime: any real append advances it, so it catches the ordinary
-case for one `stat`, with no content comparison. `gen` is
+**Identity is `sig` + `gen`, plus `transcript_created_at` for the intent
+sidecar, and freshness requires `sig` and `gen` to match.** A payload with
+another `transcript_created_at` is not stale but absent: a recreated chat
+restarts at generation 0 and can share the mtime tick. `sig` is the session
+file's mtime: any real append advances it, so it catches the ordinary case for
+one `stat`, with no content comparison. `gen` is
 `rotation_generation` — the transcript's content-identity counter.
 
 The second half is not redundant, because the first half has a blind spot the
@@ -83,7 +100,7 @@ generation-compare bookkeeping that makes the clear safe lives in one place.
 
 **It is a different file from the one-line summary.** `.summaries/<key>.json`
 holds the on-demand one-line description shown in the sessions list, written by
-`set_cached_summary`, which overwrites the whole file. It carries the same
+`set_cached_summary`, which overwrites the whole file. It carries only the
 `sig` + `gen` identity and is validated the same way — the blind spot above is
 a property of the transcript, not of either consumer. The two artifacts have
 independent writers and independent triggers, so sharing a file would have them
@@ -122,10 +139,12 @@ check inside its `publication_hold` before `set_cached_summary`: a transcript
 deleted during the model call gets no sidecar and an empty summary, so the
 caller falls back to the title; a changed one gets its summary back uncached.
 
-**Both halves of the identity are snapshotted by the CALLER, before the model
-call.** The generation is captured next to `sig`, never read at write time, for
-the same reason the guard above exists: a content rewrite landing mid-generation
-preserves the mtime while advancing the generation, so reading it at write time
+**Every part of the identity is snapshotted by the CALLER, before the model
+call.** The generation, and for the intent sidecar the transcript identity (`""`
+when it has none), are captured next to `sig`, never read at write time (a chat
+recreated mid-generation never gets the old chat's summary), for the same reason
+the guard above exists: a content rewrite landing mid-generation preserves the
+mtime while advancing the generation, so reading it at write time
 would stamp the NEW content's identity onto the OLD summary and bless it as
 fresh — and with the mtime preserved, nothing downstream could ever catch it.
 `set_cached_intent_summary` refuses a payload whose generation moved, exactly as
@@ -259,7 +278,7 @@ indistinguishable from one that is broken.
 | `disabled` | The flag is off — the common case, and it costs nothing |
 | `in_flight` | A pass for this slot is already running. The marker is taken **before the first await**, so two concurrent callers cannot both reach the model call — on-demand generation made that reachable from two clients at once. A turn-end pass skipped this way is owed, not dropped: the running pass read the transcript before that turn landed, so when it ends it runs that pass as the turn would have (`slot._summary_pass_owed`, in memory only): the config is read again and every gate applies. A Generate click whose model call a turn ends inside answers after that pass |
 | `running` | A turn is in flight (`slot.running`). Consulted directly rather than inferred from the stop reason, because the marker is cleared at turn start: an empty `_last_stop_reason` means BOTH "idle session restored in a later process" and "streaming right now". **Holds under `force`** |
-| `memory_mode` | Incognito or temporary: no derived artifact from this conversation (mirrors `history.INCOGNITO_MEMORY_MODES` — the transcript is kept for the user's own History, and a summary is exactly the kind of model-produced artifact the mode withholds). Checked on the live slot AND on the on-disk line (`ConversationLog.derive_messages_chained` validates the line and reads the rows under one lock hold, failing closed on an unreadable line), because the rows come from disk and the file can be stricter than the slot that kept it in memory. The panel read applies the same two gates while holding the transcript lock across its `.intents` sidecar read, so a summary cached before a same-key restricted recreation is not served. The sidecar is retained rather than deleted: a later persistent holder may legitimately reuse it if its transcript signature still matches. |
+| `memory_mode` | Incognito or temporary: no derived artifact from this conversation (mirrors `history.INCOGNITO_MEMORY_MODES` — the transcript is kept for the user's own History, and a summary is exactly the kind of model-produced artifact the mode withholds). Checked on the live slot AND on the on-disk line (`ConversationLog.derive_messages_chained` validates the line and reads the rows under one lock hold, failing closed on an unreadable line), because the rows come from disk and the file can be stricter than the slot that kept it in memory. The panel read applies the same two gates while holding the transcript lock across its `.intents` sidecar read, so a summary cached before a same-key restricted recreation is not served. The sidecar is retained rather than deleted: a later persistent holder may legitimately reuse it if its transcript signature still matches and the transcript is the one it was cut from. |
 | `stop_reason:<r>` | The turn did not cleanly end |
 | `too_few_turns` | Below `min_user_turns` |
 | `cadence` | Fewer than `regenerate_after_turns` since the last pass |
@@ -462,7 +481,8 @@ answer one question — is the transcript I summarized still the whole session?
 
 `stale: true` means a summary exists but the transcript has moved on. The stored
 payload is still returned: an empty panel reads as "this is broken" while a stale
-one reads as "not regenerated yet", which is the truth. `read_intent_summary()` is
+one reads as "not regenerated yet", which is the truth. A payload cut from another
+transcript under the same key is not returned. `read_intent_summary()` is
 the non-strict accessor for this; `get_cached_intent_summary()` is the strict one
 the generator uses.
 
@@ -478,6 +498,70 @@ app created, never an unscoped slot; a dashboard user (explicit empty
 `request["app"]`) is unaffected. A denied read answers `404`, not `403`, so a
 foreign slot is indistinguishable from a missing one (anti-enumeration, CWE-204);
 the true reason is recorded via SEL.
+
+## The "Where you left off" row
+
+When a person returns to a chat on the main chat page, the end of its transcript
+shows the summary's newest live intent as one notice row, `Where you left off:
+<title>. <progress>`, with a **Dismiss** link after it
+(`pages/chat/WhereYouLeftOffRow.tsx`). The text is
+`pickRecap` (`types/sessionSummary.ts`), the recap the sidebar's
+needs-me card shows: the intent that is not `dropped` with the highest
+`last_touched_turn`, its title and its `progress` lines.
+
+The row is one more reader of `GET /api/chat/slots/{slot}/summary`, under the
+`['session-summary', slot]` key the panel uses. It adds no generation path, no
+model call and no transcript row, and it never sends the POST. `ChatTranscriptView`
+mounts it once per opened chat (`key={slot}`), after the history has loaded, and
+never in an embedded or popped-out chat or a split pane.
+
+While `session_summary.enabled` is off, or the shared `['kirocrewConfig']` read
+has not answered yet, the row sends no read, keeps no leave time and draws
+nothing, so a person without summaries sees no change. The side panel still
+reads the summary then, and a failure of that read draws nothing here either.
+
+An open is a return when this browser has no record of the chat leaving the
+screen, when the chat left at least 30 minutes ago (`AWAY_MS`, the away time the
+"Since you left" brief uses by default), or when the summary's `generated_at` is
+later than that leave and no later than the open. A summary written during the
+visit, which the `session_summary` event refetches, describes what the person
+has just seen. The row records the leave when the chat leaves the screen:
+a switch to another chat, a move to another page, and the page hiding, which also
+covers a browser reload or a closed tab. `ChatTranscriptView` also unmounts the
+row while the open chat reloads in place: the chat page re-fetches it when the
+person comes back from another page, and a click on the open chat does the same.
+The chat stays on screen then, so that records no leave, unless the visit has
+already moved on, which keeps the row gone after the remount. The gateway's `last_read_ts` cannot stand in for it: it is the newest
+row the person read, not when they were there, so a chat left a moment ago and
+one left a day ago look the same when no row has landed since.
+
+| The row shows only while | Why |
+|---|---|
+| `enabled` is true and an intent that is not `dropped` has text | A chat with no summary shows nothing new |
+| `stale` is false | The row says where the chat stands. A stale summary describes an earlier point, and the panel still shows it with its freshness line |
+| the read this open started has succeeded (`isFetchedAfterMount`, no error) | A summary cached before the chat opened can be stale by now, and a failed read keeps that copy |
+| the open is a return | A reopen soon after leaving repeats what the person has just seen |
+| the person has not dismissed this summary in this chat | **Dismiss** keeps the summary's `generated_at`, and only a later summary shows again |
+| the chat was not busy when it opened (no turn running, no catch-up brief being prepared), has not been busy since, and its newest row is the one it opened on | The person then reads the new part itself. Loading older rows does not count, because it leaves the newest row in place |
+
+When the read this open started fails on an open where the row would show, one
+inline error notice, `Could not load where you left off.`, takes the row's place,
+with the agent hand-off, and never shows cached recap text. The hand-off is safe
+here: the composer's draft is kept per chat, and an in-chat hand-off opens a fresh
+chat without leaving the page. A quick reopen whose read fails shows nothing, and
+so does a failed read when the copy cached before the open says summaries are off,
+the same fail-open read of the flag `SidePanel` makes. When the browser refuses to
+save a dismissal, the row stays and an inline error says so, with no hand-off: the
+browser just refused a storage write, and the composer's draft is kept in that
+same storage.
+
+The leave time and the dismissed summary live in per-chat browser keys
+(`mc-left-off-at:` and `mc-left-off-dismissed:`, `pages/chat/whereYouLeftOff.ts`).
+Each ends in the slot key, so `utils/storageGc.ts` sweeps it with the chat's other
+per-chat entries.
+
+Once the last condition fails, the row is gone for the rest of the visit, and the
+next open reads the summary again.
 
 ## Redaction
 
@@ -580,3 +664,5 @@ addition later; if one is ever added it must be registered inline in
 | `test_session_summary_generate.py` | Gating, caching, failure containment, prompt trap coverage, the UI-language slot |
 | `test_session_summary_api.py` | Status codes, error `code`, stale flag, never-generates |
 | `test_mcp_dashboard_session_summary.py` | The `session_summary` MCP reader |
+| `website/src/pages/chat/WhereYouLeftOffRow.test.tsx` | The "Where you left off" row: its text, the summaries it leaves out, which opens are a return, a reload of the open chat in place, summaries off, a failed read, Dismiss, and when it goes |
+| `website/src/pages/ChatPage.views.test.tsx` | Where `ChatTranscriptView` mounts the row (never embedded, popped out, loading or reloading in place) and when it hands the row `busy` |

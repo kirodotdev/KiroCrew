@@ -375,13 +375,14 @@ def _get_client(region: str, profile: str) -> tuple[Any, Any]:
 # ``_get_client`` runs the profile's ``credential_process`` helper with no time
 # limit, so a budgeted search runs it on its own thread and stops waiting at its
 # deadline. A search that finds a setup for its target in flight shares it: it
-# waits for that setup until its own deadline and takes the same (client,
-# grant) or a copy of the same error. A setup counts as stalled for a search
-# once it has run longer than one whole search budget: the default, the
-# budget of the search that started it, or this search's own, whichever is
-# longest. Every search for which it is stalled
-# then fails open at once, before any step that runs the helper (the consent
-# probe included), until the helper returns.
+# waits for that setup until its own deadline, or until the setup counts as
+# stalled for it if that comes first, and takes the same (client, grant) or a
+# copy of the same error. A setup counts as stalled for a search once it has
+# run longer than one whole search budget: the default, the budget of the
+# search that started it, or this search's own, whichever is longest. A search
+# waiting on it fails open at that point, and every later search for which it
+# is stalled fails open at once, before any step that runs the helper (the
+# consent probe included), until the helper returns.
 class _Setup:
     def __init__(self, stall_after: float) -> None:
         self.started = time.monotonic()
@@ -423,20 +424,25 @@ def _wait_for_setup(setup: _Setup, timeout: float) -> bool:
 def _outcome_of(
     setup: _Setup, profile: str, deadline: float, owner: bool
 ) -> dict[str, Any] | object:
-    """``setup``'s outcome, waited for until this search's own deadline.
+    """``setup``'s outcome, waited for until this search's own deadline or
+    until the setup counts as stalled for it, whichever comes first.
 
-    Raises at once when the setup is already stalled for this search. When
-    the search's own deadline comes first, the setup's ``owner`` raises (its
-    search records the error) and a search that joined it gets
-    :data:`_BUDGET_SPENT`, as a spent budget on main.
+    Raises when the setup is stalled for this search, at once or once the
+    wait reaches that point. When the search's own deadline comes first, the
+    setup's ``owner`` raises (its search records the error) and a search that
+    joined it gets :data:`_BUDGET_SPENT`, as a spent budget on main.
     """
     if setup.done.is_set():
         return setup.outcome
     now = time.monotonic()
-    if now - setup.started >= max(setup.stall_after, _budget_of(deadline)):
+    stalled_at = setup.started + max(setup.stall_after, _budget_of(deadline))
+    if now >= stalled_at:
         raise _stalled_setup(profile, "has run longer than a search budget")
-    if now < deadline and _wait_for_setup(setup, deadline - now):
+    wait_end = min(deadline, stalled_at)
+    if now < wait_end and _wait_for_setup(setup, wait_end - now):
         return setup.outcome
+    if stalled_at < deadline:
+        raise _stalled_setup(profile, "has run longer than a search budget")
     if owner:
         raise _stalled_setup(profile, "did not finish within the search budget")
     return _BUDGET_SPENT

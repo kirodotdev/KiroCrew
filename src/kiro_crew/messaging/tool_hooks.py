@@ -279,7 +279,7 @@ class ChannelTurnHooks:
             return
         title = self._titles.pop(call_id, "")
         match_names, spec_names = self._match_names(call_id, title)
-        self._named.pop(call_id, None)
+        named = self._named.pop(call_id, None)
         self._identity.pop(call_id, None)
         store = observer_store(self.turn, self.observed)
         if store is None:
@@ -302,6 +302,7 @@ class ChannelTurnHooks:
                 session_key=self.turn.session_key,
                 tool_match_names=match_names,
                 extra_hooks_tool_names=spec_names if self.observed.hooks else None,
+                extra_hooks_tool_id=named.tool_id if named is not None else None,
                 **spec_hook_kwargs(self.observed, self._acp_session_id()),
             )
         except Exception:

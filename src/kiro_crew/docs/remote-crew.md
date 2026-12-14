@@ -286,6 +286,11 @@ a Crew as a tab in its main window. A browser on the same machine as this Crew
 opens it in a new browser tab, which this Crew relays for you (see "In a browser"
 below). An LTS build keeps it off.
 
+Where a Crew opens as a tab in this window, its row in **Remote Crews** has a pin
+icon, as an SSH Crew's row does. A pinned Crew keeps its chip in the header
+whether or not its tab is open, and choosing the chip opens it or brings it to
+the front.
+
 The list is fetched with your Kiro sign-in, read from the gateway's own sign-in
 store, from the built-in Kiro control plane for your sign-in's region. While you
 are signed out, or your organization has remote access off, or your account has

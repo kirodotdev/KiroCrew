@@ -8,7 +8,8 @@ git, npm, or pip. All filesystem work happens under ``tmp_path`` with
 
 This module holds the build step: ``_run_app_build``'s command selection and execution.
 The other helpers are covered by its siblings ``test_apps_registry_coverage_gates.py``,
-``_manifests.py``, ``_provenance.py``, ``_install.py`` and ``_characterization.py``.
+``_manifests.py``, ``_provenance.py``, ``_install.py`` and ``_characterization.py``, and
+the desktop refusal for a root ``pyproject.toml`` or ``setup.py`` by ``_desktop_refusal.py``.
 """
 
 from __future__ import annotations
@@ -28,7 +29,41 @@ from apps_registry_coverage_helpers import _DATA_IS_A_FILE, _asgi_backend, _fake
 
 from conftest import requires_symlinks
 from kiro_crew.apps import backend, registry
-from kiro_crew.apps.manifest import AppManifest
+from kiro_crew.apps.manifest import REQUIREMENTS_TXT_MAX_BYTES, AppManifest
+
+
+def _unreadable_requirements(cause: str) -> str:
+    """The desktop refusal for a requirements.txt the runtime would not read, spelled out."""
+    return (
+        f"This app's requirements.txt cannot be installed, because {cause}. Kiro Crew's "
+        "desktop build installs a requirements.txt only for an app's backend or stdio MCP "
+        "server, into the app's own dependency folder, from the installed app directory. The "
+        "install-time build step cannot install it instead: that step installs into Kiro "
+        "Crew's own interpreter, which is inside the signed application bundle and cannot be "
+        f"installed into. The runtime reads a requirements.txt of at most "
+        f"{REQUIREMENTS_TXT_MAX_BYTES} bytes that is a regular file in the app directory, or a "
+        "link to one inside it."
+    )
+
+
+#: The same refusal for a file that passes the rule in the checkout and fails only in
+#: the copy the install makes of the app.
+_UNCOPIED_REQUIREMENTS = (
+    "This app's requirements.txt cannot be installed, because it does not lead to a file the "
+    "install copies into the app directory. The install leaves some names out, puts the app's "
+    "preserved data at data/ when it keeps data from an earlier install, keeps .app_secret for "
+    "itself, and keeps a link's text as written, so a link that works in the repository can "
+    "lead elsewhere once the app is installed. Kiro Crew's desktop build installs a "
+    "requirements.txt only for an app's backend or stdio MCP server, into the app's own "
+    "dependency folder, from the installed app directory. The install-time build step cannot "
+    "install it instead: that step installs into Kiro Crew's own interpreter, which is inside "
+    "the signed application bundle and cannot be installed into. The runtime reads a "
+    f"requirements.txt of at most {REQUIREMENTS_TXT_MAX_BYTES} bytes that is a regular file in "
+    "the app directory, or a link to one inside it. The install accepts a requirements.txt "
+    "link only when it leads to a file the install copies from the repository; the "
+    "backend.hooks section of docs/app-kit/manifest-reference.md gives examples of the links "
+    "it refuses."
+)
 
 
 class TestRunAppBuild:
@@ -553,10 +588,12 @@ class TestRunAppBuild:
     async def test_a_requirements_symlink_escaping_the_app_root_keeps_the_refusal(
         self, tmp_path, monkeypatch, bundled_interpreter
     ):
-        """A requirements.txt linking outside the app root keeps the refusal.
+        """A requirements.txt linking outside the app root keeps the refusal, and says why.
 
-        ``provision_app_deps`` will not read such a link, and ``install_app`` copies with
-        ``symlinks=True``, so the link in the checkout is the link in the app directory.
+        ``provision_app_deps`` will not read such a link, and the install's copy omits
+        it. The cause named is the checkout's own, the link the author wrote, not the
+        copy's missing file, and the app is one the desktop exception covers, so the
+        refusal does not send the author to those rules.
         """
         outside = tmp_path / "outside"
         outside.mkdir()
@@ -566,12 +603,16 @@ class TestRunAppBuild:
         (app_root / "server.py").write_text("", encoding="utf-8")
         (app_root / "requirements.txt").symlink_to(outside / "requirements.txt")
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
+        log: list[str] = []
         result = await registry._run_app_build(
-            app_root, "demo", [], manifest=_asgi_backend(), self_managed=False
+            app_root, "demo", log, manifest=_asgi_backend(), self_managed=False
         )
         assert result["ok"] is False
-        assert "signed application bundle" in result["error"]
+        assert result["error"] == _unreadable_requirements(
+            "it resolves outside the app directory (only in-tree links are followed)"
+        )
         assert result["code"] == registry.DESKTOP_BUILD_STEP_UNSUPPORTED
+        assert log == [f"Refusing install: {result['error']}"]
         assert spawned == []
 
     @requires_symlinks
@@ -619,7 +660,8 @@ class TestRunAppBuild:
             tmp_path, "demo", [], manifest=_asgi_backend(), self_managed=False
         )
         assert result["ok"] is False
-        assert "signed application bundle" in result["error"]
+        # The link resolves in the checkout, so the refusal gives the copy's shared reason.
+        assert result["error"] == _UNCOPIED_REQUIREMENTS
         assert result["code"] == registry.DESKTOP_BUILD_STEP_UNSUPPORTED
         assert spawned == []
 
@@ -666,11 +708,10 @@ class TestRunAppBuild:
         )
         assert result == {"ok": True}
         assert spawned == []
-        assert (
-            registry._desktop_build_refusal(
-                tmp_path, _asgi_backend(), self_managed=False, final=True
-            )
-            == registry._DESKTOP_BUILD_REFUSAL
+        assert registry._desktop_build_refusal(
+            tmp_path, _asgi_backend(), self_managed=False, final=True
+        ) == _unreadable_requirements(
+            "it is missing, a dangling symlink or a symlink loop"
         )
 
     @requires_symlinks
@@ -698,15 +739,15 @@ class TestRunAppBuild:
         backend never gets its deps -- so the waiver, granted because the
         provisioner installs the file, does not apply to one it will refuse. The
         cap is the provisioner's own constant, applied by the shared rule."""
-        from kiro_crew.apps.manifest import REQUIREMENTS_TXT_MAX_BYTES
-
         (tmp_path / "requirements.txt").write_bytes(b"#" + b"x" * REQUIREMENTS_TXT_MAX_BYTES)
         spawned = _fake_sandbox(monkeypatch, [_FakeProc(returncode=0)])
         result = await registry._run_app_build(
             tmp_path, "demo", [], manifest=_asgi_backend(), self_managed=False
         )
         assert result["ok"] is False
-        assert "signed application bundle" in result["error"]
+        assert result["error"] == _unreadable_requirements(
+            f"it is larger than the {REQUIREMENTS_TXT_MAX_BYTES}-byte size cap"
+        )
         assert result["code"] == registry.DESKTOP_BUILD_STEP_UNSUPPORTED
         assert spawned == []
 
@@ -866,7 +907,7 @@ class TestRunAppBuild:
             registry._desktop_build_refusal(
                 app_root, _asgi_backend(), self_managed=False, final=True
             )
-            == registry._DESKTOP_BUILD_REFUSAL
+            == _UNCOPIED_REQUIREMENTS
         )
 
     @requires_symlinks
@@ -939,7 +980,7 @@ class TestRunAppBuild:
             assert result["ok"] is False
             assert result["code"] == registry.DESKTOP_BUILD_STEP_UNSUPPORTED
             assert spawned == []
-            assert final == registry._DESKTOP_BUILD_REFUSAL
+            assert final == _UNCOPIED_REQUIREMENTS
 
     @pytest.mark.asyncio
     async def test_the_preview_is_written_beside_the_apps_root_under_the_app_s_name(
@@ -1208,7 +1249,7 @@ class TestRunAppBuild:
             registry._desktop_build_refusal(
                 tmp_path, _asgi_backend(), self_managed=False, final=True
             )
-            == registry._DESKTOP_BUILD_REFUSAL
+            == _UNCOPIED_REQUIREMENTS
         )
 
     @pytest.mark.asyncio
@@ -1254,12 +1295,9 @@ class TestRunAppBuild:
         assert result["ok"] is False
         assert result["code"] == registry.DESKTOP_BUILD_STEP_UNSUPPORTED
         assert spawned == []
-        assert (
-            registry._desktop_build_refusal(
-                tmp_path, _asgi_backend(), self_managed=False, final=True
-            )
-            == registry._DESKTOP_BUILD_REFUSAL
-        )
+        assert registry._desktop_build_refusal(
+            tmp_path, _asgi_backend(), self_managed=False, final=True
+        ) == _unreadable_requirements("it is not a regular file")
 
     @pytest.mark.asyncio
     async def test_an_entry_point_that_is_a_directory_keeps_the_refusal_in_both_passes(
@@ -1366,7 +1404,7 @@ class TestRunAppBuild:
             registry._desktop_build_refusal(
                 tmp_path, _asgi_backend(), self_managed=False, final=True
             )
-            == registry._DESKTOP_BUILD_REFUSAL
+            == _UNCOPIED_REQUIREMENTS
         )
 
     @pytest.mark.asyncio
@@ -1462,7 +1500,9 @@ class TestRunAppBuild:
             tmp_path, "demo", [], manifest=_asgi_backend(), self_managed=False
         )
         assert gateway_import["code"] == "desktop_build_step_unsupported"
-        assert gateway_import["error"] == no_consumer["error"]
+        assert gateway_import["error"].startswith(
+            "This app has pyproject.toml at the top of its app directory"
+        )
 
     @pytest.mark.asyncio
     async def test_a_source_install_still_pip_installs_the_requirements(

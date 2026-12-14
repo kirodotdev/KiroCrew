@@ -28,9 +28,12 @@ import shlex
 import shutil
 import stat
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from kiro_crew.bounded_read import bounded_read_regular_file
+from kiro_crew.computer_use import desktop_env
 from kiro_crew.computer_use.types import (
     AmbiguousLaunchTarget,
     ComputerUseError,
@@ -52,6 +55,10 @@ SYMLINKED_DIR_ROOTS: dict[str, str] = {
     "/var/lib/flatpak/exports/share/applications": "/var/lib/flatpak",
 }
 
+#: What ``/proc/<pid>/exe`` ends with once the program file was replaced or removed.
+_DELETED_SUFFIX = " (deleted)"
+#: Bytes of a ``.flatpak-info`` read, far more than one holds.
+_FLATPAK_INFO_BYTES = 64 * 1024
 #: The PATH an Exec program is resolved on. Never the gateway's own PATH.
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games"
 
@@ -300,18 +307,38 @@ def target_identity(target: str, display: str) -> LaunchIdentity:
     return LaunchIdentity(display=display, key=launch_key(target.split("\0")[1:]))
 
 
+def exe_name(pid: int, *, proc_root: str = "/proc") -> str:
+    """The basename of the program file *pid* runs (``/proc/<pid>/exe``), or ``""``.
+
+    A program file replaced while it runs, as a package upgrade does, reads with a
+    ``" (deleted)"`` suffix, which is taken off.
+    """
+    if pid <= 0:
+        return ""
+    try:
+        target = os.readlink(os.path.join(proc_root, str(pid), "exe"))
+    except OSError:
+        return ""
+    if target.endswith(_DELETED_SUFFIX):
+        target = target[: -len(_DELETED_SUFFIX)]
+    return os.path.basename(target)
+
+
 def flatpak_app_id(pid: int, *, proc_root: str = "/proc") -> str:
     """The Flatpak app id *pid* runs as (``name=`` in its ``.flatpak-info``), or ``""``.
 
     Flatpak writes that file into every sandbox it starts; a process outside a
-    Flatpak sandbox has none. *proc_root* is where ``/proc`` is read, for tests.
+    Flatpak sandbox has none. The path is inside the process's own root, which it
+    controls, so a FIFO there must not park the caller: only a regular file is read.
+    *proc_root* is where ``/proc`` is read, for tests.
     """
     if pid <= 0:
         return ""
     info = os.path.join(proc_root, str(pid), "root", ".flatpak-info")
     try:
-        with open(info, encoding="utf-8", errors="replace") as fh:
-            text = fh.read(65536)
+        text = bounded_read_regular_file(info, _FLATPAK_INFO_BYTES).decode(
+            "utf-8", errors="replace"
+        )
     except OSError:
         return ""
     in_application = False
@@ -324,8 +351,25 @@ def flatpak_app_id(pid: int, *, proc_root: str = "/proc") -> str:
     return ""
 
 
-def spawn_detached(target: str, env: "dict[str, str] | None" = None) -> None:
-    """Start *target* (from :func:`resolve_target`) detached, with no extra arguments."""
+def spawn_env(base: Mapping[str, str]) -> dict[str, str]:
+    """The environment a launched app starts with, from the gateway's *base*.
+
+    The desktop allowlist of :func:`desktop_env.desktop_env` alone, so the app never
+    inherits ``NO_AT_BRIDGE`` or another switch's bridge-off value and starts with
+    its accessibility bridge on, and
+    ``PATH`` is :data:`SYSTEM_PATH`, never the gateway's: a bare name inside a
+    root-owned launcher must not resolve to a file the agent wrote. Both Linux
+    launch paths, the built-in driver's and the downloaded driver's, build it here.
+    """
+    return {**desktop_env.desktop_env(base), "PATH": SYSTEM_PATH}
+
+
+def spawn_detached(target: str, env: Mapping[str, str]) -> None:
+    """Start *target* (from :func:`resolve_target`) detached, with no extra arguments.
+
+    *env* is the whole environment the app gets (:func:`spawn_env`); nothing of the
+    gateway's own environment is inherited.
+    """
     program, *argv = target.split("\0")
     subprocess.Popen(  # noqa: S603 - argv is a vetted, root-owned desktop entry
         argv or [program],
@@ -343,6 +387,7 @@ def spawn_detached(target: str, env: "dict[str, str] | None" = None) -> None:
 __all__ = [
     "DesktopEntry",
     "SYSTEM_APPLICATION_DIRS",
+    "exe_name",
     "executed_name",
     "flatpak_app_id",
     "installed_apps",
@@ -351,6 +396,7 @@ __all__ = [
     "resolve_program",
     "resolve_target",
     "spawn_detached",
+    "spawn_env",
     "strip_field_codes",
     "target_identity",
 ]

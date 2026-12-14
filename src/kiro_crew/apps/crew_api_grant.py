@@ -38,6 +38,7 @@ import logging
 import threading
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import AsyncExitStack, contextmanager
+from types import MappingProxyType
 from typing import Any, Final
 
 logger = logging.getLogger(__name__)
@@ -47,7 +48,8 @@ logger = logging.getLogger(__name__)
 #: need no entitlement. ``bots:wake`` is left out because its own route does not serve
 #: an app credential yet, and the chat list scope because it reaches the owner's own
 #: chats, which the install does not show. Kept here, with no import of the grant
-#: record, so parsing a manifest stays light.
+#: record, so parsing a manifest stays light. The last ones are the
+#: :data:`INSTALLED_ONLY_SCOPES`.
 INSTALLED_SCOPES: Final[tuple[str, ...]] = (
     "responses:write",
     "conversations:read",
@@ -56,7 +58,12 @@ INSTALLED_SCOPES: Final[tuple[str, ...]] = (
     "bots:read",
     "artifacts:read",
     "artifacts:write",
+    "github:run",
 )
+#: The scopes only an installed App's grant may hold, each with the entitlement the
+#: grant holds exactly while it holds the scope (the Crew API RFC, "Installed Apps").
+#: Local authorization never offers either, so no other grant can be given one.
+INSTALLED_ONLY_SCOPES: Final[Mapping[str, str]] = MappingProxyType({"github:run": "github.run"})
 
 #: The manifest key, ``permissions.crewApi``, and the grant family it is staged under.
 GRANT_FAMILY: Final = "crewApi"
@@ -93,13 +100,18 @@ def crew_api_grant_entries(permissions: Any) -> dict[str, list[str]]:
     return {GRANT_FAMILY: _declared(permissions)}
 
 
-def _approved(app: str, declared: list[str]) -> list[str]:
+def _approved(app: str, declared: list[str]) -> list[str] | None:
+    """The *declared* scopes the owner approved, ``None`` when the approval cannot be
+    read (``manager._known_app_grants``)."""
     if not declared:
         return []
     # Deferred: the facade's family imports ``point_grants``, which imports this module.
-    from kiro_crew.apps.manager import staged_app_grants  # noqa: PLC0415
+    from kiro_crew.apps.manager import _known_app_grants  # noqa: PLC0415
 
-    approved = set(staged_app_grants(app, GRANT_FAMILY, lambda: declared))
+    found = _known_app_grants(app, GRANT_FAMILY, lambda: declared)
+    if found is None:
+        return None
+    approved = set(found)
     return [s for s in declared if s in approved]
 
 
@@ -114,7 +126,7 @@ def crew_api_grant_row(name: str, manifest: Any) -> dict[str, Any]:
     declared = _declared(permissions)
     if not declared:
         return {}
-    approved = _approved(name, declared)
+    approved = _approved(name, declared) or []
     return {
         "crewApiGrant": {
             "approved": approved,
@@ -131,10 +143,17 @@ def _store() -> Any:
 
 def _approved_now(name: str) -> tuple[list[str], str] | None:
     """The approved scopes of *name*'s live manifest and its name as shown, or ``None``
-    when the manifest or its declared scopes' approval cannot be read."""
+    when the manifest or its declared scopes' approval cannot be read, or an update
+    swapped the App's files during the read: until it commits it can still roll back,
+    a manifest that declares no scope included."""
     from kiro_crew.apps import protected_app_state  # noqa: PLC0415
-    from kiro_crew.apps.manager import get_app_manifest  # noqa: PLC0415
+    from kiro_crew.apps.manager import (  # noqa: PLC0415
+        _tree_swap_spanned,
+        _tree_swap_state,
+        get_app_manifest,
+    )
 
+    swap_before = _tree_swap_state(name)
     manifest = get_app_manifest(name)
     if manifest is None:
         return None
@@ -148,8 +167,11 @@ def _approved_now(name: str) -> tuple[list[str], str] | None:
             # Unavailable approval is not an owner's withdrawal: leave the stored
             # grant alone, while request-time enforcement gives it no scopes.
             return None
+    approved = _approved(name, declared)
+    if approved is None or _tree_swap_spanned(swap_before, _tree_swap_state(name)):
+        return None
     display = str(getattr(manifest, "displayName", "") or name)
-    return _approved(name, declared), display
+    return approved, display
 
 
 def install_digest(secret: str) -> str:
@@ -237,6 +259,8 @@ def after_enable(name: str) -> None:
 
 #: Apps whose record is being rewritten by a change that can still roll back.
 _HELD: set[str] = set()
+#: Counts every hold and release, so a read can tell one happened while it ran.
+_HELD_SEQ = 0
 _HELD_LOCK = threading.Lock()
 
 
@@ -249,13 +273,40 @@ def held_until_commit(name: str) -> Iterator[None]:
     paused from the state between them would stay so after the rollback, so the
     caller holds the grant here and calls :func:`after_record_write` once the change
     has committed; a change that rolls back leaves the grant as it was."""
+    global _HELD_SEQ
     with _HELD_LOCK:
         _HELD.add(name)
+        _HELD_SEQ += 1
     try:
         yield
     finally:
         with _HELD_LOCK:
             _HELD.discard(name)
+            _HELD_SEQ += 1
+
+
+def _hold_mark(name: str) -> tuple[bool, int]:
+    with _HELD_LOCK:
+        return name in _HELD, _HELD_SEQ
+
+
+def settled_scopes(name: str) -> list[str] | None:
+    """The scopes the owner approves for *name* now, or ``None`` when that cannot be
+    told: :func:`_approved_now` cannot read it, an update of the App runs in any process,
+    or a change that can still roll back holds the App (:func:`held_until_commit`) at
+    any time during the read."""
+    from kiro_crew.apps.manager import _update_in_progress  # noqa: PLC0415
+
+    before = _hold_mark(name)
+    try:
+        found = None if _update_in_progress(name) else _approved_now(name)
+        if found is None or _update_in_progress(name):
+            return None
+    except Exception:  # noqa: BLE001 - an approval that cannot be read withdraws nothing
+        return None
+    if before[0] or _hold_mark(name) != before:
+        return None
+    return found[0]
 
 
 def after_record_write(name: str, enabled: bool) -> None:
@@ -390,6 +441,7 @@ def installed_grant_id(name: str) -> str | None:
 
 __all__ = [
     "GRANT_FAMILY",
+    "INSTALLED_ONLY_SCOPES",
     "INSTALLED_SCOPES",
     "PREVIEW_NAME",
     "after_enable",
@@ -406,5 +458,6 @@ __all__ = [
     "same_install_digest",
     "installed_scopes",
     "reconcile_at_start",
+    "settled_scopes",
     "ticked_bot_names",
 ]

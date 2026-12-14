@@ -17,8 +17,10 @@ focused GTK entry does with a typed key, for tests that hand it the XTest keys.
 
 Faults: a hung bus, object or member answers nothing. A hung call inside
 ``call_many`` makes the whole batch wait for its bound, so the injected clock is
-advanced to that bound, as a real wait would. ``drop_after`` closes the connection
-once that many calls were sent. Every call is recorded in :attr:`FakeAtspiBus.calls`,
+advanced to that bound, as a real wait would. A slow bus (``slow_buses``) answers,
+but each ``call_many`` that names it advances the clock by its delay first, and a
+batch whose delay runs past its bound gets only timeouts. ``drop_after`` closes the
+connection once that many calls were sent. Every call is recorded in :attr:`FakeAtspiBus.calls`,
 so a test can prove what was sent and that nothing was sent twice.
 
 Banned calls fail the test at once and are recorded in
@@ -31,11 +33,13 @@ real client refuses one unsent), and a ``call_many`` with more calls in flight t
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
-from kiro_crew import dbus_wire
+from kiro_crew import dbus_wire, platform_compat
+from kiro_crew.computer_use import atspi_bus as ab
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.dbus_client import (
     BUS_INTERFACE,
@@ -200,8 +204,12 @@ class FakeAtspiBus:
         a11y_address: str | None = "unix:path=/run/user/1000/at-spi/bus,guid=0123",
         is_enabled: bool | None = True,
         registry_extra: Sequence[tuple[str, str]] = (),
+        peer: tuple[int, int] | None | Literal["self"] = "self",
     ) -> None:
         self.apps = {app.bus: app for app in apps}
+        #: The bus listener's credentials as ``SO_PEERCRED`` gives them
+        #: (:meth:`listener_credentials`): ``"self"`` is this process's pid and uid.
+        self.peer = peer
         self.clock = clock
         self.a11y_owned = a11y_owned
         self.a11y_activatable = a11y_activatable
@@ -212,6 +220,8 @@ class FakeAtspiBus:
         self.hang_buses: set[str] = set()
         self.hang_paths: set[tuple[str, str]] = set()
         self.hang_members: set[str] = set()
+        #: Seconds one ``call_many`` naming the bus takes to be answered.
+        self.slow_buses: dict[str, float] = {}
         self.drop_after: int | None = None
         #: ``(destination, path, interface, member, args)`` of every call, in order.
         self.calls: list[tuple[str, str, str, str, tuple[Any, ...]]] = []
@@ -220,6 +230,12 @@ class FakeAtspiBus:
         #: Every banned call that was attempted.
         self.violations: list[str] = []
         self._closed = False
+
+    def listener_credentials(self) -> tuple[int, int] | None:
+        """``(pid, uid)`` of the process that listens on this bus, or none."""
+        if self.peer == "self":
+            return os.getpid(), platform_compat.effective_uid() or 0
+        return self.peer
 
     # -- the DBusConnection surface ------------------------------------------
 
@@ -256,6 +272,13 @@ class FakeAtspiBus:
         results = [self._one(call) for call in calls]
         if any(result is HANG for result in results):
             self._wait_until(deadline)
+        delay = max((self.slow_buses.get(call.destination, 0.0) for call in calls), default=0.0)
+        if delay and self.clock is not None:
+            if self.clock.monotonic() + delay > deadline:
+                self._wait_until(deadline)
+                results = [HANG for _ in results]
+            else:
+                self.clock.advance(delay)
         return [
             DBusTimeout("the D-Bus call was not answered in time") if r is HANG else r
             for r in results
@@ -329,7 +352,7 @@ class FakeAtspiBus:
             call.interface == PROPERTIES_INTERFACE
             and call.member == "Set"
             and call.args
-            and call.args[0] == at.ATSPI_STATUS_IFACE
+            and call.args[0] == ab.ATSPI_STATUS_IFACE
         ):
             self._ban("org.a11y.Status was written")
         self.calls.append(
@@ -354,7 +377,7 @@ class FakeAtspiBus:
     def _answer(self, call: Call) -> Any:
         if call.destination == BUS_NAME:
             return self._daemon(call)
-        if call.destination == at.ATSPI_BUS_NAME:
+        if call.destination == ab.ATSPI_BUS_NAME:
             return self._a11y_bus(call)
         if call.destination == at.REGISTRY_NAME:
             if call.path == at.ROOT_PATH and call.member == "GetChildren":
@@ -386,9 +409,9 @@ class FakeAtspiBus:
                 return DBusRemoteError(NAME_HAS_NO_OWNER)
             return ("u", (app.pid,))
         if call.member == "NameHasOwner":
-            return ("b", (call.args[0] == at.ATSPI_BUS_NAME and self.a11y_owned,))
+            return ("b", (call.args[0] == ab.ATSPI_BUS_NAME and self.a11y_owned,))
         if call.member == "ListActivatableNames":
-            names = [BUS_NAME] + ([at.ATSPI_BUS_NAME] if self.a11y_activatable else [])
+            names = [BUS_NAME] + ([ab.ATSPI_BUS_NAME] if self.a11y_activatable else [])
             return ("as", (names,))
         return DBusRemoteError(UNKNOWN_METHOD)
 
@@ -400,7 +423,7 @@ class FakeAtspiBus:
                 return DBusRemoteError(FAILED)
             return ("s", (self.a11y_address,))
         if call.interface == PROPERTIES_INTERFACE and call.member == "Get":
-            if tuple(call.args) == (at.ATSPI_STATUS_IFACE, "IsEnabled"):
+            if tuple(call.args) == (ab.ATSPI_STATUS_IFACE, "IsEnabled"):
                 if self.is_enabled is None:
                     return DBusRemoteError(FAILED)
                 return ("v", (dbus_wire.Variant("b", self.is_enabled),))

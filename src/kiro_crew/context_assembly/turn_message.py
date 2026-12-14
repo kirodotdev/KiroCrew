@@ -127,7 +127,7 @@ def build_message(
     session_dashboard: str | None = None,
     user_text_range: tuple[int, int] | None = None,
     user_span_out: list[int] | None = None,
-    needs_reinjection: bool = False,
+    needs_reinjection: bool | None = None,
     context_groups: frozenset[str] | None = None,
     member: str = "",
     execution_context: Any = None,
@@ -270,6 +270,13 @@ def build_message(
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import session_head as _session_head
+
+    # A caller that consumed the session's re-injection mark passes its value, so
+    # False there means "no compaction since the last full send". ``None`` is a
+    # caller that never read the mark: nothing is known, and a slim resume
+    # re-sends what a compaction may have taken.
+    reinjection_mark_read = needs_reinjection is not None
+    needs_reinjection = bool(needs_reinjection)
     from kiro_crew.agent_sdk import context_provider_of
     from kiro_crew.essential_delivery import (
         PROJECT_SLOT,
@@ -667,6 +674,25 @@ def build_message(
                             "copy in the restored history above.]\n"
                             + ctx._neutralize_structural_markers(_member_section)
                         )
+                # Preferences, lessons and steering carry rules the user set; only a
+                # compaction takes them out of the restored history. On a harness
+                # that reports its compactions, each one arms ``needs_reinjection``
+                # (in memory, and in the session map across a restart), which takes
+                # the re-injecting leg instead: with the mark read and unset here,
+                # the history still holds what the last full send gave. A caller
+                # that never read the mark, a harness Crew cannot see compact, or no
+                # provider to ask may have lost them, so they are re-sent (fail
+                # toward a second copy, never toward a lost rule).
+                # shortcut: a hard kill inside the session map's debounced flush
+                # can lose a fresh mark; the compaction paths flush it first.
+                _history_holds_rules = (
+                    reinjection_mark_read
+                    and context_provider is not None
+                    and getattr(context_provider, "reports_compaction", False) is True
+                )
+                _resend_rules = (
+                    not minimal_context and not reinject_on_resume and not _history_holds_rules
+                )
                 # Names no place for the session start: an engine that holds the
                 # agent prompt as its own never had it in the history, and a head
                 # re-send puts it before this note.
@@ -676,15 +702,22 @@ def build_message(
                     "session was given when it started (the agent system prompt, "
                     "and memory and the skills index where this session carries "
                     "them) is not repeated, except what this message carries "
-                    "again. The critical rules and date/identity follow, and the owner's "
-                    "preferences, standing lessons and steering, when there are "
-                    "any, are re-sent after them.]\n" + _resume_rules + session_ctx + _resume_member
+                    "again. The critical rules and date/identity follow"
+                    + (
+                        "; the owner's preferences, standing lessons and steering "
+                        "are still in the stored history, and still apply.]\n"
+                        if _history_holds_rules and not reinject_on_resume
+                        else ", and the owner's preferences, standing lessons and steering, "
+                        "when there are any, are re-sent after them.]\n"
+                    )
+                    + _resume_rules
+                    + session_ctx
+                    + _resume_member
                 )
-                # Preferences, lessons and steering carry rules the user set, and a compacted
-                # restored transcript may have lost them: re-send them under the
-                # post-compaction gates, which keep them out of minimal turns.
-                # The post-compaction parts carry both when they are re-sent.
-                if not minimal_context and not reinject_on_resume:
+                # Re-sent under the post-compaction gates, which keep them out of
+                # minimal turns. The post-compaction parts carry them when they are
+                # re-sent there.
+                if _resend_rules:
                     # The shown-lesson record may name lessons the compaction
                     # dropped; start it again from the block re-sent here.
                     if session_key:

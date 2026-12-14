@@ -238,7 +238,7 @@ ERR_OLD_XTEST = (
     "is not available"
 )
 ERR_NOT_RELEASED = (
-    "Kiro Crew could not confirm the release of {held}, so {held} may still be held "
+    "Kiro Crew could not verify the release of {held}, so {held} may still be held "
     "down on this X server, and the {gesture} may have landed. Press and release "
     "{held} once, then check the result with computer_get_state"
 )

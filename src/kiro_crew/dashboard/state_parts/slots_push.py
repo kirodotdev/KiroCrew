@@ -33,6 +33,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from aiohttp import web
 
+from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
 from kiro_crew.dashboard.state_parts import refresh_coalesce as _refresh_coalesce
 from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for, _websocket_for
 from kiro_crew.dashboard.state_parts.sidebar_stores import _safe_folder_tree
@@ -799,7 +800,7 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
         raise ValueError(f"unsupported slot patch fields: {', '.join(unsupported)}")
     slot = self._slots.get(key)
     under_construction = getattr(self, "_slots_under_construction", None) or ()
-    if slot is None or key in under_construction:
+    if slot is None or key in under_construction or key in unlisted_ready_workers(self):
         self.push_slots_update()
         return
     row: dict[str, Any] | None = None
@@ -913,9 +914,10 @@ def push_subagent_patch(self: DashboardState) -> None:
     under_construction = getattr(self, "_slots_under_construction", None) or ()
     queued_by_slot = _published_queued_by_slot(subs)
     running_by_slot = _running_by_slot(subs)
+    ready = unlisted_ready_workers(self)
     rows: list[dict[str, Any]] = []
     for s in self._slots.values():
-        if s.key in under_construction:
+        if s.key in under_construction or s.key in ready:
             continue
         rows.append(
             {
@@ -1147,7 +1149,7 @@ def push_refresh(self: DashboardState, *kinds: str) -> None:
     client guessing on a timer.
 
     Supported kinds: ``crons``, ``lessons``, ``agents``, ``history``,
-    ``turn_end``, ``taskrunner``, ``mcp_servers``.
+    ``turn_end``, ``taskrunner``, ``mcp_servers``, ``artifact_folders``.
 
     A lone ``turn_end`` goes through ``refresh_coalesce``, at most one frame per window.
     """

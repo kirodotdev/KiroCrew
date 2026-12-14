@@ -1238,7 +1238,9 @@ def refresh_config_meta_stamp() -> bool:
     ``lastTouchedAt`` bump). Nor is it rewritten while the one-shot legacy
     ``skills.lazy_load`` rewrite is still due
     (``migration.legacy_lazy_load_rewrite_due``): the old stamp is that
-    rewrite's proof, and a degraded first load leaves it pending. Nor while an
+    rewrite's proof, and a degraded first load leaves it pending. Nor while the
+    ``connections_ui`` launch strip is (``migration.connections_ui_strip_due``),
+    whose proof is the same stamp. Nor while an
     auto-adopting superseded default is still due (``auto_adoptable``), for the
     same reason: ``memory.index.mode``'s row reads the old stamp. A rewrite
     logs one INFO line naming the version it replaced and the running one,
@@ -1285,6 +1287,13 @@ def refresh_config_meta_stamp() -> bool:
             # The old stamp is the proof the pending one-shot rewrite reads, and a
             # load that could not write (a degraded section) has not used it yet.
             # It is still the build that wrote these bytes, so keeping it is true.
+            return None
+        # The same hold for the ``connections_ui`` launch strip, whose proof is the
+        # same stamp: a first load that could not write (a degraded section, a
+        # contended lock) has not used it yet either.
+        if _migration.connections_ui_strip_due(
+            data, connections_marker=config_dir() / CONNECTIONS_UI_MIGRATION_MARKER
+        ):
             return None
         # The same hold for an auto-adoption a load has not landed yet (a contended
         # lock, a degraded section): a row's ``applies`` can read this stamp
@@ -1467,6 +1476,10 @@ _SIDECAR_BASE_UNREADABLE = "base_unreadable"
 #: Whether the load that filled this cache entry found ``config.local.json`` present
 #: but unparseable, carried forward the same way for ``_overlay_unreadable``.
 _SIDECAR_OVERLAY_UNREADABLE = "overlay_unreadable"
+
+#: The top-level keys ``config.local.json`` set in the load that filled this cache
+#: entry, so a hit can still tell which top-level keys of the merged document it set.
+_SIDECAR_OVERLAY_KEYS = "overlay_keys"
 
 #: Whether the load that filled this cache entry dropped the ``agents`` value or an
 #: ``agents`` entry in validation, carried forward so a hit reports it the same way.

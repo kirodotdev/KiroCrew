@@ -79,7 +79,10 @@ session. An MCP tool's card can also always allow that one tool: that grant is
 saved to your config, applies in every chat, and stays until you remove it in
 **Settings → Security**. A separate ad-hoc "auto-approve" (YOLO) escalation
 turns prompting off in every chat for the `agent.yolo_duration` window (6 hours
-by default, or until you stop Kiro Crew). It is kept across a restart, an
+by default, or until you stop Kiro Crew). In a dashboard chat you drive, YOLO
+also passes your unlocked deny rules (the denied-command rules that offer an
+override card, described below); the always-on floors, the credential and
+self-protection rules, and the rules a governance policy pins still refuse. A YOLO grant is kept across a restart, an
 update, a crash or a reboot, and so are a chat's trust-everything and
 trust-read-only modes; only a stop you choose (`kirocrew stop`, Quit in the
 desktop app, or Ctrl+C on a gateway in your terminal) ends them early. A
@@ -118,17 +121,24 @@ waived, so any other rule the command breaks still refuses it, and each waiver
 is written to the audit log (the call is refused if that write fails). "Allow
 for this session" keeps the waiver in memory for that chat only; it ends with
 the chat or a gateway restart and never changes your saved rule settings. Your
-own click on the dashboard answers the card. When YOLO reaches the chat, or you
-turned on **Trust all tools** for it, no card is shown on a turn you sent: each
+own click on the dashboard answers the card. The card also comes up for a call
+one of the chat's sub-agents makes and on the chat's background turns (loop and
+auto-nudge wakes, a sub-agent's completion turn, a work-ledger wake), in the chat
+that started the work. When YOLO reaches the chat, no card is shown: each
 refused call is allowed once, every time, with the same second check and audit
 entry, which names the grant, and a line in the chat says which rule stepped
-aside. Nothing is kept for the session, so turning the grant off stops it at
-once. Only a Trust you turned on yourself counts here: one an app, a cron or a
+aside. Under YOLO that covers the chat's sub-agents and background turns too.
+**Trust all tools** does the same only for the agent's own call on a turn you
+sent; a sub-agent's call or a background turn under Trust still gets the card.
+Nothing is kept for the session, so turning the grant off stops it at
+once. Turning YOLO on while such a card waits on a turn you sent answers it
+with **Allow once**; a card a background turn drew keeps waiting for your click. Only a Trust you turned on yourself counts here: one an app, a cron or a
 teammate turned on, or one restored after a restart, still auto-approves
-ordinary calls but leaves these cards for you until you pick Trust again. A per-command trust rule and the `auto` default never do this. Under every grant
-a few rules the maintainer chose still wait for your click: wiping the disk or your home folder (`rm -rf /`, `rm -rf ~`,
-`mkfs`, `dd` onto a device), any push the protected-branch rules refuse, and a
-reverse shell. A chat started by an app, a cron job or a messaging channel gets
+ordinary calls but leaves these cards for you until you pick Trust again. A per-command trust rule and the `auto` default never do this. Under
+**Trust all tools** a few rules the maintainer chose still wait for your click: a recursive delete under the root or your home folder (`rm -rf /opt/build`, `rm -rf ~/proj`),
+`mkfs`, `dd` onto a device, any push the protected-branch rules refuse, and a
+reverse shell. A live YOLO answers those too, the same way as every other rule
+with a card. A refusal that never offers a card stays refused under YOLO as well. A chat started by an app, a cron job or a messaging channel gets
 no card; neither does a chat on any other harness.
 
 The same two grants also answer an MCP server's confirm-only question (one that
@@ -137,7 +147,8 @@ call the agent made itself and the grant approved; a line in the chat shows what
 was confirmed. A question that asks you to type or
 pick something, a sign-in link, and a question from a sub-agent's call still wait
 for you. Some refusals are never offered for a waiver: the self-protection and
-credential-exfiltration rules, a push whose target the protected-branch check
+credential-exfiltration rules, deleting the root or your home folder itself
+(`rm -rf /`, `rm -rf ~`), a push whose target the protected-branch check
 cannot read, the command-nesting depth cap, any rule a governance policy pins,
 and any rule your edition's security overlay adds.
 
@@ -420,6 +431,15 @@ that should drive the host-versus-container decision at the end.
   `agent.sandbox_allow_unsandboxed_exec=false` refuses the unconfined spawns
   instead.
 
+- **An approved Codex command can read Codex's own credentials.** The mask
+  that hides other stores leaves Codex's sign-in file `~/.codex/auth.json`
+  readable, because Codex needs it, and every command Codex runs inherits that
+  access. So a command you approve, or one Trust mode approves for you, can
+  read every file Codex reads, including that file. Avoid Trust mode in Codex
+  chats. `agent.codex_external_sandbox` stays off by default because turning it
+  on lets commands Codex counts as safe, such as plain reads, run without
+  reaching Kiro Crew's gate at all.
+
 - **On Windows, Codex, OpenCode and Copilot CLI run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
   files Kiro Crew masks (`.aws`, `.ssh`, `.netrc`, Kiro Crew's own secrets) and
@@ -432,9 +452,10 @@ that should drive the host-versus-container decision at the end.
 - **A denied-command rule can be waived by its owner.** Where the override card
   is offered, it lets you allow one refused call, or that rule for the rest of a
   chat, with your own dashboard click. The refusals listed above as never
-  offered keep their refusal. YOLO and "Trust all tools" answer the card for
-  every rule except the few held for your click, so with either grant on, those
-  other rules no longer stop a command the agent decides to run.
+  offered keep their refusal. YOLO answers the card for every rule that offers
+  one, and "Trust all tools" for every rule except the few held for your click,
+  so with either grant on, those rules no longer stop a command the agent
+  decides to run.
 
 - **On Windows and on macOS's delegated path, Kiro Crew's own credential masks
   do not apply.** When isolation is delegated to kiro-cli's built-in sandbox,

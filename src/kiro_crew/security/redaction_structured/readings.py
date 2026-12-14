@@ -8,8 +8,8 @@ covers every character it was read through.
 
 * :func:`nfkc_reading`: long runs of token characters (``A-Za-z0-9_-.``, or what
   Unicode NFKC maps onto them) read in NFKC from their first boundary-valid ``eyJ``
-  anchor, default-ignorable characters dropped. Other folded credentials, including
-  arbitrary full-width Bearer values, are outside this reading's scope.
+  anchor, default-ignorable characters dropped. Other folded credentials are outside
+  this reading's scope; a header written in full-width forms is read by ``headers``.
   Other characters stay as written: full-width punctuation (``：``, ``，``) keeps the
   meaning the label rules and the CJK tests give it. Each character is folded once per
   process (:func:`_fold`). The stream holds a folded ``eyJ`` run (:func:`nfkc_candidates`)
@@ -156,6 +156,7 @@ def nfkc_candidates(text: str) -> Iterator[tuple[int, int]]:
         pos = view.find("eyJ", end)
 
 
+@functools.lru_cache(maxsize=4096)
 def _is_token_char(c: str) -> bool:
     return c in _TOKEN_CHARS or (not c.isascii() and folds_to_token_char(c))
 

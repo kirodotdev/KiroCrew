@@ -31,6 +31,7 @@ from kiro_crew.acp import raw_sdk_tasks
 from kiro_crew.acp.claude_settings_sources import (
     a_source_decides_prompt_cache_ttl,
     a_source_decides_thinking,
+    a_source_keeps_commands_in_its_sandbox,
 )
 from kiro_crew.acp.harness import pi_node
 from kiro_crew.acp.harness._common import MembershipHarness
@@ -457,6 +458,7 @@ class ClaudeProcessSession(ProcessSession, Protocol):
 
     _claude_adapter_argv: tuple[str, ...]
     _claude_adapter_disk_version: str
+    _claude_keeps_commands_in_own_sandbox: bool
 
     async def _seed_session_settings(self) -> None:
         """Seed the session's own settings file, best-effort."""
@@ -566,6 +568,9 @@ class ClaudeLaunch(ProcessAdapter):
     #: A required run's Claude Code build (:func:`_pin_required_run`), set by
     #: :meth:`resolve_spawn`; ``None`` for every other session.
     _pinned_claude_code: str | None = None
+    #: The session this launch serves, set by :meth:`resolve_spawn`; :meth:`apply_spawn_env`
+    #: records on it what the settings decide about Claude Code's own sandbox.
+    _session: ClaudeProcessSession | None = None
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Resolve the adapter, read its version, then seed the session it will serve.
@@ -580,6 +585,7 @@ class ClaudeLaunch(ProcessAdapter):
         """
         session = ctx.session
         assert session is not None, "claude-agent-acp is launched for one session"
+        self._session = cast(ClaudeProcessSession, session)
         self._work_dir = Path(ctx.work_dir) if ctx.work_dir is not None else None
         self._serves_chat = _serves_a_chat(getattr(session, "_session_key", None))
         session._model = model_registry.resolve_wire_model_id(
@@ -614,11 +620,20 @@ class ClaudeLaunch(ProcessAdapter):
         A required run's launch names the adapter's own Claude Code build instead,
         whatever the environment holds (:func:`_pin_required_run`).
 
-        Also sets the launch's environment defaults (:func:`_apply_claude_env_defaults`).
+        Also sets the launch's environment defaults (:func:`_apply_claude_env_defaults`),
+        and records on the session whether a settings file keeps its commands in
+        Claude Code's own sandbox (:func:`_settings_keep_commands_in_own_sandbox`):
+        Crew's sandbox wrap is already decided when this runs.
         """
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=self._serves_chat)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
         _point_at_claude_code(env, self._pinned_claude_code)
+        if self._session is not None:
+            self._session._claude_keeps_commands_in_own_sandbox = (
+                _settings_keep_commands_in_own_sandbox(
+                    self._session, self._work_dir, env.get("CLAUDE_CONFIG_DIR")
+                )
+            )
 
 
 async def _resolve_claude_argv() -> list[str]:
@@ -687,6 +702,27 @@ def _claude_node_missing_message(entry: str, search_path: str) -> str:
         f"Node.js v{floor} or newer (24 LTS recommended) from https://nodejs.org, then "
         f"start a new chat. ({CLAUDE_ACP_BIN} at {entry} is a Node.js program; no 'node' "
         f"was found, {describe_search_path(search_path)}.)"
+    )
+
+
+def _settings_keep_commands_in_own_sandbox(
+    host: Any, work_dir: Path | None, config_dir: str | None
+) -> bool:
+    """Whether Claude Code's own sandbox stays as the settings leave it, for *host*.
+
+    Claude Code's own Bash sandbox cannot start inside Crew's Linux launcher, whose
+    seccomp filter refuses the mounts it needs, so the session's envelope turns it
+    off there (``_claude_session_meta``) unless this is True. False only when
+    *host*'s child runs inside that launcher (``launch._launcher_enters_exec_cwd``)
+    and no Claude Code settings file the child reads sets
+    ``sandbox.allowUnsandboxedCommands: false``
+    (:func:`a_source_keeps_commands_in_its_sandbox`, with the user file read from the
+    child's own *config_dir*). Blocking: it reads those files.
+    """
+    if not launch_mod._launcher_enters_exec_cwd(host):
+        return True
+    return a_source_keeps_commands_in_its_sandbox(
+        work_dir, config_dir=Path(config_dir) if config_dir else None
     )
 
 
@@ -872,6 +908,9 @@ class ClaudeHarness(MembershipHarness):
     _work_dir: Path | None = None
     #: As :attr:`ClaudeLaunch.prompt_cache_lifetime_secs`, for the shared process.
     prompt_cache_lifetime_secs: float | None = None
+    #: The ``CLAUDE_CONFIG_DIR`` the process is launched with, recorded by
+    #: :meth:`apply_spawn_env` for the settings read in :meth:`adopt_session_spec`.
+    _child_config_dir: str | None = None
 
     #: What an ended session's raw SDK state keeps for the next session of the
     #: same id (``raw_sdk_tasks.forget_tasks``): a reload after an MCP change ends
@@ -930,6 +969,7 @@ class ClaudeHarness(MembershipHarness):
         # The shared runtime serves only chats (ACP_BACKENDS_SHARED_RUNTIME_ONLY_FOR_CHATS).
         _apply_claude_env_defaults(env, self.backend, self._work_dir, chat=True)
         self.prompt_cache_lifetime_secs = claude_prompt_cache_lifetime(env)
+        self._child_config_dir = env.get("CLAUDE_CONFIG_DIR")
         _point_at_claude_code(env)
 
     @property
@@ -1244,12 +1284,27 @@ class ClaudeHarness(MembershipHarness):
             )
         return True
 
-    async def adopt_session_spec(self, state: Any, spec: dict[str, Any] | None) -> None:
+    async def adopt_session_spec(
+        self, state: Any, spec: dict[str, Any] | None, *, crew_wrapped: bool = False
+    ) -> None:
         """Read the spec's shell and write allowlists from the spec the projection read
         (``ClaudeSharedSession.adopt_allowlist_spec``), for the envelope's ask rules
-        and the handle's stamps alike."""
-        if state is not None:
-            await state.adopt_allowlist_spec(spec)
+        and the handle's stamps alike.
+
+        Also hands the session the process's sandbox wrap (*crew_wrapped*) and what
+        the settings in its own folder decide about Claude Code's own sandbox, read
+        off the loop (:func:`_settings_keep_commands_in_own_sandbox`), as the
+        per-session launch records them at spawn."""
+        if state is None:
+            return
+        await state.adopt_allowlist_spec(spec)
+        state._sandbox_wrapped_by_crew = crew_wrapped
+        state._claude_keeps_commands_in_own_sandbox = await asyncio.to_thread(
+            _settings_keep_commands_in_own_sandbox,
+            state,
+            state._work_dir,
+            self._child_config_dir,
+        )
 
     def bind_session_handle(self, state: Any, handle: Any) -> None:
         """Stamp the spec's ``toolsSettings`` shell and write allowlists on the handle.

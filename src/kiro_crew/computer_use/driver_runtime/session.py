@@ -16,6 +16,12 @@ claims more than the session can deliver:
 * **Wayland**: the driver is run on XWayland only (its native Wayland backend is
   not enabled), so only X11 clients are visible and drivable. A Wayland session
   without an X server refuses. Per compositor notes are reported as limitations.
+
+This driver is being retired. A session it supports that Kiro Crew's built-in
+driver refuses, or only observes, says so as its last limitation, read from the
+environment alone (``linux_session.env_refusal`` and ``env_route``), so a status
+read opens no X connection. An Xwayland server started with no Wayland variable is
+found only by asking the X server or reading /proc, so it gets no such line.
 """
 
 from __future__ import annotations
@@ -40,7 +46,7 @@ from kiro_crew.computer_use.desktop_session import (
     KIND_X11,
     NO_CAPS,
     SessionInfo,
-    _caps,
+    capability_flags,
 )
 
 _COMPOSITOR_LIMITS: dict[str, str] = {
@@ -82,6 +88,29 @@ LIMIT_NO_UINPUT = (
 LIMIT_XWAYLAND_INPUT = (
     "background key presses into XWayland windows are not verified on this compositor"
 )
+#: A supported session the built-in driver refuses: its own reason follows.
+LIMIT_BUILTIN_REFUSES = (
+    "With the driver set to auto, Kiro Crew's built-in Linux driver refuses this session: "
+)
+#: A supported Wayland session with a ``DISPLAY``: the built-in driver's route ``wx``.
+LIMIT_BUILTIN_OBSERVES = (
+    "With the driver set to auto, Kiro Crew's built-in Linux driver only observes this "
+    "Wayland session: it reads windows and uses their controls, but sends XWayland apps "
+    "no key presses or clicks at a point and captures no window. For an X server of its "
+    "own, start Kiro Crew without WAYLAND_DISPLAY and XDG_SESSION_TYPE=wayland."
+)
+
+
+def _builtin_limits(env: Mapping[str, str]) -> list[str]:
+    """What the built-in driver does not do in the session *env* names, if anything."""
+    from kiro_crew.computer_use import linux_session
+
+    refused = linux_session.env_refusal(env)
+    if refused:
+        return [LIMIT_BUILTIN_REFUSES + refused]
+    if linux_session.env_route(env) == linux_session.ROUTE_WX:
+        return [LIMIT_BUILTIN_OBSERVES]
+    return []
 
 
 def _atspi(env: Mapping[str, str]) -> str:
@@ -126,13 +155,14 @@ def detect_linux(
         limits.append(LIMIT_XWAYLAND_INPUT)
         if not has_uinput:
             limits.append(LIMIT_NO_UINPUT)
+        limits += _builtin_limits(env)
         return SessionInfo(
             kind=KIND_WAYLAND,
             detail=f"Wayland ({compositor}) through XWayland {facts.display}",
             supported=atspi == ATSPI_REACHABLE,
             compositor=compositor,
             atspi=atspi,
-            capabilities=_caps(
+            capabilities=capability_flags(
                 tree=atspi == ATSPI_REACHABLE,
                 shot=True,
                 background=has_uinput,
@@ -144,12 +174,13 @@ def detect_linux(
     if facts.display:
         if not has_uinput:
             limits.append(LIMIT_NO_UINPUT)
+        limits += _builtin_limits(env)
         return SessionInfo(
             kind=KIND_X11,
             detail=f"X11 display {facts.display}",
             supported=atspi == ATSPI_REACHABLE,
             atspi=atspi,
-            capabilities=_caps(
+            capabilities=capability_flags(
                 tree=atspi == ATSPI_REACHABLE,
                 shot=True,
                 background=has_uinput,
@@ -168,8 +199,4 @@ def detect_linux(
     )
 
 
-__all__ = [
-    "LIMIT_NO_UINPUT",
-    "LIMIT_XWAYLAND_INPUT",
-    "detect_linux",
-]
+__all__ = ["detect_linux"]

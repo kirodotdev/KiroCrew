@@ -1236,7 +1236,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
     },
     {
         "name": "work_dispatch",
-        "description": "Dispatch ONE work item in one call: work_ledger_record action=create, "
+        "description": "Dispatch one work item per call (several go in one block): "
+        "work_ledger_record action=create, "
         "then session_create, then work_ledger_record action=bind, then "
         "session_send the seed. The seed is sent only after the bind succeeded, "
         "and only to the session this call opened, so no id is carried between "
@@ -1634,7 +1635,8 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
         "name": "crew_list",
         "description": "Preview. List the remote crews registered on this hub: id, name, connection "
         "state, version match, a headroom snapshot (free memory and disk, load, "
-        "open hub workers), its tags, and the crew's agent and model names. "
+        "open hub workers), its tags, the crew's agent and model names, and the "
+        "names of its user's own skills and MCP servers. "
         "Read-only. Before your first crew or work_item call, read "
         "references/remote-dispatch.md in the goal-conductor skill's directory "
         "and follow it.",
@@ -1648,7 +1650,15 @@ _LISTINGS: tuple[dict[str, Any], ...] = (
                         "expired or unknown), as requires.logins reads them. Slower: "
                         "each crew checks its logins first."
                     ),
-                }
+                },
+                "mcp": {
+                    "type": "boolean",
+                    "description": (
+                        "Also show whether each crew's MCP servers connect (connected, "
+                        "failed or unknown). Slower: a crew whose last check is over "
+                        "10 minutes old checks again first."
+                    ),
+                },
             },
         },
     },

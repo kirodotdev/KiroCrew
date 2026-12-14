@@ -13,12 +13,14 @@ New refusal paths for a save belong here.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Literal
 
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
+from kiro_crew.dashboard.state import _TRANSIENT_ROLES, row_mid
 from kiro_crew.execution_context import STRICTEST_MEMORY_MODE
 from kiro_crew.history import METADATA_LINE_CORRUPT, transcript_lock_stems
 
@@ -677,6 +679,69 @@ def saved_rows_still_held(slot: _ChatSlot, window: list[dict]) -> int:
         if row is first:
             return len(window) - i
     return len(window)
+
+
+def rotation_generation(meta: object) -> int:
+    """The ``rotation_generation`` of metadata line *meta*; 0 when it has none or no number."""
+    try:
+        return int(meta.get("rotation_generation", 0) or 0) if isinstance(meta, dict) else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def prefix_rows_after_rotation(
+    slot: _ChatSlot, path: Path, existing_meta: dict, generation: int, window: list[dict]
+) -> int | None:
+    """How many rows a save keeps as its frozen prefix after a rotation, or ``None`` for none.
+
+    ``_disk_older_count`` counts the rows older than the window in the transcript
+    at ``rotation_generation`` *generation* (``slot._disk_older_generation``). A
+    size rotation by another writer (``ConversationLog.append``: a workflow or cron
+    result, a channel turn) keeps only the newest rows and advances that
+    generation, so the count can then name rows the window holds, and a save that
+    copies that many writes them twice. On another generation the prefix is the
+    rows above the last copy of the window's first row (an earlier one is an
+    older twin or an earlier save's duplicate), else above the first copy of any
+    other window row (the first row reads differently on disk, or the rotation
+    took it). With no copy it is 0 when the window had rows on disk, since the
+    rotation took the older rows with it, and every row when it had none.
+    ``None``, keep the count, on the same generation. The caller never raises
+    the count. Called under the lock; *existing_meta* is the line read there.
+    """
+    if not existing_meta or rotation_generation(existing_meta) == generation:
+        return None
+    from kiro_crew.history_projection import _split_transcript_head
+
+    try:
+        lines, _undecodable = _split_transcript_head(path.read_bytes())
+    except OSError:
+        return None
+
+    def key(row: dict) -> object:
+        if mid := row_mid(row):
+            return mid
+        content = row.get("content")
+        return (row.get("ts"), row.get("role"), content) if isinstance(content, str) else None
+
+    keys = [key(row) for row in window if row.get("role") not in _TRANSIENT_ROLES]
+    first_key, held = (keys[0] if keys else None), set(keys) - {None}
+    found = other = None
+    for i, line in enumerate(lines[1:] if held else ()):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or (row_key := key(row)) not in held:
+            continue
+        if row_key == first_key:
+            found = i
+        elif other is None:
+            other = i
+    if found is not None or other is not None:
+        return found if found is not None else other
+    if any(row.get("role") not in _TRANSIENT_ROLES for row in window[: slot._disk_window_len]):
+        return 0
+    return max(0, len(lines) - 1)
 
 
 def routing_snapshot(slot: _ChatSlot) -> tuple[str, str, TranscriptBinding]:

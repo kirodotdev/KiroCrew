@@ -988,7 +988,7 @@ def _language(monkeypatch, tag: str) -> list[int]:
 def _unwrapped_report(state: _State, mate: _Slot) -> str:
     """The report prompt the flush builds for what *mate* holds now, before any language swap."""
     held = list(wakes._pending(state)[mate.key].values())
-    return wakes.report_prompt(held, mate.agent, manual=False, worker_spec=None, sign_ins={})
+    return wakes.report_prompt(held, mate.agent, worker_spec=None, sign_ins={})
 
 
 def _named(prompt: str, tag: str) -> str:

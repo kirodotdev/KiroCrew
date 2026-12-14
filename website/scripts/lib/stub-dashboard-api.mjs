@@ -166,6 +166,7 @@ const objectish = path =>
  *   localStorageEntries?: Record<string, string>,
  *   extra?: (path: string, route: import('playwright').Route) => unknown,
  *   onWebSocket?: (ws: import('playwright').WebSocketRoute) => unknown,
+ *   announced?: Set<string>,
  * }} opts
  */
 export async function stubDashboardApi(page, opts = {}) {
@@ -190,11 +191,12 @@ export async function stubDashboardApi(page, opts = {}) {
     // Receives the dashboard's mocked websocket, so a harness can push frames
     // to the page. The socket never reaches a server either way.
     onWebSocket = () => {},
+    // The unmapped paths already reported. Per install by default, so a long
+    // harness reports each one once rather than once per poll of the same
+    // endpoint; a harness that installs on many pages passes one set to all.
+    announced = new Set(),
   } = opts
 
-  // Per-install, so a long harness reports each unmapped path once rather than
-  // once per poll of the same endpoint.
-  const announced = new Set()
   // Chats the page created, so each create gets its own key.
   let createdSlots = 0
 

@@ -12,6 +12,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
+import sys
 import types
 from pathlib import Path
 
@@ -21,6 +23,8 @@ from kiro_crew.config import loader, sections
 
 _LOGGER = "kiro_crew.config.loader"
 _REAL_CONFIG = loader.KiroCrewConfig
+#: The largest ``slack.observe_ttl_hours`` whose value in seconds is still a float.
+_LARGEST_OBSERVE_TTL_HOURS = sys.float_info.max / 3600
 
 #: Section fields whose empty-section build differs from the bare dataclass ON
 #: PURPOSE, although both start from the field default. Each value is the reason;
@@ -576,6 +580,54 @@ class TestReadConfigDocument:
         assert [g["cooldown_s"] for g in cfg.whatsapp.groups] == [60]
         assert not [r for r in caplog.records if "allowed range" in r.getMessage()]
 
+    @pytest.mark.parametrize(
+        "stored",
+        [1e305, math.nextafter(_LARGEST_OBSERVE_TTL_HOURS, math.inf)],
+        ids=["1e305", "one-step-past-the-largest"],
+    )
+    def test_an_observe_ttl_too_large_for_seconds_loads_the_default(
+        self, config_home, caplog, stored
+    ):
+        """Gateway setup and the live apply read ``int(hours * 3600)``, which raises
+        once the product passes the largest float: such a value loads as the default."""
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        _write(config_home / "config.json", {"slack": {"observe_ttl_hours": stored}})
+        cfg = loader.build_config(loader.read_config_document())
+        default = loader.KiroCrewConfig().observe_ttl_hours
+        assert cfg.observe_ttl_hours == default
+        assert int(cfg.observe_ttl_hours * 3600) == int(default * 3600)
+        assert [r.getMessage() for r in caplog.records if "allowed range" in r.getMessage()] == [
+            f"Config: KiroCrewConfig.observe_ttl_hours = {stored!r} is outside its allowed range;"
+            f" using {default!r}"
+        ]
+
+    @pytest.mark.parametrize(
+        ("stored", "loaded", "warns"),
+        [
+            (24, 24.0, False),
+            (0, 0.0, False),
+            (4.9e304, 4.9e304, False),
+            (_LARGEST_OBSERVE_TTL_HOURS, _LARGEST_OBSERVE_TTL_HOURS, False),
+            (-5, 0.0, True),
+            (float("nan"), None, False),
+            (float("inf"), None, False),
+            (10**400, None, False),
+        ],
+        ids=["day", "zero", "4.9e304", "largest", "negative", "nan", "infinity", "huge-int"],
+    )
+    def test_observe_ttl_values_that_convert_to_seconds_load_as_before(
+        self, config_home, caplog, stored, loaded, warns
+    ):
+        """``None`` is the default: what NaN, Infinity and an int no float holds load as."""
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        _write(config_home / "config.json", {"slack": {"observe_ttl_hours": stored}})
+        cfg = loader.build_config(loader.read_config_document())
+        expected = loader.KiroCrewConfig().observe_ttl_hours if loaded is None else loaded
+        assert cfg.observe_ttl_hours == expected
+        int(cfg.observe_ttl_hours * 3600)
+        clamped = [r for r in caplog.records if "observe_ttl_hours" in r.getMessage()]
+        assert bool(clamped) is warns
+
 
 # persist_write_back and the whole load.
 
@@ -621,6 +673,42 @@ class TestPersistWriteBack:
         cfg = loader.build_config(doc)
         loader.persist_write_back(cfg, doc)
         assert list(config_home.iterdir()) == []
+
+    def test_an_overlay_only_home_keeps_its_seeded_crew_and_writes_nothing(
+        self, config_home, caplog, monkeypatch
+    ):
+        """``kirocrew config set --local`` on a fresh home writes the overlay alone.
+
+        As for a home with no file at all, a plain read creates no ``config.json``,
+        so no write-back is attempted: one would fail to back up the absent file and
+        warn on every load.
+        """
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        _write(config_home / "config.local.json", {"timezone": "UTC"})
+        write = loader._persist_config_migration
+        attempts: list[frozenset] = []
+
+        def recording(path, pending, **kwargs):
+            attempts.append(frozenset(pending))
+            return write(path, pending, **kwargs)
+
+        monkeypatch.setattr(loader, "_persist_config_migration", recording)
+
+        loaded = [loader.KiroCrewConfig.load() for _ in range(3)]
+
+        assert attempts == [], f"{len(attempts)} write-back attempts in 3 loads"
+        # Only the write-back's own warning counts: the loader may also warn about
+        # the overlay's file mode, which reads as 666 on Windows.
+        failed = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == _LOGGER and r.getMessage().startswith("Config write-back failed")
+        ]
+        assert failed == [], f"{len(failed)} write-back warnings in 3 loads: {failed[:1]}"
+        for cfg in loaded:
+            assert (cfg.timezone, cfg.default_agent) == ("UTC", "default")
+            assert cfg.agents["default"].kiro_agent == "kirocrew"
+        assert [p.name for p in config_home.iterdir()] == ["config.local.json"]
 
     def test_a_subclass_load_reads_the_base_config_top_level_defaults(
         self, config_home, monkeypatch

@@ -650,8 +650,14 @@ class TurnDriver:
         script_hooks: ScriptHookTurn | None = None,
         hook_agent: str = "",
         is_new_session: bool = False,
+        soft_confirm_yolo: Callable[[], bool] | None = None,
     ) -> None:
         self.provider = provider
+        # A surface a person drives passes its own YOLO check: a cloud command
+        # that cannot be undone then waits for its decider unless that YOLO is on
+        # (``security.soft_confirm``). None (a background wake) runs it as before
+        # and audits it.
+        self.soft_confirm_yolo = soft_confirm_yolo
         # The turn the Hooks page's hooks that cannot refuse a call, and the user's
         # standalone hook files on those events, run for
         # (:mod:`kiro_crew.messaging.script_hooks`). None runs none of those; the
@@ -743,6 +749,12 @@ class TurnDriver:
             redaction_seams.output_seam(redaction_seams.CHANNELS),
         ):
             return await self._drive(message)
+
+    def _soft_confirm_asks(self) -> bool:
+        """Whether a cloud command that cannot be undone waits for this turn's person."""
+        if self.decider is None or self.soft_confirm_yolo is None:
+            return False
+        return not self.soft_confirm_yolo()
 
     def _trace_channel(self) -> str:
         """The channel this turn's message arrived on, from a closed vocabulary.
@@ -1411,7 +1423,7 @@ class TurnDriver:
                     await self.provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
                 from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.person_ask import held_phrases
+                from kiro_crew.person_ask import held_phrases, soft_card_line
 
                 # A held Bot limit (``mate_held_rules``), or a call only a person
                 # may approve (``person_ask``): only a person
@@ -1420,7 +1432,16 @@ class TurnDriver:
                     await asyncio.to_thread(
                         held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
                     )
-                ) + await held_phrases(event)
+                ) + await held_phrases(event, soft_confirm=self._soft_confirm_asks())
+                if not self._soft_confirm_asks():
+                    from kiro_crew.security import soft_confirm
+
+                    await soft_confirm.audit_unattended(
+                        event,
+                        session_key=self.audit_session_key,
+                        agent=self.audit_agent,
+                        surface="channel",
+                    )
                 if _gate == "auto_approve" and not _held:
                     # The gate's hook granted this by NAME (the
                     # `auto_approve_tools` globs, or the read-only
@@ -1552,6 +1573,8 @@ class TurnDriver:
                             tool_input=_redact(getattr(event, "tool_input", "") or ""),
                             mcp_server=_redact(_mcp_server),
                             tool_name=_redact(_mcp_tool),
+                            # A held irreversible cloud command's high-risk line.
+                            notice=await soft_card_line(_held, event),
                         )
                     )
                 approved = await self._approve(event, asked=_asked, held=_held)

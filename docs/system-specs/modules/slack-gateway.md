@@ -715,37 +715,55 @@ task, so the check, a staging build and the restart never overlap:
   same-version relaunch (`relaunched`) leaves the night open. Apart from that
   arm it never runs an installer, so the host step-up, a channel move, a source
   override and a policy-managed host keep the badge only.
-  A gateway the desktop app hosts is skipped (the app runs its own cycle).
-- guards: a version other than the running one; at most one restart a night and
-  never a version that did not come in before (`overnight_update.json` in the
-  data home; `settle_last_night` at the coordinator's first cycle marks a restart
-  that came back on the old version and posts the one bell entry); a
+  A gateway the desktop app hosts is skipped (the app runs its own cycle). A
+  headless Windows desktop install (`_desktop_installs`: `headless_desktop_install`,
+  no policy provider, no `KIROCREW_CDN_BASE` override, `unattended_apply_allowed()`,
+  and `desktop_installer_update.local_checks`, the refusals `prepare` makes before
+  it reads the feed, so an all-users install under an account that is not an
+  administrator is never restarted for an update it cannot install)
+  takes the same arm and one restart for the version the check offers, unless the
+  desktop app runs from the install then (`desktop_app_running`): its next start
+  hands the signed installer to the silent helper (the boot hand-off below), which
+  installs it and starts the gateway again, and that start resumes the cut chats.
+  `overnight_update_applies` answers true there (decision entry of 2026-12-13).
+- guards: a version other than the running one; at most one restart a night
+  (`overnight_update.json` in the data home; `settle_last_night` at the
+  coordinator's first cycle marks a restart that came back on the old version and
+  posts the one bell entry, and the next night tries that version again); a
   `restart_refusal()` or a `_resolve_restart_target` refusal ends the night.
-- the restart: a checkpoint grace of at most `GRACE_SECS` (60 s) for running work
-  to settle (the quiescence census and `overnight_busy()`), then
-  `_restart_gateway(state, force=True)`. It does not wait for idle (the
-  maintainer's ruling: the resume carries the work), except for work the next
-  start is not proven to resume. That count is an allowlist
-  (`_unresumable_work`): every holder of the in-flight census (chat turns of
-  every kind, channel turns and handlers, sub-agent work, workflow runs, script
-  crons, the TaskRunner, update builds, callbacks, anything the census cannot
-  read or does not name) plus every cron fire for its whole span (`_cron_fires_in_flight`, which `_init_cron` fills around each callback, a reminder's send included), message cron runs (`_cron_runs_holding`) and every claimed cron run (`CronService.claimed_run_count`, one still waiting out its jitter included), less only
-  the turns of the dashboard chats the restart record resumes
-  (`restart_resume.cut_slots`, with `chat_resume_all.restart_can_resume`: the
-  chat page's modes and a Bot's DM thread, persistent tabs only, no
-  `/v1/responses` turn, no relay archive or cron-run row), and none of those
-  once the open tabs reach the next start's restore budget
-  (`RESTORE_SLOT_BUDGET`). A one-request API session (the card-exempt mark, a `/v1/chat/completions` one included) waits even when the record resumes its chat, because its HTTP response is not resumed. Every cut chat the record does not resume waits as well, a resume-all continuation still held behind its bound included. A notify-only reminder, like a command or script job, defers while admission is closed, and an approved in-app update refuses to start its build then (`updates_step_up._apply`), so neither starts after the last count. A kind of work nothing names therefore waits. It
-  waits that out up to
-  the window's end, then leaves the night unspent (`channel_turns`). Before the
-  restart it re-reads the target (`waiting_version` or `relaunch_first`) and
-  stops when it moved during the grace (`changed`), and re-reads the zone: it
+- looking again: a night whose `run_night` found nothing to restart onto
+  (`nothing`, or `changed`: `update_overnight.look_again_tonight`) runs it again
+  every `RECHECK_SECS` (15 minutes) until the window ends
+  (`_look_again_tonight`, through `retry_in_window`), so a version an install
+  manager installs after the night's first look (a Builder Toolbox sweep at 01:46,
+  say) still comes in that night. A look runs no update check, so it adds no
+  network call: `run_night` reads what is installed (the edition's
+  `overnight_target()`) or staged. A restart, a refusal, the switch off or a
+  closed window ends the looks; the once-a-night guard is unchanged. A look that
+  finds the same nothing logs below the default level, so a night still logs one
+  line. A night whose staging build was put off keeps its short retry instead.
+- the restart waits for nothing (decision entry
+  `2026-12-13-the-overnight-restart-waits-for-nothing-and-resumes-every-chat.md`,
+  superseding the grace and the waits of 2026-12-08): it reads why the gateway is busy for the
+  log (the quiescence census and `overnight_busy()`), then
+  `_restart_gateway(state, force=True)`. Work the next start is not proven to
+  resume (`_unresumable_work`, an allowlist: every holder of the in-flight census,
+  every cron fire, message cron run and claimed cron run, less the turns of the
+  dashboard chats the restart record resumes, `restart_resume.cut_slots`, and
+  sub-agent work as `SubagentManager.restart_unresumable_count` names it) is
+  counted once admission is closed and logged as cut; it is never waited on.
+  Before the restart it re-reads the target (`waiting_version` or
+  `relaunch_first`) and stops when it moved (`changed`), and re-reads the zone: it
   restarts only while it is between midnight and the window's end in the zone in
-  force then, so a timezone changed during the check or the waits moves the
-  window (`window_closed`). The pause, the bounded
-  callback drain and the fence still run; `restart_resume.record_running_slots`
-  records every chat with a running turn in the order its run started, and the
-  next start resumes them in that order.
+  force then (`window_closed`). The pause, the bounded callback drain and the
+  fence still run; `restart_resume.record_running_slots` records every chat with
+  a running turn in the order its run started, then every chat whose last turn
+  ended on the "install removed" card (`restart_resume.cut_by_removed_install`:
+  an update deleted the folder the gateway runs from, so no agent could start
+  until this restart; only a card stamped after this process started counts, so
+  a card an earlier process wrote is left to the person), and the next start
+  resumes them in that order. A desktop
+  app's stop records the same set in the last-stop record.
 
 `test_update_overnight.py` pins the zone, the trigger, the guards and the route
 table. A person's click on Update only ARMS the update, which applies at the next
@@ -1192,8 +1210,9 @@ take the hold in `cli.main` after argument parsing.
   well-formed sha512 and size. Versions order with `desktop_version_key`: a nightly
   keeps its whole stamp (two nightlies of one day order), an edition's build number
   (`1.2.3-4` or `1.2.3.4`) is a fourth release part, nightly < insider < release on
-  one core; the boot's "already reached" test uses the same order. `auto_update_effect` is `notify`: only a person's
-  Update arms it. Below a policy `min_version` the gateway's floor branch lights the
+  one core; the boot's "already reached" test uses the same order. `auto_update_effect` is `notify`, so
+  the scheduler stages nothing: a person's Update arms it, and so does the overnight
+  update (`update_overnight._desktop_installs`, decision entry of 2026-12-13). Below a policy `min_version` the gateway's floor branch lights the
   badge and logs a pointer to Update and `kirocrew update`, never the pip or wheel hint
   for the bundled interpreter. The boot apply, for an arm this version has not reached, stages
   and verifies the installer in `<data home>/desktop-update/` (feed sha512 and size,
@@ -2658,6 +2677,8 @@ Config example (remote access via URL):
 - Bot self-message filtering via `bot_id` check
 - **Trusted bot IDs** (`slack.trusted_bot_ids` in config): allows specific bot IDs to bypass the blanket `bot_id` filter, enabling multi-node mesh communication. Empty list = all bot messages dropped (default), and a bot id NOT in the list is denied exactly as with no list (fail-closed, `error=untrusted_bot`). Admission requires a positive `bot_id` match against the allowlist; the match sets `from_trusted_bot`, which lets the `bot_id` stand in as `sender_id` and grants access equivalent to an allowed user — authorization is explicit via the `trusted_bot_ids` config allowlist, not the `slack.allowed_users` list. When an admitted trusted-bot event has empty (or generic-placeholder) top-level text and the forwarded-message path recovered nothing, the gateway recovers content from its ordinary attachments (`_extract_trusted_bot_attachment_text`). It skips attachments marked `is_share` or `is_msg_unfurl` before reading their fallback or blocks, so shared and link-preview content declined by the forwarded path cannot be reclassified by trusted recovery. For each remaining attachment, the bounded `fallback` is trimmed first and used only when it remains nonblank and is not a generic Slack placeholder after that normalization; otherwise the attachment's Block Kit text is used. That Block Kit text comes from `_extract_blocks_text`, the ONE Block Kit renderer. Forwarded-message recovery uses its default `rich_text` / `section.text` / `context` behavior, while trusted ordinary attachments enable its `include_section_fields` mode so each valid `section.fields[*].text` value becomes a bounded line after any `section.text`; field handling remains inside the same renderer. `_MAX_RECOVERED_TEXT_CHARS` (16,000) is enforced at different scopes: each `_extract_blocks_text` invocation has its own hard traversal/output cap (or the smaller requested `limit`, clamped to 16,000) and stops reading blocks, elements, and inline fragments when that invocation's budget is spent. `_extract_trusted_bot_attachment_text` separately applies one 16,000-character global budget across its ordinary attachments, subtracting each `\n\n` separator and handing each renderer only the remaining budget. Forwarded-message aggregation keeps its existing scope: it does not enable the trusted-only fields mode, so field-only section blocks yield no text; it may join content from multiple `is_share` attachments, including raw `att_text` or `fallback`, and has no global 16,000-character cap across attachments. This recovery is unavailable to human or untrusted-bot events (`from_trusted_bot` is the gate), so ordinary link-unfurl previews remain excluded, and a non-list `attachments` or non-dict member is skipped rather than guessed at. All trusted-bot permission decisions emit SEL audit events (allowed decisions carry `resources="trusted_bot"` so the decision basis is traceable). Echo protection: error replies to trusted-bot messages are suppressed on both dispatch routes — the native path (`from_trusted_bot` in `handle_message`) and the default transport path (`from_trusted_bot` in `handle_message_transport`, threaded through the immediate call, both session queues, and `_dispatch_queued`; the error message is suppressed but the thread status is still cleared). Successful-reply loops are bounded by the **per-thread turn cap** (`slack.trusted_bot_turn_limit`, default 5, minimum 1): a thread that has run that many consecutive trusted-bot turns admits no more (`error=trusted_bot_turn_limit_reached`) until an allowed human posts in it, which resets the count — without the cap, two mutually trusted gateways would admit each other's replies as fresh turns indefinitely. Only a message that actually dispatches a turn moves the count (Slack retries, message/app_mention duplicate pairs, and activation-dropped messages do not). Review-mode channels deny trusted bots outright (`error=trusted_bot_denied_in_review_channel`): the review draft flow delivers via an ephemeral to the sender, which requires a human user id. The gateway's own bot id (cached from the startup `auth.test` that enterprise validation already performs) is never trusted even when listed (`error=own_bot_id_never_trusted`) — otherwise every reply would re-enter the handler as fresh input, a self-reply loop; when `auth.test` was unavailable the self identity is unverified and the admission FAILS CLOSED, trusting nobody (`error=trusted_bot_requires_verified_self_id`) — the same posture enterprise validation takes for a configured allowlist with unverifiable workspace identity. The (unwired) `SlackTransport.receive` inbound path and this gate call ONE owner of the admission rule, `slack.enterprise.trusted_bot_admission` — positive allow-list match, own-bot exclusion, fail-closed unverified self id, audited decisions, trust before the subtype filter — so the two Slack inbound paths cannot drift about which peer bots are admissible. What each site still owns is the READ TIMING of the allow-list it passes in: this gate passes the live config, so an operator's edit takes effect on the next event, while the transport freezes a constructor snapshot to match its `allowed_users` pattern.
 - Socket Mode — no public URL exposed
+- **Relay mode** (`slack.transport: relay`, default `socket`): a Shared Crew on the Kiro relay opens no Socket Mode connection and needs no Slack token. Its relay client offers the feature word `svc.slack` in `hello` in this mode only. The relay's shared Slack app checks Slack's signature, finds the Crew bound to the channel, and sends the event down the host connection as a `request` frame whose `service` field is `slack` (only the relay sets that field; the `svc:slack:<team>:<channel>` caller is a display spelling a person's id can also take, so the field, never the spelling, marks the frame). `relay_client/services.py` serves such a frame only when the connection agreed the source, it carries no access token and a handler is registered, and answers 403/503 itself otherwise; a service frame never reaches the dashboard, and a frame without the field reaches it as before. The handler, `slack/relay_inbound.py`, takes `POST /slack/events` only (an Events API envelope or a `block_actions` payload), refuses a caller that names another team or channel than the body, answers 200 at once (503 while there is no Slack client or an update restart holds new work, so the relay has Slack send it again) and then routes the envelope through `events.dispatch_envelope`, the same function the Socket Mode listener calls after its ack. Who may drive the Crew is therefore decided as in socket mode (owner, `slack.shared_access`, every channel rule). `events.prepare_slack` is the start-up both modes share (owner check, module state, code-channel store, enterprise validation); the `channels` governance gate that guards the socket connect guards the door's registration. Reconnect in relay mode answers whether the door is taking events. The relay door drops a repeated button click (same user, channel, message, action, block and `action_ts`); socket mode keeps its own click handling unchanged.
+- **Relay mode answers**: every Slack Web API client is built in one place, `slack/web_api.py` (`async_web_client`, `sync_web_client`); in socket mode it is the SDK client on the given token, unchanged. In relay mode the boot installs a relay route before the first client is built, and every client calls the relay's answer door `https://slack.<suffix>/api/<method>` (the zone of the host leg `host-<suffix>`) with the serving connection's host token in `Authorization`; the Crew holds no Slack token. Arguments go in one POST body, `auth.test` and `users.info` carry a channel bound to this Crew (the latest relayed event's, else the first configured channel; the door checks and drops it), no `team_id` is sent (Enterprise Grid is not resolved in relay mode), and a 429 is waited out per `Retry-After` (two tries). A method the door does not allow fails locally with `not_available_in_relay_mode` in Slack's own error shape, so callers handle it as any Slack error; `RealSlackClient.download_file` refuses before the host token could reach Slack's file host. The door learns the bot's own identity with one `auth.test` once the first event names a bound channel, since start-up's has none.
 - Credentials stored in `~/.kiro/crew/.env` with `chmod 600`
 
 ## Code-channel workspace

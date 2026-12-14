@@ -4,7 +4,8 @@ Moved verbatim from the goal-conductor `SKILL.md` core; the core says when to re
 
    `accept_eval` tool with NO arguments, or with `item_id=<id>` for the one item
    a wake named. It reads the bar of each item whose status is `done` from your
-   ledger and returns the evaluator's own `{"results": [...]}` document, one
+   ledger (with no arguments, not one you ruled `fail` until its worker's next
+   `done`) and returns the evaluator's own `{"results": [...]}` document, one
    `{id, verdict, evidence}` per item, with any `done` item it cannot judge
    under `skipped` and the reason. Each answer carries `reported`, the worker's
    own `summary` and claimed `pr`: a claim to read, never the bar; `summary` is

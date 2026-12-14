@@ -1487,9 +1487,15 @@ it was assembled from), adds `@kirocrew-work` plus its two grants, subtracts cro
 scheduling and any opt-in server nobody assigned, and derives `permissions` from
 the filtered result through the same version gate the other writers use
 (`_write_derived_permissions`; see the `permissions` row). `_require_fresh_worker_spec` then runs before every worker
-spawn and has no early `return` by design: it re-derives a stale mirror and
-refuses the dispatch when it cannot, rather than starting a worker on grants the
-default agent no longer has. Both the write and that freshness check first
+spawn and has no early `return` by design: it re-derives a stale mirror (a
+missing, empty or unparseable `kirocrew-worker.json` counts as stale, so the
+next spawn rebuilds it once) and refuses the dispatch when it cannot, rather than starting a worker on grants the
+default agent no longer has. A rebuilt missing, empty or unparseable mirror is
+held to more: the spawn goes on only when the mirror is there and the generation
+its derive recorded is the default as it now stands (a default that moved
+mid-derive gets another pass); otherwise the dispatch is refused. When the sidecar
+cannot be written, a successful re-derive is enough, as it is for a stale mirror. A mirror that parses but is of an older
+generation needs only a successful re-derive. Both the write and that freshness check first
 attribute the file at the mirror path: a `kirocrew-worker.json` that lacks the
 derivation's provenance marks (the declared `name` `kirocrew-worker` and a
 reference to the `kirocrew-work` server) is refused with `ForeignAgentSpec`
@@ -1587,7 +1593,7 @@ writes the calling Bot's name, description or ghost face on the user's word
 and leaves one undoable row in its chat; `set_model`, `set_approval_mode`,
 `request_capabilities`, `set_goal`, `set_key_results` and `set_check_ins`, which only offer a
 change card; `find_capabilities`, which reads what the Bot's worker has and
-could be given (with Dynamic capabilities off, only its server names); `goal_read`, `key_result_progress` and `save_goal_report`, which
+could be given; `goal_read`, `key_result_progress` and `save_goal_report`, which
 read and write the calling
 Bot's own goal record directly; `save_notes`, which replaces its own
 briefing; `memory_list`, which reads one page of its own facts, experiences or lessons;

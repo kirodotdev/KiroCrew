@@ -19,7 +19,7 @@ Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_reject
 ``_last_turn_model_refused_loop_id``, ``_last_turn_structural_terminal``,
 ``_last_turn_structural_terminal_loop_gen``, ``_last_turn_structural_terminal_loop_id``,
 ``_model_access_fallback_used``, ``_model_access_swap_unserved``, ``_native_subagent_output``,
-``_native_subagent_tracker``, ``_pending_steers``, ``_pending_subagent_failures``,
+``_native_subagent_tracker``, ``_notice_segment_cut``, ``_pending_steers``, ``_pending_subagent_failures``,
 ``_pending_synthesis``, ``_poisoned_reset_used``, ``_posttoken_retry_used``,
 ``_prestream_exhausted_cycles``, ``_prev_turn_ctx_session``, ``_prev_turn_ctx_used``, ``_prev_turn_ended_at``, ``_promise_only_retries``, ``_prompt_busy_retries``,
 ``_refusal_client_pick_epoch``, ``_refusal_fallback_attempted``,
@@ -349,6 +349,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # chunk entries above it, which _flush_segment's trailing-run walk could
     # then never reclaim). None when idle.
     self._steer_segment_cut = None
+    # The cut a session notice makes before its row while the reply goes on
+    # (``_notice_segment_cut``): it keeps the wire redactor's withheld run for the
+    # text after the notice. None when idle.
+    self._notice_segment_cut = None
     # True while this slot's turn runs a manual /compact (``_begin_compact_command``,
     # cleared in _turn_release_handles): the turn runs no prompt, so a steer queues.
     self._compact_command_turn = False
@@ -433,6 +437,20 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # the turn, a declined or requeued steer included (narrowing is the direction
     # that cannot be wrong); the turn resets it at its end and at the next start.
     self._turn_channel_narrowed = False
+    # Whether text neither the owner's nor a loop wake's was steered into the turn
+    # this slot runs (`steer_into_running_turn`): its deny-rule refusals then stop
+    # following the chat's mode (`deny_override.turn_follows_chat_mode`). Reset
+    # beside `_turn_channel_narrowed`.
+    self._turn_foreign_steered = False
+    # Whether the running turn's opener lets its deny-rule refusals follow the
+    # chat's mode (`deny_override.turn_opens_in_chat_mode`); set at the turn's
+    # start, cleared with `_turn_owner_sent` at every exit.
+    self._turn_mode_opener = False
+    # Whether a turn neither the owner's nor a background one ran here (a teammate's,
+    # a cron's, an app's, a peer chat's), or such text was steered in, since the slot
+    # was made: the chat's background turns then keep today's deny-rule refusal
+    # (`deny_override.note_turn_opener`). In memory only; a restored slot starts True.
+    self._others_wrote = False
     # The running turn's OPENER provenance: True while a turn a channel message
     # opened (`_run_chat(_directive_channel_origin=True)`) is in flight. Set at
     # the turn's outermost start and cleared at its end, beside

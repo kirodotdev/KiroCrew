@@ -144,6 +144,7 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     ("GET", "/v1/crew/artifacts/{artifact_id}/versions"): _pub("artifacts:read"),
     ("GET", "/v1/crew/artifacts/{artifact_id}/comments"): _pub("artifacts:read"),
     ("POST", "/v1/crew/artifacts/{artifact_id}/comments"): _pub("artifacts:write"),
+    ("POST", "/v1/crew/github/commands/{command_id}"): _pub("github:run", needs=("github.run",)),
     ("POST", "/v1/crew/notifications"): _pub("notifications:send", needs=("notifications.send",)),
     ("GET", "/v1/crew/schedules"): _SCHEDULES,
     ("POST", "/v1/crew/schedules"): _SCHEDULES,

@@ -87,6 +87,7 @@ from kiro_crew.sandbox import (
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
+from kiro_crew.session_allocation_parts.errors import TaskSessionModelError
 from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.task_error_fingerprint import _error_fingerprint
 from kiro_crew.task_models import (
@@ -434,7 +435,7 @@ async def execute_single_task(
         elif not review_ok:
             if committed and run.branch_name:
                 try:
-                    await git_coord.revert_step(run)
+                    await git_coord.revert_step(run, task)
                 except Exception:
                     logger.debug("Git revert before retry failed", exc_info=True)
             task.status = TaskStatus.FAILED
@@ -685,6 +686,10 @@ async def execute_task(
     if not session_key:
         session_key = f"{SESSION_PREFIX}:{run.task_id}:task{task.index}"
     recoveries = 0
+    # The shared-death streak stands in for ``recoveries`` and must share its
+    # lifecycle: a re-run or resume of this step reuses the session key, so a
+    # streak a given-up attempt left would otherwise spend the fresh budget.
+    runtime_death.clear_shared_deaths(session_key)
     compactions = 0
     stop_recoveries = 0
     dependency_waits = 0
@@ -1675,7 +1680,7 @@ async def self_review(
         diff = ""
         if run.branch_name:
             try:
-                diff = await git_coord.get_step_diff(run)
+                diff = await git_coord.get_step_diff(run, task)
             except Exception:
                 pass
 
@@ -1769,6 +1774,10 @@ async def self_review(
             run.memory.blockers.append(f"Task {task.index} review: {issue}")
             return False
         return True
+    except TaskSessionModelError as exc:
+        task.error = f"{_REVIEW_UNVERIFIED}: {exc}"
+        logger.warning("Self-review could not configure Codex for task %d: %s", task.index, exc)
+        return False
     except Exception:
         logger.warning("Self-review errored for task %d", task.index, exc_info=True)
         task.error = f"{_REVIEW_UNVERIFIED}: the review itself failed"
@@ -1793,16 +1802,19 @@ async def _reap_process_group(proc: asyncio.subprocess.Process) -> None:
     pump — would orphan processes that keep holding CPU/memory/file handles and
     locks, accumulating across runs.
 
-    Routed through :mod:`platform_compat` so the tree kill is portable:
-    ``killpg(getpgid)`` on POSIX (with the shim's broadcast-guard against
-    signalling pgid<=1 / our own group) and ``taskkill /T /F`` on Windows.
-    Sends SIGTERM to the tree, waits briefly, then escalates to SIGKILL; both
-    signal calls tolerate an already-exited target.
+    POSIX: :func:`platform_compat.terminate_and_reap` sends SIGTERM to the
+    group, waits up to the grace for it to empty, then sends SIGKILL to the
+    group id it read while the leader was alive. Resolving the group from the
+    pid again would fail once the leader has exited, and skip the SIGKILL for
+    a member that ignores SIGTERM. Windows: ``taskkill /T /F`` on the tree.
     """
     if proc.returncode is not None:
         return
     pid = proc.pid
     if pid is None:
+        return
+    if platform_compat.IS_POSIX:
+        await platform_compat.terminate_and_reap(proc, grace=_TEST_KILL_GRACE)
         return
     try:
         await platform_compat.kill_process_tree_async(pid, platform_compat.SIGTERM)

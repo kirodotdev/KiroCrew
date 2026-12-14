@@ -257,6 +257,8 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _RUN_DIR_ARTIFACTS _DSH_GATE_ARTIFACT_PREFIX _DSH_PATCH_ARTIFACT_PREFIX
         _DSH_GATE_ARTIFACT_SUFFIXES _PI_GATE_DIR_ARTIFACTS _LEGACY_LAUNCHER_DIR
         _resolve_agent_executable _ssh_supports_accept_new _runtime_dir_is_durable
+        _SESSION_SERVICE_DIR_LEAVES _BUS_ADDRESS_ENV_KEYS _session_service_endpoints
+        _precreate_service_dir _SESSION_SERVICES_KEPT session_services_kept
         namespace_launcher_script_dir
         _ensure_run_dir _LAUNCHER_INTERPRETER_FLAGS _launcher_script_of _log_refusals
         _carveout_probes _plan_cwd _live_plan_host _spawn_plan _build_launcher_script

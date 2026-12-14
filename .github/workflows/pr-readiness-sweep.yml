@@ -373,10 +373,12 @@ jobs:
           #
           # A REST read, made only for a candidate PR whose own `updatedAt` is
           # newer than the verdict AND whose newest issue comment is -- see the
-          # gate at each call site and comment_evidence_possible below. Comment
-          # bodies are not in the GraphQL scan because the rule they feed is
-          # evaluated elsewhere; only the newest marked record's timestamp
-          # matters here.
+          # gate at each call site and comment_evidence_possible below. The scan
+          # answers the same question for those PRs over GraphQL, so this read
+          # runs only for a row without that answer (disposition_record_epoch).
+          # Both select records by the marker prefix and report the newest
+          # one's timestamp; the rule the records feed is evaluated in
+          # pr-readiness.yml.
           #
           # `--slurp` collapses `--paginate`'s one-document-per-page output into a
           # single array, so the filter sees one document and `max` emits one
@@ -417,6 +419,31 @@ jobs:
             newest_epoch="$(date -u -d "$newest_comment" +%s 2>/dev/null || echo "")"
             case "$newest_epoch" in '' | *[!0-9]*) return 0 ;; esac
             [ "$newest_epoch" -gt "$1" ]
+          }
+
+          # disposition_record_epoch <pr number>: newest_disposition_epoch for
+          # this row, from the scan when the row carries its answer.
+          #
+          # The scan reads the most recently updated issue comments of every PR
+          # whose newest comment is newer than its verdict, which is every PR
+          # the gate above sends here, and answers with the newest disposition
+          # record changed after the verdict, or null for none. Null reads as 0,
+          # as no record does over REST, and a record no newer than the verdict
+          # ends the read the same way the comparison below would. Only an
+          # answer skips the REST read: a row whose `dispositions_read` is not
+          # true, or whose record time does not parse, makes it.
+          disposition_record_epoch() {
+            local at epoch
+            if [ "$(jq -r '.dispositions_read == true' <<<"$row")" = "true" ]; then
+              at="$(jq -r '.newest_disposition_at // empty' <<<"$row")"
+              [ -n "$at" ] || { echo 0; return 0; }
+              epoch="$(date -u -d "$at" +%s 2>/dev/null || echo "")"
+              case "$epoch" in
+                '' | *[!0-9]*) ;;
+                *) echo "$epoch"; return 0 ;;
+              esac
+            fi
+            newest_disposition_epoch "$1"
           }
 
           # Whether a `pending` verdict is a READ-FAILURE pending.
@@ -523,17 +550,18 @@ jobs:
           # GraphQL bills against a SEPARATE pool and carries all three facts in
           # one query, so the whole scan stays off the REST pool and the
           # sweep no longer competes with the lanes it exists to unfreeze. The
-          # scanner pages 25 pull requests at a time, which is measured rather
-          # than tidy: with each PR's rollup contexts attached, `first: 100` and
-          # `first: 50` both answered HTTP 504, `first: 30` took 10s, and
-          # `first: 25` took 4s and was stable.
+          # scanner pages 12 pull requests at a time, which is measured rather
+          # than tidy: with each PR's rollup contexts attached, a page of 25 took
+          # up to 22s and answered HTTP 504 against GraphQL's 10-second limit,
+          # and pages of 12 took under 7s. A rollup past 100 contexts has its
+          # next page read by commit, ten commits a request.
           #
           # There is no silent ceiling left to guard. The scanner follows
           # `hasNextPage` to the end of the open set, so the OLDEST PRs -- the
           # ones most likely to be frozen, and the ones this sweep exists to
           # rescue -- can no longer be dropped by a `--limit` that fell behind
           # the backlog. A page that fails three GraphQL attempts is retried at
-          # the same cursor with a smaller page size (25 -> 12 -> 6 -> 3 -> 1);
+          # the same cursor with a smaller page size (12 -> 6 -> 3 -> 1);
           # only when a page of ONE pull request still fails does the walk end
           # with a `::warning::` (a cursor comes only from the page that failed),
           # so the sweep runs less completely rather than not at all -- the same
@@ -938,7 +966,7 @@ jobs:
                   # comment behind it. The scan's newest issue comment says
                   # whether any comment changed after the verdict.
                   comment_evidence_possible "$updated_epoch" || continue
-                  disposition_epoch="$(newest_disposition_epoch "$number")"
+                  disposition_epoch="$(disposition_record_epoch "$number")"
                   [ "$disposition_epoch" -ne 0 ] || continue
                   # STRICT, with no margin. The check-evidence modes carry a
                   # 5s margin so a check completing in the same second as the
@@ -1034,7 +1062,7 @@ jobs:
                   # comment behind it. The scan's newest issue comment says
                   # whether any comment changed after the verdict.
                   comment_evidence_possible "$updated_epoch" || continue
-                  disposition_epoch="$(newest_disposition_epoch "$number")"
+                  disposition_epoch="$(disposition_record_epoch "$number")"
                   [ "$disposition_epoch" -ne 0 ] || continue
                   # STRICT, with no margin. The check-evidence modes carry a
                   # 5s margin so a check completing in the same second as the

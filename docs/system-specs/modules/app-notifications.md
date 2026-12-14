@@ -182,7 +182,7 @@ A note can carry a `key` that names what it tracks, so a producer can change or 
 
 ### Link back to the publishing session
 
-A note from either agent route names the session that published it, so the detail panel can open it. `api_notification_agent_push` and the `send_message` bell fallback set the note's `slot` and `history_key` from `_publishing_session_meta` on the same attested key `member` uses (`members.attributable_session_key`), so an app or unattested caller gets no link and no request body can choose one. The resolver answers the key's own slot (`dashboard_slot_key`, which maps a cron run to its `cron-<id>` tab) while `DashboardState.get_slot` holds it, with that slot's transcript key (`slot_history_key`) as `history_key`, and otherwise neither. A cron run with no tab of its own does not borrow the tab of the session that created the cron: the banner treats a note whose `slot` is the focused chat as already on screen, and that chat never shows the cron's output. The fallback links a message that offers `[OPTIONS:]` choices too, although it passes no `publisher_session` for one. `NotificationDetailPanel` shows **Go to chat** while that slot is open, as it does for a heartbeat note. The chat page does not render a Bot's DM thread, so both buttons on a note from one open `/members?member=<name>`, the page that thread's sidebar row opens; the name is the open slot's `agent`, or the note's `member` once the thread has closed, and the Members page holds that Bot's one thread. An open thread whose slot names no Bot opens the bare Members page, as its row does. Otherwise, once the slot closes, **Resume chat** resumes with the note's `history_key`, and with `slot` for a note that has none: a bare slot name names no transcript, so a dashboard chat resumed by it opens empty. A cron tab resumes from its `cron:<id>` transcript, as the History tab resumes it. While the window is focused on that chat, the banner skips the note (see Suppression). `test_notification_session_link.py` pins the resolution, the attestation gate, the body refusal, both routes and a closed session's resume; `NotificationDetailPanel.resumeHistory.test.tsx` pins the key the panel resumes with, and `NotificationDetailPanel.memberNavigation.test.tsx` pins where a Bot's note opens.
+A note from either agent route names the session that published it, so the detail panel can open it. `api_notification_agent_push` and the `send_message` bell fallback set the note's `slot` and `history_key` from `_publishing_session_meta` on the same attested key `member` uses (`members.attributable_session_key`), so an app or unattested caller gets no link and no request body can choose one. The resolver answers the open tab showing the key (`_displaying_slot`: the tab running a turn on it, then the tab `dashboard_slot_key` names, which maps a cron run to its `cron-<id>` tab, then any other tab whose turns run on it, so a Task Runner result chat and a workflow result tab are found), with that slot's transcript key (`slot_history_key`) as `history_key`, and otherwise neither. A cron run with no tab of its own does not borrow the tab of the session that created the cron: the banner treats a note whose `slot` is the focused chat as already on screen, and that chat never shows the cron's output. The fallback links a message that offers `[OPTIONS:]` choices too, although it passes no `publisher_session` for one. `NotificationDetailPanel` shows **Go to chat** while that slot is open, as it does for a heartbeat note. The chat page does not render a Bot's DM thread, so both buttons on a note from one open `/members?member=<name>`, the page that thread's sidebar row opens; the name is the open slot's `agent`, or the note's `member` once the thread has closed, and the Members page holds that Bot's one thread. An open thread whose slot names no Bot opens the bare Members page, as its row does. Otherwise, once the slot closes, **Resume chat** resumes with the note's `history_key`, and with `slot` for a note that has none: a bare slot name names no transcript, so a dashboard chat resumed by it opens empty. A cron tab resumes from its `cron:<id>` transcript, as the History tab resumes it. While the window is focused on that chat, the banner skips the note (see Suppression). `test_notification_session_link.py` pins the resolution, the attestation gate, the body refusal, both routes and a closed session's resume; `NotificationDetailPanel.resumeHistory.test.tsx` pins the key the panel resumes with, and `NotificationDetailPanel.memberNavigation.test.tsx` pins where a Bot's note opens.
 
 ### Bot attribution
 
@@ -360,6 +360,15 @@ a pause the holder reports keeps its English);
 and the note on `update` that an overnight restart came back on the version it left
 (`overnight_update_not_installed`, with the `version` param it did not install,
 `update_overnight.py::settle_last_night`);
+and the notes on `agent` that a send owed to a linked Slack thread found no client after
+a failed Slack reconnect, one id per send (`slack_reply_not_delivered`,
+`slack_approval_not_posted`, `slack_thread_not_tidied`,
+`dashboard/slack_reconnect_wait.py::slack_reply_client`);
+and the note on `agent` that a failed Slack reconnect left a held Slack message undelivered,
+one id per kind of message and of place under one shared title
+(`slack_undelivered_<text|voice_memo|attachment|message>_<named|dm|channel>`, with the
+start of the message as the `text` param and a tracked channel's saved name as the
+`channel` param, `slack/events_queue.py::notify_slack_undelivered`);
 every other producer writes English only. An action button's label comes from
 `noteActionLabel`: a note's `open` action reads "Open" in the dashboard's language
 when its id is in the maps, and every other action keeps the label its producer sent. `test_notification_dashboard_copy.py` pins the turn-ceiling
@@ -384,6 +393,8 @@ and `NotificationDetailPanel.linkLabel.test.tsx` its copy and link label in Engl
 `test_override_expiry_notice.py` pins both unattended-expiry ids, the param and their English;
 `test_mcp_resource_subscription_wake.py` pins the wake-budget pause id, its params and its English;
 `test_update_overnight.py` pins the overnight not-installed id, its param and its English;
+`test_linked_sends_across_reconnect.py` pins each lost Slack send id and its English;
+`test_slack_reconnect.py` pins each undelivered Slack message id, its params and its English;
 `NotificationCard.systemNote.test.tsx` pins the zh-CN render of every id and the
 fallback.
 

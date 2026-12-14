@@ -2608,7 +2608,6 @@
 0.393 test/test_crew_workers_mate_root.py
 9.325 test/test_crewmate_bundle_export.py
 2.498 test/test_crewmate_dispatch_capabilities.py
-1.251 test/test_crewmate_dynamic_capabilities.py
 2.060 test/test_crewmate_feed.py
 0.109 test/test_crewmate_feed_cold_store.py
 0.025 test/test_crewmate_guidance_copies.py
@@ -4806,7 +4805,6 @@
 4.372 test/test_mate_spec_policy.py
 0.421 test/test_mate_spec_unsafe_keys.py
 29.763 test/test_mate_thread_wakes.py
-1.451 test/test_mate_tool_access.py
 5.683 test/test_mate_update_self.py
 1.674 test/test_mate_upgrade_notice.py
 0.004 test/test_mate_upgrade_notice_by_name_sites.py

@@ -329,6 +329,7 @@ class _ChatSlot:
         "_tab_id",
         "_channel_window_mtime",
         "_disk_older_count",
+        "_disk_older_generation",
         "_disk_older_durable_count",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
@@ -373,6 +374,7 @@ class _ChatSlot:
         "_last_turn_children_announced",
         "_crew_dispatch_notice_turn_gen",
         "_steer_segment_cut",
+        "_notice_segment_cut",
         "_compact_command_turn",
         "_owed_segment_cut",
         "_native_subagent_tracker",
@@ -385,6 +387,9 @@ class _ChatSlot:
         "_steer_channel_origin",
         "_steer_owner_origin",
         "_turn_channel_narrowed",
+        "_turn_foreign_steered",
+        "_turn_mode_opener",
+        "_others_wrote",
         "_turn_channel_origin",
         "_turn_user_sent",
         "_run_automation_started",
@@ -784,6 +789,7 @@ class _ChatSlot:
     _compaction_fail_streak: int
     _compaction_fail_cooldown_until: float
     _steer_segment_cut: Callable[[], None] | None
+    _notice_segment_cut: Callable[[], None] | None
     _compact_command_turn: bool
     _owed_segment_cut: Callable[[], None] | None
     _native_subagent_tracker: dict[str, dict[str, Any]]
@@ -796,6 +802,9 @@ class _ChatSlot:
     _steer_channel_origin: dict[str, bool]
     _steer_owner_origin: dict[str, bool]
     _turn_channel_narrowed: bool
+    _turn_foreign_steered: bool
+    _turn_mode_opener: bool
+    _others_wrote: bool
     _turn_channel_origin: bool
     _turn_user_sent: bool
     # True until a turn or steer not positively established as automation runs.
@@ -862,6 +871,7 @@ class _ChatSlot:
     _guarded_history_writes: set[Any]
     _channel_window_mtime: float
     _disk_older_count: int
+    _disk_older_generation: int
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
     _disk_window_len: int
