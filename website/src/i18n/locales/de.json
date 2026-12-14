@@ -8433,14 +8433,11 @@
       "load_failed": "Das angeheftete Gedächtnis dieses Chats konnte nicht geladen werden."
     },
     "workerGuidance": {
-      "missing": "Es gibt jetzt keine Datei mit diesem Namen.",
       "chip": "Worker-Anleitungen · {{n}}",
-      "title": "Worker-Anleitungen nur für diesen Chat",
+      "title": "Dateien mit Worker-Anleitungen",
       "intro_access": "Dateien fügen nur Notizen hinzu; sie können einem Worker keine neuen Tools oder Zugriffe geben.",
       "load_failed": "Die Anleitungsdateien konnten nicht geladen werden.",
-      "save_failed": "Deine Auswahl konnte nicht gespeichert werden. Versuch es noch einmal.",
       "no_files": "Noch keine Anleitungsdateien. Leg eine unter {{global}} oder {{project}} im Workspace an.",
-      "layer_project": "Projekt",
       "layer_global": "global",
       "ignored": "Ignorierte Einstellungen: {{keys}}",
       "error_unreadable": "Prüfe, ob die Datei existiert, eine echte Datei und kein Link ist, kleiner als 32 KB ist und als UTF-8 gespeichert ist.",
@@ -8448,8 +8445,6 @@
       "error_name_mismatch": "Setze `name:` auf den Dateinamen ({{stem}}).",
       "error_bad_name": "Benenne die Datei und ihr `name:` in kleingeschriebene Wörter mit Bindestrichen um.",
       "error_no_description": "Füge im Frontmatter der Datei eine Zeile `description:` hinzu.",
-      "default_when_none": "Standard für Aufgaben ohne Auswahl",
-      "default_none": "Keine",
       "rules_label": "Conductor-Regeln",
       "rules_global": "Global",
       "rules_project": "Dieser Workspace",
@@ -8464,7 +8459,11 @@
       "steering_open": "Steering in diesem Chat ansehen",
       "edit_by_hand": "Bearbeite diese Dateien von Hand unter den Pfaden oben. Eine Änderung an einer Anleitung gilt ab der nächsten vergebenen Aufgabe. Eine Änderung an conductor.md gilt für Conductor-Chats, die danach starten.",
       "item_chip_hint": "Worker-Anleitung aus {{path}}",
-      "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen."
+      "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen.",
+      "how_picks": "In jedem Durchlauf liest der Conductor die Namen und Beschreibungen unten. Für jede Aufgabe wählt er die Datei, deren Beschreibung zur Arbeit passt, oder keine, wenn nichts passt.",
+      "board_label": "Jede Aufgabe auf dem Board zeigt ein Label mit der Anleitung, mit der sie lief.",
+      "layer_workspace": "Workspace",
+      "hides_global": "Verdeckt die globale Datei mit demselben Namen."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "Gelöschte integrierte Skills",
@@ -13332,7 +13331,7 @@
         "kas_subagents_permissions": "Ein Sub-Agent führt ohne Zustimmung nur aus, was sein Chat ohne Zustimmung ausführt. Eine denyByDefault-Liste gilt weiter, auch wenn die Shell vorab erlaubt ist.",
         "chat_runtime_sharing_harness_desc": "An: Neue Chats auf diesem Harness teilen sich ein Hintergrundprogramm. Aus: Jeder Chat startet sein eigenes.",
         "conductor_worker_guidance": "Worker-Anleitungen für Conductor-Chats",
-        "conductor_worker_guidance_desc": "Ein Conductor-Chat folgt conductor.md aus {{rulesGlobal}} oder {{rulesProject}} im Workspace und kann einem Worker Notizen aus {{global}} oder {{project}} im Workspace mitgeben. Du wählst die Dateien pro Chat. Dateien fügen nur Notizen hinzu, nie Tools oder Zugriffe.",
+        "conductor_worker_guidance_desc": "Ein Conductor-Chat folgt conductor.md aus {{rulesGlobal}} oder {{rulesProject}} im Workspace und kann einem Worker Notizen aus {{global}} oder {{project}} im Workspace mitgeben. Der Conductor wählt pro Aufgabe eine nach ihrer Beschreibung. Dateien fügen nur Notizen hinzu, nie Tools oder Zugriffe.",
         "conductor_worker_guidance_doc": "So funktionieren conductor.md und der Ordner workers/"
       },
       "kasBundleCard": {
