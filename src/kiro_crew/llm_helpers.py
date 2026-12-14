@@ -217,6 +217,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
         _call_fingerprint,
+        _close_stream,
         _discard_failed_prompt,
         _join_continued,
         _without_retried_stalls,

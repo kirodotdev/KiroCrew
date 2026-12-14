@@ -1122,16 +1122,6 @@ def test_the_served_index_is_the_path_the_one_module_file_resolved() -> None:
 # That no owner imports the facade is the shared facade-mirror guards' check.
 
 
-#: The runtime fabric's own owners, imported only under ``runtime_fabric_on()``: the
-#: facade binds names at import, so routing these through it would load them off.
-_FABRIC_ON_ONLY_IMPORTS = {
-    "dashboard/chat_api/chat_send.py": [f"{_PARTS_PKG}.slot_directory_fabric"],
-    "dashboard/chat_api/slot_create.py": [f"{_PARTS_PKG}.slot_directory_fabric"],
-    "dashboard/chat_api/source_links.py": [f"{_PARTS_PKG}.slots_push_fabric"],
-    "dashboard/session_control_parts/session_create.py": [f"{_PARTS_PKG}.slot_directory_fabric"],
-}
-
-
 def test_only_the_facade_imports_an_owner() -> None:
     allowed = {_SRC / "dashboard" / "state.py"} | set(_PARTS.glob("*.py"))
     offenders = {
@@ -1141,7 +1131,7 @@ def test_only_the_facade_imports_an_owner() -> None:
         and "state_parts" in (text := path.read_text(encoding="utf-8", errors="replace"))
         and (found := _owner_imports(text))
     }
-    assert offenders == _FABRIC_ON_ONLY_IMPORTS
+    assert offenders == {}
 
 
 def test_the_owner_import_check_can_fail() -> None:

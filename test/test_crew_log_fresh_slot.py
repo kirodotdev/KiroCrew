@@ -17,6 +17,7 @@ from chat_test_helpers import _make_app, _make_app_with_agent_routes, _make_stat
 from test_crew_log_previous_latch import PREDECESSOR, SLOT, _Sessions
 from test_crew_log_previous_latch import _store as crew_store  # noqa: F401 -- fixture
 
+from kiro_crew import fabric_slot_directory as slot_directory_fabric
 from kiro_crew.crew_log import session_tree
 from kiro_crew.crew_log.store_paths import crew_log_root
 from kiro_crew.dashboard import chat_runner, create_rate_limit
@@ -24,7 +25,6 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_runner import _slot_predecessor_store
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.state import _ChatSlot
-from kiro_crew.dashboard.state_parts import slot_directory_fabric
 
 #: The fresh-slot mark is the runtime fabric's: it runs only with the switch on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")

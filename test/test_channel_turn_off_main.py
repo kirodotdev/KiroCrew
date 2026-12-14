@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew.messaging import dispatch_admission, dispatch_recovery
+from kiro_crew.messaging import dispatch, dispatch_admission, dispatch_recovery
 
 
 def _sessions(gen: int) -> SimpleNamespace:
@@ -39,12 +39,12 @@ def test_off_the_claim_reads_no_conversation_generation(monkeypatch):
     def _read(*a, **k):
         raise AssertionError("read the generation")
 
-    monkeypatch.setattr(dispatch_recovery, "session_conversation_generation", _read)
+    monkeypatch.setattr(dispatch, "session_conversation_generation", _read)
     assert dispatch_recovery.conv_gen_at_claim(_sessions(3), "telegram:1") is None
     assert dispatch_recovery.turn_still_due(_sessions(3), "telegram:1", 0, None) is None
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_on_the_claim_reads_the_conversation_generation(monkeypatch):
-    monkeypatch.setattr(dispatch_recovery, "session_conversation_generation", lambda s, k: 7)
+    monkeypatch.setattr(dispatch, "session_conversation_generation", lambda s, k: 7)
     assert dispatch_recovery.conv_gen_at_claim(_sessions(7), "telegram:1") == 7

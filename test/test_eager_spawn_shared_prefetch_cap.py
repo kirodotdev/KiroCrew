@@ -82,5 +82,5 @@ async def test_on_a_shared_prewarm_skips_the_population_cap(monkeypatch):
     from kiro_crew import runtime_ownership as ro
 
     ownership = ro.table()
-    with patch.object(type(ownership), "join_place_free", return_value=True, create=True):
+    with patch.object(type(ownership), "join_place_free", return_value=True):
         assert await _allowance_reads(monkeypatch) == ["allowance", "start"]

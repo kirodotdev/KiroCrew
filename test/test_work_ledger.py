@@ -1593,7 +1593,7 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # it writes nothing to the store.
         "dashboard/quiet_workers.py",
         # The fabric's create-rate exemption reads one item; identity is server-resolved.
-        "dashboard/session_control_parts/session_create_fabric.py",
+        "fabric_session_create.py",
         # Worker recovery (``worker_recovery``) reads the binding and the bound item
         # of the gateway's own interrupted slot, and files its resume trace as the
         # gateway's report, the memory guard's recording path. No request reaches it.

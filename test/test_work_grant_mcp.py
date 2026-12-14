@@ -23,11 +23,11 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 
 from kiro_crew import execution_context
+from kiro_crew import fabric_worker_mcp_servers as worker_mcp_servers
 from kiro_crew import work_ledger as wl
 from kiro_crew import worker_mcp_selection as sel
 from kiro_crew.dashboard.handlers import work_grant_mcp as grant
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]

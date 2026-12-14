@@ -103,7 +103,7 @@ def push_slot_patch(self: DashboardState, key: str, fields: Iterable[str]) -> No
         if field in row:
             patch[field] = row[field]
     if runtime_fabric_on():  # a sliced pass in flight builds this row again
-        from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+        from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
             note_restated,
         )
 
@@ -209,7 +209,7 @@ def push_subagent_patch(self: DashboardState) -> None:
         self.push_slots_update(legacy_only=True)
     if self._has_slot_patch_clients():
         if runtime_fabric_on():  # a sliced pass in flight copies them onto its rows
-            from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+            from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
                 note_subagent_rows,
             )
 

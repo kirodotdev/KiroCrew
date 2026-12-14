@@ -90,7 +90,7 @@ async def _move_tree_edge(state: "DashboardState", slot: "_ChatSlot", parent: st
         return False
     async with _tree_mutation_lock():
         if runtime_fabric_on():  # the receiver's chain must be held too
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+            from kiro_crew import fabric_session_create as fab
 
             known, previous_parent, nodes = fab.slot_tree_parent(slot.key, parent)
         else:

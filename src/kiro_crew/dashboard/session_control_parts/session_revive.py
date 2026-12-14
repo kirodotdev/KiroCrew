@@ -618,7 +618,7 @@ async def revive_session(
             "too many sessions opened recently; retry shortly", "create_rate_limited", status=429
         )
     if runtime_fabric_on():  # the ceiling in force, judged for the gateway's backend
-        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+        from kiro_crew import fabric_session_create as fab
 
         cap = fab.cap_refusal(state, caller_key, contextlib.nullcontext(), MAX_LIVE_SLOTS)
         if cap is not None:
@@ -711,7 +711,7 @@ async def revive_session(
         # walks the table only, so the built slot is not in it and the compare
         # is inclusive.
         if runtime_fabric_on():
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+            from kiro_crew import fabric_session_create as fab
 
             ceiling = contextlib.nullcontext()
             cap = fab.cap_refusal(state, caller_key, ceiling, MAX_LIVE_SLOTS, built=True)
@@ -736,7 +736,7 @@ async def revive_session(
         if refusal is not None:
             return ResumeRefusal(refusal[0], refusal[1], 403)
         if runtime_fabric_on():  # judged for the backend the revived session runs on
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+            from kiro_crew import fabric_session_create as fab
             from kiro_crew.worker_mcp_selection import arriving_as
 
             arrive = arriving_as(built.key, built.backend)

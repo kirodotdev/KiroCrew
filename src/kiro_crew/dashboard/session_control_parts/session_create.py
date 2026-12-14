@@ -264,7 +264,7 @@ async def create_session(
     # from the code-channel store's loaded snapshot; load it off the loop first.
     rate_spent = False
     if runtime_fabric_on():  # the RATE window, waited out before the warm-up below
-        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+        from kiro_crew import fabric_session_create as fab
 
         rate_spent = await fab.spend_create_rate(state, caller_session_key, ledger_item_id, dry_run)
     # Loads the code-channel lineage, then warms the config cache as the LAST await
@@ -826,7 +826,7 @@ async def create_session(
             )
         mcp_receipt: dict[str, Any] = {}
         if runtime_fabric_on():  # ``mcp_servers`` narrows the child's servers, on its record
-            from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
+            from kiro_crew import fabric_worker_mcp_servers as worker_mcp_servers
 
             child_execution, mcp_receipt = await worker_mcp_servers.mcp_selection_for_child(
                 mcp_servers,
@@ -1206,7 +1206,7 @@ async def create_session(
                 status=429,
             )
     if runtime_fabric_on():  # both caps judge the backend the child runs on
-        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+        from kiro_crew import fabric_session_create as fab
         from kiro_crew.limits_off import arriving
 
         fab.caps(state, caller_key, arriving(child_backend), MAX_LIVE_SLOTS)
@@ -1254,7 +1254,7 @@ async def create_session(
     with state.suspend_slots_push():
         create_slot = state.get_or_create_slot
         if runtime_fabric_on():
-            from kiro_crew.dashboard.state_parts.slot_directory_fabric import (  # noqa: PLC0415 -- on only
+            from kiro_crew.fabric_slot_directory import (  # noqa: PLC0415 -- on only
                 fresh_creator,
             )
 
@@ -1293,7 +1293,7 @@ async def create_session(
         _creator_sid = crew_log_emit.session_id_of(getattr(live_caller, "_acp_client", None))
         slot._created_by_sid = _creator_sid if len(_creator_sid) <= MAX_ACP_SESSION_ID_LEN else ""
         if runtime_fabric_on():  # between the caller's turns, the id the map holds for it
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+            from kiro_crew import fabric_session_create as fab
 
             slot._created_by_sid = fab.creator_sid_at_mint(state, live_caller)
         # Witness that THIS process stamped the two fields above at mint. Neither
@@ -1596,9 +1596,7 @@ async def create_session(
                     },
                 )
                 if runtime_fabric_on():  # the creating edge, BEFORE the birth record
-                    from kiro_crew.dashboard.session_control_parts import (
-                        session_create_fabric as fab,
-                    )
+                    from kiro_crew import fabric_session_create as fab
 
                     check = functools.partial(
                         fab.birth_refusals,
@@ -1633,9 +1631,7 @@ async def create_session(
                 ):
                     state._slots.pop(slot.key, None)
                     if runtime_fabric_on():  # no record withdraws an edge that landed
-                        from kiro_crew.dashboard.session_control_parts import (
-                            session_create_fabric as fab,
-                        )
+                        from kiro_crew import fabric_session_create as fab
 
                         fab.withdrawn(slot)
                 if birth_persisted and pct_override is not None:

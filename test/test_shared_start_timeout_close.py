@@ -281,7 +281,7 @@ async def test_a_shared_start_that_comes_up_marks_its_lease_on_the_gates_table(m
                 AsyncMock(return_value=share),
             ),
             patch(
-                "kiro_crew.providers.acp_runtime_start.AcpSessionProvider",
+                "kiro_crew.providers.acp.AcpSessionProvider",
                 side_effect=_SessionUp,
             ),
         ):

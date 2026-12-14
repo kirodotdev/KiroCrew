@@ -246,7 +246,7 @@ def send_slot_diffs(
     # fabric off no socket carries that flag and a list that gained a row is a full frame.
     adds: tuple[str | None, str] | None = None
     if runtime_fabric_on():
-        from kiro_crew.dashboard.state_parts.slots_diff_fabric import (  # noqa: PLC0415 -- on only
+        from kiro_crew.fabric_slots_diff import (  # noqa: PLC0415 -- on only
             delta_messages,
             pick_adds,
         )

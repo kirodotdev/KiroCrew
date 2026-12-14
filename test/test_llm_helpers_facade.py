@@ -99,8 +99,7 @@ def _owner_paths() -> dict[str, Path]:
     return {
         f"{PARTS}.{path.stem}": path
         for path in sorted(PARTS_DIR.glob("*.py"))
-        # person_background_turns is the runtime fabric's: it loads only with it on.
-        if path.name not in ("__init__.py", "person_background_turns.py")
+        if path.name != "__init__.py"
     }
 
 

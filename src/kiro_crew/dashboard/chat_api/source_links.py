@@ -223,7 +223,7 @@ async def _apply_source_link_unlink(request: web.Request) -> web.Response:
             from kiro_crew.edition_locks import runtime_fabric_on
 
             if runtime_fabric_on():
-                from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+                from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
                     push_inline,
                 )
 

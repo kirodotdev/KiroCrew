@@ -6,7 +6,7 @@ a server its parent lacks. Order: the conversation must be free and its record o
 disk before anything is written; the route puts the record back when the dispatch
 after the write fails. The names last for the conversation (``mcp_granted`` on its
 record, until ``spawn_release`` or prune); a child the run opens takes its
-``mcp_selection`` without them (``worker_mcp_servers.mcp_selection_for_child``).
+``mcp_selection`` without them (``fabric_worker_mcp_servers.mcp_selection_for_child``).
 """
 
 from __future__ import annotations

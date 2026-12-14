@@ -1366,7 +1366,7 @@ def slot_views(
     A payload whose key has no live slot (a patched ``serialize_slots`` in
     tests, or a slot closed between the two loops) is carried over unchanged.
     """
-    # *bare* is this list already built in slices (``slots_push_fabric._sliced_rows``).
+    # *bare* is this list already built in slices (``fabric_slots_push._sliced_rows``).
     bare = self.serialize_slots() if bare is None else bare
     from kiro_crew.slack.code_channels.dashboard_view import (
         code_channel_views,

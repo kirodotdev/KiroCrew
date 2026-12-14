@@ -21,7 +21,7 @@ def _switch_off(monkeypatch):
 def test_off_a_childs_server_list_reads_no_spec(monkeypatch):
     """Main has no ``mcp_servers`` on a child: off, a list sent anyway changes nothing
     and no spec is read for it (a stale spec would otherwise refuse the create)."""
-    from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
+    from kiro_crew import fabric_worker_mcp_servers as worker_mcp_servers
 
     def no_read(*args, **kwargs):
         raise AssertionError("a spec was read with the switch off")

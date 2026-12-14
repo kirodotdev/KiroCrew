@@ -242,7 +242,7 @@ class DashboardState:
     # ``_slots_broadcast_interval_for``). Written and read under the lock.
     _slots_broadcast_interval: float = _SLOTS_BROADCAST_INTERVAL_S
 
-    # The sliced slot-list pass, event-loop only (``slots_push_fabric``; fabric on).
+    # The sliced slot-list pass, event-loop only (``fabric_slots_push``; fabric on).
     _slots_last_pass_secs: float = 0.0
     _slots_pass_task: "asyncio.Task[None] | None" = None
     _slots_pass_owed: bool = False

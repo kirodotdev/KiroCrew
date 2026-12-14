@@ -912,7 +912,7 @@ async def background_turn(
     _crew_log_owner = _background_crew_log_owner(sessions, crew_log_session_key, crew_log_kind)
     await _refuse_while_memory_critical(task)
     if runtime_fabric_on():
-        from kiro_crew.llm_helpers_parts.person_background_turns import (  # noqa: PLC0415
+        from kiro_crew.fabric_person_background_turns import (  # noqa: PLC0415
             person_background_for_turn,
             person_background_turn,
         )

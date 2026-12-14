@@ -502,10 +502,10 @@ async def _make_child(maker: str, parent, monkeypatch):
     from kiro_crew import execution_context, workflow_memory
     from kiro_crew.cron_service.identity import cron_capture_execution
     from kiro_crew.dashboard import chat_fork
-    from kiro_crew.dashboard.session_control_parts.worker_mcp_servers import (
+    from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope
+    from kiro_crew.fabric_worker_mcp_servers import (
         mcp_selection_for_child,
     )
-    from kiro_crew.dashboard.spawn_mcp_scope import spawn_mcp_scope
 
     scope = automated_mcp_scope
     kwargs: dict[str, Any] = {"template": "kirocrew-worker", "backend": "kas", "spec": None}
@@ -1247,7 +1247,7 @@ def test_no_off_branch_in_src_assigns_drops_or_replaces_the_fields() -> None:
         ("dashboard/chat_fork.py", "_bind_fork_execution", "keyword"): "behind selection_of",
         ("dashboard/handlers/work_grant_mcp.py", "_clear", "keyword"): "behind selection_of",
         (
-            "dashboard/session_control_parts/worker_mcp_servers.py",
+            "fabric_worker_mcp_servers.py",
             "mcp_selection_for_child",
             "keyword",
         ): "behind selection_of",

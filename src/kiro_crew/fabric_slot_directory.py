@@ -14,7 +14,7 @@ from typing import Any
 from kiro_crew import limits_off
 from kiro_crew.config.sections_defaults import FABRIC_MAX_PER_CREATOR
 from kiro_crew.config.sections_limits import MAX_PER_CREATOR_MAX, MAX_PER_CREATOR_MIN
-from kiro_crew.dashboard.state_parts.slot_directory import (
+from kiro_crew.dashboard.state import (
     MAX_PER_CREATOR_SETTING,
     MAX_SLOTS_PER_CREATOR,
 )

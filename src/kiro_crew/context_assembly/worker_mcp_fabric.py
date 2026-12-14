@@ -189,7 +189,7 @@ def _dispatch_backend() -> str:
 
 
 def _child_spec(agent: str, member: str, bot_worker: str, project: Any) -> Any:
-    """The spec dispatch reads for a child on *agent* (``worker_mcp_servers._child_spec``):
+    """The spec dispatch reads for a child on *agent* (``fabric_worker_mcp_servers._child_spec``):
     the Bot's worker kit when *agent* is *bot_worker* and *member* names the Bot,
     else the spec a session on the dispatch backend reads in *project*. ``None``
     for an unverifiable mirror (``automated_mcp_scope.read_child_spec``). Blocking."""

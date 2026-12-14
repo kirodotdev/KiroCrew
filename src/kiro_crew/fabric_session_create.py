@@ -25,11 +25,11 @@ from typing import Any
 
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard.chat_utils import effective_session_key, run_to_completion
-from kiro_crew.dashboard.session_control_parts.caller_access import (
+from kiro_crew.dashboard.session_control import (
     SessionControlError,
+    _record_spawn,
     caller_slot_key,
 )
-from kiro_crew.dashboard.session_control_parts.spawn_edge import _record_spawn
 from kiro_crew.validation import MAX_ACP_SESSION_ID_LEN
 
 # The original module's logger name, which log filters and caplog assertions key on.
@@ -202,7 +202,7 @@ def birth_refusals(
     still asks them itself; keep the two equal until the fabric's edge-first order
     becomes main's.
     """
-    from kiro_crew.dashboard.session_control_parts import session_create as sc
+    from kiro_crew.dashboard import session_control as sc
 
     if sc.read_session_execution(caller_history_key) != caller_execution:
         raise SessionControlError(

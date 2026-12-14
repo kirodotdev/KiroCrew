@@ -135,8 +135,8 @@ def _grant_record(
     ``SelectionRefused`` for a name or a backend the fence refuses.
     """
     from kiro_crew import mcp_grant_record
-    from kiro_crew.dashboard.session_control_parts.worker_mcp_servers import _child_spec
     from kiro_crew.execution_context import read_session_execution
+    from kiro_crew.fabric_worker_mcp_servers import _child_spec
 
     execution = read_session_execution(session_key)
     backend, crew = _slot_backend(slot, execution) if execution is not None else ("", None)

@@ -24,8 +24,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from kiro_crew import fabric_slots_push as slots_push_fabric
 from kiro_crew.dashboard.state import DashboardState
-from kiro_crew.dashboard.state_parts import slots_frame, slots_push, slots_push_fabric
+from kiro_crew.dashboard.state_parts import slots_frame, slots_push
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG
 from kiro_crew.testing.wait import async_wait_until, finished
 
@@ -63,7 +64,7 @@ class _Ws(dict):
 @pytest.fixture
 def clock(monkeypatch) -> _Clock:
     fake = _Clock()
-    monkeypatch.setattr(slots_push, "_pass_clock", fake)
+    monkeypatch.setattr("kiro_crew.dashboard.state._pass_clock", fake)
     # A list this short runs inline in production; these tests slice it on purpose.
     monkeypatch.setattr(slots_push_fabric, "_SLICED_PASS_MIN_ROWS", 0)
     return fake
@@ -623,6 +624,24 @@ async def test_a_redaction_change_during_the_pass_builds_every_row_again(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_no_redaction_stamp_before_or_after_the_pass_builds_each_row_once(
+    monkeypatch, built, clock
+):
+    from kiro_crew.dashboard import chat_utils_display
+
+    state = _state(monkeypatch, built, clock)
+    _sent(monkeypatch, state)
+    state.register_ws(_Ws("owner"), owner=True)
+    _sliced(state)
+    built.clear()
+    monkeypatch.setattr(chat_utils_display, "display_redaction_stamp", lambda: None)
+    state._slots_broadcast_last = -1e9
+    state.push_slots_update()
+    await _settle(state)
+    assert built.count("chat-0") == 1 and len(built) == SLOTS
+
+
+@pytest.mark.asyncio
 async def test_a_slot_whose_construction_ends_mid_pass_is_in_that_pass_s_frame(
     monkeypatch, built, clock
 ):
@@ -828,7 +847,7 @@ async def test_a_legacy_owed_pass_with_everyone_owed_too_reaches_everyone(
         passes.append(bare is not None)
         return real(self, bare, bare_secs)
 
-    monkeypatch.setattr(slots_push, "broadcast", broadcast)
+    monkeypatch.setattr("kiro_crew.dashboard.state.broadcast", broadcast)
     state._slots_push_legacy_owed = state._slots_push_all_owed = True
     slots_push_fabric.run_slots_pass(state)
     await _settle(state)

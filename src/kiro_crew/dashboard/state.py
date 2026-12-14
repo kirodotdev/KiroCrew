@@ -333,13 +333,23 @@ from kiro_crew.dashboard.state_parts.slot_turns import (  # noqa: E402,F401 -- r
     _note_authorized_elsewhere,
     context_entry_expired,
 )
+from kiro_crew.dashboard.state_parts.slots_diff import (  # noqa: E402,F401 -- re-exported; see state_parts
+    _MAX_DIFF_SHARE,
+    FULL_FRAME_REASONS,
+    DiffBase,
+    _diff_frame_text,
+    send_slot_diffs,
+)
 from kiro_crew.dashboard.state_parts.slots_frame import (  # noqa: E402,F401 -- re-exported; see state_parts
     _CHANNEL_LABELS,
     _SLOTS_BROADCAST_BYTES_PER_S,
     _SLOTS_BROADCAST_INTERVAL_S,
     _SLOTS_BROADCAST_MAX_INTERVAL_S,
+    SLOT_PASS_SLICE_S,
     _attach_slot_parents,
+    _build_rows,
     _expected_binding,
+    _finish_rows,
     _lineage_seed_lock,
     _link_label,
     _live_roster_of,
@@ -358,7 +368,9 @@ from kiro_crew.dashboard.state_parts.slots_patch import (  # noqa: E402,F401 -- 
 from kiro_crew.dashboard.state_parts.slots_push import (  # noqa: E402,F401 -- re-exported; see state_parts
     _DEFERRED_SLOTS_FLUSH_DELAY_S,
     _new_card_store,
+    _pass_clock,
     _slots_broadcast_clock,
+    broadcast,
     push_slots_reading_failure,
 )
 from kiro_crew.dashboard.state_parts.source_links import (  # noqa: E402,F401 -- re-exported; see state_parts

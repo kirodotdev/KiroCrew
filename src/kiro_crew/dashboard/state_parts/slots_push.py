@@ -126,7 +126,7 @@ def suspend_slots_push(self: DashboardState) -> "Iterator[Callable[[str], None]]
     logs an ``Exception`` instead of raising it: the block's change is already
     made, so its caller is answered as when the trailing timer carries the
     failure, and the body's own exception is not replaced by the flush's. A
-    push from ``slots_push_fabric.push_inline`` on a leading edge still raises. A deferred
+    push from ``fabric_slots_push.push_inline`` on a leading edge still raises. A deferred
     flush is honored only after a clean body exit; after an exception the flush
     runs at once.
     """
@@ -325,10 +325,10 @@ def push_slots_update(self: DashboardState, *, legacy_only: bool = False) -> Non
     # serialize_slots() and _broadcast() are the expensive half; running them
     # outside the lock stops a cross-thread caller from blocking behind them.
     if broadcast_now:
-        # A sliced pass is Runtime Fabric behaviour (``slots_push_fabric``); a caller
+        # A sliced pass is Runtime Fabric behaviour (``fabric_slots_push``); a caller
         # that reads this pass's failure (``push_inline``) is never sliced.
         if runtime_fabric_on():
-            from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+            from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
                 inline_requested,
                 run_slots_pass,
             )
@@ -343,10 +343,10 @@ def push_slots_update(self: DashboardState, *, legacy_only: bool = False) -> Non
 
 def push_slots_reading_failure(state: DashboardState) -> None:
     """``state.push_slots_update()`` for a caller that reads a failed pass (it raises).
-    With the runtime fabric on, ``slots_push_fabric.push_inline``: the pass is kept
+    With the runtime fabric on, ``fabric_slots_push.push_inline``: the pass is kept
     inline instead of being sliced, so its failure still raises here."""
     if runtime_fabric_on():
-        from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+        from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
             push_inline,
         )
 
@@ -454,7 +454,7 @@ def _trailing_slots_flush(self: DashboardState) -> None:
             self._slots_broadcast_timer = None
             self._slots_broadcast_last = _slots_broadcast_clock()
     if runtime_fabric_on():
-        from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+        from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
             run_slots_pass,
         )
 
@@ -518,7 +518,7 @@ def broadcast(self: DashboardState, bare: list[dict] | None, bare_secs: float) -
     if loop is not None and loop is not self._running_loop() and loop.is_running():
         try:
             if runtime_fabric_on():
-                from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+                from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
                     run_slots_pass,
                 )
 
@@ -531,9 +531,7 @@ def broadcast(self: DashboardState, bare: list[dict] | None, bare_secs: float) -
 
     fabric = runtime_fabric_on()
     if fabric:
-        from kiro_crew.dashboard.state_parts import (  # noqa: PLC0415 -- on only
-            slots_push_fabric,
-        )
+        from kiro_crew import fabric_slots_push as slots_push_fabric  # noqa: PLC0415 -- on only
 
         pass_started = _pass_clock()
     legacy_only = self._take_slots_audience()
@@ -834,7 +832,7 @@ def push_slot_title(self: DashboardState, key: str, title: str, *, full: bool = 
     """
     self._broadcast({"_type": "slot_title", "key": key, "title": title})
     if runtime_fabric_on():
-        from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+        from kiro_crew.fabric_slots_push import (  # noqa: PLC0415 -- on only
             note_restated,
         )
 

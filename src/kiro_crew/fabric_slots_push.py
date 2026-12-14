@@ -25,20 +25,19 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.cpu_lane import person_frame_wait
+from kiro_crew.dashboard import state as _slots_push
 from kiro_crew.dashboard.slot_projection import turn_in_flight
-from kiro_crew.dashboard.state_parts import slots_push as _slots_push
-from kiro_crew.dashboard.state_parts.slots_frame import (
+from kiro_crew.dashboard.state import (
     _SLOTS_BROADCAST_BYTES_PER_S,
     _SLOTS_BROADCAST_INTERVAL_S,
     _SLOTS_BROADCAST_MAX_INTERVAL_S,
     SLOT_PASS_SLICE_S,
     _build_rows,
     _finish_rows,
-    _row_memo_context,
 )
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
+    from kiro_crew.dashboard.state import DashboardState
 
 logger = logging.getLogger("kiro_crew.dashboard.state")
 
@@ -119,18 +118,20 @@ async def _sliced_rows(self: DashboardState) -> tuple[list[dict], float]:
     when its slot was created, replaced, re-stated or its turn flipped meanwhile, every row when the
     display redaction moved. Parents, stamps and work summaries follow the last slice.
     """
+    from kiro_crew.dashboard.chat_utils_display import display_redaction_stamp  # noqa: PLC0415
+
     out: list[dict] = []
     saved: dict[str, str] = {}
     busy, started = 0.0, _slots_push._pass_clock()
     flags = {"include_check_status": False, "dashboard_user": False}
-    first, before = dict(self._slots), getattr(_row_memo_context(self), "redaction", None)
+    first, before = dict(self._slots), display_redaction_stamp()
     for _ in _build_rows(self, list(first.values()), out, saved, **flags):
         if _slots_push._pass_clock() - started >= SLOT_PASS_SLICE_S:
             busy += _slots_push._pass_clock() - started
             await person_frame_wait()  # and at most 2 s a round, while a person's turn has no frame
             started = _slots_push._pass_clock()
     patched = self._slots_pass_patched or set()
-    whole = getattr(_row_memo_context(self), "redaction", None) != before
+    whole = display_redaction_stamp() != before
     rows_of = {row["key"]: row for row in out}
     # A turn that started or ended since its row was built re-states that row: an
     # idle row sent after a turn started would finalize the live reply.

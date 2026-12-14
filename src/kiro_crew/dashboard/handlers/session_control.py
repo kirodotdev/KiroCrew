@@ -480,7 +480,7 @@ async def _create(request: web.Request) -> web.Response:
                 code="backend_with_crew",
             )
         if runtime_fabric_on():  # off, ``mcp_servers`` is ignored, as on main
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric
+            from kiro_crew import fabric_session_create as session_create_fabric
 
             session_create_fabric.refuse_mcp_servers_elsewhere(body, crew_routes.has_crew)
         # A `crew` create, or (Wave 5) a work item with no crew, placed on one by
@@ -559,7 +559,7 @@ async def _create(request: web.Request) -> web.Response:
             "context_withheld": context_withheld,
         }
         if runtime_fabric_on():  # off, the create is main's, and so is the ready worker
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric
+            from kiro_crew import fabric_session_create as session_create_fabric
 
             asked.update(session_create_fabric.create_asks(body))
         # A conductor that recorded its goal may hold a ready worker: a create that
@@ -584,7 +584,7 @@ async def _create(request: web.Request) -> web.Response:
             )
     except sc.SessionControlError as exc:
         if runtime_fabric_on():
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric
+            from kiro_crew import fabric_session_create as session_create_fabric
 
             session_create_fabric.release_ledger_exempt(
                 state, _read_session_key(request), str(body.get("ledger_item_id") or "")

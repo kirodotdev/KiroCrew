@@ -277,7 +277,7 @@ async def fork_session(
             status=429,
         )
     if runtime_fabric_on():  # the caps judge the parent's pick, else a Bot's pin
-        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+        from kiro_crew import fabric_session_create as fab
         from kiro_crew.worker_mcp_selection import arriving_as_child_of
 
         fab.caps(
@@ -317,7 +317,7 @@ async def fork_session(
     # retry cannot leave an unreachable duplicate behind.
     _creator_sid = crew_log_emit.session_id_of(getattr(live_caller, "_acp_client", None))
     if runtime_fabric_on():  # between the caller's turns, the id the session map holds
-        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+        from kiro_crew import fabric_session_create as fab
 
         _creator_sid = fab.creator_sid_at_mint(state, live_caller)
     # Session POSTURE only -- `_trust` and `_trust_reads` -- never
@@ -387,7 +387,7 @@ async def fork_session(
         # burst; these keep the count itself honest at the mint, which is the
         # same synchronous gate-then-act window `create_session` holds.
         if runtime_fabric_on():
-            from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+            from kiro_crew import fabric_session_create as fab
             from kiro_crew.worker_mcp_selection import arriving_as_child_of
 
             fab.caps(
@@ -480,7 +480,7 @@ async def fork_session(
     spawn_landed: list[bool] = []
     edge_first = None
     if runtime_fabric_on():  # the creating edge, before the fork's birth save
-        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+        from kiro_crew import fabric_session_create as fab
 
         edge_first = functools.partial(fab.fork_edge, spawn_landed, caller_key)
 
@@ -579,7 +579,7 @@ def _slot_tree_parent(slot_key: str) -> "tuple[bool, str, dict[str, Any]]":
     the wrong trade when refusing is honest and the next call succeeds.
     """
     if runtime_fabric_on():  # a spawn-only cut may still hold the walked chains
-        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+        from kiro_crew import fabric_session_create as fab
 
         return fab.slot_tree_parent(slot_key)
     try:
@@ -948,7 +948,7 @@ async def adopt_target(
         async with _tree_mutation_lock():
             _refuse_if_append_pending(slot.key, operation="adoption")
             if runtime_fabric_on():  # the caller's chain must be held too
-                from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+                from kiro_crew import fabric_session_create as fab
 
                 tree_known, previous_parent, nodes = fab.slot_tree_parent(slot.key, caller_key)
             else:

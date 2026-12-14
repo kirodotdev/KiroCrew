@@ -27,7 +27,7 @@ from kiro_crew.dashboard import chat_fork
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.session_control_parts import session_create, session_tree
 
-_FABRIC = "kiro_crew.dashboard.session_control_parts.session_create_fabric"
+_FABRIC = "kiro_crew.fabric_session_create"
 
 
 def _caller(state):
@@ -94,10 +94,10 @@ def test_off_a_create_saves_its_birth_before_its_edge(tmp_path, monkeypatch):
     # Unload the fabric module (another test in this worker may have loaded it), so
     # that a create which imports it, either spelling, puts it back.
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-    from kiro_crew.dashboard import session_control_parts
+    import kiro_crew
 
     monkeypatch.delitem(sys.modules, _FABRIC, raising=False)
-    monkeypatch.delattr(session_control_parts, "session_create_fabric", raising=False)
+    monkeypatch.delattr(kiro_crew, "fabric_session_create", raising=False)
     assert _create_order(tmp_path, monkeypatch) == ["birth", "edge"]
     assert _FABRIC not in sys.modules, "off, a create loads no fabric module"
 
@@ -109,14 +109,14 @@ def test_off_a_fork_saves_its_birth_before_its_edge(tmp_path, monkeypatch):
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_on_a_create_writes_its_edge_first(tmp_path, monkeypatch):
-    import kiro_crew.dashboard.session_control_parts.session_create_fabric  # noqa: F401
+    import kiro_crew.fabric_session_create  # noqa: F401
 
     assert _create_order(tmp_path, monkeypatch) == ["edge", "birth"]
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_on_a_fork_writes_its_edge_first(tmp_path, monkeypatch):
-    import kiro_crew.dashboard.session_control_parts.session_create_fabric  # noqa: F401
+    import kiro_crew.fabric_session_create  # noqa: F401
 
     assert _fork_order(tmp_path, monkeypatch) == ["edge", "birth"]
 
@@ -185,7 +185,7 @@ def test_on_a_failed_birth_logs_the_child_only_when_it_is_retracted(
         keys.append(child.key)
         return await real_record(caller_key, child)
 
-    from kiro_crew.dashboard.session_control_parts import session_create_fabric
+    from kiro_crew import fabric_session_create as session_create_fabric
 
     monkeypatch.setattr(session_create_fabric, "_record_spawn", _edge)
     with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.session_control"):
@@ -225,7 +225,7 @@ def test_the_fabric_birth_refusals_copy_mains_check_lines():
     import inspect
     import textwrap
 
-    from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
+    from kiro_crew import fabric_session_create as fab
 
     tree = ast.parse(textwrap.dedent(inspect.getsource(session_create.create_session)))
     persist = next(

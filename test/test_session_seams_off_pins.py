@@ -30,7 +30,7 @@ from kiro_crew.crew_log import emit
 from kiro_crew.crew_log import session_tree as session_tree_mod
 from kiro_crew.dashboard import session_control as sc
 
-_CREATE_FABRIC = "kiro_crew.dashboard.session_control_parts.session_create_fabric"
+_CREATE_FABRIC = "kiro_crew.fabric_session_create"
 
 
 def _unload(monkeypatch, name: str) -> None:
@@ -276,7 +276,7 @@ def test_off_a_handoff_reads_the_tree_with_mains_call(monkeypatch):
 
     calls = _tree_parent_calls(monkeypatch, session_handoff)
     monkeypatch.setattr(emit, "enabled", lambda: True)
-    monkeypatch.setattr(session_handoff, "_live_sid_of", lambda _state, key: f"sid-{key}")
+    monkeypatch.setattr(sc, "_live_sid_of", lambda _state, key: f"sid-{key}")
     moved = asyncio.run(
         session_handoff._move_tree_edge(object(), SimpleNamespace(key="chat-w"), "chat-to")
     )
