@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew import kas_mcp_lazy
-from kiro_crew.testing.wait import wait_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process groups")
 
@@ -369,50 +369,33 @@ def _bin(path: Path) -> None:
     path.chmod(0o755)
 
 
-def test_npx_and_uvx_run_the_installed_server_directly(tmp_path):
-    """L7: the launcher process is skipped when the package is already installed."""
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script stands in for the launchers")
+def test_an_npx_or_uvx_server_starts_through_its_launcher(tmp_path, monkeypatch):
+    """Each launcher picks the package against settings and registry state only it
+    reads, so the server starts through it, as KAS starts it, even where an install
+    for exactly that spec is already in place."""
     install = tmp_path / ".npm" / "_npx" / "abc"
     install.mkdir(parents=True)
-    (install / "package.json").write_text(json.dumps({"_npx": {"packages": ["@x/srv@1.2.0"]}}))
+    (install / "package.json").write_text(json.dumps({"_npx": {"packages": ["@x/srv@1.0.0"]}}))
     pkg = install / "node_modules" / "@x" / "srv"
     pkg.mkdir(parents=True)
-    (pkg / "package.json").write_text(json.dumps({"bin": {"mcp-srv": "dist/index.js"}}))
+    (pkg / "package.json").write_text(json.dumps({"bin": {"mcp-srv": "index.js"}}))
     _bin(install / "node_modules" / ".bin" / "mcp-srv")
-    _bin(
-        tmp_path
-        / ".local"
-        / "share"
-        / "uv"
-        / "tools"
-        / "mcp-server-time"
-        / "bin"
-        / "mcp-server-time"
-    )
-    env = {"HOME": str(tmp_path)}
-    cwd = str(tmp_path / "work")
-    bin_dir = str(install / "node_modules" / ".bin")
-    assert kas_mcp_lazy.direct_command(["npx", "-y", "@x/srv@1.2.0", "/data"], env, cwd) == (
-        [os.path.join(bin_dir, "mcp-srv"), "/data"],
-        bin_dir,
-    )
-    uv_bin = str(tmp_path / ".local" / "share" / "uv" / "tools" / "mcp-server-time" / "bin")
-    assert kas_mcp_lazy.direct_command(
-        ["/usr/bin/uvx", "mcp-server-time", "--tz", "UTC"], env, cwd
-    ) == (
-        [os.path.join(uv_bin, "mcp-server-time"), "--tz", "UTC"],
-        uv_bin,
-    )
-    # Anything else keeps its launcher.
-    for argv in (
-        ["npx", "-y", "@x/srv@latest"],
-        ["npx", "-y", "@x/srv"],  # a name alone: npm asks the registry
-        ["npx", "--package", "@x/srv", "mcp-srv"],
-        ["npx", "-y", "@x/other"],
-        ["uvx", "--from", "x", "mcp-server-time"],
-        ["uvx", "mcp-server-fetch"],
-        ["node", "server.js"],
-    ):
-        assert kas_mcp_lazy.direct_command(argv, env, cwd) is None, argv
+    _bin(tmp_path / ".local" / "share" / "uv" / "tools" / "mcp-time" / "bin" / "mcp-time")
+    launchers = tmp_path / "launchers"
+    for name in ("npx", "uvx"):
+        script = launchers / name
+        _bin(script)
+        script.write_text(f'#!/bin/sh\necho "{name} $*" >> "{tmp_path / "ran"}"\n')
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", f"{launchers}{os.pathsep}{os.environ.get('PATH', '')}")
+    for argv in (["npx", "-y", "@x/srv@1.0.0", "/data"], ["uvx", "mcp-time", "--tz", "UTC"]):
+        backend = kas_mcp_lazy._Backend(argv)
+        assert backend.proc.wait(timeout=FALLBACK_TIMEOUT_SECS) == 0
+    assert (tmp_path / "ran").read_text().splitlines() == [
+        "npx -y @x/srv@1.0.0 /data",
+        "uvx mcp-time --tz UTC",
+    ]
 
 
 def test_a_stateless_server_s_first_request_is_the_session_s_own(shim_factory, tmp_path):
