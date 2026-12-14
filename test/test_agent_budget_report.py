@@ -18,6 +18,7 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew import agent_budget, budget_report, limits_off, mcp_core
 from kiro_crew.agent_budget import LEAN_WEIGHT, PERSON_BURST_SLOTS, SESSION_COST_MB, AgentBudget
 from kiro_crew.context_assembly import turn as turn_parts
+from kiro_crew.context_assembly import turn_fabric
 
 #: Each case plants the budget's free-memory reading (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("budget_reads_planted_memory")
@@ -215,7 +216,7 @@ async def test_while_starts_wait_every_build_carries_the_line(monkeypatch, minim
     budget, waiter = await _full_budget_with_waiter()
     try:
         _no_reads(monkeypatch, budget)
-        monkeypatch.setattr(turn_parts, "_turn_probe", lambda: _probe("ample"))
+        monkeypatch.setattr(turn_fabric, "_turn_probe", lambda: _probe("ample"))
         rail = _rail(minimal_context=minimal)
     finally:
         await _drop(budget, waiter)
@@ -237,8 +238,8 @@ def test_a_persons_own_turn_gets_no_waiting_line_and_a_workers_does(
     from kiro_crew.skills import SkillsLoader
 
     report = {"enabled": True, "waiting": 209, "read_age_s": 2.0, "limit": 1639, "in_use": 172}
-    monkeypatch.setattr(turn_parts, "_budget_report", lambda: report)
-    monkeypatch.setattr(turn_parts, "_turn_probe", lambda: _probe("ample"))
+    monkeypatch.setattr(turn_fabric, "_budget_report", lambda: report)
+    monkeypatch.setattr(turn_fabric, "_turn_probe", lambda: _probe("ample"))
     builder = ContextBuilder(
         memory=MemoryStore(workspace=tmp_path / "ws"),
         skills=SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False),
@@ -278,8 +279,8 @@ def test_a_persons_tight_turn_gets_the_memory_line_with_the_budget_clause_only(
         critical_gb=1.0,
     )
     report = {"enabled": True, "waiting": 209, "read_age_s": 2.0, "limit": 1639, "in_use": 172}
-    monkeypatch.setattr(turn_parts, "_budget_report", lambda: report)
-    monkeypatch.setattr(turn_parts, "_turn_probe", lambda: status)
+    monkeypatch.setattr(turn_fabric, "_budget_report", lambda: report)
+    monkeypatch.setattr(turn_fabric, "_turn_probe", lambda: status)
     memory = status.context_line(remote=False, workspace_memory=None)
     rail = _rail(producer_is_user_facing=True)
     assert f"{memory} Agent budget: 172 of 1,639 in use, 209 waiting.\n\n" in rail
@@ -293,7 +294,7 @@ def test_no_line_when_nothing_waits(monkeypatch, minimal):
     budget = _budget(_Readers(free=100))
     budget.limit()
     _no_reads(monkeypatch, budget)
-    monkeypatch.setattr(turn_parts, "_turn_probe", lambda: _probe("ample"))
+    monkeypatch.setattr(turn_fabric, "_turn_probe", lambda: _probe("ample"))
     assert "[RESOURCES]" not in _rail(minimal_context=minimal)
 
 
@@ -304,7 +305,7 @@ def test_a_tight_line_gains_the_budget_counts(monkeypatch, posture):
     budget.take_now("chat-0")
     _no_reads(monkeypatch, budget)
     line = "[RESOURCES] Host memory is tight (3.0 GB free)."
-    monkeypatch.setattr(turn_parts, "_turn_probe", lambda: _probe(posture, line))
+    monkeypatch.setattr(turn_fabric, "_turn_probe", lambda: _probe(posture, line))
     assert f"{line} Agent budget: 1 of 100 in use, 0 waiting.\n\n" in _rail()
     # A minimal build carries no posture line at all.
     assert "[RESOURCES]" not in _rail(minimal_context=True)
