@@ -47,5 +47,6 @@ def withheld_kept(client: Any, withheld: tuple[Any, ...]) -> Any:
     return without_selection_withheld(
         withheld,
         getattr(client, "_mcp_ref_scope", (None, False)),
-        getattr(client, "_agent", None),
+        # A client built bare (a test double) has no agent.
+        getattr(client, "_agent", "") or "",
     )

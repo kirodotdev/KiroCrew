@@ -720,9 +720,10 @@ class LLMProvider(ABC):
         if runtime_fabric_on():
             from kiro_crew.providers.base_fabric import abort_token  # noqa: PLC0415
 
-            token = abort_token(self, client)
-            if token is None:
+            found = abort_token(self, client)
+            if found is None:
                 return None
+            token = found
         return RuntimeAbortTarget.build(
             getattr(client, "_pid", None),
             getattr(client, "_mcp_gateway_socket", None),
