@@ -344,11 +344,12 @@ def note_foreground(state: "DashboardState", conn: int, slot_key: object) -> Non
     if isinstance(slot_key, str) and slot_key and len(slot_key) <= _MAX_FOREGROUND_KEY:
         slots[conn] = slot_key
         state.last_focused_slot = slot_key
-        # Function-local: quiet_workers reaches chat_summary, which this module's
-        # importers load later.
-        from kiro_crew.dashboard.quiet_workers import note_person_opened
+        if runtime_fabric_on():  # a person opened it: its worker is not quiet
+            # Function-local: quiet_workers reaches chat_summary, which this module's
+            # importers load later.
+            from kiro_crew.dashboard.quiet_workers import note_person_opened
 
-        note_person_opened(state, slot_key)
+            note_person_opened(state, slot_key)
         # A tab the restore still owes moves to the front of what is left of it.
         if (
             getattr(state, "restoring_open_slots", False)
