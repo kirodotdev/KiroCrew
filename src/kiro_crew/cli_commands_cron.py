@@ -1195,6 +1195,14 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             _cron_update_not_found(args.job_id)
 
     elif action == "remove":
+        # Local for the facade reason ``trigger`` gives below.
+        from kiro_crew.cli_commands_gateway_api import _RunStopper
+
+        # The gateway holds the job's run, not this process: end it there, as Cancel
+        # run does, before the removal (the route needs the job listed). A run its
+        # timer starts after this ask, for a job it read as due before the removal,
+        # is not ended here.
+        runs = _RunStopper()
         job_id = getattr(args, "job_id", None)
         managed_by = getattr(args, "managed_by", None)
         if managed_by is not None:
@@ -1218,9 +1226,12 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             # Removed by the ids just read: a re-install that lands in between
             # mints a fresh id, which this removal cannot touch.
             for jid in owned:
+                runs.before_removal(jid)
                 if svc.remove_job(jid, actor="cli", source="cli"):
                     print(f"Removed job: {jid} (managed by {managed_by})")
             return
+        if svc.get_job(job_id) is not None:
+            runs.before_removal(job_id)
         removed = svc.remove_job(job_id, actor="cli", source="cli")
         if removed:
             print(f"Removed job: {job_id}")

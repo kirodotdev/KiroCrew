@@ -2816,7 +2816,10 @@ read-your-writes should add it deliberately, with its own tests.
   written: `~/` is expanded only for a plain absolute `HOME`, otherwise write
   the full path. On Windows nothing is rewritten:
   `cmd /c` expands no `~`, so write the entry exactly as the hook's command is
-  written. `~user`, `$HOME`, `%VAR%` and a quoted
+  written; for an agent spec hook that is the form `_spec_hook_command` writes
+  into the spec (a `.sh` script as `<System32>\cmd.exe /d /c call "<bash>"
+  "<path>"` when Git for Windows' bash is in its install folder), not the bare
+  script path. `~user`, `$HOME`, `%VAR%` and a quoted
   `~` match only as written, any added word, separator, space or newline is
   another command, and `*`, `?` and `[` match themselves. It ANDs with the `hooks` list: neither lifts a refusal of the
   other. `run_script_hook` hands it the command it read once and spawns. The

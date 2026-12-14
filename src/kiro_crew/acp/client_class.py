@@ -1602,6 +1602,9 @@ class AcpClient:
     # (turn request id, text) for each steer that arrived while a tool call of
     # the running turn was open, oldest first, until it is sent.
     _steers_held: list[tuple[int, str]]
+    # Monotonic stamp of when ``_steers_held`` last went from empty to holding one
+    # steer; read only for the seconds the steer log lines report.
+    _steers_held_since: float = 0.0
     # The task sending the held steers, or None: the read loop starts it when
     # the turn's last open tool call ends.
     _held_steer_task: asyncio.Task[None] | None = None

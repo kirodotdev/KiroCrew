@@ -5236,6 +5236,16 @@ HTML translation apply the same objects, and `test_markdown_link_parentheses`
 fails on a second spelling of any of them in either module, on a pass added,
 dropped or reordered, and on any placement of `[`, `]`, a delimiter pair and
 `(https://x)` around a split key where the screen and the fallback disagree. The
+HTML translation first takes out a `~~~` block, and one opened by four or more
+backticks, as the splitter reads them (`split.iter_fence_lines`; an unclosed one runs
+to the end), shows each body as written in `<pre>`, and `_strip_hr` keeps them whole;
+the shared pattern reads the ``` blocks and spans between them, and where the two meet
+(a `~~~` line inside a ``` block opened mid-line or indented four spaces) the
+splitter's reading wins, as CommonMark's does. A body shown as written is the source's
+own text, which the screen scans as written. The screen's rendered form drops
+delimiter runs in and out of code (all but a lone `_` between letters or digits, which
+no HTML pass removes), so text this reading turns from code into prose was already
+scanned with its markup gone. The
 heading pass is shared because removing `# ` can expose a named credential
 assignment. The bullet pass writes a visible bullet in place of its marker, so it
 leaves a separator and stays the renderer's own. That reading matters here for two shapes.
@@ -5497,9 +5507,10 @@ space server-side). Outbound markdown is bounded in UTF-8 BYTES, not
 characters — Webex's limit is 7439 bytes. Every Webex leg — the renderer's own
 final answer, the mirror and the proactive sends — is chunked by the byte path of
 `chunk_for_transport`: the fence-safe `messaging.split.split_markdown_bytes`
-(the shared splitter against a character budget, shrunk until every chunk measures
-under Webex's byte cap, with the `chunk_utf8_bytes` primitive for a fragment
-admitting no clean cut), graded for credential seams. A code fence spanning a cut
+(the shared splitter against a character budget, shrunk a bounded number of times
+while a chunk measures over Webex's byte cap, then again on its own for any chunk
+still over, with the `chunk_utf8_bytes` primitive for a fragment admitting no clean
+cut), graded for credential seams. A code fence spanning a cut
 is sealed in one chunk and reopened in the next, and a line is cut only when it
 cannot fit a chunk at all. Each chunk is its own message, so the blank line a cut
 lands on is consumed rather than shipped as empty space; an oversized safe-raw grid

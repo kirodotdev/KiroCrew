@@ -414,20 +414,22 @@ def _doctor_other_channels(
             # an account id in config.json. One combined line would send the
             # operator to the wrong file.
             parts = []
+            places = []
             # A credential missing from an unreadable file is unknown, not missing;
             # missing config is still read from config.json and still counts.
             if row.missing_credentials and creds_unreadable:
                 print(f"  {name + ':':12} credentials {_CREDS_UNKNOWN}")
             elif row.missing_credentials:
                 parts.append(", ".join(row.missing_credentials))
+                places.append("Settings > Messaging Channels, or in ~/.kiro/crew/.env")
             if row.missing_config:
                 parts.append(", ".join(f"{name}.{attr}" for attr in row.missing_config))
+                places.append("Settings > Messaging Channels (saved to config.json)")
             if not parts:
                 continue
             missing = " and ".join(parts)
             print(f"  {name + ':':12} ❌ enabled but missing {missing}")
-            print(
-                "               The channel will not start. Set it in "
-                "Settings > Messaging Channels, or in ~/.kiro/crew/.env"
-            )
+            print("               The channel will not start.")
+            for part, place in zip(parts, places):
+                print(f"               Set {part} in {place}")
             issues.append(f"{name}: missing {missing}")

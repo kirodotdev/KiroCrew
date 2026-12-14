@@ -1567,7 +1567,10 @@ class TeamsDispatcher:
         counterpart of the ``release_conversation_location`` that ``/unlink``
         already used; only Teams' spelling of "this conversation" is ours.
         """
-        reply = rebind_conversation_location(
+        # Off the loop: the batched whole-map write skips its rename retry on
+        # the loop, so a short Windows file hold would lose the change on disk.
+        reply = await asyncio.to_thread(
+            rebind_conversation_location,
             self.sessions,
             key=self._session_key(self._identity(inbound)),
             location=self._origin_mirror_link(inbound),
@@ -1592,14 +1595,22 @@ class TeamsDispatcher:
             await self._reply(inbound, _RELEASE_FAILURE)
             return
         key = self._session_key(self._identity(inbound))
-        with self.sessions.batched_save():
-            self.sessions.set_mirror_opt_out(key, True)
-            reply, _swept = release_conversation_location(
-                self.sessions,
-                key=key,
-                location=self._origin_mirror_link(inbound),
-                channel="teams",
-            )
+        location = self._origin_mirror_link(inbound)
+
+        # Off the loop, as for /link: on the loop the whole-map write skips its
+        # rename retry, so a short Windows file hold would lose the opt-out.
+        def _unbind() -> str:
+            with self.sessions.batched_save():
+                self.sessions.set_mirror_opt_out(key, True)
+                reply, _swept = release_conversation_location(
+                    self.sessions,
+                    key=key,
+                    location=location,
+                    channel="teams",
+                )
+            return reply
+
+        reply = await asyncio.to_thread(_unbind)
         if left_resumed is not None:
             reply = f"{reply}\nAlso left the resumed dashboard session."
         await self._reply(inbound, reply)

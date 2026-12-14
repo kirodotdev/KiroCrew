@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, fsync_dir
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
 from kiro_crew.owner_only_files import OWNER_ONLY_FILE_MODE
@@ -534,7 +534,9 @@ def _write_entries_unlocked(entries: list[dict[str, Any]]) -> None:
             # on Windows, where this helper applies a real owner-only ACL instead.
             # It implies 0o600 on POSIX, so passing both would be refused.
             restrict_to_owner=True,
+            fsync=True,
         )
+        fsync_dir(store_path().parent)
     except OSError as exc:
         raise TrustStoreUnreadable(f"{_STORE_FILENAME} is not writable: {exc}") from exc
     # The next read re-stats and re-parses rather than trusting a value this

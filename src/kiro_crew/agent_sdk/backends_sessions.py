@@ -85,7 +85,7 @@ from kiro_crew.agent_sdk.backends import (
 # handle inside ``keep_record_on_teardown`` whenever the transcript is kept and the
 # runtime ``can_release()``, so the session leaves with ``session/close`` (the verb
 # a shared KAS chat's teardown already sends), and the tombstone pruner deletes the
-# record with the run folder. Measured on the kiro-cli 3.6.2 relay (engine
+# record once no other run folder holds it back. Measured on the kiro-cli 3.6.2 relay (engine
 # ``@kiro/agent`` 0.66.127) by ``test_kas_subagent_sharing_real.py``: sessions on
 # one process each reach their own same-named per-session MCP server; a close stops
 # only the closed session's server; the same process and a restarted one load the

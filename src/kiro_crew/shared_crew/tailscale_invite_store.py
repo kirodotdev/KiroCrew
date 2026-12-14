@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
+from kiro_crew.atomic_write import atomic_write, fsync_dir, read_bytes_with_retry
 from kiro_crew.owner_only_files import mkdirs_owner_only
 
 ROOT_LEAF = "shared-crew-tailscale"
@@ -178,9 +178,11 @@ def _read_state_strict() -> dict[str, Any] | None:
 
 
 def save_state(state: dict[str, Any]) -> None:
-    ensure_root()
+    """Write *state*; returns once the file and its folder entry are on disk."""
+    here = ensure_root()
     payload = json.dumps(state, indent=2, sort_keys=True)
-    atomic_write(root() / STATE_FILE, payload, restrict_to_owner=True)
+    atomic_write(here / STATE_FILE, payload, restrict_to_owner=True, fsync=True)
+    fsync_dir(here)
 
 
 def update_state(mutate: Any) -> dict[str, Any]:

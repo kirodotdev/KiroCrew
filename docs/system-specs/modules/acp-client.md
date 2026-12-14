@@ -6956,13 +6956,14 @@ length of a turn. On a parked queue the reader loop calls
 between the check and the frame landing, so a turn that begins sees the queue
 only after both: a new
 `config_option_update` removes the unread one before it,
-and a new `_kiro/mcp/status` removes the nearest unread status before it when
+a new `_kiro/tools/didChange`, sent right after each status, removes the nearest unread one
+before it, and a new `_kiro/mcp/status` removes the nearest unread status before it when
 the two agree on everything except each server's `tools`, `prompts`, `resources`
 and `resourceTemplates`. A nearest status that differs is a state the reader
 must still pass through, so it and everything older stay. The search stops at
 the first frame of any other kind, so no frame moves past another. Only the pre-turn drain reads a parked queue, and
 it feeds status frames to the sign-in tracker, which reads only the fields the
-comparison keeps, and absorbs no options; the MCP report already folded each
+comparison keeps, and absorbs no options and no tools snapshot; the MCP report already folded each
 frame on arrival. So an idle session's queue stays bounded however long it
 idles, and a turn or a start, which count frames by queue length, never sees a
 frame leave.

@@ -58,6 +58,24 @@ def test_never_used_recent_skill_survives_grace_floor(loader):
     assert [s["key"] for s in loader.list_auto_skills()] == ["auto/fresh"]
 
 
+@pytest.mark.parametrize("last", ["gateway", "cli"])
+def test_a_skill_only_another_process_used_survives(loader, tmp_path, last):
+    """The pass counts a use ``kirocrew run`` wrote to the shared ledger."""
+    for slug in ("cli-used", "gateway-used"):
+        _mk(loader, slug, created_days_ago=150)
+    cli = SkillsLoader(skills_path=tmp_path / "skills", install_builtins=False)
+    for ledger in (loader._usage, cli._usage):
+        ledger._last_flush = float("inf")  # only the flushes below write
+    cli._usage.record("auto/cli-used")
+    loader._usage.record("auto/gateway-used")
+    order = [cli._usage, loader._usage]  # the gateway's flush lands last
+    for ledger in order if last == "gateway" else order[::-1]:
+        assert ledger.flush() is True
+
+    assert _run(loader)["archived"] == 0
+    assert {s["key"] for s in loader.list_auto_skills()} == {"auto/cli-used", "auto/gateway-used"}
+
+
 def test_recently_used_old_skill_survives(loader):
     _mk(loader, "used-old", created_days_ago=200)
     # Record a use → last_seen=now becomes the anchor, beating the old created_at.

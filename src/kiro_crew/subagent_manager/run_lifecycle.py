@@ -140,7 +140,7 @@ async def _teardown_run_session_impl(
             # Skip when the reaper already tore it down (info.reaped).
             # Retain-by-default: keep the transcript files — they are
             # spawn_continue's resume material. The tombstone pruner
-            # deletes them with the run folder (~1h after delivery)
+            # deletes them with the run folder (~1h after delivery; on KAS, the last holder's)
             # unless the conversation is promoted (continued / keep).
             if info._shared_provider and not info.reaped:
                 try:

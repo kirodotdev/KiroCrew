@@ -661,6 +661,9 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      holds `bots:read` or `bots:chat`, and `GET /v1/crew/bots/{bot_id}/goals`
      and `GET /v1/crew/bots/{bot_id}/reports` (`crew_api_bot_goals`), which read
      one of those Bots for a credential that holds `bots:read`, and
+     `POST /v1/crew/bots/{bot_id}/wake` (`crew_api_bot_wake`), which wakes a Bot
+     of its grant's range with a ref alone for a credential that holds
+     `bots:wake`, and
      `GET /v1/crew/chats` (`crew_api_chats`), which lists the user's chats as
      metadata to a credential that holds `chats:list`, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
@@ -686,7 +689,8 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `conversations:read`, any other conversation being `404 not_found`, and
      its own grant's instance stream for a credential that holds `chats:list`
      (`chat.turn.completed` for the chats its chat list shows,
-     `crew_api_chat_turn_events`), `403 insufficient_scope` without it; the
+     `crew_api_chat_turn_events`) or `bots:wake` (`bot.turn.completed` for its
+     own wakes, `crew_api_bot_wake`), `403 insufficient_scope` without either; the
      credential is judged again
      (`app_credential_refusal_now`) while its stream or its wait is open (a
      revoke also removes the grant's instance stream, which wakes them), and

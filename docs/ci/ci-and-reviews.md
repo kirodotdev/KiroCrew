@@ -4025,7 +4025,7 @@ branch is rebased past it the merge-base with it is that stale tip and the diff
 charges every base commit since to the PR. `base.sha` stays the fallback for a
 checkout that is not a merge commit of the PR head, and the base-owned scripts
 PR Hygiene runs (`proof_line_check.py`, `adopted_wheel_copy_check.py`,
-`sibling_list_check.py`) are still read from it.
+`sibling_list_check.py`, `commit_subject_check.py`) are still read from it.
 
 A title or body edit starts no Code Review run, so the last scan stays the
 lane's verdict, a failed one included. A base retarget is an `edited` event too,
@@ -4082,7 +4082,11 @@ run came from a `code-review.yml` that still hears `edited`, so it counts.
   becomes the squash-merge message) and a
   `## Pattern harvest` section on `fix`/`revert` PRs containing either
   `Rule candidate:` or `Not generalizable:`. It does not count the PR's commits:
-  a squash merge, the default, lands one commit on `main` whatever the branch carries. It also runs
+  a squash merge, the default, lands one commit on `main` whatever the branch carries.
+  It does hold the PR title and each commit from the merge-base to the head to
+  AGENTS.md's `<type>: <summary>` line: a summary of at most 72 characters, not
+  starting with a capital, no final period (`.github/scripts/commit_subject_check.py`,
+  run from the base ref, skipped for dependabot; `main`'s history is never read). It also runs
   `.github/scripts/pr-description-check.sh`, the same rules `fork-pr-description.yml`
   applies to forks: the template's required headings, `## Not a goal` included, and
   a filled `**Goal:**` line under Problem / Motivation. On failure its error

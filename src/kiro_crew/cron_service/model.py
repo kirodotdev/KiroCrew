@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from kiro_crew.cron_service.schedule import _job_tz
+from kiro_crew.cron_service.schedule import _ahead_of_clock, _job_tz
 
 # The cron subsystem logs on one channel whichever owner emits the record, so an
 # operator's logger filter and the tests' caplog targets keep matching.
@@ -599,7 +599,7 @@ class CronJob:
             return _ALERT_AFTER_DEFAULT
         return limit
 
-    def failure_backoff_until(self) -> float | None:
+    def failure_backoff_until(self, now: float | None = None) -> float | None:
         """Epoch before which a failing job must not fire, or ``None``.
 
         Every job still enabled once its streak reaches the default limit backs
@@ -612,7 +612,10 @@ class CronJob:
 
         The delay counts from ``last_run_ts``. For an ``every`` job that is the
         start of the last run, because ``close_run`` restores the start time;
-        for a cron-expression job it is the last run's completion.
+        for a cron-expression job it is the last run's completion. Given *now*,
+        a ``last_run_ts`` more than one timer poll after it and after the clock
+        counts no backoff: the host clock stepped back since the run, and the delay
+        would add the step.
         """
         limit = self.auto_pause_limit()
         if limit is not None and limit <= _AUTO_PAUSE_THRESHOLD and not self.enabled:
@@ -623,6 +626,8 @@ class CronJob:
         excess = failures - _AUTO_PAUSE_THRESHOLD
         last = self.last_run_ts
         if excess < 0 or not isinstance(last, (int, float)) or isinstance(last, bool) or not last:
+            return None
+        if now is not None and _ahead_of_clock(last, now):
             return None
         # min() on the exponent first, so a huge streak cannot build a huge int.
         delay = min(

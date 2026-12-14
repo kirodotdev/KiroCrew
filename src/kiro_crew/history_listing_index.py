@@ -313,9 +313,10 @@ class SessionListingIndex:
         """:meth:`list_sessions` plus whether it is complete, both as the direct scan answers.
 
         When this call could not read the directory (its names pass or build failed),
-        no rows and False. When a listed transcript's last stat failed with an error
-        other than a missing file, the rows and False. A missing directory lists
-        complete and empty. Over a bound it is the direct scan.
+        no rows and False. When a listed transcript's last stat or read raised an I/O
+        error other than a missing file, the rows and False. A missing directory lists
+        complete and empty, and a file that vanished is dropped. Over a bound it is the
+        direct scan.
         """
         rows, over, listed, complete = self._listing()
         if over:
@@ -358,10 +359,12 @@ class SessionListingIndex:
             if self._snapshot is None:
                 self._snapshot = self._build_snapshot()
             rows = [dict(row) for row in self._snapshot]
-            # A failed directory read leaves a pass due; a failed stat leaves its row to retry.
+            # A failed directory read leaves a pass due; a failed stat or read leaves its
+            # row to retry, and the listing is not complete while one waits.
             listed = self._built and not self._names_due and not self._rebuild_due
             complete = listed and all(
-                self._entries[stem].status != "unreadable" for stem in self._retry
+                self._entries[stem].status != "unreadable" and not self._entries[stem].volatile
+                for stem in self._retry
             )
         if due:
             try:

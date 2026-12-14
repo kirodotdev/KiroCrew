@@ -896,7 +896,9 @@ folder into it, or edit or delete a folder inside it (`home_owner_of`,
 folder inside the home, never the home itself (`delete_empty_bot_subfolder`), from the person's browser only: no child folder, no live session and
 no saved cron job filing into it, checked inside the folder-store callback that
 removes the row, and no archived session, counted first; anything else is
-`folder_not_empty` (409). An app or member caller, and any internal request (an
+`folder_not_empty` (409). A cron store that cannot be read (503 `cron_unreadable`), or a
+session store not listed in full whose listed chats show none there (503
+`history_unreadable`), leaves the folder: its jobs or closed chats are unknown. An app or member caller, and any internal request (an
 agent tool call, even in the person's own session), is still `mate_home_locked`.
 The sidebar offers Delete folder on such a folder only while it shows it empty. Every writer of the folder tree applies this: the shared
 create (`create_folder_record`, so the folder scaffold too) refuses it under the

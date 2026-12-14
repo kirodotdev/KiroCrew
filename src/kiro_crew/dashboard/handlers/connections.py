@@ -1359,6 +1359,24 @@ def _projection_stale_response(
     )
 
 
+def _restorable_secret(vault: Any, name: str) -> Any:
+    """The :class:`SecretValue` a failed mutation puts back, or ``None`` for none. Blocking.
+
+    An entry that fails to decrypt has nothing to put back, so the write or
+    delete replaces it, as the vault does for an unreadable typed item. A
+    missing or wrong key still raises: one fault for every entry, which a write
+    here must not bury.
+    """
+    from kiro_crew.secrets import SecretValue
+    from kiro_crew.secrets.items import resolve_field
+
+    found, _unreadable = vault.get_items_readable([name])
+    if name not in found:
+        return None
+    item_type, value = found[name]
+    return SecretValue(resolve_field(item_type, value.reveal(), None))
+
+
 async def _rollback_secret(
     vault: Any, name: str, *, slug: str, written: str | None, previous: Any
 ) -> bool:
@@ -1408,7 +1426,7 @@ async def _write_oauth_client(
     name = client_secret_name(slug)
     previous_secret = None
     if secret is not None or clear:
-        previous_secret = await asyncio.to_thread(lambda: vault.get(name))
+        previous_secret = await asyncio.to_thread(_restorable_secret, vault, name)
         if secret is not None:
             await vault.set(name, secret)
         else:
@@ -1639,7 +1657,7 @@ async def api_connections_oauth_client_delete(request: web.Request) -> web.Respo
             # secret-less id the vendor rejects on every authorization.
             vault = SecretVault(config_dir())
             name = client_secret_name(slug)
-            previous_secret = await asyncio.to_thread(lambda: vault.get(name))
+            previous_secret = await asyncio.to_thread(_restorable_secret, vault, name)
             await vault.delete(name)
             try:
                 await run_config_write(update_config_locked, mutate=_drop_client)
