@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.edition_locks import runtime_fabric_on
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, claim_runtime_tenancy, table
+from kiro_crew.runtime_ownership import claim_runtime_tenancy, table
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -371,7 +371,7 @@ async def shutdown_shared(self: AcpSessionProvider) -> None:
                 fabric = cast("FabricRuntimeOwnership", table())
                 release_task = asyncio.ensure_future(fabric.release(lease, keep_spare=True))
             else:
-                release_task = asyncio.ensure_future(RUNTIME_OWNERSHIP.release(lease))
+                release_task = asyncio.ensure_future(table().release(lease))
             while not release_task.done():
                 try:
                     await asyncio.shield(release_task)

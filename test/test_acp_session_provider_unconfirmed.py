@@ -173,8 +173,8 @@ async def test_shutdown_confirms_unconfirmed_when_process_tree_fully_dead(monkey
         return last_runtime
 
     confirm_called: list = []
-    with unittest.mock.patch("kiro_crew.acp.session_provider_shared.RUNTIME_OWNERSHIP") as mock_ro:
-        mock_ro.release = _release
+    with unittest.mock.patch("kiro_crew.acp.session_provider_shared.table") as mock_table:
+        mock_table.return_value.release = _release
         provider._runtime_lease = "fake-lease"
         with unittest.mock.patch(
             "kiro_crew.bot_chat_app_tools.confirm_last_lease_killed",
@@ -228,8 +228,8 @@ async def test_shutdown_preserves_unconfirmed_when_process_tree_not_fully_dead(m
         return last_runtime
 
     confirm_called: list = []
-    with unittest.mock.patch("kiro_crew.acp.session_provider_shared.RUNTIME_OWNERSHIP") as mock_ro:
-        mock_ro.release = _release
+    with unittest.mock.patch("kiro_crew.acp.session_provider_shared.table") as mock_table:
+        mock_table.return_value.release = _release
         provider._runtime_lease = "fake-lease"
         with unittest.mock.patch(
             "kiro_crew.bot_chat_app_tools.confirm_last_lease_killed",

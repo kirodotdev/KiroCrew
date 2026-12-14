@@ -41,9 +41,9 @@ def rss_limit_for(cleanup: SessionCleanup, pid: int, rss: int | None = None) -> 
     once sharing begins. The count is the chat LEASES on the pid, so an unshared
     runtime (one lease) and a subagent's tenancy (no lease) keep the plain ceiling.
     """
-    from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+    from kiro_crew.runtime_ownership import table
 
-    leases = RUNTIME_OWNERSHIP.leases_on_pid(pid)
+    leases = table().leases_on_pid(pid)
     limit = cleanup.state.rss_max_mb * max(1, leases)
     if rss is not None and rss > limit and leases > 1:
         # A shared process over its ceiling is reclaimed by draining it, not by
@@ -52,7 +52,7 @@ def rss_limit_for(cleanup: SessionCleanup, pid: int, rss: int | None = None) -> 
         # and returning chats found a new one, and this one dies with its last
         # holder as the next ticks recycle the rest. Under a hold nothing is
         # recycled, and the process stays closed to new chats while it lives.
-        if RUNTIME_OWNERSHIP.close_to_joins(pid):
+        if table().close_to_joins(pid):
             record_reclaimed("rss")
     return limit
 
@@ -82,9 +82,9 @@ def note_rss_measured(pid: int, rss: int) -> None:
     however many chats are on it. An unshared runtime (one lease) is not counted:
     its memory is already in the session RSS records.
     """
-    from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+    from kiro_crew.runtime_ownership import table
 
-    leases = RUNTIME_OWNERSHIP.leases_on_pid(pid)
+    leases = table().leases_on_pid(pid)
     if leases > 1:
         record_rss_sample(tenants=leases, rss_mb=rss)
 
