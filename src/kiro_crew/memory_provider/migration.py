@@ -178,6 +178,11 @@ class MigrationJob:
     def from_file(self) -> bool:
         return self.source.startswith("file:")
 
+    @property
+    def resumable(self) -> bool:
+        """What the resume route accepts. A plan and a file import run again instead."""
+        return self.state in RESUMABLE_STATES and not self.dry_run and not self.from_file
+
     def to_record(self) -> dict[str, Any]:
         """The persisted form: no samples, no memory text."""
         return {
@@ -211,7 +216,11 @@ class MigrationJob:
         }
 
     def to_dict(self) -> dict[str, Any]:
-        return {**self.to_record(), "samples": {k: list(v) for k, v in self.samples.items()}}
+        return {
+            **self.to_record(),
+            "resumable": self.resumable,
+            "samples": {k: list(v) for k, v in self.samples.items()},
+        }
 
     @classmethod
     def from_record(cls, raw: object) -> MigrationJob | None:
@@ -376,6 +385,11 @@ def _load(job_id: str) -> MigrationJob | None:
         if job.state == "rolling_back":
             job.state = "rollback_failed"
             job.notes.append("the undo was interrupted by a restart; undo again to finish it")
+        elif job.dry_run:
+            # A plan keeps no checkpoint worth resuming (its samples live in memory and
+            # are gone), and resume refuses it: it reads as stopped, to plan again.
+            job.state = "cancelled"
+            job.notes.append("interrupted by a restart; plan again")
         else:
             job.state = "paused"
             job.notes.append("interrupted by a restart; resume to continue")

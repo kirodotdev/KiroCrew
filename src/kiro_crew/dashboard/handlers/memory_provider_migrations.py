@@ -180,15 +180,15 @@ async def api_memory_provider_migration_resume(request: web.Request) -> web.Resp
 async def _resume(
     request: web.Request, caller: str, found: Any, started: list[bool]
 ) -> web.Response:
-    if found.state not in migration.RESUMABLE_STATES or found.dry_run:
+    if not found.resumable:
+        if found.from_file and found.state in migration.RESUMABLE_STATES:
+            return base._json_error(
+                "A file import cannot resume; import the file again. Items already written "
+                "are found by the provider's dedup.",
+                "not_resumable",
+                409,
+            )
         return base._json_error("Only a paused or failed move can resume.", "not_resumable", 409)
-    if found.from_file:
-        return base._json_error(
-            "A file import cannot resume; import the file again. Items already written "
-            "are found by the provider's dedup.",
-            "not_resumable",
-            409,
-        )
     store = "" if found.store == "default" else found.store
     resolved = await _endpoints(store, found.source, found.target)
     if isinstance(resolved, web.Response):

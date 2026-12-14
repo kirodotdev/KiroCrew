@@ -157,6 +157,40 @@ async def test_a_move_plans_runs_lists_and_rolls_back_through_the_routes(served)
 
 
 @pytest.mark.asyncio
+async def test_a_plan_cut_short_by_a_restart_is_not_offered_a_resume_the_route_refuses(
+    served,
+) -> None:
+    from kiro_crew.memory_provider import migration
+
+    for dry_run in (True, False):
+        job = migration.new_job(
+            source="builtin",
+            target=FIXTURE_ID,
+            store="default",
+            kinds=None,
+            include_retired=False,
+            preserve_timestamps=True,
+            dry_run=dry_run,
+            caller="owner",
+        )
+        job.state = "planning" if dry_run else "running"
+        migration.save(job)
+        migration._live.clear()  # the restart
+        one = await moves.api_memory_provider_migration(
+            _owner(served, "/x", match_info={"id": job.id})
+        )
+        offered = _json(one)["resumable"]
+        resumed = await moves.api_memory_provider_migration_resume(
+            _owner(served, "/x", method="POST", match_info={"id": job.id})
+        )
+        # What the job body offers is what the route then does.
+        assert offered is (not dry_run)
+        assert (resumed.status == 409) is (not offered), resumed.body
+        if offered:
+            await _job_state(job.id, {"done", "failed", "paused"})
+
+
+@pytest.mark.asyncio
 async def test_a_bad_move_request_is_refused_by_name(served) -> None:
     same = await _move(served, {"from": "builtin", "to": "builtin"})
     assert same["status"] == 400 and same["code"] == "invalid_move"

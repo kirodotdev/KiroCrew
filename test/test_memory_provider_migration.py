@@ -190,6 +190,37 @@ def test_a_restart_pauses_the_job_and_resume_continues_from_the_checkpoint() -> 
     ]
 
 
+@pytest.mark.parametrize(
+    ("dry_run", "state", "resumable"),
+    [
+        (True, "planning", False),  # a plan a restart cut short: plan again
+        (False, "running", True),  # a real move a restart cut short: resume
+        (True, "planned", False),  # a plan that finished
+        (True, "failed", False),  # a plan that failed
+        (False, "failed", True),
+    ],
+)
+def test_the_state_read_after_a_restart_only_offers_a_resume_the_route_takes(
+    dry_run: bool, state: str, resumable: bool
+) -> None:
+    job = _job(dry_run=dry_run)
+    job.state = state
+    migration.save(job)
+    migration._live.clear()
+    loaded = migration.get_job(job.id)
+    assert loaded is not None
+    assert loaded.resumable is resumable
+    assert loaded.to_dict()["resumable"] is resumable
+    if not resumable:
+        assert loaded.state not in migration.ACTIVE_STATES
+    if state == "planning":
+        assert loaded.state == "cancelled" and "plan again" in loaded.notes[-1]
+
+
+def test_a_restart_with_no_run_finds_no_job() -> None:
+    assert migration.get_job("0" * 16) is None
+
+
 def test_a_job_found_running_after_a_restart_reads_as_paused() -> None:
     job = _job()
     job.state = "running"
