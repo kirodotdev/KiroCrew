@@ -301,6 +301,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_steering_waiters": ("function", False, "425ee0793b31", "client_turn_control"),
     "_steers_accepted": ("annotation", False, "", ""),
     "_steers_held": ("annotation", False, "", ""),
+    "_steers_held_since": ("data", False, "", ""),
     "_stop_idle_reader": ("function", True, "b60c5fea256e", "client_transport"),
     "_store_session_config": ("function", False, "4d0ed6879afd", "client_model_selection"),
     "_sync_effort_levels": ("function", False, "b60c5fea256e", "client_model_selection"),
