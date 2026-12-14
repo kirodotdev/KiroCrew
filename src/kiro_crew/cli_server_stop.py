@@ -194,7 +194,11 @@ def _refuse_if_held_off(port: int) -> None:
 
 
 def _report_authenticated_shutdown(
-    port: int, reason: str = "listener_lookup_empty", *, expect_pid: int | None = None
+    port: int,
+    reason: str = "listener_lookup_empty",
+    *,
+    expect_pid: int | None = None,
+    held_off_asked: bool = False,
 ) -> bool:
     """Request, audit, and report an authenticated graceful shutdown.
 
@@ -202,11 +206,13 @@ def _report_authenticated_shutdown(
     found nobody (the default), it found a listener no argv pattern classifies
     (``argv_declined_listener``), or it found this home's gateway on Windows,
     which has no SIGTERM (``windows_found_listener``). The SEL record separates them.
-    A removal or a cutover in progress exits first (:func:`_refuse_if_held_off`).
+    A removal or a cutover in progress exits first (:func:`_refuse_if_held_off`),
+    unless *held_off_asked* says the caller has already asked.
     *expect_pid* pins the request to that pid (:func:`_request_gateway_shutdown`);
     the pinned stop's arms pass it (:func:`_stop_expected_pid`).
     """
-    _refuse_if_held_off(port)
+    if not held_off_asked:
+        _refuse_if_held_off(port)
     # Passed on only when set, so a stand-in for the request keeps its signature.
     pinned = {} if expect_pid is None else {"expect_pid": expect_pid}
     if not _request_gateway_shutdown(port, **pinned):
@@ -699,6 +705,11 @@ def _stop(
     a gateway another running desktop app supervises, a removal or a cutover in
     progress -- and ends that pid through the authenticated shutdown where it
     cannot be pinned with a pidfd.
+
+    Without ``--port`` the held-off ask (:func:`_refuse_if_held_off`) runs once,
+    before the service manager is handed the stop: ``systemctl stop`` and a
+    launchd bootout end the gateway without asking it. The later paths then skip
+    their own ask.
     """
     if expect_pid is not None:
         if cli_port is None:
@@ -712,6 +723,9 @@ def _stop(
         _stop_expected_pid(port, expect_pid, shutdown_unpinnable=keeps_grants)
         return
     port = resolve_client_port(cli_port)
+    held_off_asked = cli_port is None
+    if held_off_asked:
+        _refuse_if_held_off(port)
     try:
         stopped_by_service = cli_port is None and service_controller.stop_service()
     except service_controller.ServiceStopRefused as exc:
@@ -768,7 +782,9 @@ def _stop(
         # Read before the request: a gateway removes its pid file as it exits. The
         # request is pinned to it, so the gateway waited for is the one that answered.
         recorded = _recorded_gateway_pid(port)
-        if _report_authenticated_shutdown(port, expect_pid=recorded):
+        if _report_authenticated_shutdown(
+            port, expect_pid=recorded, held_off_asked=held_off_asked
+        ):
             _wait_for_stopping_gateway([] if recorded is None else [recorded])
             return
         # The port probe found nothing, but the port probe is not how a gateway
@@ -858,7 +874,7 @@ def _stop(
     pids = [p for p in pids if _is_kirocrew_process(p)]
     verified = [] if pids else _verified_loopback_gateway_pids(port)
     if verified and _report_authenticated_shutdown(
-        port, "argv_declined_listener", expect_pid=verified[0]
+        port, "argv_declined_listener", expect_pid=verified[0], held_off_asked=held_off_asked
     ):
         # argv is not the only identity a gateway has, and it is the weakest:
         # every spawn shape has to be taught to the patterns, and the desktop
@@ -917,9 +933,9 @@ def _stop(
     # manager waits before its hard kill. Only a gateway that refused the request
     # or outlived the wait is tree-killed.
     graceful = platform_compat.IS_WINDOWS and _report_authenticated_shutdown(
-        port, "windows_found_listener"
+        port, "windows_found_listener", held_off_asked=held_off_asked
     )
-    if not platform_compat.IS_WINDOWS:
+    if not platform_compat.IS_WINDOWS and not held_off_asked:
         # SIGTERM ends the gateway without asking it, so ask first.
         _refuse_if_held_off(port)
     if graceful:
