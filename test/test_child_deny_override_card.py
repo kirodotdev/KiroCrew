@@ -390,3 +390,53 @@ async def test_other_work_reaching_the_chat_before_the_allow_grants_nothing(monk
     slot._others_wrote = True
     assert ask.deny_commit() is False
     assert slot._deny_waivers == set()
+
+
+@pytest.mark.asyncio
+async def test_a_steer_from_another_caller_while_the_card_shows_grants_nothing(monkeypatch):
+    """The steer route ends the run's following; the pass's commit reads it again."""
+    from kiro_crew.dashboard import deny_override
+
+    _fake, slot, ask = _setup(monkeypatch, (True, "session"))
+    ask.wire = SimpleNamespace(client=object())
+    monkeypatch.setattr(deny_override, "call_may_override", lambda _event: True)
+    monkeypatch.setattr(deny_override, "client_accepts_deny_waivers", lambda _client: True)
+    monkeypatch.setattr(deny_override, "spawned_child_yolo_waivers", lambda *a: frozenset())
+    info = SimpleNamespace(_deny_follows_chat_mode=True)
+    refusal = SimpleNamespace(meta={"rule_id": "deny-rules"}, reason="denied: rule-1")
+    keys = await deny_override.spawned_child_deny_pass("dashboard:chat-1", info, ask, refusal)
+    assert keys == {"rule-1"}
+    info._deny_follows_chat_mode = False
+    assert ask.deny_commit() is False
+    assert slot._deny_waivers == set()
+
+
+class _Runs:
+    def __init__(self, info) -> None:
+        self._agents = {"r1": info}
+        self.steered: list = []
+
+    async def steer_run(self, agent_id, message):
+        self.steered.append((agent_id, self._agents[agent_id]._deny_follows_chat_mode))
+        return True, "steered"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [True, False])
+async def test_a_steer_from_anyone_but_the_owner_ends_the_runs_following(monkeypatch, owner):
+    """A Shared Crew teammate's steer may direct what the run does next, so the
+    chat's session overrides and cards stop reaching it; the owner's keeps them."""
+    from kiro_crew.dashboard.messaging_api.run_control import api_spawn_steer
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.source_providers.is_host_owner_dashboard_request",
+        lambda _request: owner,
+    )
+    runs = _Runs(SimpleNamespace(_deny_follows_chat_mode=True))
+    app = web.Application(middlewares=[_as(BOB)])
+    app["state"] = SimpleNamespace(subagents=runs)
+    app.router.add_post("/api/spawn/{agent_id}/steer", api_spawn_steer)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.post("/api/spawn/r1/steer", json={"message": "go on"})
+        assert resp.status == 200
+    assert runs.steered == [("r1", owner)]

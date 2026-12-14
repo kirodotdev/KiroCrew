@@ -606,9 +606,51 @@ async def spawned_child_deny_pass(
     from kiro_crew.dashboard.child_deny_override import spawned_child_override
 
     # Normal or Trust (or a YOLO that does not reach the chat): the chat's override card.
-    return await spawned_child_override(
+    keys = await spawned_child_override(
         root_session_key, ask, tier, reason, watch=watch, state=state
     )
+    commit = ask.deny_commit
+    if keys and commit is not None:
+        # Another caller steered the run while the card showed (``api_spawn_steer``
+        # ends its following): the allow grants nothing.
+        ask.deny_commit = lambda: (
+            getattr(info, "_deny_follows_chat_mode", False) is True and commit()
+        )
+    return keys
+
+
+def steer_keeps_following(request: Any, state: Any) -> bool:
+    """Whether a steer from this caller leaves the run following its chat's mode.
+
+    Only the machine owner's own dashboard, or an internal caller presenting a
+    session that itself follows its chat (:func:`spawned_child_follows_chat_mode`),
+    as the spawn route judges its caller. A Shared Crew teammate, an app, a relayed
+    pane, or a channel, cron or teammate turn may direct what the run does next.
+    """
+    try:
+        if request.get("internal_auth") is True:
+            caller_session = request.headers.get("X-Session-Key", "")
+            return spawned_child_follows_chat_mode(state, caller_session)
+        from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+        from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+        return not relayed_by_pane(request) and is_host_owner_dashboard_request(request)
+    except Exception:
+        # An unreadable caller is not shown to be the owner's.
+        return False
+
+
+def stop_following_chat_mode(state: Any, agent_id: str) -> None:
+    """End run *agent_id*'s following of its chat's mode before another caller steers it.
+
+    Its deny refusals then stand as a run's own (:func:`spawned_child_deny_pass`),
+    the chat's session overrides stop reaching it, and a card it already shows grants
+    nothing (the pass's commit reads the flag again).
+    """
+    agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+    info = agents.get(agent_id)
+    if info is not None and getattr(info, "_deny_follows_chat_mode", None) is not False:
+        info._deny_follows_chat_mode = False
 
 
 def override_decision(outcome: str) -> tuple[str, str]:
