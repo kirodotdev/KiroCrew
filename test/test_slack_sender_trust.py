@@ -403,6 +403,7 @@ async def _native_call(
     sessions: Sessions,
     *,
     yolo: bool | Callable[[], bool] = False,
+    held_for: Callable[..., list] | None = None,
     **marks,
 ) -> tuple[MagicMock, AsyncMock]:
     """One permission request of *sender*'s native turn on ``KEY``."""
@@ -410,7 +411,7 @@ async def _native_call(
 
     from kiro_crew import mate_held_rules
 
-    monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
+    monkeypatch.setattr(mate_held_rules, "held_for", held_for or (lambda *a, **k: []))
     monkeypatch.setattr(handler, "sel", MagicMock())
     prompt = AsyncMock(return_value=False)
     monkeypatch.setattr(handler, "_request_approval", prompt)
@@ -504,7 +505,7 @@ async def test_native_ladder_yolo_keeps_the_soft_confirm_hold_for_a_shared_user(
 
 @pytest.mark.asyncio
 async def test_native_ladder_asks_when_yolo_ends_during_the_awaited_gates(monkeypatch):
-    reads = iter([True, False, False])
+    reads = iter([True, False])
     client, prompt = await _native_call(monkeypatch, OWNER, Sessions(), yolo=lambda: next(reads))
     client.approve_tool.assert_not_awaited()
     prompt.assert_awaited_once()
@@ -523,8 +524,13 @@ async def test_native_ladder_soft_confirm_follows_yolo_after_the_held_rule_await
 
     monkeypatch.setattr(person_ask, "held_phrases", _held)
     session_trust.add_trusted_session(KEY)
-    reads = iter([True, False, False])
-    await _native_call(monkeypatch, OWNER, Sessions(), yolo=lambda: next(reads))
+    yolo = [True]
+
+    def _held_for(*a, **k):
+        yolo[0] = False  # the timed YOLO ends while the held rules load
+        return []
+
+    await _native_call(monkeypatch, OWNER, Sessions(), yolo=lambda: yolo[0], held_for=_held_for)
     assert seen == [True]
 
 

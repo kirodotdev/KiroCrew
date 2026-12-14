@@ -201,7 +201,6 @@ async def _answer_permission_request(
     task = turn.task
     # YOLO is the owner's grant: it never covers a listed shared user's calls.
     _shared = is_shared_listed(turn.user_id)
-    _yolo_now = is_yolo_mode() and not _shared
     from kiro_crew import mate_held_rules, person_ask
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
