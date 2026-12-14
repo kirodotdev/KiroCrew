@@ -13,9 +13,14 @@ from __future__ import annotations
 
 import random
 
+import pytest
+
 from kiro_crew import history as history_mod
 from kiro_crew import history_projection_reads as hpr
 from kiro_crew.history import ConversationLog
+
+# The in-place index is Runtime Fabric behaviour.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 def _counting_rebuilds(monkeypatch) -> list[int]:
