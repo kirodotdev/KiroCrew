@@ -886,7 +886,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         # The agent budget's key and the turn's sign-in (``chat_recovery_fabric``).
         from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
 
-        _delay = _shared_dependency_delay(
+        _delay = chat_recovery_fabric.shared_dependency_delay(
             exc,
             _base_delay,
             slot_key=turn.session_key,

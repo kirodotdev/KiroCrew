@@ -501,9 +501,7 @@ async def _recovery_delay(secs: float) -> None:
         await asyncio.sleep(secs)
 
 
-def _shared_dependency_delay(
-    exc: BaseException, local_delay: float, *, slot_key: str, account: str = ""
-) -> float:
+def _shared_dependency_delay(exc: BaseException, local_delay: float, *, slot_key: str) -> float:
     """The delay a transient provider error should wait: the LOCAL backoff, floored
     by the dependency coordinator's shared schedule for the error's scope.
 
@@ -513,18 +511,7 @@ def _shared_dependency_delay(
     provider wait out ONE cooldown instead of five. A typed throttle is also
     reported to the adaptive controller (``record_provider_throttle``): a
     provider 429 is a per-provider signal there, never a host signal.
-
-    With the runtime fabric on, ``chat_recovery_fabric.shared_dependency_delay``
-    answers instead; *account* (the turn's sign-in) is read only there.
     """
-    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
-
-    if runtime_fabric_on():
-        from kiro_crew.dashboard import chat_recovery_fabric  # noqa: PLC0415
-
-        return chat_recovery_fabric.shared_dependency_delay(
-            exc, local_delay, slot_key=slot_key, account=account
-        )
     from kiro_crew.taskq.dependency import (
         KIND_CONCURRENCY_EXCEEDED,
         KIND_RATE_LIMITED,

@@ -263,8 +263,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_shared_dependency_delay",
             "function",
-            "(exc: 'BaseException', local_delay: 'float', *, slot_key: 'str', account: 'str' = '')"
-            " -> 'float'",
+            "(exc: 'BaseException', local_delay: 'float', *, slot_key: 'str') -> 'float'",
         ),
         ("_should_suppress_requeue", "function", "(slot) -> 'bool'"),
         (
