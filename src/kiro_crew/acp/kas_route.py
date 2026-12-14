@@ -457,7 +457,7 @@ def crew_sign_in_moves_to_bundle(
     try:
         from kiro_crew.auth.bridge import api_key_sign_in_applies
 
-        # An API key already signs the engine in: no Kiro Crew sign-in to ask for (#45478).
+        # An API key already signs the engine in: no Kiro Crew sign-in to ask for.
         if (
             api_key_sign_in_applies(environ, warn=False)
             or not _build_default_open("", environ)

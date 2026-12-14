@@ -139,19 +139,15 @@ class TestTheSignInOncePrompt:
         assert kas_route.crew_sign_in_moves_to_bundle(environ={})
 
     @pytest.mark.parametrize("api_key_signs_in", [True, False])
-    def test_an_api_key_sign_in_asks_for_no_sign_in(
-        self, packaged, monkeypatch, api_key_signs_in
-    ):
-        """#45478: with ``KIRO_API_KEY`` signing the engine in, no "Sign in once" banner."""
+    def test_an_api_key_sign_in_asks_for_no_sign_in(self, packaged, monkeypatch, api_key_signs_in):
+        """With ``KIRO_API_KEY`` signing the engine in, no "Sign in once" banner."""
         from kiro_crew.auth import bridge
 
         packaged["vault"] = False
         monkeypatch.setattr(client_mod, "_resolve_kiro_bin", lambda **_kw: "/usr/bin/kiro-cli")
         monkeypatch.setattr(kas_route, "relay_unusable_reason", lambda **_kw: "")
         monkeypatch.setattr(kas_route, "crew_entry_skips_launcher", lambda *_a: False)
-        monkeypatch.setattr(
-            bridge, "api_key_sign_in_applies", lambda _env, **_kw: api_key_signs_in
-        )
+        monkeypatch.setattr(bridge, "api_key_sign_in_applies", lambda _env, **_kw: api_key_signs_in)
         assert kas_route.crew_sign_in_moves_to_bundle(environ={}) is not api_key_signs_in
 
     def test_crew_signed_in_needs_no_prompt(self, packaged):
