@@ -45,6 +45,9 @@ logger = logging.getLogger(__name__)
 #: Default summary cap. ``truncate_summary`` spends it on whole links first,
 #: newest first, then on the outcome line. To keep a run's narration or every
 #: link, raise ``cron_history.cron_summary_cap``.
+#: The file beside a job's runs that records it was offered a script job
+#: (``cron_service.script_offer``). Not ``.jsonl``, so no trim or read touches it.
+_SCRIPT_OFFER_SUFFIX = ".script-offer"
 _SUMMARY_CAP = 200
 _TRACE_CAP = 50 * 1024  # 50KB
 _MAX_RECORDS_PER_JOB = 100
@@ -671,6 +674,65 @@ class CronHistoryStore:
             raise ValueError(f"Path traversal blocked: {job_id!r}")
         return path
 
+    def _script_offer_path(self, job_id: str) -> Path:
+        path = (self._dir / f"{job_id}{_SCRIPT_OFFER_SUFFIX}").resolve()
+        if path.parent != self._dir.resolve():
+            raise ValueError(f"Path traversal blocked: {job_id!r}")
+        return path
+
+    def script_offer_claimed_sync(self, job_id: str) -> bool:
+        """Whether *job_id* was already offered a script job. WORKER-THREAD ONLY.
+
+        True also while the store is disabled: an offer the store cannot record
+        is not made (:meth:`claim_script_offer_sync`).
+        """
+        if not self._enabled:
+            return True
+        return self._script_offer_path(job_id).exists()
+
+    def claim_script_offer_sync(self, job_id: str, record: Mapping[str, Any]) -> bool:
+        """Reserve, once, a script-job offer for *job_id*. WORKER-THREAD ONLY.
+
+        True only for the call that created the record. The file is created with
+        ``O_EXCL``, so two runs that qualify at once offer once, and a record left
+        by an earlier gateway run refuses every later claim. The file's existence
+        is the record; *record* is written into it for a reader, best-effort. A
+        failed create answers False and does not disable the store: no offer goes
+        out that the store could not remember. The claimant releases the record
+        when its note is not stored. ``delete_job_history`` removes it with the
+        job's runs.
+        """
+        if not self._enabled:
+            return False
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        try:
+            fd = os.open(str(self._script_offer_path(job_id)), flags, 0o600)
+        except FileExistsError:
+            return False
+        except OSError as exc:
+            logger.warning("cron history: script offer for %s not recorded (%s)", job_id, exc)
+            return False
+        try:
+            os.write(fd, (json.dumps(dict(record)) + "\n").encode("utf-8"))
+        except OSError:
+            logger.debug("cron history: script offer record for %s left empty", job_id)
+        finally:
+            os.close(fd)
+        return True
+
+    def release_script_offer_sync(self, job_id: str) -> None:
+        """Release a failed offer claim for *job_id*. WORKER-THREAD ONLY.
+
+        Only the claimant calls this. A removal failure leaves the record in place,
+        so the job is not offered twice.
+        """
+        if not self._enabled:
+            return
+        try:
+            self._script_offer_path(job_id).unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning("cron history: script offer for %s not released (%s)", job_id, exc)
+
     def _lock_path(self) -> Path:
         return self._dir / ".history.lock"
 
@@ -946,6 +1008,9 @@ class CronHistoryStore:
             removed = job_path.exists()
             if removed:
                 job_path.unlink()
+            offer_path = self._script_offer_path(job_id)
+            if offer_path.exists():
+                offer_path.unlink()
             if self._index_path.exists():
                 lines = _raw_lines(self._index_path)
                 filtered = []

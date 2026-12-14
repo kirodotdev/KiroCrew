@@ -785,6 +785,8 @@ The downstream `_is_restricted_session` check can still reject the call with HTT
 | `run_residue.py` | pruning the per-run transcripts of `persistent_session: false` jobs (`prune_stale_run_transcripts`) |
 | `turn_hooks.py` | a cron turn's agent spec hooks on a backend whose harness never runs them (`CronTurnHooks`) |
 | `grant_resurface.py` | filing a pending re-approval request when a script job's grant pin goes stale (`resurface_stale_grant`) |
+| `repeat_runs.py` | the one rule that says a job's recent runs repeat: the window, the floor, the no-op phrases, `fold_runs` and `repeated_runs` (see "Script job offer") |
+| `script_offer.py` | which job may be offered a script job (`offer_eligible`) and the check after an agent run (`offer_after_run`) |
 | `service/` | the `CronService` members the class binds by name, one module per responsibility (below) |
 
 **Service members.** `cron_service/service/` holds the service's behaviour, one owner per responsibility; each imports only modules outside the subpackage:
@@ -1975,6 +1977,75 @@ A job carries an optional `header` (`str | None`, default `None`): the caption i
 Unchanged: the dashboard notification title (web-UI text stays without emoji, [2026-11-18 decision](../../decisions/2026-11-18-emoji-are-replaced-only-in-the-web-ui.md), and a title cannot be empty), the failure and interrupt messages (`cron_failure.py`), the duplicate-suppression bell note and reminders (`notify_only`). The store writes the key only when it is not `None` (`job_record`) and reads it with `_guard_opt_str`, so `""` survives a save and a store with no caption keeps its bytes; `apply_job_update` assigns it uncoerced. The string cap is `_CRON_STRING_FIELD_CAPS`' general one.
 
 **Surfaces.** `kirocrew cron add --header TEXT` or `--no-header` (`""`; an empty `--header` keeps the default), and `kirocrew cron update JOB_ID --header TEXT`, `--no-header`, or `--header=` (back to `None`); the two flags are mutually exclusive. `kirocrew cron list` prints `caption: <text>` or `caption: none` when it is set. The kwarg rides in the `add_job` call only when set. The MCP `cron_add`/`cron_update` tools and the Schedule form neither show nor set it, and their updates leave it as it is.
+
+### Script job offer (`cron_service/script_offer.py`)
+
+An agent job whose runs keep giving the same answer is offered, once, a move to a
+script job, which runs its check with no model turn and so costs no credits per run.
+The offer never changes the job.
+
+- **The rule.** `cron_service/repeat_runs.py` owns it, and `cron_list` with
+  `json=true` reads its runs through the same fold for the cron-cost-optimize skill.
+  The window is the job's last `RUN_WINDOW` (40) history rows. A row whose status is
+  not `success` is left out. The runs repeat when at least `MIN_RUNS` (5) succeeded
+  and either every one gave the same answer once digits become `#` and case and
+  spaces are folded (`normalize_summary`), or at least `NOOP_SHARE` (80%) of them
+  found nothing to do (`NOOP_RE`). `repeated_runs` answers how many repeated: all of
+  them, or the ones that found nothing to do. No model reads the runs. The skill's
+  scan script applies the same verdict itself (`Evidence.says_idle`), and
+  `test_cron_repeat_runs.py` pins its constants and its answers to this rule.
+- **When it is checked.** `run_execution._run_job_isolated` calls `offer_after_run`
+  right after a run's history row is written, only for a run whose status is
+  `success` and that was not skipped (`run_skipped`), with the store's copy of the
+  job, so a pause made while the run went shows. A quiet run writes no row and is not
+  checked. A paused Bot's skip lands a `success` row whose summary is
+  `bot_pause.PAUSED_SKIP`, though nothing ran, so `offer_after_run` leaves those rows
+  out of the window before it folds, and only the runs that ran count.
+- **Which jobs.** `offer_eligible`: no `script`, no `command`, not `notify_only`, not
+  a one-shot (`at` schedule or `delete_after_run`), `enabled`, not `auto_paused`,
+  not `silent`, and owned by a dashboard chat (`session_key` `dashboard:<slot>`).
+  The alert passes the job's stored execution capture to the runtime's
+  `_job_owning_app` resolver, which checks its `created_by` `app:<name>` tag, the
+  capture's `app`, `released_app_origin` and the live maker session. A legacy job
+  has no stored capture, so its tag, released origin and live maker session are its
+  only available app ownership sources. A job no chat owns is out of every chat's
+  reach, and only a dashboard chat has a composer for the offer to open.
+- **Once.** `CronHistoryStore.claim_script_offer_sync` creates
+  `cron-history/<job id>.script-offer` with `O_EXCL` before the alert runs, so two
+  runs that qualify at once offer once, and the file outlives a restart. The file's
+  existence is the record. A job that has one is never read or offered again,
+  whatever its runs or edits do later, and `delete_job_history` removes it with the
+  job's runs. A failed create offers nothing. The record comes first, so two runs
+  that qualify at once offer once. The note is keyed `cron-script-offer:<job id>`
+  and the offer awaits its write. A note that is not stored, or an alert that
+  raises, removes the record, so a later qualifying run offers again. A record
+  that cannot be removed stays, so the job is never offered twice.
+- **The alert.** `set_script_offer_alert(cb)` takes a coroutine `cb(job, repeated,
+  runs, same_answer)` that returns True when the keyed note is stored or the
+  runtime's `_job_owning_app` resolver names an app, and False when the note is not
+  stored. An app-owned job keeps the record and gets no note. The alert passes the
+  job's stored execution capture, so the capture's `app` counts as ownership.
+  `same_answer` is the fold's
+  `same_every_run`: True when every run gave the same answer, False when the no-op
+  share fired, even when every run only looks like it found nothing to do.
+  The note describes that branch as a signal to review the results rather than a
+  factual claim about each run. Its counts are of successful runs, because failed runs are left out of the fold. The
+  cron service is created before the dashboard state, so the dashboard boot
+  (`service_boot._init_dashboard`) arms it once that state exists
+  (`cron_script_offer_note.arm`, beside `set_refresh_callback`). While it is unset
+  nothing is offered or recorded, so a gateway with no dashboard spends no job's one
+  offer. The callback posts the note (`notifications/cron_script_offer_note.py`, see
+  [app-notifications](app-notifications.md#script-job-offer-note)). A failure there is
+  logged and never fails the run.
+
+`test_cron_script_offer.py` drives it through the gateway's `_init_cron` and real
+runs: one offer at the fifth repeating run, with its counts and no change to the job;
+one that says "5 of its last 5 successful runs look like they found nothing to
+do" for runs that match the no-op signal in different words; none after more runs,
+an edit or a restart;
+none for answers that differ, a failed run, a job paused while it ran, or a gateway
+with no dashboard; and the eligibility table, the race on the claim and the record's
+removal.
 
 ### Code-Based Script Execution (`cron_script.py`)
 

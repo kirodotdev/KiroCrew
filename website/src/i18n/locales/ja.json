@@ -4986,6 +4986,10 @@
         "roster_load_failed": "Bot の情報を読み込めなかったため、送信者の名前とアバターは表示されません。",
         "retry": "再試行"
       },
+      "cronScriptOfferBar": {
+        "convert": "変換",
+        "not_for_this_job": "このジョブでは不要"
+      },
       "notificationCard": {
         "from_app": "{{name}} から"
       }

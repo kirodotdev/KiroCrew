@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         SkillsLoader,
         Task,
         TaskRunner,
+        _job_owning_app,
         _live_session_work_dirs,
         _run_signing_key_preflight_bounded,
         _session_work_dir,
@@ -846,6 +847,10 @@ async def _init_dashboard(self: GatewayOrchestrator) -> None:
         # service is created finds no state on a first start. Without a callback a
         # store another process wrote reloads with no refresh for an open page.
         self.cron_svc.set_refresh_callback(self.dashboard_state.push_refresh)
+        # Armed here because the offer posts to this state's bell; headless gateways record none.
+        from kiro_crew.notifications import cron_script_offer_note
+
+        cron_script_offer_note.arm(self.cron_svc, self.dashboard_state, self, _job_owning_app)
         # The dashboard restart takes the scheduler's pause, drain and fence, and
         # ``kirocrew restart --when-idle`` and the restart confirm read the one
         # quiescence census.

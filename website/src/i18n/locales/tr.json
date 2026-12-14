@@ -6266,6 +6266,10 @@
         "cron_deny_allow_once_action": "Bir kez izin ver ve yeniden çalıştır",
         "cron_deny_review_action": "Görevde incele"
       },
+      "cronScriptOfferBar": {
+        "convert": "Dönüştür",
+        "not_for_this_job": "Bu görev için değil"
+      },
       "notificationCard": {
         "from_app": "{{name}} tarafından"
       }

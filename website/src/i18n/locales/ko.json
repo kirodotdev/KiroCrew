@@ -4986,6 +4986,10 @@
         "roster_load_failed": "Bot 정보를 불러오지 못해 보낸 사람의 이름과 아바타가 표시되지 않습니다.",
         "retry": "다시 시도"
       },
+      "cronScriptOfferBar": {
+        "convert": "변환",
+        "not_for_this_job": "이 작업에는 안 함"
+      },
       "notificationCard": {
         "from_app": "{{name}}에서"
       }

@@ -211,6 +211,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     # reader, beside ``running_since``.
     "run_waiting_until": ("function", False, "987a386c5e2e", "run_registry"),
     "set_interrupt_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
+    # The gateway's script job offer for an agent job whose runs repeat.
+    "set_script_offer_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_refresh_callback": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_run_ending_alert": ("function", False, "7a2c52d9ea93", "run_registry"),
     "set_timeout_alert": ("function", False, "7a2c52d9ea93", "run_registry"),

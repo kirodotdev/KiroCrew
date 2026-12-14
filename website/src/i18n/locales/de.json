@@ -5075,6 +5075,10 @@
         "roster_load_failed": "Bot-Details konnten nicht geladen werden, daher werden Name und Avatar des Absenders nicht angezeigt.",
         "retry": "Erneut versuchen"
       },
+      "cronScriptOfferBar": {
+        "convert": "Umwandeln",
+        "not_for_this_job": "Nicht für diesen Job"
+      },
       "notificationCard": {
         "from_app": "Von {{name}}"
       }

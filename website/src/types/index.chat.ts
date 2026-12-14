@@ -931,6 +931,8 @@ export interface Notification {
   deny_override?: boolean
   /** Transcript identity used to resume a closed slot; the slot name alone may name no history. */
   history_key?: string
+  /** On a script job offer note: what its Convert button opens. Read only through `scriptOfferOf`. */
+  script_offer?: unknown
   // RFC Phase 3: schema-v2 routing + per-channel settings stamps
   source?: string; channel?: string; priority?: string; silenced?: boolean
   // RFC Phase 4: inline actions, stacking, dashboard-internal deep link

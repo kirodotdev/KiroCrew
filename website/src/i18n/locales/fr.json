@@ -5164,6 +5164,10 @@
         "roster_load_failed": "Impossible de charger les infos du Bot : le nom et l'avatar de l'expéditeur ne sont pas affichés.",
         "retry": "Réessayer"
       },
+      "cronScriptOfferBar": {
+        "convert": "Convertir",
+        "not_for_this_job": "Pas pour cette tâche"
+      },
       "notificationCard": {
         "from_app": "De {{name}}"
       }

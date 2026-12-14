@@ -10,7 +10,8 @@ tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read throug
 it on each call (``seams``).
 
 Instance fields written: ``_active_session_keys``, ``_finished_session_keys``,
-``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``, ``_timeout_alert``.
+``_interrupt_alert``, ``_push_refresh``, ``_run_ending_alert``, ``_script_offer_alert``,
+``_timeout_alert``.
 
 Instance fields read: ``_active_session_lock``, ``_history``, ``_runs``.
 """
@@ -278,6 +279,18 @@ def set_interrupt_alert(self: CronService, cb: Any) -> None:
     without this, that row is the only trace and no one is told.
     """
     self._interrupt_alert = cb
+
+
+def set_script_offer_alert(self: CronService, cb: Any) -> None:
+    """Set the coroutine that stores a script-job note, or refuses an app's job.
+
+    ``cb(job, repeated, runs, same_answer)`` returns True when the note is stored
+    or the runtime resolves the job to an app, and False when storage fails. The
+    gateway sets it here. It is awaited after an agent run whose last runs repeat
+    (``cron_service.script_offer``). While it is unset nothing is offered or
+    recorded, so a gateway with no dashboard spends no job's one offer.
+    """
+    self._script_offer_alert = cb
 
 
 def trigger_run(

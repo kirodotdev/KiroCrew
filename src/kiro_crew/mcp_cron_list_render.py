@@ -1,8 +1,8 @@
 """How ``cron_list`` renders the scheduled jobs: full, compact and JSON.
 
 The preview caps, the next-run suffix and text sanitizing, the JSON mode's byte and
-job budgets, and the run-history fold it reads from the gateway (no-op summaries
-folded into a count).
+job budgets, and the run history it reads from the gateway, folded into counts by
+:mod:`kiro_crew.cron_service.repeat_runs`.
 
 Served through :mod:`kiro_crew.mcp_cron`, which callers and tests import and
 patch; this module never imports it.
@@ -12,17 +12,24 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import time
 import urllib.error
 import urllib.request
 from datetime import datetime
-from typing import Any, Iterable, Mapping
+from typing import Any, Mapping
 
 from kiro_crew.config.loader import config_dir, read_local_secret
 from kiro_crew.cron_history import keep_ends
 from kiro_crew.cron_inflight import running_note, running_since_by_job
 from kiro_crew.cron_service.folders import load_cron_folders
+from kiro_crew.cron_service.repeat_runs import (  # noqa: F401 -- mcp_cron re-exports
+    NOOP_RE as _NOOP_RE,
+)
+from kiro_crew.cron_service.repeat_runs import (
+    RUN_WINDOW,
+)
+from kiro_crew.cron_service.repeat_runs import fold_runs as _fold_runs
+from kiro_crew.cron_service.repeat_runs import normalize_summary as _normalize_summary  # noqa: F401
 from kiro_crew.cron_service.schedule import (
     compute_next_run_ts,
     format_schedule,
@@ -112,9 +119,9 @@ def _sanitize(s: str) -> str:
 # session key, and history is fetched from the gateway for the ALREADY-SCOPED ids
 # only. A history read that cannot happen is reported as unavailable, never as zero.
 
-#: Recent runs asked of the gateway per job. Matches the audit window the
-#: cron-cost-optimize skill reasons over.
-_JSON_HISTORY_LIMIT = 40
+#: Recent runs asked of the gateway per job: the window the cron-cost-optimize
+#: skill reasons over, which the script job offer folds too (``repeat_runs``).
+_JSON_HISTORY_LIMIT = RUN_WINDOW
 
 #: Jobs whose history is fetched in one call. An upper bound on work, not on
 #: payload size -- the size bound is ``_JSON_BYTE_BUDGET``, because a count cannot
@@ -141,72 +148,6 @@ _JSON_MESSAGE_LEN = 400
 #: gateway degrades the payload, it never hangs the tool.
 _JSON_HISTORY_TIMEOUT_SECS = 3.0
 _JSON_HISTORY_BUDGET_SECS = 20.0
-
-
-#: Result text that means a run found nothing to do. Matched against a run's own
-#: summary, so it describes what the job SAID, not what its prompt asked for.
-_NOOP_RE = re.compile(
-    r"("
-    r"nothing to do|nothing new|nothing to report|nothing changed|"
-    r"no new |no change|no changes|unchanged|no update|no action|"
-    r"none found|no matches|no results|no failures|no errors|no issues|"
-    r"all clear|all good|all healthy|clean run|looks healthy|is healthy|"
-    r"up to date|already (done|handled|posted|processed|triaged)|"
-    r"skipped|no-op|idle|0 found|0 new|zero new"
-    r")",
-    re.IGNORECASE,
-)
-
-
-def _normalize_summary(text: str) -> str:
-    """Collapse a run summary so two runs that said the same thing compare equal.
-
-    Digits become ``#`` because a timestamp, a count or a percentage changing is
-    exactly the case that reads as different while meaning the same thing: "tmp
-    1%, home 19%" and "tmp 4%, home 22%" are one result, not two.
-    """
-    lowered = re.sub(r"\d+", "#", text.strip().lower())
-    return re.sub(r"\s+", " ", lowered)
-
-
-def _fold_runs(records: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """Reduce a job's run records to the counts a cost audit needs.
-
-    ``cron-history`` is bind-masked from every sandboxed agent shell
-    (``sandbox._CREW_HIDDEN_LEAVES``), so a skill script cannot read run history
-    itself; it has to come from the gateway. What crosses that boundary should be
-    COUNTS rather than the run text they came from -- a count cannot carry a
-    credential, and folding here keeps a many-job payload well under the ceiling.
-
-    ``records`` are history rows as the store serializes them, so each carries at
-    least ``status`` and ``summary``. A row whose status is present and not
-    ``success`` counts as a failure and contributes to no other tally: a run that
-    crashed says nothing about whether the job had work to do.
-
-    ``same_every_run`` needs more than one run to mean anything, so a single
-    recorded run reports False rather than trivially True.
-    """
-    runs = 0
-    failures = 0
-    noop_runs = 0
-    seen: set[str] = set()
-    for rec in records:
-        status = str(rec.get("status") or "")
-        if status and status != "success":
-            failures += 1
-            continue
-        runs += 1
-        summary = str(rec.get("summary") or "")
-        seen.add(_normalize_summary(summary))
-        if _NOOP_RE.search(summary):
-            noop_runs += 1
-    return {
-        "runs": runs,
-        "failures": failures,
-        "distinct_summaries": len(seen),
-        "noop_runs": noop_runs,
-        "same_every_run": runs > 1 and len(seen) == 1,
-    }
 
 
 def _fetch_history_stats(

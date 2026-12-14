@@ -4986,6 +4986,10 @@
         "roster_load_failed": "无法加载 Bot 信息，因此不显示发送者的名字和头像。",
         "retry": "重试"
       },
+      "cronScriptOfferBar": {
+        "convert": "转换",
+        "not_for_this_job": "不用于此任务"
+      },
       "notificationCard": {
         "from_app": "来自 {{name}}"
       }

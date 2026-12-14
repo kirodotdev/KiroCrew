@@ -215,6 +215,25 @@ kirocrew cron preview ~/.kiro/crew/crons/my.py:run --message "arguments for ctx.
 
 Run the preview from your own terminal. On macOS, a preview started inside a sandbox, such as an agent's shell, cannot start a local MCP server's own sandbox inside it, so its `ctx.call_tool` calls to local servers fail, and the preview ends with a note on stderr that says so, even when the script caught the error. An agent tests a script with a one-shot `cron_add` job or with `cron_trigger` instead; both are real runs, made by the gateway.
 
+### An offer to make a repeating job a script job
+
+When an agent job keeps giving the same answer, such as "No new mail" every hour,
+Kiro Crew offers once, in a notification, to make it a script job. The job must have
+at least 5 successful runs among its last 40, and either all of them gave the same
+answer (times and other numbers aside) or at least 80% found nothing to do. A run
+skipped while its Bot is paused does not count. The rule is the one the
+`cron-cost-optimize` skill uses, and no model reads the runs.
+
+Only a recurring agent job that a dashboard chat owns is offered, while it runs on
+its schedule: not a script, command or reminder-only job, not a one-shot, not a
+paused or silent job, and not a job an app owns. The offer comes once per job, also
+across restarts, and never changes the job:
+
+- **Convert** opens the chat that owns the job (a Bot's chat for a Bot's job) with a
+  prompt in its composer. When you send it, the agent drafts the script job and
+  shows you the plan, and nothing changes until you approve it there.
+- **Not for this job** closes the offer. It does not come back for that job.
+
 ### A long job that must outlive the chat
 
 A process the agent starts from its shell, `nohup`, `&`, `setsid` and `disown` included, belongs to the agent's runtime. That runtime can be recycled between turns while nobody is watching, and the process stops with it without any notice. A job that fits in an hour can run as a one-shot command cron instead:
