@@ -550,7 +550,11 @@ Six prompt constants, two lifted from the upstream protocol:
   the session (`get_or_create` reported a new, non-resumed session — a rebind
   or an eviction), so a fresh process is never handed a bare question.
 - `_format_parent_snapshot(slot)` — renders parent user/assistant turns as
-  read-only text block (max 32K chars, 500 chars/line truncation).
+  read-only text block (max 32K chars, 500 chars/line truncation), newest kept;
+  the rows that opened a turn without the person (`subagent` and `nudge` rows
+  not steered into a running turn, `inject` rows whose `meta.injectKind` is in
+  `TURN_OPENING_INJECT_KINDS`) fill the room those leave as `Automation:` lines,
+  at most a quarter of the block with their newlines.
 - `_format_side_history(slot)` — renders prior side turns for session
   cold-start recovery.
 

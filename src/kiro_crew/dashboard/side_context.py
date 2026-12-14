@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from kiro_crew.dashboard.chat_regenerate import _opens_wake_turn, _turn_opening_inject_kind
 from kiro_crew.dashboard.side_prompts import (
     build_side_format_prompt,
     build_side_system_prompt,
@@ -27,21 +28,43 @@ _SIDE_HISTORY_FOOTER = "[End of side conversation history]"
 _MAX_PARENT_SNAPSHOT_CHARS = 32_000
 _MAX_SIDE_HISTORY_CHARS = 32_000
 _PARENT_LINE_TRUNCATE = 500
+#: The most of the parent snapshot the rows of :func:`_automation_lines` may hold,
+#: newlines included, as the main replay bounds its ``inject`` rows.
+_MAX_PARENT_AUTOMATION_CHARS = _MAX_PARENT_SNAPSHOT_CHARS // 4
+
+
+def _automation_lines(rows: list[dict], room: int) -> list[tuple[int, str]]:
+    """The ``(index, line)`` of the newest rows that opened a turn without the person,
+    as regenerate tells them (``_opens_wake_turn``, ``_turn_opening_inject_kind``), that
+    fit *room* with a newline each, redacted as an assistant row is. The first that does
+    not fit ends the walk, so every older one gives way."""
+    lines: list[tuple[int, str]] = []
+    for index, row in reversed(list(enumerate(rows))):
+        if _opens_wake_turn(row) or _turn_opening_inject_kind(row) is not None:
+            text = (row.get("content", "") or "")[:_PARENT_LINE_TRUNCATE]
+            text, _ = redact_exfiltration_urls(text)
+            line = f"Automation: {redact_credentials(text)[0]}"
+            room -= len(line) + 1
+            if room < 0:
+                break
+            lines.append((index, line))
+    return lines
 
 
 def _format_parent_snapshot(slot: _ChatSlot) -> str:
     """Render parent user/assistant turns as a text block; tool/error rows skipped.
 
-    Iterates newest-first and accumulates under the char cap, then re-reverses
+    Iterates newest-first and accumulates under the char cap, then re-sorts
     so the block stays chronological. This keeps the *most recent* turns when
     the transcript exceeds the cap — a side follow-up almost always concerns
     what just happened, so dropping the tail would starve the model of exactly
     the relevant context. Mirrors
-    ``_format_side_history``.
+    ``_format_side_history``. The rows that opened a turn without the person then
+    fill the room left, up to ``_MAX_PARENT_AUTOMATION_CHARS``, so they give way.
     """
-    lines: list[str] = []
+    lines: list[tuple[int, str]] = []
     total = 0
-    for entry in reversed(slot.messages):
+    for index, entry in reversed(list(enumerate(slot.messages))):
         role = entry.get("role", "")
         if role not in ("user", "assistant"):
             continue
@@ -61,12 +84,13 @@ def _format_parent_snapshot(slot: _ChatSlot) -> str:
         line = f"{label}: {text}"
         if total + len(line) > _MAX_PARENT_SNAPSHOT_CHARS:
             break
-        lines.append(line)
+        lines.append((index, line))
         total += len(line)
+    room = min(_MAX_PARENT_AUTOMATION_CHARS, _MAX_PARENT_SNAPSHOT_CHARS - total)
+    lines += _automation_lines(slot.messages, room)
     if not lines:
         return ""
-    lines.reverse()
-    body = "\n".join(lines)
+    body = "\n".join(line for _, line in sorted(lines))
     return f"{_PARENT_SNAPSHOT_HEADER}\n{body}\n{_PARENT_SNAPSHOT_FOOTER}"
 
 
