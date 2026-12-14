@@ -359,6 +359,7 @@ from kiro_crew.dashboard.state_parts.slots_push import (  # noqa: E402,F401 -- r
     _DEFERRED_SLOTS_FLUSH_DELAY_S,
     _new_card_store,
     _slots_broadcast_clock,
+    push_slots_reading_failure,
 )
 from kiro_crew.dashboard.state_parts.source_links import (  # noqa: E402,F401 -- re-exported; see state_parts
     _CHIP_STATUS_KEYS,
