@@ -484,6 +484,7 @@ from conftest_resets_dashboard import (  # noqa: E402,F401 -- bound for pytest a
     _forget_dashboard_plain_caches,
     _forget_open_mcp_questions,
     _forget_seen_notifications_file,
+    _fresh_dashboard_reopen_memo,
     _isolate_builtin_template_scan,
     _no_full_chat_lapse_timers,
     _reset_creator_titles,
