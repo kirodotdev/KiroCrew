@@ -395,6 +395,28 @@ class TestASpawnedChildFollowsItsRootChatsYolo:
         assert spawned_child_follows_chat_mode(state, "subagent:a3") is False
         assert spawned_child_follows_chat_mode(state, "cron:job-1") is False
 
+    def test_a_child_spawned_on_a_turn_reading_a_channel_runs_end_does_not_follow(self):
+        # The owner's turn into which the end of a run channel content started
+        # folded: its child gets no YOLO pass (``spawned_child_deny_pass``).
+        slot = SimpleNamespace(
+            _app="",
+            unattended=False,
+            _origin="user",
+            linked_session_key="",
+            _slack_linked=False,
+            channel_origin=False,
+            _channel_runtime_origin=False,
+            _turn_owner_sent=True,
+            _turn_channel_origin=False,
+            _turn_channel_narrowed=False,
+            _turn_foreign_steered=False,
+            _turn_mode_opener=False,
+            _turn_run_from_channel=True,
+            running=True,
+        )
+        state = SimpleNamespace(get_slot=lambda _name: slot)
+        assert spawned_child_follows_chat_mode(state, "dashboard:chat-1") is False
+
 
 class TestProvenanceTheTurnCannotProve:
     @pytest.mark.asyncio

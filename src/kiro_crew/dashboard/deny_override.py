@@ -505,6 +505,8 @@ def spawned_child_follows_chat_mode(state: Any, parent_session_key: str) -> bool
         and getattr(slot, "running", False)
         and slot_is_owners(slot)
         and turn_follows_chat_mode(slot)
+        # A turn reading the end of a run channel content started lends no YOLO pass.
+        and getattr(slot, "_turn_run_from_channel", False) is not True
     )
 
 

@@ -195,6 +195,8 @@ def yolo_would_answer(slot: Any, turn: Any, event: Any, *, override_card: bool) 
             getattr(turn, "_web_ask", "x") in ("", soft_confirm.TERM)
             and slot_is_owners(slot)
             and turn_is_owners(slot)
+            # Nor on a turn that reads the end of a run channel content started.
+            and getattr(slot, "_turn_run_from_channel", False) is not True
         )
     return getattr(event, "child_unconditional_grant_eligible", False) is True
 

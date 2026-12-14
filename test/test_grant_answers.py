@@ -224,7 +224,7 @@ def test_no_grant_answers_on_a_turn_reading_a_channel_runs_end(state, trust, _an
     reads no mark, so this pins the grant's own refusal."""
     slot = _owner_slot(_turn_run_from_channel=True, **trust)
     turn = _turn(_grant_approved_calls={"tool-1"})
-    assert override_answered_by(state, slot, turn, _CHMOD_777) == ""
+    assert override_answered_by(state, slot, turn, _CHMOD_777, _OWN_CALL) == ""
     assert elicitation_answered_by(state, slot, turn, _CONFIRM, "tool-1") == ""
 
 
@@ -232,7 +232,7 @@ def test_no_grant_answers_on_a_turn_reading_a_channel_runs_end(state, trust, _an
 def test_the_same_turn_without_the_mark_is_still_answered(state, trust, answer):
     slot = _owner_slot(_turn_run_from_channel=False, **trust)
     turn = _turn(_grant_approved_calls={"tool-1"})
-    assert override_answered_by(state, slot, turn, _CHMOD_777) == answer
+    assert override_answered_by(state, slot, turn, _CHMOD_777, _OWN_CALL) == answer
     assert elicitation_answered_by(state, slot, turn, _CONFIRM, "tool-1") == answer
 
 
@@ -900,6 +900,16 @@ def test_an_override_card_waits_once_the_turn_is_no_longer_the_owners(monkeypatc
         "aws": None,
         "held-override": None,
     }
+
+
+def test_turning_yolo_on_leaves_an_override_on_a_turn_reading_a_channel_runs_end(monkeypatch):
+    # The card is drawn with YOLO off on the owner's turn that reads the end of a
+    # run channel content started: it is not marked, so the sweep leaves it to the owner.
+    slot = _owner_slot(_turn_run_from_channel=True)
+    turn = _turn(_bot_limit_held=False, _web_ask="")
+    marked = yolo_would_answer(slot, turn, _soft_event(), override_card=True)
+    card = {DENY_OVERRIDE_META_KEY: _RM_ROOT, **({YOLO_ANSWERS_META_KEY: "1"} if marked else {})}
+    assert _sweep(monkeypatch, "yolo", {"override": card}) == {"override": None}
 
 
 def test_a_yolo_turned_off_before_the_sweep_answers_nothing(monkeypatch):
