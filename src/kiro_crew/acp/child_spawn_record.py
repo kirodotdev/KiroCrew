@@ -46,6 +46,8 @@ class ChildSpawnRecord:
     wrapped_by_crew: bool = False
     #: The slice the engine's scope was placed in (``--slice=``), ``""`` without one.
     scope_slice: str = ""
+    #: The ``agent.env`` map this spawn applied (``env`` holds it too, merged).
+    agent_env: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     def __repr__(self) -> str:
         return (

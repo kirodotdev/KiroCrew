@@ -11,7 +11,8 @@ The key is gatewayd's own: a digest of the server name, the launch identity the
 hazard ledger uses (``hazards.launch_identity``), the folder the copy runs in and its
 sandbox tier, because gatewayd holds the launch it runs and not the declaration a
 launcher was handed, and a server's lists can depend on its folder and on what its
-sandbox lets it see. A new launch (a command, env, binary, folder or sandbox change)
+sandbox lets it see; and the digest of the engine's ``agent.env`` map. A new launch (a
+command, env, agent environment, binary, folder or sandbox change)
 starts a new record, and a new gatewayd process starts with none.
 
 Callers run these off the event loop.
