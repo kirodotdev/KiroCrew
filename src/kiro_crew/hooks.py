@@ -85,6 +85,7 @@ from kiro_crew.hook_runtime.denied_commands import (  # noqa: F401
     _governance_pinned_command_ids,
     _last_good_rules,
     _publish_denied_state,
+    _read_denied_commands_state,
     effective_denied_regexes_from_config,
     hooks_config_from_config_dict,
     load_denied_commands_state,

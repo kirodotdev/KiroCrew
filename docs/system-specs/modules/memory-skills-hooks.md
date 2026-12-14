@@ -10437,7 +10437,9 @@ which takes only `denied_commands_disabled_ids`, `denied_commands_disable_all` a
 `denied_commands_user_added` from the keystone: a Settings → Security write splices
 fresh keystone state onto the running config, and a `config.json` hooks reload
 splices the CURRENT keystone state onto the freshly parsed flat keys. Without it,
-one write silently reverts the other half.
+one write silently reverts the other half. The primary manager also calls it at a
+deny-set read when the file's `stat` identity changed (`_follow_denied_file`), so
+a hand edit reaches chat tool calls as it reaches cron vetting.
 
 Foreign-agent hooks are never imported. Hook scripts, hook commands, matchers,
 and hook runtime state are unsupported items: scan/apply may report their
