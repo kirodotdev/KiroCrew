@@ -81,6 +81,7 @@ def test_a_changed_rule_is_matched_afresh(fabric):
 
 def test_off_nothing_is_kept_and_each_ask_matches_afresh(monkeypatch):
     """Off, as on main, the answer is matched on every call and nothing is stored."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     before, after = next(iter(_policies()))
     first = cov.hook_held_grants(before, after, mcp_tool_names=_names)
     assert memo._HELD_GRANTS == {}
