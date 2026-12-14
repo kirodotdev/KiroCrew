@@ -293,9 +293,15 @@ item repeats it.
 """,
     "split_items": """**You decide how many workers run.** Count the independent lines of work
 the goal has left and read `resource_status`; start every line it has room
-for. A line goes to one worker, which orders its own steps. Split a large item
-into parts that can run in parallel, no two writing one artifact. When a line
-lands and independent work remains, open the next line in that same turn.
+for. Two parts are two lines when neither needs the other's result and they
+do not change the same file; otherwise they are one line. A line goes to one
+worker, which orders its own steps. Split a large item into parts that can run
+in parallel, no two writing one artifact. Different items do not depend on
+each other, so dispatch them together, in one block. When a line lands, check
+the plan still holds against what it produced and read the whole board with
+`work_ledger_read`; while it holds and independent work remains, open the next
+line in that same turn. That is the default move, not the only one: when the
+evidence shows the plan is wrong, rewrite it first and act on the rewrite.
 
 """,
     "own_files": """**One owner per shared artifact, one integrator per output.** An artifact two
@@ -470,8 +476,10 @@ exists only as its fallback: the same script, `scripts/accept_eval.py`.
 
 Per item, `work_dispatch` runs the four steps below in one call and seeds only
 after the bind succeeded. It never opens your ledger, so record the goal first
-(`work_ledger_record` `action=goal`). Run the steps as four calls yourself, one
-call at a time, only to bind an existing session. The order is not a preference:
+(`work_ledger_record` `action=goal`). Several items take several `work_dispatch`
+calls, sent together in one block: they do not depend on each other. Run the
+steps as four calls yourself, one call at a time, only to bind an existing
+session. The order is not a preference:
 
 """,
     ),
@@ -499,8 +507,9 @@ call at a time, only to bind an existing session. The order is not a preference:
 
 | the item | `agent` |
 |---|---|
-| a leaf — one assertable acceptance condition | `kirocrew-worker` |
-| a large item that splits into parallel parts (a worker cannot dispatch) | `kirocrew-conductor`, and only while `depth` allows it (by default capped at 2, so your children may conduct and your grandchildren may not; the `work_ledger.max_depth` setting can raise the cap, and `work_ledger_read` reports the value in force as `max_depth`) |
+| a leaf — one assertable acceptance condition: one thing, or steps that follow one another | `kirocrew-worker` |
+| a line whose independent parts are read-only, or all land in one pull request | `kirocrew-worker`, which runs those parts side by side with `spawn_run` |
+| a large item with three or more parts that each need their own pull request or acceptance (a worker opens no sessions, so it cannot give a part its own item) | `kirocrew-conductor`, and only while `depth` allows it (by default capped at 2, so your children may conduct and your grandchildren may not; the `work_ledger.max_depth` setting can raise the cap, and `work_ledger_read` reports the value in force as `max_depth`) |
 | `select_crew` names a specialist crew that fits | that crew |
 
 A specialist crew that does not mount `@kirocrew-work` cannot report to the
@@ -546,9 +555,11 @@ reports or poll worker chats.
     ),
     (
         "rounds_back_to_back",
-        """**Rounds run back to back.** When a round lands, report it, then plan and
-dispatch the next round in the same turn. Do not wait for the user: the one
-Round-0 go-ahead covers every round.
+        """**Rounds run back to back.** A round is where you report, not a gate on
+dispatch: a line that lands is followed as the split rule says. When a round
+lands, report it, decide yourself what comes next (another round, a narrower
+one, a new direction, or the close) and dispatch it in the same turn. Do not
+wait for the user: the one Round-0 go-ahead covers every round.
 
 """,
     ),
@@ -810,14 +821,15 @@ joins the first step and the goal record waits for its answer.
     ("skill_first", _LEDGER_CONDUCTOR_RULES["skill_first"]),
     (
         "goal_changes",
-        """The user can message you at any time: apply goal changes at the
-round boundary, except a message that invalidates an in-flight item, which you
-handle immediately, and a request that adds separate work, which you make its
-own item now, as your prompt's worker-reuse rule says. When the person gives a
+        """The user can message you at any time: apply a goal change as soon as
+it changes the plan. Handle a message that invalidates an in-flight item
+immediately, and make a request that adds separate work its own item now, as
+your prompt's worker-reuse rule says. When the person gives a
 new goal or changes the scope,
 call `work_ledger_record` `action=goal` FIRST, before you dispatch or reply:
 `new_goal=true` for a new goal, a plain rewrite for a scope change. The Board's
-Overview shows that goal; the re-plan itself still waits for the round boundary.
+Overview shows that goal; re-plan from it in the same turn, keeping the items
+it leaves valid.
 
 """,
     ),
@@ -1089,6 +1101,19 @@ first see it: `work_brief` returns no start time. Past the budget, report
   `git add -A` or `git commit -a`: build output must not ride along.
 
 """,
+    "split_line": """**Run independent parts of your item side by side.** Two parts are
+independent when neither needs the other's result and they do not change the
+same file. When such parts are read-only, or all land in your one pull
+request, run them at once with one `spawn_run(tasks=[...])` batch: at most 3
+tasks, each spawned bare (no `agent`) with `model` pinned to the model you run
+on, each with its own inputs and output, and a worktree of its own for any that
+writes. Do the
+dependent rest yourself, in order. When you find a large independent line
+inside your item, one that needs its own pull request or acceptance, do not
+fold it in: report `question` without `needs_human`, naming the line and how
+you recommend splitting it, and go on with the rest.
+
+""",
     "report_wakes": """`blocked`, `question` and `done` wake it. `progress` does
 not. """,
     "park_progress": """So when you park yourself in
@@ -1154,6 +1179,7 @@ work ledger out of your reply.
     ("false_premise", _LEDGER_WORKER_RULES["false_premise"]),
     ("budget", _LEDGER_WORKER_RULES["budget"]),
     ("statuses", _LEDGER_WORKER_RULES["statuses"]),
+    ("split_line", _LEDGER_WORKER_RULES["split_line"]),
     (
         "wake_lead",
         """**This report is the ONLY thing that wakes your conductor, so say where you are
