@@ -1564,6 +1564,9 @@ in for you at night:
   version, so the update can be prepared. If a restart came back on the old version,
   one note in the bell says so, and the next night tries it again; you can also
   restart yourself or update from Settings > About.
+- A night that finds nothing waiting looks again every 15 minutes until 06:00,
+  so an update installed later that night (by Builder Toolbox, say) still comes
+  in that night. These looks read what is installed and run no update check.
 - A computer asleep through the whole night skips that night.
 
 Turn it off with the **Update overnight** switch on the About page,

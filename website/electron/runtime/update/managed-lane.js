@@ -337,7 +337,7 @@ function createManagedLane({
   // the run in flight instead, mirroring the feed lane's `checking` guard while
   // still resolving only when that run has finished.
   let checkInFlight = null;
-  function managedCheck() {
+  function managedCheck({ installedOnly = false } = {}) {
     // Policy stand-down: if a security policy provider governs this install,
     // the managed lane's own check/apply must not run — both would otherwise
     // try to apply updates on the same install.
@@ -356,12 +356,12 @@ function createManagedLane({
       return Promise.resolve();
     }
     if (!checkInFlight) {
-      checkInFlight = runManagedCheck().finally(() => { checkInFlight = null; });
+      checkInFlight = runManagedCheck({ installedOnly }).finally(() => { checkInFlight = null; });
     }
     return checkInFlight;
   }
 
-  async function runManagedCheck() {
+  async function runManagedCheck({ installedOnly = false } = {}) {
     // The ready dialog renders only while the state is "downloaded", so a
     // "checking" here would close it for the whole run (and swallow an Install
     // click) even when the check then re-surfaces the same version. With a
@@ -392,6 +392,7 @@ function createManagedLane({
     }
     const { code, stdout, failed } = await runManagedCommand(managed.checkCommand, {
       timeout: MANAGED_CHECK_TIMEOUT_MS,
+      installedOnly,
     });
     // A check already running when Install was clicked (the launch timer, the
     // poll) must not replace "installing" with its verdict, nor change the
@@ -568,7 +569,7 @@ function createManagedLane({
   if (typeof managedPollTimer.unref === "function") managedPollTimer.unref();
 
   return {
-    check: () => managedCheck(),
+    check: (options) => managedCheck(options),
     download: () => managedDownload(),
     install: () => managedInstall(),
     relaunch: () => managedRelaunch(),

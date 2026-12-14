@@ -997,7 +997,9 @@ def test_a_staging_build_put_off_in_the_night_keeps_that_night_for_its_retry():
 
     async def retry(delay, window_end):
         order.append(f"retry:{delay}")
-        return window_end
+        # The deferred build's short retry keeps the window; the look the night
+        # takes after it finds nothing again meets the window's end.
+        return window_end if delay == orch._UPDATE_BUSY_RETRY_SECS else None
 
     sleeps = []
 
@@ -1022,6 +1024,7 @@ def test_a_staging_build_put_off_in_the_night_keeps_that_night_for_its_retry():
         f"retry:{retry_delay}",
         "check",
         "night:123.0",
+        f"retry:{update_overnight.RECHECK_SECS}",
         "check",
     ]
     # The night counts as handled only after the check that was not put off.
