@@ -935,6 +935,11 @@ async def release_session_lease(provider: object) -> None:
         await holder.release_runtime_lease()  # type: ignore[attr-defined]
 
 
+def table() -> "RuntimeOwnership":
+    """The lease table callers use: :data:`RUNTIME_OWNERSHIP`, the one per gateway."""
+    return RUNTIME_OWNERSHIP
+
+
 def _reset_for_tests() -> None:
     """Drop all ownership state. Tests only -- there is one registry per gateway."""
     # Read, not imported: a test that makes ``kiro_crew`` unimportable is torn down
@@ -975,6 +980,7 @@ __all__ = [
     "release_runtime_tenancy",
     "release_session_lease",
     "session_keys_bound_to_pid",
+    "table",
     "tenancy_epoch",
 ]
 
