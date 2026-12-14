@@ -282,3 +282,57 @@ def test_pin_reads_a_file_with_a_byte_order_mark(loader, nl):
     raw = skill_file.read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf---" + nl)
     assert nl + b"pinned: true" + nl in raw
+
+
+def test_restart_keeps_a_use_past_the_ranking_ttl(loader, tmp_path):
+    """A use 31-89 days old still holds off archival after a restart."""
+    import json
+    import time
+
+    from kiro_crew.skill_usage import SkillUsageLedger
+
+    _mk(loader, "monthly-close", created_days_ago=200)
+    _mk(loader, "long-idle", created_days_ago=200)
+    now = time.time()
+    path = tmp_path / "skill-usage.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "keys": {},
+                "last_used": {
+                    "auto/monthly-close": now - 45 * 86400,
+                    "auto/long-idle": now - 100 * 86400,
+                },
+            }
+        )
+    )
+    # A fresh ledger over the file stands in for a gateway restart.
+    loader._usage = SkillUsageLedger(path)
+    counts = _run(loader)
+    assert counts["archived"] == 1
+    assert [s["key"] for s in loader.list_auto_skills()] == ["auto/monthly-close"]
+
+
+def test_a_recreated_skill_is_not_aged_by_an_older_use(loader, tmp_path):
+    """A use recorded before the skill's own creation does not anchor it."""
+    import json
+    import time
+
+    from kiro_crew.skill_usage import SkillUsageLedger
+
+    _mk(loader, "recreated", created_days_ago=1)
+    path = tmp_path / "skill-usage.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "keys": {},
+                "last_used": {"auto/recreated": time.time() - 200 * 86400},
+            }
+        )
+    )
+    loader._usage = SkillUsageLedger(path)
+    counts = _run(loader)
+    assert counts["archived"] == 0
+    assert [s["key"] for s in loader.list_auto_skills()] == ["auto/recreated"]
