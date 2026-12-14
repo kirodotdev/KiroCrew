@@ -46,7 +46,7 @@ def table_on() -> ToolTable:
     """The server's table with the fabric on, built on its first use (seam pattern b)."""
     if not _TABLE:
         from kiro_crew import mcp_dashboard as md
-        from kiro_crew.validation_parts.messaging_session_schemas import WORK_GRANT_MCP_SCHEMA
+        from kiro_crew.fabric_fields_on import WORK_GRANT_MCP_SCHEMA
 
         _TABLE.append(
             ToolTable(
