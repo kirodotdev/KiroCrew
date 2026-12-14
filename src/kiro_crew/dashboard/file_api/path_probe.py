@@ -20,6 +20,7 @@ if TYPE_CHECKING:
         _PATH_PROBE_EXEC_CEILING_SECS,
         _PATH_PROBE_STALL_SECS,
         _PATH_PROBE_STUCK_TO_REFUSE,
+        _drive_spelling,
         _path_probe_inflight,
         _path_probe_inflight_lock,
         _ProbeT,
@@ -78,11 +79,17 @@ def _validate_dashboard_path(raw: str, *, canonical_gate: bool = False) -> str |
 
     *canonical_gate* is :func:`kiro_crew.hooks.validate_file_path`'s keyword, for a
     caller on a worker thread that judges the returned path again itself.
+
+    On Windows a share path the validator would refuse is judged in the spelling of the
+    drive letter mapped to it, when there is one: a mapped drive's folders resolve to
+    the share, so the file browser and search hand them back spelled as the share.
     """
     from kiro_crew.hooks import validate_file_path  # noqa: F811
 
     if _CONTROL_CHARS_RE.search(raw):
         return None
+    if _unc_path_refused(raw):
+        raw = _drive_spelling(raw) or raw
     # Passed only when set: a default call keeps the one-argument shape stand-ins take.
     if canonical_gate:
         validated = validate_file_path(raw, canonical_gate=True)
