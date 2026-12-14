@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import ledger_wake
-from kiro_crew.work_vocab import (
+from kiro_crew.dashboard.worker_recovery import (
     RECOVERY_GAVE_UP_PREFIX,
     RECOVERY_PERSON_STOPPED,
     RECOVERY_STOPPED_PREFIX,

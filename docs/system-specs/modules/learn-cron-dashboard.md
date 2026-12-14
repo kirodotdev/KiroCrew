@@ -509,7 +509,7 @@ either: it loads no chat window, waits on no memory preparation and writes no fi
 chat whose automatic resume was pending when a gateway with the fabric on stopped shows
 the "retrying" card after an off start; nothing retries by itself and no bell rings, and
 Resume or a new message continues it, as with main's own "retrying" row after a crash. A
-`wake_at` the recovery filed (`work_vocab.is_recovery_trace`: the resume trace and the
+`wake_at` the recovery filed (`worker_recovery.is_recovery_trace`: the resume trace and the
 sign-in wait) holds no stale flag with the fabric off (`work_ledger_rules.quiet_since`),
 so the item goes stale as on main; a worker's own `wake_at` holds it as on main.
 The turn ends as on main and a person presses Resume or sends again.
@@ -603,7 +603,7 @@ then, for an item whose conductor is live, one `blocked` report (no `reason`, th
 `STOPPED_PREFIX` ("Automatic resume is off: Resume the chat, or send the step
 again."), then `Cause: <WHY>.` and `Last error: <the error>`. A gone conductor's item gets
 `GONE_CONDUCTOR_SUMMARY` instead. A person's Stop (reason `stopped`, switch on or off)
-files neither: its report is `work_vocab.RECOVERY_PERSON_STOPPED` ("A person stopped this
+files neither: its report is `worker_recovery.RECOVERY_PERSON_STOPPED` ("A person stopped this
 worker on purpose. It waits for them to decide.") then `Cause: <WHY>.`, with no last error
 (a restart's error says "resume to continue"), carries reason `needs_human`, and is filed
 with the conductor gone too. So the conductor's patrol leaves it to the person

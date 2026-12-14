@@ -159,30 +159,6 @@ def work_stored_item_limit() -> int:
 #: that draw recent history. Older closed items leave the fold; their full history
 #: stays in the crew log.
 WORK_CLOSED_WINDOW: int = 32
-
-#: The summaries the gateway's worker recovery (``dashboard/worker_recovery.py``)
-#: files on a worker's item together with a ``wake_at``: the resume trace
-#: (``Auto-resume 2/6: <why>``) and the sign-in wait. Owned here, so the store's
-#: stale reader (``work_ledger_rules.quiet_since``) and the writer use one spelling.
-RECOVERY_TRACE_PREFIX = "Auto-resume"
-RECOVERY_TRACE_RE = re.compile(r"^Auto-resume (\d+)/\d+")
-RECOVERY_SIGN_IN_WAIT = "Waiting for the Kiro sign-in: the turn resumes by itself once it is back."
-#: How the gateway's two reports on a worker's dead turn start
-#: (``dashboard/worker_recovery.py``): the give-up, which leads with its cause, and the
-#: report filed while ``work_ledger.auto_resume`` is off.
-RECOVERY_GAVE_UP_PREFIX = "Automatic resume gave up after"
-RECOVERY_STOPPED_PREFIX = "Automatic resume is off: Resume the chat, or send the step again."
-#: The report on a turn a person's Stop ended, filed with reason ``needs_human``.
-RECOVERY_PERSON_STOPPED = "A person stopped this worker on purpose. It waits for them to decide."
-
-
-def is_recovery_trace(summary: object) -> bool:
-    """Whether *summary* is one the gateway's worker recovery wrote with a ``wake_at``."""
-    if not isinstance(summary, str):
-        return False
-    return RECOVERY_TRACE_RE.match(summary) is not None or summary == RECOVERY_SIGN_IN_WAIT
-
-
 #: Ids of items the ``work`` fold has forgotten, oldest first, so a late entry for one
 #: is dropped instead of parked. Past the cap the oldest CREATED id goes first (a late
 #: entry for it then parks and counts in ``omitted``); a baseline-born id goes last,

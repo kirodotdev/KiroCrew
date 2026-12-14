@@ -49,11 +49,11 @@ def test_a_cap_mark_an_on_run_stored_survives_an_off_write(monkeypatch):
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g2")
     assert _header()["concurrency_cap_set"] is True
     record = wl.read_conductor(CONDUCTOR)
-    assert record is not None and "concurrency_cap_set" not in record.client_dict()
+    assert record is not None and "concurrency_cap_set" not in record.to_dict()
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     record = wl.read_conductor(CONDUCTOR)
     assert record is not None and record.concurrency_cap_set is True
-    assert record.client_dict()["concurrency_cap_set"] is True
+    assert record.to_dict()["concurrency_cap_set"] is True
 
 
 def test_off_the_seams_no_off_path_reaches_answer_mains_values():
@@ -74,3 +74,31 @@ def test_off_the_probe_reads_a_death_report_after_the_same_wait_as_a_repeat():
     death = SimpleNamespace(kind="report", status="blocked", text=f"{GAVE_UP} 3 tries.")
     # B=41b3bb88f3c value: ledger_wake.repeats_status("report", "blocked", "blocked")
     assert probe._repeats_status(before, death) is True
+
+
+def test_every_write_of_the_conductor_file_keeps_the_stored_mark():
+    """The store writes the header as stored (``to_stored_dict``), never as a reader
+    gets it (``to_dict``), so a write main adds later cannot drop a mark set on."""
+    import ast
+    import inspect
+
+    from kiro_crew import work_ledger_writes
+
+    writes: list[str] = []
+    for module in (wl, work_ledger_writes):
+        tree = ast.parse(inspect.getsource(module))
+        names = {
+            t.id
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Assign) and "_CONDUCTOR_FILE" in ast.unparse(n.value)
+            for t in n.targets
+            if isinstance(t, ast.Name)
+        }
+        for call in ast.walk(tree):
+            if not (isinstance(call, ast.Call) and ast.unparse(call.func) == "_write_record"):
+                continue
+            path = ast.unparse(call.args[0])
+            if "_CONDUCTOR_FILE" in path or path in names:
+                writes.append(f"{module.__name__}:{call.lineno}:{ast.unparse(call.args[1])}")
+    assert len(writes) >= 7, writes
+    assert all(w.endswith(".to_stored_dict()") for w in writes), writes

@@ -703,7 +703,7 @@ def _rebuild_locked(
     else:
         base = min(record.goal_items_base, total)
     record = dataclasses.replace(record, created_total=total, goal_items_base=base)
-    _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, record.to_dict())
+    _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, record.to_stored_dict())
     # The identity breadcrumb beside the record, as the bootstrap writes it, so a
     # cache rebuilt into an empty directory carries the same two files a new one does.
     atomic_write(conductor_dir(slot_key) / _KEY_FILE, slot_key + "\n", mode=0o600)
@@ -974,7 +974,7 @@ def mark_goal_recorded(slot_key: str) -> None:
         if record is None or record.recorded_at:
             return
         record.recorded_at = _now_iso()
-        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, record.to_dict())
+        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, record.to_stored_dict())
 
 
 def mark_item_recorded(slot_key: str, item_id: str) -> None:

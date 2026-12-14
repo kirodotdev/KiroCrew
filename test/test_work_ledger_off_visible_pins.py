@@ -173,3 +173,37 @@ async def test_off_a_running_slot_does_not_refuse_the_wake_at_the_slot_checks():
         await nudge_dashboard_fire._start_dashboard_wake_turn(
             orch, _Loop(), slot, None, "tagged", "visible", None, 0
         )
+
+
+#: A header an on run wrote: fixed fields, its goal cap 8 marked as set.
+_MARKED_HEADER = {
+    "schema": 1,
+    "slot_key": "chat-1-1",
+    "goal": "g",
+    "round": 1,
+    "depth": 0,
+    "parent_item": None,
+    "created_at": "2026-12-14T00:00:00+00:00",
+    "generation": "0123456789abcdef",
+    "goal_version": 1,
+    "recorded_at": "",
+    "created_total": 0,
+    "concurrency_cap": 8,
+    "concurrency_cap_set": True,
+    "goal_items_base": 0,
+    "goal_id": "fedcba9876543210",
+    "round_started_at": "2026-12-14T00:00:00+00:00",
+}
+
+
+def test_off_the_welcome_digest_of_a_marked_header_is_mains():
+    """The warm brief hashes the header as a reader gets it; off, the mark is not in it."""
+    from kiro_crew.dashboard.warm_task_brief_inputs import ledger_digest
+
+    record = wl.ConductorRecord.from_dict(_MARKED_HEADER)
+    # B=41b3bb88f3c value: ledger_digest of this header, the mark dropped by from_dict
+    assert (
+        ledger_digest(record, [], {})
+        == "8570b73f223410aa35ab487b08c0b5b99cc684dcfcab7d6776190f10fcec6ccb"
+    )
+    assert "concurrency_cap_set" not in record.to_dict()
