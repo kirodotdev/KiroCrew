@@ -192,12 +192,15 @@ class TestSchemaApiEndpoint:
 
     @pytest.mark.asyncio
     async def test_unfiltered_returns_all_entries(self) -> None:
-        """Without query params, returns all registry entries."""
+        """Without query params, returns every served registry entry (with the runtime
+        fabric off, all but the fabric's own settings: ``config.schema.served``)."""
+        from kiro_crew.config.schema import served_entries
+
         async with TestClient(TestServer(_make_app())) as client:
             resp = await client.get("/api/config/schema")
             assert resp.status == 200
             data = await resp.json()
-            assert len(data["entries"]) == len(SCHEMA_REGISTRY)
+            assert len(data["entries"]) == len(served_entries())
 
 
 # KiroCrew Agent CRUD API tests (Tasks 5.3 + 5.4)
