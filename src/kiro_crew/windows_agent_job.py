@@ -8,7 +8,9 @@ job and stays in it after its parent exits, and the job sets no
 ``JOB_OBJECT_LIMIT_BREAKAWAY_OK``, so a member cannot start a child outside it.
 
 The gateway creates the job on first use and keeps its only handle in memory,
-so no other process can open it (it has no name) or remove a member. Agent
+so no other process can open it (it has no name) or remove a member. The job is
+kill-on-close: when the gateway exits, every agent process ends with it, so a
+restarted gateway never meets a live agent process it has no record of. Agent
 runtime roots join while still suspended, before the resource-ceiling job
 (``platform_compat.apply_job_limits``) is applied, so that ceiling job nests
 inside this one. Script cron children are also created suspended and join
@@ -34,6 +36,8 @@ logger = logging.getLogger(__name__)
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 
 _LOCK = threading.Lock()
 _JOB: list[int] = []  # the job handle once created; never closed while the gateway runs
@@ -71,8 +75,41 @@ def _job(kernel32: Any, *, create: bool) -> int | None:
         handle = kernel32.CreateJobObjectW(None, None)
         if not handle:
             return None
+        if not _kill_on_close(kernel32, handle):
+            # A job whose members could outlive this gateway would leave them
+            # unknown to the next one, so it is not used at all.
+            kernel32.CloseHandle(handle)
+            return None
         _JOB.append(int(handle))
         return _JOB[0]
+
+
+def _kill_on_close(kernel32: Any, job: int) -> bool:
+    """Set ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`` on *job*, before any member joins.
+
+    The gateway holds the only handle, so its exit ends every agent process. A
+    restarted gateway never meets a live agent process it has no record of.
+    """
+    from ctypes import wintypes
+
+    ctypes = platform_compat.ctypes
+    info = platform_compat._JobObjectExtendedLimitInformation()
+    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    return bool(
+        kernel32.SetInformationJobObject(
+            job,
+            _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+    )
 
 
 _WTS_CURRENT_SERVER_HANDLE = 0

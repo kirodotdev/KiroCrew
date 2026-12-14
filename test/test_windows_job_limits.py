@@ -146,9 +146,9 @@ class TestApplyJobLimits:
             except subprocess.TimeoutExpired:
                 pass
         assert "ERR=OSError" in out, f"fork past the ceiling was NOT refused: {out!r}"
-        assert str(_ERROR_NOT_ENOUGH_QUOTA) in out, (
-            f"expected WinError {_ERROR_NOT_ENOUGH_QUOTA} (not enough quota), got: {out!r}"
-        )
+        assert (
+            str(_ERROR_NOT_ENOUGH_QUOTA) in out
+        ), f"expected WinError {_ERROR_NOT_ENOUGH_QUOTA} (not enough quota), got: {out!r}"
 
     @pytest.mark.parametrize("procs,mem", [(0, 1024), (-1, 1024), (4, 0), (4, -1)])
     def test_non_positive_limits_are_refused(self, procs: int, mem: int) -> None:
@@ -678,9 +678,9 @@ class TestPythonLauncherHops:
                 timeout=10,
                 describe=lambda: f"interpreter {child_pid} is still alive",
             )
-            assert not platform_compat.pid_exists(child_pid), (
-                f"interpreter {child_pid} outlived its redirector"
-            )
+            assert not platform_compat.pid_exists(
+                child_pid
+            ), f"interpreter {child_pid} outlived its redirector"
         finally:
             # The failing arm of this test IS an orphaned interpreter, so the
             # kill it asserts on cannot be the only kill: collect the recorded

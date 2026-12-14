@@ -13,6 +13,7 @@ import ctypes
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -354,6 +355,21 @@ def test_an_unreadable_identity_of_a_live_root_keeps_it(monkeypatch):
 #: The real-process Windows tests run one after another on one worker, so their
 #: interpreter starts never overlap each other.
 _REAL_WINDOWS = pytest.mark.xdist_group(name="real_windows_owner_processes")
+#: Every wait on a probe process stays well under the suite's 120 s test timeout,
+#: so a stalled probe fails the test and its cleanup still runs.
+_PROBE_SECS = 45
+_REAP_SECS = 15
+
+
+def _first_line(proc: subprocess.Popen) -> str:
+    """The first line *proc* prints, or a test failure after ``_PROBE_SECS``."""
+
+    lines: list[str] = []
+    reader = threading.Thread(target=lambda: lines.append(proc.stdout.readline()), daemon=True)
+    reader.start()
+    reader.join(_PROBE_SECS)
+    assert lines and lines[0].strip(), "the probe printed nothing in time"
+    return lines[0]
 
 
 @_REAL_WINDOWS
@@ -381,7 +397,7 @@ def test_windows_real_process_tree_refuses_under_an_agent_and_admits_beside_it(m
     sibling = subprocess.Popen([sys.executable, "-c", grandchild])
     shell_pid = None
     try:
-        shell_pid = int(agent.stdout.readline())
+        shell_pid = int(_first_line(agent))
         monkeypatch.setattr(spt, "live_agent_roots", lambda: {agent.pid: None})
         monkeypatch.setattr(spt, "_protected_pids", lambda: set())
         assert auth._windows_host_process(shell_pid) is False
@@ -396,7 +412,7 @@ def test_windows_real_process_tree_refuses_under_an_agent_and_admits_beside_it(m
             pc.kill_pid(shell_pid)
         for proc in (agent, sibling):
             proc.kill()
-            proc.wait(timeout=30)
+            proc.wait(timeout=_REAP_SECS)
 
 
 @_REAL_WINDOWS
@@ -429,9 +445,14 @@ def test_windows_real_gateway_inside_a_job_still_contains_every_agent(monkeypatc
         " max_memory_bytes=512 * 1024 * 1024)\n"
         "    member = job.contains(child.pid)\n"
         "    pc.resume_process_main_thread(child.pid)\n"
-        "    child.wait(timeout=60)\n"
+        "    child.wait(timeout=20)\n"
         "    results.append((joined, ceiling, member))\n"
+        "sleeper = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+        " creationflags=pc.CREATE_SUSPENDED)\n"
+        "job.join(sleeper.pid)\n"
+        "pc.resume_process_main_thread(sleeper.pid)\n"
         "print(results, flush=True)\n"
+        "print(sleeper.pid, flush=True)\n"
     )
     gateway = subprocess.Popen(
         [sys.executable, "-c", gateway_program],
@@ -446,13 +467,25 @@ def test_windows_real_gateway_inside_a_job_still_contains_every_agent(monkeypatc
         monkeypatch.setattr(windows_agent_job, "join", REAL_JOIN[0])
         assert windows_agent_job.join(gateway.pid) is True
         assert pc.resume_process_main_thread(gateway.pid)
-        out, err = gateway.communicate(timeout=120)
+        out, err = gateway.communicate(timeout=_PROBE_SECS)  # flake-ok: real probe, bounded
     finally:
         if gateway.poll() is None:
             gateway.kill()
-            gateway.wait(timeout=30)
+            gateway.wait(timeout=_REAP_SECS)
     assert gateway.returncode == 0, err
-    assert out.strip() == "[(True, True, True), (True, True, True)]", (out, err)
+    results, sleeper = out.strip().splitlines()
+    assert results == "[(True, True, True), (True, True, True)]", (out, err)
+    # The agent job ends with the gateway that holds it (kill-on-close), so no
+    # agent process outlives the record of what it was.
+    gone = threading.Event()
+
+    def watch() -> None:
+        while pc.pid_exists(int(sleeper)):
+            gone.wait(0.1)  # flake-ok: a bounded poll for a kernel-side exit
+        gone.set()
+
+    threading.Thread(target=watch, daemon=True).start()
+    assert gone.wait(_REAP_SECS), "an agent process outlived its gateway"
 
 
 @_REAL_WINDOWS
@@ -495,7 +528,7 @@ def test_windows_real_agent_job_keeps_an_orphan_and_the_session_list_names_users
     try:
         assert windows_agent_job.join(agent.pid) is True
         assert pc.resume_process_main_thread(agent.pid)
-        orphan_pid = int(agent.stdout.readline())
+        orphan_pid = int(_first_line(agent))
         monkeypatch.setattr(spt, "live_agent_roots", lambda: {agent.pid: None})
         monkeypatch.setattr(spt, "_protected_pids", lambda: set())
         assert windows_agent_job.contains(orphan_pid) is True
@@ -512,7 +545,7 @@ def test_windows_real_agent_job_keeps_an_orphan_and_the_session_list_names_users
                 pc.kill_pid(orphan_pid)
         for proc in (agent, sibling):
             proc.kill()
-            proc.wait(timeout=30)
+            proc.wait(timeout=_REAP_SECS)
 
 
 def test_an_agent_runtime_joins_the_agent_job_before_its_ceiling(monkeypatch):
