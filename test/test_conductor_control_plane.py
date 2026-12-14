@@ -27,10 +27,12 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures ride a
 
 from kiro_crew import ledger_wake, mcp_work, mcp_work_eval, work_board_summary
 from kiro_crew import work_ledger as wl
+from kiro_crew import work_verify
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.testing.wait import default_timeout
+from kiro_crew.work_vocab import verdict_after_report
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -259,8 +261,9 @@ def test_a_long_evaluation_stops_at_its_budget_and_names_what_it_left(tmp_path, 
         now[0] += mcp_work_eval.CALL_BUDGET_SECS / 2 + 1
         return {"id": entry["id"], "verdict": "pending", "evidence": "still running"}
 
+    # Three unjudged items: a ruled fail is named under ``skipped``, not evaluated.
     call = mcp_work_eval.LedgerEval(
-        _settle_board(tmp_path),
+        _settle_board(tmp_path, n=3),
         None,
         screen=lambda entry: (entry, None),
         evaluate_one=_slow,
@@ -641,18 +644,15 @@ def test_a_report_after_the_fail_verdict_is_read_by_tail_position(monkeypatch, e
     assert call._reported_since_fail("it_00000000") is reported
 
 
-def test_held_items_meet_the_step_slice_and_the_call_budget(tmp_path):
-    """Each held item costs a read: a board of them stops at the budget, not past it."""
+def test_ruled_fails_are_named_without_a_read_or_a_slice(tmp_path):
+    """A done ruled ``fail`` is handed back (``work_verify.select_done``): named under
+    ``skipped`` with no hold read, so a board of them answers in one step."""
     now = [0.0]
     board = _settle_board(tmp_path, n=20)
     for row in board["items"]:
         row["verdict"] = "fail"
+    reads: list[str] = []
 
-    def _read_events(item_id: str) -> bool:
-        now[0] += mcp_work_eval.CALL_BUDGET_SECS / 4  # one item's read
-        return False
-
-    steps = []
     call = mcp_work_eval.LedgerEval(
         board,
         None,
@@ -662,14 +662,13 @@ def test_held_items_meet_the_step_slice_and_the_call_budget(tmp_path):
         settle=True,
         record=lambda body: {"ok": True},
         render=lambda doc: json.dumps(doc),
-        reported_since_fail=_read_events,
+        reported_since_fail=lambda item_id: reads.append(item_id) or False,
         clock=lambda: now[0],
     )
-    while (answer := call.step()) is None:
-        steps.append(now[0])
-    assert steps and steps[0] < mcp_work_eval.CALL_BUDGET_SECS  # a slice yielded first
-    assert now[0] <= mcp_work_eval.CALL_BUDGET_SECS + mcp_work_eval.CALL_BUDGET_SECS / 4
-    assert json.loads(answer)["left"] == 16
+    answer = json.loads(call.step())
+    assert reads == []
+    assert answer["left"] == 0 and answer["evaluated"] == 0
+    assert [s["why"] for s in answer["skipped"]] == [work_verify.HANDED_BACK] * 20
 
 
 @pytest.mark.asyncio
@@ -784,12 +783,14 @@ def test_held_fails_go_after_a_newly_done_item(tmp_path):
     assert fresh not in answer.get("not_evaluated", [])
 
 
-def test_a_fail_reported_again_is_still_evaluated_behind_the_new_item(tmp_path):
+def test_a_fail_reported_again_is_evaluated_with_the_new_item(tmp_path):
     from kiro_crew.mcp_shared_calls import drive_deferred
 
     now = [0.0]
     board = _held_fail_board(tmp_path, held=1)
     again = board["items"][0]["item_id"]
+    # The worker's next done clears the fail (``work_vocab.verdict_after_report``).
+    board["items"][0]["verdict"] = verdict_after_report("done", "fail")
     answer = json.loads(drive_deferred(_held_fail_call(board, now, reported={again})))
     assert answer["settled"] == {"accepted": 2}
     assert answer["left"] == 0 and not answer.get("skipped")
