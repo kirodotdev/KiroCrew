@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import queue
+import select
 import sys
 import threading
 from typing import Any, Literal, Optional
@@ -493,11 +494,16 @@ def _frame_within(
         if timeout is not None and not _stdin_holds_a_line(stdin):
             wake_fd = wake.read_fd if wake is not None else None
             waits: list[Any] = [stdin] if wake_fd is None else [stdin, wake_fd]
-            # Read where it is defined at each wait: the ``mcp_shared`` facade serves this
-            # module's globals, and the helper is not one of its names.
-            from kiro_crew.platform_compat_fdwait import wait_readable
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-            ready = wait_readable(waits, timeout)
+            if runtime_fabric_on():
+                # Read where it is defined at each wait: the ``mcp_shared`` facade serves
+                # this module's globals, and the helper is not one of its names.
+                from kiro_crew.platform_compat_fdwait import wait_readable  # noqa: PLC0415
+
+                ready = wait_readable(waits, timeout)
+            else:
+                ready = select.select(waits, [], [], timeout)[0]
             if wake_fd is not None and wake_fd in ready:
                 wake.drain()
             if not any(r is stdin for r in ready):

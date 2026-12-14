@@ -1,0 +1,173 @@
+"""The runtime fabric's half of :mod:`kiro_crew.mcp_shared_calls`: loaded only with the
+switch on.
+
+``OnStepPool`` runs a whole tool call on the step pool, ``RankedStepPool`` is main's
+``_StepPool`` with a ranked queue (a person's step first), and the bounds the stdio loop
+takes with the fabric on. Main's module keeps main's pool and main's bounds; the loop
+reaches this module through ``mcp_shared_dispatch_fabric`` only when the switch is on.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import itertools
+import queue
+import threading
+import time
+from typing import Any, Callable
+
+from kiro_crew.mcp_shared_calls import DeferredTool, _StepPool
+
+#: The pending-call bound with the runtime fabric on: a memory bound only (a request is
+#: a small dict, about 1 KB), sized past any fleet one gateway runs (many conductors of
+#: 1000 workers, each worker's calls), so a call waits its turn instead of being refused.
+FABRIC_PENDING_CALLS_MAX = 65536
+
+#: The parked-call bound with the runtime fabric on. A parked entry is a dict slot; its
+#: steps run on the bounded step pool. Refusing a parked call may repeat work it already
+#: did (a spawn POSTed its children), so the bound sits past any fleet one gateway runs,
+#: as the pending queue's does. Main's ``DEFERRED_PARKED_MAX`` (64) holds with it off.
+FABRIC_DEFERRED_PARKED_MAX = 16384
+
+#: Threads a server that runs every call off its tool thread
+#: (``run_mcp_stdio_loop(offload_calls=True)``) runs them on. Each Crew call mostly
+#: waits on a loopback round trip to the gateway, so this is how many callers one
+#: shared backend serves at once.
+OFFLOAD_STEP_WORKERS = 32
+
+#: What a whole call the loop must stop answering is answered with once it has
+#: started: it may have done some or all of its work, so "retry" could repeat it.
+ABANDONED_WHILE_RUNNING = (
+    "This call was still running when the server had to stop answering it, so its "
+    "outcome is unknown: some or all of it may have taken effect. Do not repeat it "
+    "as it was; first check what it would have changed, then redo only what is missing."
+)
+
+#: :meth:`RankedStepPool.submit`'s rank for a step whose caller names no origin.
+STEP_RANK_DEFAULT = 2
+
+
+class OnStepPool(DeferredTool):
+    """A tool call that runs, whole, as its first step on the step pool.
+
+    One shared Crew backend serves every session of the gateway through one tool
+    thread, and a call that held it for its whole length held every other session's
+    call behind it (the 1000-worker run: reports waited 1680 s behind a board read).
+    The loop wraps each call in one of these when the server asks
+    (``offload_calls``): the tool thread frees at once, and a call that is itself
+    deferred carries on as its own steps.
+    """
+
+    def __init__(self, run: Callable[[], "str | DeferredTool"]) -> None:
+        self._run: "Callable[[], str | DeferredTool] | None" = run
+        self._inner: DeferredTool | None = None
+        self._queued_at = time.monotonic()
+        self.phase = "queued"
+
+    @property
+    def whole_call(self) -> bool:
+        """Still queued or running as one whole call (not yet its own steps)."""
+        return self._inner is None
+
+    def due_at(self) -> float:
+        return self._inner.due_at() if self._inner is not None else self._queued_at
+
+    def step(self) -> str | None:
+        if self._inner is not None:
+            return self._inner.step()
+        run, self._run = self._run, None
+        if run is None:  # pragma: no cover - the driver never steps a settled call
+            return None
+        self.phase = "running"
+        result = run()
+        if isinstance(result, DeferredTool):
+            self._inner = result
+            return None
+        return result
+
+    def cancel(self) -> None:
+        self._run = None
+        if self._inner is not None:
+            self._inner.cancel()
+
+    def progress_phase(self) -> str:
+        return self._inner.progress_phase() if self._inner is not None else self.phase
+
+    def abandon(self) -> str | None:
+        if self._inner is not None:
+            return self._inner.abandon()
+        if self.phase == "running":
+            # Started: some or all of its work may be done, so a retry may repeat it.
+            return ABANDONED_WHILE_RUNNING
+        # Not run yet: nothing was done, so the caller may retry.
+        return None
+
+    def on_settled(self, text: str) -> None:
+        if self._inner is not None:
+            self._inner.on_settled(text)
+
+    def on_answered(self, written: bool) -> None:
+        if self._inner is not None:
+            self._inner.on_answered(written)
+
+    def on_relayed(self, text: str) -> None:
+        if self._inner is not None:
+            self._inner.on_relayed(text)
+
+    def watch(self) -> Any:
+        return self._inner.watch() if self._inner is not None else None
+
+
+class RankedStepPool(_StepPool):
+    """Main's step pool with a ranked queue: a lower rank first (a person's call, then a
+    conductor's: the dispatch loop's ``step_rank``), each rank in arrival order.
+
+    Its own ``__init__``: main's starts its threads on a ``SimpleQueue``, and a thread
+    already waiting on that queue would never see this one.
+    """
+
+    #: Below every step, so a worker exits only once the queue ahead of it drains.
+    _SHUTDOWN_RANK = 1 << 30
+
+    def __init__(self, workers: int, name: str) -> None:
+        self._ranked: "queue.PriorityQueue[tuple[int, int, _StepPool._Item | None]]" = (
+            queue.PriorityQueue()
+        )
+        self._seq = itertools.count()
+        self._threads: list[threading.Thread] = []
+        for i in range(workers):
+            thread = threading.Thread(target=self._run, name=f"{name}-{i}", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:
+                self.shutdown()
+                raise
+            self._threads.append(thread)
+
+    def submit(  # type: ignore[override]
+        self, fn: Callable[..., Any], *args: Any, rank: int = STEP_RANK_DEFAULT
+    ) -> "concurrent.futures.Future[Any]":
+        """Queue ``fn(*args)`` at *rank*; never starts a thread, so it never raises."""
+        item = self._Item(fn, args)
+        self._ranked.put((rank, next(self._seq), item))
+        return item.fut
+
+    def _run(self) -> None:
+        while True:
+            _rank, _seq, item = self._ranked.get()
+            if item is None:
+                return
+            fut, fn, args = item.fut, item.fn, item.args
+            if not fut.set_running_or_notify_cancel():
+                continue
+            # Only a cancel clears ``fn``, and a cancelled future never runs.
+            assert fn is not None
+            try:
+                fut.set_result(fn(*args))
+            except BaseException as exc:  # noqa: BLE001 - delivered through the future
+                fut.set_exception(exc)
+
+    def shutdown(self) -> None:
+        """Let every worker exit once the queue ahead of the sentinel drains."""
+        for _ in self._threads:
+            self._ranked.put((self._SHUTDOWN_RANK, next(self._seq), None))

@@ -20,7 +20,6 @@ import logging
 import sys
 import threading
 import time
-import types
 from typing import Any, Callable, Optional
 
 from kiro_crew import platform_compat
@@ -37,13 +36,10 @@ from kiro_crew.mcp_shared_calls import (
     DEFERRED_PARKED_MAX,
     DEFERRED_STEP_STUCK_SECS,
     DEFERRED_STEP_WORKERS,
-    FABRIC_PENDING_CALLS_MAX,
     INFLIGHT_REPORT_SECS,
-    OFFLOAD_STEP_WORKERS,
     PENDING_CALLS_MAX,
     PROGRESS_NOTIFICATION,
     DeferredTool,
-    OnStepPool,
     ToolCancelled,
     _declares_inflight_capability,
     _DeferredEntry,
@@ -52,13 +48,10 @@ from kiro_crew.mcp_shared_calls import (
     progress_heartbeat,
     request_progress_token,
 )
-from kiro_crew.mcp_shared_dispatch_queue import _answer_waited_too_long, _take_next_call
 from kiro_crew.mcp_shared_dispatch_requests import (
     JSONRPC_METHOD_NOT_FOUND,
     _approved_tool_call_id,
-    _orders,
     _tool_call_name,
-    step_rank,
 )
 from kiro_crew.mcp_shared_dispatch_wake import (
     _EOF_JOIN_SECS,
@@ -105,11 +98,6 @@ from kiro_crew.validation_parts.wire_envelopes import (
 
 #: The family logs as ``kiro_crew.mcp_shared``, the name callers and log filters use.
 logger = logging.getLogger("kiro_crew.mcp_shared")
-
-
-#: Threads answering ``tools/list`` for a server that offloads its calls: its own pool, so
-#: long calls never hold a list and a list's gateway reads never hold the read loop.
-LIST_STEP_WORKERS = 16
 
 
 def _run_stdio_dispatch_loop(
@@ -164,8 +152,6 @@ def _run_stdio_dispatch_loop(
     _worker_audited: list = [False]  # [bool], guarded by _result_lock
     # tools/call requests received while a worker was busy, dispatched FIFO.
     _pending_calls: collections.deque[dict[str, Any]] = collections.deque()
-    #: ``id(request)`` -> when it was buffered, for the wait bound.
-    _pending_since: dict[int, float] = {}
     # Set by ``_dispatch`` when a pruned install answered every call and the
     # loop must stop so the pool respawns this server.
     _pruned_exit = False
@@ -174,10 +160,6 @@ def _run_stdio_dispatch_loop(
     # ``_step_pool`` so a step blocked on the gateway never blocks the loop.
     _deferred: dict[str, _DeferredEntry] = {}
     _step_pool: Optional[_StepPool] = None
-    # ``tools/list`` answers of a server that offloads its calls, made on the first list.
-    _list_pool: Optional[_StepPool] = None
-    #: The parked-ask watch (``mcp_ask_watch``), made with the first parked call.
-    _ask_watch: Any = None
     # Whether the client's ``initialize`` declared INFLIGHT_CAPABILITY_KEY, and
     # when the next report is due. Reports go out only while calls are parked
     # or queued behind the worker.
@@ -254,48 +236,24 @@ def _run_stdio_dispatch_loop(
                 error={"code": JSONRPC_INTERNAL_ERROR, "message": "Internal error"},
             )
 
-    def _answer_list(req_id: Any, caller: "CallerContext | None") -> None:
-        """Answer one ``tools/list``: the tools, minus what *caller*'s policy withholds."""
-        try:
-            tools = listable_tools(
-                server_name, list_tools_fn, caller, applies_policy=_applies_tool_policy
-            )
-        except Exception:  # noqa: BLE001 - one list must not end the loop or a pool thread
-            _answer_internal_error("tools/list", req_id)
-            return
-        respond(req_id, {"tools": tools})
-
-    def _list_off_loop(req_id: Any, caller: "CallerContext | None") -> bool:
-        """Queue a list on the list pool, a person's first; False to answer it inline."""
-        nonlocal _list_pool
-        if _list_pool is None:
-            try:
-                _list_pool = _StepPool(LIST_STEP_WORKERS, f"{server_name}-list")
-            except Exception:  # noqa: BLE001 - no threads: list inline, as before
-                logger.warning("%s: no list pool; listing on the read loop", server_name)
-                return False
-        rank = step_rank(types.SimpleNamespace(caller_ctx=caller))
-        _list_pool.submit(_answer_list, req_id, caller, rank=rank)
-        return True
-
     _applies_tool_policy = serves_managed_tools(
         call_tool_fn if tools_owner is None else tools_owner
     )
+    # The runtime fabric's half of this loop; off it stays None and the loop is main's.
+    # *step_workers*, *pending_wait_max_secs* and *offload_calls* are read only by it.
     from kiro_crew.edition_locks import runtime_fabric_on
 
-    # The runtime fabric's: off, every call runs in turn on the one tool thread and
-    # lists are answered inline, as on main, so the parked table holds parked calls only.
-    offload_calls = offload_calls and runtime_fabric_on()
-    if offload_calls:
-        # Every call off the one tool thread (``OnStepPool``): one shared backend
-        # serves every session, so a call that held the thread held them all.
-        _inner_call = call_tool_fn
+    fabric: Any = None
+    if runtime_fabric_on():
+        from kiro_crew.mcp_shared_dispatch_fabric import LoopFabric  # noqa: PLC0415 -- on only
 
-        def call_tool_fn(name: str, args: dict[str, Any]) -> "str | DeferredTool":
-            return OnStepPool(lambda: _inner_call(name, args))
-
-        if step_workers is None:
-            step_workers = OFFLOAD_STEP_WORKERS
+        fabric = LoopFabric(
+            server_name,
+            step_workers=step_workers,
+            pending_wait_max_secs=pending_wait_max_secs,
+            offload_calls=offload_calls,
+        )
+        call_tool_fn = fabric.wrap_call(call_tool_fn)
 
     def _tool_response(text: str) -> dict[str, Any]:
         """Frame a tool result, flagging ``Error:`` prose when opted in."""
@@ -456,7 +414,8 @@ def _run_stdio_dispatch_loop(
             ),
         }
         respond(first_req_id, None, error=error)
-        _pending_since.clear()
+        if fabric is not None:
+            fabric.pending_since.clear()
         while _pending_calls:
             queued = _pending_calls.popleft()
             queued_id = queued.get("id")
@@ -579,9 +538,26 @@ def _run_stdio_dispatch_loop(
                 )
                 _cancel_deferred(str(cancelled_rid))
         elif method == "tools/list":
-            if offload_calls and _list_off_loop(req_id, _req_caller(params)):
+            if fabric is not None:
+                lister = functools.partial(
+                    listable_tools,
+                    server_name,
+                    list_tools_fn,
+                    applies_policy=_applies_tool_policy,
+                )
+                fabric.answer_list(req_id, _req_caller(params), lister, _answer_internal_error)
                 return
-            _answer_list(req_id, _req_caller(params))
+            respond(
+                req_id,
+                {
+                    "tools": listable_tools(
+                        server_name,
+                        list_tools_fn,
+                        _req_caller(params),
+                        applies_policy=_applies_tool_policy,
+                    )
+                },
+            )
         elif method == "ping":
             respond(req_id, {})
         elif method == "tools/call":
@@ -968,12 +944,8 @@ def _run_stdio_dispatch_loop(
                         progress_token=_current_progress_token,
                     )
                     # The handler decides the result type, so admission bounds retention.
-                    # Off, main's bound, 64: with no ask watch each parked call holds its
-                    # own whole-slice wait, which main sized the table for.
-                    from kiro_crew.edition_locks import runtime_fabric_on
-
                     if len(_deferred) >= (
-                        DEFERRED_PARKED_MAX if runtime_fabric_on() else min(DEFERRED_PARKED_MAX, 64)
+                        DEFERRED_PARKED_MAX if fabric is None else fabric.parked_max()
                     ):
                         # A refused call may already have acted (a spawn POSTed
                         # its children), which a retry would repeat.
@@ -1171,44 +1143,29 @@ def _run_stdio_dispatch_loop(
         Runs on the dispatch thread between stdin reads. A step is submitted
         at most once per entry at a time, so a slow step is never doubled.
         """
-        nonlocal _step_pool, _ask_watch
+        nonlocal _step_pool
+        if fabric is not None:
+            fabric.service_deferred(
+                deferred=_deferred,
+                cancelled_ids=_cancelled_ids,
+                harvest=_harvest_step,
+                run_step=_run_step,
+                wake=_wake.wake,
+                abandon_or_refuse=_abandon_or_refuse,
+                refuse_pool_start=_refuse_pool_start,
+            )
+            return
         now = time.monotonic()
-        from kiro_crew.edition_locks import runtime_fabric_on
-
-        # Off, each parked call waits on its own route, as on main.
-        if _ask_watch is None and _deferred and runtime_fabric_on():
-            # Imported on the first parked call, not before a server lists its tools.
-            from kiro_crew.mcp_ask_watch import AskWatch
-
-            _ask_watch = AskWatch(rank=step_rank, wake=_wake.wake)
-        # A session's offloaded calls run in the order they came, as on one tool
-        # thread: one still in its whole-call step holds the same session's later
-        # ones back (``_deferred`` keeps arrival order). Other sessions do not wait.
-        busy_sessions: set[str] = set()
         for key, entry in list(_deferred.items()):
             try:
                 if entry.stepping is not None:
                     _harvest_step(key, entry)
-                    if key in _deferred and _orders(entry):
-                        busy_sessions.add(entry.session_key)
-                    continue
-                if _orders(entry):
-                    if entry.session_key in busy_sessions:
-                        continue
-                    busy_sessions.add(entry.session_key)
-                if (
-                    _step_pool is not None
-                    and _ask_watch is not None
-                    and _ask_watch.covers(key, entry)
-                ):
                     continue
                 if entry.deferred.due_at() > now:
                     continue
                 if _step_pool is None:
                     try:
-                        _step_pool = _StepPool(
-                            step_workers or DEFERRED_STEP_WORKERS, f"{server_name}-deferred"
-                        )
+                        _step_pool = _StepPool(DEFERRED_STEP_WORKERS, f"{server_name}-deferred")
                     except Exception as exc:  # noqa: BLE001 - one call must not end the server
                         # Not one thread for the pool (the scope's task
                         # ceiling): this call fails, the loop and every other
@@ -1223,9 +1180,7 @@ def _run_stdio_dispatch_loop(
                         continue
                 entry.step_queued = now
                 entry.step_started = 0.0  # queued; _run_step stamps the start
-                # Off, main's submit: no rank, so the pool runs steps in arrival order.
-                rank = {"rank": step_rank(entry)} if runtime_fabric_on() else {}
-                entry.stepping = _step_pool.submit(_run_step, entry, **rank)
+                entry.stepping = _step_pool.submit(_run_step, entry)
                 # A finished step is harvested at once, not at the next tick.
                 entry.stepping.add_done_callback(_wake.wake)
             except Exception:  # noqa: BLE001 - one parked call must not end the server
@@ -1247,8 +1202,6 @@ def _run_stdio_dispatch_loop(
                         None,
                         error={"code": JSONRPC_INTERNAL_ERROR, "message": "Internal error"},
                     )
-        if _ask_watch is not None:
-            _ask_watch.service(_deferred, _step_pool)
 
     def _cancel_deferred(rid: str) -> None:
         """A ``notifications/cancelled`` names a parked call: settle it with no
@@ -1280,7 +1233,8 @@ def _run_stdio_dispatch_loop(
             if queued_id is None or str(queued_id) not in _cancelled_ids:
                 live.append(queued)
                 continue
-            _pending_since.pop(id(queued), None)  # its wait ends with it
+            if fabric is not None:
+                fabric.pending_since.pop(id(queued), None)  # its wait ends with it
             queued_params = queued.get("params")
             queued_params = queued_params if isinstance(queued_params, dict) else {}
             _sel_audit(
@@ -1461,23 +1415,15 @@ def _run_stdio_dispatch_loop(
                 # Worker just finished: deliver (or register a deferred).
                 _deliver_finished_worker(0.1)
             req: dict[str, Any] | _Skipped | _NoFrame | None
-            if not worker_busy and _pending_calls:
-                # Dispatch a queued tools/call before reading new input: a person's,
-                # then a conductor's, then any, oldest first (``CallerContext.origin``).
-                req = _take_next_call(_pending_calls, _req_caller)
-                since = _pending_since.pop(id(req), None)
-                waited = time.monotonic() - since if since is not None else 0.0
-                # Waits as long as its caller does (a cancel drops it), unless the
-                # server bounds it (``pending_wait_max_secs``).
-                if (
-                    pending_wait_max_secs is not None
-                    and waited > pending_wait_max_secs
-                    and isinstance(req, dict)
-                ):
-                    if _answer_waited_too_long(
-                        req, waited, _cancelled_ids, _sel_audit, _req_caller_key
-                    ):
-                        continue
+            if not worker_busy and _pending_calls and fabric is not None:
+                req = fabric.take_next(
+                    _pending_calls, _req_caller, _cancelled_ids, _sel_audit, _req_caller_key
+                )
+                if req is None:
+                    continue
+            elif not worker_busy and _pending_calls:
+                # Dispatch a queued tools/call (FIFO) before reading new input.
+                req = _pending_calls.popleft()
             elif worker_busy or _deferred:
                 # Something is in flight: wait for stdin with a timeout so the
                 # loop can also deliver the worker, step parked calls and
@@ -1567,7 +1513,7 @@ def _run_stdio_dispatch_loop(
                     # at dispatch time via _cancelled_ids, or at the cap: a cancelled
                     # call is no load, so it is settled then and holds no slot.
                     elif method == "tools/call" and req_id is not None:
-                        cap = FABRIC_PENDING_CALLS_MAX if runtime_fabric_on() else PENDING_CALLS_MAX
+                        cap = PENDING_CALLS_MAX if fabric is None else fabric.pending_max()
                         if len(_pending_calls) >= cap:
                             _settle_cancelled_pending()
                         if len(_pending_calls) >= cap:
@@ -1589,7 +1535,8 @@ def _run_stdio_dispatch_loop(
                             )
                         else:
                             _pending_calls.append(req)
-                            _pending_since[id(req)] = time.monotonic()
+                            if fabric is not None:
+                                fabric.note_pending(req)
                     # Any other request with an id gets the answer the idle path
                     # gives it: _dispatch serves tools/list, initialize and the like
                     # inline and answers an unknown method (a client's version
@@ -1621,6 +1568,6 @@ def _run_stdio_dispatch_loop(
                 entry.stepping.cancel()
         if _step_pool is not None:
             _step_pool.shutdown()
-        if _list_pool is not None:
-            _list_pool.shutdown()
+        if fabric is not None:
+            fabric.shutdown()
         _wake.close()

@@ -648,8 +648,7 @@ def run_mcp_server() -> None:
         _list_tools,
         _call_tool,
         advertise_caller_identity=ADVERTISE_CALLER_IDENTITY,
-        # One backend serves every session: each call runs off the tool thread. With
-        # the runtime fabric off it reports nothing in flight, as on main.
-        reports_inflight=runtime_fabric_on(),
-        offload_calls=True,
+        # With the runtime fabric on, one backend serves every session: each call runs
+        # off the tool thread and reports in flight. Off, main's call.
+        **({"reports_inflight": True, "offload_calls": True} if runtime_fabric_on() else {}),
     )

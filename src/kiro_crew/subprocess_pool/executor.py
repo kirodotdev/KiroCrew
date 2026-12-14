@@ -110,6 +110,7 @@ import atexit
 import logging
 import os
 import queue
+import select
 import struct
 import subprocess
 import sys
@@ -120,6 +121,7 @@ from concurrent.futures import Executor, Future
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, TypeVar
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.enqueue_only_pool import EnqueueOnlyThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
@@ -630,9 +632,10 @@ class _Child:
                     f"child transport failed: {type(exc).__name__}"
                 ) from exc
             except Exception:
-                # An error no arm above names leaves the pipe mid-frame, so the child is
-                # never reused; the caller sees the error as before.
-                self._kill_locked()
+                if runtime_fabric_on():
+                    # An error no arm above names leaves the pipe mid-frame, so the child
+                    # is never reused; the caller sees the error as before.
+                    self._kill_locked()
                 raise
             finally:
                 self.busy_since = None
@@ -706,15 +709,18 @@ def _read_exactly(
     whose header has arrived, before or after the deadline
     (see ``_ANSWERED_FRAME_DRAIN_SECS``).
     """
-    from kiro_crew.platform_compat_fdwait import wait_readable
-
     chunks: list[bytes] = []
     remaining = count
     fileno = stream.fileno()
     while remaining:
         if deadline is not None and _CAN_SELECT_PIPES:
             left = max(deadline - time.monotonic(), drain_secs)
-            ready = wait_readable([fileno], left)
+            if runtime_fabric_on():
+                from kiro_crew.platform_compat_fdwait import wait_readable  # noqa: PLC0415
+
+                ready = wait_readable([fileno], left)
+            else:
+                ready, _, _ = select.select([fileno], [], [], left)
             if not ready:
                 raise _ChildTimeout
         chunk = stream.read(remaining)
