@@ -44,7 +44,7 @@ def _loaded_after_oracle(fabric: str, home: Path) -> list[str]:
         encoding="utf-8",
         env={**env, "PYTHONPATH": str(Path(liveness.__file__).resolve().parents[2])},
         check=True,
-        timeout=120,
+        timeout=120,  # flake-ok: a bound on a child interpreter, not a wait
     ).stdout.splitlines()
     return [out[0], *json.loads(out[1])]
 

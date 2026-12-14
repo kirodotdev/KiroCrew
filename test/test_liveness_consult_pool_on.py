@@ -98,7 +98,10 @@ async def test_the_orphan_stall_consult_runs_on_the_liveness_pool():
 
 
 async def _fast_timeout(awaitable, timeout=None):
-    return await _REAL_WAIT_FOR(awaitable, timeout=0.01)
+    return await _REAL_WAIT_FOR(
+        awaitable,
+        timeout=0.01,  # flake-ok: copy of main's local _fast_timeout; it shortens the consult bound
+    )
 
 
 _REAL_WAIT_FOR = asyncio.wait_for
