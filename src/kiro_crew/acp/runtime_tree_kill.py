@@ -350,8 +350,8 @@ def _record_tree_in_background(self: AcpRuntime, *, retry_when_empty: bool = Fal
     exception; a cancellation (loop shutdown) leaves the earlier record.
     """
     if runtime_fabric_on():
-        # At most one pass runs and one waits per runtime (``runtime_tree_kill_fabric``).
-        from kiro_crew.acp.runtime_tree_kill_fabric import record_tree_queued  # noqa: PLC0415
+        # At most one pass runs and one waits per runtime (``fabric_runtime_tree_kill``).
+        from kiro_crew.acp.fabric_runtime_tree_kill import record_tree_queued  # noqa: PLC0415
 
         record_tree_queued(self, retry_when_empty=retry_when_empty)
         return

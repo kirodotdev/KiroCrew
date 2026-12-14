@@ -108,7 +108,7 @@ from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
-    from kiro_crew.acp import session_handle_dispatch_fabric as _fabric
+    from kiro_crew.acp import fabric_session_handle_dispatch as _fabric
     from kiro_crew.acp.session_handle import AcpSessionHandle
 
 #: The session handle's logger: this code logged under that name before the split.
@@ -200,7 +200,7 @@ async def _dispatch_events(
     # The Runtime Fabric's steps in this loop, read once per turn (None off).
     fabric: _fabric.DispatchFabric | None = None
     if runtime_fabric_on():
-        from kiro_crew.acp.session_handle_dispatch_fabric import DispatchFabric  # noqa: PLC0415
+        from kiro_crew.acp.fabric_session_handle_dispatch import DispatchFabric  # noqa: PLC0415
 
         fabric = DispatchFabric(self)
 

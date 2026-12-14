@@ -363,7 +363,7 @@ async def _write_response_bounded(
 def _busy_probe(runtime: AcpRuntime) -> Callable[[], Awaitable[bool]] | None:
     """The stalled write's busy probe: Runtime Fabric only, ``None`` (main's bound) off."""
     if runtime_fabric_on():
-        from kiro_crew.acp.runtime_wire_fabric import _reader_busy_probe  # noqa: PLC0415
+        from kiro_crew.acp.fabric_runtime_wire import _reader_busy_probe  # noqa: PLC0415
 
         return _reader_busy_probe(runtime)
     return None

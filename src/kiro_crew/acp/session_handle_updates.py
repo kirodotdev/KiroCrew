@@ -132,8 +132,8 @@ def _no_tool_in_flight(self: AcpSessionHandle) -> bool:
     rule; latch it like ``evicted`` if a real turn ever reaches that cap.
     """
     if runtime_fabric_on():
-        # A held KAS hook list counts too (``session_handle_updates_fabric``).
-        from kiro_crew.acp.session_handle_updates_fabric import (  # noqa: PLC0415
+        # A held KAS hook list counts too (``fabric_session_handle_updates``).
+        from kiro_crew.acp.fabric_session_handle_updates import (  # noqa: PLC0415
             no_tool_in_flight_on,
         )
 
@@ -144,7 +144,7 @@ def _no_tool_in_flight(self: AcpSessionHandle) -> bool:
 
 
 def _note_park(
-    self: AcpSessionHandle,
+    handle: AcpSessionHandle,
     *,
     update: str = "",
     restart: bool = False,
@@ -159,9 +159,9 @@ def _note_park(
         return
     from kiro_crew.acp.turn_park import MODEL_WRITING_UPDATE, note_park_state  # noqa: PLC0415
 
-    if update and (update != MODEL_WRITING_UPDATE or not self._park_state):
+    if update and (update != MODEL_WRITING_UPDATE or not handle._park_state):
         return
-    note_park_state(self, restart=restart, parkable=parkable)
+    note_park_state(handle, restart=restart, parkable=parkable)
 
 
 def _release_settled_tool_call(self: AcpSessionHandle, update: object, scope: str) -> None:
@@ -746,7 +746,7 @@ def _handle_update_frame(self: AcpSessionHandle, msg: JsonRpcMessage) -> list[Ac
                 if runtime_fabric_on():
                     # A held postToolUse list is the engine waiting on Kiro Crew, not
                     # a tool running (_stale_eligible counts it).
-                    from kiro_crew.acp.session_handle_updates_fabric import (  # noqa: PLC0415
+                    from kiro_crew.acp.fabric_session_handle_updates import (  # noqa: PLC0415
                         tool_or_child_running,
                     )
 

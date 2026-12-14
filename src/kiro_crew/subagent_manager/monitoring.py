@@ -8,7 +8,6 @@ import os as _os
 import time as _time
 from typing import TYPE_CHECKING, Any
 
-from ..edition_locks import runtime_fabric_on
 from ..session_map import session_files_resumable
 from ..subagent_persistence import (
     _agent_dir,
@@ -1777,6 +1776,9 @@ class OrphanStallMonitor(ManagerComponent):
         # walk still wedged on a stuck fd keeps suppressing resubmission instead
         # of letting each later sweep strand another blocked worker.
         submitted_gen = info._stall_gen
+        # Read here, not bound: the component's functions run on the facade's globals.
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
         executor_factory = subprocess_executor
         if runtime_fabric_on():
             # Runtime Fabric: the consults' own pool (``executors.liveness_executor``).

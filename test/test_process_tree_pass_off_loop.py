@@ -1,4 +1,4 @@
-"""The guarded tree pass reads no child's start id on the event loop.
+"""With the runtime fabric on, the guarded tree pass reads no start id on the event loop.
 
 ``runtime_process_tree.guarded_tree_pass`` reads ``/proc`` for every child of a
 runtime's tree. Its walks, capture and write already ran on the caller's executor;
@@ -19,6 +19,10 @@ import pytest
 
 from kiro_crew.acp import runtime_process_tree
 from kiro_crew.acp.runtime_process_tree import TreeProbes
+
+# The off-loop start-id reads are Runtime Fabric behaviour (row 4.84); off, main's
+# guarded_tree_pass reads them on the loop.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 class _CountingExecutor(ThreadPoolExecutor):

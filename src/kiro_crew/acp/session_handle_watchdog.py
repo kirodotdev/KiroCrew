@@ -788,7 +788,7 @@ async def _end_stalled_tool(
         finally:
             if runtime_fabric_on():
                 # Read before the terminal is exposed, so no later turn starts at one.
-                from kiro_crew.acp.session_handle_watchdog_fabric import (  # noqa: PLC0415
+                from kiro_crew.acp.fabric_session_handle_watchdog import (  # noqa: PLC0415
                     note_stalled_left,
                 )
 
@@ -798,7 +798,7 @@ async def _end_stalled_tool(
                 _drop_stalled_activity(self._queue, read, backend)
     elif runtime_fabric_on():
         # No answer is awaited: what its cancel queued is this turn's own.
-        from kiro_crew.acp.session_handle_watchdog_fabric import (  # noqa: PLC0415
+        from kiro_crew.acp.fabric_session_handle_watchdog import (  # noqa: PLC0415
             note_stalled_left,
         )
 

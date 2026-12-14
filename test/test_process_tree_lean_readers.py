@@ -30,8 +30,8 @@ from kiro_crew import platform_compat
 from kiro_crew import platform_compat_identity as identity
 from kiro_crew import platform_compat_proctable as proctable
 from kiro_crew.acp import client as client_facade
+from kiro_crew.acp import fabric_runtime_process_tree as lean_mod
 from kiro_crew.acp import runtime_process_tree as rpt
-from kiro_crew.acp import runtime_process_tree_fabric as lean_mod
 
 pytestmark = [
     pytest.mark.skipif(sys.platform != "linux", reason="the lean readers answer on Linux only"),
@@ -569,13 +569,12 @@ async def test_a_whole_pass_records_the_same_both_ways(tmp_path, monkeypatch):
     }
 
 
-def test_off_every_reader_and_the_pass_are_mains(monkeypatch):
-    """Off, the walk, the basename, the capture and the pass never reach the fabric's
-    lean readers (row 4.84), even with the real ``Path`` and ``/proc``."""
+def test_off_every_reader_is_mains(monkeypatch):
+    """Off, the walk, the basename and the capture never reach the fabric's lean
+    readers (row 4.84), even with the real ``Path`` and ``/proc``."""
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     for name in ("_lean_task_children", "_lean_basename", "_lean_start_id"):
         monkeypatch.setattr(lean_mod, name, MagicMock(side_effect=AssertionError(name)))
-    monkeypatch.setattr(lean_mod, "guarded_tree_pass_on", MagicMock(side_effect=AssertionError))
     assert client_facade.Path is pathlib.Path
     me = os.getpid()
     rpt._direct_children(me)

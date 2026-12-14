@@ -193,7 +193,7 @@ def _direct_children(pid: int) -> list[int]:
         # processes, against about 0.2 ms for these files. Asked once per leaf, it
         # pushed a 6-leaf tree walked twice past the 3 s TREE_REFRESH_TIMEOUT.
         if runtime_fabric_on() and Path is _pathlib.Path:
-            from kiro_crew.acp.runtime_process_tree_fabric import (  # noqa: PLC0415
+            from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
                 _lean_task_children,
             )
 
@@ -257,7 +257,7 @@ def _read_basename(pid: int) -> bytes | None:
         return None
     try:
         if runtime_fabric_on() and sys.platform == "linux" and Path is _pathlib.Path:
-            from kiro_crew.acp.runtime_process_tree_fabric import (  # noqa: PLC0415
+            from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
                 _lean_basename,
             )
 
@@ -311,7 +311,7 @@ def _capture_child_records(pids: list[int]) -> dict[int, ChildRecord]:
     the identity half spawns nothing on any platform.
     """
     if runtime_fabric_on():
-        from kiro_crew.acp.runtime_process_tree_fabric import (  # noqa: PLC0415
+        from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
             capture_child_records_on,
         )
 
@@ -410,8 +410,8 @@ async def guarded_tree_pass(
     reach it.
     """
     if runtime_fabric_on():
-        # Start-id reads ride the walks' executor calls (``runtime_process_tree_fabric``).
-        from kiro_crew.acp.runtime_process_tree_fabric import (  # noqa: PLC0415
+        # Start-id reads ride the walks' executor calls (``fabric_runtime_process_tree``).
+        from kiro_crew.acp.fabric_runtime_process_tree import (  # noqa: PLC0415
             guarded_tree_pass_on,
         )
 
