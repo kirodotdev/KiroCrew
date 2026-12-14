@@ -960,11 +960,9 @@ def test_kas_withholds_crews_other_servers_by_default(selections, kas_agents):
 
 def test_kas_without_a_selection_projects_byte_for_byte(selections, kas_agents, monkeypatch):
     """Golden: the projection with the selection hooks bypassed equals the head's."""
-    from kiro_crew.acp.harness import kas as kas_harness
-
     head = json.dumps(_kas_block("dashboard:plain"), sort_keys=True)
-    monkeypatch.setattr(kas_harness, "narrowed_spec", lambda spec, selection, bare=False: spec)
-    monkeypatch.setattr(kas_harness, "narrowed_batch_with", lambda batch, sel_, bare, spec: batch)
+    monkeypatch.setattr(sel, "narrowed_spec", lambda spec, selection, bare=False: spec)
+    monkeypatch.setattr(sel, "narrowed_batch_with", lambda batch, sel_, bare, spec: batch)
     bypassed = json.dumps(_kas_block("dashboard:plain"), sort_keys=True)
 
     assert head == bypassed
