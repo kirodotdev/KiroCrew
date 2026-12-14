@@ -1,4 +1,6 @@
-"""The Runtime Fabric's restore budget (``restore_drivers``). Loads only on.
+"""The Runtime Fabric's restore budget (``chat_persistence_parts.restore_drivers``).
+
+Loads only on.
 
 A crew worker tab bound to an open work item does not use ``RESTORE_SLOT_BUDGET``: it
 is built whatever the count, so counting it would let a fleet push the person's own
@@ -10,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from kiro_crew.dashboard.chat_persistence_parts import restore_drivers as _drivers
+from kiro_crew.dashboard import chat_persistence as _drivers  # the parts' facade
 
 
 class WorkKept:

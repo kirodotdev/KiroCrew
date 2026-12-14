@@ -15,7 +15,6 @@ from collections.abc import Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING
 
 from kiro_crew.dashboard.state import SlotOrigin
-from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_persistence import (
@@ -441,8 +440,11 @@ def _restore_open_slots_steps(state: DashboardState) -> "Iterator[int]":
     keys, looped = _open_slot_restore_plan(state.conversation_log, keys)
     skipped = 0
     work = None
+    # Imported here: this module's functions run in ``chat_persistence``'s namespace.
+    from kiro_crew.edition_locks import runtime_fabric_on
+
     if runtime_fabric_on():  # open-work worker tabs do not use the budget
-        from kiro_crew.dashboard.chat_persistence_parts.restore_drivers_fabric import WorkKept
+        from kiro_crew.dashboard.restore_budget_fabric import WorkKept
 
         work = WorkKept()
     # Which key the loop is on, so an abort can name the ones it never read. A
@@ -757,10 +759,10 @@ async def restore_open_slots_async(state: DashboardState) -> int:
         reached = 0
         skipped = 0
         work = None
+        from kiro_crew.edition_locks import runtime_fabric_on
+
         if runtime_fabric_on():  # open-work worker tabs do not use the budget
-            from kiro_crew.dashboard.chat_persistence_parts.restore_drivers_fabric import (
-                WorkKept,
-            )
+            from kiro_crew.dashboard.restore_budget_fabric import WorkKept
 
             work = WorkKept()
         try:
