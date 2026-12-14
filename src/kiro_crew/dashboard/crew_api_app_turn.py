@@ -3,8 +3,9 @@
 An app credential from local authorization carries ``local-grant:<grant id>`` as its
 request's app (``crew_api_auth``). A session whose owner is that claim is the grant's:
 the app wrote its prompts. A turn on it is started as a Dashboard card's turn is
-(``_ChatTurn._card_origin``), so it takes no auto-approval, and its session is not
-given the Profile Permissions of a Bot. It runs as a Bot only when its grant may run
+(``_ChatTurn._card_origin``), so it takes no auto-approval (the one exception is a
+call on the list of an installed grant that holds ``turns.unattended``,
+``crew_api_unattended``), and its session is not given the Profile Permissions of a Bot. It runs as a Bot only when its grant may run
 that Bot (:func:`runs_listed_bot`); every other selection, including a template,
 agent or no selection, is refused before a memory store is attached or an execution
 record is written (``chat_turn.app_agent_binding``). Its prompt is the app's

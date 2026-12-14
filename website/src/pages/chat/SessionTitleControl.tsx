@@ -19,6 +19,7 @@ import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { isUntitledSession, sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { slotRowByKey } from '../../store/slotIndex'
+import { registerModuleStateReset } from '../../lib/moduleStateReset'
 
 /**
  * SessionTitleControl — the session title as ONE editable control: the
@@ -79,6 +80,11 @@ const UNDO_WINDOW_MS = MOVE_UNDO_MS
 // the client cap is never looser than the server's.
 const TITLE_MAX_LENGTH = 200
 const renameRecovery = new Map<string, RenameRecovery>()
+/** Test seam: no rename in flight, as at load. */
+function __resetRenameRecoveryForTests(): void {
+  renameRecovery.clear()
+}
+registerModuleStateReset(__resetRenameRecoveryForTests)
 
 export default function SessionTitleControl({
   slotKey,

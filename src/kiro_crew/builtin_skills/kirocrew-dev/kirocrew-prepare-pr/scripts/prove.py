@@ -8,7 +8,9 @@ test the fix, however green it looks.
 This is not mutation testing.  No mutant is invented: the mutation is the exact
 inverse of the diff under review, so a red run is evidence about *this* change
 rather than about an arbitrary perturbation.  The cost is one extra pytest run
-over one or two files.
+over one or two files, and a second one when a test fails: a test is named only
+when it fails both times, so a test that is merely flaky on the host cannot take
+a place on the Proof line.
 
 Two properties make the verdict trustworthy:
 
@@ -236,19 +238,7 @@ _MODE_PREFIXES = ("old mode ", "new mode ")
 # git C-quotes a name in a patch header when it holds a control character, a double
 # quote, a backslash or DEL, whatever core.quotepath says. These bytes it escapes by a
 # letter, the others in three octal digits.
-_C_ESCAPES = {
-    0x07: b"a",
-    0x08: b"b",
-    0x09: b"t",
-    0x0A: b"n",
-    0x0B: b"v",
-    0x0C: b"f",
-    0x0D: b"r",
-    0x22: b'"',
-    0x5C: b"\\",
-}
-_C_ESCAPED_BYTES = {escape: bytes([byte]) for byte, escape in _C_ESCAPES.items()}
-_C_ESCAPE_RE = re.compile(rb'\\([abtnvfr"\\]|[0-3][0-7]{2})')
+_C_ESCAPES = {byte: letter.encode() for letter, byte in _tool_argv.C_LETTER_ESCAPES.items()}
 
 
 # Variables that point git at a repository other than the one in ``cwd``. A parent git
@@ -491,14 +481,16 @@ def _quoted(name: str) -> str:
 
 
 def _unquoted(name: str) -> str:
-    """The name a patch header spells as *name*: the inverse of ``_quoted``."""
+    """The name a patch header spells as *name*: the inverse of ``_quoted``.
+
+    A quoted spelling holding an escape git does not write stops the run as an
+    environment fault, rather than revert a file whose name was guessed."""
     if len(name) < 2 or not (name.startswith('"') and name.endswith('"')):
         return name
-
-    def unescaped(escape: re.Match[bytes]) -> bytes:
-        return _C_ESCAPED_BYTES.get(escape[1]) or bytes([int(escape[1], 8)])
-
-    return _decode(_C_ESCAPE_RE.sub(unescaped, _encode(name[1:-1])))
+    raw = _tool_argv.git_unquoted_bytes(name)
+    if raw is None:
+        raise EnvironmentError("could not read the quoted file name " + name)
+    return _decode(raw)
 
 
 def _post_image_path(lines: list[str]) -> Optional[str]:
@@ -1118,6 +1110,23 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
 
             failures, errors, total = read_outcome(report)
             failed = read_failed_ids(report)
+            flaky: list[str] = []
+            if failed:
+                # A test that passed the baseline and fails once with the bug back may only
+                # be flaky on this host. It is named only when it fails again on the same
+                # tree. shortcut: one confirming run, so a test flaky enough to fail twice
+                # in a row is still named, and a test that catches an intermittent bug
+                # must catch it in both runs; add runs if either shows up on a Proof line.
+                confirm_report = tmp / f"mutated-{idx}-again.json"
+                if run_pytest(worktree, tests, confirm_report) is None:
+                    raise ProveTimeout(f"confirming run exceeded {PYTEST_TIMEOUT_SECS}s")
+                # A test that errors here never reached its assertion, so its revert is
+                # judged inconclusive rather than uncaught.
+                errors += read_outcome(confirm_report)[1]
+                failed_again = set(read_failed_ids(confirm_report))
+                flaky = [t for t in failed if t not in failed_again]
+                failed = [t for t in failed if t in failed_again]
+                failures = len(failed)
             needs_no_proof = read_by_a_test.isdisjoint(reverted_paths) and all(
                 needs_no_python_test(p) for p in reverted_paths
             )
@@ -1137,6 +1146,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                     "errors": errors,
                     "tests_run": total,
                     "failed": failed,
+                    "flaky": flaky,
                 }
             )
 
@@ -1233,6 +1243,8 @@ def main() -> int:
     for row in result.get("results", []):
         if row["outcome"] != "caught":
             print(f"  {row['outcome']}: {row['hunk']}")
+        for test_id in row.get("flaky", []):
+            print(f"  not named, failed only one of two runs with the bug back: {test_id}")
     line = proof_line(result, commit)
     write_record(repo, result, line, commit, tree)
     if line:

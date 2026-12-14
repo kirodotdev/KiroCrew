@@ -300,8 +300,12 @@ class LLMProvider(ABC):
         """
 
     @abstractmethod
-    async def reject_tool(self, request_id: str | int) -> None:
-        """Reject a pending tool permission request."""
+    async def reject_tool(self, request_id: str | int, reason: str = "") -> None:
+        """Reject a pending tool permission request.
+
+        *reason* reaches the model with the rejection where the request takes one
+        (``AcpEvent.takes_rejection_reason``); a caller passes it only then.
+        """
 
     @abstractmethod
     def context_usage_pct(self) -> float:

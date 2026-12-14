@@ -82,8 +82,8 @@ def _resolve_chat_folder_ref(
     or ``"root"``). ``created_names`` comes back even with an error, so a partial
     mkdir -p is reported.
 
-    * **An id.** An id-shaped ref that does not exist fails even with
-      ``create_missing``: ids are minted server-side.
+    * **An id.** An existing id wins; an id-shaped ref matching no id and no folder's
+      exact path fails even with ``create_missing`` (ids are minted server-side).
     * **A full path.** A folder name may contain ``/``, so ``A/B`` can be one folder
       or ``B`` inside ``A``. Both readings are computed; if they disagree, or either
       is duplicated, the reference is refused.
@@ -115,12 +115,12 @@ def _resolve_chat_folder_ref(
         return "", [], None
     if any(str(f.get("id") or "") == ref for f in folders):
         return ref, [], None
-    if _CHAT_FOLDER_ID_RE.fullmatch(ref):
-        return "", [], f"folder not found: {redact(ref)}"
 
     # Reading 2: a folder whose own name (or ancestry) renders to exactly this path.
     paths = _chat_folder_paths(folders)
     exact = sorted(fid for fid, p in paths.items() if p.strip().lower() == ref.lower())
+    if not exact and _CHAT_FOLDER_ID_RE.fullmatch(ref):
+        return "", [], f"folder not found: {redact(ref)}"
     if len(exact) > 1:
         return (
             "",

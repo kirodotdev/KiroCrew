@@ -114,6 +114,8 @@ const NOTICE_FAMILIES = {
   agent_no_tools: { role: 'notice', card: 'notice', tone: 'info' },
   mcp_client_secret_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
   mcp_client_secret_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_client_credentials_secret_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
+  mcp_client_credentials_secret_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
   mcp_organization_sign_in_needed_single: { role: 'notice', card: 'notice', tone: 'warn' },
   mcp_organization_sign_in_needed_several: { role: 'notice', card: 'notice', tone: 'warn' },
   harness_mode_changed: { role: 'notice', card: 'notice', tone: 'info' },
@@ -226,6 +228,8 @@ const COPY_KEY = {
   agent_no_tools: 'pages.chat.gatewayNotice.agent_no_tools',
   mcp_client_secret_needed_single: 'pages.chat.gatewayNotice.mcp_client_secret_needed_single',
   mcp_client_secret_needed_several: 'pages.chat.gatewayNotice.mcp_client_secret_needed_several',
+  mcp_client_credentials_secret_needed_single: 'pages.chat.gatewayNotice.mcp_client_credentials_secret_needed_single',
+  mcp_client_credentials_secret_needed_several: 'pages.chat.gatewayNotice.mcp_client_credentials_secret_needed_several',
   mcp_organization_sign_in_needed_single: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_single',
   mcp_organization_sign_in_needed_several: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several',
   harness_mode_changed: 'pages.chat.gatewayNotice.harness_mode_changed',
@@ -779,6 +783,17 @@ function resumeTextOf({ token, args, hiccupResume }: Shape): string | undefined 
   return i18nT(RESUME_KEY[token as keyof typeof RESUME_KEY], copyVars(args))
 }
 
+/** `install_removed` when no restart can run from this gateway. */
+const INSTALL_REMOVED_QUIT_KEY = 'pages.chat.gatewayNotice.install_removed_quit'
+
+/** True when *m* is an `install_removed` start refusal whose gateway said a
+ *  restart from it can run (`notice_args.restart === 1`): only then does the
+ *  card offer its restart button. */
+export function installRemovedCanRestart(m: ChatMessage): boolean {
+  const shape = shapeOf(m)
+  return shape?.token === 'install_removed' && shape.args.restart === 1
+}
+
 function copyOf({ token, args }: Shape): string {
   const vars = composedCardVars(token, args, copyVars(args))
   if (token in COUNTED_KEY && vars.n !== undefined && vars.max !== undefined) {
@@ -794,6 +809,10 @@ function copyOf({ token, args }: Shape): string {
     if (Number.isFinite(n)) return i18nT(COPY_KEY[token], { ...vars, count: n })
   }
   if (token === 'kas_signed_out') return withKasRoute(args, i18nT(COPY_KEY[token], vars))
+  // No restart can run from this gateway (`restart: 0`): the one step left is
+  // to quit and open the app again. A row from before the flag has none and
+  // keeps the restart sentence.
+  if (token === 'install_removed' && args.restart === 0) return i18nT(INSTALL_REMOVED_QUIT_KEY, vars)
   if (token in MCP_AUTH_BLOCKED_IDP_KEY) return mcpAuthBlockedCopy(token as keyof typeof MCP_AUTH_BLOCKED_IDP_KEY, args)
   return i18nT(COPY_KEY[token], vars)
 }
@@ -803,6 +822,8 @@ function copyOf({ token, args }: Shape): string {
 const MCP_AUTH_BLOCKED_IDP_KEY = {
   mcp_client_secret_needed_single: null,
   mcp_client_secret_needed_several: null,
+  mcp_client_credentials_secret_needed_single: null,
+  mcp_client_credentials_secret_needed_several: null,
   mcp_organization_sign_in_needed_single: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_single_idp',
   mcp_organization_sign_in_needed_several: 'pages.chat.gatewayNotice.mcp_organization_sign_in_needed_several_idp',
 } as const satisfies Partial<Record<GatewayNoticeToken, string | null>>

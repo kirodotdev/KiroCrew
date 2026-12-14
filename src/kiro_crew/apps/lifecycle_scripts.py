@@ -137,7 +137,7 @@ async def run_lifecycle_script(
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             output = (stdout or b"").decode(errors="replace").strip()
             lines = output.split("\n")
-            output = "\n".join(lines[-20:])  # last 20 lines
+            output = "\n".join(lines[-20:])
         except asyncio.TimeoutError:
             try:
                 # killpg on POSIX, taskkill /T on Windows — via platform_compat.

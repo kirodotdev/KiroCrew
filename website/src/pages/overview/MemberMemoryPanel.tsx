@@ -16,7 +16,7 @@ import { MEMORY_QUERY_PREFIXES, MemoryStoreAvatar, MemoryStoreStats, memoryQuery
 import MemoryRetiredCard from './MemoryRetiredCard'
 import MemoryBackupsCard from './MemoryBackupsCard'
 import MemoryDocCard from './MemoryDocCard'
-import MemoryPageShell from './memoryPage/MemoryPageShell'
+import MemoryPageShell, { type MemoryPageTab } from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
 import { MemoryEmbeddedLine } from './memoryPage/MemoryEmbeddedLine'
 import { MemoryGraphPanel } from './memoryPage/MemoryGraphPanel'
@@ -145,12 +145,15 @@ function SeedMemory({ store, member, onClose, onCopied }: { store: string; membe
 /** The Global memory page on its Failures tab (the weekly bell note's link). */
 const GLOBAL_FAILURES_ROUTE = memoryRoute({ focus: 'failures' })
 
-export default function MemberMemoryPanel({ store, summary, onDirtyChange, focusLessonKey, focusFailures = false, focusGraph = false, switcher, switcherLine, notices }: {
+export default function MemberMemoryPanel({ store, summary, onDirtyChange, focusLessonKey, focusFailures = false, focusGraph = false, keptTab = null, onTabChange, switcher, switcherLine, notices }: {
   store: string; summary: MemoryStoreSummary; onDirtyChange?: (dirty: boolean) => void; focusLessonKey?: string
   /** `?focus=failures`: open on the Failures tab. */
   focusFailures?: boolean
   /** `?focus=graph`: open on the Graph tab. */
   focusGraph?: boolean
+  /** The tab the page kept from the last store, or null to open on the deep link's tab. */
+  keptTab?: MemoryPageTab | null
+  onTabChange?: (tab: MemoryPageTab) => void
   /** The header's store switcher and the store notices under it. */
   switcher?: ReactNode
   switcherLine?: ReactNode
@@ -198,7 +201,7 @@ export default function MemberMemoryPanel({ store, summary, onDirtyChange, focus
   return <div className="min-w-0 space-y-4">
     <MemoryPageShell id={store} label={storeName} botName={botName} switcher={switcher} switcherLine={switcherLine} embedded={<MemoryEmbeddedLine store={store} />}
       notices={notices}
-      initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories'} canCreate={false} canRecall={privateMemory || (legacyMemory && !summary.is_default)}
+      initialTab={keptTab ?? (focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories')} onTabChange={onTabChange} canCreate={false} canRecall={privateMemory || (legacyMemory && !summary.is_default)}
       onCopy={privateMemory ? () => setCopying(true) : undefined} copyDisabled={!summary.exists}
       memories={controls => <MemoryList jump={controls.jump} store={store} storeName={storeName} botName={botName} privateMemory={privateMemory} focusKey={focusLessonKey}
         selecting={controls.selecting} onSelectingChange={controls.setSelecting}

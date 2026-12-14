@@ -40,6 +40,7 @@ from kiro_crew.dashboard.chat_persistence import (
     session_was_deleted,
 )
 from kiro_crew.dashboard.chat_utils import (
+    TEXT_INJECTED_META_KEY,
     _sync_dashboard_slots,
     effective_session_key,
     slot_history_key,
@@ -62,6 +63,10 @@ from kiro_crew.dashboard.session_transfer_staging import (
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS, DashboardState
 from kiro_crew.dashboard.token_auth import effective_request_app
 from kiro_crew.history import mint_row_mid, monotonic_transcript_ts
+from kiro_crew.history_schema import (
+    IMPORTED_INJECTED_TURN_META_KEY,
+    PERSON_AUTHORITY_WITHHELD_META_KEY,
+)
 from kiro_crew.instances.constants import SESSION_BUNDLE_CONTEXT_KEYS
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.sel import sel
@@ -102,11 +107,23 @@ def _build_redacted_rows(messages: list[dict[str, Any]]) -> list[dict]:
     rows = _redact_history_rows(rows)
     now = datetime.now(timezone.utc)
     previous: str | None = None
-    for row in rows:
+    for message, row in zip(messages, rows, strict=True):
         if not row.get("ts"):
             row["ts"] = monotonic_transcript_ts(previous, now)
         previous = row["ts"]
         row["meta"] = {"mid": mint_row_mid()}
+        if message.get("injected"):
+            # A turn a cron, an app or the gateway opened had no person's authority
+            # over session directives on its first run, so a Regenerate here must not
+            # lend it theirs, and its text is not the person's, so a Regenerate sends
+            # it as injected text. These marks can only take something away. The
+            # last one lets a re-export send the row as injected, so the next import
+            # withholds it too. Its machine-written text is redacted like a non-user row.
+            row["content"], _ = redact_exfiltration_urls(row["content"])
+            row["content"], _ = redact_credentials(row["content"])
+            row["meta"][PERSON_AUTHORITY_WITHHELD_META_KEY] = True
+            row["meta"][TEXT_INJECTED_META_KEY] = True
+            row["meta"][IMPORTED_INJECTED_TURN_META_KEY] = True
     return rows
 
 
@@ -265,7 +282,14 @@ def _validate_bundle(body: Any) -> tuple[dict[str, Any], web.Response | None]:
                 f"message {i} content must be a string", "transfer_message_bad_content"
             )
         ts = m.get("ts", "")
-        messages.append({"role": role, "content": content, "ts": ts if isinstance(ts, str) else ""})
+        message: dict[str, Any] = {
+            "role": role,
+            "content": content,
+            "ts": ts if isinstance(ts, str) else "",
+        }
+        if role == "user" and m.get("injected"):
+            message["injected"] = True
+        messages.append(message)
 
     title = body.get("title", "")
     if not isinstance(title, str):

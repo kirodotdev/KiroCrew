@@ -785,6 +785,7 @@ class VectorMemoryStore:
     write_lesson = _lesson_write.write_lesson
     embed_lesson = _lesson_write.embed_lesson
     update_lesson_applies = _lesson_write.update_lesson_applies
+    update_lesson_trigger = _lesson_write.update_lesson_trigger
 
     # ── bound from vector_memory_runtime/bulk_ingest.py ──
     migrate_from_markdown = _bulk_ingest.migrate_from_markdown
@@ -822,6 +823,7 @@ class VectorMemoryStore:
     _require_facets = _inventory._require_facets
     list_by_facets = _inventory.list_by_facets
     count_by_facet = _inventory.count_by_facet
+    attach_export_facets = _inventory.attach_export_facets
     memory_stats = _inventory.memory_stats
 
     # ── bound from vector_memory_semantic_write.py ──
@@ -1021,6 +1023,7 @@ class VectorMemoryStore:
         q: str = "",
         after_key: str | None = None,
         exclude_lessons: bool = False,
+        consolidation_columns: bool = False,
     ) -> list[dict]:
         """Get active semantic memory entries."""
         return _semantic.get_all_semantic(
@@ -1030,6 +1033,7 @@ class VectorMemoryStore:
             q=q,
             after_key=after_key,
             exclude_lessons=exclude_lessons,
+            consolidation_columns=consolidation_columns,
         )
 
     def _stamp_facets(self, item_id: str, facets: "memory_schema.MemoryFacets | None") -> None:
@@ -1136,8 +1140,8 @@ class VectorMemoryStore:
             supersede_reason=supersede_reason,
         )
 
-    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str) -> None:
-        """Tombstone one episode as superseded, recording enough to undo it."""
+    def _retire_one_episodic(self, mem_id: str, text: str, superseded_by: str | None) -> None:
+        """Tombstone one episode as superseded, recording enough to undo it; the caller commits."""
         return _retirement.retire_one_episodic(self, mem_id, text, superseded_by)
 
     def _retire_stale_episodic(

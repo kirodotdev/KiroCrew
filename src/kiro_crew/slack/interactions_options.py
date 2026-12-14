@@ -18,7 +18,6 @@ Nothing here imports the facade. New OPTIONS work goes here.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import time
@@ -54,7 +53,11 @@ from kiro_crew.slack.handler import (
     shared_command_refused,
     shared_user_refused_for_session,
 )
-from kiro_crew.slack.interactions_context import _orch, register_view_handler
+from kiro_crew.slack.interactions_context import (
+    _orch,
+    _start_interaction_turn,
+    register_view_handler,
+)
 from kiro_crew.slack.outbound import (
     OptionsSeveralRequest,
     PostedOptions,
@@ -296,7 +299,9 @@ async def _route_action_to_session(
         "--- CONTEXT ENTRY END ---"
     )
 
-    t = asyncio.create_task(
+    # The thread's router task while it runs, so a message typed meanwhile is answered.
+    _start_interaction_turn(
+        _orch,
         handle_message(
             _orch.slack,
             _orch.sessions,  # type: ignore[arg-type]
@@ -320,10 +325,10 @@ async def _route_action_to_session(
             user_meta=user_meta,
             # The label is model-authored: it is the answer, never a command.
             interpret_commands=False,
-        )
+        ),
+        thread_ts or new_ts,
+        thread_ts,
     )
-    _orch._handler_tasks.add(t)
-    t.add_done_callback(_orch._handler_tasks.discard)
 
 
 def _is_home_tab_action_button(payload: dict, action: dict) -> bool:
@@ -402,6 +407,9 @@ async def _handle_home_tab_action(payload: dict, action: dict, user_id: str) -> 
 class ChannelAgentMismatchError(Exception):
     """The thread's channel is served by a different agent than the import's slot."""
 
+
+#: Only the newest messages of an imported thread are kept, so the slot stays small.
+_IMPORT_THREAD_MAX_MESSAGES = 50
 
 IMPORT_CODE_CHANNEL_NOTICE = (
     "This thread is a Slack code channel's own session, so it cannot be imported"
@@ -490,10 +498,9 @@ async def _import_thread_to_slot(slack: Any, ds: Any, channel: str, thread_ts: s
     ]
     if not msgs:
         return None
-    # Cap to last 50 messages to avoid bloating the slot
-    truncated = len(msgs) > 50
+    truncated = len(msgs) > _IMPORT_THREAD_MAX_MESSAGES
     if truncated:
-        msgs = msgs[-50:]
+        msgs = msgs[-_IMPORT_THREAD_MAX_MESSAGES:]
     check_anchor_handoff(thread_ts, "")
     # The thread fetch awaited: read the channel's agent again before any slot.
     if channel_agent_mismatch(channel, "", "") is not None:
@@ -875,7 +882,9 @@ async def _answer_options(
         "--- CONTEXT ENTRY END ---"
     )
 
-    t = asyncio.create_task(
+    # The thread's router task while it runs, so a message typed meanwhile is answered.
+    _start_interaction_turn(
+        _orch,
         handle_message(
             _orch.slack,
             _orch.sessions,  # type: ignore[arg-type]
@@ -900,10 +909,10 @@ async def _answer_options(
             user_meta=user_meta,
             # The choice is model-authored: it is the answer, never a command.
             interpret_commands=False,
-        )
+        ),
+        thread_ts,
+        thread_ts,
     )
-    _orch._handler_tasks.add(t)
-    t.add_done_callback(_orch._handler_tasks.discard)
     sel().log_tool_invocation(
         session_key=thread_ts,
         agent="kirocrew",

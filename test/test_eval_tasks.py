@@ -270,6 +270,29 @@ def test_case_caps_never_exceed_the_tier():
     )  # flake-ok: the tier cap compared as data
 
 
+def test_a_case_may_raise_its_caps_above_the_tier_only_when_it_says_so(tmp_path):
+    over = {"timeout_minutes": 999, "spend_cap": {"credits": 500, "usd": 50}}
+    with pytest.raises(tasks.CaseError, match="caps_override"):
+        tasks.load_case(_case_copy(tmp_path / "a", **over))
+    case = tasks.load_case(_case_copy(tmp_path / "b", caps_override=True, **over))
+    assert case.caps() == tasks.Caps(
+        timeout_s=999 * 60, credits=500, usd=50
+    )  # flake-ok: the cap compared as data
+    # The tier stays the default: a case under its tier's caps is cut to them as before.
+    assert tasks.find_cases(SUITE, "simple", [])[0].caps_override is False
+
+
+def test_caps_override_must_be_a_boolean(tmp_path):
+    with pytest.raises(tasks.CaseError, match="caps_override must be true or false"):
+        tasks.load_case(_case_copy(tmp_path, caps_override="yes"))
+
+
+def test_a_run_record_names_the_caps_that_applied(tmp_path, monkeypatch):
+    record, _root, _out = _run_claude(tmp_path, monkeypatch, "fix_slow")
+    assert set(record["caps"]) == {"timeout_s", "credits", "usd", "override"}
+    assert record["caps"]["override"] is False
+
+
 # ---------- preflight ----------
 def _pw(name, uid, home, shell="/bin/bash"):
     return SimpleNamespace(pw_name=name, pw_uid=uid, pw_dir=str(home), pw_shell=shell)
@@ -552,6 +575,9 @@ if mode == "leak":
     print(json.dumps({{"type": "assistant", "message": {{"content": [{{"type": "text", "text": {str(SUITE)!r}}}]}}}}))
 if mode == "hang":
     time.sleep(30)
+if mode == "kirolog":
+    os.makedirs(os.path.join(os.environ["KIRO_HOME"], "logs", "1"))
+    open(os.path.join(os.environ["KIRO_HOME"], "logs", "1", "kiro.log"), "w").write("call duration_ms=812 retries=1\\n")
 if mode == "link":
     os.symlink("/nonexistent/secret", os.path.join("..", "out", "dangling"))
 if mode.startswith("plant:"):
@@ -732,19 +758,133 @@ def test_a_crew_run_is_judged_before_its_gateway_stops(tmp_path, monkeypatch):
     assert env["HOME"].startswith(str(root)) and env["KIROCREW_HOME"].startswith(str(root))
 
 
+def _run_pinned_crew(tmp_path, monkeypatch, served, stderr="", pin="claude-opus-5.5"):
+    """One Crew run on a fake gateway whose turns name *served*; returns record and config.
+
+    The fake CLI writes one chat transcript into the run's data home with a footer per
+    model in *served* (``None``: a footer with no model), and prints *stderr*.
+    """
+    seen: dict[str, object] = {}
+
+    def start_gateway(dirs, env):
+        seen["config"] = json.loads((dirs.crew / "config.json").read_text())
+        return SimpleNamespace(pid=UNALLOCATABLE_PID), 4321
+
+    footers = [{"role": "assistant", "meta": {"turn_stats": {"model": m}}} for m in served]
+    script = tmp_path / "fake_crew.py"
+    script.write_text(
+        "import json, os, sys\n"
+        "sessions = os.path.join(os.environ['KIROCREW_HOME'], 'sessions')\n"
+        "os.makedirs(sessions, exist_ok=True)\n"
+        "path = os.path.join(sessions, 'dashboard_chat-1-1.jsonl')\n"
+        f"rows = {footers!r}\n"
+        "open(path, 'w').write(''.join(json.dumps(r) + '\\n' for r in rows))\n"
+        f"sys.stderr.write({stderr!r})\n"
+        "print(json.dumps({'status': 'done', 'asks': 0, 'credits': 1.0, 'transcript': path}))\n"
+    )
+
+    class FakeCrew(CrewChatArm):
+        effort = "xhigh"
+
+        def argv(self, seed, repo, caps, model, tools):
+            return [sys.executable, str(script)]
+
+    monkeypatch.setattr(tasks, "start_gateway", start_gateway)
+    monkeypatch.setattr(tasks, "stop_process", lambda proc: None)
+    root = tmp_path / "root"
+    root.mkdir()
+    source = {"PATH": os.environ["PATH"], "KIRO_API_KEY": "k"}
+    record = tasks.run_one(
+        tasks.load_case(S1), FakeCrew(), 1, root, tmp_path / "out", SUITE, pin, source
+    )
+    return record, seen["config"]
+
+
+def test_a_pinned_crew_run_sets_the_pin_and_effort_for_every_session(tmp_path, monkeypatch):
+    record, config = _run_pinned_crew(tmp_path, monkeypatch, ["claude-opus-5.5"])
+    assert config["agent"]["model"] == "claude-opus-5.5"
+    assert config["agent"]["reasoning_effort"] == "xhigh"
+    # Served the pin on every turn: scored on the task, not voided.
+    assert (record["verdict"], record["reason"]) == ("FAILED", "hidden_check")
+    assert (record["model"], record["effort"]) == ("claude-opus-5.5", "xhigh")
+    assert record["served_models"] == ["claude-opus-5.5"]
+
+
+@pytest.mark.parametrize(
+    "served",
+    [["auto"], [None], [], ["claude-opus-5.5", "claude-sonnet-5.5"]],
+    ids=["auto", "no-model-on-a-turn", "no-turn", "a-fallback"],
+)
+def test_a_crew_run_that_did_not_serve_its_pin_is_void(tmp_path, monkeypatch, served):
+    record, _ = _run_pinned_crew(tmp_path, monkeypatch, served)
+    assert record["verdict"] == "VOID"
+    assert record["reason"].startswith("harness:") and "claude-opus-5.5" in record["reason"]
+
+
+def test_a_crew_run_whose_config_was_not_in_effect_is_void(tmp_path, monkeypatch):
+    held = (
+        "01:34:29 WARNING kiro_crew.config.loader: config.json on disk is not the gateway's "
+        "own write, so the edit is held for review and NOT in effect\n"
+    )
+    record, _ = _run_pinned_crew(tmp_path, monkeypatch, ["claude-opus-5.5"], stderr=held)
+    assert record["verdict"] == "VOID"
+    assert record["reason"] == "harness: arm.stderr says a config file on disk was NOT in effect"
+
+
+def test_eval_run_pins_one_model_and_effort_on_every_arm_by_default(tmp_path, monkeypatch):
+    seen: dict[str, object] = {}
+
+    def run_batch(cases, arms, repeat, root, out, suite, models, env, **kw):
+        seen["models"] = models
+        seen["efforts"] = {a.name: a.effort for a in arms}
+        return []
+
+    monkeypatch.setattr(tasks, "preflight", lambda arms, env: [])
+    monkeypatch.setattr(tasks, "run_batch", run_batch)
+    base = ["run", "--suite", str(SUITE), "--harness", "crew-chat,crew-conductor,claude-code"]
+    base += ["--eval-home", str(tmp_path / "h"), "--out", str(tmp_path / "out")]
+    cli_commands_eval._run_eval_tasks(_parse(base))
+    assert seen["models"] == {
+        "crew-chat": "claude-opus-5.5",
+        "crew-conductor": "claude-opus-5.5",
+        "claude-code": "claude-opus-5-5",
+    }
+    assert set(seen["efforts"].values()) == {"xhigh"}
+    # The shared arms are never changed: each batch gets its own copies.
+    assert ARMS["claude-code"].effort == ""
+    more = ["--crew-model", "claude-sonnet-5.5", "--claude-model", "claude-sonnet-5-5"]
+    cli_commands_eval._run_eval_tasks(_parse([*base, *more, "--effort", "high"]))
+    assert seen["models"]["crew-chat"] == "claude-sonnet-5.5"
+    assert seen["models"]["claude-code"] == "claude-sonnet-5-5"
+    assert set(seen["efforts"].values()) == {"high"}
+
+
+def test_eval_run_refuses_auto_an_unknown_effort_and_the_shared_model_flag(tmp_path, monkeypatch):
+    monkeypatch.setattr(tasks, "run_batch", lambda *a, **kw: pytest.fail("ran"))
+    base = ["run", "--suite", str(SUITE), "--harness", "codex"]
+    base += ["--eval-home", str(tmp_path / "h"), "--out", str(tmp_path / "out")]
+    assert cli_commands_eval._run_eval_tasks(_parse([*base, "--effort", "huge"])) == 2
+    assert cli_commands_eval._run_eval_tasks(_parse([*base, "--crew-model", "auto"])) == 2
+    assert cli_commands_eval._run_eval_tasks(_parse([*base, "--claude-model", "Auto"])) == 2
+    args = _parse([*base, "--model", "claude-opus-5.5"])
+    assert cli_commands_eval._eval_run_flag_refusal(args) == (
+        "kirocrew eval run does not take --model"
+    )
+
+
 def test_a_batch_runs_each_case_its_tier_k_times_by_default(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(
         tasks, "run_one", lambda case, arm, i, *a: calls.append((case.id, arm.name, i)) or {}
     )
     cases = tasks.find_cases(SUITE, "all", TWO_CASES)
-    tasks.run_batch(cases, [ARMS["codex"]], None, tmp_path, tmp_path, SUITE, "", {})
+    tasks.run_batch(cases, [ARMS["codex"]], None, tmp_path, tmp_path, SUITE, {}, {})
     assert sorted(calls) == sorted(
         [("S1-image-name-cap", "codex", i) for i in range(1, 6)]
         + [("M1-ics-feed", "codex", i) for i in range(1, 4)]
     )
     calls.clear()
-    tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path, SUITE, "", {})
+    tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path, SUITE, {}, {})
     assert len(calls) == 2
 
 
@@ -1056,6 +1196,91 @@ def test_a_link_the_agent_left_at_the_log_destination_is_replaced_not_followed(t
     assert (dirs.out / "crew" / "sessions" / "security_policy.json").is_file()
 
 
+#: A credential the redactor removes, written as kiro-cli might log a request header.
+_LOGGED_SECRET = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privilege on Windows")
+def test_kept_run_logs_are_redacted_owner_only_text_and_never_follow_a_link(tmp_path):
+    dirs = tasks.RunDirs(tmp_path / "r")
+    (dirs.kiro / "logs" / "1").mkdir(parents=True)
+    (dirs.kiro / "logs" / "1" / "kiro.log").write_text(f"Authorization: Bearer {_LOGGED_SECRET}\n")
+    (dirs.kiro / "sessions" / "s1").mkdir(parents=True)
+    (dirs.kiro / "sessions" / "s1" / "messages.jsonl").write_text('{"acp_session_id": "s1"}\n')
+    (dirs.kiro / "sessions" / "s1" / "blob.bin").write_bytes(b"\xff\xfe\x00")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the run's")
+    (dirs.kiro / "sessions" / "s1" / "link.jsonl").symlink_to(outside)
+    os.link(outside, dirs.kiro / "sessions" / "s1" / "hard.jsonl")
+    (dirs.crew / "usage" / "tokens").mkdir(parents=True)
+    (dirs.crew / "usage" / "tokens" / "2026-12-11.jsonl").write_text('{"credits": 1.5}\n')
+    (dirs.crew / "gateway.log").write_text("turn_timing first_byte_ms=12\n")
+    run_dir = tmp_path / "results" / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run-logs").symlink_to(tmp_path / "victim")  # the agent's planted link
+
+    kept = tasks._keep_run_logs(dirs, run_dir)
+
+    logs = run_dir / "run-logs"
+    assert not logs.is_symlink() and not (tmp_path / "victim").exists()
+    assert kept == {
+        "files": 4,
+        "skipped": [
+            "kiro/sessions/s1/blob.bin",
+            "kiro/sessions/s1/hard.jsonl",
+            "kiro/sessions/s1/link.jsonl",
+        ],
+    }
+    log = (logs / "kiro" / "logs" / "1" / "kiro.log").read_text()
+    assert _LOGGED_SECRET not in log and "[REDACTED" in log
+    assert (logs / "kiro/sessions/s1/messages.jsonl").read_text() == '{"acp_session_id": "s1"}\n'
+    assert (logs / "crew/usage/tokens/2026-12-11.jsonl").read_text() == '{"credits": 1.5}\n'
+    assert (logs / "crew" / "gateway.log").read_text() == "turn_timing first_byte_ms=12\n"
+    for path in [logs, *logs.rglob("*")]:
+        assert path.stat().st_mode & 0o077 == 0, path
+    assert not list(run_dir.glob(".run-logs.*"))  # the staging dir was renamed into place
+
+
+def test_a_run_keeps_its_kiro_cli_logs_only_with_the_flag(tmp_path, monkeypatch):
+    """Off by default: the run directory goes with its logs; with the flag they stay."""
+    _fake_claude(tmp_path / "bin", "kirolog", tmp_path)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(tasks.Case, "caps", lambda self: tasks.Caps(default_timeout() / 2, 30, 3))
+    case = tasks.load_case(S1)
+    root, out = tmp_path / "evalroot", tmp_path / "results"
+    root.mkdir()
+    plain = tasks.run_one(case, ARMS["claude-code"], 1, root, out, SUITE, "", dict(os.environ))
+    assert "kept_logs" not in plain
+    assert not (out / "runs" / plain["run_id"] / "run-logs").exists()
+    kept = tasks.run_one(
+        case, ARMS["claude-code"], 2, root, out, SUITE, "", dict(os.environ), keep_logs=True
+    )
+    assert kept["kept_logs"] == {"files": 1, "skipped": []}
+    log = out / "runs" / kept["run_id"] / "run-logs" / "kiro" / "logs" / "1" / "kiro.log"
+    assert log.read_text() == "call duration_ms=812 retries=1\n"
+    assert list(root.iterdir()) == []  # the run directory is still deleted
+
+
+def test_keep_run_logs_needs_eval_run_and_reaches_the_batch(tmp_path, monkeypatch, capsys):
+    args = _parse(["--keep-run-logs"])
+    assert (
+        cli_commands_eval._eval_run_flag_refusal(args) == "--keep-run-logs needs kirocrew eval run"
+    )
+    seen = {}
+
+    def run_batch(*a, keep_logs=False):
+        seen["keep_logs"] = keep_logs
+        return []
+
+    monkeypatch.setattr(tasks, "preflight", lambda arms, env: [])
+    monkeypatch.setattr(tasks, "run_batch", run_batch)
+    argv = ["run", "--suite", str(SUITE), "--harness", "codex", "--keep-run-logs"]
+    argv += ["--eval-home", str(tmp_path / "h"), "--out", str(tmp_path / "out")]
+    cli_commands_eval._run_eval_tasks(_parse(argv))
+    assert seen == {"keep_logs": True}
+    assert tasks.KEEP_RUN_LOGS_LINE in capsys.readouterr().err
+
+
 def test_a_submission_that_raises_its_own_limit_still_fails_the_check(tmp_path):
     case = tasks.load_case(S1)
     repo, origin = tmp_path / "repo", tmp_path / "origin.git"
@@ -1171,7 +1396,7 @@ def test_a_run_that_changes_the_suite_is_void_and_stops_the_batch(tmp_path, monk
         return {"run_id": f"r{len(calls)}", "verdict": "PASSED", "reason": ""}
 
     monkeypatch.setattr(tasks, "run_one", run_one)
-    records = tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path / "out", suite, "", {})
+    records = tasks.run_batch(cases, [ARMS["codex"]], 1, tmp_path, tmp_path / "out", suite, {}, {})
     assert len(calls) == 1
     assert (records[0]["verdict"], records[0]["reason"]) == (
         "VOID",

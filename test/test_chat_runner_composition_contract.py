@@ -478,6 +478,7 @@ def test_run_chat_keeps_its_entry_signature() -> None:
         "_synthetic_payload",
         "_text_injected",
         "_typed_beside_mention",
+        "_carried_user_segment",
         "_replay",
         "_synthetic_recovery_turn",
         "_replays_completion",
@@ -1378,14 +1379,17 @@ _GUARDED_CONSTRUCT_HOMES: dict[str, tuple[str, ...]] = {
     r"slot\._infra_retries = 0": (
         "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/stop_recovery.py",
+        "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
     ),
     r"slot\._transient_5xx_retries = 0": (
         "dashboard/chat_turn/acp_recovery.py",
         "dashboard/chat_turn/stop_recovery.py",
+        "dashboard/chat_turn/turn_entry.py",
         "dashboard/chat_turn/turn_failures.py",
     ),
     r"\bmemory_store=": (
+        "dashboard/chat_turn/pre_tool_gate.py",
         "dashboard/chat_turn/prompt_assembly.py",
         "dashboard/chat_turn/turn_admission.py",
     ),

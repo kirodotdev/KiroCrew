@@ -9,8 +9,7 @@ patch of the member on the class or on an instance reaches every caller. A name
 tests patch on :mod:`kiro_crew.cron`, or one that module defines, is read through
 it on each call (``seams``).
 
-Instance fields written: ``_fired_schedules``, ``_history``, ``_interrupt_alerts``,
-``_timeout_alerts``.
+Instance fields written: ``_history``, ``_interrupt_alerts``, ``_timeout_alerts``.
 
 Instance fields read: ``_dir``, ``_interrupt_alert``, ``_load_failed``, ``_on_job``,
 ``_push_refresh``, ``_run_ending_alert``, ``_running``, ``_runs``, ``_timeout_alert``.
@@ -31,6 +30,7 @@ from kiro_crew.cron_service.execution import (
     auto_pause_failed_one_shot,
     close_run,
     interruption_note,
+    one_shot_consume_owed,
     run_parks_one_shot,
 )
 from kiro_crew.cron_service.model import CronJob
@@ -309,6 +309,15 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # it: the listed job is either claimed or carries the run (_hold_run_record).
         if terminal is not None:
             self._hold_run_record(job, terminal)
+            # A consumed delete_after_run at-job stays enabled on disk until the
+            # merge below deletes it, and that merge first waits for the store
+            # lock: a wake that locks first would find the job due and run it
+            # again. So its removal is queued before the release, under the
+            # merge's own rule; a merge that deletes the row first leaves the
+            # drain an absent id, which it drops. A FAILED run is parked
+            # instead, by the auto-pause in the held run record.
+            if one_shot_consume_owed(terminal, self.get_job(terminal.id)):
+                self.defer_removal(terminal.id, terminal.schedule)
         self._runs.release(job.id, claim)
         try:
             if self._push_refresh:
@@ -349,18 +358,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                 await asyncio.to_thread(self._merge_job_result, terminal)
             except (CronStoreBusy, CronStoreMigrationError) as exc:
                 # Nothing merged (a busy store, or an old-location store that cannot
-                # move yet), so a delete_after_run at-job is still enabled
-                # and would be due on the next tick: defer its removal (same
-                # rule as _merge_job_result). A FAILED run is parked instead,
-                # by the auto-pause in the held run record.
+                # move yet): an owed one-shot removal was deferred before the release.
                 logger.warning("Result merge for job '%s' skipped: %s", job.name, exc)
-                if (
-                    terminal.delete_after_run
-                    and terminal.last_status != "error"
-                    and not (terminal.fire_time_denied or terminal.run_never_started)
-                ):
-                    self._fired_schedules[terminal.id] = terminal.schedule
-                    self.defer_removal(terminal.id)
             except Exception:
                 logger.exception("Failed to merge result for job '%s'", job.name)
             # A quiet run that ended as it should leaves no row, and so does a
@@ -385,6 +384,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     # marker it left must not be filed again (``_file_cut_run``).
                     run_id=claim.marker_run,
                     job_id=job.id,
+                    job_name=job.name,
                     trigger=trigger,
                     started_at=started_at,
                     finished_at=finished_at,

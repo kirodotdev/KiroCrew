@@ -589,6 +589,9 @@ REQUEST_SCOPES: dict[str, tuple[str, str]] = {
         "consented_browser_images",
         "screenshots of the agent's browser tab",
     ),
+    # A browser request that carries site notes kept from earlier runs
+    # (``browser_harness.judge``): retained text, so the recalled-memory consent.
+    _consent.STATE_KEY_MEMORY_TEXT: ("consented_memory_text", "the text of recalled memories"),
 }
 
 

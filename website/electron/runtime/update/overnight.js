@@ -12,7 +12,11 @@
  *      stops everything, and the same value is the lane's auto-download
  *      preference, so one switch governs both;
  *   2. asks the lane for the staged build (`pendingVersion()`), and runs one
- *      discovery check when there is none yet;
+ *      discovery check when there is none yet; while there is still none, it
+ *      looks again every 15 minutes until the window ends with a local check
+ *      (`check({ installedOnly: true })`: what an install manager such as
+ *      Builder Toolbox installed after the first look, no network), so an
+ *      update installed at 01:46 still comes in that night;
  *   3. at its scheduled time, busy chats or not (owner ruling 2026-12-08), arms
  *      the stage and restarts through the lane's own Restart now path
  *      (`install()` then `relaunch()`). That path stops the gateway gracefully
@@ -25,10 +29,11 @@
  *
  * Guards: at most one restart per night (a record in the app's store); the
  * staged build must differ from the running one; a build that did not come in
- * (the app started again on the version it left) is never tried again without a
- * person; an install that cannot update silently (a .deb or .rpm asks for a
- * password, the Windows installer shows its own window) is never started
- * unattended, and installs on the person's quit; only the gateway this app runs is read, so a remote crew's switch
+ * (the app started again on the version it left) is tried again the next night
+ * (decision 2026-12-13: the night waits for nothing and skips nothing it can do);
+ * a .deb or .rpm install, which asks for a password, is never started
+ * unattended and installs on the person's quit (the Windows installer runs
+ * overnight, showing its own progress window: see installsUnattended); only the gateway this app runs is read, so a remote crew's switch
  * never drives this app.
  *
  * Time zone: the gateway's `overnight_update_tz` when it names a zone this
@@ -51,6 +56,8 @@ const JITTER_MAX_MINUTES = 20;
 const CHUNK_MS = 15 * 60 * 1000;
 const FIRST_TICK_MS = 60 * 1000;
 const PENDING_POLL_MS = 60 * 1000;
+// A night with nothing staged looks again this often (a local check only).
+const RECHECK_MS = 15 * 60 * 1000;
 
 /** Whether the overnight update (and the lane's auto-download) is on. Absent = ON. */
 function overnightPreference(store) {
@@ -175,15 +182,15 @@ function createPreferenceGate({
 
 /**
  * Settle the record of last night's restart at app start: an app that came back
- * on the version it left did not bring the target in, so that target is never
- * tried again without a person.
+ * on the version it left did not bring the target in, so that target is marked
+ * (the About page reads it); the next night tries it again.
  */
 function settleLastNight({ store, currentVersion, log = console }) {
   const rec = store.get(RECORD_KEY, null);
   if (!rec || typeof rec !== "object" || rec.settled || !rec.to) return;
   if (currentVersion === rec.from && rec.to !== rec.from) {
     store.set(FAILED_KEY, rec.to);
-    log.error(`[update] the overnight restart did not bring ${rec.to} in (still ${currentVersion}); it is not tried again overnight`);
+    log.error(`[update] the overnight restart did not bring ${rec.to} in (still ${currentVersion}); the next night tries it again`);
   }
   store.set(RECORD_KEY, { ...rec, settled: true });
 }
@@ -225,7 +232,7 @@ function createOvernightUpdate({
   function nightState(night) {
     if (!tonight || tonight.night !== night) {
       const jitter = Math.min(JITTER_MAX_MINUTES, Math.max(0, Math.floor(random() * (JITTER_MAX_MINUTES + 1))));
-      tonight = { night, jitter, done: false, checked: false };
+      tonight = { night, jitter, done: false, checkedAt: null };
     }
     return tonight;
   }
@@ -253,16 +260,21 @@ function createOvernightUpdate({
     const version = lane.pendingVersion();
     const running = currentVersion();
     if (!version) {
-      if (!state.checked) {
-        state.checked = true;
-        try { lane.check(); } catch (err) { log.error("[update] overnight check threw", err); }
+      // The first look is the lane's full check; every later one only reads
+      // what is installed, so the looks add no network call.
+      if (state.checkedAt === null || at - state.checkedAt >= RECHECK_MS) {
+        const first = state.checkedAt === null;
+        state.checkedAt = at;
+        try {
+          if (first) lane.check();
+          else lane.check({ installedOnly: true });
+        } catch (err) { log.error("[update] overnight check threw", err); }
       }
       return PENDING_POLL_MS;
     }
     if (version === running) return endNight(state, `the staged build is the running version ${running}`);
-    let failed = "";
-    try { failed = store.get(FAILED_KEY, "") || ""; } catch { failed = ""; }
-    if (failed === version) return endNight(state, `${version} did not come in after an earlier overnight restart`);
+    // A version an earlier night's restart did not bring in is tried again: the
+    // night waits for nothing and skips nothing (decision 2026-12-13).
     let own = false;
     try { own = (await gateway.isOwn()) === true; } catch { own = false; }
     if (!own) return endNight(state, "this app does not run the gateway it shows");
@@ -329,6 +341,7 @@ function installsUnattended(platform, linuxInstallKind) {
 }
 
 module.exports = {
+  RECHECK_MS,
   createOvernightUpdate,
   installsUnattended,
   overnightPreference,

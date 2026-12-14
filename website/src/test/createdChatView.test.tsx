@@ -283,6 +283,19 @@ describe('agent-switch notice expiry', () => {
     expect(store.getState().chat.agentSwitchNotice).toEqual(started)
   })
 
+  it('leaves a notice that offers Undo to the banner\'s own clock, but expires it in a popout', () => {
+    vi.useFakeTimers()
+    const undoClose = { key: 'gone', historyKey: 'dashboard:gone', title: 'Gone' }
+    const store = harness()
+    act(() => { store.dispatch(setAgentSwitchNotice({ message: 'Session closed.', undoClose })) })
+    act(() => { vi.advanceTimersByTime(60000) })
+    expect(store.getState().chat.agentSwitchNotice?.undoClose).toEqual(undoClose)
+    const popout = harness(true)
+    act(() => { popout.dispatch(setAgentSwitchNotice({ message: 'Session closed.', undoClose })) })
+    act(() => { vi.advanceTimersByTime(6000) })
+    expect(popout.getState().chat.agentSwitchNotice).toBeNull()
+  })
+
   it('expires that notice after 6 s in a popout, which shows no offer to open it', () => {
     vi.useFakeTimers()
     const store = harness(true)

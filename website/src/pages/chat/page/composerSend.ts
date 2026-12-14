@@ -22,7 +22,7 @@ import { holdForStop, mintSendId, sendTurn } from '../../../chat-core/transport/
 import { prependQuote, readMessageQuote, type MessageQuote } from '../../../chat-core/composer/messageQuote'
 import { isEmptyTurn, buildOutgoingTurn } from '../../../chat-core/composer/outgoingTurn'
 import { storeSentPastes } from '../../../chat-core/composer/composerPastes'
-import { clearDictated, markDictated, takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
+import { clearDictated, markDictated, noteDictatedSend, takeDictated, wantsDictationNote } from '../../../chat-core/composer/dictationProvenance'
 import { addNotification } from '../../../store/notificationsSlice'
 import { isInterceptedSlashCommand, interceptSlashCommand } from '../ChatInput'
 import { loadChatConfig } from '../ChatSettings'
@@ -549,6 +549,7 @@ export function useComposerSend({
       : buildOutgoingTurn({ text: raw, files: sentFiles, pastes: activePastes, sessionRefs: sentSessionRefs, knowledge: knowledgeBlock, quote: sentQuote, project: currentProjectRef.current || '', dictationNote }, 'send')
     if (!isolated) knowledgeFetchRef.current.clearPending()
     const sendId = mintSendId()
+    if (wasDictated) noteDictatedSend(sendId)
     storeSentPastes(turn.storedPaste, sendId)
 
     if (!isolated) setPrefillHint(false)
@@ -665,7 +666,7 @@ export function useComposerSend({
         // A project picked on the fresh composer is applied right after the
         // create below, so the server must not make a session folder for it.
         // An isolated send is an app's chat launch, and a forceNew send with
-        // optionText is a page's auto-send launch (Projects, Dev Fleet, Prompts
+        // optionText is a page's auto-send launch (Dev Fleet, Prompts
         // via ?autoSend=1&newSession=1). Neither is the person's own first
         // message, so neither asks for their default sidebar folder.
         const launched = isolated || (forceNew && optionText !== undefined)
@@ -683,8 +684,8 @@ export function useComposerSend({
         // Recover the payload WITHOUT clobbering anything newer. Two traps make a
         // plain assignment lossy here:
         //  - The composer is only cleared above when `!optionText`, and the
-        //    reachable forceNew path IS the optionText path (Projects / Dev Fleet /
-        //    Prompts navigate to ?autoSend=1&newSession=1), so the composer still
+        //    reachable forceNew path IS the optionText path (Dev Fleet / Prompts
+        //    navigate to ?autoSend=1&newSession=1), so the composer still
         //    holds the user's own draft — overwriting it would destroy exactly the
         //    kind of text this guard exists to protect.
         //  - The create is awaited, so meanwhile the user may have typed, attached

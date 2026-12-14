@@ -18,7 +18,7 @@ from .pinned import _NOFOLLOW_READ_FLAGS
 
 
 def _refuse_unc_out(out_dir: Path) -> None:
-    """Refuse a UNC-shaped ``--out`` before any path derived from it is touched.
+    """Refuse a UNC-shaped or unencodable ``--out`` before any path derived from it is touched.
 
     A screen that must ``lstat`` its subject to judge it cannot be the outermost one on
     Windows, because the touch IS the probe: ``lstat`` on a ``\\\\host\\share`` path reaches
@@ -29,7 +29,23 @@ def _refuse_unc_out(out_dir: Path) -> None:
     (``out_dir``, its parent, the staging tree, the marker, the report) is derived from it, so
     the first ``_is_redirecting_entry`` or ``_refuse_unusable_parent`` below would otherwise be
     the probe. Guarded here rather than only at the CLI so the API surface is covered too.
+
+    The same string read refuses a name that holds an undecodable byte, which Python carries as
+    a lone surrogate. The build report carries the path and is written as UTF-8, so such a path
+    would end in a ``UnicodeEncodeError`` at that write, with the folders ``mkdir`` created on
+    the way left behind. This is the refusal ``pinned.py`` gives an entry name under a source
+    tree, applied to ``--out``, and it reaches nothing on disk.
     """
+    raw = os.fspath(out_dir)
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError:
+        # ``!r`` escapes the undecodable byte and any control character, so the path
+        # cannot add a line or a terminal sequence to the refusal.
+        raise ExportRefused(
+            f"--out {raw!r} is not valid UTF-8, so the plan and the report cannot record it. "
+            f"Point --out at a path whose name is valid UTF-8."
+        ) from None
     if os.name != "nt":
         return
     try:

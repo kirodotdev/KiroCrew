@@ -35,6 +35,7 @@ from kiro_crew.config.memory_sections import (
 )
 from kiro_crew.embeddings import PRIORITY_INTERACTIVE
 from kiro_crew.lesson_validation import (
+    _NON_WORD_TO_SPACE,
     LESSON_APPLIES_ON_TOPIC,
     LESSON_APPLIES_UNSTATED,
     LESSON_APPLIES_VALUES,
@@ -463,6 +464,9 @@ def resolve_exact_rule(
             stored_scope = _lesson_scope(decoded)
             if stored_scope:
                 enriched["repo_scope"] = stored_scope
+            # A trigger changes only through ``update_lesson_trigger``.
+            if "trigger" in decoded:
+                enriched["trigger"] = decoded["trigger"]
             # Tier is write-once too, so enrichment never demotes a standing rule
             # to a past finding. Re-tiering is its own call
             # (``update_lesson_applies``); re-scoping and recategorizing are a
@@ -529,7 +533,13 @@ def tier_permissions(existing: dict, applies: str | None) -> tuple[bool, bool]:
 
 
 def lesson_keywords(text: str) -> set[str]:
-    """Extract significant words from a lesson rule, ignoring stop words."""
+    """Extract significant words from a lesson rule, ignoring stop words.
+
+    A word is a run of letters, digits, underscores and combining marks, so a word whose
+    vowel signs or virama are combining marks (Devanagari, Tamil) is one keyword, and the
+    "longer than 2" rule counts its code points, marks included. Text with no combining
+    mark splits exactly as ``\\W+`` splits it.
+    """
     stop = {
         "always",
         "never",
@@ -562,7 +572,12 @@ def lesson_keywords(text: str) -> set[str]:
         "no",
         "yes",
     }
-    return {w for w in re.split(r"\W+", text) if len(w) > 2 and w not in stop}
+    if text.isascii():
+        words = re.split(r"\W+", text)
+    else:
+        # The shared table spaces an underscore, which ``\w`` keeps inside a word.
+        words = "_".join(part.translate(_NON_WORD_TO_SPACE) for part in text.split("_")).split()
+    return {w for w in words if len(w) > 2 and w not in stop}
 
 
 def _lesson_words(text: str) -> set[str]:
@@ -709,6 +724,28 @@ def has_any_lesson(store: VectorMemoryStore) -> bool:
     return False
 
 
+#: The ``semantic_memory`` view's columns, read from the relation under it.
+_LESSON_COLUMNS = (
+    "key, value_json, confidence, source, created_at, updated_at, is_deleted, embedding"
+)
+
+
+def _lesson_rows_sql(store: VectorMemoryStore, columns: str) -> str:
+    """A read of the live ``lesson.*`` rows a recall makes, through the key index.
+
+    ``key LIKE 'lesson.%'`` alone is read through the kind or ``is_deleted`` index,
+    which visits every fact. The same rows start with ``l`` or ``L`` (``LIKE`` folds
+    ASCII case), so the two key ranges let SQLite read only those keys and the
+    ``LIKE`` keeps the match exactly as it was. ``+`` keeps ``is_deleted`` and the
+    crew lineage's kind guard (empty on v1) off an index, or SQLite would still pick it.
+    """
+    return (
+        f"SELECT {columns} FROM {store._sem_rel} "
+        f"WHERE +is_deleted = 0{store._sem_guard.replace(' kind ', ' +kind ')} "
+        "AND (key >= 'L' AND key < 'M' OR key >= 'l' AND key < 'm') AND key LIKE 'lesson.%'"
+    )
+
+
 def get_lessons(store: VectorMemoryStore, limit: int | None = None, offset: int = 0) -> list[dict]:
     """Return lesson.* entries ordered by most recently updated.
 
@@ -724,11 +761,7 @@ def get_lessons(store: VectorMemoryStore, limit: int | None = None, offset: int 
     lineages (``rowid`` is not readable through the crew view); its md5 order gives
     the same order on every read, not recency.
     """
-    sql = (
-        "SELECT * FROM semantic_memory "
-        "WHERE is_deleted = 0 AND key LIKE 'lesson.%' "
-        "ORDER BY updated_at DESC, key"
-    )
+    sql = _lesson_rows_sql(store, _LESSON_COLUMNS) + " ORDER BY updated_at DESC, key"
     # On the same concurrent context-injection path as get_semantic_context
     # (get_lessons_context runs on executor threads while lesson writes are
     # offloaded to workers), so the fetch must be serialized on the shared
@@ -777,10 +810,7 @@ def count_session_lessons(store: VectorMemoryStore, project_dir: str | Path | No
     blobs ``get_lessons()`` carries.
     """
     with store._db_lock:
-        rows = store._fetch_all_locked(
-            "SELECT key, value_json FROM semantic_memory "
-            "WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
-        )
+        rows = store._fetch_all_locked(_lesson_rows_sql(store, "key, value_json"))
         lesson_rows = store._eligible_rows(rows, "directive")
     return len(_renderable_entries(lesson_rows, project_dir))
 
@@ -791,19 +821,25 @@ def has_any_decodable_lesson(store: VectorMemoryStore) -> bool:
     The tier-authority test for the lessons list (``GET /api/lessons``), looser than
     ``has_any_lesson()`` on purpose: the list shows every row that decodes, marked
     withheld when needed, so it stays deletable. Only undecodable rows are dropped,
-    so a store holding only those leaves the JSONL tier as the authority. Selects
-    only ``value_json`` and stops at the first row that decodes.
+    so a store holding only those leaves the JSONL tier as the authority. Reads
+    every active lesson row's ``value_json`` and decodes until one succeeds. The
+    status paths poll it beside ``count_lessons``, so the answer is kept until a
+    write moves the store's change token (:mod:`count_cache`).
     """
-    rows = store._fetch_all_locked(
-        "SELECT value_json FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
-    )
-    for row in rows:
-        try:
-            json.loads(row["value_json"])
-        except (ValueError, TypeError):
-            continue
-        return True
-    return False
+
+    def check() -> bool:
+        rows = store._fetch_all_locked(
+            "SELECT value_json FROM semantic_memory WHERE is_deleted = 0 AND key LIKE 'lesson.%'"
+        )
+        for row in rows:
+            try:
+                json.loads(row["value_json"])
+            except (ValueError, TypeError):
+                continue
+            return True
+        return False
+
+    return _count_cache.cached_count(store, "decodable_lessons", check)
 
 
 def delete_lesson(

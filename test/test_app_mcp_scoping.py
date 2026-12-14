@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app_bridges_helpers import app_server
 
 
 @pytest.fixture()
@@ -340,7 +341,7 @@ class TestRebuildSurvival:
             raising=False,
         )
 
-        assert agent._collect_app_mcp_servers() == {"mochi:pet": {"command": "mochi-mcp"}}
+        assert agent._collect_app_mcp_servers() == {"mochi:pet": app_server("mochi", "mochi-mcp")}
 
     def test_disabled_app_contributes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A disabled app's tools must not reach any session."""
@@ -373,7 +374,7 @@ class TestRebuildSurvival:
             "kiro_crew.apps.manager.get_app_manifest", _manifest_or_boom, raising=False
         )
 
-        assert agent._collect_app_mcp_servers() == {"good:srv": {"command": "ok"}}
+        assert agent._collect_app_mcp_servers() == {"good:srv": app_server("good", "ok")}
 
     def test_self_managed_http_url_is_preserved(
         self, monkeypatch: pytest.MonkeyPatch

@@ -123,6 +123,7 @@ from kiro_crew.context import (
 from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import chat_turn as _chat_turn
 from kiro_crew.dashboard import deferred_steer as _deferred_steer
+from kiro_crew.dashboard import full_chat_waits  # noqa: F401 -- read by elicitation_prompt
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
@@ -173,8 +174,10 @@ from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
 from kiro_crew.dashboard.chat_turn.decisions_hooks import _JEV_ROUTE_AUTO_MODELS
 from kiro_crew.dashboard.chat_turn.deny_chokepoints import _steer_policy_notice
 from kiro_crew.dashboard.chat_turn.eager_spawn import (
+    prewarms_beyond,
     schedule_eager_spawn,
     stop_eager_spawns,
+    trim_prefetches_for_pressure,
 )
 from kiro_crew.dashboard.chat_turn.elicitation_prompt import (  # noqa: F401
     ELICITATION_AUDIT_TOOL,
@@ -242,6 +245,7 @@ from kiro_crew.dashboard.chat_turn.recipient import (  # noqa: F401
     _recipient_principal,
     _resolve_channel_target,
     _resolve_mirror_target,
+    _session_principal,
 )
 from kiro_crew.dashboard.chat_turn.recovery import (  # noqa: F401
     _answer_text_only,
@@ -407,7 +411,7 @@ from kiro_crew.dashboard.handlers.usage import (
 from kiro_crew.dashboard.live_thinking import clear_live_thinking
 from kiro_crew.dashboard.mate_thread_wakes import note_turn_end as _note_mate_wakes
 from kiro_crew.dashboard.poisoned_escalation import POISONED_SESSION_CYCLES  # noqa: F401
-from kiro_crew.dashboard.prompt_handoff import prompt_handed_off
+from kiro_crew.dashboard.prompt_handoff import prompt_answered, prompt_handed_off
 from kiro_crew.dashboard.recovery_replays import SESSION_NOT_FOUND_CANCELLED_TEXT  # noqa: F401
 from kiro_crew.dashboard.recovery_replays import ReplayFamily
 
@@ -863,6 +867,7 @@ def _hands_off_queue_on_exit(
             closing = True
             raise
         except Exception:
+            turn_exit.failed = True
             if turn_exit.outcome is None and not turn_exit.handed_off:
                 _note_failed_before_the_try(slot, turn_exit)
                 # A local command's handler failing is that entry's own failure;
@@ -952,6 +957,10 @@ async def _run_chat(
     # The words typed beside an @mention whose prompt body is context: the only
     # text of the turn that goes out as the person's (``_ChatTurn._mention_typed_words``).
     _typed_beside_mention: str | None = None,
+    # The one user segment of the API request this turn retries, which its skill
+    # expansion reads (``_ChatTurn._carried_user_segment``). The queue drain and
+    # Regenerate set it.
+    _carried_user_segment: str | None = None,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1070,7 +1079,8 @@ async def _run_chat(
     # the mirror does not quote it there again. Stamped by ``api_chat`` and carried
     # through the queue by the entry's ``promptOnChannel`` meta.
     _prompt_on_channel: bool = False,
-    # A Bot's Heartbeat wake (``mate_welcome.dispatch_hidden_turn``): a linked thread
+    # A Bot's Heartbeat wake (``mate_welcome.dispatch_hidden_turn``), or a Slack thread
+    # reply that names the bot nowhere (``route_linked_thread``): a linked thread
     # or channel gets only the final reply -- no "Thinking…" placeholder, no task
     # stream, and no outcome line for a quiet end.
     _mirror_reply_only: bool = False,
@@ -1116,6 +1126,7 @@ async def _run_chat(
         _synthetic_payload=_synthetic_payload,
         _text_injected=_text_injected or _app_wrote,
         _typed_beside_mention=_typed_beside_mention,
+        _carried_user_segment=_carried_user_segment,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
@@ -1306,6 +1317,7 @@ async def _run_chat(
             if _timed:
                 turn_timing.mark("first_event")
             turn._first_event.mark("event")
+            prompt_answered(slot)
             _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so
             # each event is the chance to show it while the turn runs.
@@ -1672,6 +1684,7 @@ async def _run_chat(
         # that landed inside the shutdown grace keeps its clear. Before the queue
         # drain below, so the successor's own marker is never overtaken by this
         # omission. Guarded so a failing save cannot skip the tail.
+        turn_exit.landed = turn._turn_landed
         if not (_gateway_shutdown_requested(state) and not turn._turn_landed):
             try:
                 await _clear_local_turn_marker(state, slot, _local_turn_marker_generation)

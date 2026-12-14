@@ -174,7 +174,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_resolve_refusal_fallback_target",
             "function",
-            "(refusal: \"'RefusalInfo | None'\") -> 'str'",
+            "(refusal: \"'RefusalInfo | None'\", client: 'Any') -> 'str'",
         ),
         ("_restore_refusal_fallback", "async function", "(slot: 'Any', client: 'Any') -> 'None'"),
         ("_sync_served_model", "function", "(slot: 'Any', client: 'Any') -> 'None'"),
@@ -444,7 +444,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_persist_abnormal_turn_usage",
             "async function",
-            "(slot: \"'_ChatSlot'\", client: 'object', session_key: 'str', *, elapsed_ms: 'int', stop_reason: 'str', since: 'object' = <object object>, usage: 'TurnUsage | None' = None, delivered: 'bool | None' = None) -> 'bool'",
+            "(slot: \"'_ChatSlot'\", client: 'object', session_key: 'str', *, elapsed_ms: 'int', stop_reason: 'str', since: 'object' = <object object>, usage: 'TurnUsage | None' = None, delivered: 'bool | None' = None, reasoning_effort: 'str' = '') -> 'bool'",
         ),
     ),
     "turn_failures": (
@@ -678,11 +678,18 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("_RESERVED", "value", "object"),
         ("_entry_arm_generation", "function", "(value: 'object') -> 'float'"),
         ("_prewarm_allowance", "function", "() -> 'int'"),
+        ("_prewarm_start_allowance", "function", "() -> 'int'"),
+        ("prewarms_beyond", "function", "(allowance: 'int') -> 'bool'"),
+        (
+            "trim_prefetches_for_pressure",
+            "async function",
+            "(sessions: 'Any', allowance: 'int') -> 'int'",
+        ),
         ("_pressure_hold_blocks_prewarm", "function", "(state: \"'DashboardState'\") -> 'bool'"),
         (
             "_evict_prefetches_beyond",
             "async function",
-            "(sessions: 'Any', limit: 'int', *, keep: 'str | None' = None, up_to_generation: 'float | None' = None) -> 'bool'",
+            "(sessions: 'Any', limit: 'int', *, keep: 'str | None' = None, up_to_generation: 'float | None' = None, ended: 'list[str] | None' = None) -> 'bool'",
         ),
         (
             "_admit_prefetch",

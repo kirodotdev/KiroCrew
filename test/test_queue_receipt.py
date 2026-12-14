@@ -90,6 +90,16 @@ class TestReceiptText:
         assert "Now answering" in receipt_text(["a"], answering=True)
         assert "Cancelled" in receipt_text(["a"], cancelled=True)
 
+    @pytest.mark.parametrize("state", [{}, {"answering": True}, {"cancelled": True}])
+    def test_an_item_with_no_text_shows_the_attachment_placeholder(
+        self, state: dict[str, bool]
+    ) -> None:
+        """A file-only message has no text; a blank quote reads as a lost message."""
+        out = receipt_text(["", "  \n", "see this"], **state)
+        label = f"“{Q.ATTACHMENT_PLACEHOLDER}”"
+        assert out.endswith(f"{label} · {label} · “see this”")
+        assert "“”" not in out
+
     @pytest.mark.parametrize(
         ("text", "kept"),
         [

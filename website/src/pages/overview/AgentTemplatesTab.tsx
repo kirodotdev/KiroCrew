@@ -6,7 +6,7 @@ import { useAppDispatch } from '../../store'
 import { createSlot } from '../../store/chatSlice'
 import { api, ApiError } from '../../api/client'
 import { defaultAgentQuery, type DefaultAgentReadout } from '../../api/defaultAgentQuery'
-import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader } from '../../components/ui'
+import { Btn, Badge, SearchInput, EmptyState, PanelSectionHeader, Textarea } from '../../components/ui'
 import Modal from '../../components/Modal'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../../components/ui/dropdown-menu'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -54,7 +54,7 @@ export interface TemplateRow {
 }
 
 export interface TemplateReference {
-  kind: 'crew' | 'default' | 'schedule' | 'folder' | 'webhook' | 'private_copy'
+  kind: 'crew' | 'default' | 'conductor' | 'schedule' | 'folder' | 'webhook' | 'private_copy'
   id: string
   label: string
 }
@@ -153,6 +153,7 @@ const referenceKindLabel = (kind: TemplateReference['kind']): string => {
   switch (kind) {
     case 'crew': return i18nT('pages.overview.agentTemplatesTab.ref_crewmate')
     case 'default': return i18nT('pages.overview.agentTemplatesTab.ref_default')
+    case 'conductor': return i18nT('pages.overview.agentTemplatesTab.ref_conductor')
     case 'schedule': return i18nT('pages.overview.agentTemplatesTab.ref_schedule')
     case 'folder': return i18nT('pages.overview.agentTemplatesTab.ref_folder')
     case 'webhook': return i18nT('pages.overview.agentTemplatesTab.ref_webhook')
@@ -207,7 +208,7 @@ const NATIVE_TOOL_NAMES = ['fs_read', 'fs_write', 'execute_bash', 'use_aws', 'gr
  * built-in agent without a hand-edited spec.
  */
 const CREW_CORE_SERVER = 'kirocrew-core'
-const CREW_SPAWN_TOOL_NAMES = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release'] as const
+const CREW_SPAWN_TOOL_NAMES = ['spawn_run', 'spawn_list', 'spawn_status', 'spawn_steer', 'spawn_continue', 'spawn_release', 'spawn_stop'] as const
 const CREW_CORE_REF = `@${CREW_CORE_SERVER}`
 const CREW_SPAWN_TOOL_REFS: readonly string[] = CREW_SPAWN_TOOL_NAMES.map(name => `${CREW_CORE_REF}/${name}`)
 /** The family as one label, the tooltip of the one-click button that adds it. */
@@ -233,6 +234,8 @@ const referenceHref = (ref: TemplateReference): string | null => {
     case 'webhook': return '/webhooks'
     // Changed in the bar above this very list, so there is nowhere to drill.
     case 'default': return null
+    // No Settings row edits `agent.crew_mode_agent`; the row names that key instead.
+    case 'conductor': return null
     // `label` is the crew the copy belongs to; its Template pane is where a
     // private copy is edited, reset or published.
     case 'private_copy': return ref.label ? `/members?member=${encodeURIComponent(ref.label)}` : null
@@ -731,6 +734,7 @@ export default function AgentTemplatesTab() {
     const crews = crewRefs.map(u => u.label)
     const count = (kind: TemplateReference['kind']) => r.used_by.filter(u => u.kind === kind).length
     const isDefault = r.used_by.some(u => u.kind === 'default')
+    const isConductor = r.used_by.some(u => u.kind === 'conductor')
     // A crewmate override IS one crewmate's version of a template: it is said
     // as that, and it cannot itself have overrides, so neither the "not
     // enrolled" line nor an overrides count belongs on it.
@@ -759,6 +763,7 @@ export default function AgentTemplatesTab() {
         {/* Hidden while the bar reports a failed read: two readouts of one fact
             must not disagree on screen. */}
         {isDefault && !defaultReadout.error && drill(firstOf('default'), i18nT('pages.overview.agentTemplatesTab.is_default_agent'))}
+        {isConductor && <span>{i18nT('pages.overview.agentTemplatesTab.is_conductor_mode_agent')}</span>}
         {count('schedule') > 0
           ? drill(firstOf('schedule'), i18nT('pages.overview.agentTemplatesTab.schedules_count', { count: count('schedule') }))
           : !override && <span>{i18nT('pages.overview.agentTemplatesTab.schedules_count', { count: 0 })}</span>}
@@ -1042,7 +1047,7 @@ export default function AgentTemplatesTab() {
                       <Section title={i18nT('pages.overview.agentTemplatesTab.definition')}>
                         <div className="grid grid-cols-[140px_1fr] gap-x-3 gap-y-2 items-start">
                           <label className="text-[12.5px] text-muted pt-1.5" htmlFor="tpl-description">{i18nT('pages.overview.agentTemplatesTab.description')}</label>
-                          <input id="tpl-description" aria-label={i18nT('pages.overview.agentTemplatesTab.description')} className="w-full px-2.5 py-1.5 rounded-md border border-border bg-bg-elevated text-[12.5px] text-text disabled:opacity-70" value={detailDraft.description} disabled={detailReadOnly} onChange={e => setD({ description: e.target.value })} />
+                          <Textarea id="tpl-description" aria-label={i18nT('pages.overview.agentTemplatesTab.description')} className="w-full px-2.5 py-1.5 rounded-md border border-border bg-bg-elevated text-[12.5px] text-text disabled:opacity-70" value={detailDraft.description} disabled={detailReadOnly} onChange={e => setD({ description: e.target.value })} />
                           <span className="text-[12.5px] text-muted pt-1.5">{i18nT('pages.overview.agentTemplatesTab.model')}</span>
                           <div className="max-w-[320px]">
                             <SimpleSelect
@@ -1285,7 +1290,9 @@ export default function AgentTemplatesTab() {
                   the crew does not read as a second, double-counted holder. */}
               {ref.kind === 'private_copy'
                 ? <span className="truncate"><span className="font-mono text-text">{ref.id}</span> <span className="text-muted text-[11.5px]">{i18nT('pages.overview.agentTemplatesTab.private_copy_of', { name: ref.label })}</span></span>
-                : <span className="font-mono text-text truncate">{ref.label || ref.id}</span>}
+                : ref.kind === 'conductor'
+                  ? <span className="font-mono text-text truncate" translate="no">agent.crew_mode_agent</span>
+                  : <span className="font-mono text-text truncate">{ref.label || ref.id}</span>}
               {href && <button type="button" className="ml-auto text-accent text-[12px]" onClick={() => { setBlocked(null); leave(() => navigate(href), href) }}>{i18nT('pages.overview.agentTemplatesTab.open')} →</button>}
             </div>
           )

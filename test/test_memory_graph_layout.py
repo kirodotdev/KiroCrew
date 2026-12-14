@@ -1013,54 +1013,9 @@ def test_the_build_child_opens_no_console_window(tmp_path: Path, monkeypatch) ->
     assert seen["stdout"] is gl.subprocess.DEVNULL
 
 
-def _tied(monkeypatch, tied: bool) -> None:
-    """Make this platform tie the build child to the gateway, or not."""
-    from kiro_crew import memory_graph_files
-
-    monkeypatch.setattr(memory_graph_files, "child_tied_to_gateway", lambda: tied)
-
-
-def test_untied_the_spawn_is_mains_plain_child_field_by_field(tmp_path: Path, monkeypatch) -> None:
-    from kiro_crew.embeddings_child import _child_creationflags
+def test_the_spawn_is_the_child_tied_to_the_gateway(tmp_path: Path, monkeypatch) -> None:
     from kiro_crew.platform_compat import isolated_python_argv
 
-    _tied(monkeypatch, False)
-    seen: dict = {}
-    monkeypatch.setattr(
-        gl.subprocess, "Popen", lambda argv, **kw: seen.update(argv=argv, **kw) or "child"
-    )
-    db, out = tmp_path / "memory.db", tmp_path / "out.sqlite"
-    assert gl.spawn_rebuild(db, out) == "child"
-
-    # The plain child's command line and Popen arguments, field by field.
-    mains = {
-        "argv": isolated_python_argv(
-            "-P", "-m", "kiro_crew.memory_graph_layout", "build", str(db), str(out)
-        ),
-        "env": {**gl.os.environ, **gl.ONE_THREAD_ENV},
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "creationflags": _child_creationflags(),
-    }
-    assert sorted(seen) == sorted(mains)
-    for field, value in mains.items():
-        assert seen[field] == value, field
-    assert "kiro_crew.memory_graph_build_child" not in seen["argv"]
-
-
-@pytest.mark.parametrize("platform", ["win32", "linux"])
-def test_every_platform_ties_the_build_child_to_its_gateway(monkeypatch, platform) -> None:
-    from kiro_crew import memory_graph_files
-
-    monkeypatch.setattr(sys, "platform", platform)
-    assert memory_graph_files.child_tied_to_gateway() is True
-
-
-def test_elsewhere_the_spawn_is_the_child_tied_to_the_gateway(tmp_path: Path, monkeypatch) -> None:
-    from kiro_crew.platform_compat import isolated_python_argv
-
-    _tied(monkeypatch, True)
     seen: dict = {}
     monkeypatch.setattr(
         gl.subprocess, "Popen", lambda argv, **kw: seen.update(argv=argv, **kw) or "child"
@@ -1078,6 +1033,8 @@ def test_elsewhere_the_spawn_is_the_child_tied_to_the_gateway(tmp_path: Path, mo
         str(gl.os.getpid()),
     )
     assert seen["stdin"] is subprocess.PIPE
+    assert seen["env"] == {**gl.os.environ, **gl.ONE_THREAD_ENV}
+    assert seen["stderr"] is subprocess.DEVNULL
 
 
 def _output_state(out: Path) -> str:
@@ -1109,16 +1066,7 @@ def _output_state(out: Path) -> str:
     return f"its output has {size} bytes, tables {tables}, build_seconds {seconds}"
 
 
-@pytest.mark.parametrize("child", ["plain", "this platform's"])
-def test_build_in_a_child_process_writes_the_file(
-    tmp_path: Path, two_topics, monkeypatch, child
-) -> None:
-    from kiro_crew import memory_graph_files
-
-    if child == "plain":
-        # The plain child, started where the tie is off.
-        _tied(monkeypatch, False)
-    tied = memory_graph_files.child_tied_to_gateway()
+def test_build_in_a_child_process_writes_the_file(tmp_path: Path, two_topics) -> None:
     _, _, store = two_topics
     out = tmp_path / "child.sqlite"
     proc = gl.spawn_rebuild(store, out)
@@ -1127,7 +1075,7 @@ def test_build_in_a_child_process_writes_the_file(
         try:
             rc = proc.wait(timeout=60)
         except subprocess.TimeoutExpired:
-            # Read before the kill: the tied child's time is its last write, so
+            # Read before the kill: the child's time is its last write, so
             # this tells "finished, then did not exit" from "never finished".
             pytest.fail(f"the build child did not exit in 60 s; {_output_state(out)}")
         assert rc == 0
@@ -1140,11 +1088,8 @@ def test_build_in_a_child_process_writes_the_file(
     meta = LayoutSidecar(out).meta()
     assert meta is not None
     assert meta["n"] == 120
-    if tied:
-        # Its own time, for the gateway's log line on adoption.
-        assert meta[gl.BUILD_SECONDS] > 0
-    else:
-        assert gl.BUILD_SECONDS not in meta
+    # Its own time, for the gateway's log line on adoption.
+    assert meta[gl.BUILD_SECONDS] > 0
 
 
 def test_a_topic_is_named_by_words_not_numbers_and_never_twice() -> None:

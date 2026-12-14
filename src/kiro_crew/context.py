@@ -74,6 +74,7 @@ from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
 from kiro_crew.context_assembly import agent_spec as _agent_spec
 from kiro_crew.context_assembly import aws_access as _aws_access  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import budget as _budgets  # noqa: F401 - loaded eagerly
+from kiro_crew.context_assembly import cancelled_turn_rows as _cancelled_turn_rows
 from kiro_crew.context_assembly import delivery_records as _delivery_records
 from kiro_crew.context_assembly import inclusion as _inclusion  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import markers as _markers  # noqa: F401 - loaded eagerly
@@ -1054,7 +1055,9 @@ def _config_scoped_groups(
     describes per-spawn narrowing, not the operator's standing choice.
     """
     if cfg is None:
-        cfg = KiroCrewConfig.load()
+        from kiro_crew.config import load_memo
+
+        cfg = load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
     withheld: set[str] = set()
     if not (cfg.memory.persistence_enabled and cfg.memory.inject_memory):
         withheld.add(CONTEXT_GROUP_MEMORY)
@@ -1267,18 +1270,14 @@ def build_cancelled_turn_preamble(
     )
 
 
+_newest_turn_rows = _cancelled_turn_rows.newest_turn_rows
+
+
 # ── Provider-Agnostic Session Replay ──
 
 
 def _without_warm_task_brief_messages(messages: list[dict]) -> list[dict]:
     return [row for row in messages if not is_warm_task_brief_message(row)]
-
-
-def _newest_turn_rows(rows: Iterator[dict]) -> list[dict]:
-    """The newest 20 rows that are not warm task briefs, oldest first, from *rows* newest first."""
-    kept = list(itertools.islice((r for r in rows if not is_warm_task_brief_message(r)), 20))
-    kept.reverse()
-    return kept
 
 
 def _rows_since_clear(rows: Iterator[dict]) -> Iterator[dict]:

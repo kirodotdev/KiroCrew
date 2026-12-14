@@ -21,7 +21,7 @@ shape change lands once.
 
 What is refused here and why. A request is PARSED fail-closed: a shape this
 module cannot render (an unknown property type, a nested object, a URL that is
-not http(s), an oversized message) raises :class:`ElicitationParseError` and the
+not http(s), a form with no message) raises :class:`ElicitationParseError` and the
 driver answers ``decline`` -- never ``accept`` on a guess, and never a JSON-RPC
 error, which the KAS engine turns into a cancel of the whole tool call. An
 answer is VALIDATED the same way: a value that does not fit the requested schema
@@ -326,7 +326,9 @@ def parse_elicitation_request(msg: JsonRpcMessage) -> ElicitationRequest:
     tool_call_id = tool_call_id if isinstance(tool_call_id, str) else ""
 
     message = body.get("message")
-    if not isinstance(message, str) or not message.strip():
+    if message is None:
+        message = ""
+    if not isinstance(message, str):
         raise ElicitationParseError("elicitation carries no message")
     message = message[:MESSAGE_MAX_CHARS]
 
@@ -342,6 +344,12 @@ def parse_elicitation_request(msg: JsonRpcMessage) -> ElicitationRequest:
         raise ElicitationParseError(f"unsupported elicitation mode {mode!r}")
 
     if mode == ELICITATION_MODE_URL:
+        # MCP makes ``message`` required, but a server or a gateway in front of
+        # one can leave it out of a URL ask. The card still names the server,
+        # the link's host and the link, so the ask is put to the person with no
+        # text rather than declined unseen.
+        if not message.strip():
+            message = ""
         url = body.get("url")
         if not isinstance(url, str) or len(url) > URL_MAX_CHARS:
             raise ElicitationParseError("URL elicitation carries no usable url")
@@ -368,6 +376,8 @@ def parse_elicitation_request(msg: JsonRpcMessage) -> ElicitationRequest:
             method=msg.method or "",
         )
 
+    if not message.strip():
+        raise ElicitationParseError("elicitation carries no message")
     schema = body.get("requestedSchema")
     if not isinstance(schema, dict):
         raise ElicitationParseError("form elicitation carries no requestedSchema")

@@ -1178,10 +1178,41 @@ def _git_tar_read(text_lower: str, *, typed: bool = False) -> bool:
     if typed and raw is not None and raw == raw.lower():
         cased_walk = payload_frames
     elif typed and raw is not None:
+        # The lowered text holds each same-line variable's value where the typed
+        # line holds ``$NAME`` when the name or the value has upper case, so the
+        # typed line is the shorter text. A payload built from the words (an
+        # ``xargs`` rebuild) holds the value either way and can be longer than the
+        # typed line alone; the walk would then drop it there and keep it lowered,
+        # and the two walks would not pair. Only then is the typed line walked
+        # again, waiving the length test for a payload that lowers to one of the
+        # lowered walk's frames (``_shell_payload_walk``'s *kept*). That walk is
+        # read only when it keeps every frame of the first and lines up with the
+        # lowered walk frame for frame: each frame's words agree once lowered (the
+        # top frame's test below), and so does each payload frame's source.
+        # Otherwise the first typed walk is read, as it is when it already has the
+        # lowered walk's frame count.
         try:
-            cased_walk = _shell_payload_walk(_ssh_floor_source_text(raw))
+            typed_source = _ssh_floor_source_text(raw)
+            cased_walk = _shell_payload_walk(typed_source)
+            if len(cased_walk) != len(payload_frames):
+                again = _shell_payload_walk(
+                    typed_source, kept=frozenset(s for s, _ in payload_frames)
+                )
+                frames = {(source, tuple(words)) for source, words in again}
+                if (
+                    len(again) == len(payload_frames)
+                    and all((source, tuple(words)) in frames for source, words in cased_walk)
+                    and all(
+                        tuple(w.lower() for w in words) == tuple(lowered_words)
+                        and (not i or source.lower() == lowered_source)
+                        for i, ((source, words), (lowered_source, lowered_words)) in enumerate(
+                            zip(again, payload_frames)
+                        )
+                    )
+                ):
+                    cased_walk = again
         except Exception:
-            pass  # the lowered reading only
+            pass  # the first typed walk, else the lowered reading only
     cased_frames = [s for s, _ in cased_walk]
     # Fail closed when the two readings disagree. The floor reads the line in the
     # case it was written and lowered and pairs the two passes frame for frame to

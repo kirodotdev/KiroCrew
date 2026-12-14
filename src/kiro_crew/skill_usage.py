@@ -150,6 +150,12 @@ SKILL_USAGE_FILENAME = "skill-usage.json"
 #: a comfortable work cycle without expiring a still-relevant-but-quiet skill.
 _MAX_AGE_SECS = 30 * 24 * 60 * 60
 
+#: How long ``last_use`` remembers a skill's latest use, kept apart from the
+#: ranking TTL above: the auto-skill lifecycle archives after
+#: ``skills.archive_after_days`` (default 90) of inactivity, so it must still
+#: see a use older than 30 days after a restart. Four times that default.
+_LAST_USE_RETAIN_SECS = 365 * 24 * 60 * 60
+
 #: Bound the tracked set. Far above any real skill working set; only clips
 #: pathological churn. Keeps both RAM and file size bounded.
 _MAX_TRACKED = 1024
@@ -220,6 +226,9 @@ class SkillUsageLedger:
         self._path = Path(path)
         self._hits: dict[str, int] = {}
         self._last_seen: dict[str, float] = {}
+        # Latest use per key, kept for ``_LAST_USE_RETAIN_SECS`` rather than the
+        # ranking TTL. Read only by ``last_use``; ranking never sees it.
+        self._last_used: dict[str, float] = {}
         self._lock = threading.Lock()
         # Held from snapshot to file replacement, so writes land in snapshot
         # order: a shutdown flush cannot be overwritten afterwards by an older
@@ -253,10 +262,17 @@ class SkillUsageLedger:
         holding the lock for the duration of the filesystem resolution pass.
         """
         with self._lock:
-            return {
-                k: (self._hits[k], self._last_seen.get(k, 0.0))
-                for k in self._hits
-            }
+            return {k: (self._hits[k], self._last_seen.get(k, 0.0)) for k in self._hits}
+
+    def last_use(self, key: str) -> float:
+        """Unix time of ``key``'s latest recorded use, else 0.0.
+
+        Unlike ``score``, this outlives the 30-day ranking TTL: it remembers a
+        use for ``_LAST_USE_RETAIN_SECS``, across restarts. The auto-skill
+        lifecycle anchors on it.
+        """
+        with self._lock:
+            return max(self._last_seen.get(key, 0.0), self._last_used.get(key, 0.0))
 
     # --- write path (used by body-delivery in context builder / resolve_dollar_skills) ----------
 
@@ -272,6 +288,7 @@ class SkillUsageLedger:
         with self._lock:
             self._hits[key] = self._hits.get(key, 0) + 1
             self._last_seen[key] = now
+            self._last_used[key] = now
             self._dirty = True
             if len(self._hits) > _MAX_TRACKED:
                 self._prune_locked(now)
@@ -283,9 +300,7 @@ class SkillUsageLedger:
             # resolve_dollar_skills), so the blocking file write is offloaded to a
             # daemon thread. flush() snapshots the tally under the lock before any
             # IO, so a background write is safe and keeps the loop unblocked.
-            threading.Thread(
-                target=self.flush, name="skill-usage-flush", daemon=True
-            ).start()
+            threading.Thread(target=self.flush, name="skill-usage-flush", daemon=True).start()
 
     def _prune_locked(self, now: float) -> None:
         """Shrink to the hottest ``_MAX_TRACKED`` live keys. Caller holds lock."""
@@ -321,12 +336,22 @@ class SkillUsageLedger:
         try:
             data = json.loads(raw)
             keys = data.get("keys", {}) if isinstance(data, dict) else {}
+            used = data.get("last_used", {}) if isinstance(data, dict) else {}
         except (ValueError, AttributeError, TypeError, RecursionError) as exc:
             logger.warning("skill-usage: ignoring corrupt %s: %s", self._path, exc)
             return
         now = time.time()
         hits: dict[str, int] = {}
         last_seen: dict[str, float] = {}
+        last_used: dict[str, float] = {}
+        if isinstance(used, dict):
+            for key, ts in used.items():
+                try:
+                    t = float(ts)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if math.isfinite(t) and now - t <= _LAST_USE_RETAIN_SECS:
+                    last_used[key] = t
         if isinstance(keys, dict):
             for key, rec in keys.items():
                 if not isinstance(rec, dict):
@@ -339,6 +364,10 @@ class SkillUsageLedger:
                     # to it), which no int holds. The entry is skipped like any
                     # other bad one, so one bad row cannot turn the ledger off.
                     continue
+                if math.isfinite(ls) and now - ls <= _LAST_USE_RETAIN_SECS:
+                    # A file written before ``last_used`` existed still tells
+                    # the lifecycle about a use past the ranking TTL.
+                    last_used[key] = max(ls, last_used.get(key, 0.0))
                 if not math.isfinite(ls) or now - ls > _MAX_AGE_SECS:
                     # TTL-stale, or a time no TTL can expire (NaN, Infinity).
                     # Dropping it here self-heals the file on the next flush.
@@ -348,6 +377,7 @@ class SkillUsageLedger:
         with self._lock:
             self._hits = hits
             self._last_seen = last_seen
+            self._last_used = last_used
         logger.info("skill-usage: loaded %d tracked skill(s) from %s", len(hits), self._path)
 
     @property
@@ -378,9 +408,18 @@ class SkillUsageLedger:
             ]
             live.sort(key=lambda t: (t[1], t[2]), reverse=True)
             live = live[:_MAX_TRACKED]
+            used = sorted(
+                ((k, t) for k, t in self._last_used.items() if now - t <= _LAST_USE_RETAIN_SECS),
+                key=lambda kt: kt[1],
+                reverse=True,
+            )[:_MAX_TRACKED]
+            self._last_used = dict(used)
+            # ``version`` stays 1: an older build reads only ``keys``, and its
+            # next flush drops ``last_used``.
             payload = {
                 "version": 1,
                 "keys": {k: {"hits": h, "last_seen": ls} for k, h, ls in live},
+                "last_used": dict(used),
             }
             self._dirty = False
         try:

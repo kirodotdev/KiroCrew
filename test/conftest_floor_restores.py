@@ -1,7 +1,7 @@
 """What a test leaves running or rebound, retired or put back: background
 workers and loop leftovers joined before the pins lift, telemetry exporters, the
-logging globals, the hooks dispatcher, the adoption pin table's caches, and Windows
-proactor finalizers.
+logging globals, the hooks dispatcher, the adoption pin table's caches, a truststore
+injection into ``ssl``, and Windows proactor finalizers.
 
 Part of the rootdir ``conftest.py``'s host-mutation floor. That file loads this module by
 path and binds the names it needs, so pytest registers every fixture and hook here as
@@ -419,6 +419,52 @@ def _no_leaked_embed_evictor():
         "the test built (a try/finally, or a fixture that owns it); see "
         "conftest._no_leaked_embed_evictor."
     )
+
+
+# ── a truststore injection into ssl is lifted before every test ───────
+
+
+def _lift_truststore_injection() -> None:
+    """Put the standard library's ``ssl.SSLContext`` back when ``truststore`` replaced it.
+
+    Importing ``kiro_crew.cli``, ``kiro_crew.__main__`` or ``kiro_crew.mcp_gateway.gatewayd``
+    runs the TLS prelude (``_ssl_compat._ensure_ssl_certs``), and on macOS that calls
+    ``truststore.inject_into_ssl()``: ``ssl.SSLContext`` and ``urllib3.util.ssl_.SSLContext``
+    name truststore's subclass from then on. Production runs the prelude at each entry point
+    before it imports anything that binds the class. A pytest worker runs it whenever
+    collection or a test first imports one of those modules, and a module imported before
+    that keeps the class it bound: ``botocore.httpsession`` binds ``SSLContext`` at import.
+    Every context that module then builds is a standard-library instance whose ``options``
+    setter calls ``super(SSLContext, SSLContext).options.__set__`` with ``SSLContext``
+    looked up in ``ssl``'s globals. That name is truststore's subclass, whose parent is the
+    very class that setter belongs to, so the setter calls itself until ``RecursionError``.
+    macOS shard 3 hit exactly that: ``test_bedrock_kb_credential_stall.py`` imports
+    ``boto3`` (through ``bedrock_kb``) before ``test_cli_agent_validate.py`` imports the
+    CLI, so every botocore client ``test_decisions_impl_sagemaker.py`` built failed, on
+    both workers. A TLS server built in process after the injection fails another way:
+    truststore verifies the peer inside ``wrap_socket``, which a listening socket has not
+    got.
+
+    The target is the standard library's class, not what the test inherited, because the
+    injection usually happens during collection and every test then inherits it. It runs
+    from ``pytest_runtest_setup``, before any of the item's fixtures, so a module- or
+    session-scoped fixture is built on the same class as the test. Where nothing imported
+    ``truststore`` (every platform but macOS) it is one dictionary lookup.
+
+    Restored rather than blamed, for the reason the CWD restore gives: the injection is
+    the intended side effect of importing an entry point, and production makes it once and
+    never undoes it. truststore's own ``extract_from_ssl()`` undoes exactly what
+    ``inject_into_ssl()`` set. ``_ssl_compat``'s record that it injected is left as it
+    is, so a later import or ``_ensure_ssl_certs()`` call does not inject again; a test of
+    the injection itself pins that record and a fake ``truststore``.
+    """
+    truststore = sys.modules.get("truststore")
+    injected = getattr(truststore, "SSLContext", None)
+    if injected is None:
+        return
+    bindings = (sys.modules.get("ssl"), sys.modules.get("urllib3.util.ssl_"))
+    if any(getattr(module, "SSLContext", None) is injected for module in bindings):
+        truststore.extract_from_ssl()
 
 
 # ── the logging record factory goes back after every test ─────────────

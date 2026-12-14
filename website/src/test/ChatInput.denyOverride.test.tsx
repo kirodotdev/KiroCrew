@@ -36,6 +36,7 @@ vi.mock('../api/client', () => {
     api: {
       resolveApproval: vi.fn(() => Promise.resolve({})),
       approveChatSlot: vi.fn(() => Promise.resolve({})),
+      decideApproval: vi.fn(() => Promise.resolve({})),
       spawnList: vi.fn(() => Promise.resolve({ agents: [] })),
       sharedCrewCapabilities: vi.fn(() => Promise.resolve(null)),
       sharedCrewMode: vi.fn(() => Promise.resolve(null)),
@@ -177,6 +178,22 @@ describe('ChatInput security-rule override card', () => {
     // It names the card row it was clicked on, so a recurring id cannot redirect it.
     expect(vi.mocked(api.approveChatSlot).mock.calls[0][2]).toMatchObject({ origin: 'native', request_mid: 'mid-1' })
     expect(api.resolveApproval).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['Allow once', 'deny_override_once'],
+    ['Allow for this session', 'deny_override_session'],
+  ])('sends %s on a sub-agent\'s card to its coordinator decide route', async (label, decision) => {
+    const target = { origin: 'coordinator', id: 'ap-1', slot: 'slot-1', instance: 'inst-1' }
+    renderWithProviders(<ChatInput {...defaultProps} />, {
+      store: createTestStore(stateWithOverrideCard({ registry: 'coordinator', source: 'subagent', approval_target: target as unknown as string })),
+    })
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    fireEvent.click(screen.getAllByRole('menuitem').find(b => b.textContent?.startsWith(label))!)
+    await waitFor(() => expect(api.decideApproval).toHaveBeenCalledTimes(1))
+    expect(vi.mocked(api.decideApproval).mock.calls[0][0]).toMatchObject(target)
+    expect(vi.mocked(api.decideApproval).mock.calls[0][1]).toBe(decision)
+    expect(api.approveChatSlot).not.toHaveBeenCalled()
   })
 
   it('a 404 on an override retires only the clicked row, not a newer one reusing its id', async () => {

@@ -22,6 +22,8 @@
  *    place while the text reflows (TranscriptScrollShell's `useSlideAnchor`).
  */
 
+import { registerModuleStateReset } from '../lib/moduleStateReset'
+
 type Publisher = () => void
 
 let slides = 0
@@ -79,6 +81,15 @@ export function beginPanelSlide(): () => void {
     for (const fn of [...watchers]) fn(false, retired)
   }
 }
+
+/** Test seam: no slide in flight and no work held for one, as at load. */
+export function __resetPanelSlideForTests(): void {
+  if (slides > 0) document.documentElement.removeAttribute('data-panel-sliding')
+  slides = 0
+  pending.clear()
+  retiring = false
+}
+registerModuleStateReset(__resetPanelSlideForTests)
 
 const settling = new WeakSet<Element>()
 const settledWaiters = new WeakMap<Element, Set<() => void>>()

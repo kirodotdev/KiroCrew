@@ -44,6 +44,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
+    CARRIED_USER_SEGMENT_META_KEY,
     GATEWAY_PROMPT_INJECT_KINDS,
     MENTION_TYPED_WORDS_META_KEY,
     REQUEUED_STEER_ROW_MID_META,
@@ -816,7 +817,13 @@ async def _start_next_queued_turn(
         return False
 
     try:
-        merge = KiroCrewConfig.load().dashboard.merge_queued_messages
+        from kiro_crew.config import load_memo
+
+        merge = load_memo.memoized(
+            "dashboard.merge_queued_messages",
+            KiroCrewConfig.load,
+            lambda cfg: cfg.dashboard.merge_queued_messages,
+        )
     except Exception:
         logger.warning(
             "Failed to load config; falling back to sequential dequeue",
@@ -1485,6 +1492,16 @@ async def _start_next_queued_turn(
         # beside the mention keeps attaching on a redacted retry.
         _mention_typed_words, _ = redact_exfiltration_urls(_mention_typed_words)
         _mention_typed_words, _ = redact_credentials(_mention_typed_words)
+    # The retry of an API request: its last user message, the only text its skill
+    # expansion reads. Queue plumbing, never row meta; kept on an injected entry,
+    # which this is, and redacted as the typed words are, so the turn-start hook
+    # gets only text the replayed message still holds.
+    _carried_segment = _drained_meta.pop(CARRIED_USER_SEGMENT_META_KEY, None)
+    if not isinstance(_carried_segment, str) or len(consumed) != 1:
+        _carried_segment = None
+    elif not deliver_as_typed:
+        _carried_segment, _ = redact_exfiltration_urls(_carried_segment)
+        _carried_segment, _ = redact_credentials(_carried_segment)
     # Start and mirror plumbing too, read per entry below; neither says anything about the row.
     _drained_meta.pop(START_BACKGROUND_META_KEY, None)
     _drained_meta.pop(MIRROR_REPLY_ONLY_META_KEY, None)
@@ -1688,6 +1705,8 @@ async def _start_next_queued_turn(
         _run_kwargs["_text_injected"] = True
     elif _mention_typed_words is not None:
         _run_kwargs["_typed_beside_mention"] = _mention_typed_words
+    if _carried_segment is not None:
+        _run_kwargs["_carried_user_segment"] = _carried_segment
     # A verbatim replay of a dashboard prompt that died before its mirror echo:
     # set only when every consumed entry carries the stamp, so it is echoed once.
     if _batch_recovery_echo_owed(consumed):

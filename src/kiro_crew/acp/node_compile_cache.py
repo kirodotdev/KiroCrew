@@ -338,6 +338,23 @@ def _drop_earlier_builds(cache: str, name: str, kept: set[str], stamp: str) -> N
         logger.debug("node compile cache: could not drop earlier builds", exc_info=True)
 
 
+#: The Windows variables Node needs to start at all, carried into the prewarm on
+#: Windows only. Without ``SystemRoot`` Node cannot seed its CSPRNG and aborts
+#: (exit status 134) before it loads the engine. Location hints, not secrets.
+_WINDOWS_STARTUP_ENV_KEYS = frozenset({"SystemRoot", "WINDIR"})
+
+
+def _windows_startup_env(environ: MutableMapping[str, str]) -> dict[str, str]:
+    """The :data:`_WINDOWS_STARTUP_ENV_KEYS` entries of *environ*; empty off Windows."""
+    if not platform_compat.IS_WINDOWS:
+        return {}
+    return {
+        key: value
+        for key, value in environ.items()
+        if platform_compat.env_key_allowed(key, _WINDOWS_STARTUP_ENV_KEYS)
+    }
+
+
 def prewarm_engine_bundle_cache(
     argv: list[str], cache: str | None = None, node_version: str = ""
 ) -> bool:
@@ -398,7 +415,12 @@ def prewarm_engine_bundle_cache(
             handle.write(_CONFINE_BOOTSTRAP)
         cache_build = os.path.join(scratch, "cache")
         os.makedirs(cache_build, mode=0o700, exist_ok=True)
-        env = {"PATH": os.defpath, "HOME": scratch, NODE_COMPILE_CACHE_ENV: cache_build}
+        env = {
+            **_windows_startup_env(os.environ),
+            "PATH": os.defpath,
+            "HOME": scratch,
+            NODE_COMPILE_CACHE_ENV: cache_build,
+        }
         try:
             wrapped, spawn_env, cleanup = sandboxed_spawn_argv(
                 _confined_prewarm_argv(argv, bootstrap),

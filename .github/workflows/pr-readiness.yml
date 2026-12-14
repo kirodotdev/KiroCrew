@@ -611,7 +611,7 @@ jobs:
 
           # screenshot_evidence_verdict <repo> <run json>: `pass` or `fail` for
           # Screenshot Evidence on one completed, red run of PR Policy
-          # (pr-policy.yml). That job runs four policies and is red when any of
+          # (pr-policy.yml). That job runs several policies and is red when any of
           # them is, and readiness gates on this one alone. Each policy step is
           # `continue-on-error`, which the jobs API reports as `success` whatever
           # the step found, so the answer is the job's last step, "Report
@@ -1351,8 +1351,8 @@ jobs:
           # `pull_request` with no base filter for every PR, forks included. The
           # lane is that one policy, not the job: a red run counts only when its
           # Screenshot Evidence report step is red (`screenshot_evidence_verdict`
-          # in the retry helper), so PR Size, PR Scope and Cross-Platform
-          # Portability, the job's other three policies, hold nothing here.
+          # in the retry helper), so the job's other policies (PR Size, PR Scope,
+          # Cross-Platform Portability; Spec Touch never reds) hold nothing here.
           workflow_specs+=("pr-policy.yml|Screenshot Evidence")
           # Sensitive Change Review runs on `pull_request_target` for every PR,
           # whatever its base, so its run executes the default branch's file.

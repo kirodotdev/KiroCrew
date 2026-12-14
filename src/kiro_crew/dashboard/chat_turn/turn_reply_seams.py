@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         _last_reply_row,
         _persist_abnormal_turn_usage,
         _session_selected_auto,
+        _turn_effort,
         turn_stats_meta,
     )
 
@@ -236,6 +237,7 @@ async def _record_abnormal_turn_usage(
         since=turn._turn_stats0,
         usage=_usage,
         delivered=turn._saw_text_chunk,
+        reasoning_effort=_turn_effort(turn),
     ):
         turn._turn_usage_persisted = True
 
@@ -640,6 +642,25 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
     _reset_segment_text(turn)
 
 
+def _notice_segment_cut(turn) -> None:
+    """Finalize the accumulated text as a segment before a notice row lands
+    while the reply goes on (``session_events._cut_streamed_segment``).
+
+    A display boundary inside the reply, like a tool call: the run the wire
+    redactor still withholds waits for the text after the notice
+    (_cut_segment), so a value split across the notice is redacted whole.
+    """
+    if turn.assistant_text:
+        _cut_segment(turn)
+        _turn_flushed_visible_text = True
+        turn._turn_flushed_visible_text = _turn_flushed_visible_text
+        # Visible output, as at the steer cut: a reply that ends right after the
+        # notice with no more text answered already and is not an empty response.
+        turn._produced_visible_output = True
+    else:
+        turn.state.broadcast_ws("chat_segment", {"slot": turn.slot.key})
+
+
 def _emit_stale(
     turn, msg: str, *, will_retry: bool = False, notice: str = "", **args: str | int
 ) -> None:
@@ -887,7 +908,6 @@ def _notify_turn_died(turn, note: _TurnDiedNote) -> None:
             # member_message_notes publishes under.
             publisher_session=slot.key or None,
             i18n={"id": note},
-            # A chat that failed still interrupts under Do Not Disturb.
             dnd_exempt=True,
         )
         # One stacked bell row per session, not one per death.

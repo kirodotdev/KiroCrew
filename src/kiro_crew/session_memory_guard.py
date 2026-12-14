@@ -14,7 +14,9 @@ which:
   in-flight launch, the gateway itself) or an MCP root, and walking through a
   managed agent harness without ever counting it in a tree;
 * picks ONE tree: the largest test-runner tree (tier 1), else the largest tree
-  rooted at a shell the agent process itself started (tier 2), never one under :data:`TREE_FLOOR_MB`, preferring a
+  rooted at a shell the agent process itself started (tier 2), else the largest tree
+  rooted at another tool process it started (tier 3: a marked command, or an ``rg``
+  the engine runs), never one under :data:`TREE_FLOOR_MB`, preferring a
   session not stopped in the last :data:`COOLDOWN_SECS`;
 * on Linux with pidfd support stops it leaf first through ``terminate_pids_pinned``
   (SIGTERM, SIGKILL after :data:`GRACE_SECS`), which re-identifies each pid before
@@ -31,7 +33,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -74,6 +75,14 @@ _HANDLED_MAX = 256
 
 TIER_TEST = "test"
 TIER_TOOL = "tool"
+#: A process the agent process started that is neither a test runner nor a shell:
+#: a tool command its shell exec'd into (``zsh -c 'python x.py'`` runs as python
+#: with the shell tool's marker), or a search binary the engine runs itself.
+TIER_ENGINE_CHILD = "engine-child"
+#: Basenames an engine runs as its own search tool, with no shell and no marker:
+#: KAS's ``grep_search``/``file_search`` and Claude Code's Grep run ripgrep.
+#: shortcut: ripgrep only; add another engine-run binary here when one is seen to grow.
+ENGINE_TOOL_BASENAMES = frozenset({b"rg"})
 #: The trigger ``memory_fall_watch`` raises when free memory falls fast.
 TRIGGER_FALL = "fall"
 
@@ -407,6 +416,38 @@ def scan(runtimes: dict[int, str], protected: frozenset[int], view: ProcessView)
             and view.is_shell_tool(pid)
             and (pid not in parent or hosts_tools(parent[pid]))
         ]
+        # Tier 3 roots sit outside every tier-1 and tier-2 tree, so a process is in
+        # one candidate at most and those trees are chosen as before.
+        covered: set[int] = set()
+        stack = [root for _tier, root in roots]
+        while stack:
+            pid = stack.pop()
+            if pid not in covered:
+                covered.add(pid)
+                stack.extend(child for child in kids.get(pid, ()) if child in kids)
+
+        def set_marker(pid: int, above: int) -> bool:
+            # The marker counts only where the shell tool set it: one the process
+            # above also carries was inherited (a gateway started from an agent's
+            # shell passes it to every engine and MCP server below it).
+            return view.is_shell_tool(pid) and not view.is_shell_tool(above)
+
+        def is_engine_child(pid: int) -> bool:
+            if pid in covered or is_harness(pid):
+                return False
+            if hosts_tools(pid) and not set_marker(pid, parent.get(pid, runtime)):
+                return False
+            if pid not in parent:
+                # A detached leftover: its shell tool's marker says a tool started it.
+                return set_marker(pid, runtime)
+            if not hosts_tools(parent[pid]):
+                return False
+            # The marker keeps an MCP server the agent started out: it carries none.
+            return _work_orphan_basename(cmd(pid)) in ENGINE_TOOL_BASENAMES or set_marker(
+                pid, parent[pid]
+            )
+
+        roots += [(TIER_ENGINE_CHILD, pid) for pid in kids if is_engine_child(pid)]
         for tier, root in roots:
             candidate = _measure(
                 key, runtime, tier, root, kids, parent, left_start, seen_as, cmd, view
@@ -496,13 +537,13 @@ def _comm_names(cmdline: bytes) -> tuple[str, ...]:
 
 
 def pick(candidates: list[Candidate], stopped_at: dict[str, float], now: float) -> Candidate | None:
-    """The one tree to stop: tier 1 before tier 2, largest first, at or over the floor.
+    """The one tree to stop: tier 1, then 2, then 3, largest first, at or over the floor.
 
     A session stopped within :data:`COOLDOWN_SECS` is skipped while another session
     has an eligible tree in the same tier, and picked when it is the only one: the
     host must not die to honour a cool-down.
     """
-    for tier in (TIER_TEST, TIER_TOOL):
+    for tier in (TIER_TEST, TIER_TOOL, TIER_ENGINE_CHILD):
         eligible = [c for c in candidates if c.tier == tier and c.rss_mb >= TREE_FLOOR_MB]
         if not eligible:
             continue
@@ -564,7 +605,7 @@ def remember(
 ) -> None:
     """Keep every member of *candidates* in ``state.seen``; drop views past their TTL.
 
-    *tenants* and *acp_ids* are the pass's :func:`session_runtimes` reading, which
+    *tenants* and *acp_ids* are the pass's :func:`guard_inputs` reading, which
     settles who each member's kill is told to; *items* is each such chat's bound item
     then (:func:`bound_items`).
     """
@@ -767,25 +808,18 @@ async def pressure_reclaim(manager: Any, status: Any, psi: float | None, trigger
         logger.exception("Memory guard: pass failed")
 
 
-async def session_runtimes(
-    manager: Any,
-) -> tuple[dict[int, list[str]], dict[int, str | None], dict[str, str]]:
-    """``(runtime pid -> session keys, runtime pid -> spawn start id, key -> ACP session id)``.
+async def guard_inputs(manager: Any) -> Any:
+    """The pass's inputs (``session_memory_guard_hold.Inputs``), read under the session
+    manager's lock, on the loop.
 
-    Read under the session manager's lock, on the loop.
+    One builder, ``session_memory_guard_hold.inputs_of``, for this pass and for what
+    the notifier publishes to the loop watchdog's off-loop step, so the protected
+    pids the step honours are always the ones this pass honours.
     """
-    tenants: dict[int, list[str]] = {}
-    spawned: dict[int, str | None] = {}
-    acp_ids: dict[str, str] = {}
+    from kiro_crew import session_memory_guard_hold
+
     async with manager._lock:
-        for key, pid, session in manager._cleanup_boundary().session_runtime_pids():
-            tenants.setdefault(pid, []).append(key)
-            client = getattr(getattr(session, "provider", None), "client", None)
-            spawned[pid] = getattr(client, "_start_time", None)
-            acp_id = getattr(client, "session_id", None)
-            if isinstance(acp_id, str) and acp_id:
-                acp_ids[key] = acp_id
-    return tenants, spawned, acp_ids
+        return session_memory_guard_hold.inputs_of(manager)
 
 
 def _psi_field(trigger: str) -> str:
@@ -800,19 +834,16 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
 
     state: MemoryGuardState = manager._memory_guard
     loop = asyncio.get_running_loop()
-    tenants, spawned, acp_ids = await session_runtimes(manager)
+    from kiro_crew import session_memory_guard_hold
+
+    inputs = await guard_inputs(manager)
+    # The loop watchdog's step reads these when this loop is the thing that is silent.
+    session_memory_guard_hold.publish(inputs)
+    tenants, spawned, acp_ids = inputs.tenants, inputs.spawned, inputs.acp_ids
     # A tree is credited to its runtime's first session; on a runtime several sessions
     # share (the chat-runtime-sharing preview) the root's ACP session id names the
     # one that started it, when it carries one (:func:`owners`).
-    runtimes = {pid: keys[0] for pid, keys in tenants.items()}
-    # Read on the loop: ``_pool_pids`` drains the warm pool's asyncio queue.
-    protected = frozenset(
-        set(runtimes)
-        | manager._pool_pids()
-        | manager._in_flight_pids()
-        | manager._companion_runtime_pids()
-        | {os.getpid()}
-    )
+    runtimes, protected = inputs.runtimes, inputs.protected
     executor = maintenance_executor()
     candidates = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
     if candidates is None:

@@ -23,6 +23,16 @@ class TestTitleInstructions:
         assert KiroCrewConfig.load().dashboard.title_instructions == "Start with the repo"
 
     @pytest.mark.asyncio
+    async def test_text_of_exactly_the_cap_is_stored_unchanged(
+        self, tmp_config  # noqa: F811
+    ) -> None:
+        at_the_cap = "x" * TITLE_INSTRUCTIONS_MAX_CHARS
+        async with TestClient(TestServer(_make_app())) as c:
+            resp = await _patch(c, "dashboard.title_instructions", at_the_cap)
+            assert resp.status == 200, await resp.text()
+        assert KiroCrewConfig.load().dashboard.title_instructions == at_the_cap
+
+    @pytest.mark.asyncio
     async def test_text_past_the_cap_is_refused_and_a_hand_edit_is_cut(
         self, tmp_config  # noqa: F811
     ) -> None:

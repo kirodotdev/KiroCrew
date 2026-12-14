@@ -90,7 +90,7 @@ from kiro_crew.session_start_sizing import is_auto as _session_start_is_auto
 logger = logging.getLogger("kiro_crew.config.loader")
 
 
-# JSON Schema type → Python type names for log messages
+# JSON Schema type → the label log messages use for it
 _JSON_TYPE_LABELS: dict[str, str] = {
     "string": "string",
     "integer": "integer",
@@ -588,7 +588,7 @@ def _read_backend_choice(
 def _resolved_kas_bundle(agent_data: Mapping[str, object]) -> bool:
     """``agent.kas_bundle`` as loaded: the SAVED value, else ``False``.
 
-    An unset key is not resolved into the field: a packaged build only prefers the
+    An unset key is not resolved into the field: the build only prefers the
     engine for it, per spawn (``acp.kas_build_default``, ``kas_route`` rule 1b), so
     every reader of the loaded field still reads "the user chose the engine".
     ``save()`` keeps the undeclared key off disk, so that preference stays live.
@@ -861,6 +861,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         # deepseek_env's type coercion (a str -> str map); the values are judged where
         # they are read (``tool_gate.harness_sandbox_mode``).
         harness_sandbox=_sections.coerce_deepseek_env(section.get("harness_sandbox")),
+        codex_external_sandbox=section.read("codex_external_sandbox", _safe_bool),
         sandbox_allow_no_isolation=bool(section.get("sandbox_allow_no_isolation")),
         sandbox_allow_unsandboxed_exec=bool(
             agent_data.get(
@@ -1131,7 +1132,8 @@ def _load_idle_exempt_keys(raw: object) -> list[str]:
         idle_exempt_keys.append(key)
 
     if overlong_count or overflow_count:
-        logger.warning(
+        # Once per disk read of the config files: ``load()`` runs this on every call.
+        _sections._warn_agent_field_once(
             "session.idle_exempt_keys: dropped %d key(s) longer than %d characters "
             "and %d past the %d-key limit; kept %d",
             overlong_count,
@@ -1148,13 +1150,14 @@ def _load_background_hold_secs(section: _sections.SectionReader) -> int:
 
     A value outside the range is not taken as written: a 0 would turn the hold off and
     a huge one would keep a launching session past its idle timeout for days. It is
-    clamped to the nearest bound, like the other session ints, and the log says so.
+    clamped to the nearest bound, like the other session ints, and the log says so once
+    per disk read of the config files, since ``load()`` runs this on every call.
     """
     lo, hi = _sections.HARNESS_BACKGROUND_HOLD_SECS_MIN, _sections.HARNESS_BACKGROUND_HOLD_SECS_MAX
     loaded = section.read("harness_background_hold_secs", _safe_int)
     clamped = min(max(loaded, lo), hi)
     if clamped != loaded:
-        logger.warning(
+        _sections._warn_agent_field_once(
             "session.harness_background_hold_secs=%d is outside %d-%d; using %d",
             loaded,
             lo,
@@ -1435,14 +1438,16 @@ def _feature_previews(value: object, default: dict) -> dict:
 
 def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> DashboardConfig:
     section = _sections.SectionReader(DashboardConfig, dashboard_data)
-    gitlab_hosts = _coerce_gitlab_hosts(section.get("gitlab_hosts"))
+    gitlab_hosts = _coerce_gitlab_hosts(section.get("gitlab_hosts"), allow_url_root=True)
+    # A GitLab entry may carry its URL root; another provider claims a host, not a path.
+    gitlab_authorities = _sections.gitlab_host_authorities(gitlab_hosts)
     jira_hosts = _coerce_jira_hosts(section.get("jira_hosts"))
     github_hosts = _sections._coerce_github_hosts(
-        section.get("github_hosts"), claimed=(*gitlab_hosts, *jira_hosts)
+        section.get("github_hosts"), claimed=(*gitlab_authorities, *jira_hosts)
     )
     bitbucket_server_hosts = _sections._coerce_bitbucket_server_hosts(
         section.get("bitbucket_server_hosts"),
-        claimed=(*gitlab_hosts, *jira_hosts, *github_hosts),
+        claimed=(*gitlab_authorities, *jira_hosts, *github_hosts),
     )
     return DashboardConfig(
         url=section.get("url"),
@@ -1487,6 +1492,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             _sections.UPLOAD_MAX_MB_MAX,
         ),
         attachment_sheet_digest=section.read("attachment_sheet_digest", _safe_bool),
+        import_agent_files=section.read("import_agent_files", _safe_bool),
         mcp_probe_timeout_secs=section.read(
             "mcp_probe_timeout_secs", _safe_int, MCP_PROBE_TIMEOUT_MIN, MCP_PROBE_TIMEOUT_MAX
         ),
@@ -1631,13 +1637,14 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         tips_recency_decay=section.read("tips_recency_decay", _safe_float, lo=0.0, hi=1.0),
         tips_model=str(section.get("tips_model")),
         tips_explore_ratio=section.read("tips_explore_ratio", _safe_float, lo=0.0, hi=1.0),
+        tips_contextual=section.read("tips_contextual", _safe_bool),
         github_hosts=github_hosts,
         gitlab_hosts=gitlab_hosts,
         jira_hosts=jira_hosts,
         bitbucket_server_hosts=bitbucket_server_hosts,
         gerrit_hosts=_sections._coerce_gerrit_hosts(
             section.get("gerrit_hosts"),
-            claimed=(*gitlab_hosts, *jira_hosts, *github_hosts, *bitbucket_server_hosts),
+            claimed=(*gitlab_authorities, *jira_hosts, *github_hosts, *bitbucket_server_hosts),
         ),
         # These two parse raw JSON entries into DTOs, so they are handed only a
         # stored value; an omitted key is the field default as built.

@@ -457,6 +457,9 @@ dashboard load into header-only round trips.
   `theme_consent_sha`; `_maybe_inject_persona` (`chat_utils_slots.py`)
   injects the pack's persona **only when `theme_consent_sha` equals sha256 of
   the persona text it reads from disk at that moment** (constant-time compare).
+  That read folds CRLF and a lone CR to LF, and `personaInfo` folds them the
+  same way, so a `persona.md` saved with Windows line endings is granted and
+  injected like an LF one.
   A missing hash, or a stale one after a reinstall rewrote `persona.md`, **fails
   closed**: the new, never-consented text is not injected. The layer revokes the
   stale grant before the user answers and asks again about the persona only;

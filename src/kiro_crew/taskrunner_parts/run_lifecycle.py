@@ -43,7 +43,11 @@ from kiro_crew.taskrunner_parts.run_inputs import (
     start_folder,
 )
 from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
-from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
+from kiro_crew.taskrunner_parts.run_scope import (
+    _SESSION_PREFIX,
+    release_run_runtime_after,
+    release_unexecuted_run_runtime,
+)
 from kiro_crew.taskrunner_parts.run_steps import _MonotonicAge
 from kiro_crew.workflow_memory import capture_admission_execution
 
@@ -546,8 +550,10 @@ async def delete_run(self: TaskRunner, task_id: str) -> bool:
     if run.status == "running":
         run.status = "cancelling"
     bg_task = self._tasks.pop(task_id, None)
-    if bg_task and not bg_task.done():
+    driver_live = bg_task is not None and not bg_task.done()
+    if bg_task is not None and driver_live:
         bg_task.cancel()
+        release_run_runtime_after(self._sessions, task_id, bg_task)
     self._runs.pop(task_id, None)
     origin = self._run_session_keys.get(task_id)
     try:
@@ -558,7 +564,13 @@ async def delete_run(self: TaskRunner, task_id: str) -> bool:
     self._stall_cancelled_ids.discard(task_id)
     if self._run_session_keys.get(task_id) == origin:
         self._run_session_keys.pop(task_id, None)
-    await self._workflow_delete_link(run)
+    try:
+        await self._workflow_delete_link(run)
+    finally:
+        if not driver_live:
+            # A planned run still holds the runtime its decomposition started; for a
+            # run that already ended this is a no-op.
+            await release_unexecuted_run_runtime(self._sessions, task_id)
     try:
         # Resolved from ``kiro_crew.sel`` at call time, not through the
         # module-level binding, so a substituted SEL factory is observed.
@@ -659,6 +671,9 @@ async def cancel_paused(self: TaskRunner, task_id: str) -> bool:
                 for step, status in steps:
                     step.status = status
                 raise
+            # A cancelled plan never runs, so the runtime its decomposition started is
+            # freed here; a paused run's driver already freed its own.
+            await release_unexecuted_run_runtime(self._sessions, task_id)
 
         target.status = "cancelling"
         self._reset_incomplete_tasks(target)

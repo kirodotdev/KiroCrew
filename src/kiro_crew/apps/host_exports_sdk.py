@@ -458,11 +458,18 @@ class HostExportsSDK:
                 # masked root, not in the data home's visible ``staging`` leaf.
                 scratch = stage / "build"
                 scratch.mkdir(mode=0o700)
+                # Every default component but ``app-data``: this copy lands in one app's
+                # folder, so no app's data folder rides in it, this app's exports included.
+                carried = ",".join(
+                    c
+                    for c in snapshot_mod.resolve_components(None, snapshot_mod.Purpose.BACKUP)
+                    if c != snapshot_mod.APP_DATA
+                )
                 try:
                     # No ``--allow-unpinned-staging``: where the snapshot cannot stage
                     # through descriptors (Windows) it refuses, and so does this export.
                     code = snapshot_mod.snapshot_main(
-                        [str(stage), "--keep", "1"], scratch_dir=scratch
+                        [str(stage), "--keep", "1", "--components", carried], scratch_dir=scratch
                     )
                 except Exception:  # noqa: BLE001 - a snapshot that raises exports nothing
                     logger.warning("app %s: the snapshot build raised", self._app, exc_info=True)

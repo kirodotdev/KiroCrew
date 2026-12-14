@@ -72,6 +72,7 @@ class _ChatSlot:
         "trigger_skills",
         "context_withheld",
         "app_agent_owner",
+        "reply_language",
         "session_title_notice",
         "_model_withheld",
         "_model_withheld_for",
@@ -145,6 +146,7 @@ class _ChatSlot:
         "_title_task",
         "_fork_title_spent",
         "_summary_in_flight",
+        "_summary_pass_owed",
         "_summary_turn_mark",
         "_summary_turn_generation",
         "_detail_render_lock",
@@ -201,6 +203,7 @@ class _ChatSlot:
         "_stop_escalated_card_id",
         "_pending_reset_history_key",
         "_pending_reset_clears_cwd",
+        "_pending_reset_project_only",
         "_pending_discard_conversation_key",
         "_pending_discard_from_wake",
         "_pending_discard_drops_plan",
@@ -326,6 +329,7 @@ class _ChatSlot:
         "_tab_id",
         "_channel_window_mtime",
         "_disk_older_count",
+        "_disk_older_generation",
         "_disk_older_durable_count",
         "_unknown_row_fields_bytes",
         "_disk_window_len",
@@ -370,6 +374,7 @@ class _ChatSlot:
         "_last_turn_children_announced",
         "_crew_dispatch_notice_turn_gen",
         "_steer_segment_cut",
+        "_notice_segment_cut",
         "_compact_command_turn",
         "_owed_segment_cut",
         "_native_subagent_tracker",
@@ -382,6 +387,9 @@ class _ChatSlot:
         "_steer_channel_origin",
         "_steer_owner_origin",
         "_turn_channel_narrowed",
+        "_turn_foreign_steered",
+        "_turn_mode_opener",
+        "_others_wrote",
         "_turn_channel_origin",
         "_turn_user_sent",
         "_run_automation_started",
@@ -474,6 +482,7 @@ class _ChatSlot:
     trigger_skills: tuple[str, ...] | None
     context_withheld: frozenset[str]
     app_agent_owner: str
+    reply_language: str
     session_title_notice: dict[str, str] | None
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -505,6 +514,7 @@ class _ChatSlot:
     _title_retry_pending: bool
     _fork_title_spent: bool
     _summary_in_flight: bool
+    _summary_pass_owed: bool
     _detail_render_lock: asyncio.Lock
     _live_thinking: LiveThinking
     _summary_turn_mark: int
@@ -546,6 +556,7 @@ class _ChatSlot:
     _project_hooks_last_shown: dict[str, Any]
     _pending_reset_history_key: str | None
     _pending_reset_clears_cwd: bool
+    _pending_reset_project_only: bool
     _pending_discard_conversation_key: str | None
     _pending_discard_from_wake: bool
     _pending_discard_drops_plan: bool
@@ -778,6 +789,7 @@ class _ChatSlot:
     _compaction_fail_streak: int
     _compaction_fail_cooldown_until: float
     _steer_segment_cut: Callable[[], None] | None
+    _notice_segment_cut: Callable[[], None] | None
     _compact_command_turn: bool
     _owed_segment_cut: Callable[[], None] | None
     _native_subagent_tracker: dict[str, dict[str, Any]]
@@ -790,6 +802,9 @@ class _ChatSlot:
     _steer_channel_origin: dict[str, bool]
     _steer_owner_origin: dict[str, bool]
     _turn_channel_narrowed: bool
+    _turn_foreign_steered: bool
+    _turn_mode_opener: bool
+    _others_wrote: bool
     _turn_channel_origin: bool
     _turn_user_sent: bool
     # True until a turn or steer not positively established as automation runs.
@@ -856,6 +871,7 @@ class _ChatSlot:
     _guarded_history_writes: set[Any]
     _channel_window_mtime: float
     _disk_older_count: int
+    _disk_older_generation: int
     _unknown_row_fields_bytes: int
     _disk_older_durable_count: int
     _disk_window_len: int

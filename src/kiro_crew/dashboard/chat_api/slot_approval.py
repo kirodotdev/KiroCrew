@@ -758,9 +758,43 @@ async def apply_approval_mode(
         # asked for auto-approval on one session and cannot answer for unrelated
         # background work. Only ``yolo`` and an all-slots ``trust`` sweep them.
         if not scoped:
+            # Imported here: this body runs on the handlers module's globals.
+            from kiro_crew.dashboard.child_deny_override import yolo_would_pass
+            from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ONCE
+            from kiro_crew.dashboard.interaction_coordinator import (
+                ApprovalCoordinator,
+                is_override_record,
+            )
+
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
-                if (state._pending_approvals.get(aid) or {}).get("person_only"):
+                _record = state._pending_approvals.get(aid) or {}
+                if is_override_record(_record):
+                    # A sub-agent's deny-rule override card: a trust grant is not a
+                    # person's answer to it. Turning YOLO on answers it Allow once
+                    # when a live YOLO would have drawn no card for the call (the
+                    # decision on cards YOLO would not have drawn); the run judges it again.
+                    if (
+                        mode == "yolo"
+                        and not fut.done()
+                        and yolo_would_pass(state, _record)
+                        and ApprovalCoordinator.resolve_state_override(
+                            state, aid, DENY_OVERRIDE_ONCE, by="yolo"
+                        )
+                    ):
+                        try:
+                            sel().log_api_access(
+                                caller=audit_caller("dashboard:background"),
+                                operation="tool_approval:bulk_yolo_deny_override",
+                                outcome="approved",
+                                resources=aid,
+                            )
+                        except Exception:
+                            logger.warning(
+                                "SEL audit failed for bulk approval %s", aid, exc_info=True
+                            )
+                    continue
+                if _record.get("person_only"):
                     # An organisation's ``ask`` on a web call (``web_ask_rule``):
                     # a trust grant is not a person's answer to it.
                     continue
@@ -807,17 +841,29 @@ async def apply_approval_mode(
         state, [slot] if slot is not None and mode != "yolo" else list(state._slots.values())
     )
 
+    await finish_approval_change(state)
+    return web.json_response({"ok": True, "mode": mode})
+
+
+async def finish_approval_change(state: DashboardState) -> None:
+    """The closing steps every approval change runs once its grants are written.
+
+    Re-derives each session's approval policy from what its slots hold, waits
+    for the kept-grant records to reach the disk (a refusal raises the not-saved
+    safety notice), then pushes the slot list. Shared by :func:`apply_approval_mode`
+    and the YOLO card's turn-off (``handlers/yolo_off.py``).
+    """
     # Propagate trust/yolo to session approval policies so subagents inherit.
     #
-    # Keyed by ``effective_session_key`` — the SAME derivation every grant above
-    # and the approval-card grants in ``api_chat_slot_approve`` use — because a
+    # Keyed by ``effective_session_key`` — the SAME derivation every grant a mode change
+    # writes and the approval-card grants in ``api_chat_slot_approve`` use — because a
     # grant and its revoke must address one key. A channel-surfaced or cron-born
     # slot runs its turns under ``linked_session_key``, which is what
     # ``messaging.approval.TextApprovalDecider.trusted()`` reads, so keying by
     # the slot name writes a session nobody consults and leaves the live one
     # holding whatever it was last granted: an un-revokable auto-approve.
-    # Safe as a per-slot write ONLY because both branches above apply their change
-    # to every slot sharing a session, so two slots addressing one key always agree
+    # Safe as a per-slot write ONLY because every caller applies its change to
+    # every slot sharing a session, so two slots addressing one key always agree
     # by the time this runs and iteration order cannot pick a winner.
     for slot in state._slots.values():
         yolo = safety_override().is_active() and state.yolo_reaches(slot)
@@ -831,7 +877,6 @@ async def apply_approval_mode(
             "safety", "An approval-mode change may not be saved to disk", kept_grants.NOT_SAVED
         )
     state.push_slots_update()
-    return web.json_response({"ok": True, "mode": mode})
 
 
 def _strict_native_owner(
@@ -865,10 +910,34 @@ def _sweep_pending_approvals(
         # reader awaits first), once per such slot on every all-slots grant.
         return
     from kiro_crew import web_ask_rule
+    from kiro_crew.dashboard.deny_override import (
+        DENY_OVERRIDE_ONCE,
+        slot_is_owners,
+        turn_is_owners,
+    )
+    from kiro_crew.dashboard.grant_answers import YOLO_ANSWERS_META_KEY, note_yolo_swept
 
     _elicitations = _pending_elicitation_ids(slot)
+    # Read live: a YOLO turned off while this request awaited answers nothing.
+    _yolo = mode == "yolo" and state.is_yolo_active() and state.yolo_reaches(slot)
     for aid, fut in list(slot._approval_futures.items()):
+        answer = "approved"
+        _swept = False
         if (
+            _yolo
+            and aid not in _elicitations
+            and _get_pattern_from_pending(slot, aid, YOLO_ANSWERS_META_KEY)
+        ):
+            # A soft-confirm or override card YOLO would not have drawn: answered
+            # as YOLO would have, an override card by Allow once (re-judged), and
+            # only while the turn is still the owner's (``grant_answering``).
+            if _is_deny_override_card(slot, aid) and not (
+                slot_is_owners(slot) and turn_is_owners(slot)
+            ):
+                continue
+            _swept = True
+            answer = DENY_OVERRIDE_ONCE if _is_deny_override_card(slot, aid) else "approved"
+        elif (
             aid in _elicitations
             or _is_deny_override_card(slot, aid)
             or _get_pattern_from_pending(slot, aid, web_ask_rule.CARD_META_KEY)
@@ -881,7 +950,10 @@ def _sweep_pending_approvals(
         if not fut.done():
             # Read while still pending: names the row the frame settles.
             _mid = slot.approval_instance(aid) or ""
-            fut.set_result("approved")
+            fut.set_result(answer)
+            if _swept:
+                # No person clicked: the card's path pins nothing and audits YOLO.
+                note_yolo_swept(slot.messages, aid)
             # Persist resolved state into the permission message. The
             # periodic flush skips non-dirty slots, so the mark must
             # flag the slot or the write can be lost on restart.

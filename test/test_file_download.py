@@ -88,6 +88,19 @@ async def test_sets_attachment_disposition_and_nosniff(tmp_path, mock_sel):
 
 
 @pytest.mark.asyncio
+async def test_reports_the_file_size_in_a_header_a_tunnel_keeps(tmp_path, mock_sel):
+    """X-File-Size carries the byte count that an HTTP/2 tunnel strips from Content-Length."""
+    f = tmp_path / "doc.docx"
+    f.write_bytes(_DOCX_LIKE_BYTES)
+    with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
+        async with TestClient(TestServer(_make_app())) as client:
+            resp = await client.get("/api/file-download", params={"path": str(f)})
+            assert resp.status == 200
+            assert resp.headers.get("X-File-Size") == str(len(_DOCX_LIKE_BYTES))
+            assert resp.headers.get("Content-Length") == str(len(_DOCX_LIKE_BYTES))
+
+
+@pytest.mark.asyncio
 async def test_content_type_for_known_extensions(tmp_path, mock_sel):
     cases = {
         "doc.docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -261,6 +274,7 @@ async def test_a_large_file_streams_whole_with_no_confirmation(
     assert status == 200
     assert body == raw
     assert headers["Content-Length"] == "2048"
+    assert headers.get("X-File-Size") == "2048"
     assert headers["Content-Disposition"].startswith("attachment;")
     assert headers["X-Content-Type-Options"] == "nosniff"
     binary.assert_not_called()

@@ -145,6 +145,7 @@ through the debug tools, which redact on the way out.
 
 ## What these tools do not answer
 
+<!-- docs-lint: wrong-on-purpose path_gate_stats -->
 Live path-gate counters (probes, cache hits, budget timeouts, current TTL) are not
 exposed: there is no `path_gate_stats()` accessor for the recorder to register as a
 source, so `debug_refusals` classifies budget timeouts after the fact from the

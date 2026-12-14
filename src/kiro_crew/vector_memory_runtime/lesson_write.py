@@ -798,3 +798,77 @@ def update_lesson_applies(
         self._invalidate_semantic_scoring(key)
     self._log_event("update", "semantic", key, old_json, new_json, "user_explicit")
     return "updated"
+
+
+def update_lesson_trigger(
+    self: VectorMemoryStore,
+    rule: str,
+    repo_scope: str | None = None,
+    *,
+    trigger: Mapping[str, str] | None,
+) -> str:
+    """Set (or, with ``None``, clear) the ``trigger`` of the one stored lesson whose text is *rule*.
+
+    The row is rewritten in place under its own key, as ``update_lesson_applies``
+    does, so its identity ``(rule, repo_scope)``, source and vector stay. *trigger*
+    is already validated (:func:`kiro_crew.lesson_triggers.parse_trigger`).
+
+    Returns ``updated``, ``unchanged``, ``not_found``, ``ambiguous``, ``conflict``
+    (the row changed before the write) or ``refused`` (the store refuses the value).
+    """
+    from kiro_crew import vector_memory as vm  # circular import: the facade imports this module
+
+    if repo_scope is not None and scope_selector_is_inadmissible(repo_scope):
+        raise ValueError(f"repo_scope does not name a usable scope: {repo_scope!r}")
+    wanted = rule.strip().lower()
+    matches = []
+    for row in self.get_lessons():
+        decoded = _lessons._decoded_lesson_value(row)
+        # The stored rule without its NOT-clause, which is what learn_add sends.
+        fields = _lessons._lesson_fields_for_row(decoded, row["key"])
+        if fields is None or fields[0].strip().lower() != wanted:
+            continue
+        if repo_scope is not None and (
+            _lessons._lesson_scope_unusable(decoded)
+            or canonical_scope(_lessons._lesson_scope(decoded)) != canonical_scope(repo_scope)
+        ):
+            continue
+        matches.append((row, decoded))
+    if not matches:
+        return "not_found"
+    if len(matches) > 1:
+        return "ambiguous"
+    row, decoded = matches[0]
+    if isinstance(decoded, dict):
+        value: dict[str, object] = dict(decoded)
+    else:
+        fields = _lessons._lesson_fields_for_row(decoded, row["key"])
+        assert fields is not None  # the row matched, so it is a non-blank string
+        value = {"rule": fields[0], "category": "knowledge", "negative": fields[1]}
+    stored = value.get("trigger")
+    if trigger is None:
+        if stored is None:
+            return "unchanged"
+        value.pop("trigger", None)
+    else:
+        if stored == dict(trigger):
+            return "unchanged"
+        value["trigger"] = dict(trigger)
+    key, old_json = row["key"], row["value_json"]
+    source = str(value.get("source") or "user_explicit")
+    if self.validate_semantic(key, value, 1.0, source) is not None:
+        return "refused"
+    new_json = json.dumps(value, ensure_ascii=False)
+    crew = self._lineage == memory_schema.LINEAGE_CREW
+    with self._db_lock, self.db:
+        cursor = self.db.execute(
+            f"UPDATE {self._sem_rel} SET value_json=?, updated_at=?{', text=?' if crew else ''} "
+            f"WHERE key=? AND value_json=? AND is_deleted=0{self._sem_guard}",
+            (new_json, vm._now_iso(), *((new_json,) if crew else ()), key, old_json),
+        )
+        if not cursor.rowcount:
+            return "conflict"
+        self._record_mutation("directive", key, row, source)
+        self._invalidate_semantic_scoring(key)
+    self._log_event("update", "semantic", key, old_json, new_json, source)
+    return "updated"
