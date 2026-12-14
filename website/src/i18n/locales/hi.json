@@ -9333,7 +9333,7 @@
       "random_domain_note": "सामग्री एक रैंडम *.cloudfront.net डोमेन पर परोसी जाती है — ऐसा कुछ भी प्रकाशित न करें जिसे आप खुले इंटरनेट पर नहीं रखना चाहेंगे।",
       "cloud_deployment_disabled": "Cloud deployment is disabled",
       "cloud_deployment_disabled_detail": "This installation does not permit provisioning infrastructure in a cloud account, so artifact deployment is unavailable. Contact your administrator if you believe this is a mistake.",
-      "cloud_deployment_disabled_windows_detail": "आर्टिफ़ैक्ट डिप्लॉय करने के लिए {{productName}} गेटवे को WSL (Windows Subsystem for Linux) में चलाएँ। डिप्लॉय स्क्रिप्ट को bash शेल चाहिए, जो नेटिव Windows में नहीं होता।",
+      "cloud_deployment_disabled_windows_detail": "आर्टिफ़ैक्ट डिप्लॉय करने के लिए {{productName}} गेटवे को WSL (Windows Subsystem for Linux) में चलाओ। डिप्लॉय स्क्रिप्ट को bash शेल चाहिए, जो नेटिव Windows में नहीं होता।",
       "recall_title": "साइट वापस लें?",
       "recall_button": "साइट वापस लें",
       "destroy_title": "साइट नष्ट करें?",
