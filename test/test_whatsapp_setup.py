@@ -508,7 +508,8 @@ _WRITE_FAILED = {"error": "failed to write config file", "code": "config_write_f
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a non-root POSIX user")
 def test_config_save_on_a_read_only_data_folder_reports_a_write_failure(cfg_file: Path) -> None:
-    """A valid config that cannot be written is not called corrupt."""
+    """A valid config in a folder the save cannot write to (its lock file or the
+    config itself) is not called corrupt."""
     cfg_file.write_text(_GOOD, encoding="utf-8")
     cfg_file.parent.chmod(0o555)
     try:

@@ -212,7 +212,7 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
         except ConfigReadError:
             # `on_corrupt="fail"` by default, so a corrupt file raises here rather
             # than being silently reset over the operator's other settings.
-            logger.warning("whatsapp: config write failed", exc_info=True)
+            logger.warning("whatsapp: config.json is unreadable", exc_info=True)
             return web.json_response(
                 {"error": "config.json is corrupt", "code": "config_corrupt"}, status=500
             )
