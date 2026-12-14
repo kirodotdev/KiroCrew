@@ -28,6 +28,8 @@ import re
 from collections.abc import Callable, Collection
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 # The worker spec this catalog reads; one name here, so a test can stand in for it.
 from kiro_crew.mate_worker import member_worker_spec as worker_spec  # noqa: F401
 from kiro_crew.mate_worker import server_selectors
@@ -423,7 +425,9 @@ def sign_in_servers(spec: dict[str, Any], unusable: dict[str, str]) -> list[str]
     names = [
         name
         for name, how in unusable.items()
-        if how == _SIGN_IN_HOW and name in mounted and is_plain_name(name)
+        if how == _SIGN_IN_HOW
+        and name in mounted
+        and _SUMMARY_NAME_STRIP.sub("", name).strip() == name
     ]
     return names[:_SUMMARY_NAMES]
 
@@ -506,17 +510,20 @@ def is_plain_name(name: str) -> bool:
 
 
 def _lookup_names(key: str, names: list[str]) -> dict[str, Any]:
-    """``{key: [names]}``, capped, with ``key_more`` counting the rest.
+    """``{key: [names]}`` in the summary's plain character set, capped, with ``key_more``.
 
-    Only a name that may be shown as it is (``worker_mcp_selection.shown_names``) is
-    listed; any other is counted with the rest, never shown cut."""
-    from kiro_crew.worker_mcp_selection import shown_names
+    With the Runtime Fabric on, only a name that may be shown as it is
+    (``worker_mcp_selection.shown_names``) is listed; any other is counted with the
+    rest, never shown cut (``worker_mcp_selection.lookup_names``)."""
+    if runtime_fabric_on():
+        from kiro_crew.worker_mcp_selection import lookup_names  # noqa: PLC0415 -- on only
 
-    shown, hidden = shown_names(names)
+        return lookup_names(key, names)
+    clean = [clean_name(n) for n in names]
+    shown = [n for n in clean if n]
     out: dict[str, Any] = {key: shown[:LOOKUP_NAMES]}
-    more = max(0, len(shown) - LOOKUP_NAMES) + hidden
-    if more:
-        out[f"{key}_more"] = more
+    if len(shown) > LOOKUP_NAMES:
+        out[f"{key}_more"] = len(shown) - LOOKUP_NAMES
     return out
 
 

@@ -208,6 +208,20 @@ def shown_names(names: Iterable[str]) -> tuple[list[str], int]:
     return shown, hidden
 
 
+def lookup_names(key: str, names: list[str]) -> dict[str, Any]:
+    """``mate_capability_catalog._lookup_names`` with the Runtime Fabric on: ``{key:
+    [names]}`` capped, with ``key_more`` counting the rest, a name listed only as
+    :func:`shown_names` allows and any other counted, never shown cut."""
+    from kiro_crew.mate_capability_catalog import LOOKUP_NAMES
+
+    shown, hidden = shown_names(names)
+    out: dict[str, Any] = {key: shown[:LOOKUP_NAMES]}
+    more = max(0, len(shown) - LOOKUP_NAMES) + hidden
+    if more:
+        out[f"{key}_more"] = more
+    return out
+
+
 def left_out(valid: Iterable[str], chosen: tuple[str, ...]) -> tuple[list[str], int]:
     """:func:`shown_names` of the names *valid* holds that *chosen* leaves out, sorted."""
     return shown_names(sorted(n for n in set(valid) if n not in chosen))
