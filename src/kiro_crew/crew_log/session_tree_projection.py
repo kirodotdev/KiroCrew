@@ -1627,6 +1627,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.crew_log.session_tree_projection_seed import (  # noqa: F401
         SEED_RETRY_COOLDOWN_SECS,
+        _fabric_on,
         _read_unit,
         _read_whole,
         _until_skipped,
