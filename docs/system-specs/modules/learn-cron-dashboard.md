@@ -1268,10 +1268,17 @@ non-empty, or `no output`. `run_command_sandboxed` returns the two streams apart
 (`stdout`/`stderr`) with blank edge lines trimmed, and its stored `output` leaves
 an empty stream out. The run keeps the redacted end of stderr, up to
 `_MAX_COMMAND_STDERR` (32KB), so a long traceback reaches the run's history in
-full; a longer one is cut at a line break under a `[first N lines omitted]` note.
+full while the output takes one byte a character; a longer one is cut at a line break
+under a `[first N lines omitted]` note.
 A failed run's stdout keeps its redacted first `_MAX_FAILED_COMMAND_STDOUT` (16KB),
 cut at a line break only when one falls within its last `_LINE_CUT_SLACK` (1KB), so both
-streams fit the history trace's 50KB cap, which keeps the trace's head.
+streams fit the history trace's 50KB cap, which keeps the trace's head, while their text
+takes one byte a character. Those limits count characters and the cap counts UTF-8
+bytes, so a failed run's output that is not all one byte a character can pass the cap:
+output mostly in Chinese, Japanese or Korean does at about a third of the limits, and
+output near the limits with progress bars or other symbols can too. The trace is then cut
+before or inside stderr, so the end of stderr is not in the run's history; a failure
+alert, when one is sent, still has it, as below.
 The body cap keeps a head, so the alert hands it the last
 `_CRON_FAILURE_DETAIL_CAP` characters of stderr. A command that never ran (a
 timeout, a spawn error: exit code `-1` and no streams) keeps its one-line reason
