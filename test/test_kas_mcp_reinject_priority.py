@@ -180,9 +180,8 @@ def test_the_grant_line_names_the_session_its_origin_and_a_re_grant(monkeypatch,
 async def test_a_conductors_own_turn_reinjects_as_its_cold_start_does(gateway, monkeypatch):
     import asyncio
 
-    from kiro_crew import turn_class
+    from kiro_crew import claims_fabric, turn_class
     from kiro_crew.agent_budget import AGENT_BUDGET, PRIORITY_CONDUCTOR
-    from kiro_crew.session_parts import claims_fabric
 
     async def acquire(key: str, **kw: Any) -> None:
         return None

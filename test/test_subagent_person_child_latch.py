@@ -21,7 +21,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from subagent_helpers import _mock_ctx_builder_auto_spawn, _mock_sessions
 
-from kiro_crew import agent_budget, turn_class
+from kiro_crew import agent_budget, claims_fabric, turn_class
 from kiro_crew.agent_budget import (
     PRIORITY_CHILD,
     PRIORITY_CONDUCTOR,
@@ -29,7 +29,6 @@ from kiro_crew.agent_budget import (
     AgentBudget,
 )
 from kiro_crew.messaging.link import canonical_key
-from kiro_crew.session_parts import claims_fabric
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.subagent import SubagentManager
 from kiro_crew.subagent_manager.admission.types import PreparedSpawn

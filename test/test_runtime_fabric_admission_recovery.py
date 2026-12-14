@@ -782,7 +782,7 @@ def test_every_still_due_a_turn_driver_gets_comes_from_turn_still_due():
 
 
 def test_off_a_claim_probes_pauses_and_counts_nothing():
-    from kiro_crew.session_parts import claims_fabric
+    from kiro_crew import claims_fabric
 
     def probe() -> bool:
         raise AssertionError("a claim probed its session with the runtime fabric off")

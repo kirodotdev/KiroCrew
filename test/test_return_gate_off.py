@@ -116,8 +116,8 @@ async def test_a_persons_sub_agent_is_plain_with_the_fabric_off():
     import sqlite3
     from unittest.mock import AsyncMock, patch
 
+    from kiro_crew import claims_fabric
     from kiro_crew.messaging.link import canonical_key
-    from kiro_crew.session_parts import claims_fabric
 
     chat = "dashboard:chat"
     assert not runtime_fabric_on() and not AGENT_BUDGET.enabled
