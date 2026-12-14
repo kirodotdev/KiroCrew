@@ -404,6 +404,8 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode }: {
               // A browser site grant: the command row names the site and what is
               // trusted on it, and has one lifetime, so it keeps the plain menu.
               trustCommandLabelKey={siteKey}
+              // The plain menu's all-tools row, in this card's one scope word.
+              trustAllLabelKey={siteKey ? 'components.trustDropdown.trust_all_tools_chat' : undefined}
               confirmTrustAll
               trustReadsLabelKey={approvalIsReadOnly ? 'components.chatInput.trust_reads' : undefined}
               showTrustAll={approvalTrustAllGrantable || approvalTrustCommandGrantable}

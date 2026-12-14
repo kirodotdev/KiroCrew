@@ -152,6 +152,20 @@ for (const theme of THEMES) {
   await shoot('cramped', theme)
   await open('shell', theme)
 
+  // The override card, then its Override menu open on the pending call it also
+  // runs, in a pane as tall as a laptop window's: the card is capped at half
+  // of it (DOCK_CARD_MAX_H), and the 520px frames above show it capped harder.
+  await page.setViewportSize({ width: 860, height: 900 })
+  await open('override', theme)
+  await shoot('override-card', theme)
+  await page.locator('[data-approval-actions] button', { hasText: 'Choose how to allow' }).click()
+  await page.getByRole('menu').waitFor()
+  await page.waitForTimeout(300)
+  await shoot('menu-override', theme)
+  await page.keyboard.press('Escape')
+  await page.setViewportSize({ width: 860, height: 520 })
+  await open('shell', theme)
+
   // Reject menu (unchanged), with its reason box.
   await reject().click()
   await page.getByRole('menu').waitFor()
@@ -178,8 +192,8 @@ for (const theme of THEMES) {
 // Recordings, one clip each: a decision settling into its receipt (the status
 // pill moves and turns into the verdict), and the lone all-tools control's
 // first click. Video at 1x, so each clip stays small.
-const record = async (name, theme, scene, act) => {
-  const ctx = await browser.newContext({ viewport: { width: 860, height: 520 }, recordVideo: { dir: `${OUT}/video-tmp`, size: { width: 860, height: 520 } } })
+const record = async (name, theme, scene, act, reducedMotion = 'no-preference') => {
+  const ctx = await browser.newContext({ reducedMotion, viewport: { width: 860, height: 520 }, recordVideo: { dir: `${OUT}/video-tmp`, size: { width: 860, height: 520 } } })
   const p = await ctx.newPage()
   await stubApi(p)
   await p.goto(`${base}/capture/approval-card-redesign.html?scene=${scene}&theme=${theme}`)
@@ -198,6 +212,15 @@ for (const theme of THEMES) {
     await p.waitForTimeout(400)
     await p.getByRole('menuitem').first().click()
   })
+  // One Trust row: the family row, for the session.
+  await record('rec-trust-row', theme, 'shell', async p => {
+    await p.locator('[data-approval-actions] button', { hasText: 'Trust' }).click()
+    await p.waitForTimeout(400)
+    await p.getByRole('menuitem').filter({ hasText: /^Any / }).first().click()
+  })
+  // Allow once with the reader's reduced-motion preference: the card and the
+  // receipt swap at once, with no fade and no moving pill.
+  await record('rec-allow-once-reduced', theme, 'shell', p => p.getByRole('button', { name: 'Allow once' }).click(), 'reduce')
   await record('rec-all-tools-arm', theme, 'mcp', async p => {
     await p.locator('[data-approval-actions] button', { hasText: 'Trust' }).hover()
     await p.waitForTimeout(400)

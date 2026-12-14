@@ -55,15 +55,16 @@ export function openTrust(): HTMLElement[] {
 }
 
 /** Choose a lifetime in the open Trust menu by the start of its label. */
-export function chooseDuration(label: '1 hour' | 'Until midnight' | 'This session') {
+export function chooseDuration(label: '1 hour' | 'Today' | 'This chat') {
   fireEvent.click(screen.getAllByRole('menuitemradio').find(b => b.textContent?.startsWith(label))!)
 }
 
 /** Click the open Trust menu's row with exactly this text. */
-/** A Trust row's label, without the exact command the row prints in its box. */
+/** A Trust row's label, without the exact command the row prints in its box
+ *  or the All tools row's caption. */
 export function rowLabel(row: Element): string {
   const copy = row.cloneNode(true) as Element
-  copy.querySelectorAll('[data-testid="trust-command-full"]').forEach(n => n.remove())
+  copy.querySelectorAll('[data-testid="trust-command-full"], [data-testid="trust-all-caption"]').forEach(n => n.remove())
   return copy.textContent ?? ''
 }
 
