@@ -8,10 +8,12 @@ stub the import and the pip spawn — no real installs, no network.
 
 from __future__ import annotations
 
+import ast
 import gc
 import importlib.util
 import os
 import subprocess
+import sys
 from configparser import ConfigParser
 from pathlib import Path
 from types import SimpleNamespace
@@ -206,6 +208,16 @@ def test_non_mcp_argv_takes_the_cli_path(monkeypatch):
     finally:
         gc.enable()  # `gateway` leaves it off for run() to turn back on after bind
     assert ran == ["cli"]
+
+
+def test_the_port_check_imports_the_standard_library_only():
+    """``main`` imports it before the CLI, so before any missing dependency can heal."""
+    from kiro_crew import port_env
+
+    tree = ast.parse(Path(port_env.__file__).read_text(encoding="utf-8"))
+    roots = {a.name for n in tree.body if isinstance(n, ast.Import) for a in n.names}
+    roots |= {str(n.module) for n in tree.body if isinstance(n, ast.ImportFrom)}
+    assert {r.split(".")[0] for r in roots} <= set(sys.stdlib_module_names) | {"__future__"}
 
 
 @pytest.mark.parametrize(

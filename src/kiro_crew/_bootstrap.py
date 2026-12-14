@@ -208,6 +208,10 @@ def main() -> None:
     if server is not None:
         server()
         return
+    # The CLI import below reads KIROCREW_PORT with int(); imported late, as slim starts need none.
+    from kiro_crew.port_env import refuse_unusable_port
+
+    refuse_unusable_port()
     if sys.argv[1:2] == ["gateway"]:
         # The gateway's import graph is ~150k objects, and the cyclic collector
         # spends ~0.2 s of it in gen-2 passes over objects that all survive.

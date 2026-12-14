@@ -75,6 +75,11 @@ if __name__ == "__main__":
         server()
         raise SystemExit(0)
 
+    # As in the console script: the CLI import reads KIROCREW_PORT with int().
+    from kiro_crew.port_env import refuse_unusable_port
+
+    refuse_unusable_port()
+
     if sys.argv[1:2] == ["gateway"]:
         # Same as the console script (`_bootstrap.main`): import the gateway with
         # cyclic GC off, so the desktop app and every `python -m kiro_crew gateway`
