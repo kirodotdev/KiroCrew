@@ -15,8 +15,12 @@ from typing import Any
 
 from kiro_crew.mcp_gateway import backend_record, http_front, http_listener, per_chat_copy
 from kiro_crew.mcp_gateway.pool import PoolKey
-
-logger = logging.getLogger("kiro_crew.mcp_gateway.gatewayd")
+from kiro_crew.sandbox import (
+    CANONICAL_TEMP_KEYS,
+    declared_temp_refusal_reasons,
+    format_declared_temp_refusals,
+)
+from kiro_crew.security import redact
 
 
 def calls_in_flight() -> int:
@@ -25,7 +29,11 @@ def calls_in_flight() -> int:
 
 
 async def start_front(
-    handle: http_front.ServeVirtual, http_listen_fd: int, socket_path: Any, pool: Any
+    handle: http_front.ServeVirtual,
+    http_listen_fd: int,
+    socket_path: Any,
+    pool: Any,
+    log: logging.Logger,
 ) -> None:
     """Start Kiro Crew's own servers over loopback HTTP, so a session needs no stub.
 
@@ -36,8 +44,7 @@ async def start_front(
     before the first heartbeat.
     """
 
-    # Through the facade: only ``gatewayd`` imports the daemon's owner modules.
-    from kiro_crew.mcp_gateway.gatewayd import observed_retreat  # noqa: PLC0415
+    from kiro_crew.mcp_gateway.connection_fabric import observed_retreat  # noqa: PLC0415
 
     def _shared_backend_up(register: dict[str, Any]) -> bool:
         # A connection asking for its own backend, or one a hazard retreat sends to
@@ -57,11 +64,11 @@ async def start_front(
     try:
         handed = http_listener.adopt_handed(http_listen_fd)
         if handed is None:
-            logger.info("no http MCP listener handed in; sessions keep their stubs")
+            log.info("no http MCP listener handed in; sessions keep their stubs")
         else:
             await http_front.start(handle, handed, _shared_backend_up, _retreated)
     except Exception:
-        logger.warning("http MCP endpoint did not start; sessions keep their stubs", exc_info=True)
+        log.warning("http MCP endpoint did not start; sessions keep their stubs", exc_info=True)
 
 
 async def begin_stop() -> None:
@@ -95,3 +102,44 @@ async def finish_scope_stops(socket_path: Any, budget_secs: float) -> bool:
             backend_record.write, Path(f"{socket_path}.backends"), backend_record.render_units(left)
         )
     return True
+
+
+def copy_env(per_chat: Any) -> dict[str, str]:
+    """A per-chat copy's spawn environment: the chat engine's, never the daemon's."""
+    return dict(per_chat_copy.copy_env(per_chat))
+
+
+def copy_temp_refused(
+    pool_key: Any, refused: Any, failure: Any, declared: dict, log: logging.Logger
+) -> dict:
+    """Log a per-chat copy's refused declared temp; return *declared* without temp keys.
+
+    A per-chat copy keeps its engine's temp keys (its chat's scratch): no managed
+    temp is added to a copy to stand in for them.
+    """
+    log.warning(
+        "MCP gateway backend [%s]: ignoring spec-declared %s — %s; "
+        "spawning with the %s temp instead",
+        pool_key.server_name,
+        format_declared_temp_refusals(refused, redactor=redact),
+        "; ".join(declared_temp_refusal_reasons(refused, failure, redactor=redact)),
+        "chat engine's",
+    )
+    return {k: v for k, v in declared.items() if k.upper() not in CANONICAL_TEMP_KEYS}
+
+
+def refuse_copy_secrets(
+    pool_key: Any, spawn_env: dict[str, str], target_unknown: type[Exception]
+) -> set[str]:
+    """A per-chat copy runs in the chat's sandbox: no secret is resolved into it.
+
+    One whose environment names a vault secret does not start. Returns the
+    resolved secret keys, always none.
+    """
+    secret_keys = per_chat_copy.secret_reference_names(spawn_env)
+    if secret_keys:
+        raise target_unknown(
+            f"server {pool_key.server_name!r}: a per-chat copy is never given a "
+            f"vault secret ({', '.join(secret_keys)})"
+        )
+    return set()

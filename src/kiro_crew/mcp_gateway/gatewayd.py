@@ -196,9 +196,7 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     _read_line_or_gone,
     _should_leave_unshareable,
     _teardown_connection,
-    _virtual_conn,
     _warn_no_declared_env,
-    observed_retreat,
 )
 from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _RECYCLE_SERVER_NAME_MAX,
@@ -413,10 +411,7 @@ from kiro_crew.mcp_gateway.rewriter import (  # noqa: F401
 )
 from kiro_crew.mcp_gateway.secret_uri import SECRET_URI_PREFIX, resolve_secret_uris
 from kiro_crew.mcp_gateway.shutdown_budget import COPY_SCOPE_STOPS_SECS as _COPY_SCOPE_STOPS_SECS
-from kiro_crew.mcp_gateway.shutdown_budget import (
-    DRAIN_SECS,
-    POOL_SHUTDOWN_SECS,
-)
+from kiro_crew.mcp_gateway.shutdown_budget import DRAIN_SECS, POOL_SHUTDOWN_SECS
 from kiro_crew.mcp_gateway.spill import cleanup_old_spill_files
 from kiro_crew.mcp_gateway.stub import TARGET_UNKNOWN_REASON
 from kiro_crew.mcp_gateway.stub import fallback_counts as stub_fallback_counts  # noqa: F401
@@ -1020,7 +1015,7 @@ async def run_gatewayd(
             # Kiro Crew's own servers over loopback HTTP (``gatewayd_fabric``).
             from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
 
-            await gatewayd_fabric.start_front(_handle, http_listen_fd, socket_path, pool)
+            await gatewayd_fabric.start_front(_handle, http_listen_fd, socket_path, pool, logger)
         # Clean up stale spill files from prior runs (older than 24h).
         try:
             await asyncio.get_running_loop().run_in_executor(
@@ -1387,11 +1382,8 @@ async def _acquire_backend(
     if target is None:
         raise _TargetUnknown(_target_unknown_reason(pool_key))
     command, args, env, work_dir = target
-    resolver_env = env
     if runtime_fabric_on() and per_chat is not None:
-        from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
-
-        env, work_dir = per_chat_copy.copy_env(per_chat), per_chat.work_dir
+        work_dir = per_chat.work_dir  # a per-chat copy runs in its session's folder
 
     was_spawned = False
     label = pool_key.human_readable()
@@ -1487,6 +1479,10 @@ async def _acquire_backend(
 
     async def _spawn_admitted() -> Backend:
         spawn_env = dict(env)
+        if runtime_fabric_on() and per_chat is not None:
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+            spawn_env = gatewayd_fabric.copy_env(per_chat)
         owner_port = 0
         # Cold-spawn only (never per request), and entirely off the event loop:
         # the flag check reads config and the sidecar read touches the
@@ -1545,11 +1541,18 @@ async def _acquire_backend(
             )
             accepted_set = set(accepted_checked) | secret_temp_keys
             accepted_temp_keys = tuple(key for key in CANONICAL_TEMP_KEYS if key in accepted_set)
-            if refused:
+            if refused and runtime_fabric_on() and per_chat is not None:
+                from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+                accepted_temp_keys = ()
+                declared = gatewayd_fabric.copy_temp_refused(
+                    pool_key, refused, failure, declared, logger
+                )
+            elif refused:
                 accepted_temp_keys = ()
                 logger.warning(
                     "MCP gateway backend [%s]: ignoring spec-declared %s — %s; "
-                    "spawning with the %s temp instead",
+                    "spawning with the managed temp instead",
                     pool_key.server_name,
                     format_declared_temp_refusals(refused, redactor=redact),
                     "; ".join(
@@ -1559,21 +1562,17 @@ async def _acquire_backend(
                             redactor=redact,
                         )
                     ),
-                    "managed" if per_chat is None else "chat engine's",
                 )
                 declared = {
                     key: value
                     for key, value in declared.items()
                     if key.upper() not in CANONICAL_TEMP_KEYS
                 }
-                if per_chat is None:
-                    spawn_env = {
-                        key: value
-                        for key, value in spawn_env.items()
-                        if key.upper() not in CANONICAL_TEMP_KEYS
-                    }
-                # A per-chat copy keeps its engine's temp keys (its chat's scratch):
-                # no managed temp is added to a copy to stand in for them.
+                spawn_env = {
+                    key: value
+                    for key, value in spawn_env.items()
+                    if key.upper() not in CANONICAL_TEMP_KEYS
+                }
             elif accepted_temp_keys:
                 declared_temp_values = {
                     key.upper(): value
@@ -1603,17 +1602,9 @@ async def _acquire_backend(
         # The sidecar on disk retains the raw URI template; resolution happens
         # at spawn time so values are always fresh from the vault.
         if runtime_fabric_on() and per_chat is not None:
-            # A per-chat copy runs in the chat's sandbox: no secret is resolved
-            # into it, and one whose environment names one does not start.
-            from kiro_crew.mcp_gateway import per_chat_copy  # noqa: PLC0415 -- on only
+            from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
 
-            secret_keys = per_chat_copy.secret_reference_names(spawn_env)
-            if secret_keys:
-                raise _TargetUnknown(
-                    f"server {pool_key.server_name!r}: a per-chat copy is never given a "
-                    f"vault secret ({', '.join(secret_keys)})"
-                )
-            _secret_keys: set[str] = set()
+            _secret_keys = gatewayd_fabric.refuse_copy_secrets(pool_key, spawn_env, _TargetUnknown)
         else:
             spawn_env, _secret_keys = await asyncio.to_thread(
                 resolve_secret_uris,
@@ -1667,7 +1658,7 @@ async def _acquire_backend(
         # still build its stdio from UTF-8 rather than a Windows ANSI codepage or
         # a hostile inherited encoding. The one constant keeps this site and the
         # gateway's own process environment in step.
-        if per_chat is None:
+        if per_chat is None or not runtime_fabric_on():
             spawn_env.update(_UTF8_PROCESS_ENV)
         # The gate above may have queued this spawn. Re-read the operator's
         # approval at the last await before fork, then resolve the same PoolKey
@@ -1687,16 +1678,17 @@ async def _acquire_backend(
         # The ssh-agent socket decision is re-judged here too: a grant withdrawn, or
         # a path refused, while this spawn queued must not reach the child. A
         # socket that became available meanwhile is left out, as first decided.
-        offered = resolver_env.get("SSH_AUTH_SOCK")
+        offered = env.get("SSH_AUTH_SOCK")
         if offered is not None and fresh_target[2].get("SSH_AUTH_SOCK") != offered:
             raise _TargetUnknown(
                 f"ssh-agent socket decision changed for server {pool_key.server_name!r}"
             )
+        if runtime_fabric_on() and per_chat is not None:
+            fresh_target = (*fresh_target[:3], work_dir)  # the copy's session folder
         # Resolved before the child exists: an await after the spawn could be
         # cancelled and leave a process nothing registered or reaps.
-        spawn_dir = work_dir if per_chat is not None else fresh_target[3]
         configured_folders = await asyncio.to_thread(
-            _scope_hooks.launch_folders, list(args), spawn_dir
+            _scope_hooks.launch_folders, list(args), fresh_target[3]
         )
         try:
             backend = await spawn_backend(
@@ -1704,7 +1696,7 @@ async def _acquire_backend(
                 command=command,
                 args=list(args),
                 env=spawn_env,
-                work_dir=spawn_dir,
+                work_dir=fresh_target[3],
                 per_chat=per_chat,
                 # Containment yields only to temp keys cleared by the shared rule.
                 # ``spawn_backend`` checks them again after secret resolution, so a
