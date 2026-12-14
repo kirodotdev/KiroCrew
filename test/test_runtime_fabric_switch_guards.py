@@ -469,7 +469,6 @@ def test_the_module_lists_are_disjoint_and_exist() -> None:
 # ── The guards on this tree (red until the lanes land) ───────────────────────────
 
 
-@_DRAFT
 def test_the_switch_is_read_only_at_listed_seams() -> None:
     is_fabric = g.fabric_predicate(DATA)
     found = [
@@ -481,20 +480,22 @@ def test_the_switch_is_read_only_at_listed_seams() -> None:
     assert not found, "\n".join(map(str, found))
 
 
-@_DRAFT
 def test_no_main_module_imports_a_fabric_module_off_the_on_branch() -> None:
     is_fabric = g.fabric_predicate(DATA)
     found = [
         f
         for rel, src in g.iter_sources(None)
         for f in g.scan_fabric_imports(
-            rel, src, is_fabric, DATA.SWITCH_COPIES.get(g.module_of(rel), frozenset())
+            rel,
+            src,
+            is_fabric,
+            DATA.SWITCH_COPIES.get(g.module_of(rel), frozenset()),
+            DATA.G2_EXCEPTIONS,
         )
     ]
     assert not found, "\n".join(map(str, found))
 
 
-@_DRAFT
 def test_a_switch_off_start_loads_no_fabric_module(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
