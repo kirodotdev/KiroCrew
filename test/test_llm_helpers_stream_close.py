@@ -97,7 +97,8 @@ def test_the_throttle_wait_keeps_its_ladder_and_is_capped(runtime_fabric_on):
     assert cap <= backend_errors.throttle_retry_delay(10) <= cap * 1.25
 
 
-def test_off_the_retry_waits_keep_mains_uncapped_ladders():
+def test_off_the_retry_waits_keep_mains_uncapped_ladders(monkeypatch):
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.llm_helpers_parts import backend_errors
 
     assert backend_errors.transient_retry_delay(10) >= 2.0 * 2**9

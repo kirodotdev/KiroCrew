@@ -82,8 +82,9 @@ async def test_a_runtime_whose_process_already_exited_is_not_killed_again(runtim
 
 
 @pytest.mark.asyncio
-async def test_off_a_dead_but_alive_engine_is_forgotten_and_not_killed():
+async def test_off_a_dead_but_alive_engine_is_forgotten_and_not_killed(monkeypatch):
     """Main's table only forgets a dead entry: no kill, and no wait before the next start."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     runtime_ownership._reset_for_tests()
     events: list[str] = []
     table = runtime_ownership.table()

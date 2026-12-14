@@ -233,12 +233,12 @@ class TestAcpSessionProviderLifecycle:
         provider = AcpSessionProvider(handle, runtime, owns_runtime=True)
         try:
             await provider.acquire_runtime_lease()
-            assert ro.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) == 1
+            assert ro.table().leases_on_runtime(runtime) == 1
 
             await provider.shutdown()
             # The owner gives up its lease before it kills, so the kill gate lets it through.
             assert provider._runtime_lease is None
-            assert ro.RUNTIME_OWNERSHIP.leases_on_runtime(runtime) == 0
+            assert ro.table().leases_on_runtime(runtime) == 0
         finally:
             ro._reset_for_tests()
         assert runtime.kill.await_args_list == [call(expected=True, reason="provider shutdown")]

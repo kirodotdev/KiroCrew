@@ -252,6 +252,7 @@ async def test_an_empty_kas_runtime_is_parked_after_two_minutes(
 @pytest.mark.asyncio
 async def test_off_an_empty_kas_runtime_is_kept_as_on_main(cfg, monkeypatch):
     """Main keeps an empty background engine until its age or memory ceiling."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import kiro_crew.session_background as bg
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
