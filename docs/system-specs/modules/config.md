@@ -1431,8 +1431,9 @@ read-modify-writes of the keys they own (`update_config_locked`), and the
 whole-document `KiroCrewConfig.save()` refuses to publish a snapshot of a file
 it could not read (see its API entry). Two explicit, user-invoked paths replace
 the document instead: `kirocrew config set --file` installs the given file
-whole (under the same lock, with `on_corrupt="reset"`, so it also overwrites an
-unreadable file; the reset keeps the unreadable bytes in `<file>.unreadable`,
+whole (under the same lock, with `on_corrupt="reset"`, so it also overwrites a
+file that does not parse; one the read cannot open at all, an `OSError`, refuses
+instead and is left as it is; the reset keeps the unreadable bytes in `<file>.unreadable`,
 owner-only because the file can hold inline credentials and replaced by each later
 reset that lands. They are staged beside it and take that name only after the new
 document is written, so a write the publish floor refuses leaves the earlier copy
@@ -2973,8 +2974,10 @@ because the `{}` fallback is indistinguishable from "the user has no settings" �
 so the write-back replaces a fully populated config with a single-key one, every
 setting the user ever chose is gone, and the endpoint still reports success. So:
 an **absent** file returns `{}` (a genuine empty starting point), while an
-unreadable or non-JSON-object file raises **`ConfigReadError`**. Callers must let
-that abort the update; leaving the existing file untouched always beats
+unreadable or non-JSON-object file raises **`ConfigReadError`**. The read retries
+the Windows sharing-violation window (`atomic_write.retry_read_sharing_window`), as
+the loader's read does, so a file another process holds open for a moment is read,
+not reported unreadable. Callers must let that abort the update; leaving the existing file untouched always beats
 overwriting it with defaults. `ConfigReadError` deliberately does **not** inherit
 from `OSError`/`ValueError`, so a pre-existing broad `except OSError` around the
 write cannot swallow it and resume the clobbering path.
@@ -3054,7 +3057,8 @@ handlers additionally take `_get_config_lock()`, which serializes same-loop
 callers only.
 
 One deliberate exception: the interactive `kirocrew config set --local` path
-overwrites a corrupt `config.local.json` rather than failing closed — the user
+overwrites a corrupt `config.local.json` (one it cannot read is left as it is)
+rather than failing closed — the user
 typed an explicit command and sees the result on stdout. Pinned by
 `test_config_overlay.py::TestCliConfigSetLocal`.
 
