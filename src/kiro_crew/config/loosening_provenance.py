@@ -92,7 +92,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import pinned_fs, sandbox_launch_mark
-from kiro_crew.atomic_write import atomic_write, atomic_write_at
+from kiro_crew.atomic_write import atomic_write, atomic_write_at, fsync_dir, on_event_loop
 from kiro_crew.config.paths import config_dir, peek_data_home
 from kiro_crew.user_json import strict_json_equal, strip_utf8_bom
 
@@ -318,6 +318,9 @@ def record(leaf: str, content: bytes, *, strict: bool = False) -> None:
     half-written): removing it would hand the next load the on-disk bytes, i.e. drop
     the content check exactly when a disk is full. *strict* re-raises the failure, for a
     writer that must not publish what it could not endorse (:func:`endorsing`).
+    The copy and its directory are synced to disk, except on a thread that runs an
+    asyncio event loop (:func:`kiro_crew.atomic_write.on_event_loop`): a config load can reach here from an
+    async handler, and a disk sync there would stall every other request.
     """
     if leaf not in PROTECTED_LEAVES:
         return
@@ -326,8 +329,16 @@ def record(leaf: str, content: bytes, *, strict: bool = False) -> None:
         # the umask default, which test_owner_only_boot refuses.
         (config_dir() / RECORD_DIR_LEAF).mkdir(mode=_DIR_MODE, exist_ok=True)
         _endorsed_dir().mkdir(mode=_DIR_MODE, exist_ok=True)
-        atomic_write(_endorsed_path(leaf), content, mode=_FILE_MODE)
+        # Synced, file and directory: a copy that reaches the disk empty after a crash
+        # differs from the intact file, so every load would serve it as the leaf.
+        # shortcut: such a write is left unsynced, as before; sync it once every config
+        # load that reaches record() runs off the loop.
+        durable = not on_event_loop()
+        atomic_write(_endorsed_path(leaf), content, fsync=durable, mode=_FILE_MODE)
         _unrestored.pop(str(_endorsed_path(leaf)), None)
+        if durable:
+            # The rename is already done, so a failed directory sync only warns.
+            fsync_dir(_endorsed_dir(), best_effort=True)
     except Exception:
         if strict:
             raise

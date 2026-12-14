@@ -79,6 +79,42 @@ def test_endorsed_copy_is_owner_only() -> None:
     assert (lp._endorsed_path("config.json").stat().st_mode & 0o777) == 0o600
 
 
+def test_record_syncs_the_copy_and_its_directory(monkeypatch) -> None:
+    """A copy left empty by a crash would be served over the intact file."""
+    import stat
+    import sys
+
+    lp.record("config.json", _config(sandbox="strict"))  # directories exist first
+    synced: list[int] = []
+    real_fsync = os.fsync
+
+    def _counting_fsync(fd: int) -> None:
+        synced.append(os.fstat(fd).st_mode)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", _counting_fsync)
+    lp.record("config.json", _config(sandbox="off"))
+    assert any(stat.S_ISREG(mode) for mode in synced), "the copy's data was not synced"
+    if sys.platform != "win32":  # Windows has no directory descriptor to sync
+        assert any(stat.S_ISDIR(mode) for mode in synced), "the endorsed dir was not synced"
+
+
+def test_a_record_on_an_event_loop_thread_never_syncs(monkeypatch) -> None:
+    """A config load can reach record() from an async handler; no sync runs there."""
+    import asyncio
+
+    lp.record("config.json", _config(sandbox="strict"))  # directories exist first
+    synced: list[int] = []
+    monkeypatch.setattr(os, "fsync", synced.append)
+
+    async def _on_loop() -> None:
+        lp.record("config.json", _config(sandbox="off"))
+
+    asyncio.run(_on_loop())
+    assert synced == []
+    assert lp.endorsed_bytes("config.json") == _config(sandbox="off")
+
+
 def test_a_file_with_no_copy_is_served_as_written_until_the_gateway_saves_it(
     monkeypatch,
 ) -> None:
