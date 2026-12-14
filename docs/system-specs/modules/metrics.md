@@ -1966,9 +1966,13 @@ line that ran a script (`<shell> -c|-lc <script>` for `sh`, `bash` or `zsh`, as 
 records `/bin/zsh -lc '...'`) is read as that script when the script is quoted so that
 the shell passes it on as written (single quotes, or double quotes holding no `$`,
 backtick or backslash). A commit counts when a shell tool
-row ran `git commit` and its `meta.output` holds git's `[branch sha]` summary line (the line
-after it gives the changed lines). A `git commit -q` prints no summary line, so a quiet
-commit is not counted: nothing else in the row says which commit, if any, that call made.
+row ran `git commit` and its `meta.output` holds git's `[branch sha]` summary line (the
+statistics line under it gives the changed lines, read past any ` Author:` and ` Date:`
+lines and, when git guessed who commits, its ` Committer:` line and the advice under it,
+whose last line, `git commit --amend --reset-author`, is among the first 16 lines after
+` Committer:`, comes below a `git config --global` command and is followed by one blank
+line). A `git commit -q` prints no summary line, so a quiet commit is not counted: nothing
+else in the row says which commit, if any, that call made.
 An amend, a preview (`--dry-run` and the
 formats that imply it: `--short`, `--porcelain`, `--long`, `-z`/`--null`) or any other
 output does not count. Commands are read by the shared shell reader

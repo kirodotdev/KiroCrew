@@ -126,6 +126,14 @@ _SCRIPT_SHELLS = frozenset({"sh", "bash", "zsh"})
 _SCRIPT_FLAGS = frozenset({"-c", "-lc"})
 # What a shell expands or unescapes inside double quotes.
 _DOUBLE_QUOTED_LIVE = frozenset("$`\\")
+# The advice git prints under a `` Committer:`` line when it guessed who commits
+# shows a ``git config --global`` command and ends with the command below, and
+# git's translations keep both as they are. That advice is 10 or 11 lines in
+# English and 9 to 12 in git 2.47.3's translations; a commit whose advice runs
+# past the bound counts no lines.
+_IDENT_ADVICE_SETS = ("git", "config", "--global")
+_IDENT_ADVICE_END = "git commit --amend --reset-author"
+_IDENT_ADVICE_LINES = 16
 _INSERTED = ("insertion(+)", "insertions(+)")
 _DELETED = ("deletion(-)", "deletions(-)")
 
@@ -322,15 +330,43 @@ def _stats_after(output: str, start: int, stop: int) -> tuple[int, int]:
     """Lines added and removed, read from git's statistics line alone.
 
     It follows the summary line, after any `` Author:`` and `` Date:`` lines git
-    prints there, so neither the subject nor a later command's output is read.
+    prints there and any `` Committer:`` line with its advice, so the subject is
+    never read. An empty commit prints no statistics line, so a later command's
+    statistics line printed in its place is read as the commit's.
     """
     chunk = output[start : min(stop, start + _COMMIT_CHUNK_CHARS)]
-    for line in chunk.split("\n", 3)[:3]:
+    lines = chunk.split("\n")
+    for k, line in enumerate(lines[:3]):
         stats = _stats_of(line.rstrip())
         if stats is not None:
             return stats
+        if line.startswith(" Committer:"):
+            return _stats_below_committer(lines[k + 1 :])
         if not line.startswith((" Author:", " Date:")):
             break
+    return 0, 0
+
+
+def _stats_below_committer(lines: list[str]) -> tuple[int, int]:
+    """Lines added and removed, from the statistics line below `` Committer:``.
+
+    git prints `` Committer:`` when it guessed who commits. The statistics line is
+    the next line or, when git printed its advice there, the line after the blank
+    line that follows the advice's last line. That last line must be among the
+    first ``_IDENT_ADVICE_LINES`` lines, below a ``git config --global`` command.
+    """
+    stats = _stats_of(lines[0].rstrip()) if lines else None
+    if stats is not None:
+        return stats
+    advice = [line.strip() for line in lines[:_IDENT_ADVICE_LINES]]
+    if _IDENT_ADVICE_END not in advice:
+        return 0, 0
+    end = advice.index(_IDENT_ADVICE_END)
+    if not any(tuple(line.split()[:3]) == _IDENT_ADVICE_SETS for line in advice[:end]):
+        return 0, 0
+    blank_and_stats = lines[end + 1 : end + 3]
+    if len(blank_and_stats) == 2 and not blank_and_stats[0].strip():
+        return _stats_of(blank_and_stats[1].rstrip()) or (0, 0)
     return 0, 0
 
 
