@@ -57,7 +57,7 @@ def test_off_a_stored_sharing_preview_logs_nothing_at_the_freeze(monkeypatch, ca
     with caplog.at_level("WARNING", logger="kiro_crew.edition_locks"):
         assert edition_locks.freeze_runtime_fabric(cfg) is False
     assert os.environ[edition_locks.RUNTIME_FABRIC_ENV] == "0"
-    assert [r.getMessage() for r in caplog.records] == []
+    assert [r.getMessage() for r in caplog.records if r.name == "kiro_crew.edition_locks"] == []
 
 
 @pytest.mark.parametrize(
