@@ -55,9 +55,12 @@ async def probe_host_posture() -> str:
     ``unknown``, which the pacer treats as ``tight``.
     """
     from kiro_crew import resource_status
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    if resource_status._host_memory_lifted():
-        return _AMPLE  # no memory reading paces the wakes (limits_off.HOST_MEMORY)
+    # With the runtime fabric on, no memory reading paces the wakes once the host
+    # memory limit is lifted (limits_off.HOST_MEMORY); off, main's probe.
+    if runtime_fabric_on() and resource_status._host_memory_lifted():
+        return _AMPLE
     try:
         return str((await asyncio.to_thread(resource_status.probe)).decision_posture)
     except Exception:  # noqa: BLE001 - a failed probe is an unknown posture
