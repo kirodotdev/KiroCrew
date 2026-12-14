@@ -211,7 +211,14 @@ async def test_a_manual_run_during_the_hold_is_refused(tmp_path: Path, clock: Ma
         # No app and no owner mark: the route's caller checks pass through.
         resp = await cron_runs.api_cron_run(req)
         assert resp.status == 409
+        assert json.loads(resp.body)["error"] == (
+            "the gateway is restarting; connect again once it is back"
+        )
         assert (runs, svc.is_running(job.id)) == ([], False)
+        # The refusal consumes nothing and marks nothing run.
+        stored = await svc.get_job_async(job.id)
+        assert stored is not None and stored.enabled
+        assert stored.last_run_ts == job.last_run_ts
         await _ask(state, {"release": True})
         assert svc.trigger_run(job.id) is True
     finally:
