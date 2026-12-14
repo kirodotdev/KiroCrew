@@ -295,9 +295,10 @@ class GithubCliSDK:
             self._denied(resource=command.id, reason=HOST_NOT_ALLOWED)
             return GithubCliResult(command=command.id, refused=HOST_NOT_ALLOWED)
         call_timeout = min(float(timeout), MAX_TIMEOUT_SECS)
-        if command.id in ownership.OWNED_PULL_COMMANDS:
-            # A pull request write runs only on the app's own pull request, which the
-            # gateway checks itself, reading the pull request with its own fixed argv.
+        if command.id in ownership.OWNED_PULL_COMMANDS or command.id == ownership.EDIT_PULL:
+            # A pull request write runs only on the app's own pull request (an edit only
+            # once the app has an approved prefix), which the gateway checks itself,
+            # reading the pull request with its own fixed argv.
             refusal = ownership.ownership_refusal(
                 matched,
                 input_text,

@@ -6,7 +6,9 @@ Three ``gh`` catalog commands write a pull request with the person's login: open
 (``POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers``). The person's login
 reaches every repository it can write, so an approved command alone would let an app
 write any pull request there. The owner's ruling is that these run only on the app's own
-pull requests, and that the gateway decides that, never the app's word:
+pull requests, and that the gateway decides that, never the app's word. An app that owns
+branches also edits only its own pull requests
+(``PATCH repos/{owner}/{repo}/pulls/{number}``):
 
 * The app declares the branch prefix it owns as one ``permissions.githubCli`` entry,
   ``branches <prefix>*`` (``github_cli_commands.branch_prefix_of``). It is a grant entry
@@ -22,6 +24,9 @@ pull requests, and that the gateway decides that, never the app's word:
   endpoint names). A number or node id the app passes is only what is read; the app's own
   claim about it is never trusted. A head branch and head repository do not change once
   the pull request exists, so the read and the write see the same answer.
+* Edit: with an approved prefix, the gateway reads the pull request first and refuses
+  exactly as for re-request review. With none, the app owns no pull request, so the
+  edit is not this check's to hold and runs as approved.
 
 A branch is under the prefix when it starts with the prefix exactly (case counts, as it
 does in git), names something after it, and is a plain short branch name: letters,
@@ -56,6 +61,8 @@ MARK_READY = "GRAPHQL mutation markPullRequestReadyForReview"
 REQUEST_REVIEW = "POST repos/{owner}/{repo}/pulls/{number}/requested_reviewers"
 #: The catalog commands held to the app's own pull requests.
 OWNED_PULL_COMMANDS = frozenset({OPEN_PULL, MARK_READY, REQUEST_REVIEW})
+#: Held to the app's own pull requests only when the app has an approved prefix.
+EDIT_PULL = "PATCH repos/{owner}/{repo}/pulls/{number}"
 
 #: The body keys GitHub's create-a-pull-request call takes that an app may send.
 #: ``head_repo`` (a head in another repository) and ``issue`` (turn an issue into the
@@ -195,10 +202,11 @@ def ownership_refusal(matched: GhMatch, input_text: str | None, prefix: str, rea
     *matched* is the catalog's accepted argv, *input_text* the stdin it would send,
     *prefix* the app's approved branch prefix (``""`` for none) and *read* runs one of
     the gateway's fixed reads (the argv after ``gh``) with the same login and host. A
-    command outside :data:`OWNED_PULL_COMMANDS` is not this check's to refuse.
+    command outside :data:`OWNED_PULL_COMMANDS` is not this check's to refuse, apart from
+    :data:`EDIT_PULL` with a *prefix*.
     """
     command_id = matched.command.id
-    if command_id not in OWNED_PULL_COMMANDS:
+    if command_id not in OWNED_PULL_COMMANDS and not (command_id == EDIT_PULL and prefix):
         return ""
     if not prefix:
         return BRANCH_PREFIX_MISSING
@@ -221,7 +229,7 @@ def ownership_refusal(matched: GhMatch, input_text: str | None, prefix: str, rea
         ]
         return _read_refusal(read, argv, "", prefix)
     segments = _endpoint_of(args)
-    if len(segments) != 6:
+    if len(segments) != (5 if command_id == EDIT_PULL else 6):
         return OWNERSHIP_UNVERIFIED
     owner, repo, number = segments[1], segments[2], segments[4]
     argv = ["api", f"repos/{owner}/{repo}/pulls/{number}", "--jq", _REST_OWNER_JQ]
@@ -231,6 +239,7 @@ def ownership_refusal(matched: GhMatch, input_text: str | None, prefix: str, rea
 __all__ = [
     "BRANCH_NOT_OWNED",
     "BRANCH_PREFIX_MISSING",
+    "EDIT_PULL",
     "MARK_READY",
     "OPEN_PULL",
     "OWNED_PULL_COMMANDS",
