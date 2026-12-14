@@ -95,9 +95,8 @@ MAX_ROWS = 100_000
 
 #: Most bytes the index's rows may hold, as :func:`_retained_bytes` charges them:
 #: compact JSON, each non-ASCII string's allocation and index overhead. A typical
-#: row is charged about 4.5 KB against about 2 KB of measured heap, so
-#: :data:`MAX_ROWS` binds first, at about 200 MB of real heap.
-MAX_RETAINED_BYTES = 512 * 2**20
+#: row is charged about 4.3 KB, so this budget binds first, at about 62,000 rows.
+MAX_RETAINED_BYTES = 256 * 2**20
 
 #: Bytes one entry keeps besides its row's charge, the stem and canonical
 #: key a filename bounds included. Measured once with ``sys.getsizeof`` over a built
@@ -192,9 +191,14 @@ def _retained_bytes(row: dict | None) -> int:
 
 
 def _byte_budget() -> int:
-    """:data:`MAX_RETAINED_BYTES` with the runtime fabric on; main's 256 MiB off (a lower
-    patched budget still holds). Read per check, so it follows the frozen switch."""
-    return MAX_RETAINED_BYTES if runtime_fabric_on() else min(MAX_RETAINED_BYTES, 256 * 2**20)
+    """:data:`MAX_RETAINED_BYTES`; with the runtime fabric on,
+    ``history_listing_index_fabric.MAX_RETAINED_BYTES``. Read per check, so it follows
+    the frozen switch."""
+    if runtime_fabric_on():
+        from kiro_crew import history_listing_index_fabric  # noqa: PLC0415 -- on only
+
+        return history_listing_index_fabric.MAX_RETAINED_BYTES
+    return MAX_RETAINED_BYTES
 
 
 def _over_budget(held: int) -> str:

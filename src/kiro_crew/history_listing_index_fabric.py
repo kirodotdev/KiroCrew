@@ -11,6 +11,12 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.history_files import _safe_key
 
+#: With the runtime fabric on, most bytes the index's rows may hold, as
+#: ``history_listing_index._retained_bytes`` charges them. A typical row is charged
+#: about 4.5 KB against about 2 KB of measured heap, so ``MAX_ROWS`` binds first, at
+#: about 200 MB of real heap.
+MAX_RETAINED_BYTES = 512 * 2**20
+
 if TYPE_CHECKING:
     from kiro_crew.history_listing_index import SessionListingIndex
 
