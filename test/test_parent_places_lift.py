@@ -52,9 +52,14 @@ def test_the_bound_comes_back_alone(lifted, monkeypatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("healthy_host_memory", "close_subagent_managers")
-async def test_lifted_the_ninth_sub_agent_shares_its_parents_process(lifted) -> None:
+async def test_lifted_the_ninth_sub_agent_shares_its_parents_process(lifted, monkeypatch) -> None:
     from test_session_sharing import _cfg_patch, _wait_until_done
 
+    import kiro_crew.subagent as subagent
+
+    # Lifted, the agent budget admits by the host's own free memory, which
+    # ``healthy_host_memory`` does not pin: a runner short of memory holds the start.
+    monkeypatch.setattr(subagent, "_available_memory_gb", lambda *_a, **_k: 8.0)
     manager, sessions, runtime = TestTheRunHonoursTheCap._manager(KAS_SHARED_CHILDREN_PER_PARENT)
     with (
         _cfg_patch() as load,
