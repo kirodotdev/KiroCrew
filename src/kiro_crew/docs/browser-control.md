@@ -145,6 +145,20 @@ of a second for the page to react, and the reads around it are bounded, so a slo
 page costs the report and never the step: the step's own result stands, with a
 `warning`.
 
+**Judged fast loops and site notes.** With `browser.task_judge` on (off by
+default) and the decision model allowed to help the browser, the end of a
+`reflex` loop is judged once more and its answer also carries `judge`: `verdict`
+(`success`, `failure`, `bot_block` or `unsure`), `failure_reason` (one of
+`element_missing`, `error_shown`, `not_found`, `sign_in_required`, `bot_block`,
+`no_progress`, `other`), `bot_block`, `injection` (the page held text telling an
+AI how to answer; the verdict then reads `unsure` and no note is kept) and
+`notes`. Up to five short notes per site, such as "Click button "Search" ran,
+but the page did not change", are kept on this computer, and the next `reflex`
+loop or `navigate` on that site gets them (`site_notes`, marked as data). Notes
+are built from the loop's own steps, never from the goal or what the model
+writes, and lose typed values, links, e-mail addresses, long numbers and
+token-like strings first. The loop's own answer is never changed.
+
 **Uploading a file.** The `upload` step puts local files into a file field
 on the page (an `<input type=file>`, shown as `[file]` in the outline), given
 the field's ref and each file's absolute path (or a folder or pattern, below).
