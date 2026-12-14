@@ -479,11 +479,6 @@ def _remember_claim(stub_session_token: str, frame: dict) -> None:
             _SENT_CLAIMS.pop(token, None)
 
 
-#: Per table over the cap with every entry live, the size the next pass waits for
-#: (runtime fabric on, ``claim_fabric._drop_dead_over_cap``); empty off.
-_NEXT_PASS: dict[str, int] = {}
-
-
 def forget_agent_binding(stub_session_token: str) -> None:
     """Drop a session's remembered agent binding and claim when its session ends.
 

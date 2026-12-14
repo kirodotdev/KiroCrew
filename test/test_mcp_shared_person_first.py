@@ -71,6 +71,7 @@ def test_a_person_call_is_answered_before_queued_worker_calls(monkeypatch, reque
         harness.close()
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_stub_whose_start_a_person_waited_on_registers_a_person_caller() -> None:
     from kiro_crew.mcp_gateway.daemon.identity import _caller_from_register
 
@@ -130,6 +131,7 @@ def test_the_origin_of_a_start() -> None:
     assert origin_for("my-conductor", StartPriority.BACKGROUND) == ""
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_stub_of_a_conductor_registers_a_conductor_caller() -> None:
     from kiro_crew.mcp_gateway.daemon.identity import _caller_from_register
 

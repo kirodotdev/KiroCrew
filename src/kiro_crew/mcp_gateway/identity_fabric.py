@@ -1,4 +1,4 @@
-"""The runtime fabric's half of :mod:`kiro_crew.mcp_gateway.daemon.identity`.
+"""The runtime fabric's half of the daemon's identity owner (``daemon/identity.py``).
 
 Loaded only with the runtime fabric on; ``identity`` reads the switch and keeps
 main's lines when it is off.

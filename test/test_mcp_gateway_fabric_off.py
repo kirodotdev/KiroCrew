@@ -172,7 +172,7 @@ def test_the_daemon_loads_no_fabric_module_off(tmp_path: Path) -> None:
         "kiro_crew.mcp_gateway.live_bound",
         "kiro_crew.mcp_gateway.per_chat_copy",
         "kiro_crew.mcp_gateway.per_chat_record",
-        "kiro_crew.mcp_gateway.daemon.identity_fabric",
+        "kiro_crew.mcp_gateway.identity_fabric",
         "kiro_crew.platform_compat_fdwait",
         "kiro_crew.proc_walk_shared",
     ]

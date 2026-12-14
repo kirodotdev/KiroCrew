@@ -11,9 +11,12 @@ from collections import OrderedDict
 from typing import Any, Callable
 
 from kiro_crew import platform_compat
-from kiro_crew.mcp_gateway.claim import _NEXT_PASS, MAX_SESSION_BINDINGS
+from kiro_crew.mcp_gateway.claim import MAX_SESSION_BINDINGS
 
 logger = logging.getLogger("kiro_crew.mcp_gateway.claim")
+
+#: Per table over the cap with every entry live, the size the next pass waits for.
+_NEXT_PASS: dict[str, int] = {}
 
 
 def _drop_dead_over_cap(

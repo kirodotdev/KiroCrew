@@ -18,6 +18,9 @@ from kiro_crew.mcp_gateway import backend_record, per_chat_copy
 from kiro_crew.mcp_gateway.pool import PoolKey
 from kiro_crew.testing.wait import async_wait_until, finished
 
+#: Per-chat copies and their scope units exist only with the runtime fabric on.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 UNIT_A = "kirocrew-pc-0123456789abcdef.scope"
 UNIT_B = "kirocrew-pc-fedcba9876543210.scope"
 

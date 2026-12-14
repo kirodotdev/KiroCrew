@@ -226,7 +226,7 @@ def _bind_token(
     _TOKEN_BINDINGS.pop(token, None)
     _TOKEN_BINDINGS[token] = (caller, pid, pid_start_id)
     if runtime_fabric_on():
-        from kiro_crew.mcp_gateway.daemon.identity_fabric import drop_gone_over  # noqa: PLC0415
+        from kiro_crew.mcp_gateway.identity_fabric import drop_gone_over  # noqa: PLC0415
 
         drop_gone_over(_TOKEN_BINDINGS, _MAX_TOKEN_BINDINGS, "token bindings")
         return
@@ -434,7 +434,7 @@ def _bind_agents(
     _AGENT_BINDINGS.pop(token, None)
     _AGENT_BINDINGS[token] = (agents, pid, pid_start_id)
     if runtime_fabric_on():
-        from kiro_crew.mcp_gateway.daemon.identity_fabric import drop_gone_over  # noqa: PLC0415
+        from kiro_crew.mcp_gateway.identity_fabric import drop_gone_over  # noqa: PLC0415
 
         drop_gone_over(_AGENT_BINDINGS, _MAX_TOKEN_BINDINGS, "agent bindings")
         return
@@ -671,7 +671,7 @@ def _caller_from_register(register: dict[str, Any]) -> Optional[CallerContext]:
         from_gateway=True,
     )
     if runtime_fabric_on():
-        from kiro_crew.mcp_gateway.daemon.identity_fabric import with_origin  # noqa: PLC0415
+        from kiro_crew.mcp_gateway.identity_fabric import with_origin  # noqa: PLC0415
 
         return with_origin(caller, register, src)
     return caller
@@ -927,7 +927,7 @@ async def _resolve_register_identity(
         )
 
     if caller is not None and runtime_fabric_on():
-        from kiro_crew.mcp_gateway.daemon.identity_fabric import stub_origin  # noqa: PLC0415
+        from kiro_crew.mcp_gateway.identity_fabric import stub_origin  # noqa: PLC0415
 
         caller = stub_origin(caller, register)
     conn = _StubConn(

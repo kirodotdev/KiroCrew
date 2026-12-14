@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from kiro_crew.mcp_gateway import backend_record, http_front, http_listener, per_chat_copy
-from kiro_crew.mcp_gateway.daemon.connection import observed_retreat
 from kiro_crew.mcp_gateway.pool import PoolKey
 
 logger = logging.getLogger("kiro_crew.mcp_gateway.gatewayd")
@@ -36,6 +35,9 @@ async def start_front(
     after its exit, for anyone to bind. A copy the front starts writes the record
     before the first heartbeat.
     """
+
+    # Through the facade: only ``gatewayd`` imports the daemon's owner modules.
+    from kiro_crew.mcp_gateway.gatewayd import observed_retreat  # noqa: PLC0415
 
     def _shared_backend_up(register: dict[str, Any]) -> bool:
         # A connection asking for its own backend, or one a hazard retreat sends to

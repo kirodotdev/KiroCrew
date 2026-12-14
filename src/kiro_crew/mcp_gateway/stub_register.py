@@ -28,7 +28,6 @@ from pathlib import Path
 from typing import Optional
 
 from kiro_crew import platform_compat
-from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import CallerContext, _parent_pid
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
@@ -470,6 +469,8 @@ def build_register_payload(args: argparse.Namespace) -> dict:
     # A conductor's session (``call_origin.attach_origin``): its calls go ahead of
     # workers' on a shared backend's queue. Read once and removed, as above. Only
     # with the runtime fabric on: off, no start stamps it.
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
     origin = ""
     if runtime_fabric_on():
         from kiro_crew.call_origin import ORIGIN_ENV  # noqa: PLC0415 -- on only
