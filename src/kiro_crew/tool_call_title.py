@@ -25,7 +25,8 @@ to the raw command. One display-only extension past Codex's grammar: the
 stderr-silencing redirects ``2>/dev/null`` / ``2>&1`` are stripped before
 parsing. A list or search title also reads a bundle of short options that ends
 in a value option (``du -hd 1``, ``grep -rnA 3``) as the options written apart,
-so the value is never taken for the folder or the pattern. Two safety
+and a pattern option written as one word (``-eTODO``, ``--regexp=TODO``) as two
+words, so a value is never taken for the folder or the pattern. Two safety
 departures the other way: a ``VAR=value`` env prefix (which
 Codex strips) keeps the whole command raw, because the prefix can change what
 the command does; and a segment that writes, uploads, deletes or rewrites

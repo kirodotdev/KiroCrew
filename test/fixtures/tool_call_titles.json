@@ -607,6 +607,46 @@
       }
     },
     {
+      "name": "grep: a pattern option in one word names the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "grep -rneTODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
+      "name": "rg: a long pattern option with its value attached names the pattern",
+      "input": {
+        "kind": "execute",
+        "rawInput": {
+          "command": "rg -n --regexp=TODO src"
+        }
+      },
+      "expect": {
+        "action": {
+          "type": "search",
+          "query": "TODO",
+          "path": "src"
+        },
+        "more": 0,
+        "title": "Search 'TODO' in src",
+        "kind": "search",
+        "derived": true
+      }
+    },
+    {
       "name": "find -name",
       "input": {
         "kind": "execute",

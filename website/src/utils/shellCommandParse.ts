@@ -17,7 +17,8 @@
  * parsing. Any other redirect, expansion, glob or subshell still rejects the
  * script. A list or search title also reads a bundle of short options that
  * ends in a value option (`du -hd 1`, `grep -rnA 3`) as the options written
- * apart, so the value is never taken for the folder or the pattern. Two
+ * apart, and a pattern option written as one word (`-eTODO`, `--regexp=TODO`)
+ * as two words, so a value is never taken for the folder or the pattern. Two
  * deliberate departures the other way, both safety: a `VAR=value`
  * env prefix (which Codex strips) keeps the whole command raw, because the
  * prefix can change what the command does; and a segment that writes, uploads,
@@ -224,11 +225,31 @@ function bundleValueFlag(arg: string, flagsWithVals: string[]): string | undefin
   return flagsWithVals.includes(last) ? last : undefined
 }
 
+/** The words a pattern option written as one word stands for, else undefined:
+ *  `-eTODO` is `-e TODO`, `-rneTODO` is `-rn -e TODO` and `--regexp=TODO` is
+ *  `--regexp TODO`. Only a reader whose table lists `-e` takes them. A letter
+ *  before the `e` that takes a value owns the rest of the word (`-A1e`), so such a
+ *  word is left alone, and so is an option with nothing after it. */
+function attachedPatternWords(arg: string, flagsWithVals: string[]): string[] | undefined {
+  if (!flagsWithVals.includes('-e')) return undefined
+  if (arg.startsWith('--regexp=')) {
+    return arg.length > '--regexp='.length ? ['--regexp', arg.slice('--regexp='.length)] : undefined
+  }
+  if (!arg.startsWith('-')) return undefined
+  const at = arg.indexOf('e', 1)
+  const before = at < 0 ? '' : arg.slice(1, at)
+  const value = at < 0 ? '' : arg.slice(at + 1)
+  if (at < 0 || value === '' || !/^[A-Za-z0-9]*$/.test(before)) return undefined
+  if ([...before].some(letter => flagsWithVals.includes('-' + letter))) return undefined
+  return [...(before ? ['-' + before] : []), '-e', value]
+}
+
 /** `args` with each bundle that ends in a value option written apart: `-hd 1`
  *  becomes `-h -d 1`, so a reader that matches a value option as a word of its
- *  own skips the value instead of taking it for an operand. The word after a
- *  value option is that option's value and passes through whole, even when it
- *  looks like a bundle (`-e -rnA`); so do the words after `--`. */
+ *  own skips the value instead of taking it for an operand. A pattern option
+ *  written as one word (`-eTODO`, `--regexp=TODO`) is written apart too. The word
+ *  after a value option is that option's value and passes through whole, even
+ *  when it looks like a bundle (`-e -rnA`); so do the words after `--`. */
 function splitValueBundles(args: string[], flagsWithVals: string[]): string[] {
   const out: string[] = []
   let isValue = false
@@ -236,6 +257,8 @@ function splitValueBundles(args: string[], flagsWithVals: string[]): string[] {
     const a = args[i]
     if (isValue) { out.push(a); isValue = false; continue }
     if (a === '--') { out.push(...args.slice(i)); break }
+    const attached = attachedPatternWords(a, flagsWithVals)
+    if (attached !== undefined) { out.push(...attached); continue }
     const flag = bundleValueFlag(a, flagsWithVals)
     if (flag === undefined) out.push(a)
     else out.push(a.slice(0, -1), flag)
