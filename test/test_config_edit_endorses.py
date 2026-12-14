@@ -26,8 +26,10 @@ from typing import Callable
 import pytest
 from config_pending_helpers import make_config_json_pending
 
+from kiro_crew import atomic_write as aw
+from kiro_crew import cli_config, platform_compat
 from kiro_crew.cli_config import _config_cmd
-from kiro_crew.config import KiroCrewConfig
+from kiro_crew.config import KiroCrewConfig, loader
 from kiro_crew.config import loosening_provenance as lp
 from kiro_crew.config.loader import config_dir, config_path, update_config_locked
 from kiro_crew.config.loader_document import PendingEditBlocksSave
@@ -287,3 +289,90 @@ def test_ctrl_c_while_the_editor_runs_does_not_stop_config_edit(
 
     assert not lp.leaf_pending(lp.LEAF_CONFIG)
     assert KiroCrewConfig.load().agent.bot_name == "Beta"
+
+
+def _lock_config_after_the_editor(monkeypatch: pytest.MonkeyPatch, failures: int) -> dict:
+    """Fail the next *failures* config reads after the editor saved, as a Windows
+    sharing violation does while another program holds ``config.json`` open.
+
+    Enforcement is off, as it is on Windows (``loosening_provenance.enforcement_active``).
+    """
+    monkeypatch.setattr(lp, "enforcement_active", lambda: False)
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(aw, "_REPLACE_BACKOFF_SECONDS", 0)
+    real_read = loader.read_config_text
+    state = {"left": 0}
+
+    def read(path: Path) -> str:
+        # Through the facade: the locked update's own read and the edit's recheck.
+        if state["left"]:
+            state["left"] -= 1
+            raise PermissionError(13, "being used by another process", str(path))
+        return real_read(path)
+
+    def edit_then_lock(path: Path) -> None:
+        _edit_bot_name(path, "Beta")
+        state["left"] = failures
+
+    monkeypatch.setattr(loader, "read_config_text", read)
+    _install_editor(monkeypatch, edit_then_lock)
+    return state
+
+
+def test_a_config_json_locked_for_a_moment_after_the_editor_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = _lock_config_after_the_editor(monkeypatch, failures=1)
+
+    try:
+        _run_edit()
+    except SystemExit as exc:
+        assert exc.code in (0, None)
+
+    assert state["left"] == 0, "the injected sharing violation never fired"
+    assert KiroCrewConfig.load().agent.bot_name == "Beta"
+    # Read again, not read as an unreadable config: no reset copy was kept.
+    assert not config_path().with_name("config.json.unreadable").exists()
+
+
+def test_a_config_json_that_stays_locked_names_the_kept_edit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Held past the locked update's whole retry: a refused read is busy, not corrupt,
+    # so the edit is refused and nothing is reset.
+    _lock_config_after_the_editor(monkeypatch, failures=aw._REPLACE_MAX_ATTEMPTS)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_edit()
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err.strip()
+    assert len(err.splitlines()) == 1, err
+    assert "could not read config" in err
+    assert not config_path().with_name("config.json.unreadable").exists()
+    assert KiroCrewConfig.load().agent.bot_name == "Alpha"
+    kept = Path(err.rsplit("kept at ", 1)[1])
+    assert json.loads(kept.read_text(encoding="utf-8"))["agent"]["bot_name"] == "Beta"
+
+
+def test_a_write_that_stays_refused_names_the_kept_edit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _lock_config_after_the_editor(monkeypatch, failures=0)
+
+    def refused(path: Path, **_kwargs: object) -> None:
+        raise PermissionError(13, "being used by another process", str(path))
+
+    monkeypatch.setattr(cli_config, "update_config_locked", refused)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_edit()
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err.strip()
+    assert len(err.splitlines()) == 1, err
+    assert "another program may have it open" in err
+    assert "agent sandbox" not in err
+    assert KiroCrewConfig.load().agent.bot_name == "Alpha"
+    kept = Path(err.rsplit("kept at ", 1)[1])
+    assert json.loads(kept.read_text(encoding="utf-8"))["agent"]["bot_name"] == "Beta"
