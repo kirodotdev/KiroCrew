@@ -28,6 +28,7 @@ from kiro_crew.auth.provider import KasAuthProvider
 from kiro_crew.auth.store import KasToken, TokenStore
 from kiro_crew.auth.whoami import recorded_start_url
 from kiro_crew.config.paths import data_home
+from kiro_crew.edition_locks import runtime_fabric_on
 
 logger = logging.getLogger(__name__)
 
@@ -259,7 +260,11 @@ def vault_identity_claims() -> tuple[str, dict[str, str]]:
         # save, so the token and the marker always describe one sign-in: an
         # unlocked read could pair the previous account's token with the new
         # account's marker and fingerprint it as the new account.
-        store.with_signout_lock(_read_token_and_marker, shared=True)
+        if runtime_fabric_on():
+            # Readers share the lock; a sign-in or sign-out still excludes them all.
+            store.with_signout_lock(_read_token_and_marker, shared=True)
+        else:
+            store.with_signout_lock(_read_token_and_marker)
     except Exception:  # noqa: BLE001 - detection must never fail a turn
         return "", {}
     token, signin_generation = read[0] if read else (None, "")

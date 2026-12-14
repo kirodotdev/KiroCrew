@@ -18,10 +18,15 @@ import json
 import pytest
 
 from kiro_crew import members
+from kiro_crew.eventlog import activity_index
 from kiro_crew.eventlog import log as log_mod
+from kiro_crew.eventlog.activity_index import recorded_in
 from kiro_crew.eventlog.service import MemberEventLogService, get_service, set_service
 from kiro_crew.eventlog.types import ACTIVITY_RECORD
 from kiro_crew.members import read_activity, record_activity
+
+# The index is Runtime Fabric behaviour; ``test_off_*`` pins main's whole-log scan.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 @pytest.fixture(autouse=True)
@@ -193,7 +198,7 @@ def test_a_pair_held_as_a_str_subclass_is_stored_as_the_plain_text_the_file_hold
     from kiro_crew.dashboard.chat_api.slot_guards import _CommitToken
 
     assert _dedupe(_CommitToken("M"), "s1") is True
-    get_service().session_recorded("m", "s1", "M")
+    recorded_in(get_service(), "m", "s1", "M")
 
     assert {(type(s), type(m)) for s, m in get_service()._activity["m"].pairs} == {(str, str)}
 
@@ -227,7 +232,7 @@ def _rewrite_without_session(slug: str, session: str) -> None:
 def test_a_file_rewritten_without_a_session_makes_its_dedupe_write():
     assert _dedupe("M", "s1")
     assert _dedupe("M", "s2")
-    assert get_service().session_recorded("m", "s1", "M") is True
+    assert recorded_in(get_service(), "m", "s1", "M") is True
 
     _rewrite_without_session("m", "s1")
 
@@ -240,10 +245,25 @@ def test_a_log_unloaded_then_rewritten_is_answered_from_the_new_file():
     assert _dedupe("M", "s1")
     assert _dedupe("M", "s2")
     svc = get_service()
-    assert svc.session_recorded("m", "s1", "M") is True
+    assert recorded_in(svc, "m", "s1", "M") is True
 
     svc._get_log("m").close()
     _rewrite_without_session("m", "s1")
 
     assert _scan("m", "s1", "M") is False
-    assert svc.session_recorded("m", "s1", "M") is False
+    assert recorded_in(svc, "m", "s1", "M") is False
+
+
+def test_off_the_dedupe_is_main_s_whole_log_scan(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+
+    def no_index(*_args, **_kwargs):
+        raise AssertionError("the activity index is runtime fabric only")
+
+    monkeypatch.setattr(activity_index, "recorded_in", no_index)
+    assert record_activity("Off-Agent", "dashboard:chat-off-1", "persistent", dedupe_session=True)
+    assert not record_activity(
+        "Off-Agent", "dashboard:chat-off-1", "persistent", dedupe_session=True
+    )
+    assert record_activity("Off-Agent", "dashboard:chat-off-2", "persistent", dedupe_session=True)
+    assert get_service()._activity == {}

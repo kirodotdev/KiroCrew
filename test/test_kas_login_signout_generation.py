@@ -415,6 +415,7 @@ def test_the_fingerprint_read_waits_for_a_sign_in_between_its_marker_and_its_sav
 
 
 @pytest.mark.skipif(__import__("os").name == "nt", reason="Windows locks are exclusive")
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_identity_readers_hold_the_sign_out_lock_together(tmp_path, monkeypatch):
     """Every chat start reads the identity under the sign-out lock. Readers take it
     shared, so a burst of starts reads at once; a sign-in, which holds it exclusively,
@@ -455,3 +456,31 @@ def test_identity_readers_hold_the_sign_out_lock_together(tmp_path, monkeypatch)
     finally:
         release.set()
         holder.join(10)
+
+
+def test_off_an_identity_reader_waits_for_another_as_on_main(tmp_path, monkeypatch):
+    """With the runtime fabric off the identity read takes the sign-out lock
+    exclusively, as main does, so a second reader waits for the first."""
+    from kiro_crew.auth import bridge
+
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="at-a",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Google",
+            identity="social",
+            profile_arn="arn:aws:kiro:us-east-1:1:profile/p1",
+        )
+    )
+    monkeypatch.setattr(bridge, "default_token_store", lambda: store)
+    modes: list[bool] = []
+    real = store.with_signout_lock
+
+    def spy(action, **kwargs) -> None:
+        modes.append(bool(kwargs.get("shared", False)))
+        real(action, **kwargs)
+
+    monkeypatch.setattr(store, "with_signout_lock", spy)
+    assert bridge.vault_identity_claims()[0]
+    assert modes == [False]

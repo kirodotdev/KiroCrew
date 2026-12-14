@@ -16,6 +16,9 @@ from kiro_crew.crew_log import slot_index_file, store, store_units
 from kiro_crew.crew_log.schema import KIND_SESSION
 from kiro_crew.crew_log.store import CrewLog
 
+# The slot-index file is Runtime Fabric behaviour.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 
 def _restart(monkeypatch: pytest.MonkeyPatch) -> None:
     """What a new gateway process starts with: no index in memory."""
@@ -80,3 +83,21 @@ def test_a_damaged_file_reads_every_header(monkeypatch) -> None:
     reads = _counting(monkeypatch)
     assert store_units.session_units_by_slot() == {"chat-a": ("sess-a",)}
     assert len(reads) == 1
+
+
+def test_off_no_slot_index_file_is_written_or_read(monkeypatch) -> None:
+    """Main lists the root one caller at a time and keeps no file beside it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    monkeypatch.setattr(slot_index_file, "WRITE_AFTER_READS", 1)
+
+    def no_file(*_args, **_kwargs):
+        raise AssertionError("the slot-index file is runtime fabric only")
+
+    monkeypatch.setattr(slot_index_file, "load", no_file)
+    root = store.crew_log_root(KIND_SESSION)
+    root.mkdir(parents=True, exist_ok=True)
+    for i in range(3):
+        CrewLog.create(KIND_SESSION, f"sess-o{i}", owner="o", agent="kirocrew", slot="chat-o")
+    _restart(monkeypatch)
+    assert len(store_units.session_units_by_slot()["chat-o"]) == 3
+    assert not slot_index_file.path_for(root).exists()
