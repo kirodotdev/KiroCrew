@@ -103,7 +103,8 @@ def bot_worker_cap_refusal(
     *exclude* is a slot key left out of the count: a fork's own just-minted child.
     The reason names the setting behind *cap*: the owner's ``max_workers``, or, when
     the owner set none, the bound Workers can conduct sets
-    (``mate_worker_conducts.effective_worker_cap_refusal``).
+    (``mate_worker_conducts.effective_worker_cap_refusal``). It asks for as many
+    closes as free one seat.
     """
     from kiro_crew.members import _slot_part, crewmate_worker_member_id
 
@@ -133,10 +134,12 @@ def bot_worker_cap_refusal(
             "under Workers at once replaces it, and turning Workers can conduct off "
             "removes it."
         )
+    # Above the limit (it was lowered while more were open) one close frees no seat.
+    closes = held - cap + 1
+    close = "one that has finished" if closes == 1 else f"{closes} sessions that have finished"
     return (
         f"this Bot already has {held} sessions open and {limit}. A session keeps its "
-        "seat until it is closed: close one that has finished (session_close), then "
-        f"try again. {change}"
+        f"seat until it is closed: close {close} (session_close), then try again. {change}"
     )
 
 

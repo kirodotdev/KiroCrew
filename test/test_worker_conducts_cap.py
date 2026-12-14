@@ -273,6 +273,30 @@ def test_a_limit_the_owner_set_keeps_its_refusal(crewmate, tmp_path, on):  # noq
     )
 
 
+@pytest.mark.parametrize("lowered", [{"max_workers": 2}, {"worker_conducts": True}])
+def test_a_refusal_over_the_limit_names_the_closes_that_free_a_seat(
+    crewmate, tmp_path, lowered  # noqa: F811
+):
+    """Six open when the owner lowers the limit (to 2, or to 4 by turning the switch
+    on): one close frees no seat, so the refusal says how many do, and that many do."""
+    state, caller, _execution = crewmate
+    opened = _open_workers(state, caller, 6)
+    _bot(tmp_path, **lowered)
+    surplus = 6 - lowered.get("max_workers", FOUR) + 1
+
+    def close(key: str) -> None:
+        asyncio.run(sc.close_target(state, caller_session_key=slot_history_key(caller), target=key))
+
+    assert f"close {surplus} sessions that have finished (session_close), then " in (
+        _refused(lambda: _create(state, caller)).message
+    )
+    for key in opened[: surplus - 1]:
+        close(key)
+    assert "close one that has finished" in _refused(lambda: _create(state, caller)).message
+    close(opened[surplus - 1])
+    assert _create(state, caller)["target"] in state._slots
+
+
 def test_an_unreadable_switch_leaves_todays_check(crewmate, tmp_path, monkeypatch):  # noqa: F811
     """Read as ``bot_max_workers`` reads the limit: unreadable never refuses."""
     from kiro_crew import crewmate_harness
