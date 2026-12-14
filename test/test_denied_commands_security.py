@@ -742,6 +742,10 @@ class TestSelfProtectionFlagInterposition:
             "python3.12 -X dev -m kiro_crew",
             "py -3.12 -m kiro_crew",
             "python -mkiro_crew",
+            # The windowed Windows twins take the same -m command line (#52835).
+            "pythonw -m kiro_crew",
+            "pythonw.exe -m kiro_crew",
+            "pyw -3.12 -m kiro_crew",
         )
         for launcher in launchers:
             for rule_id, words in self._SUBCOMMANDS.items():
@@ -757,6 +761,8 @@ class TestSelfProtectionFlagInterposition:
         # entirely) stay allowed -- the launcher spelling is not the trigger.
         for allowed in (
             "py -3.12 -m kiro_crew status",
+            "pyw -3.12 -m kiro_crew status",
+            "pythonw -m pytest test/test_restart.py",
             "python3.12 -X dev -m kiro_crew doctor",
             "python3 -B -m pytest test/test_restart.py",
         ):
