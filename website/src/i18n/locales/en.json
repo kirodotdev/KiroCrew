@@ -8316,6 +8316,7 @@
       "profile_worker_cap": "Workers at once",
       "profile_worker_cap_hint": "How many sessions {{name}} can keep open at once: its workers and every session opened under them. A session counts until it is closed, even when its work is done, and at the limit a new one is refused until one closes. Your own chats with {{name}} and sub-agent runs don't count. Only you can change this, not {{name}}.",
       "profile_worker_cap_none": "No limit",
+      "profile_worker_cap_conducting": "{{cap}} ({{setting}} is on)",
       "schedule_up_next": "Up next",
       "schedule_in": "Runs in {{time}}",
       "schedule_none": "Nothing wakes this bot on its own yet.",

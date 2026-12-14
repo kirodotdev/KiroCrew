@@ -22718,6 +22718,7 @@
       "profile_worker_cap": "Worker contemporaneamente",
       "profile_worker_cap_hint": "Quante sessioni {{name}} può tenere aperte contemporaneamente: i suoi worker e ogni sessione aperta sotto di essi. Una sessione conta finché non viene chiusa, anche quando il suo lavoro è finito, e al limite una nuova viene rifiutata finché una non si chiude. Le tue chat con {{name}} e le esecuzioni dei subagenti non contano. Solo tu puoi cambiarlo, non {{name}}.",
       "profile_worker_cap_none": "Nessun limite",
+      "profile_worker_cap_conducting": "{{cap}} ({{setting}}: attivo)",
       "schedule_up_next": "Prossimo",
       "schedule_in": "Si avvia tra {{time}}",
       "schedule_none": "Nulla sveglia ancora questo Bot da solo.",

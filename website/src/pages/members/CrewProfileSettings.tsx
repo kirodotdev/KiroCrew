@@ -33,6 +33,9 @@ const WORKER_AUTO = 'auto'
 /** The worker limit the record spells as "no limit" (`max_workers: 0`). The
  *  picker offers it first, then a few steps up to the server's ceiling of 32. */
 const NO_WORKER_LIMIT = '0'
+/** What "No limit" resolves to while Workers can conduct is on
+ *  (`BOT_MAX_WORKERS_CONDUCTING`). */
+const CONDUCTING_WORKER_CAP = '4'
 const MAX_WORKERS_OPTIONS = [NO_WORKER_LIMIT, '1', '2', '3', '4', '6', '8', '12', '16', '24', '32']
 
 /** The record's "inherit the install's harness" spelling for `acp_backend`. */
@@ -434,6 +437,14 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
     return undefined
   }
   const workerCapLabel = (n: string) => (n === NO_WORKER_LIMIT ? t('pages.membersPage.profile_worker_cap_none') : n)
+  const workerCapValueLabel = (n: string) => (
+    n === NO_WORKER_LIMIT && conductsOn
+      ? t('pages.membersPage.profile_worker_cap_conducting', {
+        cap: CONDUCTING_WORKER_CAP,
+        setting: t('pages.membersPage.profile_worker_conducts'),
+      })
+      : workerCapLabel(n)
+  )
   const autocompact = value('autocompact_pct')
   // What Inherited leaves in force. On a harness that compacts on its own (KAS)
   // the global is not used, so the hint names the harness, as the chat
@@ -576,7 +587,7 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
       key: 'max_workers',
       label: t('pages.membersPage.profile_worker_cap'),
       icon: <Layers size={16} />, tone: 'info',
-      value: value('max_workers'), valueLabel: workerCapLabel(value('max_workers')),
+      value: value('max_workers'), valueLabel: workerCapValueLabel(value('max_workers')),
       options: withCurrent(MAX_WORKERS_OPTIONS, value('max_workers')).map((n) => ({ value: n, label: workerCapLabel(n) })),
       caption: t('pages.membersPage.profile_worker_cap_hint', { name }),
     },
