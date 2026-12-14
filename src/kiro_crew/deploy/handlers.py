@@ -208,10 +208,21 @@ async def _handle_get_config(_request: web.Request) -> web.Response:
     if isinstance(cfg, dict):
         cfg = {**cfg, "cloudDeploymentEnabled": enabled}
         if not enabled:
-            # Native Windows is withheld by the default policy because the deploy
-            # scripts need bash; naming it lets the page say "use WSL" instead of
-            # "contact your administrator".
-            cfg["cloudDeploymentDisabledReason"] = "native_windows" if os.name == "nt" else "policy"
+            # The default policy withholds native Windows because the deploy
+            # scripts need bash; naming that lets the page say "use WSL" instead
+            # of "contact your administrator". Only when the default's own check
+            # is the one that answered: an edition policy that denies on Windows
+            # would still deny under WSL.
+            from kiro_crew.platform.context import current_context
+            from kiro_crew.platform.defaults import DefaultExternalAccessPolicy
+
+            decided_by_default = (
+                type(current_context().external_access).admits_cloud_deployment
+                is DefaultExternalAccessPolicy.admits_cloud_deployment
+            )
+            cfg["cloudDeploymentDisabledReason"] = (
+                "native_windows" if os.name == "nt" and decided_by_default else "policy"
+            )
         # The setup guide's optional auto-cleanup step needs a command the user
         # can actually paste, and the browser cannot resolve where the skill is
         # installed — the path differs between a ~/.kirocrew and a ~/.kiro/crew

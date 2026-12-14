@@ -192,6 +192,20 @@ class TestCloudDeploymentGating:
             "native_windows",
         )
 
+    def test_config_reports_the_policy_reason_for_an_edition_denial_on_windows(self, monkeypatch):
+        """An edition's denial would hold under WSL too, so the page must not say "use WSL"."""
+        import asyncio as _asyncio
+
+        from kiro_crew.deploy import handlers as dh
+
+        _with_policy(monkeypatch, _NoCloud())
+        monkeypatch.setattr(dh, "_load_config", lambda: {"profile": "p", "region": "r"})
+        _report_os_name(monkeypatch, "nt")
+
+        payload = json.loads(_asyncio.run(dh._handle_get_config(_FakeRequest())).text)
+
+        assert payload["cloudDeploymentDisabledReason"] == "policy"
+
     def test_config_reports_the_policy_reason_off_windows(self, monkeypatch):
         import asyncio as _asyncio
 
