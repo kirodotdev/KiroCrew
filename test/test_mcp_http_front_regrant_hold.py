@@ -135,23 +135,52 @@ async def test_a_grant_for_another_token_admits_nothing_and_the_pass_end_answers
         await http_front.stop()
 
 
+def _head(port: int, length: int, token: str = TOKEN) -> bytes:
+    return (
+        f"POST /mcp/kirocrew-core HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+        f"Authorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+        f"Accept: application/json, text/event-stream\r\n"
+        f"Content-Length: {length}\r\n\r\n"
+    ).encode()
+
+
 @pytest.mark.asyncio
-async def test_a_request_whose_body_is_still_coming_gets_401_at_once(held):
-    # Held, its body would be buffered while it waits: judged at once instead.
+async def test_a_request_whose_body_is_still_coming_is_held_and_served_once_granted(held):
+    # How the request's bytes arrive does not decide whether it waits for its grant.
+    body = json.dumps({"jsonrpc": "2.0", "id": 7, "method": "initialize", "params": {}})
     port = await _front_in_window()
     try:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
-        head = (
-            f"POST /mcp/kirocrew-core HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
-            f"Authorization: Bearer {TOKEN}\r\nContent-Type: application/json\r\n"
-            "Content-Length: 4096\r\n\r\n{"
-        )
-        writer.write(head.encode())
-        await writer.drain()
-        status = await finished(reader.readline(), "the answer to a half-sent request")
+        writer.write(_head(port, len(body)) + body[:5].encode())
+        await finished(held.wait(), "the half-sent request waits in the window")
+        http_front.apply_grant(_grant_frame(), os.getpid(), os.getpid())
+        writer.write(body[5:].encode())
+        status, answer = await finished(_response(reader), "the half-sent request's answer")
+        writer.close()
+        assert status == 200 and _answer_id(answer) == 7
+    finally:
+        await http_front.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_held_request_whose_body_is_still_coming_holds_no_more_than_a_whole_one(
+    held, judged
+):
+    """An unknown token's 4 MiB POST, held: its connection reads nothing more, so what it
+    holds is aiohttp's read-ahead before the hold, which a whole small body held already."""
+    size = 4 * 1024 * 1024
+    port = await _front_in_window()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(_head(port, size, OTHER) + b"x" * size)
+        await finished(held.wait(), "the large request waits in the window")
+        request = judged[-1]
+        assert not request.transport.is_reading()
+        assert request.content.total_bytes <= 256 * 1024
+        http_front.apply_grant({"regrant_done": True}, os.getpid(), os.getpid())
+        status = await finished(reader.readline(), "the large request's answer")
         writer.close()
         assert status.split()[1] == b"401"
-        assert not held.is_set()
     finally:
         await http_front.stop()
 
@@ -305,15 +334,10 @@ class _Transport:
         self.reading = True
 
 
-class _Content:
-    def is_eof(self) -> bool:
-        return True
-
-
 class _Request:
     def __init__(self, transport: _Transport) -> None:
         self.headers: dict[str, str] = {}
-        self.content, self.transport = _Content(), transport
+        self.transport = transport
 
 
 @pytest.mark.parametrize(

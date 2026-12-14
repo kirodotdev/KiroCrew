@@ -2965,8 +2965,10 @@ background (`test_kas_mcp_reinject_priority.py`). gatewayd's `http grant recorde
 names the grant's session key, origin and whether it is a re-grant. A record the daemon does not grant again on that socket is
 dropped, and that session's servers answer `401`. Until that first pass is over the
 restarted daemon holds a request no live grant admits (`_authorized_or_held`, on all three
-routes) once its body is all in (`request.content.is_eof()`; one still arriving is judged at
-once, since aiohttp would buffer it while held). While held, its connection reads nothing
+routes), whether or not its body is all in: a body still arriving stays where it is, as
+the rest of the connection does (a split POST is held and served like a whole one, and holds
+no more than aiohttp's own read-ahead, about 128 KiB, which a whole body under that size
+already held). While held, its connection reads nothing
 (`transport.pause_reading()`, resumed at every end of the hold, a cancel included, unless the
 transport is closing; one aiohttp had already paused is left to aiohttp), so a request
 pipelined behind it is parsed and answered only after it, in order, and a client that goes
