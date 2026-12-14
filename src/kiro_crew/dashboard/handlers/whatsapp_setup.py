@@ -9,7 +9,13 @@ from typing import Any, Dict
 
 from aiohttp import web
 
-from kiro_crew.config.loader import KiroCrewConfig, PendingEditBlocksSave, update_config_locked
+from kiro_crew.config.loader import (
+    ConfigReadError,
+    ConfigWriteRefused,
+    KiroCrewConfig,
+    PendingEditBlocksSave,
+    update_config_locked,
+)
 from kiro_crew.dashboard.channel_folders import (
     channel_restart_required,
     clean_session_folder,
@@ -203,12 +209,23 @@ async def whatsapp_config_save(request: web.Request) -> web.Response:
             # config.json has a change pending owner review: the dashboard chain
             # answers 409 with the code the UI links to the pending card.
             raise
-        except Exception:
+        except ConfigReadError:
             # `on_corrupt="fail"` by default, so a corrupt file raises here rather
             # than being silently reset over the operator's other settings.
             logger.warning("whatsapp: config write failed", exc_info=True)
             return web.json_response(
                 {"error": "config.json is corrupt", "code": "config_corrupt"}, status=500
+            )
+        except ConfigWriteRefused as exc:
+            # The publish floor refused the document and nothing reached disk. The
+            # message names env-var keys only, never a value: it is the instruction.
+            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
+        except OSError:
+            # A valid file that could not be written (a read-only folder, a full disk).
+            logger.warning("whatsapp: config write failed", exc_info=True)
+            return web.json_response(
+                {"error": "failed to write config file", "code": "config_write_failed"},
+                status=500,
             )
         _folder_name = stored_folder_name(stored.get("session_folder"))
         if _folder_name:
