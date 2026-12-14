@@ -14,6 +14,7 @@ from acp_runtime_helpers import _pinned_kiro_cli_version  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 
 from kiro_crew.acp import (
+    fabric_runtime_session_create,
     fabric_runtime_session_setup,
 )
 from kiro_crew.acp import runtime as acp_runtime
@@ -74,7 +75,9 @@ def front(monkeypatch):
             "_pooled_session_servers_and_ref_spec",
             lambda *a, **k: ([_stub(MANAGED_STUB_LEADER)], None, None, []),
         )
-        monkeypatch.setattr(module, "drop_crew_spec_side", lambda pooled, side: pooled)
+    monkeypatch.setattr(
+        fabric_runtime_session_create, "drop_crew_spec_side", lambda pooled, side: pooled
+    )
     yield
     http_session._GRANTED.clear()
 

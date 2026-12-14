@@ -528,6 +528,7 @@ async def create_session(
                 spec_side, pooled = await placed_pooled_servers(
                     self, pooled, agent or self._agent, start_priority, session_key or ""
                 )
+                turn_timing.lap("prep", "stamp_session_origin")
             else:
                 pooled = attach_stub_start_priority(pooled, start_priority)
             mcp_servers = await self._unpooled_control_planes(

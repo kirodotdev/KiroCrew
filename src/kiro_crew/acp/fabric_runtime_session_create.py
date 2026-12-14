@@ -35,5 +35,4 @@ async def placed_pooled_servers(
     turn_timing.lap("prep", "to_thread_crew_spec_side_of")
     pooled = drop_crew_spec_side(pooled, spec_side)
     pooled = await stamp_session_origin(pooled, agent, start_priority, session_key)
-    turn_timing.lap("prep", "stamp_session_origin")
     return spec_side, pooled
