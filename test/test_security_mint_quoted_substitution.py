@@ -225,6 +225,8 @@ def test_a_refusal_main_makes_through_the_long_read_is_kept(cmd: str) -> None:
 # and a verb word follows, which is all the rule can see: it does not know where the
 # verb word or the reference sits. Pinned refused so a change that flips one is visible.
 _KNOWN_OVER_REFUSALS = [
+    # raised by local review lanes on a later head
+    f'OUT=$(curl -s "https://example.com/it{_Q}s"); echo "$OUT" | head; cat ~/.{_N}/config.json | grep {_V}',
     # raised by CI's security scope candidates on a later head
     f'export N=$(grep -c "can{_Q}t" ~/.{_N}/logs/gateway.log); echo "$N"; grep -n {_V} ~/.{_N}/logs/gateway.log',
     f'set -euo pipefail\nOUT="$({_N} doctor 2>&1 || echo "doctor didn{_Q}t pass")"\nprintf {_Q}%s\\n{_Q} "$OUT"\ngrep -n {_V} ~/.{_N}/logs/gateway.log | tail -5',
