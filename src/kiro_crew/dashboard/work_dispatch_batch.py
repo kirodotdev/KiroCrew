@@ -525,15 +525,17 @@ async def _start_one(
             )[:2000],
         }
 
-    from kiro_crew.dashboard.handlers import work_ledger as routes
-    from kiro_crew.dashboard.session_control_parts.caller_access import release_ledger_exempt
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
+    from kiro_crew.dashboard.session_control_parts.session_create_fabric import (
+        release_ledger_exempt,
+    )
 
     # Inside the lane, so a start of this item queued twice (the route's retry_unbound
     # beside the start pass) reads the first one's bind here and opens nothing.
-    if _stopping() or not await asyncio.to_thread(routes.batch_item_unstarted, key, item_id):
+    if _stopping() or not await asyncio.to_thread(fabric.batch_item_unstarted, key, item_id):
         return
     # Before the create, so a start that takes the gateway down still counts.
-    if not await asyncio.to_thread(routes.batch_note_start, key, item_id):
+    if not await asyncio.to_thread(fabric.batch_note_start, key, item_id):
         logger.warning("batch dispatch: item %r not started: its start was not recorded", item_id)
         return
     await sc.prewarm_enabled_check()
@@ -776,7 +778,7 @@ async def restart_unstarted(state: Any) -> int:
     from kiro_crew import session_ledger
     from kiro_crew.dashboard import worker_recovery
     from kiro_crew.dashboard.chat_utils import effective_session_key
-    from kiro_crew.dashboard.handlers import work_ledger as routes
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as fabric
 
     started = 0
     seen: set[str] = set()
@@ -784,12 +786,12 @@ async def restart_unstarted(state: Any) -> int:
         try:
             sk = effective_session_key(slot)
             key = session_ledger.ledger_key(sk)
-            if key in seen or not await asyncio.to_thread(routes.batch_board_ready, key):
+            if key in seen or not await asyncio.to_thread(fabric.batch_board_ready, key):
                 continue
             seen.add(key)
             limit = worker_recovery.MAX_TRIES
             # Nothing to start or say on this board: no gate asked, no audit, no log.
-            todo, _ = await routes.retry_unbound_as(
+            todo, _ = await fabric.retry_unbound_as(
                 state, key, None, "restart", max_starts=limit, dry_run=True
             )
             if not todo:
@@ -802,12 +804,12 @@ async def restart_unstarted(state: Any) -> int:
                 continue
             why = await _restart_gate_refusal(state, slot, sk)
             if why:
-                left, _ = await routes.retry_unbound_as(
+                left, _ = await fabric.retry_unbound_as(
                     state, key, fence, "restart", refused=why, max_starts=limit
                 )
                 logger.info("batch dispatch: %d item(s) of a board left unstarted: %s", left, why)
                 continue
-            retried, _ = await routes.retry_unbound_as(
+            retried, _ = await fabric.retry_unbound_as(
                 state, key, fence, "restart", max_starts=limit
             )
             started += retried

@@ -36,6 +36,7 @@ from session_control_helpers import (  # noqa: F401 -- the autouse fixtures regi
 from kiro_crew import worker_mcp_selection as sel
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard.chat_utils import slot_history_key
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.session_control_parts import worker_mcp_servers
 from kiro_crew.execution_context import (
     ExecutionContext,
@@ -1146,7 +1147,6 @@ def test_a_batch_hands_its_mcp_servers_to_every_create(monkeypatch, names):
     from unittest.mock import AsyncMock
 
     from kiro_crew.dashboard import work_dispatch_batch as batch
-    from kiro_crew.dashboard.handlers import work_ledger as routes
 
     body = {
         "title": "t {{n}}",
@@ -1165,8 +1165,8 @@ def test_a_batch_hands_its_mcp_servers_to_every_create(monkeypatch, names):
     )
     monkeypatch.setattr(batch, "_wait_for_a_seat", AsyncMock())
     # The items are not on a board: the start's own re-read of each would refuse them.
-    monkeypatch.setattr(routes, "batch_item_unstarted", lambda key, item_id: True)
-    monkeypatch.setattr(routes, "batch_note_start", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
     for spec in specs:
         asyncio.run(
@@ -1188,7 +1188,7 @@ def test_a_batch_hands_its_mcp_servers_to_every_create(monkeypatch, names):
 
 
 def test_the_batch_tool_forwards_the_list():
-    from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+    from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 

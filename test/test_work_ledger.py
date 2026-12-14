@@ -1592,12 +1592,6 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # frames for it. No request reaches it, the key is never a caller's value, and
         # it writes nothing to the store.
         "dashboard/quiet_workers.py",
-        # A session create's rate window reads ONE item, on the caller's OWN ledger,
-        # to know whether the create opens that open, unbound item's worker
-        # (``_ledger_dispatch_exempt``). The caller is the server-resolved slot of the
-        # request's session key, the item id only selects within that ledger, and it
-        # writes nothing to the store.
-        "dashboard/session_control_parts/caller_access.py",
         # Worker recovery (``worker_recovery``) reads the binding and the bound item
         # of the gateway's own interrupted slot, and files its resume trace as the
         # gateway's report, the memory guard's recording path. No request reaches it.
@@ -1606,7 +1600,7 @@ _PERMITTED_STORE_IMPORTERS = frozenset(
         # session key owns a ledger or holds a binding. Read only; no request
         # reaches it and the key is never a caller's value.
         "turn_class.py",
-        "dashboard/handlers/work_ledger_grant.py",
+        "dashboard/handlers/fabric_work_ledger_grant.py",
         "dashboard/handlers/work_ledger_handback.py",
         "dashboard/handlers/work_ledger_read.py",
         "dashboard/handlers/work_ledger_recording.py",

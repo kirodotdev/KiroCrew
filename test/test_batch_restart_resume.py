@@ -23,8 +23,9 @@ from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.session_control_parts import caller_access
+from kiro_crew.dashboard.session_control_parts import session_create_fabric
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
@@ -58,7 +59,7 @@ class _Gateway:
         monkeypatch.setattr(sc, "close_target", self.close)
         monkeypatch.setattr(sc, "send_to_target", self.send)
         monkeypatch.setattr(sc, "prewarm_enabled_check", self.nothing)
-        monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
+        monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
         monkeypatch.setattr(batch, "_seat_refusal", lambda *a, **k: None)
 
     async def nothing(self) -> None:
@@ -233,7 +234,9 @@ def _admit(monkeypatch, writes: _Writes) -> None:
     monkeypatch.setattr(batch, "_tool_gate_refusal", passes)
     monkeypatch.setattr(batch, "scope_fence", lambda key: (None, ""))
     monkeypatch.setattr(
-        routes, "_batch_writers", lambda state, key, attested_caller="": (writes.write, writes.bind)
+        batch_fabric,
+        "_batch_writers",
+        lambda state, key, attested_caller="": (writes.write, writes.bind),
     )
 
 
@@ -274,7 +277,7 @@ def test_the_conductors_retry_during_the_start_pass_starts_none_twice(monkeypatc
         state = _live(CONDUCTOR)
         await asyncio.gather(
             batch.restart_unstarted(state),
-            routes.retry_unbound_as(state, CONDUCTOR, None, "retry"),
+            batch_fabric.retry_unbound_as(state, CONDUCTOR, None, "retry"),
         )
         while batch._TASKS:
             await asyncio.gather(*list(batch._TASKS))
@@ -301,7 +304,9 @@ def test_items_already_queued_are_not_queued_again(monkeypatch) -> None:
     _admit(monkeypatch, writes)
     batch.STARTS.add(CONDUCTOR, ids)
     try:
-        got = asyncio.run(routes.retry_unbound_as(SimpleNamespace(), CONDUCTOR, None, "retry"))
+        got = asyncio.run(
+            batch_fabric.retry_unbound_as(SimpleNamespace(), CONDUCTOR, None, "retry")
+        )
     finally:
         for i in ids:
             batch.STARTS.done(CONDUCTOR, i)
@@ -370,7 +375,7 @@ def test_an_item_that_had_a_remote_worker_is_never_started_again(monkeypatch) ->
     wl.apply_remote_retire(CONDUCTOR, item, **peer, reason="crew_unreachable")
     assert wl.read_work_item(CONDUCTOR, item).worker_session_key is None
     assert _start_pass(monkeypatch, _live(CONDUCTOR), writes) == 0
-    assert not routes.batch_item_unstarted(CONDUCTOR, item)
+    assert not batch_fabric.batch_item_unstarted(CONDUCTOR, item)
     _run_starts(gateway, writes, [item])
     assert gateway.created == []
 
@@ -390,8 +395,8 @@ def test_one_boards_error_ends_only_that_boards_pass(monkeypatch, caplog) -> Non
             raise wl.WorkLedgerError("unreadable board", code="invalid_value")
         return 1, 0
 
-    monkeypatch.setattr(routes, "retry_unbound_as", first_board_breaks)
-    monkeypatch.setattr(routes, "batch_board_ready", lambda key: True)
+    monkeypatch.setattr(batch_fabric, "retry_unbound_as", first_board_breaks)
+    monkeypatch.setattr(batch_fabric, "batch_board_ready", lambda key: True)
     with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.work_dispatch_batch"):
         started = asyncio.run(batch.restart_unstarted(_live("chat-1-a", "chat-2-b")))
     assert calls == ["chat-1-a", "chat-2-b"] and started == 1
@@ -423,8 +428,8 @@ def test_two_slots_of_one_board_run_its_pass_once(monkeypatch) -> None:
         calls.append(key)
         return 0, 0
 
-    monkeypatch.setattr(routes, "retry_unbound_as", record)
-    monkeypatch.setattr(routes, "batch_board_ready", lambda key: True)
+    monkeypatch.setattr(batch_fabric, "retry_unbound_as", record)
+    monkeypatch.setattr(batch_fabric, "batch_board_ready", lambda key: True)
     same = SimpleNamespace(key=CONDUCTOR)
     state = SimpleNamespace(_slots={"tab": same, "result": SimpleNamespace(key=CONDUCTOR)})
     asyncio.run(batch.restart_unstarted(state))
@@ -433,10 +438,10 @@ def test_two_slots_of_one_board_run_its_pass_once(monkeypatch) -> None:
 
 def test_a_board_with_no_stored_batch_is_not_a_batch_board() -> None:
     (item,) = _items(1)
-    assert not routes.batch_board_ready(CONDUCTOR)
+    assert not batch_fabric.batch_board_ready(CONDUCTOR)
     _stored_batch([item])
-    assert routes.batch_board_ready(CONDUCTOR)
-    assert not routes.batch_board_ready("chat-9-none")
+    assert batch_fabric.batch_board_ready(CONDUCTOR)
+    assert not batch_fabric.batch_board_ready("chat-9-none")
 
 
 def test_a_board_the_tool_gate_refuses_is_left_unstarted_and_said_once(monkeypatch, caplog) -> None:
@@ -519,7 +524,7 @@ def test_the_conductors_own_retry_is_not_limited(monkeypatch) -> None:
     _admit(monkeypatch, writes)
 
     async def run() -> tuple[int, int]:
-        got = await routes.retry_unbound_as(SimpleNamespace(), CONDUCTOR, None, "retry")
+        got = await batch_fabric.retry_unbound_as(SimpleNamespace(), CONDUCTOR, None, "retry")
         await asyncio.gather(*list(batch._TASKS))
         return got
 

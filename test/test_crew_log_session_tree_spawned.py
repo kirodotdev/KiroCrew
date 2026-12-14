@@ -632,6 +632,7 @@ def test_eviction_past_the_cap_is_not_undone_by_the_replay_scan_cache(_floor_mon
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_session_control_records_only_a_witnessed_mint(_floor_monkeypatch):
     from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 
     calls: list[tuple] = []
 
@@ -642,7 +643,7 @@ def test_session_control_records_only_a_witnessed_mint(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(sc.crew_log_emit, "on_session_spawned", _fake)
     minted = SimpleNamespace(key="W", _lineage_minted=True, _created_by="L", _created_by_sid="s-l")
-    assert asyncio.run(sc._record_spawn("L", minted)) is True
+    assert asyncio.run(fab.record_spawn("L", minted)) is True
     assert calls == [("s-l", {"creator_slot": "L", "child_slot": "W"})]
 
     calls.clear()
@@ -651,10 +652,10 @@ def test_session_control_records_only_a_witnessed_mint(_floor_monkeypatch):
         ("L", SimpleNamespace(**{**vars(minted), "_lineage_minted": False})),
         ("OTHER", minted),
     ]:
-        assert asyncio.run(sc._record_spawn(caller, child)) is True
+        assert asyncio.run(fab.record_spawn(caller, child)) is True
     # A minted child whose creator has no session id: nothing recorded, and it says so.
     no_sid = SimpleNamespace(**{**vars(minted), "_created_by_sid": ""})
-    assert asyncio.run(sc._record_spawn("L", no_sid)) is False
+    assert asyncio.run(fab.record_spawn("L", no_sid)) is False
     assert calls == []
 
 

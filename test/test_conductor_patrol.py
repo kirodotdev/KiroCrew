@@ -230,19 +230,6 @@ async def test_first_bind_arms_one_work_ledger_patrol(svc, audits):
     assert "replace_stopped" not in armed  # the authorizer forwards it only when True
     assert armed["message"] == conductor_patrol.PATROL_MESSAGE
     assert armed["default_patrol"] is True
-
-
-@pytest.mark.asyncio
-async def test_a_gateway_with_the_fabric_on_arms_the_fabrics_patrol_text(
-    svc, audits, runtime_fabric_on
-):
-    """Off arms main's text (the test above); on, the fabric's (``fabric_texts``)."""
-    from kiro_crew import fabric_texts_on
-
-    item_id = await _setup()
-    await _bind(item_id, WORKER)
-
-    assert svc.added[0]["message"] == fabric_texts_on.ON_TEXTS["patrol_message"]
     assert any(e.get("outcome") == "success" for e in audits)
 
 
@@ -844,36 +831,6 @@ def test_the_patrol_leaves_person_wait_items_to_the_user_and_old_loops_still_pas
     assert "work_ask_record" not in old
 
 
-def test_the_patrol_names_the_summary_read_and_settle_and_old_loops_still_pass(
-    runtime_fabric_on,
-):
-    """A large board's read and a batch of done items are named in the patrol text the
-    fabric arms; a loop armed with main's text still passes the fire-time check."""
-    from kiro_crew import fabric_texts
-
-    message = fabric_texts.text("patrol_message", conductor_patrol.PATROL_MESSAGE)
-    assert "or with summary=true past about 30 items" in message
-    assert "once a compact read comes back truncated" in message
-    assert "With more than a few done items, call accept_eval with settle=true" in message
-    assert "settle records that as a fail, so check it with item_id" in message
-    old = next(
-        text
-        for text in conductor_patrol.SHIPPED_PATROL_MESSAGES
-        if sha256(text.encode("utf-8")).hexdigest()
-        == "0f3ef4bc582e521c6754c13a77664d49a4196fc146c0734eca404136b28b1546"
-    )
-    assert "summary=true" not in old
-    armed = SimpleNamespace(
-        message=old,
-        default_patrol=True,
-        gate=True,
-        banner="",
-        judge=None,
-        monitor=SimpleNamespace(kind=conductor_patrol.PATROL_WATCH, wake_instructions=""),
-    )
-    assert conductor_patrol.is_fixed_patrol_payload(armed)
-
-
 # Exact persisted text is the fire-time grant; fingerprints keep this expectation
 # independent of edits to PATROL_MESSAGE and its compatibility literals.
 SHIPPED_PATROL_FINGERPRINTS = (
@@ -887,12 +844,6 @@ SHIPPED_PATROL_FINGERPRINTS = (
     "10329ba8f67d0a90a669a6d8eb10281220495297b90700b3831b828b06fd84e5",
     "0f3ef4bc582e521c6754c13a77664d49a4196fc146c0734eca404136b28b1546",
     "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
-    # What a gateway with the runtime fabric on arms (fabric_texts "patrol_message").
-    "a2d44d14fae34daf6ec08899a1a9ddeabb173943707ff370235228afc8f26373",
-    # What it armed with the 7-day backstop wording.
-    "d5fe1660d11d98618dfac8971f31f746b3621ae7f9e1e6216289c53733a57753",
-    # What it armed with the item-close plan check.
-    "3b4c890273571fab4cefbdd87083d354b9864a71b285a017f79dd3d1c9bbfa8f",
 )
 
 
@@ -958,3 +909,88 @@ def test_only_a_kept_stop_swaps_the_arm_yourself_note(monkeypatch, reason, activ
     """An active watch still wins; every other unpatrolled reason is told to arm."""
     monkeypatch.setattr(conductor_patrol, "has_active_patrol", lambda _state, _key: active)
     assert conductor_patrol.patrol_note(None, CONDUCTOR, reason) == note
+
+
+# Runtime fabric on (``conductor_patrol_fabric``): the gateway arms the fabric's text,
+# and the fire-time set also holds the three texts on runs armed.
+ON_RUN_PATROL_FINGERPRINTS = (
+    "a2d44d14fae34daf6ec08899a1a9ddeabb173943707ff370235228afc8f26373",
+    "d5fe1660d11d98618dfac8971f31f746b3621ae7f9e1e6216289c53733a57753",
+    "3b4c890273571fab4cefbdd87083d354b9864a71b285a017f79dd3d1c9bbfa8f",
+)
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_with_the_fabric_on_arms_the_fabrics_patrol_text(
+    svc, audits, runtime_fabric_on
+):
+    """On, the row stores main's text, as main arms it, and the fire sends the fabric's
+    (``conductor_patrol_fabric.fire_text_on``): a restart with the switch off finds a
+    row main would have written."""
+    from kiro_crew import fabric_texts
+
+    item_id = await _setup()
+    await _bind(item_id, WORKER)
+
+    on_text = fabric_texts.text("patrol_message", conductor_patrol.PATROL_MESSAGE)
+    assert on_text != conductor_patrol.PATROL_MESSAGE
+    assert svc.added[0]["message"] == conductor_patrol.PATROL_MESSAGE
+    armed = SimpleNamespace(
+        message=svc.added[0]["message"],
+        default_patrol=True,
+        gate=True,
+        banner="",
+        judge=None,
+        monitor=SimpleNamespace(kind=conductor_patrol.PATROL_WATCH, wake_instructions=""),
+    )
+    assert conductor_patrol.fire_text(armed) == on_text
+
+
+def test_on_the_fire_time_set_adds_only_the_on_run_texts(runtime_fabric_on):
+    from kiro_crew.conductor_patrol_fabric import on_run_messages
+
+    shipped = {
+        sha256(t.encode("utf-8")).hexdigest() for t in conductor_patrol.SHIPPED_PATROL_MESSAGES
+    }
+    on_run = {sha256(t.encode("utf-8")).hexdigest() for t in on_run_messages()}
+    assert on_run == set(ON_RUN_PATROL_FINGERPRINTS) and not on_run & shipped
+    for text in on_run_messages():
+        armed = SimpleNamespace(
+            message=text,
+            default_patrol=True,
+            gate=True,
+            banner="",
+            judge=None,
+            monitor=SimpleNamespace(kind=conductor_patrol.PATROL_WATCH, wake_instructions=""),
+        )
+        assert conductor_patrol.is_fixed_patrol_payload(armed)
+
+
+def test_the_patrol_names_the_summary_read_and_settle_and_old_loops_still_pass(
+    runtime_fabric_on,
+):
+    """A large board's read and a batch of done items are named in the patrol text the
+    fabric arms; a loop armed with main's text still passes the fire-time check."""
+    from kiro_crew import fabric_texts
+
+    message = fabric_texts.text("patrol_message", conductor_patrol.PATROL_MESSAGE)
+    assert "or with summary=true past about 30 items" in message
+    assert "once a compact read comes back truncated" in message
+    assert "With more than a few done items, call accept_eval with settle=true" in message
+    assert "settle records that as a fail, so check it with item_id" in message
+    old = next(
+        text
+        for text in conductor_patrol.SHIPPED_PATROL_MESSAGES
+        if sha256(text.encode("utf-8")).hexdigest()
+        == "0f3ef4bc582e521c6754c13a77664d49a4196fc146c0734eca404136b28b1546"
+    )
+    assert "summary=true" not in old
+    armed = SimpleNamespace(
+        message=old,
+        default_patrol=True,
+        gate=True,
+        banner="",
+        judge=None,
+        monitor=SimpleNamespace(kind=conductor_patrol.PATROL_WATCH, wake_instructions=""),
+    )
+    assert conductor_patrol.is_fixed_patrol_payload(armed)

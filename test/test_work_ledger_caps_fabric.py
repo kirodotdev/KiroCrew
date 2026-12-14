@@ -27,9 +27,9 @@ pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 def items_cap_in_force(monkeypatch):
     """The open-item cap in force: the cases that judge the bound itself. Where chats
     share it is lifted by default, and where they do not the unshared bound applies."""
-    from kiro_crew import limits_off, work_ledger_writes
+    from kiro_crew import ledger_writes_fabric, limits_off
 
-    monkeypatch.setattr(work_ledger_writes, "_ledger_items_lifted", lambda: False)
+    monkeypatch.setattr(ledger_writes_fabric, "ledger_items_lifted", lambda: False)
     monkeypatch.setattr(limits_off, "_shares", lambda: True)
 
 

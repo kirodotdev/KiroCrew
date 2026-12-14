@@ -585,7 +585,7 @@ def test_the_restore_the_sweep_and_the_workflow_fallback_read_mains_count_off(
     assert state.live_slot_count() == len(state._slots) == 3
     assert chat_persistence.RESTORE_SLOT_BUDGET > 3
     monkeypatch.setattr(chat_persistence, "RESTORE_SLOT_BUDGET", 3)
-    assert restore_drivers._over_restore_budget(state, "next", set(), set()) is True
+    assert restore_drivers._over_restore_budget(state, "next", set()) is True
     monkeypatch.setattr(workflow_inject, "MAX_LIVE_SLOTS", 3)
     assert workflow_inject._fallback_slot_at_cap(state, "run-1") is True
     assert asyncio.run(slot_retention.sweep_idle_slots(state, 1)) == []

@@ -10,12 +10,12 @@ reads, imports and patches as ``kiro_crew.work_ledger.<name>``.
 
 from __future__ import annotations
 
-import contextvars
 import secrets
 from typing import Any
 
 from kiro_crew import resource_status, work_preview
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.session_ledger import _store_name
 from kiro_crew.work_ledger_records import (
     BLOCKED_REASONS,
@@ -38,6 +38,8 @@ from kiro_crew.work_ledger_records import (
     MAX_DECISION_CHARS,
     MAX_EVENT_TEXT_CHARS,
     MAX_GOAL_CHARS,
+    MAX_GOAL_CONCURRENCY_CAP,
+    MAX_ITEMS_PER_CONDUCTOR,
     MAX_SUMMARY_CHARS,
     MAX_TITLE_CHARS,
     PAST_DEFAULTS_GOAL_CONCURRENCY_CAP,
@@ -397,10 +399,13 @@ def _write_goal(
     checked_concurrency = (
         None if concurrency_cap is None else _require_count(concurrency_cap, "concurrency_cap")
     )
-    ceiling = max_goal_concurrency_cap()
-    if checked_concurrency is not None and not 1 <= checked_concurrency <= ceiling:
+    if (
+        checked_concurrency is not None
+        and not 1 <= checked_concurrency <= max_goal_concurrency_cap()
+    ):
         raise WorkLedgerError(
-            f"concurrency_cap must be between 1 and {ceiling}; " f"got {checked_concurrency}",
+            f"concurrency_cap must be between 1 and {max_goal_concurrency_cap()}; "
+            f"got {checked_concurrency}",
             code=CODE_INVALID_VALUE,
             field="concurrency_cap",
         )
@@ -438,20 +443,13 @@ def _write_goal(
                 current.round_started_at = _now_iso()
             current.round = checked_round
         if checked_concurrency is not None:
-            from kiro_crew.edition_locks import runtime_fabric_on
-
             current.concurrency_cap = checked_concurrency
-            # Kept by a later goal write that omits the cap, new_goal included: the cap stays.
-            current.concurrency_cap_set = current.concurrency_cap_set or runtime_fabric_on()
+            if runtime_fabric_on():
+                # Kept by a later goal write that omits the cap, new_goal included.
+                current.concurrency_cap_set = True
         current.goal_version += 1
         _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, current.to_dict())
         return current
-
-
-#: The id a create takes instead of a fresh one: set only by the gateway's batch
-#: dispatch, around its own create, to the id it minted and stored the spec under.
-#: No request field reaches it, so no caller chooses an id.
-PRESET_ITEM_ID: contextvars.ContextVar[str] = contextvars.ContextVar("preset_item_id", default="")
 
 
 def _create_item(
@@ -493,17 +491,14 @@ def _create_item(
         _refuse_if_host_critical()
         if checked_round is None:
             checked_round = live.round
-        item_id = PRESET_ITEM_ID.get()
-        if item_id and (
-            not _ITEM_ID_RE.fullmatch(item_id) or (items_dir(slot_key) / f"{item_id}.json").exists()
-        ):
-            raise WorkLedgerError(
-                f"item id {item_id!r} is taken or malformed",
-                code=CODE_INVALID_VALUE,
-                field="item_id",
-            )
-        while not item_id or (items_dir(slot_key) / f"{item_id}.json").exists():
+        if runtime_fabric_on():
+            from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID  # noqa: PLC0415
+
+            item_id = _new_item_id_on(slot_key, PRESET_ITEM_ID.get())
+        else:
             item_id = mint_item_id()
+            while (items_dir(slot_key) / f"{item_id}.json").exists():
+                item_id = mint_item_id()
         item = WorkItem(
             item_id=item_id,
             title=checked_title,
@@ -545,12 +540,78 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
         live.created_total = len(_stored_item_ids(slot_key))
     # A header from before the per-goal count: its goal counts from here.
     _settle_goal_base(live)
-    lifted = _ledger_items_lifted()
+    if runtime_fabric_on():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+        from kiro_crew.ledger_writes_fabric import ledger_items_lifted  # noqa: PLC0415
+
+        cap = limits_off.unless_unshared(
+            None, max_items_per_conductor(), UNSHARED_MAX_ITEMS_PER_CONDUCTOR
+        )
+        return _admit_create_on(slot_key, live, ledger_items_lifted(), cap)
+    # Only OPEN items count toward either fan-out cap; a torn record has no
+    # state and counts toward neither.
+    open_items = [
+        item for item in list_work_items(slot_key) if item.state not in TERMINAL_ITEM_STATES
+    ]
+    # The conductor's next move on either refusal. Both caps bound parallel work
+    # only, so the answer is a seat, never a smaller plan.
+    wait_for_a_seat = (
+        "Queue this work and wait for a seat: each item that closes frees one, then "
+        "create it again. If two open lines of work have stopped being two, merge "
+        "them: close one line's items and reseed the surviving worker with the rest."
+    )
+    if len(open_items) >= MAX_ITEMS_PER_CONDUCTOR:
+        raise WorkLedgerError(
+            f"conductor holds {len(open_items)} open items; the cap is "
+            f"{MAX_ITEMS_PER_CONDUCTOR}, so nothing was created. {wait_for_a_seat} "
+            "This cap is fixed",
+            code=CODE_ITEM_CAP_EXCEEDED,
+            field="items",
+        )
     # The goal's own fan-out bound, only on a board that recorded a goal (a queue
     # board never does). A bound below the store's is one the user set.
-    # Lifted, a cap equal to a shipped default (today's or an earlier one) is not one
-    # the user set unless a goal write marked it given (``concurrency_cap_set``); any
-    # other value is, larger or smaller.
+    if live.goal_version > 0 and len(open_items) >= live.concurrency_cap:
+        raise WorkLedgerError(
+            f"this goal holds {len(open_items)} open items and its concurrency cap "
+            f"is {live.concurrency_cap}, so nothing was created. {wait_for_a_seat} "
+            "Do not ask to raise it. Only a bound the user sets changes "
+            "it, with work_ledger_record action=goal concurrency_cap=<new cap> "
+            f"(at most {MAX_GOAL_CONCURRENCY_CAP})",
+            code=CODE_GOAL_CONCURRENCY_CAP_REACHED,
+            field="concurrency_cap",
+        )
+    return live
+
+
+# ── The runtime fabric's admission and id, called only from the seams above ──
+
+
+def _new_item_id_on(slot_key: str, preset: str) -> str:
+    """*preset* (``ledger_writes_fabric.PRESET_ITEM_ID``) when one is set, else a fresh id."""
+    item_id = preset
+    if item_id and (
+        not _ITEM_ID_RE.fullmatch(item_id) or (items_dir(slot_key) / f"{item_id}.json").exists()
+    ):
+        raise WorkLedgerError(
+            f"item id {item_id!r} is taken or malformed",
+            code=CODE_INVALID_VALUE,
+            field="item_id",
+        )
+    while not item_id or (items_dir(slot_key) / f"{item_id}.json").exists():
+        item_id = mint_item_id()
+    return item_id
+
+
+def _admit_create_on(
+    slot_key: str, live: ConductorRecord, lifted: bool, cap: int
+) -> ConductorRecord:
+    """``_admit_create_locked``'s two caps with the fabric on.
+
+    Lifted, a goal cap equal to a shipped default (today's or an earlier one) is not
+    one the user set unless a goal write marked it given (``concurrency_cap_set``);
+    any other value is, larger or smaller. *lifted*: whether the open-item caps are
+    lifted; *cap*: the open-item cap in force where they are not.
+    """
     # shortcut: a default-equal cap set with the fabric off, or on main, carries no mark
     # and still reads as unset once the fabric is on; main's writer drops the mark.
     default_lifted = (
@@ -565,22 +626,13 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
         # Neither cap can refuse, so the board is not listed: a listing per create
         # made a batch of 1000 creates on a 4000-item board take 100 s.
         return live
-    # Only OPEN items count toward either fan-out cap; a torn record has no
-    # state and counts toward neither.
     open_items = [
         item for item in list_work_items(slot_key) if item.state not in TERMINAL_ITEM_STATES
     ]
-    # The conductor's next move on either refusal. Both caps bound parallel work
-    # only, so the answer is a seat, never a smaller plan.
     wait_for_a_seat = (
         "Queue this work and wait for a seat: each item that closes frees one, then "
         "create it again. If two open lines of work have stopped being two, merge "
         "them: close one line's items and reseed the surviving worker with the rest."
-    )
-    from kiro_crew import limits_off
-
-    cap = limits_off.unless_unshared(
-        None, max_items_per_conductor(), UNSHARED_MAX_ITEMS_PER_CONDUCTOR
     )
     if len(open_items) >= cap and not lifted:
         raise WorkLedgerError(
@@ -602,20 +654,6 @@ def _admit_create_locked(slot_key: str) -> ConductorRecord:
     return live
 
 
-def _ledger_items_lifted() -> bool:
-    """Whether the open-item caps are lifted: by default, or by a measuring run."""
-    from kiro_crew import limits_off
-
-    return limits_off.lifted(limits_off.LEDGER_ITEMS) or limits_off.lifted(limits_off.WORK_LEDGER)
-
-
-def _ledger_limits_lifted() -> bool:
-    """Whether a measuring run lifted the ledger's own caps (``limits_off``)."""
-    from kiro_crew import limits_off
-
-    return limits_off.lifted(limits_off.WORK_LEDGER)
-
-
 def _refuse_if_host_critical() -> None:
     """Refuse a create while host memory is critical. Writes nothing.
 
@@ -628,8 +666,6 @@ def _refuse_if_host_critical() -> None:
     calls the store through ``asyncio.to_thread``) and the probe is one memory read.
     Checked after the caps, so a board at a cap still hears about the cap.
     """
-    if _ledger_limits_lifted():
-        return
     decision = resource_status.admission_check()
     if not decision.admitted:
         raise WorkLedgerError(
@@ -721,8 +757,9 @@ def _write_item_action(
 ) -> dict[str, Any]:
     """``bind``, ``decide``, ``verdict`` and ``close``, each one item lock deep.
 
-    A ``verdict`` or ``close`` that carries ``acceptance`` names the bar it was judged
-    against, and is refused when the stored bar is another one.
+    With the runtime fabric on, a ``verdict`` or ``close`` that carries ``acceptance``
+    names the bar it was judged against, and is refused when the stored bar is another
+    one. Off, the field is ignored, as on main.
 
     Fields are validated before the lock, so a shape refusal creates no lock file;
     refusals that need the stored record (unknown, closed, already bound) happen
@@ -737,12 +774,8 @@ def _write_item_action(
     checked_round: int | None = None
     checked_pending_wake_at: str | None = None
     judged_bar: dict[str, Any] | None = None
-    if acceptance is not None and action in ("verdict", "close"):
-        from kiro_crew.edition_locks import runtime_fabric_on
-        from kiro_crew.user_json import strict_json_equal
-
-        # Off, the field is ignored here, as main does: only settle sends it.
-        judged_bar = _require_acceptance(acceptance) if runtime_fabric_on() else None
+    if runtime_fabric_on() and acceptance is not None and action in ("verdict", "close"):
+        judged_bar = _require_acceptance(acceptance)
 
     if action == "bind":
         checked_worker = _require_text(worker_session_key, 512, "worker_session_key")
@@ -787,13 +820,16 @@ def _write_item_action(
             )
         if item.is_terminal:
             raise WorkLedgerError(f"item {checked_id!r} is {item.state}", code=CODE_ITEM_CLOSED)
-        if judged_bar is not None and not strict_json_equal(judged_bar, item.acceptance):
-            raise WorkLedgerError(
-                f"item {checked_id!r}'s acceptance is not the one this {action} was "
-                "judged against; evaluate it again",
-                code=CODE_INVALID_VALUE,
-                field="acceptance",
-            )
+        if judged_bar is not None:
+            from kiro_crew.user_json import strict_json_equal
+
+            if not strict_json_equal(judged_bar, item.acceptance):
+                raise WorkLedgerError(
+                    f"item {checked_id!r}'s acceptance is not the one this {action} was "
+                    "judged against; evaluate it again",
+                    code=CODE_INVALID_VALUE,
+                    field="acceptance",
+                )
         if checked_round is not None:
             item.round = checked_round
 

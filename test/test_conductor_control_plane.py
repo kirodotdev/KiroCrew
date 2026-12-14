@@ -28,6 +28,7 @@ from test_work_ledger_tools import (  # noqa: F401 - the autouse fixtures ride a
 from kiro_crew import ledger_wake, mcp_work, mcp_work_eval, work_board_summary
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import work_dispatch_batch as batch
+from kiro_crew.dashboard.handlers import fabric_work_ledger_conductor as batch_fabric
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.testing.wait import default_timeout
 
@@ -85,7 +86,7 @@ async def test_the_summary_counts_every_item_and_fits_where_the_compact_read_is_
     assert compact["truncated"] and len(compact["items"]) < BOARD
 
     page = await _read("?summary=true")
-    text = mcp_work.fit_summary(page)
+    text = work_board_summary.fit_summary(page)
     assert len(text) <= mcp_work._READ_BUDGET_CHARS
     counts = page["counts"]
     assert counts["items"] == BOARD == sum(counts["state"].values())
@@ -161,7 +162,7 @@ def test_a_summary_page_too_long_moves_its_cursor_back_instead_of_dropping_rows(
         for i in range(200)
     ]
     doc = work_board_summary.build(rows, {}, limit=200)
-    fitted = json.loads(mcp_work.fit_summary(doc, budget=20_000))
+    fitted = json.loads(work_board_summary.fit_summary(doc, budget=20_000))
     kept = fitted["needs_you"]
     assert 0 < len(kept) < 200
     assert fitted["next_after"] == work_board_summary.cursor_of(kept[-1])
@@ -419,7 +420,7 @@ async def test_a_batch_hands_its_skills_to_every_items_create(monkeypatch):
 def test_the_batch_tool_sends_skills_to_the_gateway():
     from unittest.mock import MagicMock
 
-    from kiro_crew import mcp_dashboard_dispatch_batch as tool
+    from kiro_crew import dispatch_batch_tool_fabric as tool
 
     ctx = MagicMock()
     ctx.client.post.return_value = {"created": 0, "not_created": []}
@@ -449,7 +450,7 @@ def test_the_rate_file_holds_a_4000_item_board_and_is_parsed_once_per_change(mon
     }
     assert ledger_wake._write_rate(key, current)
     assert ledger_wake._rate_path(key).stat().st_size > 256_000
-    assert len(current) <= ledger_wake._MAX_TRACKED_ITEMS
+    assert len(current) <= ledger_wake._max_tracked_items()
     assert ledger_wake.already_woke(key, "it_00000005", f"report:{5:032x}", watcher="job1")
     calls: list[int] = []
     real = json.loads
@@ -636,7 +637,7 @@ def test_a_report_after_the_fail_verdict_is_read_by_tail_position(monkeypatch, e
         for kind, status, ts in events
     ]
     monkeypatch.setattr(mcp_work, "_get", lambda path, **_: {"items": [{"events": tail}]})
-    call = mcp_work._ledger_eval({"settle": True}, {"items": []}, "chat-c")
+    call = mcp_work_eval.ledger_eval({"settle": True}, {"items": []}, "chat-c")
     assert call._reported_since_fail("it_00000000") is reported
 
 
@@ -868,7 +869,7 @@ async def test_a_conductor_at_its_own_seat_cap_does_not_hold_the_start_lane(monk
     )
     reached: list[str] = []
     monkeypatch.setattr(
-        routes, "batch_item_unstarted", lambda key, item_id: reached.append(key) and False
+        batch_fabric, "batch_item_unstarted", lambda key, item_id: reached.append(key) and False
     )
 
     def _start(key: str) -> "asyncio.Task[None]":
@@ -914,7 +915,7 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
     waits for the next seat instead of writing a failed start on its item."""
     from kiro_crew import cpu_lane, shutdown_event
     from kiro_crew.dashboard import session_control as sc
-    from kiro_crew.dashboard.session_control_parts import caller_access
+    from kiro_crew.dashboard.session_control_parts import session_create_fabric
     from kiro_crew.testing.wait import async_wait_until, finished
 
     shutdown_event.clear()
@@ -952,9 +953,9 @@ async def test_two_batches_of_one_creator_wait_for_a_seat_the_other_took(monkeyp
     monkeypatch.setattr(sc, "create_session", _create)
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
-    monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(routes, "batch_item_unstarted", lambda key, item_id: True)
-    monkeypatch.setattr(routes, "batch_note_start", lambda key, item_id: True)
+    monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
 
     def _start(item_id: str) -> "asyncio.Future[None]":
         return asyncio.ensure_future(
@@ -994,7 +995,7 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
     check outside the lane raises, and nothing is written as a failed start."""
     from kiro_crew import cpu_lane, shutdown_event
     from kiro_crew.dashboard import session_control as sc
-    from kiro_crew.dashboard.session_control_parts import caller_access
+    from kiro_crew.dashboard.session_control_parts import session_create_fabric
     from kiro_crew.testing.wait import finished
 
     shutdown_event.clear()
@@ -1019,9 +1020,9 @@ async def test_a_seat_check_that_raises_inside_the_lane_leaves_the_create_to_its
     monkeypatch.setattr(sc, "create_session", _create)
     monkeypatch.setattr(sc, "prewarm_enabled_check", AsyncMock())
     monkeypatch.setattr(sc, "send_to_target", AsyncMock())
-    monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
-    monkeypatch.setattr(routes, "batch_item_unstarted", lambda key, item_id: True)
-    monkeypatch.setattr(routes, "batch_note_start", lambda key, item_id: True)
+    monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
+    monkeypatch.setattr(batch_fabric, "batch_item_unstarted", lambda key, item_id: True)
+    monkeypatch.setattr(batch_fabric, "batch_note_start", lambda key, item_id: True)
     await finished(
         batch.start_items(
             object(),

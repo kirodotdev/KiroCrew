@@ -327,3 +327,146 @@ def evaluate_with(script: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
         return document["results"][0]
 
     return _one
+
+
+# ── mcp_work's runtime-fabric half: what its seams call with the switch on ──
+
+#: How long one call waits for its ledger route with the runtime fabric on. A route
+#: waits its turn on the board's lock behind every other write to it; the call runs
+#: on the step pool (``offload_calls``), so a long wait holds no one else up. Under the
+#: loop's stuck-step bound (``DEFERRED_STEP_STUCK_SECS``, 60 s).
+ROUTE_TIMEOUT_SECS = 55.0
+
+#: ``work_ledger_read``'s filters the fabric adds to main's five.
+READ_FIELDS_ON: tuple[str, ...] = ("summary", "limit", "after")
+
+
+def write_deadline() -> float:
+    """When every post of one write must be done: the route bound, since the call runs
+    on the step pool and must end under the loop's stuck-step bound."""
+    return time.monotonic() + ROUTE_TIMEOUT_SECS
+
+
+def refuse_relative_path(item: Any, field: str, path: str) -> dict[str, str] | None:
+    """A ``file`` bar's relative path, refused before any probe, or ``None``.
+
+    It would be judged against this process's folder, which on a backend several chats
+    share is ``<workspace>/_default`` and can hold another session's file of that name.
+    """
+    import os
+
+    if field == "path" and not os.path.isabs(os.path.expanduser(path)):
+        return {
+            "id": str(item.get("id", "")),
+            "verdict": "refused",
+            "evidence": "a relative path is not checked: it would resolve against the "
+            "tool server's own folder, not yours; pass an absolute path",
+        }
+    return None
+
+
+def trim_skipped(
+    document: dict[str, Any], text: str, render: Callable[[Any], str], budget: int
+) -> str:
+    """``_fit_answers``' fourth step: past a lifted item cap, skip reasons outgrow the
+    budget too, so the last go, counted under ``skipped_omitted``."""
+    if len(text) <= budget or not document.get("skipped"):
+        return text
+    return trim_list(document, "skipped", render, budget)
+
+
+def read_for_eval(args: dict[str, Any], caller_key: str, from_ledger: bool) -> dict[str, Any]:
+    """The check tools' ledger read. Fed from the ledger, no event tails: the evaluator
+    reads bars and row fields only, and a tail per item is what made this read grow with
+    the board under the board lock every worker's report waits on. ``item_id`` narrows
+    the rows to one; ``accept_batch`` stays the whole board's, as the route builds it."""
+    from urllib.parse import urlencode
+
+    from kiro_crew import mcp_work
+
+    if not from_ledger:
+        return mcp_work._get(
+            f"{mcp_work._READ_PATH}?compact=true",
+            session_key=caller_key,
+            timeout=ROUTE_TIMEOUT_SECS,
+        )
+    query: dict[str, Any] = {"events": 0}
+    if args.get("item_id") is not None:
+        query["item_id"] = args["item_id"]
+    return mcp_work._get(
+        f"{mcp_work._READ_PATH}?{urlencode(query)}",
+        session_key=caller_key,
+        timeout=ROUTE_TIMEOUT_SECS,
+    )
+
+
+def accept_eval_on(
+    args: dict[str, Any], resp: dict[str, Any], from_ledger: bool, caller_key: str
+) -> "str | DeferredTool":
+    """``accept_eval`` with the fabric on: a document is evaluated inline (no settle); a
+    ledger-fed call is a :class:`LedgerEval` stepped on the step pool."""
+    from kiro_crew import mcp_work
+
+    if not from_ledger:
+        if args.get("settle"):
+            return (
+                "Error: settle writes verdicts for items of your own ledger; leave "
+                "items out to settle [invalid_value, field=settle]"
+            )
+        return mcp_work._accept_eval(args, None)
+    return ledger_eval(args, resp, caller_key)
+
+
+def ledger_eval(args: dict[str, Any], board: dict[str, Any], caller_key: str) -> DeferredTool:
+    """``accept_eval`` over the caller's own *board*, as a call the stdio loop steps.
+
+    The same selection, path screen, evaluator and reply as ``mcp_work._accept_eval``, a
+    few items per step on the step pool, so a slow check never holds this server's one
+    worker. ``settle`` also records each verdict and closes each ``pass`` ``accepted``,
+    as the caller.
+    """
+    from urllib.parse import urlencode
+
+    from kiro_crew import mcp_work
+
+    def _finish(document: dict[str, Any], whole: dict[str, Any]) -> str:
+        facts = work_verify.row_facts(whole)
+        for answer in (*document["results"], *document.get("skipped", [])):
+            answer.update(facts.get(str(answer.get("id")), {}))
+        return mcp_work._fit_answers(document)
+
+    def _reported_since_fail(item_id: str) -> bool:
+        one = mcp_work._get(
+            # The item's own events only: no whole-board ``accept_batch``.
+            f"{mcp_work._READ_PATH}?{urlencode({'item_id': item_id, 'batch': 'false'})}",
+            session_key=caller_key,
+            timeout=ROUTE_TIMEOUT_SECS,
+        )
+        rows = one.get("items") or [] if not one.get("error") else []
+        events = rows[0].get("events") or [] if rows and isinstance(rows[0], dict) else []
+        # By position in the ordered tail: ``ts`` is a second-precision local-offset
+        # string, so a same-second report (or a DST change) would compare wrong.
+        reported = False
+        for e in events:
+            if not isinstance(e, dict):
+                continue
+            if e.get("kind") == "verdict":
+                reported = False
+            elif e.get("kind") == "report" and e.get("status") == "done":
+                reported = True
+        return reported
+
+    return LedgerEval(
+        board,
+        args.get("item_id"),
+        screen=mcp_work._screen_file_item,
+        evaluate_one=evaluate_with(mcp_work._skill_script("accept_eval")),
+        finish=_finish,
+        settle=bool(args.get("settle")),
+        close_workers=bool(args.get("close_workers")),
+        record=lambda body: mcp_work._post(
+            mcp_work._RECORD_PATH, body, session_key=caller_key, timeout=ROUTE_TIMEOUT_SECS
+        ),
+        render=lambda document: fit_settle(document, mcp_work._render, mcp_work._READ_BUDGET_CHARS),
+        reported_since_fail=_reported_since_fail,
+    )

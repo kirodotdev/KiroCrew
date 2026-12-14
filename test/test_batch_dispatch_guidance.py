@@ -21,7 +21,7 @@ from kiro_crew import work_ledger as wl
 from kiro_crew import worker_guidance as wg
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
 
 #: The batch route exists only with the runtime fabric on.
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")

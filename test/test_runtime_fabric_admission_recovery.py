@@ -40,7 +40,7 @@ from kiro_crew.dashboard import create_rate_limit as rl
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import setup_failure_report, worker_recovery
 from kiro_crew.dashboard.chat_turn import recovery
-from kiro_crew.dashboard.session_control_parts import caller_access
+from kiro_crew.dashboard.session_control_parts import session_create_fabric
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import default_timeout
 from kiro_crew.validation_parts import input_bounds
@@ -338,7 +338,7 @@ def test_off_a_create_past_the_window_is_refused_and_a_ledger_dispatch_counts(
         "create_rate_limited",
         "dry:create_rate_limited",
     ]
-    assert caller_access._LEDGER_EXEMPT_USED == {}
+    assert session_create_fabric._LEDGER_EXEMPT_USED == {}
 
 
 # ── row 13: a workflow's default width ─────────────────────────────────────────
@@ -621,7 +621,7 @@ def _reported(summary: str, *, recovery: bool) -> Any:
     [f"{worker_recovery.TRACE_PREFIX} 1/6: the agent process stopped", "SIGN_IN"],
     ids=["resume-trace", "sign-in-wait"],
 )
-def test_off_a_recovery_wake_at_holds_no_stale_flag_and_on_it_does(summary, monkeypatch):
+def test_a_recovery_wake_at_holds_the_stale_flag_off_as_on_main_and_on(summary, monkeypatch):
     from kiro_crew.work_ledger_records import WorkItem
     from kiro_crew.work_ledger_rules import is_stale
     from kiro_crew.work_vocab import RECOVERY_SIGN_IN_WAIT
@@ -629,8 +629,9 @@ def test_off_a_recovery_wake_at_holds_no_stale_flag_and_on_it_does(summary, monk
     item = _reported(RECOVERY_SIGN_IN_WAIT if summary == "SIGN_IN" else summary, recovery=True)
     assert item.wake_at is not None  # nothing written to clear it
     rebuilt = WorkItem.from_dict(item.to_dict())  # the record a rebuild writes back
-    assert is_stale(item, worker_running=False, now=_due())
-    assert is_stale(rebuilt, worker_running=False, now=_due())
+    # Off, main honours every wake_at, whoever filed it (B=41b3bb88f3c quiet_since).
+    assert not is_stale(item, worker_running=False, now=_due())
+    assert not is_stale(rebuilt, worker_running=False, now=_due())
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     assert not is_stale(item, worker_running=False, now=_due())
 
@@ -691,16 +692,17 @@ def _dispatch_route(body: dict) -> Any:
 
 
 def test_off_the_batch_route_is_not_found_and_creates_nothing(monkeypatch):
+    from aiohttp import web
+
     from kiro_crew.dashboard.handlers import work_ledger as ledger_routes
 
     async def never(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("the batch route read its caller with the runtime fabric off")
 
     monkeypatch.setattr(ledger_routes, "_caller_key", never)
-    response = _dispatch_route({"items": [{"name": "a"}], "title": "t"})
-    body = json.loads(response.text)
-    assert (response.status, body["code"]) == (404, "not_found")
-    assert "Runtime Fabric feature preview, which is off" in body["error"]
+    # Main has no such route: off the handler answers as a path the router does not hold.
+    with pytest.raises(web.HTTPNotFound):
+        _dispatch_route({"items": [{"name": "a"}], "title": "t"})
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
@@ -717,7 +719,7 @@ def test_on_the_batch_route_goes_on_to_its_caller(monkeypatch):
 
 
 def _tool(reply: Any) -> str:
-    from kiro_crew.mcp_dashboard_dispatch_batch import run_work_dispatch_batch
+    from kiro_crew.dispatch_batch_tool_fabric import run_work_dispatch_batch
 
     def post(_route: str, _body: dict, **_k: Any) -> Any:
         if isinstance(reply, BaseException):
@@ -731,10 +733,10 @@ def _tool(reply: Any) -> str:
 def test_off_the_tool_relays_the_gateways_refusal_and_nothing_is_created():
     from kiro_crew.mcp_tools.dashboard_client import DashboardError
 
-    body = json.loads(_dispatch_route({"items": [{"name": "a"}]}).text)
-    out = _tool(DashboardError(body))
+    # Off the gateway holds no batch route (main has none), so its answer is a not found.
+    out = _tool(DashboardError({"error": "Not Found", "code": "not_found"}))
     assert out.startswith("Error: work_dispatch (batch) refused code=not_found")
-    assert "Runtime Fabric feature preview, which is off" in out and "Nothing was created" in out
+    assert "Nothing was created" in out
 
 
 def test_on_a_gateway_the_tools_own_process_reading_off_still_dispatches(monkeypatch):

@@ -1,0 +1,57 @@
+"""The nudge timer's runtime-fabric part, loaded only with the switch on.
+
+:mod:`kiro_crew.autonudge_service.firing` keeps main's stand-down and main's
+``fire_now``; its seams import this module only with ``runtime_fabric_on()`` true.
+Here: a work-ledger patrol whose board has open items backs off instead of standing
+down after failed cycles.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import TYPE_CHECKING
+
+from kiro_crew.autonudge_service import firing
+
+if TYPE_CHECKING:
+    from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
+
+#: The longest a failing work-ledger patrol with open items waits between two tries.
+LEDGER_BACKOFF_MAX_SECS = 3600
+
+
+async def ledger_backoff(
+    svc: AutoNudgeService, loop: NudgeLoop, past: int, manual: bool = False
+) -> bool | None:
+    """Keep a work-ledger patrol whose board has open items, *past* failed cycles over its bound.
+
+    ``None``: under the bound or not such a patrol, so it stands down as on main.
+    ``True``: this wake is deferred by the loop's interval doubled per failure past the
+    bound, at most :data:`LEDGER_BACKOFF_MAX_SECS`, and the first deferral of a streak
+    tells the person (event ``backing_off``). ``False``: this count already paid its
+    deferral, so the cycle fires. A landed cycle clears the streak and the record.
+
+    *manual*: a person pressed Fire now. That tick fires (``False``) and pays this
+    count's deferral, so the person's press is never the one that waits.
+    """
+    if past < 0 or svc._ledger_backoff_paid.get(loop.id) == past:
+        return None if past < 0 else False
+    watched = loop.active and svc._observes_work_ledger(loop)
+    if not (watched and await asyncio.to_thread(firing._ledger_has_open_items, loop.slot_key)):
+        return None
+    svc._ledger_backoff_paid[loop.id] = past
+    if past == 0:
+        svc._emit("backing_off", loop)
+    if manual:
+        return False
+    # The exponent stops at 12: 4096 intervals is already far past the one-hour cap.
+    delay = min(loop.idle_secs * 2 ** min(past, 12), LEDGER_BACKOFF_MAX_SECS)
+    # The deadline moves with the deferral, persisted and announced: a dashboard left
+    # on the passed one reads the loop as due and disables the person's Fire now.
+    loop.next_due_ts = time.time() + delay
+    svc._persist_soon()
+    svc._arm_timer(loop, delay=delay)
+    if svc._loops.get(loop.id) is loop:
+        svc._emit("updated", loop)
+    return True

@@ -1,0 +1,143 @@
+"""With the Runtime Fabric off, a create and a fork write as main does.
+
+Main saves the child's birth record first and its creating edge after, and a cancel of
+the request cancels the birth save. The fabric's edge-first order, in one unit a cancel
+waits for, lives in ``session_create_fabric``; with the switch on it applies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from unittest.mock import MagicMock
+
+import pytest
+from chat_test_helpers import _make_state
+from session_control_helpers import (  # noqa: F401 -- the autouse fixtures register by import
+    _agent_resolves,
+    _enabled_fixture,
+    _fresh_create_budget,
+    _fresh_stop_windows,
+    _key,
+    _slot,
+)
+
+from kiro_crew.dashboard import chat_fork
+from kiro_crew.dashboard import session_control as sc
+from kiro_crew.dashboard.session_control_parts import session_create, session_tree
+
+_FABRIC = "kiro_crew.dashboard.session_control_parts.session_create_fabric"
+
+
+def _caller(state):
+    caller = _slot(state, "chat-1")
+    caller.agent = "researcher"
+    client = MagicMock()
+    client.session_id = "acp-sess-creator"
+    caller._acp_client = client
+    return caller
+
+
+def _record(monkeypatch, module, order: list[str]) -> None:
+    async def _edge(caller_key, child):
+        order.append("edge")
+        return True
+
+    monkeypatch.setattr(module, "_record_spawn", _edge)
+
+
+def _create_order(tmp_path, monkeypatch) -> list[str]:
+    state = _make_state(tmp_path)
+    caller = _caller(state)
+    _agent_resolves(monkeypatch, "default")
+    order: list[str] = []
+    _record(monkeypatch, session_create, order)
+    if _FABRIC in sys.modules:
+        _record(monkeypatch, sys.modules[_FABRIC], order)
+    real = state.conversation_log.update_metadata
+
+    def _birth(session_key, metadata):
+        if metadata.get("created_by") == caller.key:
+            order.append("birth")
+        return real(session_key, metadata)
+
+    monkeypatch.setattr(state.conversation_log, "update_metadata", _birth)
+    asyncio.run(sc.create_session(state, caller_session_key=_key(caller)))
+    return order
+
+
+def _fork_order(tmp_path, monkeypatch) -> list[str]:
+    state = _make_state(tmp_path)
+    caller = _caller(state)
+    _agent_resolves(monkeypatch, "default")
+    caller.messages.extend(
+        [{"role": "user", "content": "m0"}, {"role": "assistant", "content": "m1"}]
+    )
+    order: list[str] = []
+    _record(monkeypatch, session_tree, order)
+    if _FABRIC in sys.modules:
+        _record(monkeypatch, sys.modules[_FABRIC], order)
+    real = chat_fork.save_slot_off_loop
+
+    async def _save(state_, slot, *a, **kw):
+        if slot is not caller and getattr(slot, "_lineage_minted", False):
+            order.append("birth")
+        return await real(state_, slot, *a, **kw)
+
+    monkeypatch.setattr(chat_fork, "save_slot_off_loop", _save)
+    asyncio.run(sc.fork_session(state, caller_session_key=_key(caller), source=caller.key))
+    return order
+
+
+def test_off_a_create_saves_its_birth_before_its_edge(tmp_path, monkeypatch):
+    assert _create_order(tmp_path, monkeypatch) == ["birth", "edge"]
+    assert _FABRIC not in sys.modules or sys.modules[_FABRIC] is not None
+
+
+def test_off_a_fork_saves_its_birth_before_its_edge(tmp_path, monkeypatch):
+    assert _fork_order(tmp_path, monkeypatch) == ["birth", "edge"]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_on_a_create_writes_its_edge_first(tmp_path, monkeypatch):
+    import kiro_crew.dashboard.session_control_parts.session_create_fabric  # noqa: F401
+
+    assert _create_order(tmp_path, monkeypatch) == ["edge", "birth"]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
+def test_on_a_fork_writes_its_edge_first(tmp_path, monkeypatch):
+    import kiro_crew.dashboard.session_control_parts.session_create_fabric  # noqa: F401
+
+    assert _fork_order(tmp_path, monkeypatch) == ["edge", "birth"]
+
+
+def test_off_a_cancel_during_a_forks_birth_save_cancels_it(tmp_path, monkeypatch):
+    """Main's fork birth save is a plain await: a cancel of the request cancels it."""
+    state = _make_state(tmp_path)
+    caller = _caller(state)
+    _agent_resolves(monkeypatch, "default")
+    caller.messages.extend(
+        [{"role": "user", "content": "m0"}, {"role": "assistant", "content": "m1"}]
+    )
+    finished: list[str] = []
+
+    async def _save(state_, slot, *a, **kw):
+        if slot is not caller and getattr(slot, "_lineage_minted", False):
+            await asyncio.sleep(3600)
+            finished.append(slot.key)
+
+    monkeypatch.setattr(chat_fork, "save_slot_off_loop", _save)
+
+    async def _run():
+        task = asyncio.ensure_future(
+            sc.fork_session(state, caller_session_key=_key(caller), source=caller.key)
+        )
+        for _ in range(200):
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 30)
+
+    asyncio.run(_run())
+    assert finished == []

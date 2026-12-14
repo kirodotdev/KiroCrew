@@ -97,7 +97,9 @@ async def test_a_fixed_patrol_fires_the_current_switchs_text(
     fabric, path, armed, tmp_path, monkeypatch
 ):
     prompt = await _fire(path, tmp_path, monkeypatch, armed, default_patrol=True)
-    want, other = (ON_TEXT, OFF_TEXT) if fabric else (OFF_TEXT, ON_TEXT)
+    # Off, main's fire paths send the stored text, whichever run armed it.
+    want = ON_TEXT if fabric else armed
+    other = ({ON_TEXT, OFF_TEXT} - {want}).pop()
     assert want in prompt and other not in prompt
 
 

@@ -530,17 +530,16 @@ async def test_a_revive_under_the_dashboard_spelling_keeps_an_open_items_grant(r
     assert records.by_key[HIST].mcp_granted == ("slack",)
 
 
-async def test_the_open_item_check_is_reached_and_patched_through_the_facade(records, monkeypatch):
-    from kiro_crew.dashboard.handlers import work_ledger_grant
+async def test_the_open_item_check_is_reached_and_patched_on_its_owner(records, monkeypatch):
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_grant
 
-    real = work_ledger_grant.holds_open_item
-    assert routes.holds_open_item is real
+    real = fabric_work_ledger_grant.holds_open_item
     _plant(records)
     with monkeypatch.context() as patched:
-        patched.setattr(routes, "holds_open_item", lambda slot_key: True)
+        patched.setattr(fabric_work_ledger_grant, "holds_open_item", lambda slot_key: True)
         assert grant.drop_closed_grant(WORKER_KEY, WORKER_KEY) is False
         assert _granted(records) == ("slack",)
-    assert routes.holds_open_item is real is work_ledger_grant.holds_open_item
+    assert fabric_work_ledger_grant.holds_open_item is real
     assert grant.drop_closed_grant(WORKER_KEY, WORKER_KEY) is True
 
 
@@ -774,13 +773,13 @@ async def test_the_conductor_may_call_it_unasked(monkeypatch):
 
 
 async def test_the_tool_forwards_and_says_when():
-    from kiro_crew.mcp_dashboard import TABLE
+    from kiro_crew.mcp_dashboard import _table
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 
     reply = {"item_id": "it_0000abcd", "servers_added": ["slack"], "delivery": "at_turn_end"}
     dash = InMemoryDashboardClient({f"POST {grant.ROUTE}": lambda req: reply})
-    out = TABLE.call(
+    out = _table().call(
         "work_grant_mcp",
         {"item_id": "it_0000abcd", "servers": ["slack"]},
         ToolContext(dash, Caller.strict("dashboard:chat-1-100")),
@@ -800,12 +799,12 @@ async def test_the_tool_forwards_and_says_when():
     ],
 )
 async def test_the_tool_refuses_out_of_bounds_args_before_the_route(args):
-    from kiro_crew.mcp_dashboard import TABLE
+    from kiro_crew.mcp_dashboard import _table
     from kiro_crew.mcp_tools.dashboard_client import InMemoryDashboardClient
     from kiro_crew.mcp_tools.table import Caller, ToolContext
 
     dash = InMemoryDashboardClient({f"POST {grant.ROUTE}": lambda req: {}})
-    out = TABLE.call(
+    out = _table().call(
         "work_grant_mcp", args, ToolContext(dash, Caller.strict("dashboard:chat-1-100"))
     )
 
@@ -974,5 +973,7 @@ async def test_a_remote_bind_and_close_keep_a_local_namesake_workers_grant(
         assert resp.status == 200, resp.text
         assert _granted(records) == ("slack",), action
     assert delivered == []
-    assert routes.holds_open_item(WORKER_KEY)
+    from kiro_crew.dashboard.handlers import fabric_work_ledger_grant
+
+    assert fabric_work_ledger_grant.holds_open_item(WORKER_KEY)
     assert wl.read_binding(WORKER_KEY) == (CONDUCTOR, own_item)

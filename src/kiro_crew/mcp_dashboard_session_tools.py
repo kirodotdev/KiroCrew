@@ -43,12 +43,10 @@ from kiro_crew.mcp_dashboard_session_runs import (
     _run_work_dispatch,
 )
 from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this module's own
-    _MCP_SERVERS_PROPERTY,
     _TRIGGER_SKILLS_PROPERTY,
     listed,
 )
 from kiro_crew.mcp_tools.table import Tool
-from kiro_crew.mcp_work_grant_mcp import work_grant_mcp_tool
 from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool
 
 
@@ -178,7 +176,6 @@ def _session_tools() -> tuple[Tool, ...]:
                 "GET /api/chat/folders",
                 "POST /api/chat/folders",
                 "POST /api/work-ledger/record",
-                "POST /api/work-ledger/dispatch",
                 "POST /api/session-control/create",
                 "POST /api/session-control/close",
                 "POST /api/session-control/send",
@@ -234,7 +231,6 @@ def _session_tools() -> tuple[Tool, ...]:
         ),
         crew_list_tool(),
         worker_capabilities_tool(),
-        work_grant_mcp_tool(),
         Tool(
             **listed("session_run_queued"),
             run=_run_session_run_queued,

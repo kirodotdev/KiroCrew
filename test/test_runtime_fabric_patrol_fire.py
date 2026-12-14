@@ -2,10 +2,10 @@
 
 A stored patrol keeps the text it was armed with, and a gateway restart can flip the
 switch under it. Switch on, a loop that is still the fixed default patrol
-(``conductor_patrol.is_fixed_patrol_payload``) is sent the on text. Switch off, a loop
-fires its stored text, as main does, except a fixed patrol carrying a text only an on
-run arms, which fires main's ``PATROL_MESSAGE``. A message the conductor wrote is sent
-as it is.
+(``conductor_patrol.is_fixed_patrol_payload``) is sent the on text. Switch off, every
+loop fires its stored text, as main does, and a text only an on run arms is not the
+fixed patrol (main's fire-time set holds main's eleven texts). A message the conductor
+wrote is sent as it is.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from test_dashboard_nudge_skill_trigger_text import _fire
 
 from kiro_crew import conductor_patrol, fabric_texts, fabric_texts_on
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
+from kiro_crew.conductor_patrol_fabric import _EARLIER_ON_RUN_MESSAGES
 
 ON_TEXT = fabric_texts_on.ON_TEXTS["patrol_message"]
 OFF_TEXT = conductor_patrol.PATROL_MESSAGE
@@ -49,29 +50,32 @@ async def _patrol(base, message: str, *, default_patrol: bool = True) -> NudgeLo
 @pytest.mark.parametrize("armed", [OFF_TEXT, ON_TEXT], ids=["armed-off", "armed-on"])
 async def test_a_fixed_patrol_sends_the_text_of_the_switch_it_fires_under(fabric, armed, tmp_path):
     loop = await _patrol(tmp_path, armed)
-    assert conductor_patrol.is_fixed_patrol_payload(loop)
+    assert conductor_patrol.is_fixed_patrol_payload(loop) == (fabric or armed == OFF_TEXT)
     sent = (await _fire(loop)).await_args
-    want, other = (ON_TEXT, OFF_TEXT) if fabric else (OFF_TEXT, ON_TEXT)
+    # Off, main's fire paths send the stored text, whichever run armed it.
+    want = ON_TEXT if fabric else armed
+    other = ({ON_TEXT, OFF_TEXT} - {want}).pop()
     assert want in sent.args[2] and other not in sent.args[2]
     assert sent.kwargs["_skill_trigger_text"] == want
     # The stored row is not rewritten: the next fire chooses again.
     assert loop.message == armed
 
 
-MAIN_TEXTS = sorted(
-    conductor_patrol.SHIPPED_PATROL_MESSAGES - conductor_patrol._ON_RUN_PATROL_MESSAGES
-)
-ON_RUN_TEXTS = sorted(conductor_patrol._ON_RUN_PATROL_MESSAGES)
+MAIN_TEXTS = sorted(conductor_patrol.SHIPPED_PATROL_MESSAGES)
+ON_RUN_TEXTS = sorted(_EARLIER_ON_RUN_MESSAGES | {ON_TEXT})
 
 
-def test_the_shipped_texts_are_mains_eleven_and_three_only_an_on_run_arms():
+def test_the_shipped_texts_are_mains_eleven_and_three_only_an_on_run_arms(runtime_fabric_on):
     assert len(MAIN_TEXTS) == 11 and OFF_TEXT in MAIN_TEXTS
-    assert len(ON_RUN_TEXTS) == 3 and ON_TEXT in ON_RUN_TEXTS
+    assert len(ON_RUN_TEXTS) == 3 and not set(ON_RUN_TEXTS) & set(MAIN_TEXTS)
+    from kiro_crew.conductor_patrol_fabric import on_run_messages
+
+    assert on_run_messages() == set(ON_RUN_TEXTS)
 
 
-async def _fired_text(tmp_path, stored: str) -> str:
+async def _fired_text(tmp_path, stored: str, *, fixed: bool = True) -> str:
     loop = await _patrol(tmp_path, stored)
-    assert conductor_patrol.is_fixed_patrol_payload(loop)
+    assert conductor_patrol.is_fixed_patrol_payload(loop) is fixed
     sent = (await _fire(loop)).await_args
     assert sent.kwargs["_skill_trigger_text"] in sent.args[2]
     assert loop.message == stored
@@ -89,8 +93,9 @@ async def test_off_a_patrol_armed_with_one_of_mains_texts_fires_it_as_stored(sto
 @pytest.mark.parametrize(
     "stored", ON_RUN_TEXTS, ids=[f"on-run-{i}" for i in range(len(ON_RUN_TEXTS))]
 )
-async def test_off_a_patrol_armed_by_an_on_run_fires_mains_patrol_text(stored, tmp_path):
-    assert await _fired_text(tmp_path, stored) == OFF_TEXT
+async def test_off_a_patrol_armed_by_an_on_run_fires_its_stored_text(stored, tmp_path):
+    """As on main: the fire paths send ``loop.message``; main's set does not hold it."""
+    assert await _fired_text(tmp_path, stored, fixed=False) == stored
 
 
 @pytest.mark.asyncio

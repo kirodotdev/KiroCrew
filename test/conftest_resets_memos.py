@@ -16,7 +16,7 @@ from conftest_guards import per_test_guard
 _MEMOS = (
     ("kiro_crew.acp.chat_runtime_sharing_fabric", "_LAST_KAS_READY"),
     ("kiro_crew.apps.declared_agents_fabric", "_DECLARED_MEMO"),
-    ("kiro_crew.ledger_wake", "_RATE_MEMO"),
+    ("kiro_crew.ledger_wake_fabric", "_RATE_MEMO"),
     ("kiro_crew.turn_class", "_CACHE"),
 )
 
@@ -35,7 +35,7 @@ def _fresh_keyed_memos(_floor_monkeypatch):
 
 
 #: ``(module, name)``: a container emptied in place, so a facade that binds the same
-#: object (``kiro_crew.agent._SCANNED_NAMES``, ``session_control._LEDGER_EXEMPT_USED``)
+#: object (``kiro_crew.agent._SCANNED_NAMES``, ``session_create_fabric._LEDGER_EXEMPT_USED``)
 #: is emptied with it. Each is empty at import.
 _CONTAINERS = (
     ("kiro_crew.acp.fabric_kas_hook_coverage", "_HELD_GRANTS"),
@@ -52,7 +52,7 @@ _CONTAINERS = (
     ("kiro_crew.context_turn_fabric", "_PROBE_HELD"),
     ("kiro_crew.dashboard.create_rate_limit", "_waiters"),
     ("kiro_crew.dashboard.work_dispatch_batch", "_TASKS"),
-    ("kiro_crew.dashboard.session_control_parts.caller_access", "_LEDGER_EXEMPT_USED"),
+    ("kiro_crew.dashboard.session_control_parts.session_create_fabric", "_LEDGER_EXEMPT_USED"),
     ("kiro_crew.mcp_gateway.backend_record", "_TARGET"),
     ("kiro_crew.mcp_gateway.folder_scope", "_FOLDERS"),
     ("kiro_crew.mcp_gateway.folder_scope_fabric", "_RUNTIMES"),
