@@ -24,11 +24,11 @@ from test_spawn_sub_agents_relayed_mark import (
 
 from kiro_crew.mcp_shared_calls import (
     DeferredTool,
-    OnStepPool,
     _AuditedDeferred,
     _MappedDeferred,
     drive_deferred,
 )
+from kiro_crew.mcp_shared_calls_fabric import OnStepPool
 
 
 class _Recorder(DeferredTool):

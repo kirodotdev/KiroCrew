@@ -234,7 +234,6 @@ class TestDeferredAdmission:
         )
         return reports
 
-    @pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's bound, patched
     def test_parked_overflow_is_cancelled_audited_and_never_retained(self, monkeypatch):
         """A full table refuses only the overflow; admitted calls still settle."""
         monkeypatch.setattr(mcp_shared, "DEFERRED_PARKED_MAX", 2)
@@ -296,7 +295,6 @@ class TestDeferredAdmission:
             release.set()
             harness.close()
 
-    @pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's bound, patched
     def test_an_overflow_that_already_acted_answers_its_abandon_text(self, monkeypatch):
         """A refused call whose children already run (a spawn) is answered with
         its ``abandon`` text, settled once and never audited failed or
@@ -1601,18 +1599,20 @@ def test_ask_queue_budget_is_inside_the_outcome_retention_grace(monkeypatch, fai
 def test_with_the_fabric_off_a_parked_step_is_queued_with_no_rank(monkeypatch, request, fabric):
     """Off, main's submit: every parked step goes to the step pool with no rank, so the
     pool runs them in arrival order. On, each carries its caller's origin rank."""
-    from kiro_crew import mcp_shared_calls
+    from kiro_crew import mcp_shared_calls, mcp_shared_calls_fabric
 
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
     seen: list = []
-    real = mcp_shared_calls._StepPool.submit
+    # On, the loop's pool is the fabric's ranked subclass (``mcp_shared_calls_fabric``).
+    pool = mcp_shared_calls_fabric.RankedStepPool if fabric else mcp_shared_calls._StepPool
+    real = pool.submit
 
     def submit(self, fn, *args, **kwargs):
         seen.append(kwargs)
         return real(self, fn, *args, **kwargs)
 
-    monkeypatch.setattr(mcp_shared_calls._StepPool, "submit", submit)
+    monkeypatch.setattr(pool, "submit", submit)
     release = threading.Event()
     release.set()
     harness = _LoopHarness(monkeypatch, lambda n, a: _Parked("done", release=release))

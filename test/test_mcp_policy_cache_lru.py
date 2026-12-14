@@ -206,6 +206,20 @@ def test_session_that_never_resolved_is_still_refused_on_a_busy_gateway(gateway:
     assert answered.excluded == frozenset()
 
 
+def test_with_the_fabric_off_the_cache_holds_mains_256_sessions(gateway: None) -> None:
+    # B=41b3bb88f3c value: mcp_shared_policy._EXCLUDED_TOOLS_CACHE_MAX == 256
+    assert policy_mod._EXCLUDED_TOOLS_CACHE_MAX == 256
+    keys = [f"dashboard:fleet-{n}" for n in range(300)]
+    for key in keys:
+        assert policy_mod._resolve_tool_policy(key).unresolved == ""
+    assert len(policy_mod._excluded_tools_by_session) == 256
+    _reads["n"] = 0
+    for key in keys:
+        assert policy_mod._resolve_tool_policy(key).excluded == {"denied_tool"}
+    assert _reads["n"] > 0
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_fleet_of_300_sessions_reads_each_policy_once(gateway: None) -> None:
     # One shared backend serves the whole fleet, so the cache holds every session of it:
     # an evicted session reads the gateway again for each list and call it makes.

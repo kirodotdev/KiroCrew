@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from mcp_shared_helpers import _framing_undetected, _initialize, _LoopHarness  # noqa: F401
 
-from kiro_crew import mcp_shared, mcp_shared_dispatch
+from kiro_crew import mcp_shared, mcp_shared_dispatch_fabric
 from kiro_crew.mcp_caller import ORIGIN_PERSON, CallerContext, build_caller_meta
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
@@ -93,7 +93,7 @@ def test_a_second_sessions_list_is_answered_while_the_first_is_still_being_built
 
 
 def test_a_persons_list_goes_before_the_workers_lists_queued_ahead_of_it(monkeypatch):
-    monkeypatch.setattr(mcp_shared_dispatch, "LIST_STEP_WORKERS", 1)
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "LIST_STEP_WORKERS", 1)
     lists = _HeldFirstList()
     harness = _harness(monkeypatch, lists)
     try:
@@ -150,7 +150,7 @@ def test_a_server_that_does_not_offload_still_lists_on_the_read_loop(monkeypatch
 
 
 def test_a_queued_list_reads_the_policy_when_it_runs_not_when_it_queued(monkeypatch):
-    monkeypatch.setattr(mcp_shared_dispatch, "LIST_STEP_WORKERS", 1)
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "LIST_STEP_WORKERS", 1)
     lists = _HeldFirstList()
     harness = _harness(monkeypatch, lists)
     policy = {"excluded": frozenset()}
@@ -195,14 +195,14 @@ def test_a_list_that_raises_on_the_pool_is_answered_and_the_pool_lists_on(monkey
 
 
 def test_a_list_is_answered_inline_when_the_list_pool_cannot_start(monkeypatch):
-    real_pool = mcp_shared._StepPool
+    real_pool = mcp_shared_dispatch_fabric.RankedStepPool
 
     def no_list_threads(workers: int, name: str):
         if name.endswith("-list"):
             raise RuntimeError("can't start new thread")
         return real_pool(workers, name)
 
-    monkeypatch.setattr(mcp_shared, "_StepPool", no_list_threads)
+    monkeypatch.setattr(mcp_shared_dispatch_fabric, "RankedStepPool", no_list_threads)
     harness = _harness(monkeypatch, lambda: [{"name": "a", "inputSchema": {}}])
     harness.send(_list(1, "dashboard:w1"))
     harness.wait_for(lambda: 1 in _ids(harness), timeout=FALLBACK_TIMEOUT_SECS)

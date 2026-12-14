@@ -107,7 +107,9 @@ class _HeldFirstList:
 
 def test_no_call_is_offloaded_off(fabric, monkeypatch):
     built: list[int] = []
-    real = getattr(mcp_shared, "OnStepPool", None)  # main has none
+    from kiro_crew import mcp_shared_dispatch_fabric
+
+    real = mcp_shared_dispatch_fabric.OnStepPool  # main has none: the fabric's own
     if real is not None:
 
         class Counting(real):  # type: ignore[misc, valid-type]
@@ -115,7 +117,7 @@ def test_no_call_is_offloaded_off(fabric, monkeypatch):
                 built.append(1)
                 super().__init__(*a, **k)
 
-        monkeypatch.setattr(mcp_shared, "OnStepPool", Counting)  # the facade reaches the loop
+        monkeypatch.setattr(mcp_shared_dispatch_fabric, "OnStepPool", Counting)
     harness = _offloading(monkeypatch, lambda n, a: "ok")
     try:
         for i in range(3):
