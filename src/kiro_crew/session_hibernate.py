@@ -110,6 +110,13 @@ async def expire_hibernated(cleanup: SessionCleanup, now: float) -> None:
             )
 
 
+def turn_waiting(cleanup: SessionCleanup, key: str) -> bool:
+    """Whether a turn was admitted onto *key* and has not yet taken its session."""
+    from kiro_crew.session_idle_clock import turn_waiting as waiting
+
+    return waiting(cleanup._owner, key)
+
+
 def scan_stamp(session: Any) -> float | None:
     """The backend frame stamp *session* had when the sweep's scan judged it."""
     at = getattr(getattr(session, "provider", None), "session_activity_at", None)

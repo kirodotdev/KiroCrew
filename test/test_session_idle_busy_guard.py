@@ -290,7 +290,12 @@ class TestIdleSweepKeepsATurnWaitingToStart:
     the session's semaphore, so the semaphore is free and ``last_used`` is old.
     The owner's ``turn_waiting`` names such a key; once the turn ends by any path
     it stops naming it, and the sweep then expires the session at the same limit.
+    The runtime fabric's: off the sweep asks no probe, as on main.
     """
+
+    @pytest.fixture(autouse=True)
+    def _fabric(self, runtime_fabric_on) -> None:
+        return None
 
     @staticmethod
     async def _aged(cfg) -> SessionManager:
@@ -429,7 +434,7 @@ async def _aged_session(cfg, key: str, turn_waiting) -> SessionManager:
 @pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 @pytest.mark.asyncio
 async def test_a_real_turn_waiting_in_the_line_keeps_its_session_until_it_ends(
-    cfg, tmp_path, monkeypatch
+    runtime_fabric_on, cfg, tmp_path, monkeypatch
 ):
     from kiro_crew.testing.wait import finished
 
@@ -457,7 +462,7 @@ async def test_a_real_turn_waiting_in_the_line_keeps_its_session_until_it_ends(
 @pytest.mark.usefixtures("runtime_fabric_on", "budget_reads_planted_memory")
 @pytest.mark.asyncio
 async def test_a_turn_cancelled_in_the_line_whose_teardown_raises_keeps_no_session(
-    cfg, tmp_path, monkeypatch
+    runtime_fabric_on, cfg, tmp_path, monkeypatch
 ):
     """A teardown step that raises before the release leaves the admission marker set;
     the turn is over, so the sweep must still expire its session."""
@@ -489,7 +494,9 @@ async def test_a_turn_cancelled_in_the_line_whose_teardown_raises_keeps_no_sessi
 
 
 @pytest.mark.asyncio
-async def test_the_scan_skips_a_waiting_turn_without_a_line_per_sweep(cfg, caplog) -> None:
+async def test_the_scan_skips_a_waiting_turn_without_a_line_per_sweep(
+    runtime_fabric_on, cfg, caplog
+) -> None:
     """The scan itself leaves a waiting session out, so a sweep over many waiting
     sessions writes no "left running" line for each of them."""
     import logging
@@ -505,7 +512,7 @@ async def test_the_scan_skips_a_waiting_turn_without_a_line_per_sweep(cfg, caplo
 
 
 @pytest.mark.asyncio
-async def test_the_recheck_keeps_a_turn_admitted_after_the_scan(cfg) -> None:
+async def test_the_recheck_keeps_a_turn_admitted_after_the_scan(runtime_fabric_on, cfg) -> None:
     """A turn admitted while the sweep's awaits ran: the scan saw no turn, the check
     right before the act sees it."""
     asked: list[str] = []
@@ -521,3 +528,25 @@ async def test_the_recheck_keeps_a_turn_admitted_after_the_scan(cfg) -> None:
     assert len(asked) == 2  # the scan, then the check before the act
     assert "dashboard:tab1" in mgr._sessions
     await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_off_the_sweep_asks_no_turn_probe_and_expires_as_main(cfg, monkeypatch) -> None:
+    """With the runtime fabric off a released, aged session expires whatever the probe says."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    mgr = await TestIdleSweepKeepsATurnWaitingToStart._aged(cfg)
+    mgr.turn_waiting = lambda key: pytest.fail("off the sweep asks no probe")
+    await mgr._expire_idle(_PAST_IT)
+    assert "dashboard:tab1" not in mgr._sessions
+    await mgr.close_all()
+
+
+@pytest.mark.parametrize(("fabric", "wired"), [("0", False), ("1", True)])
+def test_the_dashboard_wires_the_turn_probe_only_on(tmp_path, monkeypatch, fabric, wired) -> None:
+    from chat_test_helpers import _make_state
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    state = _make_state(tmp_path)
+    state.sessions.turn_waiting = None
+    state.wire_session_recycle_callback()
+    assert (state.sessions.turn_waiting is not None) is wired
