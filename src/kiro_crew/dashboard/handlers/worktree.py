@@ -924,6 +924,43 @@ def _touched_refusal(dest: str, branch: str) -> tuple[dict, int]:
     )
 
 
+#: The 409 ``code`` for a tree git still locks ``initializing``: the Slack bind settles on it.
+_UNFINISHED_CODE = "worktree_unfinished"
+
+
+def _unfinished_refusal(root: str, dest: str, branch: str) -> tuple[dict, int]:
+    """The 409 for a registered tree whose ``git worktree add`` never finished.
+
+    A create never takes a branch it did not claim, so the add's branch goes with the tree: while
+    the base a create claims from holds its tip, first, by one ref transaction git refuses unless
+    the base is still at the commit read here (and locks meanwhile); else last, by ``branch -d``,
+    refused while it holds commits not in its upstream (HEAD when it has none)."""
+    git, ref, base = f"git -C {shlex.quote(root)}", f"refs/heads/{branch}", _resolve_base_ref(root)
+    tip, at, note = _resolve_commit(root, ref), _resolve_commit(root, base), ""
+    steps = [f"`{git} worktree {v} {shlex.quote(dest)}`" for v in ("unlock", "remove --force")]
+    if tip and at and _run_git(["merge-base", "--is-ancestor", tip, at], root).returncode == 0:
+        edits = f"'verify %s %s\\ndelete %s %s\\n' {base} {at} {shlex.quote(ref)} {tip}"
+        steps.insert(0, f"`printf {edits} | {git} update-ref --stdin`")
+        note = (
+            f" The first deletes the branch only while {base} is at the commit read here, so after"
+            " any move, even forward, it deletes nothing (trying again prints it anew), as it does"
+            " outside a POSIX shell (no printf, or Windows PowerShell 5.1's CRLF line ends)."
+        )
+    else:
+        steps.append(f"`{git} branch -d {shlex.quote(branch)}`")
+    return (
+        {
+            "error": (
+                f"The worktree for {branch} at {dest} is left over from a `git worktree add` "
+                f"that did not finish. If nothing in it is yours, run {steps[0]}, {steps[1]} "
+                f"and {steps[2]} in that order, stopping at any that fails, then try again.{note}"
+            ),
+            "code": _UNFINISHED_CODE,
+        },
+        409,
+    )
+
+
 def _registration_refusal(dest: str, branch: str) -> tuple[dict, int]:
     """The 409 for a reclaimed leftover whose git registration would not go."""
     return (
@@ -1193,7 +1230,9 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
     # in the tree or by hand, and sends the tree to the ordinary reuse judgement
     # instead; a tree that is not as the failed create left it is refused by
     # `_reclaim` itself ("touched"), never judged for reuse, since a half-built
-    # tree is not a worktree to hand anyone.
+    # tree is not a worktree to hand anyone. A registered tree no receipt vouches for that git
+    # still locks `initializing` is an add a SIGKILL stopped: it is refused as unfinished before
+    # the reuse judgement and nothing is removed, as an agent's sandbox can write that `.git` lock.
     if os.path.lexists(dest):
         reclaimed = False
         if (
@@ -1213,6 +1252,8 @@ def _create_worktree_sync(root: str, branch: str) -> tuple[dict, int]:
             # branch's); the registered tree is judged as any other below.
         if not reclaimed:
             if registered.get(_norm_path(dest)) == branch:
+                if _lock_reason(root, dest) == _GIT_ADD_LOCK_REASON:
+                    return _unfinished_refusal(root, dest, branch)
                 in_use = _worktree_in_use(root, dest, branch)
                 if in_use:
                     return _in_use_refusal(dest, branch, in_use)
