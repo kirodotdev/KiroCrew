@@ -91,6 +91,19 @@ def work_slots_naming_board(slot: str) -> "tuple[str, ...]":
 #: board.
 WORK_ITEM_LIMIT: Final[int] = WORK_STORED_ITEM_LIMIT
 
+
+def _item_limit() -> int:
+    """The fold's item bound for this step: :data:`WORK_ITEM_LIMIT`; with the runtime
+    fabric on, ``work_vocab.work_stored_item_limit()``, read per call."""
+    from kiro_crew import edition_locks
+
+    if edition_locks.runtime_fabric_on():
+        from kiro_crew.work_vocab import work_stored_item_limit  # noqa: PLC0415
+
+        return work_stored_item_limit()
+    return WORK_ITEM_LIMIT
+
+
 #: The summary an open, bound item renders before any report has reached the board's log.
 WORK_AWAITING_REPORT: Final[str] = "waiting for next report"
 
@@ -362,7 +375,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         # not a replay either. Should a log from elsewhere carry one, it starts a fresh
         # item and the id stops being a tombstone.
         state["tombstones"].pop(item_id, None)
-        if len(state["items"]) >= WORK_ITEM_LIMIT:
+        if len(state["items"]) >= _item_limit():
             state["omitted"] += 1
             return
         item = _work_new_item(item_id, entry.time)
@@ -392,7 +405,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
     if item is None and data.get("baseline") is True:
         # The entry carries the whole committed item (one the record never held
         # whole before): materialise it here, then apply the action as usual.
-        if len(state["items"]) >= WORK_ITEM_LIMIT:
+        if len(state["items"]) >= _item_limit():
             state["omitted"] += 1
             return
         item = _work_new_item(item_id, entry.time)
@@ -424,7 +437,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         if parked is None:
             # A new key is retained only within the item bound: the parked map
             # can hold no more distinct items than the board itself may.
-            if len(state["parked"]) >= WORK_ITEM_LIMIT:
+            if len(state["parked"]) >= _item_limit():
                 state["omitted"] += 1
                 return
             parked = state["parked"][item_id] = []
