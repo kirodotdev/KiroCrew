@@ -105,12 +105,15 @@ def _default_slice_memory_high_mb() -> int:
     try:
         total_bytes = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
         mb = int(total_bytes * _SLICE_MEMORY_HIGH_FRACTION) // (1024 * 1024)
-        # Below the slice's memory.max where a small host lowers that line
-        # (:func:`_with_host_room`), at the same 0.75 : 0.80 proportion to it.
-        share = int(total_bytes * _CGROUP_TOTAL_MEMORY_FRACTION) // (1024 * 1024)
-        line = _with_host_room(share, total_bytes)
-        if line < share:
-            mb = int(line * _SLICE_MEMORY_HIGH_FRACTION / _CGROUP_TOTAL_MEMORY_FRACTION)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():
+            # Below the slice's memory.max where a small host lowers that line
+            # (:func:`_with_host_room`), at the same 0.75 : 0.80 proportion to it.
+            share = int(total_bytes * _CGROUP_TOTAL_MEMORY_FRACTION) // (1024 * 1024)
+            line = _with_host_room(share, total_bytes)
+            if line < share:
+                mb = int(line * _SLICE_MEMORY_HIGH_FRACTION / _CGROUP_TOTAL_MEMORY_FRACTION)
         if mb > 0:
             return mb
     except (ValueError, OSError, AttributeError):
