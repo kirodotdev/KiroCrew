@@ -80,6 +80,7 @@ import { classifyShellCommand, hostOf } from './shellCommandParse'
 import { decodePathForDisplay } from './pathBasename'
 import type { ToolAction } from './toolAction'
 import declaredMcpToolTitles from '../../../src/kiro_crew/data/mcp_tool_titles.json'
+import fabricMcpToolTitles from '../../../src/kiro_crew/data/mcp_tool_titles_fabric.json'
 
 export type { ToolAction } from './toolAction'
 
@@ -396,8 +397,14 @@ export function salientMcpArg(args: Record<string, unknown> | undefined): string
  *  humanised name. Own-property lookups only: a tool named `constructor` has none. */
 export function declaredMcpToolTitle(server: string, tool: string): string | undefined {
   const titles: Record<string, Record<string, string>> = declaredMcpToolTitles
-  if (!Object.hasOwn(titles, server) || !Object.hasOwn(titles[server], tool)) return undefined
+  if (!Object.hasOwn(titles, server) || !Object.hasOwn(titles[server], tool)) return fabricMcpToolTitle(server, tool)
   return titles[server][tool]
+}
+
+/** The Runtime Fabric's own tools' titles, after main's table: off such a tool is never listed. */
+function fabricMcpToolTitle(server: string, tool: string): string | undefined {
+  const titles: Record<string, Record<string, string>> = fabricMcpToolTitles
+  return Object.hasOwn(titles, server) && Object.hasOwn(titles[server], tool) ? titles[server][tool] : undefined
 }
 
 function classifyMcp(inp: ToolCallTitleInput): ClassifiedToolCall | null {

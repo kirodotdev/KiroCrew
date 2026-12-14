@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import json
 import re
+from pathlib import Path
 from typing import Any
 
 from kiro_crew.platform.tool_paths import _TARGET_PATH_MAX_PATHS
@@ -357,10 +359,13 @@ WORK_GRANT_MCP_ROW: dict[str, Any] = {
 }
 
 
-#: Titles of the fabric's own tools, beside ``data/mcp_tool_titles.json`` (main's).
-TOOL_TITLES: dict[str, dict[str, str]] = {
-    "kirocrew-dashboard": {"work_grant_mcp": "Grant worker MCP servers"},
-}
+#: Titles of the fabric's own tools, beside ``data/mcp_tool_titles.json`` (main's); the
+#: dashboard's chat row reads the same file (``website/src/utils/toolCallTitle.ts``).
+TOOL_TITLES: dict[str, dict[str, str]] = json.loads(
+    (Path(__file__).resolve().parent / "data" / "mcp_tool_titles_fabric.json").read_text(
+        encoding="utf-8"
+    )
+)
 
 
 def tool_title(server: str, tool: str) -> str:
