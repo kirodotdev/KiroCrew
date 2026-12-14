@@ -172,6 +172,43 @@ _DESKTOP_BUILD_REFUSAL = (
 )
 
 
+def _packaging_file_refusal(files: list[str], *, final: bool) -> str:
+    """The refusal for a ``pyproject.toml`` or ``setup.py`` at the top of the checkout.
+
+    Names the files the gate matched, and the way past it, because the shared
+    :data:`_DESKTOP_BUILD_REFUSAL` speaks of ``requirements.txt`` and ``backend.hooks``
+    and names neither. The build would run ``pip install .`` for either file, and
+    only the top of the build directory selects that build, so a file moved below
+    it, or an app in a folder of its own that the registry entry's ``subdirectory``
+    points at, is no build step. The *final* pass meets such a file only when the
+    build or ``setup.onInstall`` changed the layout the build pass let through: one
+    of them wrote the file, or removed a ``package.json`` beside it. That form names
+    the change, and both layouts that pass: no such file, or the ``package.json`` kept.
+    """
+    named = " and ".join(files)
+    interpreter = (
+        "In Kiro Crew's desktop build that interpreter is inside the signed application "
+        "bundle and cannot be installed into."
+    )
+    if final:
+        return (
+            "When this app's build and its setup.onInstall script, if it has one, had run, "
+            f"the top of its app directory had {named} and no package.json. That layout "
+            "selects the build step that installs the app as a Python package into Kiro "
+            "Crew's own interpreter, and the layout before they ran did not. "
+            f"{interpreter} If the app does not need that build step, change whichever of "
+            f"them wrote {named} or removed package.json, so that when they finish the top "
+            f"of the app directory has no {' or '.join(files)}, or keeps its package.json."
+        )
+    return (
+        f"This app has {named} at the top of its app directory, so installing it would "
+        "build the app as a Python package and install that package into Kiro Crew's own "
+        f"interpreter. {interpreter} If the app does not need that build step, move "
+        f"{named} out of the top of the app directory, or put the app in a folder of its "
+        "own and point the subdirectory field of the app's registry entry at that folder."
+    )
+
+
 def _desktop_build_refusal(
     build_dir: Path, manifest: AppManifest, *, self_managed: bool, final: bool
 ) -> str:
@@ -242,8 +279,9 @@ def _desktop_build_refusal(
         return ""
     if (build_dir / "package.json").is_file():
         return ""
-    if (build_dir / "pyproject.toml").is_file() or (build_dir / "setup.py").is_file():
-        return _DESKTOP_BUILD_REFUSAL
+    packaging = [name for name in ("pyproject.toml", "setup.py") if (build_dir / name).is_file()]
+    if packaging:
+        return _packaging_file_refusal(packaging, final=final)
     requirements = build_dir / "requirements.txt"
     if not os.path.lexists(requirements):
         return ""

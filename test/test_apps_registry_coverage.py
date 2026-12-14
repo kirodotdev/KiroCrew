@@ -8,7 +8,8 @@ git, npm, or pip. All filesystem work happens under ``tmp_path`` with
 
 This module holds the build step: ``_run_app_build``'s command selection and execution.
 The other helpers are covered by its siblings ``test_apps_registry_coverage_gates.py``,
-``_manifests.py``, ``_provenance.py``, ``_install.py`` and ``_characterization.py``.
+``_manifests.py``, ``_provenance.py``, ``_install.py`` and ``_characterization.py``, and
+the desktop refusal for a root ``pyproject.toml`` or ``setup.py`` by ``_desktop_refusal.py``.
 """
 
 from __future__ import annotations
@@ -1462,7 +1463,9 @@ class TestRunAppBuild:
             tmp_path, "demo", [], manifest=_asgi_backend(), self_managed=False
         )
         assert gateway_import["code"] == "desktop_build_step_unsupported"
-        assert gateway_import["error"] == no_consumer["error"]
+        assert gateway_import["error"].startswith(
+            "This app has pyproject.toml at the top of its app directory"
+        )
 
     @pytest.mark.asyncio
     async def test_a_source_install_still_pip_installs_the_requirements(

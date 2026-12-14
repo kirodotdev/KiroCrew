@@ -921,6 +921,7 @@ if _typing.TYPE_CHECKING:
         _absent,
         _desktop_build_refusal,
         _installed_tree_preview,
+        _packaging_file_refusal,
         _provisioning_declared,
         _requirements_owned_by_the_runtime,
         contextmanager,
