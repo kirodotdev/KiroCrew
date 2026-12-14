@@ -452,6 +452,7 @@ def test_owning_app_lookup_rereads_an_app_only_when_its_files_change(agents_dir,
 def test_off_owning_app_lookup_reads_an_unchanged_app_on_every_lookup(agents_dir, monkeypatch):
     """With the Runtime Fabric off, as on main, every lookup reads the app's files again,
     however old they are."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import time as time_mod
 
     from kiro_crew.apps import declared_agents_fabric, manager_lookup

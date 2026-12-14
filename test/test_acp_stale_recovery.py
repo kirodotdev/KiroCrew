@@ -1391,13 +1391,14 @@ async def test_no_inflight_tool_answer_is_not_masked_by_the_guard():
 
 
 @pytest.mark.asyncio
-async def test_a_real_submission_is_recorded_and_gates_the_next_tick():
+async def test_a_real_submission_is_recorded_and_gates_the_next_tick(monkeypatch):
     """Injecting the future by hand proves nothing about the submission path.
 
     If the assignment were dropped, every timed-out walk would leave the field
     ``None`` and the next tick would submit another executor job — the exact
     starvation this guard exists to stop.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     handle = _consult_handle()
     handle._oracle = MagicMock()
     pool, thread_future = _stub_pool()
@@ -1428,13 +1429,14 @@ async def test_a_real_submission_is_recorded_and_gates_the_next_tick():
 
 
 @pytest.mark.asyncio
-async def test_failed_submission_reports_unknown_without_latching_the_gate():
+async def test_failed_submission_reports_unknown_without_latching_the_gate(monkeypatch):
     """A refused executor job must degrade to UNKNOWN and leave the gate open.
 
     Submission fails for ordinary reasons — a pool shut down during teardown,
     thread creation refused under load. Recording nothing keeps the guard from
     latching shut on a walk that never started.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     handle = _consult_handle()
     handle._oracle = MagicMock()
 
@@ -1451,12 +1453,13 @@ async def test_failed_submission_reports_unknown_without_latching_the_gate():
 
 
 @pytest.mark.asyncio
-async def test_pending_walk_exception_is_consumed_without_any_boundary():
+async def test_pending_walk_exception_is_consumed_without_any_boundary(monkeypatch):
     """The retrieval callback must be attached at SUBMISSION.
 
     A tool-stall turn can return mid-walk and the handle go idle; a later failure
     would reach ``Future.__del__`` unretrieved and report an unhandled crash.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     handle = _consult_handle()
     handle._oracle = MagicMock()
     pool, thread_future = _stub_pool()
@@ -1488,13 +1491,14 @@ async def test_pending_walk_exception_is_consumed_without_any_boundary():
 
 
 @pytest.mark.asyncio
-async def test_cancelled_consult_still_consumes_a_later_failure():
+async def test_cancelled_consult_still_consumes_a_later_failure(monkeypatch):
     """Cancellation is what proves the callback is not in the ``except`` arm.
 
     Attaching it in ``except Exception`` would cover the timeout path and look
     equivalent — but ``CancelledError`` is a ``BaseException``, so a turn
     cancelled mid-walk would skip it.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     handle = _consult_handle()
     handle._oracle = MagicMock()
     pool, thread_future = _stub_pool()
@@ -1595,7 +1599,7 @@ async def test_retired_oracle_keeps_the_sessions_sampling_config():
 
 
 @pytest.mark.asyncio
-async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled():
+async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled(monkeypatch):
     """Retirement isolates a late writer only if the job captured its oracle.
 
     Handing the executor something that resolved ``self._oracle`` at execution
@@ -1603,6 +1607,7 @@ async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled():
     defeating every retirement here while leaving the other tests green. Guards
     behaviour that is already correct rather than fixing anything.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     handle = _consult_handle()
     submitted_against = handle._oracle
     pool, thread_future = _stub_pool()

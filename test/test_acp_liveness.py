@@ -1427,13 +1427,14 @@ class _Holder:
 
 
 @pytest.mark.asyncio
-async def test_consult_offloaded_refused_submission_reads_unknown():
+async def test_consult_offloaded_refused_submission_reads_unknown(monkeypatch):
     """A refused executor job degrades to UNKNOWN — it never raises.
 
     The callers are silent-read polls and watchdog ticks: an executor shut
     down during teardown (or refusing thread creation under load) must read as
     an inconclusive probe, not abort the live turn with a RuntimeError.
     """
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     pool = ThreadPoolExecutor(max_workers=1)
     pool.shutdown(wait=True)
     holder = _Holder()

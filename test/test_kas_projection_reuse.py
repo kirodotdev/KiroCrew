@@ -249,6 +249,7 @@ class TestOneStartReadsEachFileOnce:
 
     @pytest.mark.asyncio
     async def test_each_file_is_read_once_and_the_entries_do_not_move(self, kiro, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from kiro_crew import build_reuse, hooks
         from kiro_crew.apps import manager_lookup
 
@@ -401,9 +402,12 @@ class TestOneSpawnReadsEachInstalledAppOnce:
         assert app_reads == list(self.APPS)
 
     @pytest.mark.asyncio
-    async def test_the_next_spawn_reads_the_apps_and_the_spec_again(self, spawn, tmp_path):
+    async def test_the_next_spawn_reads_the_apps_and_the_spec_again(
+        self, spawn, tmp_path, monkeypatch
+    ):
         """Nothing is kept past one spawn: an app or a spec changed between two
         spawns of one runtime is read fresh by the second."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         start, app_reads = spawn
         first = await start()
         spec = {"name": "mine", "prompt": "p", "tools": ["fs_read", "@other/two"]}

@@ -952,9 +952,10 @@ def test_a_readable_row_still_carries_the_blocked_text(layout, monkeypatch):
     )
 
 
-def test_a_persons_turn_reads_the_runtimes_folder_hook_files(layout, tmp_path):
+def test_a_persons_turn_reads_the_runtimes_folder_hook_files(layout, tmp_path, monkeypatch):
     """A shared runtime started in the checkout fires its hook files on a session
     whose own folder is elsewhere, so that folder's files re-project a person's turn."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.agent_sdk.kas_project_hooks import person_turn_reprojects
 

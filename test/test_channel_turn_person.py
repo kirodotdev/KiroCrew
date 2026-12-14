@@ -56,7 +56,8 @@ def test_a_compaction_replay_keeps_the_waiting_line() -> None:
     assert [build["person_turn"] for build in ctx.builds] == [True, False]
 
 
-def test_off_a_build_is_not_told_it_is_a_persons_turn() -> None:
+def test_off_a_build_is_not_told_it_is_a_persons_turn(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     person = RecordingCtxBuilder()
     _answer(_turns(FakeSessions(), ctx=person), asker=_asker())
     assert "person_turn" not in person.builds[-1]

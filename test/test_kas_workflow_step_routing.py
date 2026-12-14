@@ -338,10 +338,11 @@ _OFF_CASES = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", list(_OFF_CASES))
-async def test_with_the_fabric_off_a_step_takes_mains_path(case):
+async def test_with_the_fabric_off_a_step_takes_mains_path(case, monkeypatch):
     """Off, the reader learns no workflow step: the step's request is refused fail-closed,
     its updates are counted unrouted, and nothing reaches the parent's queue but what
     main queued there."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     import json
 
     turn, frames = _OFF_CASES[case]

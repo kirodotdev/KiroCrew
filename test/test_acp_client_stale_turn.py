@@ -365,12 +365,15 @@ class TestAcpClientStaleTurnOracleGate:
         assert prior._log_traceback is False
 
     @pytest.mark.asyncio
-    async def test_consult_reports_unknown_when_the_submission_itself_fails(self, tmp_path):
+    async def test_consult_reports_unknown_when_the_submission_itself_fails(
+        self, tmp_path, monkeypatch
+    ):
         """A failed executor submission must degrade to UNKNOWN, not raise.
 
         An exception here would abort the live turn in ``_prompt_loop``, and
         submission fails for ordinary reasons (executor shut down, thread refused).
         """
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         client = AcpClient(work_dir=tmp_path)
         client._pid = 4242
         client._liveness_oracle = MagicMock()
@@ -543,12 +546,15 @@ class TestAcpClientStaleTurnOracleGate:
         assert client._liveness_oracle is not turn_a_oracle
 
     @pytest.mark.asyncio
-    async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled(self, tmp_path):
+    async def test_the_submitted_walk_is_bound_to_the_oracle_it_sampled(
+        self, tmp_path, monkeypatch
+    ):
         """The walk must capture its oracle, not resolve one when it finally runs.
 
         Resolving ``self._liveness_oracle`` at execution time would write into the live
         oracle and defeat retirement while the other tests stay green.
         """
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from concurrent.futures import Future as ThreadFuture
 
         client = AcpClient(work_dir=tmp_path)
@@ -585,12 +591,15 @@ class TestAcpClientStaleTurnOracleGate:
             await asyncio.sleep(0)
 
     @pytest.mark.asyncio
-    async def test_a_real_submission_is_recorded_and_gates_the_next_poll(self, tmp_path):
+    async def test_a_real_submission_is_recorded_and_gates_the_next_poll(
+        self, tmp_path, monkeypatch
+    ):
         """The guard is only worth anything if a real submission is tracked.
 
         Injecting ``_consult_future`` by hand proves nothing about submission; without
         the assignment each silent read would submit another job and starve the pool.
         """
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from concurrent.futures import Future as ThreadFuture
 
         client = AcpClient(work_dir=tmp_path)
@@ -663,12 +672,15 @@ class TestAcpClientStaleTurnOracleGate:
         assert client._liveness_oracle._now is sentinel_clock
 
     @pytest.mark.asyncio
-    async def test_pending_consult_exception_is_consumed_without_a_reset(self, tmp_path):
+    async def test_pending_consult_exception_is_consumed_without_a_reset(
+        self, tmp_path, monkeypatch
+    ):
         """A stale turn can return with a consult still pending and never reset.
 
         So the retrieval callback is attached at submission; otherwise a walk failing
         after the client goes idle reaches ``Future.__del__`` unretrieved.
         """
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from concurrent.futures import Future as ThreadFuture
 
         client = AcpClient(work_dir=tmp_path)
@@ -709,12 +721,13 @@ class TestAcpClientStaleTurnOracleGate:
         assert tracked._log_traceback is False
 
     @pytest.mark.asyncio
-    async def test_cancelled_consult_still_consumes_a_later_failure(self, tmp_path):
+    async def test_cancelled_consult_still_consumes_a_later_failure(self, tmp_path, monkeypatch):
         """Cancellation is what proves the callback is attached at SUBMISSION.
 
         ``CancelledError`` is a ``BaseException``, so an ``except Exception`` arm
         would cover the timeout path but skip a cancelled turn.
         """
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from concurrent.futures import Future as ThreadFuture
 
         client = AcpClient(work_dir=tmp_path)
