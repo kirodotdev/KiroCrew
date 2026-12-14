@@ -43,7 +43,6 @@ from kiro_crew.mcp_dashboard_session_runs import (
     _run_work_dispatch,
 )
 from kiro_crew.mcp_dashboard_tool_list import (  # noqa: F401 - served as this module's own
-    _MCP_SERVERS_PROPERTY,
     _TRIGGER_SKILLS_PROPERTY,
     listed,
 )
