@@ -1532,7 +1532,14 @@ session, and the row says it covers that folder only and that Turn off undoes it
 that offers no Turn on (`claude_project_settings_text(turn_on=False)`) names neither
 Show commands nor Turn on. Every `kirocrew project-settings` command the row or the CLI
 prints carries its folder through `shell_quoting.shell_quoted`, so a pasted folder with a
-space or `;` stays one argument. When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
+space or `;` stays one argument; in the row each such command stands on its own line,
+which the card draws as code (`NoticeCard.withCommandLines`). The row names each held
+key in plain words (`dashboard.claude_settings_words.KEY_WORDS`; a key with no entry
+is named `the setting <name>`), lists an `env` value as its `NAME=value` pairs, and
+labels Claude Code's own hook events (`SessionStart` and the rest) in
+`_PROJECT_HOOK_WHEN`. A refused Turn on on a Claude card is headed "Couldn't change
+Claude Code settings" (`save_failed_claude`). The old-adapter refusal opens with the
+step that lets the chat start and ends with the upgrade command. When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
 how many more there are and offers no Turn on: it names `kirocrew project-settings
 status <folder>`, which lists every value and command, and `allow <folder>`. The row carries `project_hooks_tier: "claude"`, and its card reads back
 `GET /api/project-hooks/consent?tier=claude&files=<names>`, whose `enabled` is false

@@ -11608,10 +11608,11 @@
         "err_full": "Crew kaydedebileceği en fazla klasör seçimine ulaştığı için bu seçim kaydedilmedi. project_hooks_consent.json dosyasından eski girdileri kaldırıp tekrar deneyin.",
         "err_other": "Crew seçiminizi kaydetmedi. Sayfayı yeniden yükleyip tekrar deneyin.",
         "err_owner": "Proje kancalarını yalnızca kontrol paneli sahibi değiştirebilir. Sahip olarak oturum açıp tekrar deneyin.",
-        "err_stale": "Bu klasörün ayarları bu satır onları gösterdikten sonra değişti, bu nedenle hiçbir şey açılmadı. Geçerli ayarları görmek için yeni bir sohbet başlatın.",
+        "err_stale": "Bu klasörün geçerli ayarlarını görmek için yeni bir sohbet başlatın. Ayarlar bu satır onları gösterdikten sonra değiştiği için hiçbir şey açılmadı.",
         "err_write": "Crew bu klasör için seçiminizi kaydedemedi. Ağ geçidi günlüğünü kontrol edip tekrar deneyin.",
         "read_failed": "Crew proje kancalarının açık olup olmadığını denetleyemedi. Geçerli durumlarını görmek için sayfayı yeniden yükleyin.",
         "save_failed": "Proje kancaları değiştirilemedi",
+        "save_failed_claude": "Claude Code ayarları değiştirilemedi",
         "show_commands": "Komutları göster"
       },
       "quickAsk": {

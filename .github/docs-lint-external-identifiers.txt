@@ -101,7 +101,6 @@ sessionIndex
 thread_history_1
 
 # Claude Code, its SDK and the Anthropic API
-apiKeyHelper
 initialPermissionMode
 permissionMode
 supportsFastMode

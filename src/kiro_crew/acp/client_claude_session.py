@@ -672,9 +672,9 @@ def _claude_below_floor_refusal(
         return ClaudeHeldProjectSettingsUnroutable.for_surface_without_prompt(
             folder=os.fspath(getattr(client, "_work_dir", None) or ""),
             lead=(
-                f"{named or 'This claude-agent-acp'} can't leave out this folder's own "
-                f"Claude Code settings, which you haven't turned on ({floor} or newer "
-                "can), so this chat didn't start."
+                f"This chat didn't start: {named or 'this claude-agent-acp'} can't leave "
+                "out this folder's own Claude Code settings until you turn them on "
+                f"({floor} or newer can)."
             ),
             upgrade=upgrade,
         )

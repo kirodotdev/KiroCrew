@@ -212,3 +212,22 @@ describe('registry wiring', () => {
     expect(container.textContent).not.toContain('\u2139')
   })
 })
+
+describe('NoticeCard command lines', () => {
+  it('draws a line that is a whole kirocrew command as code, apart from the sentence', () => {
+    render(
+      <NoticeCard
+        content={"\u2139 To turn them on, run this in a terminal:\nkirocrew project-settings allow '/w/my repo'"}
+      />,
+    )
+    const [command] = screen.getAllByTestId('notice-card-command')
+    expect(command.tagName).toBe('CODE')
+    expect(command.textContent).toBe("kirocrew project-settings allow '/w/my repo'")
+    expect(screen.getByTestId('notice-card-text').textContent).toContain('run this in a terminal:')
+  })
+
+  it('leaves a notice with no command line as plain text', () => {
+    render(<NoticeCard content={'\u2139 Mentions kirocrew mid-sentence.\nSecond line.'} />)
+    expect(screen.queryByTestId('notice-card-command')).toBeNull()
+  })
+})

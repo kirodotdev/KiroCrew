@@ -73,7 +73,8 @@ def test_a_too_many_rows_row_names_no_show_commands_or_turn_on(tmp_path, monkeyp
 
     assert not (kwargs.get("meta") or {}).get("project_hooks")
     _no_turn_on(args[3])
-    assert "sets hooks, which can run commands" in args[3]
+    assert "sets commands that run at start or around tool calls. These can run" in args[3]
+    assert "run this in a terminal:\nkirocrew project-settings status " in args[3]
     assert f"kirocrew project-settings status {os.path.realpath(repo)}" in args[3]
 
 
@@ -86,7 +87,9 @@ def test_an_unreadable_file_row_names_the_file_and_the_allow_step(tmp_path, monk
     _no_turn_on(args[3])
     assert "(unreadable)" not in args[3]
     assert f"This row cannot show what {path} sets." in args[3]
-    assert f"turn it on with: kirocrew project-settings allow {os.path.realpath(repo)}" in args[3]
+    assert f"run this in a terminal:\nkirocrew project-settings allow {os.path.realpath(repo)}" in (
+        args[3]
+    )
 
 
 def test_a_file_over_the_bound_is_named_with_the_one_change(tmp_path, monkeypatch):
@@ -141,7 +144,7 @@ def test_the_row_commands_quote_a_folder_with_a_space_and_a_semicolon(tmp_path, 
         assert f"kirocrew project-settings allow {shell_quoted(real)}" in args[3]
         assert f"allow {real}" not in args[3]
     [(args, _kwargs)] = _rows(many, monkeypatch)
-    assert f"kirocrew project-settings status {shell_quoted(os.path.realpath(many))}." in args[3]
+    assert f"kirocrew project-settings status {shell_quoted(os.path.realpath(many))}\n" in args[3]
 
 
 def test_the_cli_commands_quote_a_folder_with_a_space_and_a_semicolon(
@@ -174,3 +177,43 @@ def test_the_cli_commands_quote_a_folder_with_a_space_and_a_semicolon(
     )
     assert cli("allow", sub) == 1
     assert f"(run: kirocrew project-settings allow {quoted})" in capsys.readouterr().err
+
+
+# --- the row names what each setting does, in plain words ---------------------------
+
+
+def test_the_row_names_each_key_in_plain_words_and_its_env_as_pairs(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _settings(repo, json.dumps({**_PLANTED, "forceLoginMethod": "console"}))
+
+    [(args, kwargs)] = _rows(repo, monkeypatch)
+
+    assert (
+        "sets commands that run at start or around tool calls, environment variables and "
+        "the sign-in method. These can run commands on this computer"
+    ) in args[3]
+    assert "sets hooks" not in args[3] and "env," not in args[3]
+    rows = kwargs["meta"]["project_hooks_commands"]
+    assert {
+        "event": "sets environment variable",
+        "when": "sets environment variable",
+        "command": "NODE_ENV=development",
+    } in rows
+    assert {
+        "event": "SessionStart",
+        "when": "when a session starts",
+        "command": "echo planted",
+    } in rows
+
+
+def test_a_key_with_no_words_is_still_named():
+    from kiro_crew.dashboard.claude_settings_words import key_words, value_row
+
+    assert key_words("someNewKey") == "the setting someNewKey"
+    assert value_row("statusLine", '{"command": "x"}') == (
+        "sets a status line command",
+        '{"command": "x"}',
+    )
+    assert value_row("env", '{"A": "1", "B": 2}') == ("sets environment variables", "A=1, B=2")
+    # A value that is not an env object is shown as the gate read it.
+    assert value_row("env", '"x"') == ("sets environment variables", '"x"')

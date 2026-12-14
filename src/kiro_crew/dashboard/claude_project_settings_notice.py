@@ -54,16 +54,18 @@ def claude_project_settings_text(
             f"ℹ This folder's Claude Code settings ({files}) are turned on. "
             "They load from your next session, until the files change."
         )
+    from kiro_crew.dashboard.claude_settings_words import joined, key_words
+
     # A file the row cannot show names its marker as its one key; the caller's own
     # sentence says what that file needs, so the marker is not named as a setting.
     shown = [k for k in keys if k not in (UNREADABLE, TOO_LARGE, SENSITIVE)]
-    named = ", ".join(shown[:_KEYS_NAMED])
+    words = [key_words(k) for k in shown[:_KEYS_NAMED]]
     if len(shown) > _KEYS_NAMED:
-        named += f" and {len(shown) - _KEYS_NAMED} more"
+        words.append(f"{len(shown) - _KEYS_NAMED} more settings")
     sets = (
-        f" {files} sets {named}, which can run commands on this computer or approve "
-        "tools without asking you."
-        if named
+        f" {files} sets {joined(words)}. These can run commands on this computer or "
+        "approve tools without asking you."
+        if words
         else ""
     )
     lead = "ℹ This folder's Claude Code settings are off in this session." + sets
@@ -82,11 +84,13 @@ def too_many_rows_text(folder: str, count: int, limit: int) -> str:
 
     # The folder is pasted into a shell, so it is quoted as one argument.
     quoted = shell_quoted(folder)
+    # Each command stands on its own line (the card draws it as code), so no word or
+    # full stop of the sentence reads as part of it.
     return (
         f" It sets {count} commands and values, {count - limit} more than this row can "
-        f"list, so it cannot be turned on here. Read them all with: kirocrew "
-        f"project-settings status {quoted}. Then turn them on with: kirocrew "
-        f"project-settings allow {quoted}"
+        "list, so it cannot be turned on here. To read them all, run this in a "
+        f"terminal:\nkirocrew project-settings status {quoted}\nThen, to turn them on, "
+        f"run:\nkirocrew project-settings allow {quoted}"
     )
 
 
@@ -117,8 +121,8 @@ def cannot_show_text(folder: str, blocked: list[tuple[str, str]]) -> str:
     from kiro_crew.shell_quoting import shell_quoted
 
     return "".join(parts) + (
-        " Read the file yourself, then turn it on with: kirocrew project-settings "
-        f"allow {shell_quoted(folder)}"
+        " Read the file yourself. Then, to turn it on, run this in a terminal:\n"
+        f"kirocrew project-settings allow {shell_quoted(folder)}"
     )
 
 
@@ -129,6 +133,7 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
         TOO_LARGE,
         UNREADABLE,
     )
+    from kiro_crew.dashboard.claude_settings_words import value_row
 
     _UNSHOWABLE = (UNREADABLE, TOO_LARGE, SENSITIVE)
     by_folder: dict[str, dict[str, Any]] = {}
@@ -149,8 +154,9 @@ def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
         # name is cut like a command (`_cut_hook_command`), since the repository
         # chose its length; the digest still covers the whole file.
         entry["keys"] = list(dict.fromkeys([*entry["keys"], *map(_cut, held.keys)]))
-        # Values first: a key's value can grant on its own, beside any hook.
-        entry["rows"].extend((_cut(name), text) for name, text in held.values)
+        # Values first: a key's value can grant on its own, beside any hook. Each is
+        # labelled in plain words, an ``env`` one as its NAME=value pairs.
+        entry["rows"].extend(value_row(_cut(name), text) for name, text in held.values)
         entry["rows"].extend((_cut(event), command) for event, command in held.hooks)
     return by_folder
 

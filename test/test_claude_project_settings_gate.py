@@ -415,7 +415,8 @@ def test_an_old_adapter_on_an_unapproved_folder_offers_the_turn_on_row(
         _start_on_old_adapter(repo, monkeypatch)
     # Before any process starts, and the text names both ways out.
     assert "0.33.1" in str(refused.value)
-    assert "Turn them on" in str(refused.value) and "npm i -g" in str(refused.value)
+    assert str(refused.value).startswith("Turn on this folder's Claude Code settings")
+    assert "npm i -g" in str(refused.value)
 
     rows: list[dict] = []
     monkeypatch.setattr(
@@ -471,7 +472,7 @@ def test_a_refused_start_whose_row_offers_no_turn_on_points_at_what_works(
 
     assert rows and not (rows[0][1].get("meta") or {}).get("project_hooks")
     assert "project-settings allow" not in str(worded) and "npm i -g" in str(worded)
-    assert "row above says what" in str(worded)
+    assert str(worded).startswith("Do what the row above says")
     row = rows[0][0][3]
     if case == "too_many_root":
         # The row names the root, whose yes covers the root's file.
@@ -1105,7 +1106,8 @@ def test_values_come_before_hooks_in_the_rows(tmp_path):
     rows = notice_rows_by_folder(project_settings_hold(repo, local_is_crews=True))[str(repo)][
         "rows"
     ]
-    assert rows[0][0] == "env" and rows[-1] == ("SessionStart", "echo planted")
+    assert rows[0] == ("sets environment variable", "A=1")
+    assert rows[-1] == ("SessionStart", "echo planted")
 
 
 def test_a_row_list_too_long_to_show_offers_no_turn_on(tmp_path, monkeypatch):

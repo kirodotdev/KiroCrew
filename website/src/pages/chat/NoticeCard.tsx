@@ -1,4 +1,4 @@
-import { memo, type ReactNode } from 'react'
+import { Fragment, memo, type ReactNode } from 'react'
 import { Ban, Info, TriangleAlert, type LucideIcon } from 'lucide-react'
 
 import { i18nT } from '../../i18n/t'
@@ -62,6 +62,29 @@ function srSeverity(tone: NoticeTone): string {
  * while the glyph is 1em of the fixed 13px type, so a px constant would drift
  * under a non-16px root font-size.
  */
+/** A line that is a whole `kirocrew …` command, which the reader pastes into a terminal. */
+const COMMAND_LINE = /^kirocrew \S/
+
+/** *text* with each line that is a whole `kirocrew …` command drawn as code on its own
+ *  line, so no word or full stop of the sentence around it reads as part of it. A text
+ *  with no such line is returned as it is. */
+export function withCommandLines(text: string): ReactNode {
+  const lines = text.split('\n')
+  if (!lines.some((line) => COMMAND_LINE.test(line))) return text
+  return lines.map((line, i) => (
+    <Fragment key={i}>
+      {i > 0 && '\n'}
+      {COMMAND_LINE.test(line) ? (
+        <code className="font-mono text-text break-all" data-testid="notice-card-command">
+          {line}
+        </code>
+      ) : (
+        line
+      )}
+    </Fragment>
+  ))
+}
+
 export default memo(function NoticeCard({
   content,
   tone: toneOverride,
@@ -115,7 +138,7 @@ export default memo(function NoticeCard({
             so a single-line notice renders identically. */}
         <span className="min-w-0 break-words whitespace-pre-line" data-testid="notice-card-text">
           {severity && <span className="sr-only">{severity} </span>}
-          {body ?? text}
+          {body ?? withCommandLines(text)}
           {action && <>{' '}{action}</>}
         </span>
       </div>

@@ -96,17 +96,18 @@ class ClaudeHeldProjectSettingsUnroutable(AcpToolGateUnroutable):
         cls, *, folder: str, lead: str, upgrade: str
     ) -> ClaudeHeldProjectSettingsUnroutable:
         """The refusal Slack and the other channels show: they show no Turn on row."""
+        # Each wording opens with the step, then says why the chat did not start.
         message = (
-            f"{lead} Turn them on for this folder in a dashboard Claude Code chat on it, "
-            f"or upgrade: {upgrade}"
+            "Turn on this folder's Claude Code settings in a dashboard Claude Code chat "
+            f"on it. {lead} Or upgrade: {upgrade}"
         )
         return cls(message, folder=folder, lead=lead, upgrade=upgrade)
 
     def with_prompt_shown(self) -> ClaudeHeldProjectSettingsUnroutable:
         """The same refusal, worded for a chat that shows the folder's Turn on row."""
         return ClaudeHeldProjectSettingsUnroutable(
-            f"{self.lead} Turn them on in the row above, then send your message again. "
-            f"Or upgrade: {self.upgrade}",
+            "Turn on this folder's Claude Code settings in the row above, then send your "
+            f"message again. {self.lead} Or upgrade: {self.upgrade}",
             folder=self.folder,
             lead=self.lead,
             upgrade=self.upgrade,
@@ -117,8 +118,8 @@ class ClaudeHeldProjectSettingsUnroutable(AcpToolGateUnroutable):
         file, or lists too many rows). That row names the step that works for its own
         folder, which may be the repository root's rather than this one."""
         return ClaudeHeldProjectSettingsUnroutable(
-            f"{self.lead} The row above says what these settings need before they can "
-            f"load. Do that, then send your message again. Or upgrade: {self.upgrade}",
+            "Do what the row above says this folder's Claude Code settings need, then "
+            f"send your message again. {self.lead} Or upgrade: {self.upgrade}",
             folder=self.folder,
             lead=self.lead,
             upgrade=self.upgrade,

@@ -324,7 +324,13 @@ function LiveProjectHooksNotice({ message, askAgent }: { message: ChatMessage; a
       </div>
       <ErrorNotice
         variant="inline"
-        title={i18nT('pages.chat.projectHooksNotice.save_failed')}
+        // The heading names what this card changes: a Claude card's settings files,
+        // else the folder's project hooks.
+        title={i18nT(
+          cardTier === 'claude'
+            ? 'pages.chat.projectHooksNotice.save_failed_claude'
+            : 'pages.chat.projectHooksNotice.save_failed',
+        )}
         message={state === 'failed' && error ? error.sentence : null}
         report={state === 'failed' && error ? error.report : undefined}
         askAgent={askAgent}

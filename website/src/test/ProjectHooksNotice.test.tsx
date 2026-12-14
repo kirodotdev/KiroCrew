@@ -232,6 +232,24 @@ describe('ProjectHooksNotice', () => {
     await waitFor(() =>
       expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain('changed after this row'),
     )
+    // The step leads, and the heading names the tier this card changes.
+    const error = screen.getByTestId('project-hooks-notice-error').textContent ?? ''
+    expect(error).toContain("Couldn't change Claude Code settings")
+    expect(error).toContain("Start a new chat to see this folder's current settings.")
+  })
+
+  it('keeps the project hooks heading on a KAS card', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'unset', enabled: false })
+    setProjectHooksConsent.mockImplementation(async () => {
+      throw new ApiError(409, 'changed', JSON.stringify({ error: 'changed', code: 'project_hooks_consent_changed' }))
+    })
+    render(<ProjectHooksNotice message={row('off')} askAgent={false} />)
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    await waitFor(() =>
+      expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain(
+        "Couldn't change project hooks",
+      ),
+    )
   })
 
   it('says the new state next to Saved after a successful Turn on', async () => {
