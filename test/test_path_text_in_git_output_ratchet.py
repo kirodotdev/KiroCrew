@@ -21,8 +21,12 @@ compare each printed path with ``path_identity.same_path``. A left side spelled
 path git cannot reshape says so on one of its lines with
 ``# path-text-ok: <reason>``.
 
-:data:`_BASELINE` holds, per file, the count it had when this gate landed. A
-count may go down and never up; a file not listed starts at zero. The rule and
+A name the function binds to ``Path(...)``, or a parameter annotated ``Path``,
+spells a path whatever it is called; a name bound to git's text holds it until
+it is bound to something else.
+
+:data:`_BASELINE` sets, per file, how many sites it may hold; a file not listed
+is held to zero, and an entry above the real count fails until it is lowered. The rule and
 its reason: ``docs/system-specs/common/testing-conventions.md``, "A path a
 Windows helper hands to a fake".
 
@@ -45,13 +49,36 @@ from source_corpus import repo_files_named, repo_root
 
 #: Test helpers that run git and hand back what it printed.
 _GIT_CALLS = frozenset(
-    {"git", "_git", "run_git", "_run_git", "git_run", "_git_run", "plain_git", "real_git", "_real_git"}
+    {
+        "git",
+        "_git",
+        "run_git",
+        "_run_git",
+        "git_run",
+        "_git_run",
+        "plain_git",
+        "real_git",
+        "_real_git",
+    }
 )
-#: ``subprocess`` entry points whose first argument is the argv.
+#: ``subprocess`` entry points whose first argument (or ``args=``) is the argv.
 _SUBPROCESS_CALLS = frozenset({"run", "check_output", "Popen", "create_subprocess_exec"})
-#: Text a file must hold to call git at all: plain substring tests, because parsing
-#: every test file costs seconds on a Windows runner.
-_PREFILTER = tuple(sorted({f"{name}(" for name in _GIT_CALLS} | {'"git"', "'git'"}))
+#: Text a file must hold to call git at all, as one extended regex both ``git grep -E``
+#: and :mod:`re` read, because parsing every test file costs seconds on a Windows
+#: runner. The last branch is a shell string (``check_output("git status")``).
+_PREFILTER = "|".join(
+    [
+        *(f"{name}\\(" for name in sorted(_GIT_CALLS)),
+        "[\"']git[\"']",
+        f"({'|'.join(sorted(_SUBPROCESS_CALLS))})\\([\"']git ",
+    ]
+)
+_PREFILTER_RE = re.compile(_PREFILTER)
+
+
+def _names_git(text: str) -> bool:
+    # The substring test first: the regex alone costs a second over the corpus.
+    return "git" in text and bool(_PREFILTER_RE.search(text))
 _TEXT_ATTRS = frozenset({"stdout", "stderr", "output"})
 _TEXT_METHODS = frozenset(
     {"strip", "rstrip", "lstrip", "decode", "lower", "casefold", "splitlines", "split"}
@@ -60,14 +87,23 @@ _TEXT_METHODS = frozenset(
 _PATH_WRAPS = frozenset(
     {"str", "fspath", "Path", "PurePath", "abspath", "realpath", "normpath", "dirname", "join"}
 )
+#: Constructors whose result is a path whatever they are given.
+_PATH_TYPES = frozenset({"Path", "PurePath", "PureWindowsPath", "WindowsPath"})
 _PATH_METHODS = frozenset({"resolve", "absolute", "joinpath", "with_name", "with_suffix", "lower"})
 #: Parts of a path git cannot reshape: its last component, or a spelling git prints.
 _PATH_SAFE_ATTRS = frozenset({"name", "stem", "suffix"})
 _PATHISH = re.compile(r"(?i)(path|dir|dest|root|tree|^wt$|home|clone|folder|cwd|tmp|repo)")
+#: Name endings that say the value is a label, not a path (``repo_id``, ``dir_name``).
+_LABEL_ENDINGS = ("name", "id", "ids", "url", "sha", "ref", "branch", "slug")
 _OK = re.compile(r"#\s*path-text-ok:\s*\S")
+#: A line holding only closing brackets (and a comment) still belongs to the compare.
+_CLOSING_LINE = re.compile(r"^\s*[)\]}]+[:,]?\s*(#.*)?$")
 
-#: Per file, the sites it held when this gate landed. A count may only go down.
+#: Per file, the sites it may still hold. A count may only go down: lower an entry
+#: when a site is fixed, and a file not listed is held to zero.
 _BASELINE: dict[str, int] = {}
+
+_Fn = Union[ast.FunctionDef, ast.AsyncFunctionDef]
 
 
 def _call_name(call: ast.Call) -> str:
@@ -78,129 +114,157 @@ def _call_name(call: ast.Call) -> str:
 
 
 def _identifier(name: str) -> bool:
-    return bool(_PATHISH.search(name)) and not name.lower().endswith("name")
+    low = name.lower()
+    return bool(_PATHISH.search(name)) and not low.endswith(_LABEL_ENDINGS)
 
 
-def _pathish(node: ast.AST) -> bool:
-    """Whether *node* spells a path the way Python prints it, backslashes and all."""
+def _pathish(node: ast.AST, paths: frozenset[str] = frozenset()) -> bool:
+    """Whether *node* spells a path the way Python prints it, backslashes and all.
+
+    *paths* are the scope's names bound to a path whatever they are called.
+    """
     if isinstance(node, ast.Name):
-        return _identifier(node.id)
+        return node.id in paths or _identifier(node.id)
     if isinstance(node, ast.Attribute):
         if node.attr in _PATH_SAFE_ATTRS:
             return False
         if node.attr == "parent":
-            return _pathish(node.value)
+            return _pathish(node.value, paths)
         return _identifier(node.attr)
     if isinstance(node, ast.Call):
         name = _call_name(node)
+        if name in _PATH_TYPES:
+            return True
         if name in _PATH_WRAPS:
-            return any(_pathish(arg) for arg in node.args)
+            return any(_pathish(arg, paths) for arg in node.args)
         if isinstance(node.func, ast.Attribute) and name in _PATH_METHODS:
-            return _pathish(node.func.value)
+            return _pathish(node.func.value, paths)
         return name not in _GIT_CALLS and _identifier(name)  # ``_dest(repo, run)``
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        return _pathish(node.left)
+        return _pathish(node.left, paths)
     if isinstance(node, ast.JoinedStr):
         return any(
-            isinstance(part, ast.FormattedValue) and _pathish(part.value) for part in node.values
+            isinstance(part, ast.FormattedValue) and _pathish(part.value, paths)
+            for part in node.values
         )
     if isinstance(node, ast.Subscript):
-        return _pathish(node.value)
+        return _pathish(node.value, paths)
     return False
 
 
 def _argv_is_git(call: ast.Call) -> bool:
-    if not call.args:
+    argv = call.args[0] if call.args else None
+    for keyword in call.keywords:
+        if keyword.arg == "args":
+            argv = keyword.value
+    if isinstance(argv, (ast.List, ast.Tuple)) and argv.elts:
+        argv = argv.elts[0]
+    if not (isinstance(argv, ast.Constant) and isinstance(argv.value, str)):
         return False
-    first = call.args[0]
-    if isinstance(first, (ast.List, ast.Tuple)) and first.elts:
-        first = first.elts[0]
-    if not (isinstance(first, ast.Constant) and isinstance(first.value, str)):
-        return False
-    return first.value == "git" or first.value.startswith("git ")
-
-
-def _git_text(node: ast.AST, tainted: set[str], helpers: frozenset[str] = frozenset()) -> bool:
-    """Whether *node* is text git printed, or a name bound to it.
-
-    *helpers* are the file's own functions that return git's text.
-    """
-    if isinstance(node, ast.Name):
-        return node.id in tainted
-    if isinstance(node, ast.Await):
-        return _git_text(node.value, tainted, helpers)
-    if isinstance(node, ast.Attribute):
-        return node.attr in _TEXT_ATTRS and _git_text(node.value, tainted, helpers)
-    if isinstance(node, ast.Subscript):
-        return _git_text(node.value, tainted, helpers)
-    if isinstance(node, ast.Call):
-        name = _call_name(node)
-        if name in _GIT_CALLS or name in helpers:
-            return True
-        if name in _SUBPROCESS_CALLS and _argv_is_git(node):
-            return True
-        if isinstance(node.func, ast.Attribute) and name in _TEXT_METHODS:
-            return _git_text(node.func.value, tainted, helpers)
-    return False
+    return argv.value == "git" or argv.value.startswith("git ")
 
 
 def _bound_names(target: ast.AST) -> list[str]:
     return [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]
 
 
-_Fn = Union[ast.FunctionDef, ast.AsyncFunctionDef]
+def _bindings(scope: ast.AST) -> list[tuple[float, list[str], ast.expr]]:
+    """``(line, names, value)`` for each assignment and loop in *scope*, in line order."""
+    found: list[tuple[float, list[str], ast.expr]] = []
+    for node in ast.walk(scope):
+        if isinstance(node, ast.Assign):
+            names = [n for target in node.targets for n in _bound_names(target)]
+            found.append((node.lineno, names, node.value))
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            found.append((node.lineno, _bound_names(node.target), node.value))
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            found.append((node.lineno, _bound_names(node.target), node.iter))
+        elif isinstance(node, ast.comprehension):
+            # Bound before the comprehension's own line reads it.
+            found.append((node.iter.lineno - 0.5, _bound_names(node.target), node.iter))
+    return sorted(found, key=lambda binding: binding[0])
 
 
-def _taint(scope: ast.AST, helpers: frozenset[str]) -> set[str]:
-    """Every name *scope* binds to git's text, followed until nothing new is bound."""
-    tainted: set[str] = set()
-    while True:
-        before = len(tainted)
-        for node in ast.walk(scope):
-            if isinstance(node, ast.Assign) and _git_text(node.value, tainted, helpers):
-                for target in node.targets:
-                    tainted.update(_bound_names(target))
-            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
-                if _git_text(node.value, tainted, helpers):
-                    tainted.update(_bound_names(node.target))
-            elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
-                if _git_text(node.iter, tainted, helpers):
-                    tainted.update(_bound_names(node.target))
-        if len(tainted) == before:
-            return tainted
+class _Scope:
+    """What one function (or the module) binds: git's text by line, and its path names."""
+
+    def __init__(self, scope: ast.AST, helpers: frozenset[str]) -> None:
+        self.helpers = helpers
+        bindings = _bindings(scope)
+        paths = {
+            arg.arg
+            for fn in [scope]
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for arg in fn.args.posonlyargs + fn.args.args + fn.args.kwonlyargs
+            if isinstance(arg.annotation, ast.Name) and arg.annotation.id in _PATH_TYPES
+        }
+        for _, names, value in bindings:
+            if isinstance(value, ast.Call) and _call_name(value) in _PATH_TYPES:
+                paths.update(names)
+        self.paths = frozenset(paths)
+        #: Per name, ``(line, is git's text)`` for each binding, in line order.
+        self.text: dict[str, list[tuple[float, bool]]] = {}
+        while True:
+            text: dict[str, list[tuple[float, bool]]] = {}
+            for line, names, value in bindings:
+                is_git = self.git_text(value, line)
+                for name in names:
+                    text.setdefault(name, []).append((line, is_git))
+            if text == self.text:
+                return
+            self.text = text
+
+    def _bound_to_git(self, name: str, line: float) -> bool:
+        before = [is_git for at, is_git in self.text.get(name, []) if at < line]
+        return before[-1] if before else False
+
+    def git_text(self, node: ast.AST, line: float) -> bool:
+        """Whether *node*, read at *line*, is text git printed, or a name bound to it."""
+        if isinstance(node, ast.Name):
+            return self._bound_to_git(node.id, line)
+        if isinstance(node, ast.Await):
+            return self.git_text(node.value, line)
+        if isinstance(node, ast.Attribute):
+            return node.attr in _TEXT_ATTRS and self.git_text(node.value, line)
+        if isinstance(node, ast.Subscript):
+            return self.git_text(node.value, line)
+        if isinstance(node, ast.Call):
+            name = _call_name(node)
+            if name in _GIT_CALLS or name in self.helpers:
+                return True
+            if name in _SUBPROCESS_CALLS and _argv_is_git(node):
+                return True
+            if isinstance(node.func, ast.Attribute) and name in _TEXT_METHODS:
+                return self.git_text(node.func.value, line)
+        return False
 
 
-def _git_helpers(fns: list[_Fn]) -> frozenset[str]:
+def _may_read_git(lines: list[str], fn: ast.AST, helpers: frozenset[str]) -> bool:
+    """Whether the text of *fn* names git or one of *helpers*: else it holds no git text."""
+    text = "\n".join(lines[fn.lineno - 1 : fn.end_lineno]) if isinstance(fn, ast.stmt) else ""
+    return _names_git(text) or any(f"{name}(" in text for name in helpers)
+
+
+def _git_helpers(fns: list[_Fn], returns: list[ast.Return], lines: list[str]) -> frozenset[str]:
     """The names of *fns* that return git's text, as ``_worktrees(run)`` does."""
-    returning = [
-        (fn, [n.value for n in ast.walk(fn) if isinstance(n, ast.Return) and n.value is not None])
-        for fn in fns
-    ]
-    returning = [(fn, values) for fn, values in returning if values]
+    by_fn: dict[int, list[ast.Return]] = {}
+    for node in returns:
+        holder = _innermost(fns, node)
+        if holder is not None:
+            by_fn.setdefault(id(holder), []).append(node)
+    returning = [(fn, by_fn[id(fn)]) for fn in fns if id(fn) in by_fn]
     helpers: frozenset[str] = frozenset()
     while True:
         found = set()
-        for fn, values in returning:
-            tainted = _taint(fn, helpers)
-            if any(_git_text(value, tainted, helpers) for value in values):
+        for fn, returns in returning:
+            if not _may_read_git(lines, fn, helpers):
+                continue
+            scope = _Scope(fn, helpers)
+            if any(scope.git_text(r.value, r.lineno + 1) for r in returns if r.value):
                 found.add(fn.name)
         if found == helpers:
             return helpers
         helpers = frozenset(found)
-
-
-def _lookups(tree: ast.Module) -> list[tuple[ast.Compare, ast.expr]]:
-    """Each ``in`` / ``not in`` whose left side spells a path, with its right side."""
-    found: list[tuple[ast.Compare, ast.expr]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Compare):
-            operands = [node.left, *node.comparators]
-            found += [
-                (node, right)
-                for op, left, right in zip(node.ops, operands, operands[1:])
-                if isinstance(op, (ast.In, ast.NotIn)) and _pathish(left)
-            ]
-    return found
 
 
 def _innermost(fns: list[_Fn], node: ast.AST) -> ast.AST | None:
@@ -214,16 +278,28 @@ _HEADER = re.compile(r"^(?:async )?def (\w+)", re.M)
 
 
 def _top_level_chunks(lines: list[str]) -> list[tuple[int, str]]:
-    """*lines* cut where a column-0 ``def`` / ``class`` / decorator opens, with first line index."""
+    """*lines* cut where a column-0 ``def`` / ``class`` / decorator opens, with first line index.
+
+    A line is a cut only while every triple quote before it is closed, so no cut
+    lands inside a docstring or a fixture string.
+
+    shortcut: the quote count reads text, so an escaped triple quote inside a
+    string shifts it; the cut that follows then fails to parse and the whole file
+    is read.
+    """
     starts = [0]
     after_decorator = False
+    doubles = singles = 0
     for i, line in enumerate(lines):
-        if line.startswith(_TOP_LEVEL):
+        if line.startswith(_TOP_LEVEL) and doubles % 2 == 0 and singles % 2 == 0:
             if not after_decorator and i:
                 starts.append(i)
             after_decorator = line.startswith("@")
-        elif line.strip() and not line.startswith("#"):
+        elif line[:1] not in ("", " ", "\t", "#", ")", "]", "}"):
+            # Indented lines and closing brackets continue a multi-line decorator.
             after_decorator = False
+        doubles += line.count('"""')
+        singles += line.count("'''")
     ends = starts[1:] + [len(lines)]
     return [(start, "\n".join(lines[start:end])) for start, end in zip(starts, ends)]
 
@@ -233,17 +309,17 @@ def _parse_calling_git(source: str) -> ast.Module:
 
     Parsing every git-calling test file whole costs seconds on a Windows runner;
     most of each file never names git. A definition is kept when it names git, or
-    calls a definition that does (``_registered(repo)``). A cut inside a string
-    leaves a piece that does not parse, and then the whole file is parsed.
+    calls a definition that does (``_registered(repo)``). A piece that does not
+    parse on its own makes the whole file parse instead.
     """
     lines = source.split("\n")
     chunks = _top_level_chunks(lines)
-    calls = _PREFILTER
+    calls: tuple[str, ...] = ()
     kept = [False] * len(chunks)
     while True:
         grown = False
         for i, (_, text) in enumerate(chunks):
-            if not kept[i] and any(call in text for call in calls):
+            if not kept[i] and (_names_git(text) or any(c in text for c in calls)):
                 kept[i] = grown = True
                 calls += tuple(f"{name}(" for name in _HEADER.findall(text))
         if not grown:
@@ -253,54 +329,74 @@ def _parse_calling_git(source: str) -> ast.Module:
         if not keep:
             continue
         try:
-            piece = ast.parse(text)
+            # Leading newlines give the piece its own line numbers at no parse cost.
+            piece = ast.parse("\n" * start + text)
         except SyntaxError:
             return ast.parse(source)
-        ast.increment_lineno(piece, start)
         module.body += piece.body
     return module
 
 
+def _marked(lines: list[str], node: ast.expr) -> bool:
+    """Whether a line of *node*, or a closing-bracket line right after it, holds the marker."""
+    end = node.end_lineno or node.lineno
+    span = lines[node.lineno - 1 : end]
+    if end < len(lines) and _CLOSING_LINE.match(lines[end]):
+        span.append(lines[end])
+    return any(_OK.search(line) for line in span)
+
+
 def offenders_in(source: str, label: str) -> list[str]:
     """``<label>:<line>: <compare>`` for every path looked up in git's text."""
-    if not any(literal in source for literal in _PREFILTER):
+    if not _names_git(source):
         return []
     tree = _parse_calling_git(source)
-    lookups = _lookups(tree)
-    if not lookups:
+    compares: list[ast.Compare] = []
+    fns: list[_Fn] = []
+    returns: list[ast.Return] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            if any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
+                compares.append(node)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            fns.append(node)
+        elif isinstance(node, ast.Return) and node.value is not None:
+            returns.append(node)
+    if not compares:
         return []
-    lines = source.splitlines()
-    fns: list[_Fn] = [
-        n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
-    helpers = _git_helpers(fns)
-    taints: dict[int, set[str]] = {}
+    lines = source.split("\n")
+    helpers = _git_helpers(fns, returns, lines)
+    scopes: dict[int, _Scope] = {}
     out: list[str] = []
-    seen: set[int] = set()
-    for compare, right in lookups:
-        scope = _innermost(fns, compare) or tree
-        if id(scope) not in taints:
-            taints[id(scope)] = _taint(scope, helpers)
-        if id(compare) in seen or not _git_text(right, taints[id(scope)], helpers):
+    for compare in compares:
+        holder = _innermost(fns, compare) or tree
+        if holder is not tree and not _may_read_git(lines, holder, helpers):
             continue
-        span = lines[compare.lineno - 1 : (compare.end_lineno or compare.lineno) + 1]
-        if any(_OK.search(line) for line in span):
+        if id(holder) not in scopes:
+            scopes[id(holder)] = _Scope(holder, helpers)
+        scope = scopes[id(holder)]
+        operands = [compare.left, *compare.comparators]
+        if not any(
+            isinstance(op, (ast.In, ast.NotIn))
+            and _pathish(left, scope.paths)
+            and scope.git_text(right, compare.lineno)
+            for op, left, right in zip(compare.ops, operands, operands[1:])
+        ):
             continue
-        seen.add(id(compare))
-        out.append(f"{label}:{compare.lineno}: {ast.unparse(compare)}")
+        if not _marked(lines, compare):
+            out.append(f"{label}:{compare.lineno}: {ast.unparse(compare)}")
     return sorted(out, key=lambda site: int(site.split(":")[1]))
 
 
 def _candidate_files() -> list[Path]:
-    """The test files holding a :data:`_PREFILTER` literal.
+    """The test files :data:`_PREFILTER` matches.
 
     ``git grep`` answers in well under a second; it reads the same tracked and
     not-ignored files :func:`source_corpus.repo_files` lists, which is the
     fallback when git cannot answer.
     """
     root = repo_root()
-    patterns = [arg for literal in _PREFILTER for arg in ("-e", literal)]
-    argv = ["git", "-C", str(root), "grep", "--untracked", "-l", "-z", "-F", *patterns]
+    argv = ["git", "-C", str(root), "grep", "--untracked", "-l", "-z", "-E", "-e", _PREFILTER]
     try:
         out = subprocess.run(
             [*argv, "--", "test/*.py"],
@@ -349,6 +445,8 @@ def test_no_test_looks_up_a_path_in_git_output_past_its_baseline() -> None:
     assert not stale, f"Lower these _BASELINE entries to the real count: {stale}"
 
 
+
+
 _BAD = """
 def test_x(repo, dest):
     assert dest not in _git(repo, "worktree", "list")
@@ -356,11 +454,11 @@ def test_x(repo, dest):
 
 
 def test_a_planted_lookup_in_git_output_is_caught() -> None:
-    assert offenders_in(_BAD, "t.py") == [
-        "t.py:3: dest not in _git(repo, 'worktree', 'list')"
-    ]
+    assert offenders_in(_BAD, "t.py") == ["t.py:3: dest not in _git(repo, 'worktree', 'list')"]
     positive = _BAD.replace("dest not in", "str(dest) in")
-    assert offenders_in(positive, "t.py") == ["t.py:3: str(dest) in _git(repo, 'worktree', 'list')"]
+    assert offenders_in(positive, "t.py") == [
+        "t.py:3: str(dest) in _git(repo, 'worktree', 'list')"
+    ]
     built = _BAD.replace("dest not in", "_dest(repo, RUN_A) not in")
     assert offenders_in(built, "t.py") == [
         "t.py:3: _dest(repo, RUN_A) not in _git(repo, 'worktree', 'list')"
@@ -377,11 +475,42 @@ async def test_x(run, tmp_path):
     assert run.worktree_path in out
     lines = check_output("git status", shell=True).decode().splitlines()
     assert os.fspath(tmp_path / "a") in lines[0]
+    found = any(str(tmp_path) in line for line in out.splitlines())
 """
     assert offenders_in(bound, "t.py") == [
         "t.py:5: f'{tmp_path}/wt' not in listing",
         "t.py:7: run.worktree_path in out",
         "t.py:9: os.fspath(tmp_path / 'a') in lines[0]",
+        "t.py:10: str(tmp_path) in line",
+    ]
+
+
+def test_a_shell_string_or_keyword_argv_alone_is_followed() -> None:
+    shell = """
+def test_x(tmp_path):
+    assert str(tmp_path) not in check_output("git worktree list", shell=True).decode()
+"""
+    assert offenders_in(shell, "t.py") == [
+        "t.py:3: str(tmp_path) not in check_output('git worktree list', shell=True).decode()"
+    ]
+    keyword = """
+def test_x(tmp_path):
+    out = subprocess.run(args=['git', 'status'], capture_output=True, text=True).stdout
+    assert str(tmp_path) not in out
+"""
+    assert offenders_in(keyword, "t.py") == ["t.py:4: str(tmp_path) not in out"]
+
+
+def test_a_name_bound_to_a_path_is_a_path() -> None:
+    bound = """
+def test_x(tmp_path, q: Path):
+    p = Path(tmp_path, "x")
+    assert str(p) not in _git(tmp_path, "worktree", "list")
+    assert os.fspath(q / "y") in _git(tmp_path, "worktree", "list")
+"""
+    assert offenders_in(bound, "t.py") == [
+        "t.py:4: str(p) not in _git(tmp_path, 'worktree', 'list')",
+        "t.py:5: os.fspath(q / 'y') in _git(tmp_path, 'worktree', 'list')",
     ]
 
 
@@ -400,21 +529,23 @@ async def test_x(run):
     ]
 
 
-def test_a_cut_inside_a_string_falls_back_to_the_whole_file() -> None:
-    # The column-0 ``def`` inside the string opens a piece that does not parse.
+def test_a_def_inside_a_string_is_not_a_cut() -> None:
+    # Two column-0 ``def`` lines inside one string: the piece between them would
+    # parse alone, so a cut there would read the fixture as code.
     source = (
         'SAMPLE = """\n'
         "def test_x(repo, dest):\n"
+        "    pass\n"
+        "def test_z(repo, dest):\n"
         '    assert dest not in _git(repo, "worktree", "list")\n'
+        "def test_w():\n"
         '"""\n'
         "\n"
         "\n"
         "def test_y(repo, dest):\n"
         '    assert dest not in _git(repo, "worktree", "list")\n'
     )
-    assert offenders_in(source, "t.py") == [
-        "t.py:8: dest not in _git(repo, 'worktree', 'list')"
-    ]
+    assert offenders_in(source, "t.py") == ["t.py:11: dest not in _git(repo, 'worktree', 'list')"]
 
 
 def test_a_helper_or_a_shape_git_prints_passes() -> None:
@@ -429,20 +560,34 @@ def test_a_helper_or_a_shape_git_prints_passes() -> None:
     assert offenders_in(basename, "t.py") == []
     branch = _BAD.replace("dest not in", '"feature" not in')
     assert offenders_in(branch, "t.py") == []
+    label = _BAD.replace("dest not in", "repo_id not in")
+    assert offenders_in(label, "t.py") == []
 
 
-def test_a_marked_site_passes() -> None:
+def test_a_marked_site_passes_and_marks_only_itself() -> None:
     marked = _BAD.replace('"list")', '"list")  # path-text-ok: a relative path git keeps')
     assert offenders_in(marked, "t.py") == []
+    split = _BAD.replace(
+        '    assert dest not in _git(repo, "worktree", "list")\n',
+        "    assert (\n"
+        '        dest not in _git(repo, "worktree", "list")\n'
+        "    )  # path-text-ok: a relative path git keeps\n",
+    )
+    assert offenders_in(split, "t.py") == []
+    adjacent = _BAD.replace(
+        '"list")\n',
+        '"list")\n    assert dest not in _git(repo, "branch")  # path-text-ok: no path\n',
+    )
+    assert offenders_in(adjacent, "t.py") == ["t.py:3: dest not in _git(repo, 'worktree', 'list')"]
 
 
 def test_text_that_is_not_git_output_passes() -> None:
     own_cli = """
 def test_x(capsys, tmp_path):
+    out = _git(tmp_path, "worktree", "list")
     out = capsys.readouterr().out
     assert str(tmp_path) in out
     proc = subprocess.run([sys.executable, "-c", "print(1)"], capture_output=True)
     assert str(tmp_path) not in proc.stdout
-    _git(tmp_path, "init")
 """
     assert offenders_in(own_cli, "t.py") == []
