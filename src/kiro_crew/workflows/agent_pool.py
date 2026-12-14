@@ -649,7 +649,7 @@ def build_pooled_agent_fn(
         def _factory() -> _WorkflowSessionWorker:
             wid = next(worker_ids)
             budget_parent = ""
-            if fabric:  # a worker runs on a slot the run reserved
+            if runtime_fabric_on():  # a worker runs on a slot the run reserved
                 from kiro_crew.workflow_memory_fabric import note_run_child, run_parent
 
                 note_run_child(f"wf-pool:{run_id}:{wid}", run_id)
@@ -724,7 +724,7 @@ def build_pooled_agent_fn(
         if memory_scope is not None:
             if named is not None:
                 key = memory_scope.worker_key(f"named:{named}")
-            if fabric:
+            if runtime_fabric_on():
                 from kiro_crew.workflow_memory_fabric import prepare_step
 
                 await prepare_step(
@@ -732,7 +732,7 @@ def build_pooled_agent_fn(
                 )
             else:
                 await memory_scope.prepare(context_builder, key)
-        if fabric:
+        if runtime_fabric_on():
             from kiro_crew.workflow_memory_fabric import note_run_child
 
             note_run_child(key, run_id)

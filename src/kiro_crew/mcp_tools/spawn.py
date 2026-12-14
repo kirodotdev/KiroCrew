@@ -448,10 +448,10 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         if approval_mode:
             body["approval_mode"] = approval_mode
         d = mcp_core._post("/api/spawn", body)
-        if i == 0 and fabric:
+        if runtime_fabric_on():
             from kiro_crew import budget_report  # noqa: PLC0415 -- on only
 
-            if line := budget_report.forecast_line(d.get("forecast")):
+            if i == 0 and (line := budget_report.forecast_line(d.get("forecast"))):
                 forecast.append(line)
         can_work = can_work and d.get("parent_work_supported") is True
         if d.get("error"):
