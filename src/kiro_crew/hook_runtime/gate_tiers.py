@@ -605,8 +605,14 @@ def _rule_sensitive_path(facts: GateFacts, target: str) -> str | None:
     path. Only an exact verified-identity match is spared; any other title, and
     every argument, stays gated. A proven fetch's URL title is spared too (``names_fetch_url``).
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 - off the listing path
+
+    if runtime_fabric_on():
+        from kiro_crew.hooks_fabric import rule_sensitive_path  # noqa: PLC0415
+
+        return rule_sensitive_path(facts, target)
     return (
-        sensitive_path_refusal(target, *((b,) if (b := facts.call.path_base_dir) else ()))
+        sensitive_path_refusal(target)
         if target not in (facts.exempt_command, facts.exempt_identity)
         and not (target == facts.judged_normalized and facts.call.names_fetch_url(target))
         else None
@@ -658,6 +664,12 @@ def _tier_param_paths(facts: GateFacts, tier: GateTier) -> ToolHookResult | None
     that key ungated and asks the human to approve a path the keystone should have
     refused outright.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415 - off the listing path
+
+    if runtime_fabric_on():
+        from kiro_crew.hooks_fabric import tier_param_paths  # noqa: PLC0415
+
+        return tier_param_paths(facts, tier)
     raw_params = facts.call.raw_params
     if raw_params:
         real_paths = target_paths(raw_params)
@@ -671,9 +683,7 @@ def _tier_param_paths(facts: GateFacts, tier: GateTier) -> ToolHookResult | None
                 "Blocked: tool arguments too large to verify for sensitive paths (deny-by-default)"
             )
         for real_path in real_paths:
-            reason = sensitive_path_refusal(
-                real_path, *((b,) if (b := facts.call.path_base_dir) else ())
-            )
+            reason = sensitive_path_refusal(real_path)
             if reason:
                 return ToolHookResult.deny(reason)
     return None
