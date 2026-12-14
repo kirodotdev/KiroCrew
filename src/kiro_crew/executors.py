@@ -1546,6 +1546,7 @@ async def run_in_embed_pool(
     from contextvars import copy_context
 
     from kiro_crew import turn_timing
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.embeddings import embedding_work
 
     recall = embedding_work.get() is not None
@@ -1564,8 +1565,12 @@ async def run_in_embed_pool(
         "_kirocrew_recall_admission" if recall else "_kirocrew_memory_admission",
         _embed_admission_width(),
         copy_context(),
-        # A timed turn's call is timed in its thread (queued, running); else unchanged.
-        turn_timing.pool_call(functools.partial(func, *args, **kwargs)),
+        # On, a timed turn's call is timed in its thread (queued, running); else unchanged.
+        (
+            turn_timing.pool_call(functools.partial(func, *args, **kwargs))
+            if runtime_fabric_on()
+            else functools.partial(func, *args, **kwargs)
+        ),
         held=_admission_held,
         timeout=_admission_timeout,
     )

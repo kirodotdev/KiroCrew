@@ -248,6 +248,24 @@ def test_off_a_recall_query_in_a_normal_work_embeds_interactive():
         es.embedding_work.reset(token)
 
 
+def test_off_an_embed_call_adds_no_steps_to_a_timed_turn(monkeypatch):
+    """Main hands the pool ``functools.partial(func, ...)``. Red before the seam: the
+    ``turn_timing.pool_call`` wrap added ``embed.queued``/``embed.running`` steps."""
+    import asyncio
+
+    from kiro_crew import executors, turn_timing
+
+    monkeypatch.setattr(turn_timing, "ENABLED", True)
+
+    async def one_call() -> tuple[int, dict]:
+        turn_timing.begin("dashboard:chat-1-1", "dashboard")
+        return await executors.run_in_embed_pool(lambda: 7), turn_timing._current.get()
+
+    result, rec = asyncio.run(one_call())
+    # B=41b3bb88f3c value (KIROCREW_TURN_TIMING=1): result 7, "steps" not in the record
+    assert result == 7 and "steps" not in rec
+
+
 @pytest.mark.parametrize(
     ("module", "names"),
     [
