@@ -191,7 +191,6 @@ async def test_a_claim_queued_before_readiness_is_granted_lean_once_it_stands(wo
 
 
 def test_the_start_path_records_the_readiness_it_computes():
-    from kiro_crew.providers import chat_share
     from kiro_crew.providers import chat_share_fabric as chat_share_fabric
 
     source = inspect.getsource(chat_share_fabric.resolve_chat_share)

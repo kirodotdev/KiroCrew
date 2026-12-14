@@ -90,7 +90,6 @@ def _leases(runtime: Any, n: int, *, key: Any = "share-key") -> None:
 
 
 def test_refusal_reasons_are_every_branch_the_eligibility_rule_returns():
-    from kiro_crew.acp import chat_runtime_sharing as sharing
     from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 
     tree = ast.parse(inspect.getsource(sharing_fabric.chat_sharing_ineligible_reason))
@@ -299,7 +298,7 @@ def test_a_refused_start_is_counted_with_its_reason(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share, chat_share_fabric
+    from kiro_crew.providers import chat_share_fabric
     from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     async def scenario():
@@ -337,7 +336,7 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share, chat_share_fabric
+    from kiro_crew.providers import chat_share_fabric
     from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     cfg = _cfg(True)

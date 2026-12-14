@@ -1299,7 +1299,6 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
 
         import kiro_crew.providers.acp_runtime_start as start_mod
         import kiro_crew.providers.chat_share as share_mod
-        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         start_src = Path(start_mod.__file__).read_text(encoding="utf-8")
         # BOTH placements go through the one confirming body: the cold start and
@@ -1369,7 +1368,6 @@ class TestNoPlacementReadsWhenIneligible:
     def _start_source(self):
         import inspect
 
-        import kiro_crew.providers.chat_share as share_mod
         from kiro_crew.providers import chat_share_fabric as share_fabric
 
         return inspect.getsource(share_fabric.resolve_chat_share)

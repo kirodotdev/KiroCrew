@@ -10,7 +10,6 @@ import pytest
 from sharing_isolated import _people_isolated  # noqa: F401
 
 from kiro_crew import runtime_ownership as ro
-from kiro_crew.acp import chat_runtime_sharing as sharing
 from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.acp import person_background as pb
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS

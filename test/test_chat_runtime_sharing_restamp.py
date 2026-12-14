@@ -18,7 +18,6 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from sharing_isolated import _people_isolated  # noqa: F401
 
-from kiro_crew.acp import chat_runtime_sharing as sharing
 from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.shared_crew.attribution import restore_from_metadata
 from kiro_crew.shared_crew.contracts import (

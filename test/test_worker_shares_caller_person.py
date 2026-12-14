@@ -14,7 +14,6 @@ import pytest
 from sharing_isolated import _people_isolated  # noqa: F401
 from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  # noqa: F401
 
-from kiro_crew.acp import chat_runtime_sharing as sharing
 from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.shared_crew import identity
 from kiro_crew.shared_crew.attribution import live_slot_creator, stamp_creator

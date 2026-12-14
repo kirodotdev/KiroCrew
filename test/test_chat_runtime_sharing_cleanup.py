@@ -1205,7 +1205,6 @@ class TestChatSharePlacement:
         assert fresh_table.leases_on_runtime(rt) == 1
 
     def _poison_scenario(self, fresh_table, monkeypatch, exc, *, fresh_first=False):
-        import kiro_crew.providers.chat_share as share_mod
         from kiro_crew.providers import chat_share_fabric as share_fabric
 
         monkeypatch.setattr(share_fabric, "_FRESH_MCP_FAILURES", {})
@@ -1549,7 +1548,6 @@ class TestResolveChatShare:
         """codex has no engine gate: with its switch on it shares, and the KAS
         engine is never probed. Its era is the codex credential, not Kiro's."""
         import kiro_crew.providers.chat_share as share_mod
-        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         monkeypatch.setattr(share_mod, "codex_spawn_identity", lambda env=None: "codex:fixed")
         placement, reads = self._resolve(
@@ -1568,7 +1566,6 @@ class TestResolveChatShare:
         child is spawned with, so a chat whose overlay moves CODEX_HOME keys on that
         home rather than on the gateway's."""
         import kiro_crew.providers.chat_share as share_mod
-        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         seen = []
         monkeypatch.setattr(

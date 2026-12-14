@@ -16,7 +16,6 @@ from types import SimpleNamespace
 import pytest
 from sharing_isolated import _people_isolated  # noqa: F401
 
-from kiro_crew.acp import chat_runtime_sharing as sharing
 from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.shared_crew import identity
 from kiro_crew.shared_crew.admission_gate import AUTOMATION_PRINCIPAL

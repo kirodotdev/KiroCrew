@@ -22,11 +22,11 @@ from kiro_crew import subagent
 from kiro_crew.acp import chat_runtime_sharing
 from kiro_crew.acp import chat_runtime_sharing_fabric as chat_runtime_sharing_fabric
 from kiro_crew.decisions import impl_llm
+from kiro_crew.eventlog import service as eventlog_service
+from kiro_crew.messaging import turn_ceiling
 
 #: The principal reader is wired only with the runtime fabric on (main has none).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
-from kiro_crew.eventlog import service as eventlog_service
-from kiro_crew.messaging import turn_ceiling
 
 
 @pytest.fixture(autouse=True)

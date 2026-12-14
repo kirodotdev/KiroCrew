@@ -130,7 +130,6 @@ def test_a_kas_engine_that_cannot_share_keeps_64(monkeypatch, tmp_path):
     agent budget prices each own-engine start. A ruling, written in
     docs/system-specs/modules/subagent.md ("Memory, not a count cap, bounds
     concurrency": "A KAS gateway whose chats cannot share by structure ... keeps 64")."""
-    from kiro_crew.acp import chat_runtime_sharing as crs
     from kiro_crew.acp import chat_runtime_sharing_fabric as crs_fabric
 
     monkeypatch.setattr(subagent, "_available_memory_gb", lambda: 174.7)
