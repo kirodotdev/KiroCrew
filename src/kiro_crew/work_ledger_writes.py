@@ -247,19 +247,6 @@ def ensure_conductor(
         return record
 
 
-def set_worker_guidance(slot_key: str, settings: dict[str, Any]) -> ConductorRecord:
-    """Replace the header's :attr:`ConductorRecord.worker_guidance` under the lock.
-
-    The dashboard owner's write, never the conductor's: *settings* is the validated
-    ``{"allowed": [...], "default": ...}`` choice. The header must exist.
-    """
-    with _existing_conductor_lock(slot_key):
-        current = _header_under_lock(slot_key, "its worker guidance cannot be set")
-        current.worker_guidance = dict(settings)
-        _write_record(conductor_dir(slot_key) / _CONDUCTOR_FILE, current.to_stored_dict())
-        return current
-
-
 def apply_conductor_action(
     slot_key: str,
     action: str,

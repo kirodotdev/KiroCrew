@@ -1501,6 +1501,8 @@ class SkillsConfig:
             "near-duplicate skills. Used as the lexical fallback when the dedupe "
             "judge is unavailable, and as a safety net after the judge returns a "
             "NEW verdict.",
+            min=0.0,
+            max=1.0,
         ),
     )
     # ── Staged approval + lifecycle (v2) ──

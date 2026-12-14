@@ -4796,14 +4796,11 @@
       "load_failed": "Couldn't load this chat's pinned memory."
     },
     "workerGuidance": {
-      "missing": "No file with this name now.",
       "chip": "Worker guidance · {{n}}",
-      "title": "Worker guidance for this chat only",
+      "title": "Worker guidance files",
       "intro_access": "Files only add notes; they cannot give a worker new tools or access.",
       "load_failed": "Could not load the guidance files.",
-      "save_failed": "Could not save your choice. Try again.",
       "no_files": "No guidance files yet. Add one under {{global}} or the workspace's {{project}}.",
-      "layer_project": "project",
       "layer_global": "global",
       "ignored": "Ignored settings: {{keys}}",
       "error_unreadable": "Check that the file exists, is a real file and not a link, is under 32 KB and is saved as UTF-8.",
@@ -4811,8 +4808,6 @@
       "error_name_mismatch": "Set `name:` to the file name ({{stem}}).",
       "error_bad_name": "Rename the file and its `name:` to lower-case words joined by hyphens.",
       "error_no_description": "Add a `description:` line to the file's front matter.",
-      "default_when_none": "Default for tasks with none picked",
-      "default_none": "None",
       "rules_label": "Conductor rules",
       "rules_global": "Global",
       "rules_project": "This workspace",
@@ -4827,7 +4822,11 @@
       "steering_open": "See steering in this chat",
       "edit_by_hand": "Edit these files by hand at the paths above. A guidance change reaches the next task handed out. A conductor.md change reaches conductor chats started after it.",
       "item_chip_hint": "Worker guidance from {{path}}",
-      "omitted": "{{n}} more files are not listed. The conductor can still use one by its name."
+      "omitted": "{{n}} more files are not listed. The conductor can still use one by its name.",
+      "how_picks": "Each turn, the conductor reads the names and descriptions below. It picks one for each task whose work fits the description, or none when nothing fits.",
+      "board_label": "Each task on the board shows a label with the guidance it ran with.",
+      "layer_workspace": "workspace",
+      "hides_global": "Hides the global file of the same name."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "Deleted built-in skills",
@@ -11394,7 +11393,7 @@
         "chat_runtime_sharing_harness_desc": "When on, new chats on this harness share one background program. When off, each chat runs its own.",
         "kas_subagents_permissions": "A sub-agent runs without approval only what its chat runs without approval. A denyByDefault list still applies when the shell is pre-approved.",
         "conductor_worker_guidance": "Worker guidance for conductor chats",
-        "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} or the workspace's {{project}}. You pick files per chat. Files only add notes, never tools or access.",
+        "conductor_worker_guidance_desc": "A conductor chat follows conductor.md from {{rulesGlobal}} or the workspace's {{rulesProject}}, and can hand a worker notes from {{global}} or the workspace's {{project}}. The conductor picks one per task by its description. Files only add notes, never tools or access.",
         "conductor_worker_guidance_doc": "How conductor.md and the workers/ folder work"
       },
       "kasBundleCard": {

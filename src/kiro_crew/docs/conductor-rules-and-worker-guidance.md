@@ -72,10 +72,20 @@ Add one small test for each new branch. Run only the tests near the change.
 - Any other front matter key is ignored and listed as ignored on the chip.
 - A workspace file replaces a global file with the same name.
 
-The chip lets you tick which files this chat's conductor may hand out, and pick
-one for tasks where the conductor names none. When the conductor dispatches a
-`kirocrew-worker` task with that guidance, the worker gets the file's text
-after its own prompt. Each Board item shows the name of the guidance it got.
+Every usable file in both folders is offered to the conductor at once; there
+is nothing to tick. Each turn, the conductor reads the list of names and
+descriptions. For each `kirocrew-worker` task it picks the one file whose
+description fits the work, and the worker gets that file's text after its own
+prompt. When nothing fits, it picks none, and the worker gets no added text.
+So write each `description` to say plainly which work the file is for.
+
+The worker guidance chip on the conductor Board's Status view lists every file
+with its layer (global or workspace), its name and its description, exactly as
+the conductor reads them. A workspace file that hides a global one of the same
+name says so. A file that cannot be used (no `name:`, a `name:` that is not the
+file name, no `description:`) stays listed with what to fix, and the conductor
+is not offered it. Each Board task shows a label with the name of the guidance
+it ran with, and the file's path on hover; a task with no label ran with none.
 A guidance edit reaches the next task the conductor hands out.
 
 ## See also

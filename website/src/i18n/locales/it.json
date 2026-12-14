@@ -8597,14 +8597,11 @@
       "load_failed": "Impossibile caricare la memoria fissata di questa chat."
     },
     "workerGuidance": {
-      "missing": "Non c’è più un file con questo nome.",
       "chip": "Indicazioni per i worker · {{n}}",
-      "title": "Indicazioni per i worker solo di questa chat",
+      "title": "File di indicazioni per i worker",
       "intro_access": "I file aggiungono solo note; non possono dare a un worker nuovi strumenti o accessi.",
       "load_failed": "Impossibile caricare i file di indicazioni.",
-      "save_failed": "Impossibile salvare la tua scelta. Riprova.",
       "no_files": "Ancora nessun file di indicazioni. Aggiungine uno in {{global}} o {{project}} del workspace.",
-      "layer_project": "progetto",
       "layer_global": "globale",
       "ignored": "Impostazioni ignorate: {{keys}}",
       "error_unreadable": "Controlla che il file esista, sia un file vero e non un link, pesi meno di 32 KB e sia salvato in UTF-8.",
@@ -8612,8 +8609,6 @@
       "error_name_mismatch": "Imposta `name:` sul nome del file ({{stem}}).",
       "error_bad_name": "Rinomina il file e il suo `name:` in parole minuscole unite da trattini.",
       "error_no_description": "Aggiungi al front matter del file una riga `description:`.",
-      "default_when_none": "Predefinita per le attività senza scelta",
-      "default_none": "Nessuna",
       "rules_label": "Regole del conductor",
       "rules_global": "Globale",
       "rules_project": "Questo workspace",
@@ -8628,7 +8623,11 @@
       "steering_open": "Vedi lo steering di questa chat",
       "edit_by_hand": "Modifica questi file a mano nei percorsi qui sopra. Una modifica alle indicazioni vale dalla prossima attività assegnata. Una modifica a conductor.md vale per le chat conductor avviate dopo.",
       "item_chip_hint": "Indicazioni per i worker da {{path}}",
-      "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome."
+      "omitted": "Altri {{n}} file non sono elencati. Il conductor può comunque usarli per nome.",
+      "how_picks": "A ogni turno il conductor legge i nomi e le descrizioni qui sotto. Per ogni attività sceglie il file la cui descrizione si adatta al lavoro, o nessuno se niente si adatta.",
+      "board_label": "Ogni attività sulla bacheca mostra un'etichetta con le indicazioni usate.",
+      "layer_workspace": "workspace",
+      "hides_global": "Nasconde il file globale con lo stesso nome."
     },
     "uninstalledBuiltinSkillsList": {
       "title": "Skill integrate eliminate",
@@ -13674,7 +13673,7 @@
         "kas_subagents_permissions": "Un sub-agente esegue senza approvazione solo ciò che la sua chat esegue senza approvazione. Una lista denyByDefault vale comunque, anche se la shell è pre-approvata.",
         "chat_runtime_sharing_harness_desc": "Attivo: le nuove chat su questo harness condividono un programma in background. Disattivo: ogni chat esegue il proprio.",
         "conductor_worker_guidance": "Indicazioni per i worker nelle chat conductor",
-        "conductor_worker_guidance_desc": "Una chat conductor segue conductor.md in {{rulesGlobal}} o {{rulesProject}} del workspace, e può dare a un worker note da {{global}} o {{project}} del workspace. Scegli i file in ogni chat. I file aggiungono solo note, mai strumenti o accessi.",
+        "conductor_worker_guidance_desc": "Una chat conductor segue conductor.md in {{rulesGlobal}} o {{rulesProject}} del workspace, e può dare a un worker note da {{global}} o {{project}} del workspace. Il conductor ne sceglie uno per attività in base alla descrizione. I file aggiungono solo note, mai strumenti o accessi.",
         "conductor_worker_guidance_doc": "Come funzionano conductor.md e la cartella workers/"
       },
       "kasBundleCard": {
