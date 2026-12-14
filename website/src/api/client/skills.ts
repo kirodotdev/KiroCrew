@@ -98,8 +98,9 @@ export function createSkillsEndpoints({ get, post, put, del, j, jfetch: fetch }:
     revokeSkillTrust: (path?: string, sessionKey?: string) =>
       del('/api/skills/-/trust' + (path ? '?path=' + encodeURIComponent(path) : ''),
           undefined, sessionKey).then(j),
-    /** `hash` is the sha256 of `content`, the edit base `updateSkill` sends. */
-    skill: (name: string): Promise<{ name: string; content: string; hash: string }> =>
+    /** `hash` is the sha256 of `content`, the edit base `updateSkill` sends.
+     *  `content` is LF-folded; `eol` is `'\r\n'` when the file on disk is all CRLF. */
+    skill: (name: string): Promise<{ name: string; content: string; hash: string; eol?: '\r\n' }> =>
       fetch('/api/skills/' + name.split('/').map(encodeURIComponent).join('/')).then(j),
     /** List the file tree under a skill's directory.  The ``/-/`` separator
      *  disambiguates from a nested skill whose last segment is ``tree``. */

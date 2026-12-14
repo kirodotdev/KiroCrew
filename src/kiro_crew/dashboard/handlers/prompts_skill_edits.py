@@ -499,7 +499,8 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
         denied = _deny_foreign_app_skill_slot(request, state, session_key, "skill_detail")
         if denied is not None:
             return denied
-    content = skills.load_skill(name)
+    crlf: list[bool] = []
+    content = skills.load_skill(name, crlf_out=crlf)
     package_row_missed = name.startswith("package/")
     if content is None and name.startswith("package/"):
         pkg_name = name[len("package/") :]  # strip "package/" prefix
@@ -582,13 +583,16 @@ async def _skill_detail_verbs(request: web.Request) -> web.Response:
     if content is None:
         return web.json_response({"error": "not found", "code": "skill_not_found"}, status=404)
     # ``hash`` is the edit base a PUT presents as ``base_hash``.
-    return web.json_response(
-        {
-            "name": name,
-            "content": content,
-            "hash": hashlib.sha256(content.encode("utf-8")).hexdigest(),
-        }
-    )
+    payload: dict[str, str] = {
+        "name": name,
+        "content": content,
+        "hash": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+    }
+    # ``content`` is newline-folded; ``eol`` tells an editor the file on disk is
+    # all CRLF so it can write that ending back instead of silently converting.
+    if crlf == [True]:
+        payload["eol"] = "\r\n"
+    return web.json_response(payload)
 
 
 async def api_skills_create(request: web.Request) -> web.Response:

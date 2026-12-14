@@ -270,6 +270,15 @@ def _normalize_skill_text(text: str) -> str:
     return strip_utf8_bom(text).replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _is_crlf_text(raw: bytes) -> bool:
+    """Whether every line break of *raw* is CRLF (and there is at least one).
+
+    A mixed file is not CRLF: re-expanding its folded text would rewrite the
+    LF lines the author kept, so it stays on the LF a save has always written.
+    """
+    return b"\r\n" in raw and raw.count(b"\n") == raw.count(b"\r\n")
+
+
 def _trusted_project_key(self, project_dir: str | Path | None) -> str:
     """Canonical key of *project_dir* when its skills may load, else ``""``.
 
@@ -554,6 +563,7 @@ def load_skill(
     *,
     max_bytes: int | None = None,
     refusal_reasons: list[str] | None = None,
+    crlf_out: list[bool] | None = None,
 ) -> str | None:
     """Load a single skill's content by name (supports nested paths).
 
@@ -565,6 +575,12 @@ def load_skill(
     *refusal_reasons*, when given, receives why a candidate that was found
     could not be served (``size_cap``, or a reader's refusal); a ``None``
     with nothing appended means no tier holds the name at all.
+
+    The text is always newline-folded (see :func:`_decode_skill_text`).
+    *crlf_out*, when given, receives one bool for a GLOBAL or extra-path skill
+    that was served: whether the file on disk is all CRLF, so an editor can
+    write it back with the ending it was found with. Nothing is appended for a
+    project skill, which the dashboard does not edit.
     """
     if not self._safe_name(name):
         return None
@@ -572,7 +588,7 @@ def load_skill(
     skill_file = self._dir / name / "SKILL.md"
     if skill_file.exists():
         content = self._read_global_skill_text(
-            skill_file, max_bytes, refusal_reasons=refusal_reasons
+            skill_file, max_bytes, refusal_reasons=refusal_reasons, crlf_out=crlf_out
         )
         if content is None:
             return None
@@ -588,7 +604,7 @@ def load_skill(
                     refusal_reasons.append("sensitive_path")
                 continue
             content = self._read_global_skill_text(
-                Path(resolved), max_bytes, refusal_reasons=refusal_reasons
+                Path(resolved), max_bytes, refusal_reasons=refusal_reasons, crlf_out=crlf_out
             )
             if content is None:
                 return None
@@ -659,8 +675,11 @@ def _read_global_skill_text(
     *,
     canonical_root: str | None = None,
     refusal_reasons: list[str] | None = None,
+    crlf_out: list[bool] | None = None,
 ) -> str | None:
     """A global skill body, bounded by *max_bytes* and decode-safe.
+
+    *crlf_out* receives :func:`_is_crlf_text` of the bytes read, on success.
 
     ``max_bytes=None`` reads up to the shared file safety cap with strict
     UTF-8, preserving the global listing path's decode behavior. Every body
@@ -707,7 +726,11 @@ def _read_global_skill_text(
             refusal_reasons.append("reader_refused")
         return None
     text = _decode_skill_text(raw, strict=max_bytes is None)
-    return None if _html_skill_refused(self._parse_frontmatter_text(text), path) else text
+    if _html_skill_refused(self._parse_frontmatter_text(text), path):
+        return None
+    if crlf_out is not None:
+        crlf_out.append(_is_crlf_text(raw))
+    return text
 
 
 #: ``False`` while a body is read for something other than a load: ``skill_search``

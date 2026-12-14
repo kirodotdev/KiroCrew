@@ -1176,6 +1176,16 @@ describe('a CRLF skill file', () => {
     expect(assembleSkillContent(data)).toBe(raw)
   })
 
+  it('re-expands the LF-folded text the API serves when told the file is CRLF', () => {
+    const lf = '---\nname: demo\ndescription: old text\n---\n\n# Demo\n'
+    const data = parseSkillContent(lf, 'demo', '\r\n')
+    expect(data.eol).toBe('\r\n')
+    expect(data.frontmatter).toBe('name: demo\r\ndescription: old text')
+    expect(assembleSkillContent({ ...data, description: 'new text' }))
+      .toBe('---\r\nname: demo\r\ndescription: new text\r\n---\r\n\r\n# Demo')
+    expect(parseSkillContent(lf, 'demo').eol).toBeUndefined()
+  })
+
   it('reads the meta strip without a trailing CR', () => {
     const raw = crlf(['---', 'name: demo', 'description: old text', '---', '', '# Demo'])
     expect(parseFrontmatter(raw).meta.description).toBe('old text')
