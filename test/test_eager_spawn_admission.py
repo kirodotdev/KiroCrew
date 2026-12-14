@@ -13,6 +13,7 @@ import pytest
 from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
     _bindings,
     _cfg,
+    _fresh_eager_spawn_sem,
     _isolate_armed_registry,
     _mock_state,
     _pin_prewarm_allowance,
