@@ -193,7 +193,9 @@ Privacy and in `kirocrew telemetry status`.
 Unlike your own collectors, it exports whenever recording is on, by default or
 by choice: no `"enabled": true` has to be written, and nothing waits for a notice
 to be acknowledged. The data points carry a hash of the install id and nothing
-that names you (see below). Settings -> Privacy shows that it is on, and a start
+that names you (see below). The exception is the sign-in request, which is sent
+with your sign-in token and links this install's usage to your Kiro account
+([The sign-in event](#the-sign-in-event-the-one-request-that-names-you)). Settings -> Privacy shows that it is on, and a start
 prints one line saying so, once per notice version.
 
 It does not stop the Settings switch or `kirocrew telemetry enable` from turning
@@ -218,8 +220,44 @@ SHA-256 of the install id that every request carries as `x-kiro-machineid`
 with no identity is dropped before product analytics). The batch's resource keeps
 only service name and version, Python runtime, `kirocrew.harness` and
 `kirocrew.process.role`: no install id, no pid, no OS type, nothing under `host.*`.
-No sign-in token or other credential is sent. The process-wide `OTEL_EXPORTER_OTLP_*` header,
+No sign-in token or other credential is sent with these batches. The process-wide `OTEL_EXPORTER_OTLP_*` header,
 credential and certificate variables are never applied to it.
+
+##### The sign-in event: the one request that names you
+
+One request is the exception. After a Google or GitHub sign-in from the
+dashboard on the same machine (the loopback sign-in) saves its token, Kiro Crew
+sends ONE request with two data points to the same endpoint. It is sent only
+while this destination is sending (recording on, by the same rules as the table
+above), only while the `otlp_hosts` policy in force at the moment of the send
+permits `telemetry.us-east-1.kiro.dev` (asked per send, so a policy installed
+while Kiro Crew runs stops it at once), only when the sign-in page returned its
+analytics device ID, and at most once per sign-in. Both points go out together
+or neither does.
+
+| What | Value |
+|---|---|
+| Header `Authorization` | `Bearer` and the Kiro access token that sign-in just saved. The endpoint turns it into its own pseudonymized user id, which is what lets either point name your Kiro account. |
+| Header `x-kiro-machineid` | The same install-id hash as every request |
+| `kirocrew.auth.signed_in` | `Feature` = `auth`, `Activity` = `signed_in`, `amplitude_device_id` (the sign-in page's own analytics device ID, unchanged), `ClientType` = `kiro-crew`, `machineId`. Links the sign-in page visit to your Kiro account. |
+| `kirocrew.auth.identified` | `Feature` = `auth`, `Activity` = `identified`, `ClientType` = `kiro-crew`, `machineId`; no `amplitude_device_id`. Product analytics then keys it on this install's `machineId`, the key every other Crew metric from this install is keyed on, so it **links this install's Kiro Crew usage, before and after the sign-in, to your Kiro account**. |
+| Resource | `service.name` and `service.version` only |
+
+After this request, your Kiro Crew product metrics from this install are no
+longer anonymous in product analytics: they are attributed to the Kiro account
+that signed in (on a shared install, the account that signed in last). The
+metrics themselves still carry no token, account or e-mail; the link is made
+on the receiving side from this one signed request.
+
+The sign-in page adds its device ID only when Kiro Crew asks for it
+(`state_ext=amp1` on the sign-in URL) and the page has a device ID to give,
+which a browser without analytics consent does not. The device ID is held in
+memory for this one request; it is not saved with the token and not logged. No
+other destination, including your own collectors and the local metrics files,
+receives either point: neither is recorded by the metrics recorder, and neither
+is in `PRODUCT_METRICS`. A failed or slow send does not delay or fail the
+sign-in. The organization sign-in, Builder ID, IAM Identity Center and the
+device-code sign-in send nothing.
 
 ### Other settings worth knowing
 

@@ -287,7 +287,17 @@ the one destination that exports under the recording default
 needs `outbound_consented`, while this one needs only recording on. No
 acknowledgement gates it: its points carry `ClientType`, the build version and a
 hash of the install id, nothing that names a person (no user id, email or
-account), and every off switch that stops recording stops it. The stored
+account), and every off switch that stops recording stops it. The one exception
+is the sign-in request (`metrics/signin_event.py`): one request after a Google or
+GitHub loopback sign-in, sent to the same endpoint outside the reader with the
+new Kiro access token as a bearer, carrying `kirocrew.auth.signed_in` (with the
+sign-in page's `amplitude_device_id`) and `kirocrew.auth.identified` (without
+it, so the receiving side keys it on `machineId` and links this install's usage
+to the account). It does name the person. It is sent only while this
+destination is kept, a held name is left out, and the `otlp_hosts` policy in
+force at the moment of the send permits the host (`otlp_governance.permits_now`).
+Neither name is in `PRODUCT_METRICS` (no destination exports them) or recorded
+by the recorder (`signin_event.METRICS`). The stored
 `dashboard.privacy_ack_version` and `dashboard.kiro_telemetry_ack_version`, which
 earlier builds wrote, still load but decide nothing here, and `_endpoints_key`
 does not read them. It is not returned in an LTS build or on a CI runner; a

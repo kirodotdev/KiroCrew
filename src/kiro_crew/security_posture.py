@@ -146,6 +146,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # companion's), and calls none itself. The rows are written by the SEL,
         # which is the sink.
         "metrics/provider.py",
+        # The sign-in request's send-time host check hands `_policy_redactor()` to
+        # `otlp_governance.permits_now` for the same OTLP host audit rows, and calls
+        # no redactor itself. The SEL that writes those rows is the sink.
+        "metrics/signin_event.py",
         # Pure derivation: `redact_labels` takes the redactor as an argument and
         # applies it to labels it derived; the module emits nothing. The egress is
         # `dashboard/handlers/crew_workers.py`, the registered sink that passes the
