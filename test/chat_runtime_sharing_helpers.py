@@ -33,8 +33,19 @@ class _PlacementProvider:
 
 
 def make_placement(era: str = "acct-A", provider=None, **overrides):
-    from kiro_crew.providers.chat_share import ChatSharePlacement
+    """Main's placement with the runtime fabric off, the fabric's with it on."""
+    from kiro_crew.edition_locks import runtime_fabric_on
 
+    if runtime_fabric_on():
+        from kiro_crew.providers.chat_share_fabric import ChatSharePlacement
+
+        # Every placement here is one person's unless a test says not.
+        scope = {"principal": "owner-1"}
+    else:
+        from kiro_crew.providers.chat_share import ChatSharePlacement
+
+        # Every placement here is a session of one tree unless a test says not.
+        scope = {"tree_root": "dashboard:chat-1-1790000000"}
     args = dict(
         work_dir="/home/u/.kirocrew/workspace",
         agent="kirocrew",
@@ -49,8 +60,7 @@ def make_placement(era: str = "acct-A", provider=None, **overrides):
         spec_generation="gen-1",
         sandbox_tier="auto",
         forward_ssh=False,
-        # Every placement here is one person's unless a test says not.
-        principal="owner-1",
+        **scope,
     )
     args.update(overrides)
     return ChatSharePlacement(provider or _PlacementProvider(era=era), **args)

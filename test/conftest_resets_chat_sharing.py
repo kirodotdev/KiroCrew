@@ -20,6 +20,6 @@ def _fresh_isolated_people_warning(_floor_monkeypatch):
     switch could not be read, so a test that drives it would otherwise silence it for
     every later test on the same worker. Set only when the module is already imported.
     """
-    module = sys.modules.get("kiro_crew.acp.chat_runtime_sharing")
+    module = sys.modules.get("kiro_crew.acp.chat_runtime_sharing_fabric")
     if module is not None:
         _floor_monkeypatch.setattr(module, "_isolate_warned", False)
