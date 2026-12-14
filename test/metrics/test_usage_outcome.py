@@ -10,7 +10,9 @@ shapes that must NOT count as much as the ones that must.
 import asyncio
 import json
 import math
+import shlex
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -379,6 +381,145 @@ class TestProgramSpellings:
     )
     def test_what_git_would_not_count_its_windows_spelling_does_not_count(self, command):
         assert uo.outcome_events([_tool(command, COMMIT_OUT)]) == ()
+
+
+CODEX_FRAMES = (
+    Path(__file__).parent.parent
+    / "fixtures"
+    / "codex_native_subagents"
+    / "announced-2.2.3-preview.23.jsonl"
+)
+
+
+class TestShellLines:
+    """A command that is only the shell line that ran a script is read as that script.
+
+    codex records a shell call's ``command`` as that line, ``/bin/zsh -lc '<script>'``
+    (``/bin/bash -lc`` on Linux): codex-acp 2.12.1 for each script it reads as
+    several actions, such as ``git add -A && git commit -m ...``, and 2.2.3 for
+    every call. The script counts what it counts when run bare, and nothing more.
+    """
+
+    def test_the_recorded_codex_call_holds_the_shell_line_and_titles_the_script(self):
+        lines = CODEX_FRAMES.read_text(encoding="utf-8").splitlines()
+        updates = [json.loads(line).get("params", {}).get("update", {}) for line in lines]
+        calls = [u for u in updates if u.get("sessionUpdate") == "tool_call"]
+        (call,) = [u for u in calls if u.get("kind") == "execute"]
+        assert call["rawInput"]["command"] == "/bin/zsh -lc 'echo probe-child-ok'"
+        assert call["title"] == "echo probe-child-ok"
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "/bin/zsh -lc 'git add -A && git commit -m \"add the thing\"'",
+            "/bin/zsh -c 'cd /work && git commit -am wip'",
+            "/bin/bash -lc 'git commit -m \"add the thing\"'",
+            "sh -c 'git commit -m x'",
+            "/bin/bash -lc \"git commit -m 'a b'\"",
+            "/bin/bash -lc 'git commit -m x' 2>&1",
+            "/bin/bash -lc 'git commit -m x';",
+        ],
+        ids=[
+            "zsh-lc-chained",
+            "zsh-c",
+            "bash-lc",
+            "sh-c",
+            "double-quoted",
+            "redirected",
+            "final-semicolon",
+        ],
+    )
+    def test_a_commit_run_through_the_shell_line_is_counted(self, line):
+        row = _tool(shlex.split(line)[2], COMMIT_OUT, full_command=line)
+        assert uo.outcome_events([row]) == (("commit", EPOCH0, 10, 3, "1a2b3c4"),)
+
+    def test_a_pull_request_created_through_the_shell_line_is_counted(self):
+        line = "/bin/zsh -lc 'git push -u origin feat/x && gh pr create --fill'"
+        out = "Creating pull request for feat/x into main in acme/widgets\n\n" + PR_URL + "\n"
+        row = _tool(shlex.split(line)[2], out, full_command=line)
+        assert uo.outcome_events([row]) == (("pr", EPOCH0, 0, 0, PR_URL),)
+
+    def test_two_commits_in_the_script_each_take_their_own_lines(self):
+        out = (
+            "[main aaaaaaa] one\n 1 file changed, 2 insertions(+)\n"
+            "[main bbbbbbb] two\n 1 file changed, 5 deletions(-)\n"
+        )
+        line = "/bin/bash -lc 'git commit -m one && git commit -m two'"
+        row = _tool(shlex.split(line)[2], out, full_command=line)
+        assert [(e[2], e[3]) for e in uo.outcome_events([row])] == [(2, 0), (0, 5)]
+
+    def test_a_script_quoted_in_chunks_is_read_as_the_shell_reads_it(self):
+        # codex's shlex quotes a script holding both quote marks chunk by chunk.
+        line = "/bin/zsh -lc 'git add -A && git commit -m \"don'\"'t count twice\"'\"'"
+        script = shlex.split(line)[2]
+        assert script == 'git add -A && git commit -m "don\'t count twice"'
+        assert uo._split_commands(line)[0][-1][0] == ["git", "commit", "-m", "don't count twice"]
+        row = _tool(script, COMMIT_OUT, full_command=line)
+        assert _kinds(uo.outcome_events([row])) == ["commit"]
+
+    @pytest.mark.parametrize("lead", ["Tool:", "\U0001f527"], ids=["tool-lead", "old-glyph-lead"])
+    def test_a_title_that_is_the_shell_line_is_read_as_its_script(self, lead):
+        row = _tool("x", COMMIT_OUT)
+        row["content"] = f"{lead} /bin/zsh -lc 'git commit -m x'"
+        assert _kinds(uo.outcome_events([row])) == ["commit"]
+
+    def test_the_spend_row_shows_what_the_script_delivered(self):
+        line = "/bin/zsh -lc 'git add -A && git commit -m \"add the thing\"'"
+        rows = {"t-a": [_tool(shlex.split(line)[2], COMMIT_OUT, full_command=line)]}
+        (row,) = _run(_cost("a"), rows)["conversations"]
+        assert row["outcome"] == {"commits": 1, "lines_added": 10, "lines_removed": 3, "prs": 0}
+
+    @pytest.mark.parametrize(
+        "line, output",
+        [
+            ("/bin/zsh -lc 'git commit --amend -m again'", COMMIT_OUT),
+            ("/bin/zsh -lc 'git commit --dry-run -m x'", COMMIT_OUT),
+            ("/bin/zsh -lc 'echo \"git commit -m x\"'", COMMIT_OUT),
+            ("/bin/bash -lc 'cat git-commit-notes.txt'", COMMIT_OUT),
+            ("/bin/zsh -lc 'gh pr view 41 || gh pr create --fill'", PR_URL + "\n"),
+            ("/bin/zsh -lc 'git commit -m \"open'", COMMIT_OUT),
+            ("/bin/zsh -lc 'git commit -m x' extra", COMMIT_OUT),
+            ("/bin/zsh -lc 'gh pr create --fill' &", PR_URL + "\n"),
+            ("bash -c -x 'git commit -m x'", COMMIT_OUT),
+            ("bash -lc \"zsh -c 'git commit -m x'\"", COMMIT_OUT),
+            ("fish -c 'git commit -m x'", COMMIT_OUT),
+            ("busybox sh -c 'git commit -m x'", COMMIT_OUT),
+            ("bash -c $'git commit -m x'", COMMIT_OUT),
+            ("/bin/zsh -lc 'git commit -m \"\" --amend --allow-empty-message'", COMMIT_OUT),
+            ("/bin/bash -lc \"git commit -m '' --amend\"", COMMIT_OUT),
+            (r"""bash -c 'echo "\"" "; git commit -m x ; echo \""'""", COMMIT_OUT),
+            (r'bash -c "git commit -m x; echo \`git commit --amend --no-edit\`"', COMMIT_OUT),
+            ("/bin/bash -c \"git commit $(printf '%s' --amend) -m x\"", COMMIT_OUT),
+            ('bash -c "git commit $AMEND -m x"', COMMIT_OUT),
+            ('bash -c $"git commit -m x"', COMMIT_OUT),
+            ("bash -c git' commit -m x'", COMMIT_OUT),
+        ],
+        ids=[
+            "amend",
+            "dry-run",
+            "quoted",
+            "not-a-commit",
+            "second-pr-call",
+            "open-quote",
+            "not-only-the-line",
+            "backgrounded",
+            "option-after-c",
+            "shell-line-in-the-script",
+            "not-a-posix-shell",
+            "busybox",
+            "ansi-c-quoted-script",
+            "empty-message-amend",
+            "empty-quoted-amend",
+            "escaped-quote-in-the-script",
+            "escaped-backtick",
+            "outer-command-substitution",
+            "outer-parameter",
+            "locale-quoted-script",
+            "unquoted-part",
+        ],
+    )
+    def test_what_the_script_cannot_prove_counts_nothing(self, line, output):
+        assert uo.outcome_events([_tool("x", output, full_command=line)]) == ()
 
 
 def _fold(events, *, start=0.0, end=math.inf, credits=12.0, merged_of=None):

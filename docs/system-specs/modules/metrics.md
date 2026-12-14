@@ -1961,7 +1961,11 @@ file's mtime and reread at most once a minute while the file keeps changing) and
 `prs`, and for the owner `merged`, `unchecked` and `per_merged`. `outcome_scan` on the cost
 block says how many rows were read; a window that delivered nothing returns the block
 unchanged. A row's command is the `command` argument in its `meta.input`, or its title when
-there is none, since a long title can arrive cut short. A commit counts when a shell tool
+there is none, since a long title can arrive cut short; a command that is only the shell
+line that ran a script (`<shell> -c|-lc <script>` for `sh`, `bash` or `zsh`, as codex
+records `/bin/zsh -lc '...'`) is read as that script when the script is quoted so that
+the shell passes it on as written (single quotes, or double quotes holding no `$`,
+backtick or backslash). A commit counts when a shell tool
 row ran `git commit` and its `meta.output` holds git's `[branch sha]` summary line (the line
 after it gives the changed lines). A `git commit -q` prints no summary line, so a quiet
 commit is not counted: nothing else in the row says which commit, if any, that call made.
