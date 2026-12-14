@@ -308,7 +308,7 @@ export const LOCATIONS = {
     kind: 'button',
     label: { from: 'attr', attr: 'aria-label' },
     terms: {
-      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model', 'reasoning effort in a bot chat on its profile card', 'change the bot crewmate\'s own effort', 'context window in a bot chat on its profile card'],
+      en: ['crewmate settings', 'my crewmate\'s model', 'change the crewmate\'s model', 'lock the dashboard layout', 'Bot settings', 'my Bot\'s model', 'change the Bot\'s model', 'reasoning effort in a bot chat on its profile card', 'change the bot crewmate\'s own effort', 'context window in a bot chat on its profile card', 'workers at once', 'workers can conduct'],
       'zh-CN': ['队友设置', '队友的模型', '锁定仪表板布局'],
       ja: ['クルーメイトの設定'],
       ko: ['크루메이트 설정'],

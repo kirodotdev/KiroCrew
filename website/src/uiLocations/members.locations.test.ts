@@ -103,6 +103,8 @@ describe('the Mates area in the index', () => {
     }
     expect(byId.get('members.new')!.terms!['zh-CN']).toContain('创建代理')
     expect(byId.get('members.add-menu')!.terms!.en).toContain('advanced crewmate setup')
+    expect(byId.get('members.settings')!.terms!.en).toContain('workers at once')
+    expect(byId.get('members.settings')!.terms!.en).toContain('workers can conduct')
   })
 
   it("marks agents.delete on the Danger zone's unarmed delete only, never the armed confirm", () => {
