@@ -40,10 +40,7 @@ export const DOCK_CLEARANCE_PX = 16
  * first one binds, so the card leaves the conversation in view; in a short
  * pane the second does. Where no dock root sets the variables, the second
  * falls back to the small viewport height and a composer of 7rem.
- * `DOCK_CARD_CAP_H` is the same length as a height, for an element that
- * measures the cap (the override card's mirror does: it gives way first, and
- * a mirror with no room for its title line and one row of details is not
- * drawn). Both stay literals so Tailwind reads them from source.
+ * It stays a literal so Tailwind reads it from source.
  *
  * shortcut: the card never goes under 6rem, the room its buttons and one line
  * need. When the rest of the dock alone leaves less than that, the dock is
@@ -53,7 +50,6 @@ export const CHAT_PANE_HEIGHT_VAR = '--chat-pane-h'
 export const CHAT_DOCK_REST_VAR = '--chat-dock-rest'
 export const DOCK_CARD_ATTR = 'data-dock-card'
 export const DOCK_CARD_MAX_H = 'max-h-[max(6rem,min(50svh,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem)))]'
-export const DOCK_CARD_CAP_H = 'h-[max(6rem,min(50svh,calc(var(--chat-pane-h,100svh)_-_var(--chat-dock-rest,7rem)_-_4rem)))]'
 
 /**
  * The dock's measured height and scrollbar gutter, plus the composer box ref
