@@ -134,13 +134,24 @@ REFUSAL_REASONS: tuple[str, ...] = (
 #: ``8-10`` holds the default per-process cap
 #: (``agent.chat_runtime_sharing_max_sessions``, 10), so a full process reads apart
 #: from a half-full one; ``11+`` is only reachable with a raised cap.
-TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11-32", "33-64", "65+")
-
-#: Main's buckets, which a gateway with the runtime fabric off reports.
-MAIN_TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11+")
+TENANT_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3", "4-7", "8-10", "11+")
 
 #: ``(upper edge INCLUSIVE, name)`` for every tenant bucket above ``3``.
 _MAIN_TENANT_RANGES: tuple[tuple[int, str], ...] = ((7, "4-7"), (10, "8-10"))
+
+#: The buckets a gateway with the runtime fabric on reports: its caps reach 64 and more.
+FABRIC_TENANT_BUCKETS: tuple[str, ...] = (
+    "0",
+    "1",
+    "2",
+    "3",
+    "4-7",
+    "8-10",
+    "11-32",
+    "33-64",
+    "65+",
+)
+
 _TENANT_RANGES: tuple[tuple[int, str], ...] = (
     (7, "4-7"),
     (10, "8-10"),
@@ -204,7 +215,7 @@ def _number(value: Any) -> float | None:
 
 def tenants_bucket(count: Any) -> str:
     """A chat lease count as a member of :data:`TENANT_BUCKETS` (with the runtime fabric
-    off, :data:`MAIN_TENANT_BUCKETS`), else ``other``."""
+    on, :data:`FABRIC_TENANT_BUCKETS`), else ``other``."""
     n = _number(count)
     if n is None or n < 0:
         return OTHER
