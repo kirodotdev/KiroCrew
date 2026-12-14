@@ -750,38 +750,25 @@ class SessionTreeProjection:
     def _evict_spawned_to_cap_locked(self) -> None:
         """Bring the spawns back within :data:`TREE_UNIT_CAP`. Caller holds the lock.
 
-        A spawn whose child has a record of its own naming a parent goes first, oldest
-        first by ``(at, slot, sid)``: the fold and ``created()`` answer for that child
-        without it (:class:`~kiro_crew.crew_log.store_retention.SpawnWindow`). Any other
-        evicted spawn may be a child's only edge, so both flags are set; either way the
-        creator's unit is marked suspect and its mark dropped, so the next boot reads it
-        in full.
+        Oldest-first by ``(at, slot, sid)``, the shape the decisions use. An evicted
+        spawn may be a child's only edge, so both flags are set and the creator's unit
+        is marked suspect, and its mark is dropped so the next boot reads it in full.
         """
         surplus = len(self._spawned) - TREE_UNIT_CAP
         if surplus <= 0:
             return
-        from kiro_crew.edition_locks import runtime_fabric_on
+        if _stp_seed._fabric_on():  # spare spawns go first (``store_retention.SpawnWindow``)
+            from kiro_crew.crew_log.spawn_eviction_fabric import evict_spawned
 
-        # With the runtime fabric off, main's rule: oldest first whoever the child is,
-        # and the reading is incomplete.
-        fabric = runtime_fabric_on()
-        parented = {rec.slot for rec in self._records.values() if rec.slot and rec.parent_slot}
-        parented = parented if fabric else set()
-        doomed = sorted(
-            self._spawned.values(), key=lambda e: (e.slot not in parented, e.at, e.slot, e.sid)
-        )
+            return evict_spawned(self, surplus)
+        doomed = sorted(self._spawned.values(), key=lambda e: (e.at, e.slot, e.sid))
         for spawn in doomed[:surplus]:
             self._spawned.pop((spawn.slot, spawn.sid), None)
             self._marks.pop(spawn.sid, None)
             if spawn.sid in self._records:
                 self._suspect_sids.add(spawn.sid)
-            if not fabric:
-                self._incomplete = self._over_cap = True
-            elif spawn.slot not in parented:
-                self._spawns_cut = True
-                self._over_cap = True
-            else:
-                self._spare_evicted = True
+        self._incomplete = True
+        self._over_cap = True
         self._prune_faults_locked()
 
     def _replace_unit_spawned_locked(self, sid: str, found: "list[EdgeRecord]") -> bool:
@@ -1062,10 +1049,15 @@ class SessionTreeProjection:
             # Segments were removed under this unit, so the next boot reads it whole.
             # Only a load-bearing cut makes the projection incomplete.
             self._marks.pop(sid, None)
-            self._spare_evicted = self._spare_evicted or hit_cap
+            fabric = _stp_seed._fabric_on()
+            if fabric:
+                self._spare_evicted = self._spare_evicted or hit_cap
             if cut:
                 # The held spawns are installed, and the unit is reported as cut.
-                self._spawns_cut = True
+                if fabric:
+                    self._spawns_cut = True
+                else:
+                    self._incomplete = True
                 self._over_cap = True
                 if sid in self._records:
                     self._suspect_sids.add(sid)
@@ -1282,7 +1274,7 @@ def creator_of(slot: str) -> str:
         proj = projection()
         if not proj.seeded_for_current_store:
             return ""
-        held = proj.created(copy=False).get(slot)
+        held = (proj.created(copy=False) if _stp_seed._fabric_on() else proj.created()).get(slot)
     except Exception:  # pragma: no cover -- defensive; a read must not fail a wake
         log_exception_text(logger, logging.DEBUG, "session tree creator could not be read")
         return ""
@@ -1327,7 +1319,7 @@ def created_children(creator: str) -> "tuple[str, ...]":
         proj = projection()
         if not proj.seeded_for_current_store:
             return ()
-        created = proj.created(copy=False)
+        created = proj.created(copy=False) if _stp_seed._fabric_on() else proj.created()
     except Exception:  # pragma: no cover -- defensive; a read must not fail a fold read
         log_exception_text(logger, logging.DEBUG, "session tree children could not be read")
         return ()
