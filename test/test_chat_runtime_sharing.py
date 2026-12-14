@@ -34,7 +34,8 @@ from kiro_crew.acp_backends import (
     ACP_BACKENDS_CHAT_RUNTIME_SHARING,
     ACP_BACKENDS_SESSION_SHARING,
 )
-from kiro_crew.runtime_ownership import RuntimeOwnership, authorize_runtime_kill
+from kiro_crew.runtime_ownership import authorize_runtime_kill
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 #: The head's sharing rules are the runtime fabric's; main's preview answer is
 #: pinned by main's own copy of these tests (Guard 3).
@@ -776,7 +777,7 @@ class TestChatRuntimeKey:
         """
         ro._reset_for_tests()
         try:
-            table = ro.RUNTIME_OWNERSHIP
+            table = ro.table()
             spawn = spawner(*[FakeRuntime(pid=9400 + n) for n in range(4)])
             for n in range(4):
                 session = f"dashboard:chat-{n}-1790000000"
@@ -1108,7 +1109,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9300)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             stale = a_key(spec_generation="gen-1")
             acq = asyncio.run(live.acquire(stale, "dashboard:chat-1-1", spawner(rt), cap=10))
             assert live.leases_on_runtime(rt) == 1
@@ -1142,7 +1143,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9310)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             stale = a_key(spawn_identity="acct-A")
             acq = asyncio.run(live.acquire(stale, "dashboard:chat-1-1", spawner(rt), cap=10))
             assert live.leases_on_runtime(rt) == 1
@@ -1178,7 +1179,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9320)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             stale = a_key(forward_ssh_auth_sock=True)
             acq = asyncio.run(live.acquire(stale, "dashboard:chat-1-1", spawner(rt), cap=10))
             assert live.leases_on_runtime(rt) == 1
@@ -1207,7 +1208,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
         """
         ro._reset_for_tests()
         try:
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             fresh_rt, stale_rt = KillableRuntime(pid=9302), KillableRuntime(pid=9303)
             asyncio.run(
                 live.acquire(
@@ -1242,7 +1243,7 @@ class TestThePlacementIsConfirmedAgainstTheSpecAfterwards:
 
             import kiro_crew.providers.chat_share as share_mod
 
-            fresh = share_mod.RUNTIME_OWNERSHIP = RuntimeOwnership()
+            fresh = share_mod.RUNTIME_OWNERSHIP = FabricRuntimeOwnership()
             on_table = patch("kiro_crew.runtime_ownership.table", return_value=fresh)
             on_table.start()
             try:
@@ -1562,7 +1563,7 @@ class TestAJoinerPassesForkGovernance:
             ro._reset_for_tests()
             try:
                 rt = KillableRuntime(pid=9500)
-                live = ro.RUNTIME_OWNERSHIP
+                live = ro.table()
                 # A founder holds the runtime alive; the joiner lands on it.
                 founder = asyncio.run(
                     live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10)
@@ -1787,7 +1788,7 @@ class TestTwoSessionsShareOneProcess:
     """
 
     def test_a_second_eligible_session_lands_on_the_first_process(self):
-        reg = RuntimeOwnership()
+        reg = FabricRuntimeOwnership()
         rt = FakeRuntime(pid=9001)
         spawn = spawner(rt)
 
@@ -1801,7 +1802,7 @@ class TestTwoSessionsShareOneProcess:
         assert len(spawn.calls) == 1, "one process served both sessions"
 
     def test_closing_one_session_leaves_the_other_running(self):
-        reg = RuntimeOwnership()
+        reg = FabricRuntimeOwnership()
         rt = FakeRuntime(pid=9002)
         spawn = spawner(rt)
         first = asyncio.run(reg.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=2))
@@ -1818,7 +1819,7 @@ class TestTwoSessionsShareOneProcess:
         assert reg.leases_on_runtime(rt) == 0
 
     def test_the_cap_is_a_ceiling_the_third_session_spawns_past(self):
-        reg = RuntimeOwnership()
+        reg = FabricRuntimeOwnership()
         first_rt, second_rt = FakeRuntime(pid=9003), FakeRuntime(pid=9004)
         spawn = spawner(first_rt, second_rt)
 
@@ -1832,7 +1833,7 @@ class TestTwoSessionsShareOneProcess:
         assert len(spawn.calls) == 2
 
     def test_a_session_with_a_different_key_does_not_join(self):
-        reg = RuntimeOwnership()
+        reg = FabricRuntimeOwnership()
         mine, theirs = FakeRuntime(pid=9005), FakeRuntime(pid=9006)
         spawn = spawner(mine, theirs)
 
@@ -1851,7 +1852,7 @@ class TestTwoSessionsShareOneProcess:
         that is deliberate: with two sessions on one process, a kill that skipped
         the release would end the other session mid-turn.
         """
-        reg = RuntimeOwnership()
+        reg = FabricRuntimeOwnership()
         rt = FakeRuntime(pid=9007)
         spawn = spawner(rt)
         first = asyncio.run(reg.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=2))
@@ -1861,7 +1862,7 @@ class TestTwoSessionsShareOneProcess:
         # there rather than in a private registry.
         ro._reset_for_tests()
         try:
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             held_a = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=2))
             asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=2))
 
@@ -1881,7 +1882,7 @@ class TestTwoSessionsShareOneProcess:
         ro._reset_for_tests()
         try:
             rt = FakeRuntime(pid=9008)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             a = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=2))
             b = asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=2))
 
@@ -1898,7 +1899,7 @@ class TestTwoSessionsShareOneProcess:
         every acquisition founds its own process and every release is a last
         release.
         """
-        reg = RuntimeOwnership()
+        reg = FabricRuntimeOwnership()
         runtimes = [FakeRuntime(pid=9100 + i) for i in range(3)]
         spawn = spawner(*runtimes)
 

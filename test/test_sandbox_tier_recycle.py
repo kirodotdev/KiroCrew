@@ -1067,10 +1067,13 @@ async def test_a_recycled_shared_chat_founds_its_own_process_under_a_floor():
     from chat_runtime_sharing_helpers import confirming, make_placement
 
     import kiro_crew.providers.chat_share as share_mod
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.runtime_ownership import RuntimeOwnership
+    from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
     from kiro_crew.sandbox import effective_sandbox_mode
 
-    table = RuntimeOwnership()
+    # The fabric's placement (switch on) leases on the fabric's table class.
+    table = FabricRuntimeOwnership() if runtime_fabric_on() else RuntimeOwnership()
     spawned: list[SimpleNamespace] = []
     cfg = KiroCrewConfig()
     cfg.agent.sandbox = "auto"

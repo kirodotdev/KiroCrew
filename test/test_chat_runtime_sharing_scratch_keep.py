@@ -24,8 +24,10 @@ from test_chat_runtime_sharing_cleanup import _PlacedRuntime
 
 import kiro_crew.providers.chat_share as share_mod
 from kiro_crew import agent_scratch as sc
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.providers import chat_share_fabric
 from kiro_crew.runtime_ownership import RuntimeOwnership
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 _OK = ("gen-1", "acct-A", "auto", False, True)
 
@@ -33,7 +35,8 @@ _OK = ("gen-1", "acct-A", "auto", False, True)
 @pytest.fixture
 def fresh_table(monkeypatch):
     """A real lease table, and no spec-decided admission (the fake agents grant none)."""
-    table = RuntimeOwnership()
+    # The fabric's placement (switch on) leases on the fabric's table class.
+    table = FabricRuntimeOwnership() if runtime_fabric_on() else RuntimeOwnership()
     monkeypatch.setattr(share_mod, "RUNTIME_OWNERSHIP", table)
     monkeypatch.setattr("kiro_crew.runtime_ownership.table", lambda: table)
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)

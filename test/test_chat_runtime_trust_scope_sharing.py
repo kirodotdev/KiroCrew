@@ -37,7 +37,7 @@ from kiro_crew.acp_backends import (
 )
 from kiro_crew.providers import chat_share, chat_share_fabric
 from kiro_crew.providers.chat_share_fabric import resolve_chat_share
-from kiro_crew.runtime_ownership import RuntimeOwnership
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -100,7 +100,7 @@ def _place_all(
 
     async def scenario():
         # One table for main's inherited methods and the fabric's own.
-        fresh = chat_share.RUNTIME_OWNERSHIP = RuntimeOwnership()
+        fresh = chat_share.RUNTIME_OWNERSHIP = FabricRuntimeOwnership()
         on_table = patch("kiro_crew.runtime_ownership.table", return_value=fresh)
         on_table.start()
         try:
@@ -460,7 +460,7 @@ def test_a_placement_that_gave_up_takes_a_process_nothing_else_matches():
     )
 
     async def scenario():
-        fresh = chat_share.RUNTIME_OWNERSHIP = RuntimeOwnership()
+        fresh = chat_share.RUNTIME_OWNERSHIP = FabricRuntimeOwnership()
         on_table = patch("kiro_crew.runtime_ownership.table", return_value=fresh)
         on_table.start()
         try:

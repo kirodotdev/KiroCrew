@@ -30,7 +30,8 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
 )
-from kiro_crew.runtime_ownership import RuntimeOwnership, authorize_runtime_kill
+from kiro_crew.runtime_ownership import authorize_runtime_kill
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 #: The head's sharing rules are the runtime fabric's; main's preview answer is
@@ -59,7 +60,7 @@ class TestAFailedStartReleasesBeforeItKills:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9400)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             acq = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10))
 
             assert (
@@ -135,14 +136,14 @@ class TestResetLeavesACoTenantsProcessAlone:
         try:
             rt = FakeRuntime(pid=48271)
             acq = asyncio.run(
-                ro.RUNTIME_OWNERSHIP.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=25)
+                ro.table().acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=25)
             )
             assert _pid_is_still_held(48271) is True
             assert _pid_is_still_held(48272) is False
 
             # Once the last lease goes the pid stops being held, so a process
             # that really did outlive its only session is still reapable.
-            asyncio.run(ro.RUNTIME_OWNERSHIP.release(acq.lease))
+            asyncio.run(ro.table().release(acq.lease))
             assert _pid_is_still_held(48271) is False
         finally:
             ro._reset_for_tests()
@@ -155,7 +156,7 @@ class TestResetLeavesACoTenantsProcessAlone:
         try:
             rt = FakeRuntime(pid=48273)
             asyncio.run(
-                ro.RUNTIME_OWNERSHIP.acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=25)
+                ro.table().acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=25)
             )
             rt.die()
             assert (
@@ -384,7 +385,7 @@ class TestFailedAllocationCleanupNeverKillsACoTenantsProcess:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9400)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             # Two sessions share one process; the first one's start then fails.
             failing = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10))
             other = asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=10))
@@ -409,7 +410,7 @@ class TestFailedAllocationCleanupNeverKillsACoTenantsProcess:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9401)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             only = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10))
 
             provider, handle = shared_provider(rt, "dashboard:chat-1-1", only.lease)
@@ -546,7 +547,7 @@ class TestASharedCodexProcessClosesOnADeparture:
         try:
             old, new = KillableRuntime(pid=9600), KillableRuntime(pid=9601)
             old.chat_closes_on_departure = True
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             spawn = spawner(old, new)
             first = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=10))
             second = asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=10))
@@ -565,7 +566,7 @@ class TestASharedCodexProcessClosesOnADeparture:
         ro._reset_for_tests()
         try:
             old, new = KillableRuntime(pid=9700), KillableRuntime(pid=9701)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             spawn = spawner(old, new)
             first = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=10))
             asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=10))
@@ -602,7 +603,7 @@ class TestAnOversizedSharedProcessDrains:
         ro._reset_for_tests()
         try:
             old, new = KillableRuntime(pid=9500), KillableRuntime(pid=9501)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             spawn = spawner(old, new)
             first = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=10))
             asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=10))
@@ -622,8 +623,8 @@ class TestAnOversizedSharedProcessDrains:
         cleanup = SimpleNamespace(state=SimpleNamespace(rss_max_mb=100))
         closed: list[int] = []
         leases = {1: 1, 2: 3}
-        monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "leases_on_pid", lambda pid: leases[pid])
-        monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "close_to_joins", closed.append)
+        monkeypatch.setattr(ro.table(), "leases_on_pid", lambda pid: leases[pid])
+        monkeypatch.setattr(ro.table(), "close_to_joins", closed.append)
 
         assert spare.rss_limit_for(cleanup, 2, 250) == 300  # shared, under: open
         assert spare.rss_limit_for(cleanup, 1, 150) == 100  # unshared, over: no drain
@@ -638,8 +639,8 @@ class TestAnOversizedSharedProcessDrains:
 
         import kiro_crew.session_cleanup_leftovers as leftovers_mod
 
-        monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "leases_on_pid", {1: 1, 2: 2}.get)
-        monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "close_to_joins", lambda pid: None)
+        monkeypatch.setattr(ro.table(), "leases_on_pid", {1: 1, 2: 2}.get)
+        monkeypatch.setattr(ro.table(), "close_to_joins", lambda pid: None)
         monkeypatch.setattr(leftovers_mod, "end_mid_turn_enabled", lambda cfg: False)
         monkeypatch.setattr(leftovers_mod, "can_end_leftovers", lambda: False)
         looked_at: list[int] = []
@@ -695,7 +696,7 @@ def fresh_table_fixture(monkeypatch):
     import kiro_crew.providers.chat_share as share_mod
     from kiro_crew.providers import chat_share_fabric as share_fabric
 
-    table = RuntimeOwnership()
+    table = FabricRuntimeOwnership()
     monkeypatch.setattr(share_mod, "RUNTIME_OWNERSHIP", table)
     # With the fabric on the placement takes its leases on ``runtime_ownership.table()``.
     monkeypatch.setattr("kiro_crew.runtime_ownership.table", lambda: table)
