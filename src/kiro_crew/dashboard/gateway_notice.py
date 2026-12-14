@@ -252,7 +252,7 @@ GATEWAY_TOOL_STALLED_RECOVERING_TEXT = "⟳ Tool appeared stalled — recovering
 GATEWAY_TOOL_STALLED_GIVE_UP_TEXT = "⟳ Tool appeared stalled — please retry."
 GATEWAY_SESSION_STUCK_TEXT = "Session stuck — please start a new chat."
 GATEWAY_COMPACTION_FAILED_TURN_ENDED_TEXT = (
-    "Compaction failed, so this turn was ended. Send a message to continue."
+    "Send a message to continue. Compaction failed and ended this turn."
 )
 GATEWAY_SHARED_RUNTIME_RESTARTING_TEXT = (
     "The agent process this chat shares kept restarting — please retry."

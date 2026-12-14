@@ -474,7 +474,7 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
     )
     expect(resolveGatewayNotice(legacy('error', '⟳ Compaction failed — retrying…'), [], 0)?.text).toBe(GN.compaction_retrying)
     expect(
-      resolveGatewayNotice(legacy('error', 'Compaction failed, so this turn was ended. Send a message to continue.'), [], 0)?.text,
+      resolveGatewayNotice(legacy('error', 'Send a message to continue. Compaction failed and ended this turn.'), [], 0)?.text,
     ).toBe(GN.compaction_failed_turn_ended)
     expect(
       resolveGatewayNotice(legacy('notice', '⟳ The last tool call was refused for lack of gateway capacity — retrying it in 9s (attempt 3).'), [], 0)?.text,

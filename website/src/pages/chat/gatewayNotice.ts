@@ -512,7 +512,7 @@ const LEGACY: readonly Legacy[] = [
   },
   { re: /^⟳ Compaction failed — retrying…$/u, token: 'compaction_retrying' },
   {
-    re: /^Compaction failed, so this turn was ended\. Send a message to continue\.$/u,
+    re: /^Send a message to continue\. Compaction failed and ended this turn\.$/u,
     token: 'compaction_failed_turn_ended',
   },
   { re: /^⟳ Session reset — processing next message with conversation history$/u, token: 'session_reset_continuing' },

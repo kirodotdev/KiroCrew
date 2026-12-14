@@ -11360,6 +11360,7 @@
         "code_channel_worktree_not_ready": "Bu kod kanalının çalışma ağacı hazır değil; bu yüzden mesaj çalıştırılmadı. Birazdan yeniden gönderin.",
         "compaction_continuing": "Bağlam tur ortasında sıkıştırıldı ve yanıt orada durdu — otomatik olarak devam ediliyor.",
         "compaction_retrying": "Sıkıştırma başarısız oldu — yeniden deneniyor…",
+        "compaction_failed_turn_ended": "Devam etmek için bir mesaj gönder. Sıkıştırma başarısız oldu ve bu turu bitirdi.",
         "connection_lost_give_up": "Bağlantı kesildi{{detail}} — lütfen yeniden deneyin.",
         "connection_lost_retrying": "Bağlantı kesildi{{detail}} — yeniden deneniyor…",
         "conversation_rejected_restarting": "Model hizmeti bu konuşmayı reddetmeye devam ediyor — model oturumu yeniden başlatılıyor ve yeniden deneniyor (bu sohbetin mesajları korunur; model çalışma bağlamını onlardan yeniden oluşturur)…",
