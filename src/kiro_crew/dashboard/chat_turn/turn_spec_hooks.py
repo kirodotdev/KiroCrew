@@ -100,7 +100,10 @@ if TYPE_CHECKING:
         redact_exfiltration_urls,
     )
     from kiro_crew.dashboard.chat_turn.builtin_tools_notice import _notice_unapplied_builtin_tools
-    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
+        _credential_tool_hint_for,
+        _redact_display_text,
+    )
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
     from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
     from kiro_crew.dashboard.chat_turn.recipient import (
@@ -115,7 +118,6 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.tool_approval import (
         _SPEC_HOOKS_UNREADABLE_BLOCK,
-        _credential_tool_hint_for,
         _owed_refusal_reasons,
         _project_hook_files_unreadable_block,
         _spec_confirm_hooks_notice,

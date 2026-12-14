@@ -11462,7 +11462,8 @@
         "turn_timeout_hint_session": "Bu oturumun kendi sınırı var. Burada daha uzun turlara izin vermek için bu karttaki Tur süre sınırını değiştir bölümünden veya oturum menüsündeki Tur süre sınırı bölümünden daha uzun bir sınır seçin.",
         "turn_timeout_native_pending": "Bu tur {{limit}} sınıra ulaştı. Yerel ajan durdurma isteğini onaylamadı, bu nedenle önceki aracı hâlâ tamamlanıyor olabilir. Bu oturumu boşta duruma geçene kadar sürdürmeyin. Diske yazılmış olan işler yerinde duruyor — hiçbir şey geri alınmadı.{{hint}}",
         "windows_spawn_blocked": "Windows ajan programını ({{binary}}) başlatmadı. Büyük olasılıkla bu bilgisayardaki AppLocker, bir EDR ürünü veya grup ilkesi onu engelledi. BT yöneticinizden bu dosyaya izin vermesini isteyin, ardından yeni bir sohbet başlatın.",
-        "work_in_progress_ended": "Bu tur, model işin hâlâ sürdüğünü söyledikten sonra sona erdi. Bir Stop kancası açıkça sınırlı bir devam istemediği sürece, tamamlanan bu turdan başka ana ajan adımı çalıştırılmaz. Varsa ayrı olarak gösterilen alt ajanlar veya izleyici döngüleri kendi başlarına devam eder; aksi takdirde sürdürmek için bir mesaj gönderin."
+        "work_in_progress_ended": "Bu tur, model işin hâlâ sürdüğünü söyledikten sonra sona erdi. Bir Stop kancası açıkça sınırlı bir devam istemediği sürece, tamamlanan bu turdan başka ana ajan adımı çalıştırılmaz. Varsa ayrı olarak gösterilen alt ajanlar veya izleyici döngüleri kendi başlarına devam eder; aksi takdirde sürdürmek için bir mesaj gönderin.",
+        "workflow_no_reply": "Kiro Agent bu sohbette iş akışına yanıt vermedi."
       },
       "initialPrompt": {
         "copied": "Kopyalandı",

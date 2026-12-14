@@ -10980,6 +10980,7 @@
         "member_rebind_kept_agent": "{{bot}} est désormais configuré sur {{agent}}, mais ce chat continue d'exécuter {{recorded}}, l'agent avec lequel il a commencé. Démarre un nouveau chat avec {{bot}} pour utiliser {{agent}}.",
         "member_harness_elsewhere": "{{bot}} tourne sur {{bot_harness}} dans son propre chat, et ce chat reste sur {{chat_harness}}. Ouvre le chat propre à {{bot}} pour utiliser {{bot_harness}}.",
         "agent_no_tools": "{{agent}} ne liste aucun outil : dans ce chat, il ne peut donc ni exécuter de commandes, ni travailler sur des fichiers, ni utiliser de serveurs MCP.",
+        "workflow_no_reply": "Kiro Agent n’a pas répondu au workflow dans ce chat.",
         "agent_no_tools_open": "Choisir ses outils",
         "mcp_client_credentials_secret_needed_single": "{{names}} n'est pas connecté. Son client OAuth a besoin d'un secret client, et {{productName}} n'en a aucun à envoyer. Ajoute-le sur la ligne du serveur dans Serveurs MCP, puis démarre un nouveau chat.",
         "mcp_client_secret_needed_single": "{{names}} n'est pas connecté : le serveur d'autorisation a refusé son client OAuth. S'il s'agit d'un client confidentiel, ajoute son secret client sur la ligne du serveur dans Serveurs MCP, puis démarre un nouveau chat. Sinon, vérifie que le client est autorisé à utiliser ce flux de connexion.",

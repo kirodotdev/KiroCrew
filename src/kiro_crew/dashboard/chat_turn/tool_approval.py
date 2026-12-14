@@ -22,13 +22,6 @@ from kiro_crew.dashboard.deny_override import (
     slot_deny_waivers,
 )
 from kiro_crew.dashboard.grant_answers import note_grant_approved_call, override_answered_by
-from kiro_crew.dashboard.state import DENY_CAUSE_POLICY
-from kiro_crew.deny_guidance import (
-    DENY_CLASS_AWS_CREDENTIAL,
-    DENY_CLASS_SSO_CREDENTIAL,
-    classify_deny,
-    resolve_credential_tool_hint,
-)
 from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
 from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import (
@@ -209,28 +202,6 @@ def _spec_withheld_hooks_notice(agent: str, *, user_hooks_run: bool) -> str:
     if user_hooks_run:
         return f"{lead} The hooks in your user-level spec for agent {agent} still run."
     return f"{lead} To run a hook you trust, add it to your user-level spec for agent {agent}."
-
-
-#: Deny classes a credential-vending MCP server can actually resolve. Only these
-#: justify the capability-manager lookup: the hint is appended for them alone, so
-#: probing on any other refusal would spend a subprocess to produce a string
-#: nothing reads.
-_CREDENTIAL_HINT_CLASSES = frozenset({DENY_CLASS_AWS_CREDENTIAL, DENY_CLASS_SSO_CREDENTIAL})
-
-
-async def _credential_tool_hint_for(reason: str, cause: str, subject: str = "") -> str:
-    """The host's credential-vendor hint, when *reason* is a refusal it can answer.
-
-    Gated on the class rather than resolved unconditionally because the lookup
-    shells out to the edition's package manager. A refusal is already a bad moment
-    to add latency to, and for every non-credential class the result would be
-    discarded by :func:`build_refusal_steer_notice` anyway.
-    """
-    if cause != DENY_CAUSE_POLICY:
-        return ""
-    if classify_deny(reason, subject) not in _CREDENTIAL_HINT_CLASSES:
-        return ""
-    return await resolve_credential_tool_hint()
 
 
 def _slot_is_trusted(slot: Any) -> bool:

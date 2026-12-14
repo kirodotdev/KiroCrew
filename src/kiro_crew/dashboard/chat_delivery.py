@@ -613,7 +613,7 @@ async def steer_into_running_turn(
     if user_origin:
         await hold_until_prompt_in_flight(slot)
     await steer_retract.wait_for_clear(slot)
-    if _steer_target(slot) != aimed_turn:
+    if _steer_target(slot) != aimed_turn or getattr(slot, "_kas_observing", False) is True:
         return STEER_UNAVAILABLE
     client = getattr(slot, "_acp_client", None)
     if client is None or not getattr(client, "supports_steer", False):
