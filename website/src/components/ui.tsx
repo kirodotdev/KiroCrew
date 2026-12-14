@@ -5,6 +5,7 @@ import InfoTip from './InfoTip'
 import { useLabelTip } from './InstantTip'
 import { i18nT } from '../i18n/t'
 import { haptic } from '../lib/haptic'
+import { useAutoGrowTextarea } from '../hooks/useAutoGrowTextarea'
 import { autoSiteRef } from '../uiLocations/targetRegistry'
 import { forwardUiLocation } from '../uiLocations/uiLocation'
 
@@ -244,15 +245,26 @@ export function IconButtonGroup({ reveal, className, children }: { reveal?: bool
   )
 }
 
+const FIELD_CLASS = 'bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring'
+
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(
   ({ className = '', ...props }, ref) => (
     <input
       ref={ref}
-      className={twMerge('bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden flex-1 min-w-0 transition-colors focus-ring', className)}
+      className={twMerge(FIELD_CLASS, className)}
       {...props}
     />
   )
 )
+
+/** `Input` for text that may hold line breaks, which an `<input>` drops: editing
+ *  stored multi-line text in one saves its lines joined. It grows with its text,
+ *  wrapped lines included, up to 200px, then scrolls. */
+export function Textarea({ className = '', value, ...props }: Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'value'> & { value: string }) {
+  const ref = React.useRef<HTMLTextAreaElement>(null)
+  useAutoGrowTextarea(ref, value)
+  return <textarea ref={ref} rows={1} value={value} className={twMerge(FIELD_CLASS, 'resize-none', className)} {...props} />
+}
 
 export function SearchInput({ className = '', ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return (
