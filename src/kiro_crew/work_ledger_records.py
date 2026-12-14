@@ -148,10 +148,12 @@ CONDUCTOR_ACTIONS: frozenset[str] = frozenset(
 #: behind it. This cache keeps every record. Main's bound, in force while the runtime
 #: fabric is off; :func:`max_items_per_conductor` gives the one in force now.
 MAX_ITEMS_PER_CONDUCTOR = 32
-#: The open-item cap with the runtime fabric on. Not a store-format bound: each item
-#: is a file of its own (``work_ledger_store.items_dir``). Only a memory guard, so it
-#: is lifted by default there (``limits_off.LEDGER_ITEMS``) and applies with
-#: ``KIROCREW_MEMORY_GUARDS=1``.
+#: The open-item cap with the runtime fabric on, and its goal default. Not a
+#: store-format bound: each item is a file of its own (``work_ledger_store.items_dir``).
+#: Where chats share processes the open cap is lifted (``limits_off.LEDGER_ITEMS``) and
+#: where they do not the unshared 32 applies, so no create is refused at 256 today; it
+#: stays as the default a goal header written on stores, which the lifted admission
+#: reads to tell a default from a cap the user set.
 FABRIC_MAX_ITEMS_PER_CONDUCTOR = 256
 #: The open-item cap where chats share nothing (``limits_off.unless_unshared``); it also
 #: bounds a goal left at its default there, as on a gateway with no shared engines.

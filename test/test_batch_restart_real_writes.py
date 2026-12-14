@@ -27,6 +27,7 @@ from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.crew_log import projection as crew_log
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import work_ledger as routes
+from kiro_crew.work_ledger_writes_fabric import PRESET_ITEM_ID
 
 #: The agent budget and the start pass are the runtime fabric's (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -263,15 +264,15 @@ def test_a_preset_id_that_is_taken_or_malformed_is_refused() -> None:
         CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
     )["item"].item_id
     for bad in (first, "it_NOTHEX!", "../x"):
-        previous = wl.PRESET_ITEM_ID.get()
-        wl.PRESET_ITEM_ID.set(bad)
+        previous = PRESET_ITEM_ID.get()
+        PRESET_ITEM_ID.set(bad)
         try:
             with pytest.raises(wl.WorkLedgerError):
                 wl.apply_conductor_action(
                     CONDUCTOR, "create", title="t", acceptance={"kind": "human_approval"}
                 )
         finally:
-            wl.PRESET_ITEM_ID.set(previous)
+            PRESET_ITEM_ID.set(previous)
 
 
 def test_a_caller_cannot_choose_a_created_items_id() -> None:
