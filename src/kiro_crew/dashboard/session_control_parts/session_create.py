@@ -1450,7 +1450,8 @@ async def create_session(
         )
         birth_persisted = False
 
-        def _check_birth() -> None:
+        def _persist_birth(metadata: dict[str, Any]) -> None:
+            nonlocal birth_persisted
             if read_session_execution(caller_memory_identity[0]) != caller_execution:
                 raise SessionControlError(
                     "caller execution context changed during creation",
@@ -1464,10 +1465,6 @@ async def create_session(
                     from kiro_crew.memory_stores import UnknownMemoryStore
 
                     raise UnknownMemoryStore("Existing session context requires a new conversation")
-
-        def _persist_birth(metadata: dict[str, Any]) -> None:
-            nonlocal birth_persisted
-            _check_birth()
             # Establishing: this child's store came from the authorization above,
             # not from any record the child or its caller can write, so this is one
             # of the few publications entitled to vouch.
@@ -1598,7 +1595,16 @@ async def create_session(
                         session_create_fabric as fab,
                     )
 
-                    edge = functools.partial(fab.checked_edge, _check_birth, caller_key, slot)
+                    check = functools.partial(
+                        fab.birth_refusals,
+                        caller_memory_identity[0],
+                        caller_execution,
+                        child_execution,
+                        session_key,
+                        native_context,
+                        log,
+                    )
+                    edge = functools.partial(fab.checked_edge, check, caller_key, slot)
                     lineage_recorded = await fab.birth_and_edge(birth, edge)
                 else:
                     await birth()
