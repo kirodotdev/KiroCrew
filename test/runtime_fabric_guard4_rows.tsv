@@ -1,4 +1,5 @@
 module	function	digest	kind	lane	reason	main_at
+kiro_crew._durable_vouch	_off_form	45e0605790fb9da7	shaped	L5b-2	TODO: new function, no main counterpart	
 kiro_crew.acp.chat_runtime_sharing	chat_runtime_cap	c73808db20879024	main	L1b		kiro_crew.acp.chat_runtime_sharing:chat_runtime_cap
 kiro_crew.acp.chat_runtime_sharing	chat_runtime_sharing_enabled	a44c44d8c337553b	main	L1b		kiro_crew.acp.chat_runtime_sharing:chat_runtime_sharing_enabled
 kiro_crew.acp.chat_runtime_sharing	chat_runtime_sharing_preview_on	58a080f518c3888b	shaped	L1b	TODO: new function, no main counterpart	
@@ -171,6 +172,7 @@ kiro_crew.dashboard.server_runtime.config_watch	_register_config_watch._count_ch
 kiro_crew.dashboard.server_runtime.config_watch	_register_config_watch._count_chat_runtime_sharing_toggle.enabled	33070de18cd4e7aa	shaped	L1	TODO: new function, no main counterpart	
 kiro_crew.dashboard.server_runtime.heartbeat	_open_loop_watchdog	f3f48e3429ccc521	main	L7b		kiro_crew.dashboard.server_runtime.heartbeat:_open_loop_watchdog
 kiro_crew.dashboard.server_runtime.maintenance	_kick_tab_index_warm	7aba8dad702e5b4a	shaped	L7b	TODO: new function, no main counterpart	
+kiro_crew.dashboard.server_runtime.mcp_routes	_register_mcp_routes	acbc31799ff7d538	main	L5b-2		kiro_crew.dashboard.server_runtime.mcp_routes:_register_mcp_routes
 kiro_crew.dashboard.server_runtime.workflow_startup	_initialize_workflow_service	9326059b399a3dd4	main	L4		kiro_crew.dashboard.server_runtime.workflow_startup:_initialize_workflow_service
 kiro_crew.dashboard.session_control_parts.session_create	create_session	2730a60f324ab4f9	shaped	L8b	TODO (part ruled: the birth call as a partial, awaited off): beyond the ruling, rate_spent and mcp_receipt locals, get_or_create_slot(crew_log_fresh=True) and the return dict's extra keys	kiro_crew.dashboard.session_control_parts.session_create:create_session
 kiro_crew.dashboard.session_control_parts.session_handoff	_move_tree_edge	77191005a4bbe763	main	L8b		kiro_crew.dashboard.session_control_parts.session_handoff:_move_tree_edge
@@ -204,6 +206,7 @@ kiro_crew.dashboard.websocket_hub	WebSocketHub.broadcast_ws_owners	5cf114134cecd
 kiro_crew.dashboard.websocket_hub	WebSocketHub.set_chunk_watch	4157efbf41bec242	main	L9		kiro_crew.dashboard.websocket_hub:WebSocketHub.set_chunk_watch
 kiro_crew.dashboard.ws_slot_diff	set_flags	6cd1a3af118fc00b	shaped	L9-2	TODO: new function, no main counterpart	
 kiro_crew.embeddings_settings	query_priority	76c16e8b39ca1d56	shaped	L3	TODO: new function, no main counterpart	
+kiro_crew.env	_launch_hint	c1deed9e67b829e6	shaped	L5b-1	TODO: new function, no main counterpart	
 kiro_crew.execution_context	ExecutionContext._compared	0ff0589990dcb94b	shaped	L5b-2	TODO: new function, no main counterpart	
 kiro_crew.execution_context	_vouch	5ece61e2fe118aaf	main	L5b-2		kiro_crew.execution_context:_vouch
 kiro_crew.executors	_embed_admission_width	1b90ac2285398eb6	shaped	L3	TODO: new function, no main counterpart	
@@ -234,8 +237,9 @@ kiro_crew.history_projection	SessionMetadataProjection.update_metadata	4d6f9bf62
 kiro_crew.history_projection	SessionMetadataProjection.update_metadata_if	11554887a753cd12	main	L7a		kiro_crew.history_projection:SessionMetadataProjection.update_metadata_if
 kiro_crew.history_projection_reads	TranscriptReadProjection._rebuild_tab_id_index	76ede205229c5ca0	main	L7a		kiro_crew.history_projection_reads:TranscriptReadProjection._rebuild_tab_id_index
 kiro_crew.history_projection_reads	TranscriptReadProjection.note_tab_id	d8b091aaae719b57	main	L7a		kiro_crew.history_projection_reads:TranscriptReadProjection.note_tab_id
-kiro_crew.hook_runtime.gate_tiers	_rule_sensitive_path	d4f7a7b700fd01a6	main	L5b-2		kiro_crew.hook_runtime.gate_tiers:_rule_sensitive_path
-kiro_crew.hook_runtime.gate_tiers	_tier_param_paths	f7bd2292c62bd5d4	main	L5b-2		kiro_crew.hook_runtime.gate_tiers:_tier_param_paths
+kiro_crew.hook_runtime.gate_tiers	_rule_sensitive_path	d57e0896d28a8fad	shaped	L2	TODO: 2 line(s) differ from main	kiro_crew.hook_runtime.gate_tiers:_rule_sensitive_path
+kiro_crew.hook_runtime.gate_tiers	_tier_param_paths	96019cb61391ceb7	shaped	L2	TODO: 2 line(s) differ from main	kiro_crew.hook_runtime.gate_tiers:_tier_param_paths
+kiro_crew.hook_runtime.tool_identity	ToolCall.path_base_dir	9308b8e2cc00321f	shaped	L5b-2	TODO: new function, no main counterpart	
 kiro_crew.hooks	_tier_spec_parent_limits	ab57996aa36c48dc	main	L5b-2		kiro_crew.hooks:_tier_spec_parent_limits
 kiro_crew.ledger_wake	_max_rate_bytes	681143e1fe283d28	shaped	L8a	TODO: new function, no main counterpart	
 kiro_crew.ledger_wake	_max_tracked_items	a162b1b2a1d00429	shaped	L8a	TODO: new function, no main counterpart	
@@ -309,6 +313,7 @@ kiro_crew.mcp_tools.catalog.workflows	schemas	63897a94a5f30d9f	shaped	L2	TODO: 3
 kiro_crew.mcp_tools.control	_await_ask_outcome	57166249b932d055	main	L5b-2		kiro_crew.mcp_tools.control:_await_ask_outcome
 kiro_crew.mcp_tools.control	task_run	839b7921f2c7d06b	main	L5b-2		kiro_crew.mcp_tools.control:task_run
 kiro_crew.mcp_tools.control_parts.schemas	schemas	e00a86532086bd18	shaped	L2	TODO: 3 line(s) differ from main	kiro_crew.mcp_tools.control_parts.schemas:schemas
+kiro_crew.mcp_tools.messaging	file_send	9de7df0710836565	shaped	L5b-2	TODO: 4 line(s) differ from main	kiro_crew.mcp_tools.messaging:file_send
 kiro_crew.mcp_tools.spawn	resource_status	f35dfa7dca8cf515	shaped	L4	TODO: 4 line(s) differ from main	kiro_crew.mcp_tools.spawn:resource_status
 kiro_crew.mcp_tools.spawn	spawn_continue	8d6a662607e7accd	shaped	L4	TODO: 7 line(s) differ from main	kiro_crew.mcp_tools.spawn:spawn_continue
 kiro_crew.mcp_tools.spawn	spawn_run	9c64cbdb99b2f9e6	shaped	L4	TODO: 8 line(s) differ from main	kiro_crew.mcp_tools.spawn:spawn_run
@@ -325,6 +330,7 @@ kiro_crew.mcp_work	_screen_file_item	b517b57cb0448819	main	L8a		kiro_crew.mcp_wo
 kiro_crew.mcp_work	_write_deadline	d425a8f3baef8159	shaped	L8a	TODO: new function, no main counterpart	
 kiro_crew.mcp_work_tool_list	_base_tool_definitions	704bd4849a779e49	shaped	L2	TODO: 3 line(s) differ from main	kiro_crew.mcp_work_tool_list:_base_tool_definitions
 kiro_crew.members_parts.member_activity	record_activity	76c09df4e7dd0aa6	main	L7a		kiro_crew.members_parts.member_activity:record_activity
+kiro_crew.members_parts.member_sessions	_member_session_element	5cbc5662c375de6f	main	L5b-2		kiro_crew.members_parts.member_sessions:_member_session_element
 kiro_crew.messaging.dispatch	ChannelTurns._run	b1ab30890fb997ad	shaped	L8b	TODO: 19 line(s) differ from main	kiro_crew.messaging.dispatch:ChannelTurns._run
 kiro_crew.messaging.dispatch_admission	end_person_window	6918622bced6ea54	shaped	L8a-1	TODO: new function, no main counterpart	
 kiro_crew.messaging.dispatch_admission	person_built	ec1d6700d5991662	shaped	L8a-1	TODO: new function, no main counterpart	
@@ -342,6 +348,7 @@ kiro_crew.providers.acp	AcpProvider.session_sharing_refusal	16060a20dbe29331	mai
 kiro_crew.providers.acp_runtime_start	_start_kiro_runtime_impl	20e3b63f4c9a43cb	main	L1b		kiro_crew.providers.acp_runtime_start:_start_kiro_runtime_impl
 kiro_crew.providers.base	LLMProvider.runtime_abort_target	638d361eafdfa6a3	shaped	L5b-1	TODO: 3 line(s) differ from main	kiro_crew.providers.base:LLMProvider.runtime_abort_target
 kiro_crew.providers.chat_share	resolve_chat_share	4b75c6a9a33c0b59	main	L1b		kiro_crew.providers.chat_share:resolve_chat_share
+kiro_crew.providers.mirrors.identity	control_plane_instance_env	768fce40bbabd0e6	main	L5b-1		kiro_crew.providers.mirrors.identity:control_plane_instance_env
 kiro_crew.recall_pool	RecallPool._free_memory_mb_now	b7d759eb0220a641	shaped	L3	TODO: new function, no main counterpart	
 kiro_crew.resource_status	_host_memory_lifted	e2ebf1b07205c3dd	shaped	L3	TODO: new function, no main counterpart	
 kiro_crew.resource_status	adaptive_state	28b559dff71732a8	shaped	L3	TODO: 3 line(s) differ from main	kiro_crew.resource_status:adaptive_state
