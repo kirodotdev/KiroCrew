@@ -143,12 +143,15 @@ class TestAsyncCount:
     def test_timeout_returns_even_when_a_child_still_holds_the_pipe(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """#52529: killing the launcher must not leave the count waiting on its child.
+        """Killing the launcher must not leave the count waiting on its child.
 
         The fake's output never ends, even after ``kill()``, which is what a
         grandchild holding the inherited stdout pipe looks like to the parent.
+        Both budgets are already expired (``0``); the outer bound only turns an
+        unbounded wait into a failure instead of a hang.
         """
         from kiro_crew import platform_compat_kill
+        from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
         class _PipeHeldByChild(_FakeProc):
             async def communicate(self) -> tuple[bytes, bytes]:
@@ -156,12 +159,11 @@ class TestAsyncCount:
                 return (b"", b"")
 
         self._patch(monkeypatch, _PipeHeldByChild(0, b""))
-        monkeypatch.setattr(platform_compat_kill, "REAP_TIMEOUT_SECS", 0.05)
-        bound_secs = 5.0
+        monkeypatch.setattr(platform_compat_kill, "REAP_TIMEOUT_SECS", 0)
 
         async def _bounded() -> object:
             return await asyncio.wait_for(
-                count_divergence("/repo", "@{u}", timeout=0.05), timeout=bound_secs
+                count_divergence("/repo", "@{u}", timeout=0), timeout=FALLBACK_TIMEOUT_SECS
             )
 
         result = asyncio.run(_bounded())
