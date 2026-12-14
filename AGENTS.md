@@ -211,15 +211,20 @@ Detail and rationale: [security](docs/system-specs/modules/security.md),
   real cursor.
 - **YOLO and Trust stay unbound.** On an owner-sent dashboard turn, a live YOLO or an
   owner-set "Trust all tools" answers deny-rule override cards and confirm-only MCP asks
-  with no card and no limit; only the maintainer's held set keeps a card. Never add a
-  condition, card, held rule, cap or extra approval beyond what the decision names
-  without a new decision entry that supersedes [2026-12-08](docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md).
-  A held rule id in a category the decision already holds (a whole-disk or home wipe,
+  with no card and no limit; only the maintainer's held set keeps a card, and only
+  under Trust: a live YOLO answers it too
+  ([2026-12-12](docs/decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md)).
+  Never add a condition, card, held rule, cap or extra approval beyond what the
+  decisions name without a new decision entry that supersedes them
+  ([2026-12-08](docs/decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)).
+  A held rule id, held under Trust only, in a category the decisions already hold (a whole-disk or home wipe,
   mkfs, dd onto a device, a refused protected-branch push, a reverse shell), or a scope
-  check that closes a leak to a caller the decision does not name, is allowed. A grant
-  reaching a non-owner, a card turn or a sub-agent, or skipping hooks, the transport
-  floor or the audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in
-  `AUTOSDE.yaml`.
+  check that closes a leak to a caller the decision does not name, is allowed. A live
+  YOLO also answers a sub-agent's call and the chat's own background turns
+  ([2026-12-13](docs/decisions/2026-12-13-a-deny-rule-refusal-follows-the-mode-of-the-chat-it-came-from.md)).
+  A grant reaching a non-owner, a card turn, a turn that does not follow the chat's
+  mode or, under Trust, a sub-agent, or skipping hooks, the transport floor or the
+  audit, is still a defect. Rule: `yolo-and-trust-stay-unbound` in `AUTOSDE.yaml`.
 - **Built-in deny rules stay opt-in.** Built-in and edition denied-command rules
   ship off; the owner turns each on (`enabled_ids`). Only the floors with no
   toggle, governance pins and the owner's own rules apply with nothing turned on.
@@ -243,7 +248,8 @@ positive: `is_kiro_backend`, `== ACP_BACKEND_KIRO`, or membership in a named
 
 An added harness ADAPTS to the seams the Kiro path already runs through; it never
 moves, widens or generalizes them, and it is selected at `agent.acp_backend` —
-`agent.provider` stays `enum=["acp"]`. Invariant ids (cite them bare, `H7`),
+`agent.provider` stays `enum=["acp"]` (pinned by
+`test/metrics/test_turn_profile.py`). Invariant ids (cite them bare, `H7`),
 capability sets and the CI half:
 [harness-parity](docs/system-specs/modules/harness-parity.md).
 
@@ -371,7 +377,8 @@ python3 scripts/local-gate.py
 - Frontend: `cd website && npm run build && npm run test`.
 - A multi-test `--override-ini` MUST keep `-n auto --dist loadgroup
   --max-worker-restart=2`; a bare override silently drops `--dist loadgroup` and
-  scatters `@pytest.mark.xdist_group` tests into flaky races.
+  scatters `@pytest.mark.xdist_group` tests into flaky races. Enforced by
+  `test/test_override_ini_keeps_xdist.py`.
 
 **Two green PRs can merge into a red `main`.** A PR that adds or edits a gate,
 registry, shrink-only baseline or generated file, or adds something one covers (a
@@ -421,7 +428,9 @@ signal, file-lock and metrics changes on macOS + Linux.
 A new LLM-facing CLI command MUST also ship as an MCP tool, MCP tools MUST be
 stateless (no module global holds per-caller data), and a skill any shipped
 feature, tool or doc references MUST live in `src/kiro_crew/builtin_skills/` — the
-only tree bundled into the package. Why, plus the session-key gate:
+only tree bundled into the package. `test/test_mcp_tool_modules_stateless.py`
+fails a module global a core or cron tool writes unless its `ALLOWED` table
+says what it holds. Why, plus the session-key gate:
 [mcp](docs/architecture/mcp.md) +
 [memory-skills-hooks](docs/system-specs/modules/memory-skills-hooks.md).
 

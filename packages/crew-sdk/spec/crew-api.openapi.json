@@ -988,6 +988,38 @@
           }
         }
       },
+      "PayloadTooLargeNoQuota": {
+        "content": {
+          "application/json": {
+            "examples": {
+              "payload_too_large": {
+                "summary": "Input too large.",
+                "value": {
+                  "error": {
+                    "code": "payload_too_large",
+                    "message": "Input too large.",
+                    "param": null,
+                    "request_id": "req_01JBXQ4K7Y2M",
+                    "type": "invalid_request_error"
+                  }
+                }
+              }
+            },
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "413: payload_too_large. For embed-credential endpoints: no quota headers.",
+        "headers": {
+          "Crew-API-Version": {
+            "$ref": "#/components/headers/Crew-API-Version"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/X-Request-Id"
+          }
+        }
+      },
       "ResyncRequired": {
         "content": {
           "application/json": {
@@ -1940,9 +1972,6 @@
           },
           "display_name": {
             "type": "string"
-          },
-          "dynamic_capabilities": {
-            "type": "boolean"
           },
           "has_dm_message": {
             "type": "boolean"
@@ -5297,7 +5326,7 @@
     }
   },
   "info": {
-    "description": "The 40 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 41 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -6294,7 +6323,7 @@
         "x-crew-tier": "public"
       },
       "post": {
-        "description": "The content is stored as sent. Amendments, accepted by a maintainer on 2026-12-03: (1) An app credential may create text and json only, and kind defaults to text for it; any other kind is 400 invalid_request and nothing is stored, because the dashboard opens html and widget in a frame that runs scripts, draws svg into its own page, and runs a widget block inside markdown in such a frame. The machine owner may create every ArtifactKind, and kind defaults to markdown for it. (2) An artifact an app credential creates gets an id the gateway draws at random, never one made from its name. (3) The body takes name, content, kind, description and tags only; any other field is 400 invalid_request. content is at most 25 MiB in UTF-8, the artifact store's limit, and is 413 payload_too_large above it. A body without a Content-Length is 400 invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read. name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the artifact store's limits; past them, 400 invalid_request. The answer carries no content.",
+        "description": "The content is stored as sent. Amendments, accepted by a maintainer on 2026-12-03: (1) An app credential may create text and json only, and kind defaults to text for it; any other kind is 400 invalid_request and nothing is stored, because the dashboard opens html and widget in a frame that runs scripts, draws svg into its own page, and runs a widget block inside markdown in such a frame. The machine owner may create every ArtifactKind, and kind defaults to markdown for it. (2) An artifact an app credential creates gets an id the gateway draws at random, never one made from its name. (3) The body takes name, content, kind, description and tags only; any other field is 400 invalid_request. content is at most 25 MiB in UTF-8, the artifact store's limit, and is 413 payload_too_large above it. A body without a Content-Length is 400 invalid_request, and a body over the content limit plus 1 MiB is 413 payload_too_large before it is read. name is at most 200 characters, description 2000, and tags at most 16 of 64 characters each, the artifact store's limits; past them, 400 invalid_request. The answer carries no content. Amendment, 2026-12-13, proposed: while an app credential's grant keeps 1,000 artifacts, this request is 403 permission_error artifact_limit_reached, carries no Retry-After, and nothing is written. A delete makes room; waiting does not, so it is not 429, which SDKs retry by themselves. Requests made at the same moment can each take the last place. The machine owner has no such limit.",
         "operationId": "createArtifact",
         "parameters": [
           {
@@ -7997,6 +8026,177 @@
           "chats:list"
         ],
         "x-crew-spec-operation-id": "get_v1_crew_events",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/github/commands/{command_id}": {
+      "post": {
+        "description": "Installed Apps amendment. Accepted by a maintainer on 2026-12-10, as recorded in #50485, is this sentence only: POST /v1/crew/github/commands/{command_id} runs one command from the gateway's fixed catalog that the grant holds, with the scope github:run, issued only to a grant of kind installed. The answer carries the exit code and the redacted output, never a token. Proposed, 2026-12-12: what follows. (1) Only the credential of a grant of kind installed may call it: the scope github:run and the entitlement github.run are held only by such a grant, and only while the App's manifest lists github:run in permissions.crewApi and the owner approved it. A credential of another kind is 403 entitlement_required, and a first-party session, which has no App, is 404 not_found. Behind the installed_app_crew_api feature preview: while it is off the operation is 404 not_found. (2) It runs the command the path names, for the App the grant belongs to, with the checks the App's ctx.github_cli makes on every call: the App's live manifest lists the command in permissions.githubCli, the owner approved it, the App is on, the argv is exactly that command's shape, the host is github.com or one the operator listed in dashboard.github_hosts, and a pull request write is on a branch under the App's approved branch prefix. A command this App may not run now is 403 command_refused, and the body's reason says which check refused it (not_declared, not_enabled, command_not_allowed, command_not_approved, host_not_allowed, branch_prefix_missing, branch_not_owned, ownership_unverified). An argv that is not the command's shape, or a body that is not the one below, is 400 invalid_request (unsupported_parameter for a field it does not name). (3) The body is a JSON object: args (required, the argv after gh), input (stdin, only for a command that reads --input -, at most 1 MiB), host (a GitHub host to pin) and timeout_seconds (default 45, cut to 600). A body over 5 MiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (4) When nothing ran because the gateway cannot run gh now (no trusted gh on its machine, or its audit log refused the row it writes first), it is 503 instance_unavailable. (5) The App never gets the person's GitHub token: gh runs on the gateway's machine with the person's gh login, and the answer carries only the exit code and the redacted output. (6) Every body field is checked for type and range before use, and a body that cannot be parsed, nests too deep or holds a lone surrogate is 400 invalid_request, never a 5xx. (7) After the body is read the credential is judged again as a fresh request would be (pause, expiry, App off, preview off, scope, entitlement, grant kind and App), and the answer is what that fresh request gets. (8) Idempotency-Key is not read.",
+        "operationId": "runGithubCommand",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "description": "The id of one command in the gateway's fixed gh catalog, as the App's manifest names it in permissions.githubCli (for example GET repos/{owner}/{repo}/pulls/{number}), percent-encoded: every / is sent as %2F. An id the catalog does not hold is 404 not_found.",
+            "in": "path",
+            "name": "command_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "args": {
+                    "items": {
+                      "maxLength": 65536,
+                      "type": "string"
+                    },
+                    "maxItems": 64,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "host": {
+                    "type": "string"
+                  },
+                  "input": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "timeout_seconds": {
+                    "exclusiveMinimum": 0,
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "args"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "command_id": {
+                      "type": "string"
+                    },
+                    "error": {
+                      "description": "Why gh did not finish, or null. gh may have reached GitHub in each case, so a client does not send the call again on its own.",
+                      "enum": [
+                        "timeout",
+                        "not_started",
+                        "undecodable_output",
+                        null
+                      ],
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "exit_code": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "object": {
+                      "enum": [
+                        "crew.github.command_result"
+                      ],
+                      "type": "string"
+                    },
+                    "stderr": {
+                      "description": "gh's standard error, redacted and cut the same way.",
+                      "type": "string"
+                    },
+                    "stdout": {
+                      "description": "gh's standard output, with every credential the gateway recognizes replaced, then cut to 1 MiB of UTF-8.",
+                      "type": "string"
+                    },
+                    "truncated": {
+                      "description": "Whether either stream was cut.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "object",
+                    "command_id",
+                    "exit_code",
+                    "stdout",
+                    "stderr",
+                    "truncated",
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "gh started. exit_code is its exit code, or null when error says it did not finish.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenNoQuota"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundNoQuota"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailableNoQuota"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "github:run"
+            ]
+          }
+        ],
+        "summary": "Run an approved gh command for an installed App",
+        "tags": [
+          "crew"
+        ],
+        "x-crew-available-to": [
+          "app"
+        ],
+        "x-crew-entitlement": "github.run",
+        "x-crew-phase": "1b",
+        "x-crew-scope": "github:run",
+        "x-crew-spec-operation-id": "post_v1_crew_github_commands_command_id",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"

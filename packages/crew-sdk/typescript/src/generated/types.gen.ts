@@ -200,7 +200,6 @@ export type BotRosterRow = {
     dashboard_created?: boolean;
     description?: string;
     display_name?: string;
-    dynamic_capabilities?: boolean;
     has_dm_message?: boolean;
     kiro_agent?: string;
     last_active_ts?: number;
@@ -2923,6 +2922,91 @@ export type ListEventsResponses = {
 };
 
 export type ListEventsResponse = ListEventsResponses[keyof ListEventsResponses];
+
+export type RunGithubCommandData = {
+    body: {
+        args: Array<string>;
+        host?: string;
+        input?: string | null;
+        timeout_seconds?: number;
+    };
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The id of one command in the gateway's fixed gh catalog, as the App's manifest names it in permissions.githubCli (for example GET repos/{owner}/{repo}/pulls/{number}), percent-encoded: every / is sent as %2F. An id the catalog does not hold is 404 not_found.
+         */
+        command_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/github/commands/{command_id}';
+};
+
+export type RunGithubCommandErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: grant_paused, entitlement_required, insufficient_scope, approval_requires_first_party, tool_not_registered, connector_definition_changed, use_responses_api. For embed-credential endpoints: no quota headers.
+     */
+    403: Error;
+    /**
+     * 404: not_found, model_not_found. For embed-credential endpoints: no quota headers.
+     */
+    404: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type RunGithubCommandError = RunGithubCommandErrors[keyof RunGithubCommandErrors];
+
+export type RunGithubCommandResponses = {
+    /**
+     * gh started. exit_code is its exit code, or null when error says it did not finish.
+     */
+    200: {
+        command_id: string;
+        /**
+         * Why gh did not finish, or null. gh may have reached GitHub in each case, so a client does not send the call again on its own.
+         */
+        error: 'timeout' | 'not_started' | 'undecodable_output' | null;
+        exit_code: number | null;
+        object: 'crew.github.command_result';
+        /**
+         * gh's standard error, redacted and cut the same way.
+         */
+        stderr: string;
+        /**
+         * gh's standard output, with every credential the gateway recognizes replaced, then cut to 1 MiB of UTF-8.
+         */
+        stdout: string;
+        /**
+         * Whether either stream was cut.
+         */
+        truncated: boolean;
+    };
+};
+
+export type RunGithubCommandResponse = RunGithubCommandResponses[keyof RunGithubCommandResponses];
 
 export type GetGrantData = {
     body?: never;

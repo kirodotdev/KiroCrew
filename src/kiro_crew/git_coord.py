@@ -188,6 +188,7 @@ async def commit_step(run: Project, step: Task) -> str:
 
 async def _commit_in_turn(run: Project, step: Task) -> str:
     """Stage, commit and settle the marks, with the run's commit lock held."""
+    step.commit_sha = ""
     try:
         await _git(run.work_dir, "add", "-A")
         head_tree = (await _git(run.work_dir, "rev-parse", "HEAD^{tree}")).strip()
@@ -203,6 +204,7 @@ async def _commit_in_turn(run: Project, step: Task) -> str:
         return ""
     sha = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
     run.commit_hashes.append(sha)
+    step.commit_sha = sha
     return sha
 
 
@@ -248,10 +250,18 @@ def _is_sharing_violation(exc: Exception) -> bool:
     return any(sign in text for sign in _SHARING_VIOLATION_SIGNS)
 
 
-async def revert_step(run: Project) -> None:
+async def revert_step(run: Project, step: Task | None = None) -> None:
     """Revert the last commit (failed step). No-op if git-disabled or nothing to revert.
 
-    ``commit_hashes.pop()`` runs ONLY after the reset actually succeeds, so the
+    *step* names the failed step, whose own commit (``Task.commit_sha``) is the one to
+    take back. Steps of one parallel group share the worktree, so a sibling may have
+    committed on top of it meanwhile; then only that commit is undone, with
+    ``git revert``, and every later commit stays. A step commit that is off the
+    ledger is left alone. With a step commit, the ledger check, the ``HEAD`` check
+    and the reset or revert run under the run's commit lock, so no sibling commit
+    lands between the check and the reset.
+
+    The ledger entry goes ONLY after the reset actually succeeds, so the
     recorded history never diverges from the worktree. A reset blocked by a
     transient Windows sharing violation (a held handle on a tracked file the
     reset must rewrite) is retried a bounded number of times; a reset that still
@@ -261,10 +271,43 @@ async def revert_step(run: Project) -> None:
     """
     if not run.commit_hashes or not _git_runs_in_own_worktree(run):
         return
+    sha = step.commit_sha if step is not None else ""
+    if not sha:
+        await _reset_last_commit(run)
+        return
+    async with _commit_lock(run):
+        if sha not in run.commit_hashes:
+            logger.debug(
+                "step commit %s is not on the ledger of %s; nothing to take back",
+                sha,
+                run.work_dir,
+            )
+            return
+        try:
+            head = (await _git(run.work_dir, "rev-parse", "HEAD")).strip()
+        except Exception:
+            logger.warning(
+                "git revert failed for %s; leaving commit_hashes unchanged "
+                "(worktree may not be reverted)",
+                run.work_dir,
+                exc_info=True,
+            )
+            return
+        if head == sha:
+            await _reset_last_commit(run, sha)
+        else:
+            await _revert_commit(run, sha)
+
+
+async def _reset_last_commit(run: Project, sha: str = "") -> None:
+    """``reset --hard HEAD~1``, then drop *sha* (or the newest entry) from the ledger."""
     for attempt in range(_REVERT_MAX_ATTEMPTS):
         try:
             await _git(run.work_dir, "reset", "--hard", "HEAD~1", "--")
-            run.commit_hashes.pop()
+            if sha:
+                run.commit_hashes.remove(sha)
+            else:
+                run.commit_hashes.pop()
             return
         except Exception as exc:
             if _is_sharing_violation(exc) and attempt < _REVERT_MAX_ATTEMPTS - 1:
@@ -287,6 +330,45 @@ async def revert_step(run: Project) -> None:
                 exc_info=True,
             )
             return
+
+
+async def _revert_commit(run: Project, sha: str) -> None:
+    """Undo step commit *sha*, which is below ``HEAD``, with ``git revert``.
+
+    The caller holds the run's commit lock: the revert commits in the index the
+    parallel group's steps share. A revert that fails is aborted and logged, and
+    the ledger is left unchanged, as a failed reset leaves it.
+    """
+    try:
+        # A commit that raised after its ``git add -A`` leaves the index staged, and
+        # ``git revert`` refuses a staged index; this matches the index to HEAD and
+        # keeps worktree edits, which the next commit's ``add -A`` stages again.
+        await _git(run.work_dir, "reset", "-q", "--")
+    except Exception:
+        logger.warning(
+            "could not unstage the index of %s before reverting %s; "
+            "leaving commit_hashes unchanged",
+            run.work_dir,
+            sha,
+            exc_info=True,
+        )
+        return
+    try:
+        # Like any ``git revert``, this commit does not run the pre-commit hook.
+        await _git(run.work_dir, "revert", "--no-edit", sha)
+    except Exception:
+        logger.warning(
+            "git revert of %s failed for %s; leaving commit_hashes unchanged",
+            sha,
+            run.work_dir,
+            exc_info=True,
+        )
+        try:
+            await _git(run.work_dir, "revert", "--abort")
+        except Exception:
+            logger.debug("git revert --abort failed for %s", run.work_dir, exc_info=True)
+        return
+    run.commit_hashes.remove(sha)
 
 
 async def _changed_names(run: Project, revision: str) -> set[str]:
@@ -367,11 +449,21 @@ async def get_state_summary(run: Project) -> str:
     return "\n\n".join(parts)
 
 
-async def get_step_diff(run: Project) -> str:
-    """Get the diff of the last commit (for review). Empty when git-disabled."""
+async def get_step_diff(run: Project, step: Task | None = None) -> str:
+    """The step's own commit for review, else ``HEAD~1`` against the worktree.
+
+    Empty when git-disabled.
+
+    For a *step* with a commit of its own the diff is that commit alone: steps of
+    one parallel group share the worktree, so a sibling may have committed on top
+    of it since.
+    """
     if not _git_runs_in_own_worktree(run):
         return ""
+    sha = step.commit_sha if step is not None else ""
     try:
+        if sha:
+            return await _git(run.work_dir, "diff", f"{sha}~1", sha, "--", errors="replace")
         return await _git(run.work_dir, "diff", "HEAD~1", "--", errors="replace")
     except Exception:
         return ""

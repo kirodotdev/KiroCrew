@@ -296,7 +296,8 @@ def _open_slot_restore_plan(
     visible beside it, then the rest newest first. Newest is the transcript's
     mtime, which advances on every message, so the tabs the restore budget keeps
     are the ones most recently used. The second value is the set of slot keys an
-    armed auto-nudge loop drives (always restored), or ``None`` when the loop
+    armed auto-nudge loop drives or a restart record names (always restored),
+    or ``None`` when the loop
     store cannot be read; the restore then applies no budget rather than leave a
     loop's tab unbuilt, which ends the loop.
     """
@@ -321,7 +322,14 @@ def _open_slot_restore_plan(
             return (0, float(rank[name]))
         return (1, -_mtime(raw))
 
-    return sorted(keys, key=_order), _loop_slot_keys()
+    looped = _loop_slot_keys()
+    if looped is not None:
+        # A chat a restart record names is built like a looped one: the resume
+        # acts only on built tabs, so one left in History would never resume.
+        from kiro_crew.dashboard.restart_resume import recorded_slot_names
+
+        looped = looped | recorded_slot_names()
+    return sorted(keys, key=_order), looped
 
 
 def _restore_queue(state: DashboardState, keys: list[object]) -> "Iterator[tuple[int, object]]":

@@ -214,12 +214,30 @@ def subagent_event_slot(parent_session_key: str) -> str:
     showed "No subagents running" for the entire life of every agent spawned
     from such a session.
 
-    :func:`dashboard_slot_key` owns the real mapping; fall back to the old
-    prefix-strip when it answers ``""`` (no open tab — nothing routes anywhere
-    either way, but keeping the raw key preserves the historical payload for
-    external WS consumers and log lines).
+    The name the slot sync published for the key comes first. A Task Runner
+    result chat (``task-review-<token>`` on ``taskrunner:<task>:chat:<token>``)
+    and a workflow result tab on a closed chat (``workflow-<run>`` on
+    ``dashboard:<chat>``) are named apart from their key's fold, so only the
+    published name finds them; for every other tab it is the fold. Where two
+    tabs run on one key the sync publishes the one a completion is delivered to
+    (:func:`_published_tab_names`), so a sub-agent's frames and its result meet
+    in one tab.
+
+    :func:`dashboard_slot_key` owns the mapping of a key with no published name
+    (a cron run shown in its job's tab); fall back to the old prefix-strip when
+    it answers ``""`` (no open tab — nothing routes anywhere either way, but
+    keeping the raw key preserves the historical payload for external WS
+    consumers and log lines).
+
+    shortcut: a tab linked to its key after it opened (the older workflow
+    fallback) has no published name until the next slot sync, and its frames
+    carry the fold until then; publish at that link when the window matters.
     """
-    return dashboard_slot_key(parent_session_key) or parent_session_key.removeprefix("dashboard:")
+    return (
+        dashboard_tab_name(parent_session_key)
+        or dashboard_slot_key(parent_session_key)
+        or parent_session_key.removeprefix("dashboard:")
+    )
 
 
 def crew_log_slots_for(session_key: str) -> tuple[str, ...]:
@@ -853,6 +871,33 @@ def _pay_listing_refresh(state: "DashboardState") -> None:
         push_listing_refresh()
 
 
+def _published_tab_names(state: "DashboardState") -> dict[str, str]:
+    """Each open slot's session key with the name of the tab published as showing it.
+
+    Two tabs can run on one key: a reopened chat beside its workflow result tab,
+    or two result tabs of one closed chat. The tab the key's fold names is
+    published, else the first in slot order. That is the tab a sub-agent's
+    completion is delivered to (``_slot_for_parent``) and the tab a notice goes
+    to between turns (``_displaying_slot``), so a lookup with no state in hand
+    (:func:`subagent_event_slot`) names the tab they pick. Call under
+    ``_PUBLISHED_SLOT_KEYS_LOCK``.
+
+    Only a string key is folded. A session map that answers with something else
+    can bind it as a slot's link; such a key is published as it always was, by
+    identity, and names no tab to prefer.
+    """
+    tabs: dict[str, str] = {}
+    for name, slot in state._slots.items():
+        key = effective_session_key(slot)
+        if key not in tabs:
+            tabs[key] = name
+        elif isinstance(key, str):
+            fold = cron_tab_name(key) if key.startswith("cron:") else key
+            if name == _normalize_slot_key(fold):
+                tabs[key] = name
+    return tabs
+
+
 def _sync_dashboard_slots(state: "DashboardState") -> None:
     """Publish the open slots' session keys to SessionManager and the surface registry.
 
@@ -862,7 +907,7 @@ def _sync_dashboard_slots(state: "DashboardState") -> None:
     channel key, which is what both consumers must match against.
     """
     with _PUBLISHED_SLOT_KEYS_LOCK:
-        tabs = {effective_session_key(s): name for name, s in state._slots.items()}
+        tabs = _published_tab_names(state)
         keys = set(tabs)
         previous = _published_keys_of(state)
         gained = not keys <= previous

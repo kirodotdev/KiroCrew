@@ -527,7 +527,17 @@ def register_token_parser(sub: _Commands) -> None:
         default=None,
         help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
     )
-    token_parser.add_argument("--ttl", default="20h", help="Token TTL, e.g. 1h, 30m (default: 20h)")
+    token_parser.add_argument(
+        "--ttl",
+        default="20h",
+        help=(
+            "Lifetime of the credential, e.g. 1h, 30m (default: 20h). Not a "
+            "sign-in limit: a browser that opened the link keeps renewing its "
+            "session, and stays signed in until `kirocrew logout` unless it "
+            "goes unused for 30 days. A printed link must itself be opened "
+            "within 5 minutes"
+        ),
+    )
     token_parser.add_argument(
         "--bearer",
         action="store_true",
@@ -627,6 +637,8 @@ Examples:
   kirocrew usage --by effort         # one row per reasoning effort the turns asked for
   kirocrew usage --since 2026-11-01  # from that local day through today
   kirocrew usage --days 1 --json     # today, as one JSON document
+  kirocrew usage --days 30 models    # sub-agent runs per model, credits per clean run
+  kirocrew usage models --by-effort  # the same, one row per model and reasoning effort
 """,
     )
     window = usage_parser.add_mutually_exclusive_group()
@@ -651,6 +663,28 @@ Examples:
     )
     usage_parser.add_argument(
         "--json", action="store_true", help="Print one JSON document instead of a table"
+    )
+    views = usage_parser.add_subparsers(dest="usage_view", metavar="{models}")
+    models = views.add_parser(
+        "models",
+        help="Sub-agent runs per model: how they ended, credits per clean run, median time",
+        description=(
+            "Sub-agent runs per model over the window: runs, clean, partial and error "
+            "endings, credits, credits per clean run and the median run time."
+        ),
+    )
+    # The window stays on the parent, so --days and --since stay one either-or pair.
+    # SUPPRESS: --json given before the view name keeps its value.
+    models.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Print one JSON document instead of a table",
+    )
+    models.add_argument(
+        "--by-effort",
+        action="store_true",
+        help="One row per model and reasoning effort instead of one per model",
     )
 
 

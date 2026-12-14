@@ -32,7 +32,7 @@ from test_computer_use_linux_driver import (
 )
 
 from kiro_crew.computer_use import atspi_tree as at
-from kiro_crew.computer_use import launch_linux
+from kiro_crew.computer_use import effect, launch_linux
 from kiro_crew.computer_use import linux_driver as ld
 from kiro_crew.computer_use import x11_input
 from kiro_crew.computer_use import x11_wire as xw
@@ -292,7 +292,9 @@ def test_the_service_says_the_focus_was_taken_on_a_result_and_a_refusal(desk: De
         ld._ERR_NO_KEY_FOCUS.format(index=rec.index, app=LABEL) + f"; {NOTE_FOCUS_TAKEN}"
     )
     desk.node(CONSOLE).takes_focus = True
-    assert svc.press_key(desk.app, rec, "return") == f"sent return; {NOTE_FOCUS_TAKEN}"
+    assert svc.press_key(desk.app, rec, "return") == (
+        f"sent return; {NOTE_FOCUS_TAKEN}\n{effect.line(None)}"
+    )
 
 
 def test_the_service_says_the_focus_may_have_moved_when_it_did_not_hold(desk: Desk) -> None:

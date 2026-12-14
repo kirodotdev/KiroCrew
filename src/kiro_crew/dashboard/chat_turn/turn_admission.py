@@ -128,7 +128,10 @@ if TYPE_CHECKING:
         _begin_local_turn_marker,
         _local_turn_generation_for,
     )
-    from kiro_crew.dashboard.chat_turn.turn_reply_seams import _steer_segment_cut
+    from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
+        _notice_segment_cut,
+        _steer_segment_cut,
+    )
     from kiro_crew.dashboard.chat_turn.turn_spec_hooks import (
         _fallback_turn_project,
         _notice_seed_declined,
@@ -954,17 +957,19 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # started on; when that differs from what the slot inherits now, queue the
     # same reset a model pick queues. The consume below runs it with
     # ``skip_if_busy``, so a turn another surface is streaming on the session is
-    # never cut: the flag stays armed and lands at a later consume. An empty
-    # stamp is unknown, not stale, and is left alone. An engine fallback moves
-    # the live session without moving its stamp, so it triggers nothing here:
-    # the session stays on the engine's model until its next fresh start.
+    # never cut: the flag stays armed and lands at a later consume. A chat's
+    # empty stamp means its session was allocated with no model, on Auto, and it
+    # takes the same reset. The stamp names only the start model, so a session
+    # Auto or an in-place pick had already put on the inherited model restarts
+    # once too, as one with a recorded start model does. An engine fallback
+    # moves the live session without moving its stamp, so it triggers nothing
+    # here: the session stays on the engine's model until its next fresh start.
     _inherited = default_model or ("" if slot.model else agent_model)
     if _inherited:
         _live_key = effective_session_key(slot)
         _stamped = state.sessions.allocation_requested_model(_live_key)
         if (
             isinstance(_stamped, str)
-            and _stamped
             and _stamped != _inherited
             and state.sessions.get_provider(_live_key) is not None
         ):
@@ -973,7 +978,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
                 "resetting it onto the new model",
                 slot.key,
                 _inherited,
-                _stamped,
+                _stamped or "Auto",
             )
             arm_model_switch_reset(state, slot)
     # A slot created on a harness whose live session runs another one takes the
@@ -1617,6 +1622,8 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # segment at the steer boundary (see _steer_segment_cut). Same
     # lifecycle as _acp_client.
     slot._steer_segment_cut = functools.partial(_steer_segment_cut, turn)
+    # The cut a session notice makes while the reply goes on (_notice_segment_cut).
+    slot._notice_segment_cut = functools.partial(_notice_segment_cut, turn)
     withheld_pin = await _settle_session_model(
         slot,
         client,

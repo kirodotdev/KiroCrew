@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging as _logging
 import secrets as _secrets
 import time as _time
@@ -1038,12 +1039,21 @@ class RunEventCoordinator(ManagerComponent):
         The facade's deny reasons are imported inside the body on purpose. This
         method does NOT end in ``_impl``, so it keeps this module's own globals.
         """
+        from kiro_crew.dashboard.deny_override import (
+            SPAWN_FOLLOWS_CHAT_MODE,
+            spawned_child_deny_pass,
+        )
+        from kiro_crew.security.soft_confirm import person_drives as soft_confirm_person_drives
         from kiro_crew.subagent import (  # circular import: the facade imports this module
             _HEADLESS_DENY_REASON,
             _LOW_FIDELITY_DENY_REASON,
         )
 
         manager = self._manager
+        if info._deny_follows_chat_mode is None:
+            # Read once, in the run's own task, which copied the spawn's value. A
+            # member started from the queue was set False when it was admitted.
+            info._deny_follows_chat_mode = SPAWN_FOLLOWS_CHAT_MODE.get()
         rows = SubagentRows(info.id)
         prompt = _ApprovalPrompt(self, info)
 
@@ -1126,4 +1136,17 @@ class RunEventCoordinator(ManagerComponent):
             ),
             narrator=_SubagentNarrator(info, rows, log),
             stopping=lambda: self._stop_in_progress(info),
+            # A sub-agent whose spawn tree started from a dashboard chat holds an
+            # irreversible cloud command for that chat's person, as the chat itself
+            # does; one under a cron or another unattended root runs it as before.
+            soft_confirm=soft_confirm_person_drives(
+                info.root_session_key or info.parent_session_key or ""
+            ),
+            # Under a live YOLO of the chat the spawn tree started from, an unlocked
+            # deny rule is passed once (``tool_permission._deny_rule_pass``).
+            deny_pass=functools.partial(
+                spawned_child_deny_pass,
+                info.root_session_key or info.parent_session_key or "",
+                info,
+            ),
         )

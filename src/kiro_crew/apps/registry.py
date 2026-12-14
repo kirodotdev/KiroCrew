@@ -917,17 +917,21 @@ if _typing.TYPE_CHECKING:
     )
     from kiro_crew.apps.registry_pipeline.install_desktop_gate import (  # noqa: F401
         _DESKTOP_BUILD_REFUSAL,
+        REQUIREMENTS_TXT_MAX_BYTES,
         Iterator,
         _absent,
         _desktop_build_refusal,
         _installed_tree_preview,
+        _packaging_file_refusal,
         _provisioning_declared,
         _requirements_owned_by_the_runtime,
+        _unreadable_requirements_refusal,
         contextmanager,
         copy_app_tree_as_installed,
         is_module_style_entry_point,
         preserved_data_awaits,
         requirements_in_tree,
+        requirements_verdict,
         runtime_provisions_requirements,
         spawn_launches_entry_point_as_python,
     )

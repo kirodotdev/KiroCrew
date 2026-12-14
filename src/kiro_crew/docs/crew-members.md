@@ -359,11 +359,9 @@ Bot's own settings only, not to your MCP config. A worker that is already
 running is reloaded with it, keeping its conversation, as soon as it is idle;
 adding one yourself in the Bot's advanced settings does the same.
 
-Asking for tools this way is a preview, off by default for each Bot. While
-it is off, the Bot asks you once, on a card marked **Preview**, whether it
-may ask you for tools its worker needs. Turning it on only lets it ask: each tool
-still needs your approval on its own card. If you decline, it does not ask again,
-and you add what its worker needs in its advanced settings.
+Every Bot can ask for tools this way; there is no switch to turn on first.
+Each tool still needs your approval on its own card, and you can always add
+what its worker needs in its advanced settings instead.
 
 ### Conversation starters
 
@@ -550,6 +548,10 @@ its own memory;
 `!ta <name>` (`!ta off` clears it), resolves the name against the agent spec
 files in `~/.kiro/agents/`, not against your roster, so it picks a **template**.
 A Bot whose name has no spec file of its own comes back as `Unknown agent`.
+
+On Telegram, `/bots` lists your Bots, marked 🤖, and a pick runs that DM or
+forum Topic as the Bot, as Slack's `!bot` does, so each Topic of one forum
+can talk to its own Bot ([telegram-integration.md](telegram-integration.md)).
 
 ## Routing work to a Bot
 

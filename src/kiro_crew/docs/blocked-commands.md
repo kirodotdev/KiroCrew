@@ -87,7 +87,7 @@ pins it.
 | Enterprise SSO session | the SSO cookie store on a corporate host | A live session token. Fenced for reading as well as writing, so it cannot be copied into a cookie jar either. |
 | The governance trust root | `security_policy.json`, `profiles/`, `admission_policy.json`, `denied_commands.json` | This is the ceiling the agent is governed by. File tools and the tool gate refuse these files, and the OS sandbox makes them read-only to agent code, so the agent cannot write (and so cannot disable) its own ceiling. Reading them is allowed by design. |
 | Exfiltration shapes | `curl -d @file`, `wget --post-file`, `/dev/tcp/` redirects | Reading a local file into an outbound request body is indistinguishable from exfiltration, whatever the destination. |
-| Destructive operations | `rm -rf /`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These rules are off until you turn them on (see below). The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
+| Destructive operations | `rm -rf /opt/build`, `terraform destroy`, `TRUNCATE TABLE`, `aws … delete-*` | Irreversible. These rules are off until you turn them on (see below). One part is always on: deleting the filesystem root or your home directory itself (`rm -rf /`, `rm -rf ~`, in any spelling, `sudo` included) is refused with no switch and no override; paths under them follow the rules' switches. The SQL rules match the statement's text anywhere on the line, so a heredoc or `printf` that merely writes the words is refused too — see **Statement text, not just statements** below. |
 | Self-protection | minting a dashboard token, killing the gateway, an inline interpreter that imports Kiro Crew | Prevents the agent from escalating its own access or shutting down its supervisor. |
 | ssh to this machine | `ssh` to `localhost`, `scp`/`sftp`/`rsync` to a loopback address or one of this host's own names; `git` or `tar` over an ssh transport to the same targets (`git clone localhost:repo`, `git fetch ssh://127.0.0.1/repo`, `tar -cf localhost:out.tar dir`, or a `GIT_SSH_COMMAND`/`core.sshCommand`/`ext::`/`--rsh-command` value that dials this host) | sshd runs outside the agent sandbox, so a connection back to this host is an unsandboxed login shell. A target not yet classified as remote is refused too. A loopback port you listed as a tunnel to another machine is allowed (see below). Local `git` work, a clone of a local path or an http(s) URL, a fetch from another host and a local `tar` archive are not affected. |
 | Very deep nesting | a command with more than 32 `$( )`, `<( )` or `>( )` substitutions open inside each other | Each rule re-reads every nested body, so the cost grows with the depth; past 32 no rule can read the command in bounded time. The refusal says `substitution nesting deeper than 32` and asks for a flatter command. No session override waives it. Backticks and plain `( )` groups do not count. |
@@ -416,6 +416,36 @@ or a bare name checked as both a command and a tool). Neither covers the refusal
 
 These are CLI-only on purpose: the governed agent does not get a tool for
 enumerating its own ceiling.
+
+## Cloud commands that ask once
+
+Separate from the rules above, Kiro Crew asks before an agent runs a cloud CLI
+command that cannot be undone: deleting a stack, a bucket, a database or a
+project, terminating an instance, releasing an address, and similar commands for
+`aws`, `az`, `gcloud`, `gsutil`, `bq`, `oci` and `aliyun`. Nothing is refused.
+
+- In Normal and Trust modes the call waits on a card that says it is high risk
+  and cannot be undone. **Allow once** runs this one call. **Reject** refuses it.
+  **Always allow** (on your own dashboard chat only) stops asking in every chat,
+  at the reach you pick: **this exact command**, **this command with any arguments**
+  (shown as its root, for example `gcloud compute instances delete`), or **all of these commands** (the
+  whole rule). Global options such as `--region` do not change what an allow
+  matches.
+- YOLO never asks. Turning YOLO on while such a card waits answers it with
+  **Allow once**.
+- A run with nobody to ask (a cron job, the task runner, a workflow step, a
+  background sub-agent) runs the command as before and records it in the
+  security log.
+- Reads (`describe`, `get`, `list`, `show`) never ask.
+
+Manage the list in **Settings > Security > Irreversible cloud commands**: the
+single commands you allowed are listed first, each with **Remove**, then the
+rows you turned off, and turning one back on makes it ask again.
+**Turn all off** stops every row from asking at once, after a confirm step;
+you can still turn single rows back on, and **Turn all on** makes every row ask
+again.
+Only commands typed through a CLI are seen; SDK calls (boto3, Terraform, CDK) are
+not.
 
 ## Related
 

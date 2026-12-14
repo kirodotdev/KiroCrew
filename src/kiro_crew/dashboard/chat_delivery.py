@@ -54,6 +54,7 @@ from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_super
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
     STEER_STATE_RETRACTED,
+    first_run_provenance_marks,
     is_retracted_steer_row,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -789,11 +790,11 @@ async def steer_into_running_turn(
         # Set before the RPC for the reason above; ``chat_runner`` resets it.
         slot._turn_user_sent = False
     if not owner_origin:
-        # And for "the owner sent this turn": text that is not the owner's --
-        # a peer's, an app's, a channel user's who holds a dashboard token --
-        # can ask the model for a crew-scoped session read, which only the
-        # owner's own turn may make. Same timing, same reset.
+        # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
+        # make a crew-scoped read; unless a loop wake's, it ends ``deny_override``'s chat mode.
         slot._turn_owner_sent = False
+        if nudge_meta is None:
+            slot._turn_foreign_steered = slot._others_wrote = True
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (
@@ -1209,6 +1210,8 @@ async def steer_into_running_turn(
         # ``session_send`` peer path, where an agent steers another session: that
         # text has no human author and must not advance the ranking stamp.
         meta[HUMAN_TURN_META_KEY] = True
+    # No turn opens on a steer, so its row records its own first run for a Regenerate.
+    meta.update(first_run_provenance_marks(person_sent=user_origin, channel_origin=channel_origin))
     if decision_strip:
         # The same field the assistant row's strip rides on, read by the same
         # frontend reader. Stamped at APPEND time rather than written afterwards,

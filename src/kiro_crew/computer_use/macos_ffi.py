@@ -54,9 +54,9 @@ abort**, not a Python exception, so none of them can be handled by a caller.
    doubles mis-marshals the call under the AArch64 convention, and posting a
    right-click as ``kCGEventLeftMouseDown`` with ``button=1`` is delivered as a
    LEFT click. Both are handled by :data:`MOUSE_EVENT_TYPES` +
-   :func:`_mouse_event`. A multi-click is also NOT repeated pairs: it is a pair
-   carrying ``kCGMouseEventClickState``, which is where AppKit reads
-   ``NSEvent.clickCount`` from.
+   :func:`_mouse_event`. A multi-click is one down/up pair per click, and the
+   Nth pair carries ``kCGMouseEventClickState`` N (:func:`_click_plan`), which is
+   where AppKit reads ``NSEvent.clickCount`` from.
 
 **One deliberate exception to the "``CGEventPostToPid`` only" rule.**
 ``CGEventPost`` (the global HID tap) and ``CGWarpMouseCursorPosition`` are bound
@@ -83,10 +83,12 @@ from typing import TYPE_CHECKING, Callable, Iterator, Sequence, TypeVar
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
+from kiro_crew.computer_use import keymap as _keymap
 from kiro_crew.computer_use.macos_ffi_bind import (
     CLICK_PAIR_DELAY_SECS,
     DRAG_STEP_DELAY_SECS,
     DRAG_STEPS,
+    K_CG_EVENT_SOURCE_STATE_HID_SYSTEM,
     K_CG_HID_EVENT_TAP,
     K_CG_MOUSE_EVENT_CLICK_STATE,
     K_CG_SCROLL_DELTA_AXIS_1,
@@ -113,6 +115,10 @@ from kiro_crew.computer_use.types import (  # noqa: F401
 )
 
 _S = TypeVar("_S")
+
+#: The flags a key-up leaves off: Command matters only on the key-down, where an app
+#: matches its key commands (see :func:`post_key`).
+_KEY_UP_CLEARED_FLAGS = _keymap.FLAG_COMMAND
 
 #: Every event of a gesture is built before the first one is posted, so this refusal
 #: means no input event reached the app and the pointer did not move.
@@ -350,6 +356,13 @@ def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
        to the global event tap, i.e. to whatever window the user is actually
        typing in — a keystroke aimed at a background app would land in their
        editor.
+    4. the key-up carries the key-down's flags WITHOUT Command
+       (:data:`_KEY_UP_CLEARED_FLAGS`). A Mac Catalyst app that is not in front
+       ignores a key-up sent to its pid with Command still set, so UIKit treats
+       the key as held and repeats the shortcut until some other key event
+       arrives. The down keeps every flag: that is where the shortcut matches.
+       The up's flags are still set explicitly, so a Command-only chord's up
+       carries an explicit zero, as rule 2 requires.
 
     Both events are built before the down is posted (:func:`_built`), so a key-up
     that cannot be built refuses the call instead of leaving the key held. *name* is
@@ -359,7 +372,9 @@ def post_key(pid: int, keycode: int, flags: int = 0, *, name: str = "") -> None:
     libs = _frameworks()
 
     def build(is_down: bool) -> "c_void_p | None":
-        return _key_event(libs, keycode, is_down, flags)
+        return _key_event(
+            libs, keycode, is_down, flags if is_down else flags & ~_KEY_UP_CLEARED_FLAGS
+        )
 
     with _built(libs, (True, False), build, _ERR_NOT_BUILT.format(gesture="key press")) as built:
         _post_built(
@@ -523,9 +538,9 @@ def _mouse_event(
     the modifier hygiene is about the SOURCE of the event, not about whether it is
     a keystroke.
 
-    ``click_state`` is written only when non-zero; a double click is a pair whose
-    ``kCGMouseEventClickState`` is 2, NOT two separate pairs (AppKit reads
-    ``NSEvent.clickCount`` from that field). An event whose setter raises is
+    ``click_state`` is written only when non-zero: the Nth pair of a multi-click
+    carries ``kCGMouseEventClickState`` N (:func:`_click_plan`), because AppKit
+    reads ``NSEvent.clickCount`` from that field. An event whose setter raises is
     released here, because no caller holds it yet.
     """
     event = c_void_p(
@@ -568,10 +583,9 @@ def post_mouse_click(
     default for a coordinate click; :func:`post_mouse_global` is the opt-in
     alternative that does move it.
 
-    ``count`` is expressed as the events' CLICK STATE, not as repeated pairs — see
-    :func:`_mouse_event`. Each pair is still posted so an app that tracks
-    down/up transitions sees them, with a sub-double-click-interval pause between
-    them so the OS recognizes the repetition.
+    ``count`` is *count* down/up pairs whose CLICK STATE counts up from 1 (see
+    :func:`_click_plan`), with a sub-double-click-interval pause between them so
+    the OS recognizes the repetition.
 
     Every pair is built before the first down is posted (:func:`_built`), so an up
     that cannot be built refuses the call instead of leaving the button held.
@@ -607,20 +621,19 @@ def _click_plan(down_type: int, up_type: int, count: int) -> "list[tuple[int, in
     ]
 
 
-def _drag_plan(
+def drag_path(
     start: tuple[float, float],
     end: tuple[float, float],
-    down_type: int,
-    up_type: int,
-    dragged_type: int,
-    steps: int,
-    points: "Sequence[tuple[float, float]] | None",
-) -> "list[tuple[int, float, float]]":
-    """The event plan both drag functions post: down, the motion, up.
+    *,
+    steps: int = DRAG_STEPS,
+    points: "Sequence[tuple[float, float]] | None" = None,
+) -> "list[tuple[float, float]]":
+    """Every point a drag posts, in order: the press, each motion point, the release.
 
-    Shared so the two paths cannot disagree about the shape of a gesture — the only
-    thing that differs between them is WHERE each event is delivered, and a plan
-    built twice is a plan that drifts.
+    The one owner of a drag's coordinates. :func:`_drag_plan` builds both drag
+    functions' events from this list, and the ``global`` driver path hands the same
+    list to the real-pointer guard before it posts (``macos_driver``), so the check and
+    the events cannot disagree about where the pointer goes.
 
     *points* is a caller-supplied path INCLUDING both endpoints (from
     ``cursor_motion.drag_points``); when it is ``None`` the endpoints are interpolated
@@ -641,8 +654,29 @@ def _drag_plan(
             (x0 + (x1 - x0) * (index / total), y0 + (y1 - y0) * (index / total))
             for index in range(1, total)
         ]
+    return [(x0, y0), *motion, (x1, y1)]
+
+
+def _drag_plan(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    down_type: int,
+    up_type: int,
+    dragged_type: int,
+    steps: int,
+    points: "Sequence[tuple[float, float]] | None",
+) -> "list[tuple[int, float, float]]":
+    """The event plan both drag functions post: down, the motion, up.
+
+    Shared so the two paths cannot disagree about the shape of a gesture: the only
+    thing that differs between them is WHERE each event is delivered, and a plan
+    built twice is a plan that drifts. The coordinates are :func:`drag_path`'s, one
+    event per point.
+    """
+    path = drag_path(start, end, steps=steps, points=points)
+    (x0, y0), (x1, y1) = path[0], path[-1]
     plan: list[tuple[int, float, float]] = [(down_type, x0, y0)]
-    plan.extend((dragged_type, px, py) for px, py in motion)
+    plan.extend((dragged_type, px, py) for px, py in path[1:-1])
     plan.append((up_type, x1, y1))
     return plan
 
@@ -714,11 +748,10 @@ def post_mouse_global(
     site that bypasses the chokepoint bypasses the naming requirement too.
 
     Why it exists at all, given the app-scoped path works: some UI is only
-    reachable by a real physical click — a Dock item, a menu-bar extra, a window
-    belonging to a process whose event queue refuses posted events, a Space
-    switcher. The warp is what makes the subsequent global click land where the
-    caller asked, because a global event is delivered to whatever is under the
-    cursor rather than to a pid.
+    reachable by a real physical click: a window belonging to a process whose
+    event queue refuses posted events, a Space switcher. The warp is what makes the
+    subsequent global click land where the caller asked, because a global event is
+    delivered to whatever is under the cursor rather than to a pid.
 
     ``CGEventPost`` to ``kCGHIDEventTap`` rather than ``CGEventPostToPid``: there
     is no per-pid form of "simulate a physical mouse", and delivering to a pid
@@ -753,6 +786,27 @@ def post_mouse_global(
             control=f"{button} mouse button",
             gesture="click",
         )
+
+
+def mouse_button_down() -> bool:
+    """Is a mouse button the drivers post (left, right or center) held right now?
+
+    ``CGEventSourceButtonState`` on ``kCGEventSourceStateHIDSystemState``, the table
+    Apple documents as the combined state of the hardware event sources posting from
+    the HID system, so it is where a button the operator holds shows. Whether a press
+    posted to the HID event tap shows there too (this gateway's own ``global`` drag in
+    flight, or another session's) has not been measured, so the guard is not relied on
+    to see one. The real-pointer guard refuses while a button reads held: the window
+    server sends pointer events to the window that took the press until the button is
+    released, not to the window under the point, so while a button is held no hit test
+    answers where a posted click would go. The check can only ever add a refusal: an
+    answer of "up" falls through to the other rules.
+    """
+    libs = _frameworks()
+    return any(
+        bool(libs.cg.CGEventSourceButtonState(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM, button))
+        for button, _down, _up, _dragged in MOUSE_EVENT_TYPES.values()
+    )
 
 
 def post_mouse_drag_global(
@@ -887,10 +941,17 @@ _sys.modules[__name__].__class__ = _facade_mirror.MirroredModule
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.computer_use.macos_ffi_ax import (  # noqa: F401
+        _READ_SCOPE,
+        AX_TIMED_OUT_AFTER_SECS,
         MAX_ACTION_NAME_LEN,
+        AXHit,
+        AxReadScope,
         _ax_value_point,
         _ax_value_size,
+        _bounded,
+        _hit_window_id,
         _sanitize_action,
+        _timed_call,
         _unbox_ax_value,
         ax_actions,
         ax_app_element,
@@ -899,17 +960,27 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ax_attr_error,
         ax_bool,
         ax_bool_opt,
+        ax_bound,
         ax_children,
+        ax_element_at,
         ax_frame,
         ax_is_process_trusted,
         ax_is_settable,
+        ax_label_text,
         ax_owned_attr,
         ax_parent,
         ax_perform,
+        ax_perform_bounded,
+        ax_read_scope,
+        ax_read_timed_out,
         ax_retained_elements,
         ax_set_str,
         ax_set_true,
+        ax_set_true_bounded,
+        ax_settable_opt,
         ax_str,
+        ax_system_wide,
+        ax_timed_out,
         ax_window_id,
         release_all,
         retain,
@@ -922,6 +993,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _LIBPROC_FALLBACK_PATH,
         _OPTIONAL_FN_SPECS,
         _SYM_AX_GET_WINDOW,
+        _SYM_CG_SESSION_DICTIONARY,
         _VOID,
         AX_ERR_ACTION_UNSUPPORTED,
         AX_ERR_ATTRIBUTE_UNSUPPORTED,
@@ -934,9 +1006,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CG_BOUNDS_W,
         CG_BOUNDS_X,
         CG_BOUNDS_Y,
+        CG_DISPLAYS_PER_POINT,
         CG_SCROLL_LINES_PER_PAGE,
+        CG_WINDOW_ALPHA,
         CG_WINDOW_BOUNDS,
         CG_WINDOW_LAYER,
+        CG_WINDOW_LAYER_DOCK,
+        CG_WINDOW_LAYER_MODAL_PANEL,
         CG_WINDOW_LAYER_NORMAL,
         CG_WINDOW_NAME,
         CG_WINDOW_NUMBER,
@@ -951,6 +1027,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         K_CF_NUMBER_DOUBLE,
         K_CF_NUMBER_SINT32,
         K_CF_STRING_ENCODING_UTF8,
+        K_CG_ERROR_SUCCESS,
         K_CG_EVENT_LEFT_MOUSE_DOWN,
         K_CG_EVENT_LEFT_MOUSE_DRAGGED,
         K_CG_EVENT_LEFT_MOUSE_UP,
@@ -989,6 +1066,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _type_ids,
         available,
         ax_get_window_function,
+        cg_session_dictionary_function,
         frameworks,
         reset_frameworks,
         type_ids,
@@ -1005,6 +1083,17 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         cf_true,
     )
     from kiro_crew.computer_use.macos_ffi_window import (  # noqa: F401
+        _CG_ALPHA_FIRST,
+        _CG_ALPHA_INFO_MASK,
+        _CG_ALPHA_LAST,
+        _CG_ALPHA_SKIPPED,
+        _CG_BITS_PER_COMPONENT,
+        _CG_BITS_PER_PIXEL,
+        _CG_BYTE_ORDER_32_BIG,
+        _CG_BYTE_ORDER_32_LITTLE,
+        _CG_BYTE_ORDER_MASK,
+        _CG_FLOAT_COMPONENTS,
+        _CG_PIXEL_FORMAT_MASK,
         _JPEG_EOI,
         _JPEG_MARKER,
         _JPEG_RST_FIRST,
@@ -1012,14 +1101,23 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _JPEG_SOF_DIMENSION_OFFSET,
         _JPEG_SOF_MARKERS,
         _JPEG_SOI,
+        _SESSION_SCREEN_LOCKED_KEY,
         _dict_bounds,
         _dict_float,
         _dict_int,
         _dict_str,
+        _image_has_content,
+        _pixel_layout,
+        _session_dictionary,
+        _window_info,
         capture_window_jpeg,
+        display_bounds_at,
         executable_path,
         jpeg_dimensions,
         preflight_screen_capture,
+        session_dictionary_present,
+        session_screen_locked,
         shots_dir_default,
+        window_identity,
         window_list,
     )

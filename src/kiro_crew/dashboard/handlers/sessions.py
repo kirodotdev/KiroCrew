@@ -66,6 +66,7 @@ if TYPE_CHECKING:
         _SHORT_SLOT_NAME_RE,
         _AppOwnedKeys,
         _app_search,
+        _detail_corpus_unreadable,
         _filed_in_folder,
         _guarded_tail_wanted,
         _is_machine_only_session,
@@ -260,6 +261,7 @@ if TYPE_CHECKING:
         require_owner_for_dashboard_caller,
     )
     from kiro_crew.dashboard.interaction_coordinator import _slot_decision  # noqa: F401
+    from kiro_crew.dashboard.state import _displaying_slot  # noqa: F401
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.history import ConversationLog  # noqa: F401
     from kiro_crew.history import INCOGNITO_EXCLUDED_HEADER  # noqa: F401

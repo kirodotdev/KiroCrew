@@ -21,7 +21,7 @@ import os
 import shutil
 import sys
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -112,7 +112,6 @@ class HostFacts:
     policy_off: bool = False
     edge_policy_off: bool = False
     chrome_is_snap: bool = False
-    extra: dict[str, Any] = field(default_factory=dict)
 
 
 def platform_key(system: str | None = None) -> str:
@@ -139,7 +138,7 @@ def probe_host(
         edge=_find_edge(key, home, env),
         edge_profile=_first_existing(_profile_roots(_EDGE_PROFILES, key, home, env)),
         has_display=_has_display(key, env),
-        policy_off=_policy_off(key, env),
+        policy_off=_policy_off(key),
         edge_policy_off=_edge_policy_off(key),
         chrome_is_snap=chrome is not None and str(chrome).startswith(_SNAP_PREFIX),
     )
@@ -274,7 +273,7 @@ def _has_display(key: str, env: Mapping[str, str]) -> bool:
     return any(env.get(name, "").strip() for name in _DISPLAY_ENVS)
 
 
-def _policy_off(key: str, env: Mapping[str, str]) -> bool:
+def _policy_off(key: str) -> bool:
     """Whether Chrome's ``RemoteDebuggingAllowed`` policy is set to false here."""
     try:
         if key == "linux":

@@ -117,6 +117,7 @@ from kiro_crew.computer_use.types import (
     PLATFORM_WINDOWS,
     REFUSAL_DISABLED,
     SCROLL_DIRECTIONS,
+    SNAPSHOT_TTL_SECS,
     TOOL_CLICK,
     TOOL_DRAG,
     TOOL_END_TURN,
@@ -128,6 +129,7 @@ from kiro_crew.computer_use.types import (
     TOOL_SCROLL,
     TOOL_SET_VALUE,
     TOOL_TYPE_TEXT,
+    with_resend_note,
 )
 from kiro_crew.loopback_http import loopback_urlopen
 from kiro_crew.mcp_caller import current_tenant_nonce
@@ -142,7 +144,12 @@ from kiro_crew.mcp_core_parts.gateway import (
 from kiro_crew.mcp_core_parts.identity import require_strict_session_key
 from kiro_crew.mcp_instructions import COMPUTER as _INSTRUCTIONS
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
-from kiro_crew.validation import MCP_COMPUTER_SCHEMAS, ValidationError, validate_tool_args
+from kiro_crew.validation import (
+    MCP_COMPUTER_SCHEMAS,
+    ValidationError,
+    coerce_mcp_tool_args,
+    validate_tool_args,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -349,10 +356,12 @@ def _tool_definitions() -> list[dict[str, Any]]:
                 "filesystem path, a command line and a document are all refused, "
                 "because this opens an application and nothing else. Returns the "
                 "new window's element tree, so you can act on it without a "
-                f"separate {TOOL_GET_STATE} call. If the app already has a window "
-                f"this is refused: call {TOOL_GET_STATE} instead of opening a "
-                "second copy. A cold start can take ten seconds; the result says "
-                "how long it took, so do NOT call this twice for one app."
+                f"separate {TOOL_GET_STATE} call. If the app already has a window, "
+                "no second copy is opened: the refusal names that window and carries "
+                "its element tree to act on. A cold start can take ten seconds; the "
+                "result says how long it took, so do NOT call this twice for one app. "
+                "The app can still come forward as it opens, so it may cover the "
+                "user's own window."
             ),
             "inputSchema": {
                 "type": "object",
@@ -571,7 +580,11 @@ def _tool_definitions() -> list[dict[str, Any]]:
                     "text": {
                         "type": "string",
                         "maxLength": MAX_TYPE_TEXT_LEN,
-                        "description": "The literal text to type.",
+                        "description": (
+                            "The literal text to type. A newline is typed as the "
+                            "character U+000A, which each app handles its own way; "
+                            f"to press Enter, use {TOOL_PRESS_KEY} with key 'return'."
+                        ),
                     },
                     # REQUIRED, matching ``MCP_COMPUTER_SCHEMAS``. Keystrokes go
                     # only to an element KiroCrew can inspect: with no index there
@@ -681,8 +694,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "Perform a named accessibility action on an element — use this "
                 "for the actions the element advertises in its "
-                f"{TOOL_GET_STATE} line (e.g. 'AXShowMenu' to open a context "
-                "menu, 'AXIncrement' on a stepper). Prefer "
+                f"{TOOL_GET_STATE} line (e.g. 'AXIncrement' on a stepper), and on "
+                "macOS for 'AXShowMenu' (open a context menu) or "
+                "'AXScrollToVisible', which lines do not list. Prefer "
                 f"{TOOL_CLICK} for a plain press."
             ),
             "inputSchema": {
@@ -694,7 +708,8 @@ def _tool_definitions() -> list[dict[str, Any]]:
                         "type": "string",
                         "maxLength": MAX_ACTION_LEN,
                         "description": (
-                            "An action name the element advertised, e.g. 'AXShowMenu'."
+                            "An action name the element advertised, e.g. 'AXShowMenu'. "
+                            "An element without it refuses."
                         ),
                     },
                 },
@@ -704,11 +719,12 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": TOOL_END_TURN,
             "description": (
-                "Release every cached window state when you are finished driving "
-                "the desktop. Optional housekeeping — cached state also expires "
-                "on its own — but calling it makes the next turn start from a "
-                "fresh read instead of a refusal, and ends this session's hold "
-                "on the screen when Keep the screen awake is on."
+                "Drop this session's cached window state now. A task does not "
+                "need to end with it: cached state expires on its own "
+                f"{SNAPSHOT_TTL_SECS} seconds after the read that made it. Call it "
+                "to release that state early, for example before a long pause, "
+                "and to end this session's hold on the screen at once when Keep "
+                "the screen awake is on."
             ),
             "inputSchema": {"type": "object", "properties": {}},
         },
@@ -723,11 +739,19 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
     with unvalidated arguments could synthesize input into a live window, and the
     gateway re-validates anyway — so refusing here just makes the failure early
     and legible.
+
+    It is the MCP entry, so a value the caller sent as text is read the way
+    ``coerce_mcp_tool_args`` describes, ``scalar_strings`` included: some runtimes
+    send ``screenshot: "false"`` or ``pages: "2"``. The gateway's own entry, which
+    the CLI also reaches, keeps the strict types.
     """
     schema = MCP_COMPUTER_SCHEMAS.get(name)
     if schema is None:
         raise ValidationError("name", f"unknown computer-use tool '{name}'")
-    return validate_tool_args(args, schema)
+    try:
+        return validate_tool_args(coerce_mcp_tool_args(args, schema, scalar_strings=True), schema)
+    except ValidationError as exc:
+        raise ValidationError(exc.field, with_resend_note(name, exc.field, exc.message)) from exc
 
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:

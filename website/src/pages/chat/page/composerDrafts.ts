@@ -5,6 +5,7 @@ import { clearDictated, isDictated, noteComposerEdit } from '../../../chat-core/
 import type { RootState } from '../../../store'
 import { DRAFT_SAVE_DEBOUNCE_MS, loadDrafts, saveDrafts as persistDrafts, setDraft, appendTypedText, typedDuringCreate } from '../../../utils/chatDrafts'
 import { joinDraft, registerMainComposer } from '../../../utils/composerRestore'
+import { noteComposerDraftPresence } from '../../../utils/composerDraftPresence'
 import { loadFileDrafts, saveFileDrafts as persistFileDrafts, setFileDraft } from '../../../utils/chatFileDrafts'
 import { loadFileTokenDrafts, saveFileTokenDrafts as persistFileTokenDrafts } from '../../../utils/chatFileTokenDrafts'
 import { loadPasteDrafts, savePasteDrafts as persistPasteDrafts, setPasteDraft } from '../../../utils/chatPasteDrafts'
@@ -181,7 +182,7 @@ export function useComposerDraftLifecycle({
   const onComposerDraftCommit = useCallback((text: string) => {
     inputRef.current = text
     const s = composerSlotRef.current
-    if (s) { setDraft(drafts.current, s, text); saveDraftsDebounced() }
+    if (s) { setDraft(drafts.current, s, text); noteComposerDraftPresence(s, text); saveDraftsDebounced() }
     // Keyed exactly like the draft above: an emptied composer holds no dictated
     // words, so the slot's next message starts unmarked.
     noteComposerEdit(s, text)

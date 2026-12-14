@@ -37,9 +37,9 @@ export interface ComputerUseConfigData {
   attach_screenshot: boolean
   screenshot_max_px: number
   screenshot_jpeg_quality: number
-  /** Draw a visible cursor gliding to each real-pointer target. macOS only. */
+  /** Draw a visible cursor gliding to each real-pointer target. macOS and Windows. */
   cursor_motion: boolean
-  /** False off macOS, where there is no overlay to draw — the row is hidden. */
+  /** False off macOS and Windows, where there is no overlay to draw: the row is hidden. */
   cursor_motion_supported: boolean
   /** Keep the screen awake while Computer Use acts. Owner-only, default off. */
   keep_screen_awake: boolean

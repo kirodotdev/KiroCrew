@@ -1029,6 +1029,8 @@ class _FakeSockets:
     def __init__(self, listening: dict[str, socket.socket | None]) -> None:
         self._listening = listening
         self.opened: list[_Dialled] = []
+        #: Where each socket ``desktop_peer`` was asked about had connected.
+        self.judged: list[str | None] = []
 
     def socket(self, _family: int, _kind: int) -> _Dialled:
         dialled = _Dialled(self._listening)
@@ -1048,13 +1050,23 @@ def _fake_sockets(
     monkeypatch: pytest.MonkeyPatch,
     listening: dict[str, socket.socket | None],
     abstract_uid: int | None,
+    *,
+    refusal: str = "",
 ) -> _FakeSockets:
+    """The fake ``socket`` module, the abstract listener's uid, and what
+    ``desktop_peer`` says of an abstract listener of this uid (*refusal*)."""
     fake = _FakeSockets(listening)
     monkeypatch.setattr(xw, "socket", fake)
     uids = {ABSTRACT_X3: abstract_uid}
     monkeypatch.setattr(platform_compat, "unix_socket_peer_uid", lambda sock: uids[sock.address])
     # Windows has no uid (``effective_uid`` is None), so the fake host gets one.
     monkeypatch.setattr(platform_compat, "effective_uid", lambda: OWN_UID)
+
+    def sandbox_refusal(sock: _Dialled) -> str:
+        fake.judged.append(sock.address)
+        return refusal
+
+    monkeypatch.setattr(xw, "_sandbox_refusal", sandbox_refusal)
     return fake
 
 
@@ -1093,6 +1105,39 @@ def test_an_abstract_listener_of_this_user_or_root_is_used(
     sock = _dial_x3()
     assert sock.address == ABSTRACT_X3 and not sock.closed
     assert len(fake.opened) == 1
+    # The socket handed back is the one desktop_peer judged.
+    assert fake.judged == [ABSTRACT_X3]
+
+
+def test_an_abstract_listener_the_sandbox_started_is_closed_unwritten_and_the_path_is_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _fake_sockets(
+        monkeypatch,
+        {ABSTRACT_X3: None, PATH_X3: None},
+        OWN_UID,
+        refusal="it was started inside the agent's sandbox",
+    )
+    sock = _dial_x3()
+    assert sock.address == PATH_X3 and not sock.closed
+    refused = fake.at(ABSTRACT_X3)
+    assert refused.closed and refused.sent == b""
+    assert fake.judged == [ABSTRACT_X3]
+
+
+def test_a_sandboxed_abstract_socket_with_no_path_listener_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    why = "it was started inside the agent's sandbox"
+    fake = _fake_sockets(monkeypatch, {ABSTRACT_X3: None}, OWN_UID, refusal=why)
+    with pytest.raises(xw.X11RefusedSocket) as info:
+        _dial_x3()
+    assert info.value.reason == why
+    assert str(info.value) == (
+        "the abstract socket of display :3 was not used, and nothing is listening at its path"
+    )
+    refused = fake.at(ABSTRACT_X3)
+    assert refused.closed and refused.sent == b""
 
 
 def test_a_refused_abstract_socket_with_no_path_listener_says_whose_it_is(
@@ -1109,13 +1154,19 @@ def test_a_refused_abstract_socket_with_no_path_listener_says_whose_it_is(
     assert refused.closed and refused.sent == b""
 
 
+@pytest.mark.parametrize("who", ["another user", "the sandbox"])
 def test_the_cookie_never_reaches_a_refused_abstract_socket(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, who: str
 ) -> None:
     auth = tmp_path / "xauth"
     auth.write_bytes(mit(number=b"3"))
     server = FakeXServer(display=_display(), expect_cookie=COOKIE)
-    fake = _fake_sockets(monkeypatch, {ABSTRACT_X3: None, PATH_X3: server.client}, OWN_UID + 1)
+    fake = _fake_sockets(
+        monkeypatch,
+        {ABSTRACT_X3: None, PATH_X3: server.client},
+        OWN_UID + 1 if who == "another user" else OWN_UID,
+        refusal="" if who == "another user" else "it was started inside the agent's sandbox",
+    )
     real_connect = xw.connect_socket
 
     def abstract_first(display: xw.DisplayAddress, **kwargs: Any) -> socket.socket:
@@ -1155,6 +1206,45 @@ def test_a_real_foreign_abstract_listener_reads_nothing_and_the_path_answers(
         sock = _connect_socket(7, short_socket_dir)
         assert sock.getpeername() == name
         sock.close()
+        abstract_listener.settimeout(FALLBACK_TIMEOUT_SECS)
+        refused, _ = abstract_listener.accept()
+        refused.settimeout(FALLBACK_TIMEOUT_SECS)
+        assert refused.recv(1) == b""
+        refused.close()
+    finally:
+        path_listener.close()
+        abstract_listener.close()
+
+
+@needs_unix_path_sockets
+@needs_abstract_sockets
+def test_a_real_abstract_listener_the_sandbox_started_reads_nothing_and_the_path_answers(
+    short_socket_dir: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The session's own connection is the one judged: no second connection."""
+    from kiro_crew.computer_use import desktop_peer, unix_listener
+
+    name = os.path.join(short_socket_dir, "X9")
+    path_listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    path_listener.bind(name)
+    path_listener.listen(1)
+    abstract_listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    abstract_listener.bind("\0" + name)
+    abstract_listener.listen(1)
+    judged: list[object] = []
+
+    def relation(sock: socket.socket, pid: int) -> platform_compat.UserNamespaceRelation:
+        judged.append(sock.getpeername())
+        assert pid == os.getpid()
+        return platform_compat.UserNamespaceRelation.DESCENDANT
+
+    monkeypatch.setattr(desktop_peer, "_applies", lambda: True)
+    monkeypatch.setattr(unix_listener, "namespace_relation", relation)
+    try:
+        sock = _connect_socket(9, short_socket_dir)
+        assert sock.getpeername() == name
+        sock.close()
+        assert judged == [("\0" + name).encode()]
         abstract_listener.settimeout(FALLBACK_TIMEOUT_SECS)
         refused, _ = abstract_listener.accept()
         refused.settimeout(FALLBACK_TIMEOUT_SECS)

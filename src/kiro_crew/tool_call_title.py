@@ -23,19 +23,25 @@ paths are shown as written, as in Codex); small formatting helpers are
 dropped from pipelines. If any segment stays Unknown the whole title falls back
 to the raw command. One display-only extension past Codex's grammar: the
 stderr-silencing redirects ``2>/dev/null`` / ``2>&1`` are stripped before
-parsing. Two safety departures the other way: a ``VAR=value`` env prefix (which
+parsing. A list or search title also reads a bundle of short options that ends
+in a value option (``du -hd 1``, ``grep -rnA 3``) as the options written apart,
+so the value is never taken for the folder or the pattern. Two safety
+departures the other way: a ``VAR=value`` env prefix (which
 Codex strips) keeps the whole command raw, because the prefix can change what
 the command does; and a segment that writes, uploads, deletes or rewrites
 history through a flag the template would not show (``curl -T``,
 ``find -delete``, ``xargs rm``, ``git push --force``, ``gh api -X``) stays raw
-too. The title may say less than the command only in detail, never in effect.
-The invariant behind every such rule: no templated segment may carry code or
-an exec-capable option. An interpreter (``sed``, ``awk``, ``perl``, ``ruby``,
-``python``, ``node``) is never an ``xargs`` target, and is a formatting tail or a
-read only when its script matches a positive read-only grammar
-(``parse_sed_pure``, ``awk_program_is_pure``); a tool with an option that runs a
-program (``find -exec``, ``fd -x``, ``rg --pre``, ``git -c``, ``xargs <anything
-not on the read-only list>``) is raw whenever that option is present.
+too. Codex titles a ``find`` by its first name test; here a test that is
+negated or pruned (``! -path x``, ``-path x -prune -o``) names what the command
+skips, so it is never the query. The title may say less than the command only in
+detail, never in effect. The invariant behind every such rule: no templated
+segment may carry code or an exec-capable option. An interpreter (``sed``,
+``awk``, ``perl``, ``ruby``, ``python``, ``node``) is never an ``xargs`` target,
+and is a formatting tail or a read only when its script matches a positive
+read-only grammar (``parse_sed_pure``, ``awk_program_is_pure``); a tool with an
+option that runs a program (``find -exec``, ``fd -x``, ``rg --pre``, ``git -c``,
+``xargs <anything not on the read-only list>``) is raw whenever that option is
+present.
 
 Rule-change policy: every change to a rule here lands in the same commit with
 fixture cases in ``test/fixtures/tool_call_titles.json`` that exercise it, and

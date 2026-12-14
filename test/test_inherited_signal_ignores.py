@@ -460,6 +460,8 @@ _RESTART_EXECS = frozenset(
     {
         "src/kiro_crew/platform_compat_runtime.py::reexec_launcher",
         "src/kiro_crew/platform_compat_runtime.py::reexec_python_module",
+        # The first interpreter under a legacy POSIX locale, restarting in UTF-8 mode.
+        "src/kiro_crew/_bootstrap.py::reexec_in_utf8_mode",
         # A relayed MCP server re-running as its light waiter, which boots it again.
         "src/kiro_crew/mcp_listing_relay.py::wait_lightly",
         # The same, from the package's __init__ once it relayed the list itself.

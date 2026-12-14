@@ -614,6 +614,57 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
         assert "start every line it has room for" in prompt
         assert "open the next line in that same turn" in prompt
 
+    def test_lines_are_counted_by_two_questions_and_dispatched_together(
+        self, tmp_path, monkeypatch
+    ):
+        """One worker per independent line: a line is split by whether one part needs
+        the other's result and whether they change one file, the length check runs per
+        line after the count, and different items' dispatches share a block. The
+        sentences that sent one worker for several lines are gone."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        assert "neither needs the other's result and they do not change the same file" in prompt
+        assert "**Count the lines first**, with your prompt's split rule's two questions" in body
+        assert "judged per line, after the count" in body
+        assert "dispatch them together, in one block" in prompt
+        assert "several `work_dispatch` calls, sent together in one block" in prompt
+        assert "the `seed` described below, all in one block" in body
+        for text in (prompt, body):
+            assert "a worker cannot dispatch" not in text
+            assert "Fewer than two qualifying" not in text
+
+    def test_a_landed_line_is_backfilled_after_a_board_read_without_locking_the_plan(
+        self, tmp_path, monkeypatch
+    ):
+        """Backfill reads the whole board and checks the plan first, and is the default
+        move, not the only one. No sentence holds a re-plan to a round boundary: the
+        conductor decides what follows a round and re-plans on new evidence at once."""
+        prompt = " ".join(self._install(tmp_path, monkeypatch)["prompt"].split())
+        body = " ".join(skill_text((SKILL_DIR / "SKILL.md")).split())
+        close = " ".join(skill_text((SKILL_DIR / "references" / "round-close.md")).split())
+        assert "read the whole board with `work_ledger_read`" in prompt
+        assert "That is the default move, not the only one" in prompt
+        assert "decide yourself what comes next" in prompt
+        for text in (body, close):
+            assert (
+                "Re-planning is expected at any point, mid-round as well as between rounds" in text
+            )
+        assert "re-plan what it touches at once" in close
+        for text in (prompt, body, close):
+            assert "round boundary" not in text
+            assert "waits for the round" not in text
+            assert "only one item at a time" not in text
+            assert "only the plan text moves now" not in text
+
+    def test_the_worker_splits_independent_parts_and_reports_a_large_line(self):
+        """A worker runs independent read-only or one-PR parts with a bounded bare
+        ``spawn_run`` batch, and hands a line that needs its own PR back as a
+        ``question`` the conductor decides, never as a person's ask."""
+        worker = " ".join(agent._WORKER_SYSTEM_PROMPT.split())
+        assert "one `spawn_run(tasks=[...])` batch: at most 3 tasks" in worker
+        assert "spawned bare (no `agent`) with `model` pinned" in worker
+        assert "report `question` without `needs_human`" in worker
+
     def test_prompt_names_its_own_skill_and_not_the_deprecated_alias(self, tmp_path, monkeypatch):
         """The procedure lives in ``goal-conductor``. ``goal-ledger-conductor`` is a
         deprecation pointer kept for one release, so naming it here would send the

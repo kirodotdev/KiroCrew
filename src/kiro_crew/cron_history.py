@@ -27,7 +27,7 @@ import logging
 import os
 import re
 import uuid
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -366,13 +366,13 @@ def _raw_lines(path: Path) -> list[bytes]:
 
 
 # The text fields the dashboard redacts with string scanners before serving a run.
-_SERVED_TEXT_FIELDS = ("summary", "error", "trace")
+_SERVED_TEXT_FIELDS = ("job_name", "summary", "error", "trace")
 
 
 def _served_row(line: bytes) -> dict[str, Any] | None:
     """*line* as a run the history routes can serve, or ``None`` to skip it.
 
-    Read paths only. A row whose ``summary``, ``error`` or ``trace`` is present
+    Read paths only. A row whose ``job_name``, ``summary``, ``error`` or ``trace`` is present
     but not a string (a hand edit, a foreign writer) is skipped like a line
     that is not JSON: the routes redact those fields with string scanners, so
     one such row turned the whole history page into a 500. The rewrite paths
@@ -436,12 +436,27 @@ def _finished_at(row: dict[str, Any]) -> float:
     return value if isinstance(value, (int, float)) else float("-inf")
 
 
+def history_job_name(row: dict[str, Any], names: Mapping[str, str]) -> str:
+    """The name History shows for *row*'s job.
+
+    The live job's name from *names* (job id to name), else the name the run
+    stored, so a job that removed itself is still named; a row from before the
+    field falls back to its id. ``_served_row`` already skipped a row whose
+    stored name is not a string.
+    """
+    job_id = row.get("job_id") or ""
+    return names.get(job_id) or row.get("job_name") or job_id
+
+
 @dataclass
 class CronRunRecord:
     """Single cron execution record."""
 
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     job_id: str = ""
+    # The job's name when it ran: a job that removed itself keeps its runs, and
+    # History names them by it (``history_job_name``).
+    job_name: str = ""
     trigger: str = "scheduled"  # "scheduled" | "manual"
     started_at: float = 0.0
     finished_at: float = 0.0
@@ -686,8 +701,17 @@ class CronHistoryStore:
         # A command cron's failure summary comes from ``job.last_error``, which
         # slack/gateway_runtime/cron_exec.py already caps at 200 for crons.json.
         record.summary = truncate_summary(record.summary, self._summary_cap)
-        if len(record.trace) > self._trace_cap:
-            record.trace = record.trace[:self._trace_cap] + "\n...[truncated]"
+        # The trace cap is in bytes, so the trace is measured and cut as UTF-8: a
+        # character count keeps three times the cap of Chinese, Japanese or Korean.
+        encoded = record.trace.encode("utf-8", "surrogatepass")
+        if len(encoded) > self._trace_cap:
+            head = encoded[: self._trace_cap]
+            # Whole characters only: while the first byte left out continues a
+            # character (0b10xxxxxx), that character is left out whole.
+            cut = len(head)
+            while cut and (encoded[cut] & 0xC0) == 0x80:
+                cut -= 1
+            record.trace = head[:cut].decode("utf-8", "surrogatepass") + "\n...[truncated]"
 
     async def append(self, record: CronRunRecord) -> None:
         """Write record to job file and index."""

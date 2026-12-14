@@ -3428,7 +3428,10 @@ jobs:
           for pass in $(seq 1 "$LEAF_REPEAT"); do
             echo "::group::stability pass $pass/$LEAF_REPEAT"
             rc=0
-            pytest -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
+            # pytest walks test/ once per file argument; the plugin skips that
+            # sibling walk and keeps the same node ids in the same order
+            # (scripts/explicit_file_targets.py).
+            pytest -p scripts.explicit_file_targets -q -n auto --timeout=${{ matrix.pytest_timeout }} --no-cov -m "not ipv6_required and not real_venv" \
               --max-worker-restart=0 \
               ${TARGETS[@]+"${TARGETS[@]}"} || rc=$?
             echo "::endgroup::"
@@ -3565,6 +3568,8 @@ jobs:
             test/test_scratch_root_seal_real_sandbox.py \
             test/test_scratch_root_seal_locked_flags_real_sandbox.py \
             test/test_sandbox_launcher_ssh_includes_real_sandbox.py \
+            test/test_sandbox_session_bus_real_sandbox.py \
+            test/test_desktop_peer_real_userns.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_clone.py \
             src/kiro_crew/apps/builtins/auto_improvement/tests/test_dogfood_learnings_commit.py \
@@ -6445,8 +6450,9 @@ jobs:
 
       - name: Check the Crew API contract on a real gateway
         # Linux only: the contract does not differ by OS, and the step above is
-        # what proves each OS boots. One gateway serves every case, so this adds
-        # one boot. See test/e2e/crew_api_contract_spec.py.
+        # what proves each OS boots. One gateway serves every contract case and
+        # one headless gateway serves the stock OpenAI client's cases, so this
+        # adds two boots. See test/e2e/crew_api_contract_spec.py.
         if: runner.os == 'Linux'
         env:
           KIROCREW_E2E: "1"
@@ -6457,6 +6463,7 @@ jobs:
           echo "::remove-matcher owner=python::"
           pytest -v -n0 --no-cov -p no:cacheprovider --timeout=420 \
             test/e2e/test_crew_api_contract.py \
+            test/e2e/test_crew_api_openai_client.py \
             | tee crew-api-contract.log
           # `pytest` exits 0 on a fully skipped module. The case count grows with
           # every operation, so the canary is "some passed and none skipped"

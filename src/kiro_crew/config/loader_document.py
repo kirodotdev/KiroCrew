@@ -1468,6 +1468,10 @@ _SIDECAR_BASE_UNREADABLE = "base_unreadable"
 #: but unparseable, carried forward the same way for ``_overlay_unreadable``.
 _SIDECAR_OVERLAY_UNREADABLE = "overlay_unreadable"
 
+#: The top-level keys ``config.local.json`` set in the load that filled this cache
+#: entry, so a hit can still tell which top-level keys of the merged document it set.
+_SIDECAR_OVERLAY_KEYS = "overlay_keys"
+
 #: Whether the load that filled this cache entry dropped the ``agents`` value or an
 #: ``agents`` entry in validation, carried forward so a hit reports it the same way.
 _SIDECAR_AGENTS_REPAIRED = "agents_repaired"
