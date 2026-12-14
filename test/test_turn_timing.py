@@ -288,7 +288,7 @@ def test_the_line_names_the_engine_process_its_co_tenants_and_its_cpu(
     from kiro_crew import runtime_ownership
 
     monkeypatch.setattr(
-        runtime_ownership.RUNTIME_OWNERSHIP,
+        runtime_ownership.table(),
         "lease_keys_on_pid",
         lambda pid: (
             frozenset({"chat-a", "chat-b", "chat-c"}) if pid == os.getpid() else frozenset()
