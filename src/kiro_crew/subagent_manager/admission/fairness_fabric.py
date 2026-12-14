@@ -88,9 +88,19 @@ def held_in_place(fair: _FairnessMixin, params: Mapping[str, Any], memo: dict) -
     return waits_for_main_cap(fair, params, fair.entry_is_child(params), memo)
 
 
-def floor_lifted_for(fair: _FairnessMixin, execution: Any, backend: str | None) -> bool:
-    """``floor_lifted`` judged for the backend the spawn starts on."""
-    with arriving(spawn_backend(execution, backend)):
+def floor_lifted_for(
+    fair: _FairnessMixin, execution: Any, backend: str | None, shared_parent: str | None
+) -> bool:
+    """``floor_lifted`` judged for the backend the spawn starts on. A start that shares
+    its parent's process (*shared_parent*, the parent's session key) runs on that
+    process's backend, whatever the gateway's default is: a shared start on a Kiro CLI
+    parent keeps the floor on a KAS gateway."""
+    if shared_parent is not None:
+        host = fair._manager._get_parent_runtime(shared_parent)
+        start_backend = getattr(host, "acp_backend", None)
+    else:
+        start_backend = spawn_backend(execution, backend)
+    with arriving(start_backend if isinstance(start_backend, str) else None):
         return bool(fair.floor_lifted())  # type: ignore[attr-defined]
 
 

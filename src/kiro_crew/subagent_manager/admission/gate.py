@@ -1216,7 +1216,11 @@ class _GateMixin(ManagerComponent):
         # at all, so an unanswered read can never hold back a start it does not
         # gate. ``min_mem`` is still the raw floor here: the reserve above is
         # only added to a positive one.
-        floor_off = min_mem <= 0 or self._manager._admission.floor_lifted_for(execution, backend)
+        # A shared start runs on its parent's process: the lift is judged for that one.
+        shared_parent = parent_session_key if starts_shared else None
+        floor_off = min_mem <= 0 or self._manager._admission.floor_lifted_for(
+            execution, backend, shared_parent
+        )
         # The per-lane memory share: while another lane waits for
         # memory below its share, a root start of a lane already at or above its
         # own waits too, whatever the host reads, so the memory goes to the
