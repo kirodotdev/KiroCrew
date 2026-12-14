@@ -59,9 +59,9 @@ The stepper rewrites the viewport meta (`utils/viewportScale.ts`):
   `viewport-fit`).
 
 The browser then lays the page out on a viewport `1 / factor` as wide and as tall and
-draws it `factor` times bigger. This is what its own zoom does. `innerHeight`, `100dvh`
-and every full-height panel read the smaller viewport, so the shell still fits the
-screen. At 100% the shipped content is put back exactly. The choice is saved on this
+draws it `factor` times bigger. This is what its own zoom does. `innerHeight` and `100dvh`
+read the smaller viewport, so the shell frame fits the screen with no compensation in
+the components (see Costs). At 100% the shipped content is put back exactly. The choice is saved on this
 browser only (`kc-viewport-scale` in localStorage), like `kc-touch-layout`.
 
 The desktop app keeps native zoom and never takes this path, so the two never stack. A
@@ -70,7 +70,10 @@ viewport meta.
 
 ## Costs
 
-Measured in mobile-emulated Chromium at 390x844 (`website/scripts/capture-viewport-scale.mjs`):
+Measured in mobile-emulated Chromium (Playwright 1.58) at 390x844 with
+`website/scripts/capture-viewport-scale.mjs`. The page is a stand-in for the shell
+frame (a `100dvh` column with a top bar, a scroller and the message box, plus an
+`innerHeight`-sized fixed panel), not the whole app:
 
 | Scale | Layout viewport | Shell, message box and an `innerHeight` panel end at |
 |---|---|---|
@@ -86,8 +89,15 @@ Measured in mobile-emulated Chromium at 390x844 (`website/scripts/capture-viewpo
   desktop form to the phone form below 768px. On a phone, that is often the readable form.
 - **At 2x and 3x screens.** The engine draws text and vectors at the device scale, so
   scaled text stays sharp. Raster images are drawn bigger and can look soft.
-- **Inputs.** Focus zoom stays off: `maximum-scale` equals the factor, so a field under
-  16px does not zoom the page when it takes focus.
+- **Inputs.** `maximum-scale` equals the factor, so a field under 16px should not zoom
+  the page when it takes focus. Not measured: Chromium does not focus-zoom, and the
+  iPhone check (Sign-off item 2) covers it.
+- **Code that reads the scale.** At 150% `visualViewport.scale` reads 1.5 with no
+  pinch. Three readers took any scale above 1 as a pinch and stepped aside: the
+  keyboard lift (`hooks/useKeyboardLift.ts`), the chat keyboard viewport
+  (`hooks/useKeyboardChatViewport.ts`) and `pinchZoomed()` for the drawer swipes
+  (`hooks/useVisualViewport.ts`). They now divide by `pageScale()` first, with a test
+  for each at 150%. A new reader of the scale has to do the same.
 - **Pinch.** It stays off: `minimum-scale` equals `maximum-scale`, and the gesture
   cancel in `utils/pageZoom.ts` is unchanged. A spread at 150% left the scale at 1.5.
 - **Engines.** The probe ran in Chromium only. The reported case is iOS WebKit, and it
@@ -109,7 +119,8 @@ Measured in mobile-emulated Chromium at 390x844 (`website/scripts/capture-viewpo
   `website/src` at `4f35540039`.
 - **Keep `width=device-width` and only raise `initial-scale`.** Rejected: the layout
   stays at the device width, so the scaled shell runs off the right and bottom of the
-  screen (measured: shell bottom 844 on a 563px visual viewport).
+  screen (the `keep-width` control of the capture: shell bottom 844 on a 563px
+  visible screen).
 - **Scale `html` font-size.** Rejected: most dashboard text is sized in px
   (`text-[13px]`), so a rem scale moves little of it.
 
