@@ -728,10 +728,10 @@ GATEWAY_CELLS = ["off-kas", "off-claude", "off-codex", "on-claude", "on-codex"]
 
 def _lookups(monkeypatch) -> dict[str, int]:
     """Count fairness's main_cap and spawn_backend calls from here on."""
-    from kiro_crew.subagent_manager.admission import fairness
+    from kiro_crew.subagent_manager.admission import fairness_fabric
 
     calls = {"main_cap": 0, "spawn_backend": 0}
-    real_cap, real_backend = fairness.main_cap, fairness.spawn_backend
+    real_cap, real_backend = fairness_fabric.main_cap, fairness_fabric.spawn_backend
 
     def cap(start):
         calls["main_cap"] += 1
@@ -741,21 +741,19 @@ def _lookups(monkeypatch) -> dict[str, int]:
         calls["spawn_backend"] += 1
         return real_backend(execution, named)
 
-    monkeypatch.setattr(fairness, "main_cap", cap)
-    monkeypatch.setattr(fairness, "spawn_backend", backend)
+    monkeypatch.setattr(fairness_fabric, "main_cap", cap)
+    monkeypatch.setattr(fairness_fabric, "spawn_backend", backend)
     return calls
 
 
 def _gateway(monkeypatch, cell: str) -> None:
     """A gateway on *cell*'s backend; "off-" turns the runtime fabric off."""
-    from kiro_crew import edition_locks
-
     mode, backend = cell.split("-")
     monkeypatch.setattr(limits_off, "_default_backend", lambda: backend)
     monkeypatch.setattr(limits_off, "_backend_shares", lambda b: b == ACP_BACKEND_KAS)
     monkeypatch.setattr(limits_off, "_stored", lambda dotted_key: False)
     if mode == "off":
-        monkeypatch.setattr(edition_locks, "runtime_fabric_on", lambda *_args: False)
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
 def _full_gateway(kas: int, capped: list[str], queued: list[str]):
