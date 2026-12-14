@@ -11,7 +11,7 @@ import logging
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:  # pragma: no cover
-    from kiro_crew.dashboard.state import DashboardState
+    from kiro_crew.dashboard.server import DashboardState
 
 #: The gateway server's logger, as the line had in ``maintenance``.
 logger = logging.getLogger("kiro_crew.dashboard.server")
