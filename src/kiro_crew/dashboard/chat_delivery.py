@@ -42,6 +42,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_WIRE_KEY,
     TEXT_INJECTED_META_KEY,
 )
+from kiro_crew.dashboard.deny_override import note_steer
 from kiro_crew.dashboard.slot_queue_repository import (
     ATTACHMENT_META_KEYS,
     PUT_BACK_KEY,
@@ -791,10 +792,9 @@ async def steer_into_running_turn(
         slot._turn_user_sent = False
     if not owner_origin:
         # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
-        # make a crew-scoped read; unless a loop wake's, it ends ``deny_override``'s chat mode.
+        # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
         slot._turn_owner_sent = False
-        if nudge_meta is None:
-            slot._turn_foreign_steered = slot._others_wrote = True
+        note_steer(slot, loop_wake=nudge_meta is not None)
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (

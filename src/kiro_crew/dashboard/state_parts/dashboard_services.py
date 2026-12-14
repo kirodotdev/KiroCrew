@@ -481,6 +481,7 @@ async def request_approval(
     aws_first_use: str = "",
     soft_confirm: str = "",
     soft_confirm_why: str = "",
+    deny_override: dict[str, str] | None = None,
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
@@ -488,7 +489,7 @@ async def request_approval(
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
     see ``ApprovalCoordinator.request``, which also reads *person_only*,
-    *aws_first_use*, *soft_confirm* and *soft_confirm_why*.
+    *aws_first_use*, *soft_confirm*, *soft_confirm_why* and *deny_override*.
     """
     return await _approvals_for(self).request(
         self,
@@ -508,6 +509,7 @@ async def request_approval(
         aws_first_use=aws_first_use,
         soft_confirm=soft_confirm,
         soft_confirm_why=soft_confirm_why,
+        deny_override=deny_override,
     )
 
 
