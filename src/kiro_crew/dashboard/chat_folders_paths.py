@@ -12,6 +12,7 @@ import asyncio
 import logging
 import ntpath
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +23,45 @@ from kiro_crew.dashboard.folder_ownership import _folder_owner_app
 from kiro_crew.folder_steering import crosses_memory_silo, memory_silo_fence
 from kiro_crew.hooks import is_unc_shape, unc_probe_allowed, validate_file_path
 from kiro_crew.sandbox import voice_runtime_workspace_conflict
+from kiro_crew.sandbox_probe import is_wsl
 from kiro_crew.security import canonical_path_refusal, is_unverifiable_path_refusal
 from kiro_crew.sel import sel
 
 logger = logging.getLogger("kiro_crew.dashboard.chat_folders")
+
+_WSL_SHARE = re.compile(r"\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)(\\.*)?", re.IGNORECASE)
+_DRIVE = re.compile(r"([A-Za-z]):(\\.*)?")
+
+
+def wsl_spelling_hint(raw: str) -> str:
+    """The sentence that names the Linux spelling of a Windows-spelled *raw*, or "".
+
+    Only on a gateway running inside WSL, where a person picking a folder in the
+    Windows browser naturally pastes ``\\\\wsl.localhost\\<distro>\\...``,
+    ``\\\\wsl$\\<distro>\\...`` or ``D:\\...``. Lexical: nothing is resolved or
+    accepted here, the caller still refuses the text, and the person retries with
+    the spelling named. A share of another distro names no folder this gateway
+    can see, so it gets no hint.
+    """
+    if not raw or not is_wsl():
+        return ""
+    text = raw.strip().replace("/", "\\")
+    share = _WSL_SHARE.fullmatch(text)
+    if share:
+        distro = os.environ.get("WSL_DISTRO_NAME", "")
+        if distro and share.group(1).casefold() != distro.casefold():
+            return ""
+        linux = (share.group(2) or "\\").replace("\\", "/")
+    else:
+        drive = _DRIVE.fullmatch(text)
+        if not drive:
+            return ""
+        # shortcut: assumes WSL's default automount root /mnt; read the root from
+        # /etc/wsl.conf when a person reports a custom one.
+        rest = (drive.group(2) or "").replace("\\", "/")
+        linux = f"/mnt/{drive.group(1).lower()}{rest}"
+    linux = linux.rstrip("/") or "/"
+    return f"This gateway runs inside WSL, so use the folder's Linux spelling: {linux}"
 
 
 def _sensitive_refusal(resolved: str, *, operation: str, field: str) -> str | None:
@@ -126,8 +162,9 @@ def _resolve_project_dir(raw: str) -> tuple[str, str | None]:
     """
     if not raw:
         return "", None
+    hint = wsl_spelling_hint(raw)
     if not os.path.isabs(raw) and not raw.startswith("~"):
-        return "", "Project directory must be an absolute path"
+        return "", _with_hint("Project directory must be an absolute path", hint)
     try:
         resolved = os.path.realpath(os.path.expanduser(raw))
     except ValueError:  # a NUL byte or a lone surrogate in the path
@@ -136,8 +173,13 @@ def _resolve_project_dir(raw: str) -> tuple[str, str | None]:
     if err:
         return "", err
     if not os.path.isdir(resolved):
-        return "", "Project directory must be an existing directory"
+        return "", _with_hint("Project directory must be an existing directory", hint)
     return resolved, None
+
+
+def _with_hint(refusal: str, hint: str) -> str:
+    """*refusal*, followed by *hint* as its own sentence when there is one."""
+    return f"{refusal}. {hint}" if hint else refusal
 
 
 def _folder_project_overlap_denied(resolved: str) -> str | None:
