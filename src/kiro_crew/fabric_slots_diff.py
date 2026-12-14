@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 
-from kiro_crew.dashboard import state as slots_diff
 from kiro_crew.dashboard.state import (
     FULL_FRAME_REASONS,
     DiffBase,
@@ -80,6 +79,7 @@ def delta_messages(
     texts: list[str],
     envelope: dict[str, str],
     full_len: int,
+    max_share: float,
 ) -> tuple[str | None, str, tuple[str | None, str]]:
     """``(diff_msg, reason)`` for a ``slot_diff.1`` socket, and the same pair for a
     ``slot_diff.2`` one. A message is None where the socket gets the full frame,
@@ -90,7 +90,7 @@ def delta_messages(
     if isinstance(delta, str):
         return None, delta, (None, delta)
     changed, removed, moved, added = delta
-    limit = full_len * slots_diff._MAX_DIFF_SHARE
+    limit = full_len * max_share
     text = _adds_frame_text(base.seq, seq, changed, removed, moved, added)
     adds: tuple[str | None, str] = (text, "no_base") if len(text) <= limit else (None, "over_share")
     if added:
