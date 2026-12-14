@@ -7138,6 +7138,8 @@
 "app.report_issue": "Sorun bildir",
 "app.search_everywhere_k": "Her yerde ara ()",
 "app.search_sessions_files_and_commands": "Oturumlarda, dosyalarda ve komutlarda ara",
+"app.sidebar_compact_while_folded": "Menü menteşenin yanına sığmak için dar kalır",
+"app.sidebar_hide_list_to_widen": "Menüyü genişletmek için oturum listesini gizle",
 "app.terminal": "Terminal",
 "apps.autoImprovement.manifest.display_name": "Otomatik İyileştirme",
 "apps.autoImprovement.manifest.page_label": "Oto İyileştirme",
