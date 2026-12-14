@@ -201,21 +201,8 @@ def run_mcp_stdio_loop(
     ``dup2`` on fd 1 — see the ``_stdout_fd`` comment block. It is released on
     exit so repeated loops in one process (the test suite) cannot leak fds.
 
-    *step_workers* is how many threads run parked calls' steps (default
-    ``DEFERRED_STEP_WORKERS``): a server whose every call parks (``kirocrew-work``)
-    sizes it for the callers it serves at once.
-
-    A buffered call waits for the worker as long as its caller does: the caller's
-    ``notifications/cancelled`` drops it. *pending_wait_max_secs* bounds that wait
-    for a server whose calls hold something with a life of its own
-    (``kirocrew-secrets``' approved grant); past it the call is answered busy.
-
-    *offload_calls* runs every call whole on the step pool
-    (``mcp_shared_calls_fabric.OnStepPool``, ``OFFLOAD_STEP_WORKERS`` threads unless
-    *step_workers* says otherwise), for a backend shared by every session: one long
-    call then holds one pool thread, not the tool thread every other session's call
-    waits for. All three are read only with the runtime fabric on; off the loop is
-    main's.
+    *step_workers*, *pending_wait_max_secs* and *offload_calls* are read only with
+    the runtime fabric on (``mcp_shared_dispatch_fabric.LoopFabric``).
     """
     # Declare this process's identity for loopback requests FIRST — tool calls
     # dispatched below reach the gateway through mcp_core's request helpers,
