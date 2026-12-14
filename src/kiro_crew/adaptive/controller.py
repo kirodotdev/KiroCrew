@@ -170,10 +170,16 @@ def probe_host() -> HostSample:
     out = HostSample()
     out.observed_at = time.monotonic()
     try:
-        from kiro_crew.resource_status import _host_memory_lifted, _read_available_gb
+        from kiro_crew.edition_locks import runtime_fabric_on
+        from kiro_crew.resource_status import _read_available_gb
 
-        # Lifted (the default): no memory signal, as for an unreadable probe.
-        gb = -1.0 if _host_memory_lifted() else _read_available_gb()
+        if runtime_fabric_on():
+            from kiro_crew.resource_status import _host_memory_lifted
+
+            # Lifted (the default): no memory signal, as for an unreadable probe.
+            gb = -1.0 if _host_memory_lifted() else _read_available_gb()
+        else:
+            gb = _read_available_gb()
         out.free_mem_mb = gb * 1024.0 if gb >= 0 else -1.0
     except Exception:
         logger.debug("adaptive: memory probe failed", exc_info=True)
