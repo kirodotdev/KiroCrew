@@ -3051,6 +3051,9 @@ checks every call itself:
   and refuses with `"branch_not_owned"` unless its head branch is under the prefix and its
   head repository is the pull request's own repository, or with `"ownership_unverified"`
   when that read fails. That read is recorded under the write's command id.
+- With an approved prefix, `PATCH repos/{owner}/{repo}/pulls/{number}` (edit a pull
+  request) is read and refused the same way, so it reaches only your own. Without a
+  prefix it is not held.
 
 A branch is under the prefix when it starts with it exactly (case counts) and is a plain
 ref name after it: no `..`, no empty or `.`-led segment, no `.lock` end. `commands()` lists
