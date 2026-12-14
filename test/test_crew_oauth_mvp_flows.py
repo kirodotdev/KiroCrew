@@ -244,6 +244,46 @@ async def test_disconnect_deletes_an_entry_it_cannot_read(tmp_path):
     assert not store.present("github")
 
 
+def _seal_under_another_key(tmp_path, name: str) -> None:
+    """Put *name* into the vault at *tmp_path* as another install's vault sealed it."""
+    SecretVault(tmp_path / "other").set_sync(name, Tokens("a1", "r1", None, "").to_json())
+    theirs = json.loads((tmp_path / "other" / ".vault" / "secrets.enc").read_text())
+    path = tmp_path / ".vault" / "secrets.enc"
+    ours = json.loads(path.read_text())
+    ours["entries"][name] = theirs["entries"][name]
+    path.write_text(json.dumps(ours))
+
+
+@pytest.mark.asyncio
+async def test_a_pair_that_does_not_decrypt_asks_for_a_reconnect_and_disconnect_removes_it(
+    tmp_path,
+):
+    """An entry sealed under another key reads as not connected; the rest of the vault opens."""
+    vault = SecretVault(tmp_path)
+    vault.set_sync("OTHER_SECRET", "opens")
+    _seal_under_another_key(tmp_path, crew_oauth.token_entry_name("github"))
+    store = TokenStore(vault)
+    with pytest.raises(Exception) as err:
+        await crew_oauth.access_token("github", store=store)
+    assert isinstance(err.value, CrewOAuthError) and err.value.code == "needs_auth"
+    result = await crew_oauth.disconnect("github", store=store)
+    assert result == {"removed": True, "revoked": False}
+    assert not store.present("github")
+
+
+@pytest.mark.asyncio
+async def test_a_vault_key_that_opens_no_entry_keeps_the_pair_and_raises(tmp_path):
+    """A wrong key is one fix (restore it) for every entry, never a reason to drop a pair."""
+    store = TokenStore(SecretVault(tmp_path))
+    store.replace("github", Tokens("a1", "r1", None, ""))
+    (tmp_path / ".vault" / ".vault_key").write_bytes(b"\x07" * 32)
+    for call in (crew_oauth.access_token, crew_oauth.disconnect):
+        with pytest.raises(Exception) as err:
+            await call("github", store=store)
+        assert isinstance(err.value, ValueError) and "Restore the original" in str(err.value)
+    assert store.present("github")
+
+
 @pytest.mark.asyncio
 async def test_a_failed_revoke_still_deletes_the_pair(tmp_path, monkeypatch):
     seen: list = []

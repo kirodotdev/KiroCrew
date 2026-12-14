@@ -15,6 +15,15 @@ Kiro CLI prerequisite gate. A cold browser with a stale access cookie can
 therefore rotate its refresh cookie even while the main dashboard tree is not
 yet mounted, rather than being trapped behind the setup screen.
 
+The scheduler fires one hour before `session_exp`, measured on the page's clock,
+and never sooner than 5 s. Its delay is also capped at `2 ** 31 - 1` ms (about
+24.8 days), the longest delay `setTimeout` honours. A longer delay overflows and
+fires at once, so a page clock months behind the gateway's would refresh on every
+load, and a second context presenting the same refresh token would revoke the
+chain (`useRefreshScheduler.test.tsx`). When `session_exp` is further away than
+the cap, the refresh runs early at the cap and the next timer is scheduled from
+the rotated `session_exp`.
+
 The first-run Kiro CLI routes (`GET /api/kiro-prerequisite` and
 `POST /api/kiro-prerequisite/repair-specs` — Kiro Crew neither installs the CLI
 nor signs in, so there is no install or login route) are deliberately **not**
@@ -2037,7 +2046,25 @@ frame's `user`. The stamp then names the verified `sub`. A token that fails any
 check is never stamped: the HTTP request ends with a `crew_unreachable` error
 frame naming the refusal, a WebSocket with a refused close, and the refusal is a
 rate-limited `relay_access_check=refused reason=<code>` warning plus a denied SEL
-row (`relay_token_<code>`). A frame with no token is handed over as the relay
+row (`relay_token_<code>`). A token whose key ID the Crew does not hold is
+refused `key_set_unreachable` when the last fetch of the key set failed (no
+answer, a timeout, a non-200 answer or a document that does not parse), and
+`unknown_key` when that fetch succeeded without the key ID; which tokens are
+refused, the 10-second refetch bound and the keys kept after a failed fetch are
+the same either way. So a Crew whose egress, DNS or TLS to the issuer is broken
+says so rather than reading like a bad token: the `key_set_unreachable` warning
+adds `key_set=<url> error=<exception class>`, the fetch failure is its own
+`relay issuer key set fetch failed: <url> (<exception class>)` warning, and the
+relay provider's `status_snapshot()` carries `access_check`
+(`{key_set_url, key_set_error, key_set_error_at, key_set_ever_fetched}`) while
+the host is bound and the last fetch failed, and drops it on the next fetch that
+succeeds. `access_check` is left out of `state` and `error`, which keep
+describing the host connection. `TunnelManager` projects it onto
+`TunnelStatus.access_check`, `/api/tunnel/status` adds it as `access_check` only
+while it is set, and `kirocrew doctor` reads that route as the owner and prints a
+`relay keys:` row naming the URL and the host to allow, counted as an issue
+(`test_tunnel_manager.py`, `test_cli_doctor_gateway_row.py`). No response body or
+token is recorded. A frame with no token is handed over as the relay
 named it, counted in `LoopbackIngress.tokenless_frames` and logged as one
 `relay_access_check=absent` warning per 10 minutes; requiring the token waits for
 the relay to send it. The token is never logged or part of a `repr`
