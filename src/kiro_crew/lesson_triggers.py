@@ -202,28 +202,45 @@ def _words(tok: str) -> list[str]:
         return [tok]
 
 
-def _command_segments(tokens: list[str]) -> list[list[str]]:
-    """Each command in *tokens* as its words; a quoted ``;`` or newline is an argument."""
-    segments: list[list[str]] = [[]]
+def _command_segments(tokens: list[str]) -> list[tuple[list[str], list[str]]]:
+    """Each command in *tokens* as ``(words, argv)``; a quoted ``;`` or newline is an argument.
+
+    *argv* is *words* without the ``NAME=value`` (or ``NAME+=value``) assignments in front
+    of the command word. Each is told by its token as written, as the shell tells one, so
+    a quoted ``"NAME=value"`` stays the command word.
+    """
+    from kiro_crew.security import _SHELL_ASSIGN_RE
+
+    segments: list[tuple[list[str], list[str]]] = [([], [])]
     for tok in tokens:
         if _is_separator(tok):
-            segments.append([])
-        else:
-            segments[-1].extend(_words(tok))
-    return [s for s in segments if s]
+            segments.append(([], []))
+            continue
+        words, argv = segments[-1]
+        read = _words(tok)
+        words.extend(read)
+        if argv or not _SHELL_ASSIGN_RE.fullmatch(tok):
+            argv.extend(read)
+    return [s for s in segments if s[0]]
 
 
 def _prefix_match(text: str, pattern: str) -> bool:
     # The pattern is read the way the command is, so ``~`` expands on both sides: as the
-    # shell reads them when both fit the simple grammar, else both by ``_raw_tokens``.
+    # shell reads them when both fit the simple grammar, else both by ``_raw_tokens``,
+    # which can cut a quoted value at a blank, so nothing is stepped over there.
     try:
-        tokens, want_tokens = _lex(text), _lex(pattern)
+        tokens, want_tokens, step_over = _lex(text), _lex(pattern), True
     except ValueError:  # outside the simple grammar, or an unclosed quote
-        tokens, want_tokens = _raw_tokens(text), _raw_tokens(pattern)
-    want = [w for seg in _command_segments(want_tokens) for w in seg]
+        tokens, want_tokens, step_over = _raw_tokens(text), _raw_tokens(pattern), False
+    want = [w for words, _ in _command_segments(want_tokens) for w in words]
     if not want:
         return False
-    return any(seg[: len(want)] == want for seg in _command_segments(tokens))
+    # A pattern that itself starts with an assignment still meets the command as written.
+    n = len(want)
+    return any(
+        words[:n] == want or (step_over and argv[:n] == want)
+        for words, argv in _command_segments(tokens)
+    )
 
 
 def _text_match(kind: str, text: str, pattern: str) -> bool:
