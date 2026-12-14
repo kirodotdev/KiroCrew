@@ -745,6 +745,34 @@
     "run_finished"
    ]
   ],
+  "service": {
+   "admission": [],
+   "author": [
+    "ValueError",
+    "no session"
+   ],
+   "author_calls": [
+    [
+     "get_or_create",
+     "wf-author",
+     [
+      "agent",
+      "start_priority"
+     ]
+    ],
+    [
+     "destroy",
+     "wf-author"
+    ]
+   ],
+   "pools": [
+    [
+     4,
+     false,
+     0
+    ]
+   ]
+  },
   "width": [
    4,
    3

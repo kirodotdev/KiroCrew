@@ -617,6 +617,63 @@ async def _echo(prompt: str, opts: dict) -> str:
     return f"echo:{prompt}"
 
 
+class _WfAuthorSessions(_WfSessions):
+    async def get_or_create(self, key: str, **kw: Any) -> tuple[Any, bool, bool]:
+        self.calls.append(["get_or_create", key.split(":")[0], sorted(kw)])
+        raise ValueError("no session")  # not retryable: author re-raises at once
+
+
+async def _service_case(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """One ``WorkflowService`` run's executor and an author-in-run's start."""
+    import kiro_crew.workflows.agent_pool as agent_pool
+    from kiro_crew.workflows import service as service_mod
+
+    pools: list[Any] = []
+    real_pool = agent_pool.WorkerPool
+
+    def _pool(*a: Any, **kw: Any) -> Any:
+        made = real_pool(*a, **kw)
+        pools.append(made)
+        return made
+
+    monkeypatch.setattr(agent_pool, "WorkerPool", _pool)
+    admission = MagicMock()
+    svc = service_mod.WorkflowService(
+        sessions=_WfSessions(), persist=False, task_admission=admission, _load_persisted=False
+    )
+    out: dict[str, Any] = {}
+    try:
+        svc._runner("wf_s", session_key="dashboard:c")
+        # The lane the run's calls admit through: main's shared one takes no
+        # ``with_lane``; a width gives the run a lane of its own.
+        out["admission"] = [[c[0], [repr(x) for x in c[1]]] for c in admission.mock_calls]
+        # Main's pool has neither knob: nothing ahead, no spare.
+        out["pools"] = [
+            [p._max_workers, bool(getattr(p, "_prepare_ahead", False)), getattr(p, "_spare", 0)]
+            for p in pools
+        ]
+        for p in pools:
+            await p.shutdown()
+        author_sessions = _WfAuthorSessions()
+        svc._sessions = author_sessions
+        scope = MagicMock()
+        scope.run_id = "wf_a"
+        scope.prepare = AsyncMock()
+        try:
+            await svc.author("say hi", _memory_scope=scope)
+            out["author"] = "returned"
+        except Exception as exc:  # noqa: BLE001 -- the startup failure is the answer
+            out["author"] = [type(exc).__name__, str(exc)]
+        out["author_calls"] = author_sessions.calls
+    finally:
+        close = getattr(svc, "close", None)
+        if close is not None:
+            res = close()
+            if asyncio.iscoroutine(res):
+                await res
+    return out
+
+
 def scenario_workflow(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     import kiro_crew.dashboard.handlers.usage as usage_mod
     import kiro_crew.workflows.agent_exec as agent_exec
@@ -668,6 +725,7 @@ def scenario_workflow(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> dict[st
                 if hasattr(runner, "run_width")
                 else [4, 3]
             ),
+            "service": await _service_case(monkeypatch),
         }
 
     return _plain(asyncio.run(run()))
