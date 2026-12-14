@@ -49,7 +49,7 @@ from kiro_crew.acp.liveness import (
     _consume_future_exception,
     consult_offloaded,
 )
-from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID, AgentTurnQueue
+from kiro_crew.acp.session_handle_agent_turns import AGENT_STARTED_REQUEST_ID
 from kiro_crew.acp.session_handle_runtime_contract import host_checks_sessions
 from kiro_crew.acp.tool_silence import EVIDENCE_SILENCE_TIMER
 from kiro_crew.acp.types import (
@@ -64,7 +64,8 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     StructuredStatus,
 )
-from kiro_crew.executors import liveness_executor, subprocess_executor
+from kiro_crew.edition_locks import runtime_fabric_on
+from kiro_crew.executors import subprocess_executor
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import AcpSessionHandle
@@ -454,7 +455,7 @@ def _retire_liveness_state(self: AcpSessionHandle) -> None:
     Both boundaries that drop the evidence baseline — turn start in
     ``prompt()`` and each new tool dispatch — retire rather than
     ``reset()``, because ``_consult_oracle_offloaded`` submits a BOUND oracle
-    method to ``liveness_executor()``: a walk whose await already timed out
+    method to ``subprocess_executor()``: a walk whose await already timed out
     keeps running and keeps a reference to the instance it was handed. Samples
     are keyed ``"io"``/``"cpu"`` with no PID, so clearing in place lets that
     late writer repopulate the baseline the next generation reads, and since
@@ -502,16 +503,15 @@ async def _consult_oracle_offloaded(self: AcpSessionHandle, *, model_wait: bool)
     The oracle's evidence gathering is a synchronous /proc filesystem walk
     (``iter_descendants`` + per-descendant reads + ``os.readlink`` on
     ``/proc/<pid>/fd/*``, which can block on a wedged fd), so it runs on
-    ``liveness_executor()``, the consults' own pool, so claims, spawns and
-    teardowns never queue behind them —
+    ``subprocess_executor()`` — same treatment as the runtime's RSS probe —
     bounded so a hung /proc read can't wedge the watchdog itself. Any
     failure degrades to UNKNOWN, never to a kill.
 
     A timed-out await does not stop its executor thread. The one-outstanding-
     walk bound (otherwise a permanently wedged /proc read grows a new blocked
-    worker every ``check_after_secs`` and starves the liveness pool), the
-    refused-submission-reads-UNKNOWN contract, and exception retrieval all live
-    in the shared
+    worker every ``check_after_secs`` and starves the shared pool that
+    teardown's ``_get_child_pids`` also draws from), the refused-submission-
+    reads-UNKNOWN contract, and exception retrieval all live in the shared
     :func:`consult_offloaded` guard; only which oracle check runs, and
     against which pid and tool state, is decided here.
     """
@@ -534,7 +534,7 @@ async def _consult_oracle_offloaded(self: AcpSessionHandle, *, model_wait: bool)
         self,
         call,
         args,
-        executor_factory=liveness_executor,
+        executor_factory=subprocess_executor,
         log_label="oracle consultation",
     )
 
@@ -780,15 +780,23 @@ async def _end_stalled_tool(
         except AcpError:
             pass  # an error answer ends the stalled prompt too
         finally:
-            if isinstance(self._queue, AgentTurnQueue) and self._queue.requests_only:
+            if runtime_fabric_on():
                 # Read before the terminal is exposed, so no later turn starts at one.
-                self._queue.note_left(read)
+                from kiro_crew.acp.fabric_session_handle_watchdog import (  # noqa: PLC0415
+                    note_stalled_left,
+                )
+
+                note_stalled_left(self._queue, read)
             if host_checks_sessions(self._runtime):
                 backend = str(getattr(self._runtime, "acp_backend", "") or "")
                 _drop_stalled_activity(self._queue, read, backend)
-    elif isinstance(self._queue, AgentTurnQueue) and self._queue.requests_only:
+    elif runtime_fabric_on():
         # No answer is awaited: what its cancel queued is this turn's own.
-        self._queue.note_left(list(getattr(self._queue, "_queue", ())))
+        from kiro_crew.acp.fabric_session_handle_watchdog import (  # noqa: PLC0415
+            note_stalled_left,
+        )
+
+        note_stalled_left(self._queue, None)
 
     self._turn_done.set()
     yield AcpEvent(

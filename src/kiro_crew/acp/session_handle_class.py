@@ -64,6 +64,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
     steering_advertised,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.recovery.ladder import InfraError
 from kiro_crew.security import StreamRedactor
 
@@ -91,10 +92,6 @@ _MEMBER_OWNERS = frozenset(
         "kiro_crew.acp.session_handle_watchdog",
     }
 )
-
-
-class DispatchLoopOracle(LivenessOracle):
-    shares_readings = True  # its loop makes every consult that may act read fresh
 
 
 class AcpSessionHandle:
@@ -521,15 +518,28 @@ class AcpSessionHandle:
         # (``kiro_crew.keepalive_route``). False times no call on Kiro Crew's
         # own servers, whose heartbeat is their proof of activity.
         self.keepalive_routed: bool = False
-        self._oracle: LivenessOracle = DispatchLoopOracle(
-            sample_min_secs=self._watchdog.wellness_sample_secs,
-            cleanup_tenancy=lambda: self._runtime.session_tenancy(self._session_id),
-            sandbox_wrapped_by_crew=lambda: self._runtime.sandbox_wrapped_by_crew,
-            engine_is_child=lambda: self._runtime.engine_is_child,
-            server_launches=self._remote_flat_launches,
-            attribution_launches=self._mcp_attribution_launches,
-            session_id=lambda: self._session_id,
-        )
+        if runtime_fabric_on():
+            # The dispatch loop's oracle shares readings (``fabric_liveness``).
+            from kiro_crew.acp.fabric_liveness import DispatchLoopOracle  # noqa: PLC0415
+
+            self._oracle: LivenessOracle = DispatchLoopOracle(
+                sample_min_secs=self._watchdog.wellness_sample_secs,
+                cleanup_tenancy=lambda: self._runtime.session_tenancy(self._session_id),
+                sandbox_wrapped_by_crew=lambda: self._runtime.sandbox_wrapped_by_crew,
+                engine_is_child=lambda: self._runtime.engine_is_child,
+                server_launches=self._remote_flat_launches,
+                attribution_launches=self._mcp_attribution_launches,
+                session_id=lambda: self._session_id,
+            )
+        else:
+            self._oracle = LivenessOracle(
+                sample_min_secs=self._watchdog.wellness_sample_secs,
+                cleanup_tenancy=lambda: self._runtime.session_tenancy(self._session_id),
+                sandbox_wrapped_by_crew=lambda: self._runtime.sandbox_wrapped_by_crew,
+                engine_is_child=lambda: self._runtime.engine_is_child,
+                server_launches=self._remote_flat_launches,
+                attribution_launches=self._mcp_attribution_launches,
+            )
         # Keep the executor future, not an await-scoped flag: wait_for can time
         # out while the underlying thread continues its /proc walk. A pending
         # future makes the next watchdog tick answer UNKNOWN instead of

@@ -13,21 +13,25 @@ import sys
 
 import pytest
 
-from kiro_crew.acp import liveness, liveness_proc
+from kiro_crew.acp import fabric_liveness, fabric_liveness_proc, liveness, liveness_proc
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc walk")
+#: Shared readings exist only with the runtime fabric on.
+pytestmark = [
+    pytest.mark.usefixtures("runtime_fabric_on"),
+    pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc walk"),
+]
 
 
 @pytest.fixture
 def share_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     """The shared sampler's clock, frozen: a slow worker never ages a sample."""
     clock = [1000.0]
-    real = liveness_proc.shared_tree_sample
+    real = fabric_liveness_proc.shared_tree_sample
 
     def on_clock(*args: object, **kwargs: object) -> object:
         return real(*args, now=lambda: clock[0], **kwargs)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(liveness, "shared_tree_sample", on_clock)
+    monkeypatch.setattr(fabric_liveness, "shared_tree_sample", on_clock)
     return clock
 
 
@@ -41,8 +45,8 @@ def walks(monkeypatch: pytest.MonkeyPatch, share_clock: list[float]) -> list[int
         return real(proc_root, pid)
 
     monkeypatch.setattr(liveness, "iter_descendants", counting)
-    monkeypatch.setattr(liveness_proc, "_tree_samples", {})
-    monkeypatch.setattr(liveness_proc, "_tree_walk_locks", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_samples", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_walk_locks", {})
     return seen
 
 
@@ -56,7 +60,7 @@ def test_many_oracles_on_one_runtime_walk_its_tree_once(walks: list[int]) -> Non
 def test_a_sample_older_than_the_window_is_walked_again(
     walks: list[int], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(liveness_proc, "TREE_SAMPLE_SHARE_SECS", 0.0)
+    monkeypatch.setattr(fabric_liveness_proc, "TREE_SAMPLE_SHARE_SECS", 0.0)
     for _ in range(3):
         liveness.LivenessOracle()._tree_movement(os.getpid())
     assert len(walks) == 3
@@ -119,8 +123,8 @@ def test_a_moving_subtree_never_reads_flat_against_its_own_sample(
 ) -> None:
     """An oracle is never answered with the sample it holds as its baseline, so a
     moving subtree reads moved on the next check, early branch included."""
-    monkeypatch.setattr(liveness_proc, "_tree_samples", {})
-    monkeypatch.setattr(liveness_proc, "_tree_walk_locks", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_samples", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_walk_locks", {})
     busy, _idle = busy_and_idle
     pool = [liveness.LivenessOracle(sample_min_secs=sample_min_secs) for _ in range(oracles)]
     for oracle in pool:
@@ -134,8 +138,8 @@ def test_a_moving_subtree_never_reads_flat_against_its_own_sample(
 
 def test_a_flat_subtree_still_reads_flat_with_sharing_on(busy_and_idle, monkeypatch) -> None:
     """Two keys at once: the moving one never makes the still one look moved."""
-    monkeypatch.setattr(liveness_proc, "_tree_samples", {})
-    monkeypatch.setattr(liveness_proc, "_tree_walk_locks", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_samples", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_walk_locks", {})
     busy, idle = busy_and_idle
     pool = [liveness.LivenessOracle(sample_min_secs=0.0) for _ in range(4)]
     for oracle in pool:
@@ -147,16 +151,16 @@ def test_a_flat_subtree_still_reads_flat_with_sharing_on(busy_and_idle, monkeypa
 
 
 def test_a_walk_that_raises_leaves_no_lock_behind(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(liveness_proc, "_tree_samples", {})
-    monkeypatch.setattr(liveness_proc, "_tree_walk_locks", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_samples", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_walk_locks", {})
 
     def broken() -> tuple[int, bool, int]:
         raise RuntimeError("walk failed")
 
     with pytest.raises(RuntimeError):
-        liveness_proc.shared_tree_sample("/proc", 4242, broken)
-    assert liveness_proc._tree_walk_locks == {}
-    assert liveness_proc._tree_samples == {}
+        fabric_liveness_proc.shared_tree_sample("/proc", 4242, broken)
+    assert fabric_liveness_proc._tree_walk_locks == {}
+    assert fabric_liveness_proc._tree_samples == {}
 
 
 def _ticks(pid: int) -> int:
@@ -169,8 +173,8 @@ def test_oracles_checked_faster_than_the_window_never_read_a_moving_subtree_flat
 ) -> None:
     """A walk taken just after the baseline, before the counters moved, must not
     answer the other oracles' early checks once the subtree has moved."""
-    monkeypatch.setattr(liveness_proc, "_tree_samples", {})
-    monkeypatch.setattr(liveness_proc, "_tree_walk_locks", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_samples", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_walk_locks", {})
     busy, _idle = busy_and_idle
     pool = [liveness.LivenessOracle(sample_min_secs=sample_min_secs) for _ in range(8)]
     for oracle in pool:
@@ -195,7 +199,7 @@ def test_oracles_holding_a_baseline_still_share_one_walk(
         oracle._tree_movement(os.getpid())
     assert len(walks) == 1
     # Past the sample interval, still inside the share window.
-    share_clock[0] += sample_min_secs + liveness_proc.TREE_SAMPLE_SHARE_SECS / 2
+    share_clock[0] += sample_min_secs + fabric_liveness_proc.TREE_SAMPLE_SHARE_SECS / 2
     for oracle in pool:
         oracle._tree_movement(os.getpid())
     assert len(walks) == 2
@@ -209,9 +213,9 @@ _LIVENESS_THREAD = "mc-liveness_9"
 
 @pytest.fixture
 def fresh_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(liveness_proc, "_tree_samples", {})
-    monkeypatch.setattr(liveness_proc, "_tree_walk_locks", {})
-    monkeypatch.setattr(liveness_proc, "_running_walks", {}, raising=False)
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_samples", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_walk_locks", {})
+    monkeypatch.setattr(fabric_liveness_proc, "_running_walks", {}, raising=False)
 
 
 def _held_walk(started, release, value):
@@ -230,7 +234,7 @@ def _walker(clock, started, release, value):
     import threading
 
     thread = threading.Thread(
-        target=liveness_proc.shared_tree_sample,
+        target=fabric_liveness_proc.shared_tree_sample,
         args=(*_KEY, _held_walk(started, release, value)),
         kwargs={"now": lambda: clock[0]},
     )
@@ -248,7 +252,7 @@ def _on_liveness_thread(fn):
     def run() -> None:
         try:
             out.append(fn())
-        except liveness_proc.WalkInFlight as exc:
+        except fabric_liveness_proc.WalkInFlight as exc:
             out.append(exc)
 
     thread = threading.Thread(target=run, name=_LIVENESS_THREAD)
@@ -272,7 +276,7 @@ def test_a_long_walk_that_ended_after_the_baseline_but_started_too_close_is_not_
         clock[0] = 95.0  # the walk takes 3 s
         return (1, True, 1)
 
-    stamp, _ = liveness_proc.shared_tree_sample(*_KEY, long_walk, now=lambda: clock[0])
+    stamp, _ = fabric_liveness_proc.shared_tree_sample(*_KEY, long_walk, now=lambda: clock[0])
     assert stamp == 92.0  # stamped with when the walk started reading
     clock[0] = 95.2
     walked = threading.Event()
@@ -281,7 +285,7 @@ def test_a_long_walk_that_ended_after_the_baseline_but_started_too_close_is_not_
         walked.set()
         return (2, True, 2)
 
-    stamp, sample = liveness_proc.shared_tree_sample(
+    stamp, sample = fabric_liveness_proc.shared_tree_sample(
         *_KEY, own_walk, newer_than=93.0, now=lambda: clock[0]
     )
     assert walked.is_set() and (stamp, sample) == (95.2, (2, True, 2))
@@ -299,16 +303,16 @@ def test_a_running_walk_that_started_too_early_is_waited_for_not_joined(
     walker = _walker(clock, started, release, (1, True, 1))
     clock[0] = 96.0
     answer = _on_liveness_thread(
-        lambda: liveness_proc.shared_tree_sample(
+        lambda: fabric_liveness_proc.shared_tree_sample(
             *_KEY, lambda: (2, True, 2), newer_than=93.0, now=lambda: clock[0]
         )
     )
     release.set()
     walker.join(30)
-    assert isinstance(answer, liveness_proc.WalkInFlight) and answer.joinable is False
+    assert isinstance(answer, fabric_liveness_proc.WalkInFlight) and answer.joinable is False
     # Its rerun, holding no waited walk, does not take the too-early sample.
     rerun = _on_liveness_thread(
-        lambda: liveness_proc.shared_tree_sample(
+        lambda: fabric_liveness_proc.shared_tree_sample(
             *_KEY, lambda: (2, True, 2), newer_than=93.0, now=lambda: clock[0]
         )
     )
@@ -328,20 +332,20 @@ def test_a_rerun_takes_the_walk_it_waited_for_however_long_it_queued(
     s1, r1 = threading.Event(), threading.Event()
     w1 = _walker(clock, s1, r1, (1, True, 1))
     first = _on_liveness_thread(
-        lambda: liveness_proc.shared_tree_sample(
+        lambda: fabric_liveness_proc.shared_tree_sample(
             *_KEY, lambda: (9, True, 9), newer_than=93.0, now=lambda: clock[0]
         )
     )
-    assert isinstance(first, liveness_proc.WalkInFlight) and first.joinable
+    assert isinstance(first, fabric_liveness_proc.WalkInFlight) and first.joinable
     r1.set()
     w1.join(30)
     clock[0] += 1.5  # the rerun waits 1.5 s in the pool's queue
     s2, r2 = threading.Event(), threading.Event()
     w2 = _walker(clock, s2, r2, (2, True, 2))  # another consult's walk meanwhile
     rerun = _on_liveness_thread(
-        lambda: liveness_proc.after_walk(
+        lambda: fabric_liveness_proc.after_walk(
             first.done,
-            lambda: liveness_proc.shared_tree_sample(
+            lambda: fabric_liveness_proc.shared_tree_sample(
                 *_KEY, lambda: (9, True, 9), newer_than=93.0, now=lambda: clock[0]
             ),
         )
@@ -361,7 +365,6 @@ async def test_one_consult_defers_at_most_twice_when_its_baseline_is_a_full_inte
     newer_than. The second rerun is answered by that walk."""
     import threading
 
-    from kiro_crew.acp import liveness_consult
     from kiro_crew.executors import liveness_executor
 
     clock = [92.0]
@@ -379,7 +382,7 @@ async def test_one_consult_defers_at_most_twice_when_its_baseline_is_a_full_inte
             clock[0] = 97.0
             later.append(_walker(clock, s2, r2, (2, True, 2)))  # a walk from 97
         try:
-            stamp, sample = liveness_proc.shared_tree_sample(
+            stamp, sample = fabric_liveness_proc.shared_tree_sample(
                 *_KEY, lambda: (9, True, 9), newer_than=93.0, now=lambda: clock[0]
             )
         finally:
@@ -391,7 +394,7 @@ async def test_one_consult_defers_at_most_twice_when_its_baseline_is_a_full_inte
         _consult_future = None
 
     try:
-        verdict = await liveness_consult.consult_offloaded(
+        verdict = await liveness.consult_offloaded(
             Holder(), consult_call, (), executor_factory=liveness_executor
         )
     finally:
@@ -421,7 +424,7 @@ def test_reruns_woken_by_a_too_early_walk_hold_no_thread_through_the_next_walk(
     w1 = _walker(clock, s1, r1, (1, True, 1))
     go = threading.Event()
     all_entered = threading.Event()
-    done = liveness_proc._running_walks[_KEY]
+    done = fabric_liveness_proc._running_walks[_KEY]
     done.add_callback(go.set)
     # The walker wakes hundreds of waiters in production; this one stays in its wake
     # until every rerun has called in, which is when the reruns race the next claim.
@@ -450,10 +453,10 @@ def test_reruns_woken_by_a_too_early_walk_hold_no_thread_through_the_next_walk(
             if entered[0] == reruns:
                 all_entered.set()
         try:
-            return liveness_proc.after_walk(
+            return fabric_liveness_proc.after_walk(
                 waited,
                 functools.partial(
-                    liveness_proc.shared_tree_sample, newer_than=150.0, now=lambda: clock[0]
+                    fabric_liveness_proc.shared_tree_sample, newer_than=150.0, now=lambda: clock[0]
                 ),
                 *_KEY,
                 next_walk,
@@ -471,7 +474,7 @@ def test_reruns_woken_by_a_too_early_walk_hold_no_thread_through_the_next_walk(
             try:
                 results.append(call(waited))
                 return
-            except liveness_proc.WalkInFlight as exc:
+            except fabric_liveness_proc.WalkInFlight as exc:
                 with lock:
                     handed_back[0] += 1
                     if handed_back[0] == reruns - 1:
@@ -512,7 +515,7 @@ def _waiter_behind(clock, walk_started):
     def run() -> None:
         assert walk_started.wait(30)
         answer.append(
-            liveness_proc.shared_tree_sample(
+            fabric_liveness_proc.shared_tree_sample(
                 *_KEY, own_walk, newer_than=1000.0, now=lambda: clock[0], may_defer=False
             )
         )
@@ -531,13 +534,13 @@ def test_a_walker_that_raises_still_drops_its_claim_and_wakes_its_waiters(
     import threading
 
     parked = threading.Event()
-    real_wait = liveness_proc.WalkDone.wait
+    real_wait = fabric_liveness_proc.WalkDone.wait
 
     def signalling_wait(self) -> None:
         parked.set()
         real_wait(self)
 
-    monkeypatch.setattr(liveness_proc.WalkDone, "wait", signalling_wait)
+    monkeypatch.setattr(fabric_liveness_proc.WalkDone, "wait", signalling_wait)
 
     clock = [100.0]
     started, release = threading.Event(), threading.Event()
@@ -560,14 +563,14 @@ def test_a_walker_that_raises_still_drops_its_claim_and_wakes_its_waiters(
 
     def walker() -> None:
         try:
-            liveness_proc.shared_tree_sample(*_KEY, walk, now=clock_now)
+            fabric_liveness_proc.shared_tree_sample(*_KEY, walk, now=clock_now)
         except RuntimeError as exc:
             errors.append(exc)
 
     first = threading.Thread(target=walker)
     first.start()
     waiter, answer, walked = _waiter_behind(clock, started)
-    done = liveness_proc._running_walks[_KEY]
+    done = fabric_liveness_proc._running_walks[_KEY]
     assert parked.wait(30)  # the waiter blocks on the running walk before it ends
     release.set()
     first.join(30)
@@ -576,7 +579,8 @@ def test_a_walker_that_raises_still_drops_its_claim_and_wakes_its_waiters(
     assert not waiter.is_alive()
     assert len(errors) == 1
     assert (
-        _KEY not in liveness_proc._running_walks or liveness_proc._running_walks[_KEY] is not done
+        _KEY not in fabric_liveness_proc._running_walks
+        or fabric_liveness_proc._running_walks[_KEY] is not done
     )
     assert walked.is_set() and answer and answer[0][1] == (7, True, 7)
 
@@ -597,11 +601,11 @@ def test_a_walk_reads_the_whole_table_at_most_once_per_prune_interval(
 ) -> None:
     table = _CountingTable({("/proc", 10_000 + n): (100.0, (1, True, 1)) for n in range(2000)})
     _CountingTable.visited = 0
-    monkeypatch.setattr(liveness_proc, "_tree_samples", table)
+    monkeypatch.setattr(fabric_liveness_proc, "_tree_samples", table)
     clock = [100.0]
     for step in range(50):
         clock[0] = 100.0 + step * 0.01
-        liveness_proc.shared_tree_sample(
+        fabric_liveness_proc.shared_tree_sample(
             "/proc", 1 + step, lambda: (1, True, 1), now=lambda: clock[0]
         )
     assert _CountingTable.visited <= 2001
@@ -611,15 +615,15 @@ def test_a_stale_sample_is_gone_one_prune_interval_after_it_went_stale(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = [100.0]
-    liveness_proc.shared_tree_sample("/proc", 7, lambda: (1, True, 1), now=lambda: clock[0])
-    stale_at = 100.0 + liveness_proc._TREE_SAMPLE_KEEP_SECS
+    fabric_liveness_proc.shared_tree_sample("/proc", 7, lambda: (1, True, 1), now=lambda: clock[0])
+    stale_at = 100.0 + fabric_liveness_proc._TREE_SAMPLE_KEEP_SECS
     clock[0] = stale_at + 0.5
-    liveness_proc.shared_tree_sample("/proc", 8, lambda: (1, True, 1), now=lambda: clock[0])
-    clock[0] = stale_at + liveness_proc.TREE_SAMPLE_SHARE_SECS + 0.01
-    liveness_proc.shared_tree_sample("/proc", 9, lambda: (1, True, 1), now=lambda: clock[0])
-    assert ("/proc", 7) not in liveness_proc._tree_samples
-    assert ("/proc", 7) not in liveness_proc._tree_walk_locks
-    assert ("/proc", 9) in liveness_proc._tree_samples
+    fabric_liveness_proc.shared_tree_sample("/proc", 8, lambda: (1, True, 1), now=lambda: clock[0])
+    clock[0] = stale_at + fabric_liveness_proc.TREE_SAMPLE_SHARE_SECS + 0.01
+    fabric_liveness_proc.shared_tree_sample("/proc", 9, lambda: (1, True, 1), now=lambda: clock[0])
+    assert ("/proc", 7) not in fabric_liveness_proc._tree_samples
+    assert ("/proc", 7) not in fabric_liveness_proc._tree_walk_locks
+    assert ("/proc", 9) in fabric_liveness_proc._tree_samples
 
 
 def test_a_sample_still_answers_only_inside_the_share_window() -> None:
@@ -630,9 +634,9 @@ def test_a_sample_still_answers_only_inside_the_share_window() -> None:
         walks.append(1)
         return (len(walks), True, 1)
 
-    liveness_proc.shared_tree_sample("/proc", 5, walk, now=lambda: clock[0])
-    clock[0] = 100.0 + liveness_proc.TREE_SAMPLE_SHARE_SECS - 0.01
-    liveness_proc.shared_tree_sample("/proc", 5, walk, now=lambda: clock[0])
-    clock[0] = 100.0 + liveness_proc.TREE_SAMPLE_SHARE_SECS + 0.01
-    liveness_proc.shared_tree_sample("/proc", 5, walk, now=lambda: clock[0])
+    fabric_liveness_proc.shared_tree_sample("/proc", 5, walk, now=lambda: clock[0])
+    clock[0] = 100.0 + fabric_liveness_proc.TREE_SAMPLE_SHARE_SECS - 0.01
+    fabric_liveness_proc.shared_tree_sample("/proc", 5, walk, now=lambda: clock[0])
+    clock[0] = 100.0 + fabric_liveness_proc.TREE_SAMPLE_SHARE_SECS + 0.01
+    fabric_liveness_proc.shared_tree_sample("/proc", 5, walk, now=lambda: clock[0])
     assert len(walks) == 2
