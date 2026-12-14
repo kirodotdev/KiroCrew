@@ -868,7 +868,7 @@ def test_a_bots_own_worker_is_told_how_to_ask_for_a_kit_server(monkeypatch):
 
 def test_the_bot_and_its_worker_are_told_to_name_and_grant():
     from kiro_crew import crewmate_prompts
-    from kiro_crew.context_assembly import worker_mcp_fabric
+    from kiro_crew import fabric_worker_mcp as worker_mcp_fabric
 
     rules = " ".join(worker_mcp_fabric._BOT_RULES.split())
     assert "`mcp_servers`" in rules and "`work_grant_mcp`" in rules
@@ -974,7 +974,7 @@ def test_kas_without_a_selection_projects_byte_for_byte(selections, kas_agents, 
 def test_the_texts_say_where_the_default_holds_and_what_a_worker_gets_elsewhere():
     """L5: the default narrows only on SELECTION_BACKENDS; every text says so."""
     from kiro_crew import fabric_texts_on
-    from kiro_crew.context_assembly import worker_mcp_fabric
+    from kiro_crew import fabric_worker_mcp as worker_mcp_fabric
 
     names = (
         ", ".join(sorted(sel.SELECTION_BACKENDS)[:-1]) + f" or {sorted(sel.SELECTION_BACKENDS)[-1]}"

@@ -198,10 +198,10 @@ def turn_block(
     is sent only when the worker's rows differ from the ones told.
 
     *project* is the turn's, read only with the Runtime Fabric on
-    (:mod:`kiro_crew.context_assembly.worker_mcp_fabric`, its block).
+    (:mod:`kiro_crew.fabric_worker_mcp`, its block).
     """
     if runtime_fabric_on():
-        from kiro_crew.context_assembly.worker_mcp_fabric import turn_block_on  # noqa: PLC0415
+        from kiro_crew.fabric_worker_mcp import turn_block_on  # noqa: PLC0415
 
         return turn_block_on(self, session_key, agent, member, rebuilt=rebuilt, project=project)
     if not session_key or session_key.startswith("subagent:"):
