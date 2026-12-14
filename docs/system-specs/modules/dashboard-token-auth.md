@@ -661,6 +661,9 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      holds `bots:read` or `bots:chat`, and `GET /v1/crew/bots/{bot_id}/goals`
      and `GET /v1/crew/bots/{bot_id}/reports` (`crew_api_bot_goals`), which read
      one of those Bots for a credential that holds `bots:read`, and
+     `POST /v1/crew/bots/{bot_id}/wake` (`crew_api_bot_wake`), which wakes a Bot
+     of its grant's range with a ref alone for a credential that holds
+     `bots:wake`, and
      `GET /v1/crew/chats` (`crew_api_chats`), which lists the user's chats as
      metadata to a credential that holds `chats:list`, and
      `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
@@ -686,7 +689,8 @@ On a Crew API path (every `/v1/` path except the frozen `POST /v1/chat/completio
      `conversations:read`, any other conversation being `404 not_found`, and
      its own grant's instance stream for a credential that holds `chats:list`
      (`chat.turn.completed` for the chats its chat list shows,
-     `crew_api_chat_turn_events`), `403 insufficient_scope` without it; the
+     `crew_api_chat_turn_events`) or `bots:wake` (`bot.turn.completed` for its
+     own wakes, `crew_api_bot_wake`), `403 insufficient_scope` without either; the
      credential is judged again
      (`app_credential_refusal_now`) while its stream or its wait is open (a
      revoke also removes the grant's instance stream, which wakes them), and
@@ -2033,7 +2037,25 @@ frame's `user`. The stamp then names the verified `sub`. A token that fails any
 check is never stamped: the HTTP request ends with a `crew_unreachable` error
 frame naming the refusal, a WebSocket with a refused close, and the refusal is a
 rate-limited `relay_access_check=refused reason=<code>` warning plus a denied SEL
-row (`relay_token_<code>`). A frame with no token is handed over as the relay
+row (`relay_token_<code>`). A token whose key ID the Crew does not hold is
+refused `key_set_unreachable` when the last fetch of the key set failed (no
+answer, a timeout, a non-200 answer or a document that does not parse), and
+`unknown_key` when that fetch succeeded without the key ID; which tokens are
+refused, the 10-second refetch bound and the keys kept after a failed fetch are
+the same either way. So a Crew whose egress, DNS or TLS to the issuer is broken
+says so rather than reading like a bad token: the `key_set_unreachable` warning
+adds `key_set=<url> error=<exception class>`, the fetch failure is its own
+`relay issuer key set fetch failed: <url> (<exception class>)` warning, and the
+relay provider's `status_snapshot()` carries `access_check`
+(`{key_set_url, key_set_error, key_set_error_at, key_set_ever_fetched}`) while
+the host is bound and the last fetch failed, and drops it on the next fetch that
+succeeds. `access_check` is left out of `state` and `error`, which keep
+describing the host connection. `TunnelManager` projects it onto
+`TunnelStatus.access_check`, `/api/tunnel/status` adds it as `access_check` only
+while it is set, and `kirocrew doctor` reads that route as the owner and prints a
+`relay keys:` row naming the URL and the host to allow, counted as an issue
+(`test_tunnel_manager.py`, `test_cli_doctor_gateway_row.py`). No response body or
+token is recorded. A frame with no token is handed over as the relay
 named it, counted in `LoopbackIngress.tokenless_frames` and logged as one
 `relay_access_check=absent` warning per 10 minutes; requiring the token waits for
 the relay to send it. The token is never logged or part of a `repr`

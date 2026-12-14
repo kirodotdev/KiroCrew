@@ -1096,7 +1096,11 @@ without Kiro Crew's marker).
 The entry points that call `ensure_utf8_console()` first are `cli.py`, `__main__.py`
 and `mcp_entry.py`; `frontend.py`'s call is its `stage` command. gatewayd
 (`mcp_gateway/gatewayd.py` `main()`) does not call it and keeps main's lookup. A
-script an agent runs keeps the agent's own lookup by design. Pinned by
+script an agent runs keeps the agent's own lookup by design, except the
+security-conductor `check_fix_contract.py`, whose working folder can be the fix
+worktree it checks: its `main()` sets the variable in its own `os.environ` (a value
+already there is kept) before it starts git (pinned by
+`test/test_security_conductor_fix_contract.py`). The rest is pinned by
 `test/test_windows_program_lookup.py`; the floor fixture in `conftest.py` also
 `os.unsetenv`s the variable after a test when it was absent before, because a
 `putenv` is invisible to `os.environ`.

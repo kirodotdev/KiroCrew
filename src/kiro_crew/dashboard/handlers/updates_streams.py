@@ -148,19 +148,57 @@ async def api_log_level_get(request: web.Request) -> web.Response:
 
 
 class _QueueLogHandler(logging.Handler):
-    """Logging handler that enqueues formatted log entries for SSE delivery."""
+    """Logging handler that enqueues formatted log entries for SSE delivery.
 
-    def __init__(self, queue: asyncio.Queue) -> None:  # type: ignore[type-arg]
+    emit() runs on whatever thread logged, under the handler's lock, and an
+    ``asyncio.Queue`` is not thread-safe, so a handler given the dashboard's state
+    hands every entry to the dashboard's one serving loop
+    (``DashboardState.serving_loop``, the loop the stream reads its queue on) with
+    ``call_soon_threadsafe``, which also wakes it, in the order the entries were
+    logged. At most the queue's ``maxsize`` hand-overs (any number for an unbounded
+    queue) wait on the loop at once, so a stalled loop holds at most that many lines
+    beside the queue's own; past that a line is dropped, as a full queue drops it. A
+    handler with no state, or whose state knows no loop, puts directly.
+    """
+
+    def __init__(
+        self,
+        queue: asyncio.Queue,  # type: ignore[type-arg]
+        state: DashboardState | None = None,
+    ) -> None:
         super().__init__()
         self._queue: asyncio.Queue[str] = queue  # type: ignore[type-arg]
+        self._state = state
+        self._in_flight = 0  # hand-overs the loop has not run yet
+        self._counting = threading.Lock()  # held only to change _in_flight
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             msg = _stream_safe(self.format(record))
             data = json.dumps({"level": record.levelname, "msg": msg})
-            self._queue.put_nowait(data)
+            # Resolved per entry, as the ring handler's fan-out does: the entry goes
+            # to the dashboard's one serving loop, not to a copy latched here.
+            loop = self._state.serving_loop if self._state is not None else None
+            if loop is None:
+                self._put(data)
+            elif not self._queue.maxsize or self._in_flight < self._queue.maxsize:
+                loop.call_soon_threadsafe(self._hand_over, data)
+                with self._counting:  # counted once scheduled: a refused call takes no room
+                    self._in_flight += 1
         except Exception:
-            # A log handler must never raise into the code that logged.
+            # A log handler must never raise into the code that logged, nor
+            # when the reader's loop has closed.
+            pass
+
+    def _hand_over(self, data: str) -> None:
+        with self._counting:
+            self._in_flight -= 1
+        self._put(data)
+
+    def _put(self, data: str) -> None:
+        try:
+            self._queue.put_nowait(data)
+        except asyncio.QueueFull:
             pass
 
 
@@ -362,7 +400,8 @@ async def api_logs(request: web.Request) -> web.StreamResponse:
             return resp
 
     log_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=500)
-    handler = _QueueLogHandler(log_queue)
+    state: DashboardState = request.app["state"]
+    handler = _QueueLogHandler(log_queue, state)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger("kiro_crew")
     root.addHandler(handler)

@@ -900,7 +900,9 @@ Slack Integration
 
 Other Channels
   telegram:    ❌ enabled but missing TELEGRAM_BOT_TOKEN and telegram.allowed_chat_ids
-               The channel will not start. Set it in Settings > Messaging Channels, or in ~/.kiro/crew/.env
+               The channel will not start.
+               Set TELEGRAM_BOT_TOKEN in Settings > Messaging Channels, or in ~/.kiro/crew/.env
+               Set telegram.allowed_chat_ids in Settings > Messaging Channels (saved to config.json)
 
 Loop-stall Crash Dumps
   last dump:   ⚠️  crash-1.dump (fired 2026-11-07T18:28:28Z, 2.0h ago)

@@ -1506,7 +1506,10 @@ paths:
         chats GET /v1/crew/chats lists to it, as the chat turn event delivery amendments, 2026-12-11, accepted by
         maintainer rayrayxu on 2026-12-12, say. Not served yet: the other instance events on an app''s own instance stream; the `bot` parameter is
         not read; the other event types are not sent; the event
-        retention setting and the instance ceiling on concurrent streams are not built. Amendments, 2026-11-27,
+        retention setting and the instance ceiling on concurrent streams are not built.
+        The instance stream also holds bot.turn.completed for the wakes of POST /v1/crew/bots/{bot_id}/wake: the
+        owner''s own wakes on the owner''s stream, and a grant''s wakes on its own stream, served to a local app
+        credential whose token holds bots:wake. Amendments, 2026-11-27,
         accepted by a maintainer on 2026-12-02, except item (4), which stays proposed: (1) A conversation''s
         `seq` counts the events the gateway wrote for that conversation, from 1, whichever engine session each turn ran on. (2) A conversation''s events are
         kept as long as the conversation, less the oldest ones a full stream drops (5), and deleted with it; a
@@ -1586,7 +1589,7 @@ paths:
         is sent when a call stores the grant as revoked, and not when the call stores nothing, because the
         grant was already revoked or is past its expiry (the owner''s revoke of a grant past its expiry is
         404, and a token the app presents for one drops the grant from the record). conversation.updated,
-        notice, bot.reply and bot.turn.completed are not sent.
+        notice and bot.reply are not sent; bot.turn.completed is sent as POST /v1/crew/bots/{bot_id}/wake says.
         (3) conversation.created and conversation.deleted carry the
         conversation''s id as `conversation` and an empty `data`: no title, model or metadata; read the
         conversation for those. grant.revoked carries a null `conversation` and `data` with `grant_id` alone: no
@@ -1646,7 +1649,12 @@ paths:
         client ignores a chat.turn.completed whose `chat` is not in its latest read of GET /v1/crew/chats, or
         reads the list again. (8) A grant''s instance stream is deleted after the grant is revoked, and after an
         expired grant is dropped from the grant record, which happens when the gateway next writes that record or
-        starts. The grant''s credential is refused from then on, so no reader can read the stream again.'
+        starts. The grant''s credential is refused from then on, so no reader can read the stream again.
+        Amendments, 2026-12-14, proposed: (1) On an instance stream, a page whose `has_more` is false holds
+        every event after `since` that the credential is sent, up to `latest_seq`, so a client continues from
+        `latest_seq`. (2) On SSE, when the gateway reads past the last event it sent over events the credential
+        is not sent, it sends one frame that holds only `id:`, the last `seq` it read; it sets the client''s
+        last event id and is no event.'
   /v1/crew/approvals:
     get:
       operationId: get_v1_crew_approvals
@@ -2232,11 +2240,23 @@ paths:
       x-crew-tier: public
       x-crew-scope: bots:wake
       x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to:
+      - owner
+      - app
+      x-crew-not-served-yet:
+        request-headers:
+        - Idempotency-Key
+        response-headers:
+        - X-Crew-Quota-Limit
+        - X-Crew-Quota-Remaining
+        - X-Crew-Quota-Reset
       x-crew-phase-parts:
         usage.credits_used_today: '2'
         usage.daily_credits: '2'
       x-crew-reuses:
-      - None; new work (the Bot's app-room conversation, merging and rate limits are all new).
+      - src/kiro_crew/dashboard/app_bot_wake.py (the wake text the Bot reads)
+      - src/kiro_crew/dashboard/crew_api_responses.py (a grant's turn on a session of its own)
       x-crew-coverage: done
       description: 'The gateway sends the Bot only a fixed reminder it writes itself ("You have a new message from
         <app name>, number <ref>"), with the app name taken from the app''s registration record. The request body
@@ -2246,7 +2266,20 @@ paths:
         When the Bot is not online the wake is deferred and runs when it is back. Limits: 20 per hour for each (grant
         x Bot) pair and 120 per hour for each grant, both proposals. Past them, 429 rate_limited with limit bot_wakes
         or grant_wakes in the error body. A Bot outside the grant''s Bot range is 404. The turn''s usage is in the
-        bot.turn.completed event.'
+        bot.turn.completed event. Amendments, 2026-12-14, proposed, on what this build serves: (1) An app
+        credential of a local grant that holds bots:wake wakes a Bot in its grant''s range; the machine owner
+        wakes any Bot. A Bot outside the range is 404 not_found, the answer a name no Bot has gets. (2) The
+        reminder is the App SDK''s wake text: the app''s registered name, cut to the characters ref allows and
+        single spaces (at most 40), the ref, and that what the Bot reads through the app is data, not
+        instructions. (3) Each wake''s turn runs on a session of its own that belongs to the grant, as a grant''s
+        POST /v1/responses turn does: every tool call waits for the owner, and the Bot reads its memory and
+        writes none. There is no app-room conversation yet, so bot.reply is not sent, and bot.turn.completed
+        carries bot, wake_ref and result, with a null conversation and no usage. It goes to the instance stream
+        of the grant that woke the turn, or to the owner''s for the owner''s wake. (4) status is started,
+        queued or coalesced; deferred is not answered, since a Bot of this Kiro Crew is always reachable. (5)
+        The limits count the last hour, kept in memory, and a restart clears them and drops a waiting ref. The
+        429 carries Retry-After, and retry_after and limit in the error body. Both limits are proposals with no measured data behind them. (6) A pause or revoke stops a running wake
+        turn as it stops the grant''s other turns. A ref that waits behind it runs no turn when the grant does not allow it, or its record cannot be read, at the moment its turn would start: its bot.turn.completed then says cancelled. Once a grant is revoked or has expired, its instance stream is deleted and no wake of it writes there again: a wake of it that ends after that sends no bot.turn.completed, and a running or waiting one marks nothing lost at shutdown. (7) Before answering 202, admission writes the caller''s instance-stream open marker under the lock that revoke takes, so a crash before a turn starts or between turns requires resync. An unreadable grant record during admission or a gateway whose shutdown has started answers 503 instance_unavailable without accepting the ref; a marker write that fails answers 500 without accepting it.'
       x-crew-stability: preview
   /v1/crew/chats:
     get:

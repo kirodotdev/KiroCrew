@@ -775,6 +775,10 @@ _ALLOWED_TEXT_EXT = {
     # Saved email messages (RFC 5322 / MIME): ASCII headers plus a body whose
     # binary parts are base64 or quoted-printable, so they read as plain text.
     ".eml",
+    # Subtitle and meeting-transcript files (WebVTT, SubRip), as Teams, Zoom
+    # and Meet export them: UTF-8 cue blocks of timestamps and text.
+    ".vtt",
+    ".srt",
     ".py",
     ".js",
     ".ts",

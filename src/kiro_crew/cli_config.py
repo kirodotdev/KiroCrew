@@ -447,8 +447,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                     stamp_meta=not use_local,
                 )
             except ConfigReadError as e:
-                # The file cannot be read, so its bytes cannot be kept before the
-                # reset replaces them: nothing was written.
+                # The file cannot be read, or its bytes cannot be kept aside, so it
+                # is not reset: nothing was written.
                 print(f"Error: {fp}: {e}", file=sys.stderr)
                 sys.exit(1)
             except ConfigWriteRefused as e:
@@ -600,7 +600,7 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             # looks like a pinned setting and silently does nothing
             # (e.g. `config set --local memory.enabled false`).
             _refuse_unknown_key(key, parsed, overlay=use_local)
-            model_error = _extraction_model_error(key, parsed) or settings_value_error(key, parsed)
+            model_error = _model_pin_error(key, parsed) or settings_value_error(key, parsed)
             if model_error:
                 print(f"❌ {key}: {model_error}", file=sys.stderr)
                 sys.exit(1)
@@ -633,8 +633,8 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
                         p, mutate=_mutate_local_overlay, stamp_meta=False, on_corrupt="reset"
                     )
                 except ConfigReadError as e:
-                    # The overlay cannot be read, so its bytes cannot be kept before
-                    # the reset replaces them: nothing was written.
+                    # The overlay cannot be read, or its bytes cannot be kept aside,
+                    # so it is not reset: nothing was written.
                     print(f"Error: {key}: {e}", file=sys.stderr)
                     sys.exit(1)
                 except ConfigWriteRefused as e:
@@ -1581,29 +1581,46 @@ def _declared_type_error(entry: ConfigEntry, value: object) -> str | None:
     return None
 
 
-def _extraction_model_error(key: str, value: object) -> str | None:
-    """Why Settings would refuse this write of ``knowledge.extraction_model``, or None.
+#: The model pins ``config set`` holds to their Settings PATCH spec's type, length
+#: bound and pattern, with the ids each takes. The installer copies
+#: ``knowledge.extraction_model`` into the knowledge agent's spec as written
+#: (kirodotdev/KiroCrew#30336), and the decision gate scrubs a wake judge pin
+#: outside the bare-id grammar from every judge decision. The other model pins keep
+#: taking any id: one no catalog claims, such as a regional Bedrock profile,
+#: reaches the wire unchanged.
+_CHECKED_MODEL_PINS = {
+    "knowledge.extraction_model": "a bare id, or provider/model",
+    "decisions.nudge_wake.llm_model": "a bare id the decision gate accepts",
+}
 
-    The installer copies that id into the knowledge agent's spec as written, so
-    ``config set`` holds it to the Settings PATCH spec's length bound and pattern,
-    whether it is set by its dotted key or inside a ``knowledge`` object
-    (kirodotdev/KiroCrew#30336). The other model pins keep taking any id: one no
-    catalog claims, such as a regional Bedrock profile, reaches the wire unchanged.
+
+def _model_pin_error(key: str, value: object) -> str | None:
+    """Why Settings would refuse this write of a pin in ``_CHECKED_MODEL_PINS``, or None.
+
+    The pin is checked whether it is set by its dotted key or inside an object
+    written at a key above it (``knowledge``, ``decisions.nudge_wake``). Inside an
+    object the pin must be a string, as the dotted key's type check already requires;
+    a ``null`` there passes, as it does on a stored leaf.
     """
-    if key == "knowledge" and isinstance(value, dict):
-        value = value.get("extraction_model")
-    elif key != "knowledge.extraction_model":
-        return None
-    if not isinstance(value, str):
-        return None
-    # Deferred: it loads the whole dashboard handlers package, which only this key pays for.
-    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+    for pin, takes in _CHECKED_MODEL_PINS.items():
+        if pin != key and not pin.startswith(key + "."):
+            continue
+        leaf = value
+        if pin != key:
+            for name in pin[len(key) + 1 :].split("."):
+                leaf = leaf.get(name) if isinstance(leaf, dict) else None
+            if leaf is not None and not isinstance(leaf, str):
+                return f"expected string at {pin}, got {type(leaf).__name__}"
+        if not isinstance(leaf, str):
+            continue
+        # Deferred: it loads the whole dashboard handlers package, which only these keys pay for.
+        from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
 
-    spec = _EDITABLE_CONFIG["knowledge.extraction_model"]
-    if len(value) > spec["max_len"]:
-        return f"must be at most {spec['max_len']} characters"
-    if not re.fullmatch(spec["pattern"], value):
-        return f"{value!r} is not a model id Settings accepts (a bare id, or provider/model)"
+        spec = _EDITABLE_CONFIG[pin]
+        if len(leaf) > spec["max_len"]:
+            return f"must be at most {spec['max_len']} characters"
+        if not re.fullmatch(spec["pattern"], leaf):
+            return f"{leaf!r} is not a model id Settings accepts ({takes})"
     return None
 
 

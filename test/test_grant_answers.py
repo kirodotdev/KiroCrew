@@ -208,6 +208,48 @@ def test_no_grant_answers_off_the_owners_own_turn(slot_attrs, turn_attrs, state)
     assert grant_answering(state, _owner_slot(**slot_attrs), _turn(**turn_attrs)) == ""
 
 
+_GRANTS = [
+    pytest.param(_State(True), {}, ANSWERED_BY_YOLO, id="yolo"),
+    pytest.param(
+        _State(False), {"_trust": True, "_trust_owner_set": True}, ANSWERED_BY_TRUST, id="trust"
+    ),
+]
+
+
+@pytest.mark.parametrize(("state", "trust", "_answer"), _GRANTS)
+def test_no_grant_answers_on_a_turn_reading_a_channel_runs_end(state, trust, _answer):
+    """The owner sent the turn, but the end of a workflow run that channel content
+    started (or whose origin was not kept) was folded into it: neither grant
+    answers the override or a confirm-only ask there. The stub's ``yolo_reaches``
+    reads no mark, so this pins the grant's own refusal."""
+    slot = _owner_slot(_turn_run_from_channel=True, **trust)
+    turn = _turn(_grant_approved_calls={"tool-1"})
+    assert override_answered_by(state, slot, turn, _CHMOD_777, _OWN_CALL) == ""
+    assert elicitation_answered_by(state, slot, turn, _CONFIRM, "tool-1") == ""
+
+
+@pytest.mark.parametrize(("state", "trust", "answer"), _GRANTS)
+def test_the_same_turn_without_the_mark_is_still_answered(state, trust, answer):
+    slot = _owner_slot(_turn_run_from_channel=False, **trust)
+    turn = _turn(_grant_approved_calls={"tool-1"})
+    assert override_answered_by(state, slot, turn, _CHMOD_777, _OWN_CALL) == answer
+    assert elicitation_answered_by(state, slot, turn, _CONFIRM, "tool-1") == answer
+
+
+def test_the_override_is_still_offered_on_a_turn_reading_a_channel_runs_end():
+    """Only the grant stops answering: the owner still gets the override request."""
+    from kiro_crew.dashboard.deny_override import slot_may_override
+
+    event = SimpleNamespace(
+        child_calls_marked=True,
+        sub_session_id="",
+        is_shell=True,
+        tool_input=json.dumps({"command": "chmod 777 ./build"}),
+    )
+    slot = _owner_slot(_turn_run_from_channel=True, _trust=True, _trust_owner_set=True)
+    assert slot_may_override(slot, event) is True
+
+
 @pytest.mark.parametrize("key", [_RM_ROOT, "git-publish-push-protected-branch-name"])
 def test_yolo_answers_a_held_rule_and_trust_leaves_it_to_a_person(key):
     owners_trust = _owner_slot(_trust=True, _trust_owner_set=True)
@@ -787,6 +829,7 @@ def _sweep(
     reaches=True,
     owner_sent=True,
     live=True,
+    run_from_channel=False,
 ):
     """Run *mode*'s sweep over open *cards* (request id -> card meta); the futures."""
     import asyncio
@@ -800,6 +843,7 @@ def _sweep(
     try:
         slot = _make_helper_slot()
         slot._turn_owner_sent = owner_sent
+        slot._turn_run_from_channel = run_from_channel
         for rid, meta in cards.items():
             slot.messages.append(
                 {
@@ -852,6 +896,30 @@ def test_turning_yolo_on_answers_only_the_cards_yolo_would_not_have_drawn(monkey
 def test_an_override_card_waits_once_the_turn_is_no_longer_the_owners(monkeypatch):
     # A teammate's steer after the card was drawn: no grant answers an override.
     answered = _sweep(monkeypatch, "yolo", _YOLO_CARDS, owner_sent=False)
+    assert answered == {
+        "soft": ("approved", True),
+        "override": None,
+        "aws": None,
+        "held-override": None,
+    }
+
+
+def test_turning_yolo_on_leaves_an_override_on_a_turn_reading_a_channel_runs_end(monkeypatch):
+    # The card is drawn with YOLO off on the owner's turn that reads the end of a
+    # run channel content started: it is not marked, so the sweep leaves it to the owner.
+    slot = _owner_slot(_turn_run_from_channel=True)
+    turn = _turn(_bot_limit_held=False, _web_ask="")
+    marked = yolo_would_answer(slot, turn, _soft_event(), override_card=True)
+    card = {DENY_OVERRIDE_META_KEY: _RM_ROOT, **({YOLO_ANSWERS_META_KEY: "1"} if marked else {})}
+    assert _sweep(monkeypatch, "yolo", {"override": card}) == {"override": None}
+
+
+def test_an_override_marked_before_a_channel_runs_end_folded_in_waits(monkeypatch):
+    # Given: an override permission request marked with YOLO off, then the end of a
+    # run channel content started folded into the owner's turn
+    # When: YOLO is turned on
+    answered = _sweep(monkeypatch, "yolo", _YOLO_CARDS, run_from_channel=True)
+    # Then: the override is left to the owner; the soft-confirm request is answered
     assert answered == {
         "soft": ("approved", True),
         "override": None,
