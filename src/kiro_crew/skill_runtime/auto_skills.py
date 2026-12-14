@@ -495,6 +495,9 @@ def run_skill_lifecycle(
     stale_cutoff = now - stale_after_days * 86400
     archive_cutoff = now - archive_after_days * 86400
     counts = {"checked": 0, "marked_stale": 0, "archived": 0, "capped": 0}
+    if loader._usage is not None:
+        # A use another process (`kirocrew run`) wrote to the shared ledger counts too.
+        loader._usage.refresh()
 
     # Snapshot live auto-skills with their activity + exemption status.
     rows: list[dict] = []

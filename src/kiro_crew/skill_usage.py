@@ -14,7 +14,7 @@ via ``resolve_dollar_skills``, not from an async event-loop hot path, so:
 * ``record`` bumps an in-memory counter and only touches disk on a debounce
   (at most once per ``_FLUSH_DEBOUNCE_SECS``), so the per-message path stays
   IO-free in the common case.
-* ``load`` runs once at ``SkillsLoader`` construction; ``get_context`` reads
+* ``load`` runs at construction, in each flush and in ``refresh``; ``get_context`` reads
   the in-memory tally with zero IO.
 
 Losing up to a debounce window of counts on a hard crash is acceptable — this
@@ -40,8 +40,10 @@ from pathlib import Path
 from typing import Protocol
 
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.platform_lock_compat import file_lock, open_lock_file
 
 logger = logging.getLogger(__name__)
+_Read = tuple[dict[str, int], dict[str, float], dict[str, float]]  # hits, last_seen, last_used
 
 #: Observer notified when a tool call reads a skill body, so reads that bypass
 #: the loader (a file-read tool, or ``cat`` in a shell) still reach the ledger.
@@ -224,11 +226,14 @@ class SkillUsageLedger:
 
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
+        self._lock_path = self._path.with_name(f"{self._path.name}.lock")
         self._hits: dict[str, int] = {}
         self._last_seen: dict[str, float] = {}
         # Latest use per key, kept for ``_LAST_USE_RETAIN_SECS`` rather than the
         # ranking TTL. Read only by ``last_use``; ranking never sees it.
         self._last_used: dict[str, float] = {}
+        # Hits recorded since this ledger last wrote: what a merge adds to the file's count.
+        self._pending: dict[str, int] = {}
         self._lock = threading.Lock()
         # Held from snapshot to file replacement, so writes land in snapshot
         # order: a shutdown flush cannot be overwritten afterwards by an older
@@ -236,7 +241,10 @@ class SkillUsageLedger:
         self._write_lock = threading.Lock()
         self._dirty = False
         self._last_flush = 0.0
-        self._load()
+        try:
+            self._load()
+        except OSError as exc:  # starts empty; no flush replaces a file it cannot read
+            logger.warning("skill-usage: could not read %s: %s", self._path, exc)
         with _live_ledgers_lock:
             _live_ledgers.add(self)
 
@@ -287,6 +295,7 @@ class SkillUsageLedger:
         should_flush = False
         with self._lock:
             self._hits[key] = self._hits.get(key, 0) + 1
+            self._pending[key] = self._pending.get(key, 0) + 1
             self._last_seen[key] = now
             self._last_used[key] = now
             self._dirty = True
@@ -299,7 +308,7 @@ class SkillUsageLedger:
             # record() runs on the gateway event loop (via the body-delivery loop /
             # resolve_dollar_skills), so the blocking file write is offloaded to a
             # daemon thread. flush() snapshots the tally under the lock before any
-            # IO, so a background write is safe and keeps the loop unblocked.
+            # write, so a background write is safe and keeps the loop unblocked.
             threading.Thread(target=self.flush, name="skill-usage-flush", daemon=True).start()
 
     def _prune_locked(self, now: float) -> None:
@@ -316,11 +325,23 @@ class SkillUsageLedger:
             fresh = {k: fresh[k] for k in kept}
         self._hits = fresh
         self._last_seen = {k: self._last_seen.get(k, 0.0) for k in fresh}
+        self._pending = {k: n for k, n in self._pending.items() if k in fresh}
+
+    def _adopt_locked(self, read: _Read) -> None:
+        """Merge in *read*: per skill max(ours, its hits + our unwritten ones), the later use."""
+        hits, last_seen, last_used = read
+        for key, count in hits.items():
+            self._hits[key] = max(self._hits.get(key, 0), count + self._pending.get(key, 0))
+            self._last_seen[key] = max(self._last_seen.get(key, 0.0), last_seen[key])
+        for key, ts in last_used.items():
+            self._last_used[key] = max(self._last_used.get(key, 0.0), ts)
+        if len(self._hits) > _MAX_TRACKED:
+            self._prune_locked(time.time())
 
     # --- IO --------------------------------------------------------------
 
     def _load(self) -> None:
-        """Populate from the persisted file, dropping TTL-stale entries."""
+        """Merge in the persisted file, dropping TTL-stale entries. An I/O error raises."""
         try:
             raw = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -329,9 +350,6 @@ class SkillUsageLedger:
             # A ValueError, not an OSError: without this arm it escapes the
             # constructor and the loader turns the ledger off for good.
             logger.warning("skill-usage: ignoring corrupt %s: %s", self._path, exc)
-            return
-        except OSError as exc:
-            logger.warning("skill-usage: could not read %s: %s", self._path, exc)
             return
         try:
             data = json.loads(raw)
@@ -375,10 +393,8 @@ class SkillUsageLedger:
                 hits[key] = h
                 last_seen[key] = ls
         with self._lock:
-            self._hits = hits
-            self._last_seen = last_seen
-            self._last_used = last_used
-        logger.info("skill-usage: loaded %d tracked skill(s) from %s", len(hits), self._path)
+            self._adopt_locked((hits, last_seen, last_used))
+        logger.debug("skill-usage: read %d tracked skill(s) from %s", len(hits), self._path)
 
     @property
     def dirty(self) -> bool:
@@ -391,12 +407,30 @@ class SkillUsageLedger:
 
         Serialized on ``_write_lock``, so a call waits for an in-flight daemon
         write and nothing older can land after it.
+        Merged with the file under its lock; one it cannot lock or read leaves the tally dirty.
         """
         with self._write_lock:
-            return self._flush_serialized()
+            if not self.dirty:
+                return False
+            try:
+                with open_lock_file(self._lock_path) as fd:
+                    with file_lock(fd, timeout=SHUTDOWN_FLUSH_SECS):
+                        return self._flush_serialized()
+            except OSError as exc:
+                logger.warning("skill-usage: could not lock or read %s: %s", self._path, exc)
+                return False
+
+    def refresh(self) -> None:
+        """Merge in the file as other writers left it, read under its lock. Never raises."""
+        try:
+            with open_lock_file(self._lock_path) as fd, file_lock(fd, timeout=SHUTDOWN_FLUSH_SECS):
+                self._load()
+        except OSError:
+            pass  # not taken in time, or unreadable: this pass keeps what the ledger holds
 
     def _flush_serialized(self) -> bool:
-        """``flush`` body. Caller holds ``_write_lock``."""
+        """``flush`` body. Caller holds ``_write_lock`` and the file lock."""
+        self._load()  # merges in other writers' uses; an unreadable file raises: no write
         with self._lock:
             if not self._dirty:
                 return False
@@ -421,6 +455,7 @@ class SkillUsageLedger:
                 "keys": {k: {"hits": h, "last_seen": ls} for k, h, ls in live},
                 "last_used": dict(used),
             }
+            written, self._pending = self._pending, {}
             self._dirty = False
         try:
             # The shared helper, not a hand-rolled temp-file dance: it applies
@@ -436,5 +471,7 @@ class SkillUsageLedger:
             logger.warning("skill-usage: could not write %s: %s", self._path, exc)
             with self._lock:
                 self._dirty = True  # re-arm so the failed write retries
+                for key, count in written.items():  # with those hits still unwritten
+                    self._pending[key] = self._pending.get(key, 0) + count
             return False
         return True
