@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { render } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
@@ -11,6 +13,7 @@ import { QuoteJumpCtx } from '../components/markdown/contexts'
  * and the layout classes that used to name a physical side now name the start
  * side, which is the left in that case.
  */
+const TRANSCRIPT_CSS = readFileSync(resolve(__dirname, '../styles/chat-transcript.css'), 'utf8')
 const ARABIC = 'مرحبا بالعالم، هذه رسالة قصيرة'
 const HEBREW = 'שלום עולם'
 
@@ -25,6 +28,9 @@ describe('chat text direction', () => {
     expect(block).toBeTruthy()
     expect(block!.hasAttribute('dir')).toBe(false)
     expect(block!.querySelector('[dir]')).toBeNull()
+    // Code stays left to right under the renderer's own root, which every view that renders markdown has.
+    expect(paragraphs[0].closest('[data-message-body]')).not.toBeNull()
+    expect(TRANSCRIPT_CSS).toContain('\n[data-message-body] code,[data-message-body] .code-block,[data-message-body] .diff-block{direction:ltr;unicode-bidi:isolate}')
   })
 
   it('gives headings, list items, quotes and table cells their own direction', () => {
@@ -47,6 +53,10 @@ describe('chat text direction', () => {
       const found = [...container.querySelectorAll(tag)]
       expect(found.length, tag).toBeGreaterThan(0)
       for (const el of found) expect(el, tag).toHaveAttribute('dir', 'auto')
+    }
+    // Columns do not mirror, so a cell keeps its gutter on the table's side whatever direction its text reads.
+    for (const cell of container.querySelectorAll('th, td')) {
+      expect(cell.className.split(' ').filter(c => /^p[lrse]-/.test(c))).toEqual(['pl-0', expect.stringMatching(/^pr-\[/)])
     }
   })
 
