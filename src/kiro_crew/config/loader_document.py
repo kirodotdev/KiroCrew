@@ -23,7 +23,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 from kiro_crew import __version__, platform_compat, windows_acl
-from kiro_crew.atomic_write import atomic_write, on_event_loop, text_bytes
+from kiro_crew.atomic_write import (
+    atomic_write,
+    on_event_loop,
+    retry_read_sharing_window,
+    text_bytes,
+)
 from kiro_crew.aws_project_profiles import PROJECT_PROFILES_KEY, project_profile_refusals
 from kiro_crew.config import loosening_provenance
 from kiro_crew.config import migration as _migration
@@ -216,10 +221,10 @@ def _raw_agent_section(path: Path, section: str = "agent") -> dict | None:
 
     ``None`` when absent. An unreadable or non-object document contributes
     nothing: a corrupt config is not a declaration. Read as the load reads it
-    (:func:`read_endorsed_config_text`).
+    (:func:`read_endorsed_config_text`, through the load's sharing-window retry).
     """
     try:
-        doc = json.loads(read_endorsed_config_text(path))
+        doc = json.loads(retry_read_sharing_window(lambda: read_endorsed_config_text(path), path))
     except (OSError, ValueError):
         return None
     node = doc.get(section) if isinstance(doc, dict) else None
