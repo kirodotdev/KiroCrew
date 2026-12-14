@@ -162,8 +162,9 @@ async def _probe_v6_loopback_healthy(port: int, timeout: float) -> bool:
 def _holder_reaches_v6_loopback(port: int, pids: list[int]) -> bool | None:
     """True when one of *pids*' own LISTEN sockets on *port* takes ``::1``.
 
-    A gateway bound to ``::`` sets ``IPV6_V6ONLY`` and has no IPv4 secondary,
-    so it answers on ``::1`` only. Probing ``::1`` is credited to *pids* only
+    A gateway bound to ``::`` sets ``IPV6_V6ONLY``; its ``127.0.0.1`` second
+    listener is best-effort and may be missing, so ``::1`` is the address its
+    primary always answers on. Probing ``::1`` is credited to *pids* only
     when their own socket is the one that probe lands on, so a different
     program listening there cannot vouch for a stale holder. ``None`` when the
     listener lookup did not complete, so the answer is unknown.
