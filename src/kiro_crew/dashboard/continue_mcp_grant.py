@@ -187,10 +187,11 @@ async def undo(conv_key: str, done: Any) -> web.Response | None:
     when it could not be, as ``work_grant_mcp`` answers: another write landed on the
     record in between, so it may still hold the servers this continue added.
     """
+    if done is None:
+        # Nothing was written: the off path, where nothing is granted, ends here.
+        return None
     from kiro_crew import mcp_grant_record
 
-    if done is None:
-        return None
     try:
         await asyncio.to_thread(mcp_grant_record.restore, conv_key, done)
     except (OSError, ValueError):

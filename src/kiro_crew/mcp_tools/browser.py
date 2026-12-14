@@ -58,9 +58,9 @@ from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
 from kiro_crew.browser_harness.ops import SLOW_OPS, fit_outline
 from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
-from kiro_crew.mcp_tools.ask_watch import WatchedAsk
 from kiro_crew.mcp_tools.catalog.browser import (  # noqa: F401
     BROWSER_OPS,
     _ask_roles,
@@ -925,7 +925,12 @@ def _card_wait(
     ask_id = payload.get("ask_id")
     if not isinstance(ask_id, str) or not ask_id:
         return None
-    return _CardWait(
+    cls = _CardWait
+    if runtime_fabric_on():
+        from kiro_crew.mcp_tools._ask_watch_fabric import card_wait_class  # noqa: PLC0415
+
+        cls = card_wait_class()
+    return cls(
         op=op,
         op_args=op_args,
         ask_id=ask_id,
@@ -935,7 +940,7 @@ def _card_wait(
     )
 
 
-class _CardWait(WatchedAsk, DeferredTool):
+class _CardWait(DeferredTool):
     """The parked ``js``, ``cdp`` or ``http_get`` while the user decides on its card.
 
     The card is a blocking agent ask the op route opened
@@ -972,8 +977,13 @@ class _CardWait(WatchedAsk, DeferredTool):
     def progress_phase(self) -> str:
         return self.phase
 
-    def watch_key(self) -> str:
-        return self.session_header
+    def wait_body(self) -> dict[str, Any]:
+        """The ``/wait`` body: none of its own (the watched subclass sends ``peek``)."""
+        return {}
+
+    def next_poll_at(self) -> float:
+        """When to poll again after a pending reply: at once."""
+        return mcp_core.time.monotonic()
 
     def cancel(self) -> None:
         try:

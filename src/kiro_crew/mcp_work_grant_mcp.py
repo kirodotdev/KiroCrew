@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from kiro_crew.mcp_dashboard_tool_list import listed
 from kiro_crew.mcp_tools.dashboard_client import DashboardError
 from kiro_crew.mcp_tools.table import Tool, ToolContext
 
@@ -48,8 +47,10 @@ def run_work_grant_mcp(args: dict[str, Any], ctx: ToolContext) -> str:
 
 def work_grant_mcp_tool() -> Tool:
     """The ``work_grant_mcp`` row, a ledger write on the strict gate."""
+    from kiro_crew.fabric_fields_on import WORK_GRANT_MCP_ROW
+
     return Tool(
-        **listed(NAME),
+        **WORK_GRANT_MCP_ROW,
         run=run_work_grant_mcp,
         identity="strict",
         routes=(f"POST {ROUTE}",),

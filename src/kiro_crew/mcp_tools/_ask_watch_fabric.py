@@ -1,7 +1,10 @@
-"""The watch handle a parked agent-ask call offers its dispatch loop.
+"""The watch handle a parked agent-ask call offers its dispatch loop (Runtime Fabric on).
 
 ``_AskStep`` (``ask_question``) and ``_CardWait`` (a browser card) each poll one
-card on ``/api/agent-ask/{id}/wait``. Mixed in, this lets the loop watch the card
+card on ``/api/agent-ask/{id}/wait``. With the switch on, their construction sites
+build the watched subclass from here (:func:`ask_step_class`,
+:func:`card_wait_class`); off they build main's class and this module never loads.
+Mixed in, this lets the loop watch the card
 with every other parked one in a single ``/api/agent-ask/watch`` request
 (:mod:`kiro_crew.mcp_ask_watch`) and step the call only when its card ended,
 or every :data:`KEEPALIVE_SECS` for the keepalive ping its own step sends.
@@ -9,10 +12,15 @@ or every :data:`KEEPALIVE_SECS` for the keepalive ping its own step sends.
 
 from __future__ import annotations
 
-from typing import Any
+import functools
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew import mcp_core
 from kiro_crew.validation import ASK_WAIT_SLICE_SECS
+
+if TYPE_CHECKING:
+    from kiro_crew.mcp_tools.browser import _CardWait
+    from kiro_crew.mcp_tools.control import _AskStep
 
 #: How long a watched call goes without its own step, whose keepalive ping keeps
 #: the ACP tool-stall watchdog (720 s) and the session's silence timer reset.
@@ -83,3 +91,27 @@ class WatchedAsk:
         wait, one slice later after a peek, so a call polling itself never spins."""
         now = mcp_core.time.monotonic()
         return now + ASK_WAIT_SLICE_SECS if self._peeked else now
+
+
+@functools.cache
+def ask_step_class() -> type[_AskStep]:
+    """``control._AskStep`` watched with every other parked card (one class per process)."""
+    from kiro_crew.mcp_tools.control import _AskStep  # noqa: F811
+
+    class WatchedAskStep(WatchedAsk, _AskStep):
+        def watch_key(self) -> str:
+            return self.sk
+
+    return WatchedAskStep
+
+
+@functools.cache
+def card_wait_class() -> type[_CardWait]:
+    """``browser._CardWait`` watched with every other parked card (one class per process)."""
+    from kiro_crew.mcp_tools.browser import _CardWait  # noqa: F811
+
+    class WatchedCardWait(WatchedAsk, _CardWait):
+        def watch_key(self) -> str:
+            return self.session_header
+
+    return WatchedCardWait

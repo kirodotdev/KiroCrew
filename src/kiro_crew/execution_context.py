@@ -64,22 +64,15 @@ _VOUCHED_EXECUTIONS: "OrderedDict[tuple[str, str], ExecutionContext]" = OrderedD
 # and evicting a restricted session's carrier would drop the authority that path
 # reads instead of merely withdrawing this process's word.
 _MAX_VOUCHED_EXECUTIONS = 4096
-#: Most entries a retained MCP server tuple (``mcp_selection``, ``mcp_granted``) may hold:
-#: 16 times the selection writers' ``MAX_NAMES`` and above any grant union a real spec
-#: can reach; over it this process does not vouch the record, as for an oversized id.
-_MAX_RETAINED_SERVERS = 1024
 _vouched_overflow_reported = False
 _vouched_overflow_count = 0
 _EXECUTION_LOCK = RLock()
 
 
 def _oversized_retained_field(execution: ExecutionContext) -> str | None:
-    """Say which retained field is over which bound (``"<field> exceeds 500 chars"``,
-    ``"<field> holds more than 1024 entries"``), or None when all fit.
+    """Name the first retained string over the bound, or None when all fit.
 
-    The free-form strings are checked, and so are the two MCP server tuples: no more
-    than :data:`_MAX_RETAINED_SERVERS` entries, each within the same string bound
-    (``mcp_bare`` is a bool). ``selection_kind`` and ``memory_mode``
+    Only the free-form fields are checked. ``selection_kind`` and ``memory_mode``
     are already bounded by ``__post_init__``, which admits them from a closed set,
     and ``store`` carries no string of its own that this map retains beyond
     ``member_id``, which ``__post_init__`` requires it to equal.
@@ -92,13 +85,7 @@ def _oversized_retained_field(execution: ExecutionContext) -> str | None:
     for name in ("member_id", "template_id", "app", "selection_name", "selection_revision"):
         value = getattr(execution, name)
         if isinstance(value, str) and len(value) > MAX_SHORT_STRING:
-            return f"{name} exceeds {MAX_SHORT_STRING} chars"
-    for name in ("mcp_selection", "mcp_granted"):
-        names = getattr(execution, name) or ()
-        if len(names) > _MAX_RETAINED_SERVERS:
-            return f"{name} holds more than {_MAX_RETAINED_SERVERS} entries"
-        if any(len(n) > MAX_SHORT_STRING for n in names):
-            return f"{name} exceeds {MAX_SHORT_STRING} chars"
+            return name
     return None
 
 
@@ -113,6 +100,11 @@ def _vouch(key: tuple[str, str], execution: ExecutionContext) -> None:
     gate-verified admission -- the same deferral a restart already carries.
     """
     oversized = _oversized_retained_field(execution)
+    if oversized is None and runtime_fabric_on():
+        from kiro_crew.execution_context_fabric import oversized_servers  # noqa: PLC0415
+
+        if oversized_servers(key, execution):
+            return
     if oversized is not None:
         # A cap on the COUNT bounds memory only if each retained item is bounded
         # too, and these strings are not all config-derived: the provider-switch
@@ -122,7 +114,11 @@ def _vouch(key: tuple[str, str], execution: ExecutionContext) -> None:
         # truncated, the same policy `MAX_ACP_SESSION_ID_LEN` states for a
         # retained backend-authored id: a truncated identity would compare equal
         # to the honest session that owns the shortened form and vouch for it.
-        _note_vouched_overflow("an execution whose %s was not vouched", oversized)
+        _note_vouched_overflow(
+            "an execution whose %s exceeds %d chars was not vouched",
+            oversized,
+            MAX_SHORT_STRING,
+        )
         # Withdrawn, not left standing: this admission refused to vouch for the
         # execution, so any entry a previous admission left under the same key
         # must go with it rather than keep answering on its behalf.

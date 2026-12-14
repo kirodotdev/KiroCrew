@@ -93,9 +93,6 @@ CHANNEL_AGENT_BLOCKED_TOOLS: tuple[str, ...] = (
     # Creates, opens, binds and seeds a worker in one call: session_create's and
     # session_send's containment reasons together.
     "work_dispatch",
-    # Adds MCP servers to a running worker and writes a decide on its item:
-    # work_dispatch's containment reason.
-    "work_grant_mcp",
     "session_fork",
     "session_close",
     # The tree verbs, blocked on the containment reason the rest share: a channel

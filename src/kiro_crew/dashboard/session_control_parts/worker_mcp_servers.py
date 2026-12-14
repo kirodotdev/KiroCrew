@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.session_control_parts.caller_access import SessionControlError
+from kiro_crew.edition_locks import runtime_fabric_on
 
 if TYPE_CHECKING:
     from kiro_crew.execution_context import ExecutionContext
@@ -80,8 +81,11 @@ async def mcp_selection_for_child(
     ``worker_mcp_selection.takes_default`` says so for *caller_slot*'s agent.
     Refused (:class:`SessionControlError`) for a malformed list, a backend outside
     the positive set (``mcp_selection_unsupported``) or a name the child's spec does
-    not give (``unknown_mcp_server``); nothing is created then.
+    not give (``unknown_mcp_server``); nothing is created then. With the Runtime
+    Fabric off the record is kept as it is and no spec is read, as on main.
     """
+    if not runtime_fabric_on():
+        return execution, {}
     from kiro_crew import automated_mcp_scope as scope
     from kiro_crew import worker_mcp_selection as sel
     from kiro_crew.agent import DerivedSpecStale

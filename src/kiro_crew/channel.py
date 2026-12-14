@@ -46,6 +46,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     TOOL_APPROVAL_TIMEOUT,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
     SESSION_NOT_FOUND_GIVE_UP_TEXT,
@@ -153,6 +154,11 @@ def _match_trusted_channel_command(cmd: str, agent: "ChannelAgent") -> str | Non
 def _blocked_tool_named(rendered: str) -> bool:
     """True when a blocked messaging tool is named (as a tool) in *rendered*."""
     normalized = _CREW_MCP_SERVER_PREFIX_RE.sub(" ", _MCP_SEPARATOR_RE.sub(" ", rendered))
+    if runtime_fabric_on():
+        from kiro_crew.channel_fabric import names_fabric_tool  # noqa: PLC0415 -- on only
+
+        if names_fabric_tool(normalized):
+            return True
     return bool(_BLOCKED_TOOL_RE.search(normalized))
 
 

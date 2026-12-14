@@ -16,6 +16,8 @@ import pytest
 
 from kiro_crew.mcp_gateway import claim as claim_mod
 
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 _LIVE, _DEAD = 1000, 1001
 
 

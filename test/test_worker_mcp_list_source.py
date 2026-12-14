@@ -220,10 +220,10 @@ class _Record:
 
 
 def test_a_backend_that_cannot_narrow_says_to_leave_the_list_out(builder, home, monkeypatch):
-    from kiro_crew.context_assembly import worker_mcp
+    from kiro_crew.context_assembly import worker_mcp, worker_mcp_fabric
 
     _edit_default(home, _add("standin-a"))
-    monkeypatch.setattr(worker_mcp, "_dispatch_backend", lambda: "")
+    monkeypatch.setattr(worker_mcp_fabric, "_dispatch_backend", lambda: "")
 
     block = worker_mcp.turn_block(builder, SESSION, CONDUCTOR, rebuilt=True)
 

@@ -133,9 +133,7 @@ def test_handler_signature(domain: str) -> None:
 
 #: Modules in the package that are not tool domains: the tool table and its
 #: dashboard port. Every other module must be a registered domain.
-#: ``ask_watch`` is the watch mixin a parked ``ask_question`` or browser card call
-#: shares with its dispatch loop (``mcp_ask_watch``); it declares no tool.
-_SUPPORT_MODULES = frozenset({"table", "dashboard_client", "ask_watch"})
+_SUPPORT_MODULES = frozenset({"table", "dashboard_client"})
 
 
 def test_domain_modules_covers_the_package() -> None:

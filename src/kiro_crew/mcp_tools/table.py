@@ -41,7 +41,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
-from kiro_crew.fabric_fields import tool_off
+from kiro_crew.fabric_fields import schema_of, tool_off
 from kiro_crew.mcp_shared import call_tool_with_logging
 from kiro_crew.mcp_tool_titles import with_titles
 from kiro_crew.mcp_tools.dashboard_client import (
@@ -224,11 +224,16 @@ class ToolTable:
 
     def list(self) -> list[dict[str, Any]]:
         """The ``tools/list`` answer: every descriptor, titled, in row order."""
-        return with_titles(self.server, [t.descriptor() for t in self._tools])
+        # A runtime fabric row is not listed while the fabric is off, as on main.
+        return with_titles(
+            self.server, [t.descriptor() for t in self._tools if not tool_off(t.name)]
+        )
 
     def validate(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """``args`` checked against ``name``'s registered schema, or as sent."""
-        schema = None if tool_off(name) else self._validators.get(name)
+        # A fabric tool's schema is not in main's registry: ``schema_of`` answers it on
+        # only (None off, loading nothing).
+        schema = None if tool_off(name) else (self._validators.get(name) or schema_of(name))
         if schema:
             return validate_tool_args(args, schema)
         return args

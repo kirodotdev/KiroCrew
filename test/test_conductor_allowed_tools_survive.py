@@ -232,11 +232,27 @@ def _events(sel_events: list[dict[str, Any]], operation: str) -> list[dict[str, 
     return [e for e in sel_events if e.get("operation") == operation]
 
 
+#: The grants the Runtime Fabric ships beyond main's history, written out rather than
+#: read from the fabric's own table, so a change there is seen here instead of followed.
+_ON_ONLY_GRANTS: dict[str, frozenset[str]] = {
+    "kirocrew-conductor": frozenset({"@kirocrew-dashboard/work_grant_mcp"}),
+    "kirocrew-ledger-conductor": frozenset({"@kirocrew-dashboard/work_grant_mcp"}),
+}
+
+
+def _shipped_history(name: str, *, on: bool) -> frozenset[str]:
+    """*name*'s history (main's table, which this file pins the tuples to), plus the
+    fabric's grants when the test runs with the switch *on*."""
+    history = conductor_agents._SHIPPED_GRANT_HISTORY[name]
+    return history | _ON_ONLY_GRANTS.get(name, frozenset()) if on else history
+
+
 @pytest.fixture(params=[False, True], ids=["off", "on"])
-def fabric_either_way(request: pytest.FixtureRequest) -> None:
+def fabric_either_way(request: pytest.FixtureRequest) -> bool:
     """Off and on: the on tuple holds the on-only grants the off tuple never ships."""
     if request.param:
         request.getfixturevalue("runtime_fabric_on")
+    return bool(request.param)
 
 
 def _shipped_tuple(monkeypatch: pytest.MonkeyPatch, installer: str) -> tuple[str, ...]:
@@ -512,9 +528,8 @@ class TestUserGrantsSurviveRegeneration:
             assert len(revoked) == 1 and retired in revoked[0]["resources"]
             assert _USER_GRANT not in revoked[0]["resources"]
 
-    @pytest.mark.usefixtures("fabric_either_way")
     def test_every_grant_the_installer_writes_is_in_the_history(
-        self, agents_dir: Path, name: str, filename: str, installer: str
+        self, fabric_either_way: bool, agents_dir: Path, name: str, filename: str, installer: str
     ) -> None:
         """The history is literal so a retired grant stays named; this pin is what
         keeps it from falling behind: a grant added to a conductor tuple must be
@@ -522,11 +537,11 @@ class TestUserGrantsSurviveRegeneration:
         user's at the next start."""
         getattr(agent, installer)()
         written = set(_read(agents_dir, filename)["allowedTools"])
-        assert written <= conductor_agents._SHIPPED_GRANT_HISTORY[name]
+        assert written <= _shipped_history(name, on=fabric_either_way)
 
-    @pytest.mark.usefixtures("fabric_either_way")
     def test_every_grant_the_current_tuple_ships_is_in_the_history(
         self,
+        fabric_either_way: bool,
         agents_dir: Path,
         monkeypatch: pytest.MonkeyPatch,
         name: str,
@@ -539,7 +554,7 @@ class TestUserGrantsSurviveRegeneration:
         check: current ⊆ history, which is what lets a future retirement need no
         step -- the retired grant is already named."""
         shipped = _shipped_tuple(monkeypatch, installer)
-        assert set(shipped) <= conductor_agents._SHIPPED_GRANT_HISTORY[name]
+        assert set(shipped) <= _shipped_history(name, on=fabric_either_way)
         # Under the accepting ceiling of this rig the written list IS the tuple.
         assert _read(agents_dir, filename)["allowedTools"] == list(shipped)
 
@@ -1070,12 +1085,11 @@ class TestLedgerAliasPreservesUnderItsOwnName:
         # The goal conductor's own file was never written.
         assert not (agents_dir / CONDUCTOR_AGENT_FILENAME).exists()
 
-    @pytest.mark.usefixtures("fabric_either_way")
     def test_the_alias_tuple_is_in_its_own_history(
-        self, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
+        self, fabric_either_way: bool, agents_dir: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         shipped = _shipped_tuple(monkeypatch, "_install_ledger_conductor_agent")
-        assert set(shipped) <= conductor_agents._SHIPPED_GRANT_HISTORY["kirocrew-ledger-conductor"]
+        assert set(shipped) <= _shipped_history("kirocrew-ledger-conductor", on=fabric_either_way)
 
 
 class TestTheHistoryClaimsOnlyWhatAReleaseShipped:
