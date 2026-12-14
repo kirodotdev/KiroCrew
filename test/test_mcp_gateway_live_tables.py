@@ -90,6 +90,16 @@ def test_past_the_bound_a_folder_of_a_gone_runtime_is_dropped(tmp_path: Path):
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
+def test_a_forget_drops_the_runtimes_too_so_a_later_fill_drops_nothing(tmp_path: Path) -> None:
+    for key in ("g1", "g2"):
+        folder_scope.record_session_folder(key, str(tmp_path))
+    folder_scope.forget_session_folders()
+    for n in range(514):
+        folder_scope.record_session_folder(f"L{n}", str(tmp_path), pid=ME, pid_start_id=START)
+    assert [len(folder_scope._FOLDERS), folder_scope._EVICTED[0]] == [514, 0]
+
+
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_past_the_bound_a_live_sessions_token_binding_is_kept():
     for n in range(N):
         gw._bind_token(f"tok-{n}", CallerContext(session_key=f"s{n}"), ME, START)

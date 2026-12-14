@@ -227,6 +227,10 @@ def forget_session_folders() -> None:
     with _LOCK:
         _FOLDERS.clear()
         _EVICTED[0] = 0
+        if runtime_fabric_on():
+            from kiro_crew.mcp_gateway import folder_scope_fabric  # noqa: PLC0415 -- on only
+
+            folder_scope_fabric.forget()
 
 
 def shared_crew_off() -> bool:

@@ -43,3 +43,8 @@ def record(
             del folders[key]
     folder_scope._EVICTED[0] += dropped
     return True
+
+
+def forget() -> None:
+    """Drop every runtime record; the caller holds ``_LOCK`` (tests)."""
+    _RUNTIMES.clear()
