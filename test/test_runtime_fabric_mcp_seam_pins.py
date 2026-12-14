@@ -46,3 +46,26 @@ def test_mains_service_deferred_is_the_one_the_fabric_copied() -> None:
         "mcp_shared_dispatch_fabric.LoopFabric.service_deferred, then update this pin "
         f"to {digest}"
     )
+
+
+def _secrets_loop_options(monkeypatch) -> dict:
+    from kiro_crew import mcp_secrets
+
+    seen: dict = {}
+    monkeypatch.setattr(mcp_secrets, "run_mcp_stdio_loop", lambda *a, **kw: seen.update(kw))
+    mcp_secrets.run_mcp_server()
+    return seen
+
+
+def test_with_the_fabric_off_the_secrets_server_runs_mains_loop(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    assert _secrets_loop_options(monkeypatch) == {"advertise_caller_identity": True}
+
+
+def test_with_the_fabric_on_a_buffered_secrets_call_waits_2560_seconds(
+    monkeypatch, runtime_fabric_on
+) -> None:
+    assert _secrets_loop_options(monkeypatch) == {
+        "advertise_caller_identity": True,
+        "pending_wait_max_secs": 2560.0,
+    }
