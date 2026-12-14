@@ -11,6 +11,8 @@ from work_ledger_helpers import CONDUCTOR
 from kiro_crew import work_ledger as wl
 from kiro_crew import work_vocab
 
+GAVE_UP = "Automatic resume gave up after"
+
 # The shared fixture, bound here by name so pytest registers it for this module.
 _isolated_home = work_ledger_helpers._isolated_home
 
@@ -52,3 +54,23 @@ def test_a_cap_mark_an_on_run_stored_survives_an_off_write(monkeypatch):
     record = wl.read_conductor(CONDUCTOR)
     assert record is not None and record.concurrency_cap_set is True
     assert record.client_dict()["concurrency_cap_set"] is True
+
+
+def test_off_the_seams_no_off_path_reaches_answer_mains_values():
+    """Off, these are read only inside an on branch, so no surface shows them; each
+    still answers main's value (B=41b3bb88f3c: MAX_ITEMS_PER_CONDUCTOR, no fields)."""
+    from kiro_crew import mcp_dashboard_session_runs, work_ledger_records
+
+    assert work_ledger_records.max_items_per_conductor() == 32
+    assert mcp_dashboard_session_runs._dispatch_create_fields({"mcp_servers": []}, "it_1") == {}
+
+
+def test_off_the_probe_reads_a_death_report_after_the_same_wait_as_a_repeat():
+    from types import SimpleNamespace
+
+    from kiro_crew.probes import work_ledger as probe
+
+    before = SimpleNamespace(kind="report", status="blocked", text="waiting on CI")
+    death = SimpleNamespace(kind="report", status="blocked", text=f"{GAVE_UP} 3 tries.")
+    # B=41b3bb88f3c value: ledger_wake.repeats_status("report", "blocked", "blocked")
+    assert probe._repeats_status(before, death) is True
