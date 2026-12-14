@@ -3945,7 +3945,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat and chats:list when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed).",
+            "description": "What a requested scope means, in words for the owner, keyed by scope. Holds bots:chat, chats:list and knowledge:read when the request asks for them and is empty otherwise. The bots:chat text says that every tool call of the Bot waits for the owner's answer, that the Bot replies and does not act when nobody answers, and what each memory setting does (amendment, accepted by a maintainer on 2026-12-03). The chats:list text says the app sees each chat's title, agent or Bot, parent chat, times, who wrote last and whether it waits, that a title can repeat a path, a name or an identifier, that titles can be hidden, and that nothing else written in a chat is shown (amendment, 2026-12-06, proposed). The knowledge:read text says the app reads the title and a short excerpt of each match and changes nothing, that each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and that those queries can be billed to the cloud account the source uses, and that how often an app searches is not limited yet (amendment, 2026-12-14, proposed).",
             "type": "object"
           },
           "status": {
@@ -4427,6 +4427,54 @@
           "id",
           "text",
           "target"
+        ],
+        "type": "object"
+      },
+      "KnowledgeResult": {
+        "properties": {
+          "results": {
+            "items": {
+              "properties": {
+                "score": {
+                  "type": "number"
+                },
+                "snippet": {
+                  "type": "string"
+                },
+                "source_id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "type": "object"
+      },
+      "KnowledgeSearchRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "default": 5,
+            "maximum": 10,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "query": {
+            "description": "Search query.",
+            "maxLength": 2000,
+            "type": "string"
+          }
+        },
+        "required": [
+          "query"
         ],
         "type": "object"
       },
@@ -5431,7 +5479,7 @@
     }
   },
   "info": {
-    "description": "The 42 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 43 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -8606,6 +8654,118 @@
         "x-crew-phase": "1a",
         "x-crew-scope": "any",
         "x-crew-spec-operation-id": "get_v1_crew_info",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/knowledge/search": {
+      "post": {
+        "description": "Search the user's knowledge base. This is a POST with the query in the body: the query is the user's private content, and in a URL it would land in the access logs of everything between the app and the gateway. Proposed, 2026-12-14: (1) The machine owner may call it, and so may a delegated credential whose grant holds the entitlement knowledge.read and the scope knowledge:read; without the entitlement it is 403 entitlement_required, and with it but without the scope 403 insufficient_scope. (2) It searches the same knowledge library the dashboard searches, archived items left out, and answers at most limit rows, best first. A query that matches nothing is 200 with an empty results. (3) A row carries title, snippet (at most 200 characters), score and source_id, each text passed through the gateway's credential and link redaction. (4) The query is not written to any log or audit row. (5) A query that is empty or only white space, one over 2000 characters, a limit that is not an integer from 1 to 10, a field the body does not name, and a body that is not a JSON object are 400 invalid_request; a body over 25 KiB, or one without a Content-Length, is 413 payload_too_large or 400 invalid_request before it is read. (6) Idempotency-Key is not read: a search changes nothing. (7) Each search also queries every remote source in the library, such as an Amazon Bedrock knowledge base, and those queries can be billed to the cloud account the source uses. The route has no per-grant rate limit yet, so an app that holds the scope can cause that spend on every call; the consent text for knowledge:read says so.",
+        "operationId": "searchKnowledge",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeSearchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeResult"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Crew-Quota-Limit": {
+                "$ref": "#/components/headers/X-Crew-Quota-Limit"
+              },
+              "X-Crew-Quota-Remaining": {
+                "$ref": "#/components/headers/X-Crew-Quota-Remaining"
+              },
+              "X-Crew-Quota-Reset": {
+                "$ref": "#/components/headers/X-Crew-Quota-Reset"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/InstanceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "delegatedCredential": [
+              "knowledge:read"
+            ]
+          },
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Knowledge base search (off by default)",
+        "tags": [
+          "knowledge"
+        ],
+        "x-crew-available-to": [
+          "owner",
+          "app"
+        ],
+        "x-crew-entitlement": "knowledge.read",
+        "x-crew-not-served-yet": {
+          "request-headers": [
+            "Idempotency-Key"
+          ],
+          "response-headers": [
+            "X-Crew-Quota-Limit",
+            "X-Crew-Quota-Remaining",
+            "X-Crew-Quota-Reset"
+          ]
+        },
+        "x-crew-phase": "2",
+        "x-crew-scope": "knowledge:read",
+        "x-crew-spec-operation-id": "post_v1_crew_knowledge_search",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"
