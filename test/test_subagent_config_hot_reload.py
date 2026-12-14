@@ -456,11 +456,25 @@ class TestCapRaiseReachesTheRunnerLane:
 
 
 class TestSubscription:
-    def test_manager_registers_on_the_process_watcher(self) -> None:
+    def test_manager_registers_on_the_process_watcher(self, monkeypatch) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")  # main's prefixes; on is pinned below
         mgr = _mgr()
         subs = [s for s in live.watch().subscriptions() if s.name == "SubagentManager"]
         assert len(subs) == 1
         assert subs[0].prefixes == SubagentManager.LIVE_CONFIG_PATHS
+        assert mgr._config_sub is subs[0]
+
+    @pytest.mark.usefixtures("runtime_fabric_on")
+    def test_on_the_manager_also_watches_the_sharing_switches(self) -> None:
+        mgr = _mgr()
+        subs = [s for s in live.watch().subscriptions() if s.name == "SubagentManager"]
+        assert len(subs) == 1
+        assert subs[0].prefixes == (
+            *SubagentManager.LIVE_CONFIG_PATHS,
+            "agent.acp_backend",
+            "agent.chat_runtime_sharing_harnesses",
+            "dashboard.feature_previews",
+        )
         assert mgr._config_sub is subs[0]
 
     def test_watched_paths_are_under_the_subscribed_prefixes(self) -> None:

@@ -92,6 +92,7 @@ def _start() -> list[dict]:
     )
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # off a worker keeps every server, as on main
 def test_a_worker_with_no_list_has_no_entry_and_no_copy_is_asked_for(home):
     selections, asked = home
     selections[_KEY] = ()
@@ -114,6 +115,7 @@ def test_a_worker_that_names_it_gets_the_carried_entry(home):
     assert http_session._GRANTED["stub-token"].frame["per_chat_names"] == [_PER_CHAT]
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # off a worker keeps every server, as on main
 def test_a_grant_carries_it_at_the_next_load_as_if_named(home):
     selections, asked = home
     selections[_KEY] = ()

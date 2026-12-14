@@ -1116,6 +1116,7 @@ class TestCronReapRefreshesTheTreeBeforeTheHandle:
         ), "the cron reap's handle missed the child the run started"
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the lease check runs on only, on the fabric's table
 def test_a_process_another_session_leases_is_no_survivor_to_kill() -> None:
     """A cron run on a shared process leaves it to its co-tenants: not a kill failure."""
     import asyncio
@@ -1143,7 +1144,7 @@ def test_a_process_another_session_leases_is_no_survivor_to_kill() -> None:
 
         handle = ProcessHandle(pid=rt.pid, start_id=None, pgid=None, child_pids={})
         assert _leased_by_another_tenant(handle, "cron:job") is False
-        asyncio.run(ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-1", spawn, cap=10))
+        asyncio.run(ro.table().acquire("k", "dashboard:chat-1", spawn, cap=10))
         assert _leased_by_another_tenant(handle, "cron:job") is True
         assert _leased_by_another_tenant(handle, "dashboard:chat-1") is False
     finally:

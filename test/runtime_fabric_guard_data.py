@@ -12,11 +12,11 @@ from pathlib import Path
 
 #: Main's commit: Guard 3 runs main's version of each test file from here, and the
 #: ``--against-base`` start of Guard 2 compares with main's ``sys.modules``.
-MAIN_BASE = "41b3bb88f3c"
+MAIN_BASE = "fea283d6d34"
 
 #: True while the lanes are still reworking: the whole-tree guard tests are expected
 #: red and are marked xfail. The final L10 sets it False, and they must pass.
-DRAFT_RED = True
+DRAFT_RED = False
 
 #: Modules with no main code in them: nothing on main's path may load them off.
 #: Any module whose last name part ends in ``_fabric`` (seam pattern d) counts too.
@@ -518,7 +518,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.session_cleanup", "SessionCleanup._expire_idle"),
         ("kiro_crew.session_pid_rss", "_build_child_map"),
         # L8a-1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
-        ("kiro_crew.work_ledger_records", "ConductorRecord.client_dict"),
+        ("kiro_crew.work_ledger_records", "ConductorRecord.to_dict"),
         (
             "kiro_crew.dashboard.handlers.work_ledger_conductor",
             "_record_conductor_write._under_board",
@@ -667,6 +667,12 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.dashboard.state_parts.slots_push", "_trailing_slots_flush"),
         ("kiro_crew.dashboard.state_parts.slots_push", "push_slot_title"),
         ("kiro_crew.dashboard.state_parts.slots_push", "push_slots_update"),
+        # The signature class: main's signatures, the fabric reached through one seam each.
+        ("kiro_crew.dashboard.chat_api.slot_create", "api_chat_slot_create"),
+        ("kiro_crew.dashboard.chat_api.source_links", "_apply_source_link_unlink._publish"),
+        ("kiro_crew.dashboard.state_parts.slot_directory", "get_or_create_slot"),
+        ("kiro_crew.dashboard.state_parts.slots_push", "broadcast"),
+        ("kiro_crew.dashboard.state_parts.slots_push", "push_slots_reading_failure"),
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub._send_ws_all"),
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.broadcast_ws_owners"),
         ("kiro_crew.dashboard.websocket_hub", "WebSocketHub.set_chunk_watch"),
