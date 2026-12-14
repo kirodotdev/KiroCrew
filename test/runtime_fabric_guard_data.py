@@ -306,6 +306,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.workflows.service", "WorkflowService._runner"),
         ("kiro_crew.workflows.service", "WorkflowService.author"),
         # L5a, from its hand-over and its tip's switch reads (Guard 4 rows beside).
+        ("kiro_crew.mcp_gateway.folder_scope", "forget_session_folders"),
         ("kiro_crew.mcp_gateway.backend", "spawn_backend"),
         ("kiro_crew.mcp_gateway.backend_record", "publish"),
         ("kiro_crew.mcp_gateway.backend_record", "reap"),
