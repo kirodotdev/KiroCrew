@@ -180,6 +180,7 @@ async def test_a_plan_cut_short_by_a_restart_is_not_offered_a_resume_the_route_r
             _owner(served, "/x", match_info={"id": job.id})
         )
         offered = _json(one)["resumable"]
+        assert (_json(one)["state"] == "cancelled") is dry_run
         resumed = await moves.api_memory_provider_migration_resume(
             _owner(served, "/x", method="POST", match_info={"id": job.id})
         )
