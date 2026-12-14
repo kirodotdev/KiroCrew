@@ -91,6 +91,7 @@ FABRIC_ONLY: dict[str, str] = {
 #: may read them; Guard 2 cannot check that, the owning lane's seam test does.
 FABRIC_ONLY_DATA: dict[str, str] = {
     "src/kiro_crew/cli.py": "L1",
+    "src/kiro_crew/cli_config.py": "L1",
     "src/kiro_crew/config/resolution.py": "L1",
     "src/kiro_crew/config/schema.py": "L1",
     "src/kiro_crew/crewmate_prompts_fabric.json": "L2",
@@ -417,6 +418,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.session_handle_watchdog", "_end_stalled_tool"),
         ("kiro_crew.subagent_manager.monitoring", "OrphanStallMonitor._stall_verdict_impl"),
         # L6b-l1b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
+        ("kiro_crew.acp.session_handle_agent_turns", "new_session_queue"),
+        ("kiro_crew.acp.session_handle_native_children", "_note_never_parks"),
         ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_cap"),
         ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_sharing_enabled"),
         ("kiro_crew.acp.chat_runtime_sharing", "chat_runtime_sharing_preview_on"),

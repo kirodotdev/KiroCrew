@@ -56,6 +56,7 @@ kiro_crew.acp.runtime_spawn_launch	_engine_scope_argv	0f15d101a66440e8	shaped	L3
 kiro_crew.acp.runtime_spawn_launch	_with_return_gate	7eb9efbfbde6d400	shaped	L3	TODO: new function, no main counterpart	
 kiro_crew.acp.runtime_tree_kill	_record_tree_in_background	e1bd8d593e693e4c	main	L6a		kiro_crew.acp.runtime_tree_kill:_record_tree_in_background
 kiro_crew.acp.runtime_wire	_busy_probe	11399e6ac54eab76	shaped	L6a	TODO: new function, no main counterpart	
+kiro_crew.acp.session_handle_agent_turns	new_session_queue	acedc295040a41ae	shaped	L6b	TODO: no main function found	
 kiro_crew.acp.session_handle_class	AcpSessionHandle.__init__	d2c359f155ad577a	shaped	L6a	TODO: 2 line(s) differ from main	kiro_crew.acp.session_handle_class:AcpSessionHandle.__init__
 kiro_crew.acp.session_handle_dispatch	_dispatch_events	c1560a3d0278d0bd	shaped	L6a	TODO: 16 line(s) differ from main	kiro_crew.acp.session_handle_dispatch:_dispatch_events
 kiro_crew.acp.session_handle_kas	_answer_kas_hooks_request	16596796018575f3	main	L6b		kiro_crew.acp.session_handle_kas:_answer_kas_hooks_request
@@ -63,6 +64,7 @@ kiro_crew.acp.session_handle_kas	_held_kind	8ca945e0c12e0c19	shaped	L6b	TODO: ne
 kiro_crew.acp.session_handle_kas	_release_held_list	6d85dd017bdd683c	shaped	L6b	TODO: new function, no main counterpart	
 kiro_crew.acp.session_handle_native_children	_handle_kas_subagent	78dc639c2a5897b9	shaped	L6b	TODO: 5 line(s) differ from main	kiro_crew.acp.session_handle_native_children:_handle_kas_subagent
 kiro_crew.acp.session_handle_native_children	_note_native_child	4ba759d46f70e726	main	L6b		kiro_crew.acp.session_handle_native_children:_note_native_child
+kiro_crew.acp.session_handle_native_children	_note_never_parks	73eb6488fa8e4ece	shaped	L6b	TODO: no main function found	
 kiro_crew.acp.session_handle_native_children	kas_asking_subagent	fbaed2f04f6e8420	shaped	L6b	TODO: new function, no main counterpart	
 kiro_crew.acp.session_handle_turn	_run_turn	a10cd13efc2f12c4	shaped	L6b	TODO: 3 line(s) differ from main	kiro_crew.acp.session_handle_turn:_run_turn
 kiro_crew.acp.session_handle_updates	_handle_update_frame	a70cb840c41a5cd6	shaped	L6a	TODO: 10 line(s) differ from main	kiro_crew.acp.session_handle_updates:_handle_update_frame
