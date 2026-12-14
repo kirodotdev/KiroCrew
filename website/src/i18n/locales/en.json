@@ -3841,7 +3841,7 @@
       }
     },
     "appDetailStartup": {
-      "denied_hint": "Fix the reason above, then select Check again.",
+      "denied_hint": "Fix what is stopping this app, then select Check again.",
       "unsafe_name_hint": "This app name cannot be shown in a copyable command; review it in a terminal outside the dashboard on the machine hosting {{productName}} before approving startup.",
       "title": "Run on dashboard load",
       "on": "Enabled",

@@ -5336,7 +5336,8 @@ through the shared `GET /api/apps` query rather than inferring approval from the
 manifest. An admitted row offers the withdrawal command; a row needing approval
 explains that changed app files require approval again and offers the approval
 command. A denied row shows the gateway's reason when present and guidance to
-fix that reason, then select **Check again**, even without a separate reason.
+fix what is stopping the app, then select **Check again**, whether or not a
+separate reason is shown.
 A name unsuitable for a copyable command gets prose guidance to review the app
 in the owner's terminal before approving startup, only when startup needs approval
 or is denied. An admitted row omits that hint. An unsafe name never enters a

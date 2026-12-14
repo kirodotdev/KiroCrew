@@ -9735,7 +9735,7 @@
       "approve": "Terminalde onayla veya yeniden onayla",
       "check_again": "Yeniden denetle",
       "denied": "Çalışmıyor",
-      "denied_hint": "Yukarıda belirtilen nedeni giderin, ardından Yeniden denetle seçeneğini belirleyin.",
+      "denied_hint": "Bu uygulamanın çalışmasını engelleyen sorunu giderin, ardından Yeniden denetle seçeneğini belirleyin.",
       "needs_approval": "Onay gerekiyor",
       "on": "Etkin",
       "terminal_hint": "Bunu, {{productName}} uygulamasını barındıran makinede, pano dışındaki bir terminalde çalıştırın. Ardından Yeniden denetle seçeneğini belirleyin.",

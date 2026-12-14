@@ -88,7 +88,9 @@ describe('startup approval guidance', () => {
     wrap(<AppDetailStartup name={name} />)
     const card = await screen.findByTestId('app-startup')
     expect(card).toHaveTextContent('Not running')
-    expect(card).toHaveTextContent('Fix the reason above, then select Check again.')
+    expect(card).toHaveTextContent('Fix what is stopping this app, then select Check again.')
+    // The hint must not point at a reason paragraph that a reasonless denial never renders.
+    expect(card).not.toHaveTextContent(/\babove\b/i)
     expect(card.querySelector('details')).toBeNull()
     expect(copyCode).not.toHaveBeenCalled()
   })

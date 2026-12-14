@@ -8984,7 +8984,7 @@
       }
     },
     "appDetailStartup": {
-      "denied_hint": "Soluciona la causa indicada arriba y luego selecciona Comprobar de nuevo.",
+      "denied_hint": "Soluciona lo que impide que esta app se ejecute y luego selecciona Comprobar de nuevo.",
       "unsafe_name_hint": "Este nombre de aplicación no puede mostrarse en un comando para copiar; revisa la aplicación en un terminal fuera del panel, en el equipo que aloja {{productName}}, antes de aprobar su inicio.",
       "title": "Ejecutar al cargar el panel",
       "on": "Activado",
