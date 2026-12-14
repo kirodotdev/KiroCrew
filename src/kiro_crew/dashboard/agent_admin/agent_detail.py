@@ -261,6 +261,13 @@ async def api_agent_detail(request: web.Request) -> web.Response:
             )
 
     state: DashboardState = request.app["state"]
+    # The browser's placeholder key for a page with no chat to name, which a change
+    # card's step sends, is a transport identity even while a chat is named ``ui``.
+    # The skill catalog reads it as no key, as the template catalog does, so the
+    # step saves what the card's no-key snapshot read.
+    session_key = _read_session_key(request)
+    if session_key == "dashboard:ui":
+        session_key = ""
     # The directory walk and the per-file parse run in a thread: a large agents
     # directory must not stall every other request on the loop. Only the specs
     # that claim *name* come back, in scan order, so the body below keeps its
@@ -381,7 +388,6 @@ async def api_agent_detail(request: web.Request) -> web.Response:
                 # staleness stamp; the reply is resolved off the written spec against
                 # it, so a skills PATCH walks the skill roots once unless they moved.
                 snapshot: SkillCatalogSnapshot | None = None
-                session_key = _read_session_key(request)
                 loop = asyncio.get_running_loop()
                 async with _get_config_lock():
                     # Re-read under the lock: the copy above was read before
@@ -605,7 +611,7 @@ async def api_agent_detail(request: web.Request) -> web.Response:
                         catalog = snapshot.entries
                         if snapshot.changed():
                             catalog = enumerate_skill_catalog(state, session_key)
-                        return agent_skill_keys(fresh, f, state, catalog=catalog)
+                        return agent_skill_keys(fresh, f, state, session_key, catalog=catalog)
 
                     try:
                         mapped = await asyncio.to_thread(_locked_overwrite)
@@ -672,7 +678,7 @@ async def api_agent_detail(request: web.Request) -> web.Response:
                 data,
                 f,
                 state,
-                _read_session_key(request),
+                session_key,
             )
             # The spec is otherwise passed through verbatim, so mask the values
             # in it that are credentials: a pre-registered Connections client's
