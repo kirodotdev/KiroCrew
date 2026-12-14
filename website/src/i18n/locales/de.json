@@ -8436,11 +8436,18 @@
       "default_when_none": "Standard für Aufgaben ohne Auswahl",
       "default_none": "Keine",
       "rules_label": "Conductor-Regeln",
-      "rules_none": "Noch keine. Leg conductor.md unter {{global}} oder {{project}} im Workspace an.",
+      "rules_global": "Global",
+      "rules_project": "Dieser Workspace",
+      "rules_global_scope": "Gilt für jeden Chat mit einem eingebauten Conductor.",
+      "rules_project_scope": "Gilt für Chats mit einem eingebauten Conductor in diesem Workspace.",
+      "rules_found": "Gefunden",
+      "rules_missing": "Noch keine Datei",
+      "rules_unusable": "Nicht gelesen. Prüfe, dass die Datei nicht leer ist, eine echte Datei und kein Link ist, unter 32 KB liegt, als UTF-8 gespeichert ist und gelesen werden kann.",
+      "rules_no_workspace": "Dieser Chat hat keinen Workspace",
       "steering_label": "Workspace-Steering",
       "steering_note": "Steering-Dateien gelten auch für diesen Chat.",
       "steering_open": "Steering in diesem Chat ansehen",
-      "edit_by_hand": "Bearbeite die Anleitungsdateien und conductor.md von Hand. Eine Änderung gilt ab der nächsten Aufgabe, die der Conductor vergibt.",
+      "edit_by_hand": "Bearbeite diese Dateien von Hand unter den Pfaden oben. Eine Änderung an einer Anleitung gilt ab der nächsten vergebenen Aufgabe. Eine Änderung an conductor.md gilt für Conductor-Chats, die danach starten.",
       "item_chip_hint": "Worker-Anleitung aus {{path}}",
       "omitted": "{{n}} weitere Dateien sind nicht aufgeführt. Der Conductor kann sie trotzdem über ihren Namen nutzen."
     },
@@ -13297,7 +13304,8 @@
         "kas_subagents_permissions": "Ein Sub-Agent führt ohne Zustimmung nur aus, was sein Chat ohne Zustimmung ausführt. Eine denyByDefault-Liste gilt weiter, auch wenn die Shell vorab erlaubt ist.",
         "chat_runtime_sharing_harness_desc": "An: Neue Chats auf diesem Harness teilen sich ein Hintergrundprogramm. Aus: Jeder Chat startet sein eigenes.",
         "conductor_worker_guidance": "Worker-Anleitungen für Conductor-Chats",
-        "conductor_worker_guidance_desc": "Ein Conductor-Chat kann einer Art Worker Notizen aus einer Datei in {{global}} oder {{project}} im Workspace mitgeben und fügt conductor.md-Regeln für den Conductor hinzu. Du wählst die Dateien pro Chat. Dateien fügen nur Notizen hinzu; sie können einem Worker keine neuen Tools oder Zugriffe geben."
+        "conductor_worker_guidance_desc": "Ein Conductor-Chat folgt conductor.md aus {{rulesGlobal}} oder {{rulesProject}} im Workspace und kann einem Worker Notizen aus {{global}} oder {{project}} im Workspace mitgeben. Du wählst die Dateien pro Chat. Dateien fügen nur Notizen hinzu, nie Tools oder Zugriffe.",
+        "conductor_worker_guidance_doc": "So funktionieren conductor.md und der Ordner workers/"
       },
       "kasBundleCard": {
         "installed": "Integrierte Engine {{version}}",

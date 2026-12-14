@@ -428,6 +428,27 @@ def test_conductor_rules_join_global_then_project(on: None, _home: Path, tmp_pat
     assert wg.conductor_rules_section("kirocrew-worker", repo) == ""
 
 
+def test_rules_layers_name_both_places_found_or_not(_home: Path, tmp_path: Path) -> None:
+    (_home / "conductor.md").write_text("Global rule.", encoding="utf-8")
+    repo = tmp_path / "repo"
+    assert wg.rules_layers(repo) == [
+        {"layer": "global", "path": str(_home / "conductor.md"), "state": "found"},
+        {
+            "layer": "project",
+            "path": str(repo / ".kiro" / "crew" / "conductor.md"),
+            "state": "missing",
+        },
+    ]
+    (repo / ".kiro" / "crew").mkdir(parents=True)
+    (repo / ".kiro" / "crew" / "conductor.md").write_text("  \n", encoding="utf-8")
+    assert wg.rules_layers(repo)[1]["state"] == "unusable"
+    (_home / "conductor.md").unlink()
+    assert wg.rules_layers(None) == [
+        {"layer": "global", "path": str(_home / "conductor.md"), "state": "missing"},
+        {"layer": "project", "path": "", "state": "no_workspace"},
+    ]
+
+
 def test_the_conductor_note_lists_only_allowed_files(on: None, _home: Path) -> None:
     _write(_home / "workers", "test-writer", _guidance("test-writer", "Writes tests."))
     _write(_home / "workers", "ui-fixer", _guidance("ui-fixer", "Fixes UI."))

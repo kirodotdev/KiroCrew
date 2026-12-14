@@ -275,6 +275,30 @@ def rules_paths(workspace: str | Path | None) -> list[str]:
     return [path for path, _ in rules_files(workspace)]
 
 
+def rules_layers(workspace: str | Path | None) -> list[dict[str, str]]:
+    """Both ``conductor.md`` places, global then project, for the ⚙ popover.
+
+    Each is ``{layer, path, state}``. *state* is ``found`` when :func:`rules_files`
+    reads it, ``unusable`` when a file is there but is not read (empty, a link,
+    too large, not UTF-8), ``missing`` when nothing is there, and ``no_workspace``
+    (with an empty *path*) for the project layer of a chat with no workspace.
+    """
+    read = set(rules_paths(workspace))
+    out: list[dict[str, str]] = []
+    for base, layer in ((global_root(), "global"), (project_root(workspace), "project")):
+        if base is None:
+            out.append({"layer": layer, "path": "", "state": "no_workspace"})
+            continue
+        path = base / "conductor.md"
+        try:
+            there = path.exists() or path.is_symlink()
+        except OSError:
+            there = False
+        state = "found" if str(path) in read else "unusable" if there else "missing"
+        out.append({"layer": layer, "path": str(path), "state": state})
+    return out
+
+
 # ── prompt sections ───────────────────────────────────────────────────────
 
 

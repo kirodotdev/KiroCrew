@@ -8436,11 +8436,18 @@
       "default_when_none": "जिन कामों के लिए कुछ न चुना हो, उनका डिफ़ॉल्ट",
       "default_none": "कोई नहीं",
       "rules_label": "conductor नियम",
-      "rules_none": "अभी कोई नहीं। {{global}} या वर्कस्पेस के {{project}} में conductor.md जोड़ो।",
+      "rules_global": "ग्लोबल",
+      "rules_project": "यह वर्कस्पेस",
+      "rules_global_scope": "बिल्ट-इन conductor वाली हर चैट पर लागू।",
+      "rules_project_scope": "इस वर्कस्पेस में बिल्ट-इन conductor वाली चैट पर लागू।",
+      "rules_found": "मिली",
+      "rules_missing": "अभी कोई फ़ाइल नहीं",
+      "rules_unusable": "नहीं पढ़ी गई। जाँचो कि फ़ाइल खाली नहीं है, लिंक नहीं बल्कि असली फ़ाइल है, 32 KB से छोटी है, UTF-8 में सेव है और पढ़ी जा सकती है।",
+      "rules_no_workspace": "इस चैट का कोई वर्कस्पेस नहीं है",
       "steering_label": "वर्कस्पेस steering",
       "steering_note": "Steering फ़ाइलें भी इस चैट पर लागू होती हैं।",
       "steering_open": "इस चैट की steering देखो",
-      "edit_by_hand": "निर्देश फ़ाइलें और conductor.md हाथ से बदलो। बदलाव conductor के सौंपे अगले काम से लागू होता है।",
+      "edit_by_hand": "ये फ़ाइलें ऊपर दिए पाथ पर हाथ से बदलो। निर्देश का बदलाव अगले सौंपे गए काम से लागू होता है। conductor.md का बदलाव उसके बाद शुरू हुई conductor चैट पर लागू होता है।",
       "item_chip_hint": "{{path}} से वर्कर निर्देश",
       "omitted": "{{n}} और फ़ाइलें सूची में नहीं हैं। conductor फिर भी नाम से उनका इस्तेमाल कर सकता है।"
     },
@@ -13297,7 +13304,8 @@
         "kas_subagents_permissions": "सब-एजेंट बिना मंज़ूरी सिर्फ़ वही चलाता है जो उसकी चैट बिना मंज़ूरी चलाती है। शेल पहले से मंज़ूर हो, तब भी denyByDefault सूची लागू रहती है।",
         "chat_runtime_sharing_harness_desc": "चालू होने पर इस हार्नेस की नई चैट एक बैकग्राउंड प्रोग्राम साझा करती हैं। बंद होने पर हर चैट अपना प्रोग्राम चलाती है।",
         "conductor_worker_guidance": "conductor चैट के लिए वर्कर निर्देश",
-        "conductor_worker_guidance_desc": "conductor चैट को {{global}} या वर्कस्पेस के {{project}} की किसी फ़ाइल के नोट एक तरह के वर्कर को देने देता है, और conductor के लिए conductor.md नियम जोड़ता है। फ़ाइलें हर चैट में चुनी जाती हैं। फ़ाइलें सिर्फ़ नोट जोड़ती हैं; वे वर्कर को नए टूल या एक्सेस नहीं दे सकतीं।"
+        "conductor_worker_guidance_desc": "conductor चैट {{rulesGlobal}} या वर्कस्पेस के {{rulesProject}} की conductor.md मानती है, और {{global}} या वर्कस्पेस के {{project}} के नोट वर्कर को दे सकती है। फ़ाइलें हर चैट में चुनी जाती हैं। फ़ाइलें सिर्फ़ नोट जोड़ती हैं, टूल या एक्सेस नहीं।",
+        "conductor_worker_guidance_doc": "conductor.md और workers/ फ़ोल्डर कैसे काम करते हैं"
       },
       "kasBundleCard": {
         "installed": "बिल्ट-इन इंजन {{version}}",

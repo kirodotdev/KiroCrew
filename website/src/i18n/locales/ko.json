@@ -8275,11 +8275,18 @@
       "default_when_none": "지정이 없는 작업의 기본값",
       "default_none": "없음",
       "rules_label": "conductor 규칙",
-      "rules_none": "아직 없습니다. {{global}} 또는 작업 공간의 {{project}} 에 conductor.md 를 추가하세요.",
+      "rules_global": "전역",
+      "rules_project": "이 작업 공간",
+      "rules_global_scope": "기본 제공 conductor 를 쓰는 모든 채팅에 적용됩니다.",
+      "rules_project_scope": "이 작업 공간에서 기본 제공 conductor 를 쓰는 채팅에 적용됩니다.",
+      "rules_found": "찾음",
+      "rules_missing": "아직 파일 없음",
+      "rules_unusable": "읽지 않음. 파일이 비어 있지 않은지, 링크가 아닌 실제 파일인지, 32KB 미만인지, UTF-8 로 저장됐는지, 읽을 수 있는지 확인하세요.",
+      "rules_no_workspace": "이 채팅에는 작업 공간이 없습니다",
       "steering_label": "워크스페이스 스티어링",
       "steering_note": "스티어링 파일도 이 채팅에 적용됩니다.",
       "steering_open": "이 채팅의 스티어링 보기",
-      "edit_by_hand": "가이드 파일과 conductor.md 는 직접 편집하세요. 변경은 conductor 가 다음에 맡기는 작업부터 적용됩니다.",
+      "edit_by_hand": "이 파일들은 위 경로에서 직접 편집하세요. 가이드 변경은 다음에 맡기는 작업부터 적용됩니다. conductor.md 변경은 그 뒤에 시작한 conductor 채팅부터 적용됩니다.",
       "item_chip_hint": "{{path}} 의 워커 가이드",
       "omitted": "{{n}}개 파일이 더 있지만 목록에 없습니다. conductor 는 이름으로 쓸 수 있습니다."
     },
@@ -12961,7 +12968,8 @@
         "kas_subagents_permissions": "하위 에이전트는 자기 채팅이 승인 없이 실행하는 것만 승인 없이 실행합니다. 셸이 미리 승인되어 있어도 denyByDefault 목록은 계속 적용됩니다.",
         "chat_runtime_sharing_harness_desc": "켜면 이 하네스의 새 채팅이 백그라운드 프로그램 하나를 공유합니다. 끄면 채팅마다 자체 프로그램을 실행합니다.",
         "conductor_worker_guidance": "conductor 채팅의 워커 가이드",
-        "conductor_worker_guidance_desc": "conductor 채팅이 {{global}} 또는 작업 공간의 {{project}} 파일의 메모를 한 종류의 워커에게 주고, conductor.md 규칙을 conductor 에 더하게 합니다. 파일은 채팅마다 고릅니다. 파일은 메모만 더할 뿐, 워커에게 새 도구나 접근 권한을 줄 수 없습니다."
+        "conductor_worker_guidance_desc": "conductor 채팅은 {{rulesGlobal}} 또는 작업 공간의 {{rulesProject}} 에 있는 conductor.md 를 따르고, {{global}} 또는 작업 공간의 {{project}} 의 메모를 워커에게 줄 수 있습니다. 파일은 채팅마다 고릅니다. 파일은 메모만 더할 뿐, 도구나 접근 권한은 주지 않습니다.",
+        "conductor_worker_guidance_doc": "conductor.md와 workers/ 폴더가 작동하는 방식"
       },
       "kasBundleCard": {
         "installed": "내장 엔진 {{version}}",

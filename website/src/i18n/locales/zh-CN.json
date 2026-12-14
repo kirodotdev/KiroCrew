@@ -8275,11 +8275,18 @@
       "default_when_none": "未指定指引的任务默认使用",
       "default_none": "无",
       "rules_label": "conductor 规则",
-      "rules_none": "还没有。在 {{global}} 或工作区的 {{project}} 下添加 conductor.md。",
+      "rules_global": "全局",
+      "rules_project": "这个工作区",
+      "rules_global_scope": "作用于每个使用内置 conductor 的聊天。",
+      "rules_project_scope": "作用于这个工作区里使用内置 conductor 的聊天。",
+      "rules_found": "已找到",
+      "rules_missing": "还没有文件",
+      "rules_unusable": "未读取。请确认文件不为空、是真实文件而不是链接、小于 32 KB、以 UTF-8 保存并且可以读取。",
+      "rules_no_workspace": "这个聊天没有工作区",
       "steering_label": "工作区 Steering",
       "steering_note": "Steering 文件也会用于这个聊天。",
       "steering_open": "查看此聊天中的 Steering",
-      "edit_by_hand": "指引文件和 conductor.md 需要手动编辑。修改从 conductor 下一次分派的任务开始生效。",
+      "edit_by_hand": "请在上面的路径手动编辑这些文件。指引的修改从下一次分派的任务开始生效。conductor.md 的修改从之后新开的 conductor 聊天开始生效。",
       "item_chip_hint": "来自 {{path}} 的 worker 指引",
       "omitted": "还有 {{n}} 个文件没有列出。conductor 仍可按名称使用它们。"
     },
@@ -12961,7 +12968,8 @@
         "kas_subagents_permissions": "子代理无需批准即可运行的，仅限其所在对话无需批准即可运行的内容。即使 shell 已预先批准，denyByDefault 列表仍然生效。",
         "chat_runtime_sharing_harness_desc": "开启时，此运行框架上的新对话共用一个后台程序。关闭时，每个对话运行自己的程序。",
         "conductor_worker_guidance": "conductor 聊天的 worker 指引",
-        "conductor_worker_guidance_desc": "让 conductor 聊天把 {{global}} 或工作区的 {{project}} 中某个文件里的说明交给某一类 worker，并为 conductor 加上 conductor.md 规则。文件在每个聊天里单独挑选。文件只添加说明，无法给 worker 新的工具或访问权限。"
+        "conductor_worker_guidance_desc": "conductor 聊天遵循 {{rulesGlobal}} 或工作区 {{rulesProject}} 下的 conductor.md，并能把 {{global}} 或工作区 {{project}} 下文件里的说明交给 worker。文件在每个聊天里单独挑选。文件只添加说明，不给工具或权限。",
+        "conductor_worker_guidance_doc": "conductor.md 和 workers/ 文件夹如何工作"
       },
       "kasBundleCard": {
         "installed": "内置引擎 {{version}}",

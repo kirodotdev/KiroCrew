@@ -26,6 +26,10 @@ const STATE = {
   ],
   omitted: 0,
   rules: ['/h/conductor.md'],
+  rule_layers: [
+    { layer: 'global', path: '/h/conductor.md', state: 'found' },
+    { layer: 'project', path: '/r/.kiro/crew/conductor.md', state: 'missing' },
+  ],
   allowed: [],
   default: '',
   workspace: '/r',
@@ -166,7 +170,10 @@ describe('WorkerGuidanceChip', () => {
 
   it('names what the chip controls and keeps the fallback row in place, off while nothing is allowed', async () => {
     flags.add(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
-    workerGuidance.mockResolvedValue({ ...STATE, rules: [] })
+    workerGuidance.mockResolvedValue({ ...STATE, rules: [], rule_layers: [
+      { layer: 'global', path: '/h/conductor.md', state: 'missing' },
+      { layer: 'project', path: '', state: 'no_workspace' },
+    ] })
     mount(<WorkerGuidanceChip conductor="chat-1" />)
     const chip = await screen.findByTestId('worker-guidance-chip')
     expect(chip).toHaveAccessibleName('Worker guidance · 0')
@@ -176,7 +183,28 @@ describe('WorkerGuidanceChip', () => {
     const fallback = screen.getByRole('combobox', { name: 'Default for tasks with none picked' })
     expect(fallback).toBeDisabled()
     expect(screen.getByRole('dialog')).toHaveAccessibleName('Worker guidance for this chat only')
-    expect(screen.getByText("None yet. Add conductor.md under ~/.kiro/crew/ or the workspace's .kiro/crew/.")).toBeInTheDocument()
+    // No file anywhere still names both places.
+    expect(screen.getByTestId('worker-guidance-rules-global')).toHaveTextContent('GlobalNo file yetReaches every chat on a built-in conductor./h/conductor.md')
+    expect(screen.getByTestId('worker-guidance-rules-project')).toHaveTextContent('This workspaceThis chat has no workspace')
+  })
+
+  it('lists both conductor.md places with who each reaches and whether it is found', async () => {
+    flags.add(PREVIEW_CONDUCTOR_WORKER_GUIDANCE)
+    workerGuidance.mockResolvedValue({ ...STATE, rule_layers: [
+      { layer: 'global', path: '/h/conductor.md', state: 'found' },
+      { layer: 'project', path: '/r/.kiro/crew/conductor.md', state: 'unusable' },
+    ] })
+    mount(<WorkerGuidanceChip conductor="chat-1" />)
+    fireEvent.click(await screen.findByTestId('worker-guidance-chip'))
+    const global = await screen.findByTestId('worker-guidance-rules-global')
+    const project = screen.getByTestId('worker-guidance-rules-project')
+    expect(global).toHaveTextContent('Found')
+    expect(global).toHaveTextContent('Reaches every chat on a built-in conductor.')
+    // There but not read: an error to fix, through ErrorNotice.
+    expect(within(project).getByTestId('worker-guidance-rules-error-project')).toHaveTextContent('Not read. Check that the file is not empty')
+    expect(project).toHaveTextContent('Reaches chats on a built-in conductor in this workspace.')
+    expect(project).toHaveTextContent('/r/.kiro/crew/conductor.md')
+    expect(global.compareDocumentPosition(project) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('opens with no tooltip over the options, so one click on the chip and one on a file ticks it', async () => {
@@ -209,7 +237,7 @@ describe('WorkerGuidanceChip', () => {
     expect(screen.getByText('Conductor rules').parentElement).not.toContainElement(section)
     // The closing note sits apart, after every section.
     const note = screen.getByTestId('worker-guidance-edit-note')
-    expect(note).toHaveTextContent('Edit the guidance files and conductor.md by hand.')
+    expect(note).toHaveTextContent('A conductor.md change reaches conductor chats started after it.')
     expect(section.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'See steering in this chat' }))
     expect(onOpenSteering).toHaveBeenCalledTimes(1)

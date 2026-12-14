@@ -8275,11 +8275,18 @@
       "default_when_none": "指定のないタスクの既定",
       "default_none": "なし",
       "rules_label": "conductor のルール",
-      "rules_none": "まだありません。{{global}} またはワークスペースの {{project}} に conductor.md を追加してください。",
+      "rules_global": "グローバル",
+      "rules_project": "このワークスペース",
+      "rules_global_scope": "組み込みの conductor を使うすべてのチャットに届きます。",
+      "rules_project_scope": "このワークスペースで組み込みの conductor を使うチャットに届きます。",
+      "rules_found": "あり",
+      "rules_missing": "ファイルはまだありません",
+      "rules_unusable": "読み込まれません。ファイルが空でないこと、リンクではない通常のファイルであること、32 KB 未満であること、UTF-8 で保存されていること、読み取れることを確認してください。",
+      "rules_no_workspace": "このチャットにはワークスペースがありません",
       "steering_label": "ワークスペースのステアリング",
       "steering_note": "ステアリングファイルもこのチャットに適用されます。",
       "steering_open": "このチャットのステアリングを見る",
-      "edit_by_hand": "ガイダンスファイルと conductor.md は手で編集します。変更は conductor が次に渡すタスクから使われます。",
+      "edit_by_hand": "これらのファイルは上のパスで手で編集します。ガイダンスの変更は次に渡すタスクから使われます。conductor.md の変更は、そのあとに始めた conductor チャットから使われます。",
       "item_chip_hint": "{{path}} のワーカーガイダンス",
       "omitted": "ほかに {{n}} 個のファイルは一覧にありません。conductor は名前で使えます。"
     },
@@ -12961,7 +12968,8 @@
         "kas_subagents_permissions": "サブエージェントが承認なしで実行できるのは、そのチャットが承認なしで実行できることだけです。シェルが事前承認されていても、denyByDefault リストは適用されます。",
         "chat_runtime_sharing_harness_desc": "オンのときは、このハーネスの新しいチャットが 1 つのバックグラウンドプログラムを共有します。オフのときは、チャットごとに別のプログラムを動かします。",
         "conductor_worker_guidance": "conductor チャットのワーカーガイダンス",
-        "conductor_worker_guidance_desc": "conductor チャットが {{global}} またはワークスペースの {{project}} のファイルにあるメモを、ある種類のワーカーに渡せるようにし、conductor.md のルールを conductor に追加します。ファイルはチャットごとに選びます。ファイルはメモを足すだけで、ワーカーに新しいツールやアクセスを与えることはできません。"
+        "conductor_worker_guidance_desc": "conductor チャットは {{rulesGlobal}} またはワークスペースの {{rulesProject}} にある conductor.md に従い、{{global}} またはワークスペースの {{project}} のメモをワーカーに渡せます。ファイルはチャットごとに選びます。ファイルはメモを足すだけで、ツールやアクセスは与えません。",
+        "conductor_worker_guidance_doc": "conductor.md と workers/ フォルダーのしくみ"
       },
       "kasBundleCard": {
         "installed": "内蔵エンジン {{version}}",
