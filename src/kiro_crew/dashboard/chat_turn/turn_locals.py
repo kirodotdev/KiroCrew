@@ -372,6 +372,9 @@ class _ChatTurn:
     # Stream open -> the stream's first event of any kind; never started on a turn
     # that opens no timed prompt stream.
     _first_event: "_FirstVisibleClock"
+    # User turn start -> the first text chunk or tool call the stream sent
+    # (``turn_anomalies.is_visible``); thinking does not stop it, unlike ``_ttft_visible``.
+    _first_visible: "_FirstVisibleClock"
     # The pending first-event notice (``session_events._arm_first_event_notice``).
     _first_event_wait: "TimerHandle | None"
     _turn_billed: "bool"
@@ -561,6 +564,7 @@ class _ChatTurn:
         self._held_harness_notices = []
         self._held_harness_notices_dropped = 0
         self._first_event = _FirstVisibleClock(None)
+        self._first_visible = _FirstVisibleClock(None)
         self._first_event_wait = None
         # Text chunks held while the open segment could still be the backend's
         # alternation placeholder, with each one's ``released`` flag: dropped or

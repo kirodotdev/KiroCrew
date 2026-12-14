@@ -607,6 +607,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
             model=_turn_model,
             ttft_ms=_ttft_visible.ms,
             first_event_ms=turn._first_event.ms,
+            first_visible_ms=turn._first_visible.ms,
             turn_start_mid=_turn_start_mid,
             retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
             cache_rewrite=turn._turn_cache_rewrite,
@@ -615,6 +616,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         turn._turn_footer_attached = True
         if _prompt_depth == 0 and _stats_attached:
             slot._carried_ttft_clock = None
+            slot._carried_visible_clock = None
         # Attach accumulated file changes to this turn's assistant row before
         # persist. Awaited: the turn-end disk reads, diffs (a whole file of up
         # to two megabytes for a large edited file), redaction and budget run

@@ -3,13 +3,18 @@
 Both turn stream functions (see :mod:`kiro_crew.tracing.turns`) pass their
 event stream through :func:`watched`. It times the turn from Crew's side:
 
-    start -> first event -> first model output -> ... -> end
+    start -> first event -> first model output -> first visible output -> ... -> end
 
 A normal turn writes nothing. A turn logs one WARNING line, tagged
 :data:`TAG` and carrying a JSON object, when any of these holds:
 
 - the first model output (text, thought or tool call) took longer than
   :data:`FIRST_OUTPUT_SLOW_SECS`, or never came on a turn that ran that long;
+- the first output came in time but the first VISIBLE one (:func:`is_visible`:
+  text or a tool call, never a thought) took longer than that, or never came
+  on a turn that ran that long. A model that thinks for minutes has a fast
+  first output and a slow first visible one, and the person waits for the
+  second;
 - the longest silence while the model, not a tool or the user, held the turn
   was longer than :data:`MODEL_GAP_SLOW_SECS`;
 - the execution layer reported a retry wait, a model fallback or an MCP server
@@ -121,6 +126,16 @@ def _closed(exc: BaseException) -> bool:
     return isinstance(exc, (GeneratorExit, asyncio.CancelledError))
 
 
+def is_visible(event: Any) -> bool:
+    """Whether *event* is output the person sees: a non-empty text chunk or a tool call.
+
+    Thinking is left out: it is model output, and a dashboard may draw it live,
+    but it is not the reply the person asked for.
+    """
+    kind = getattr(event, "kind", "")
+    return kind == "tool_call" or (kind == "text_chunk" and bool(getattr(event, "text", "")))
+
+
 def _round(value: float | None) -> float | None:
     return None if value is None else round(value, 1)
 
@@ -133,6 +148,7 @@ class TurnTimer:
         self.start = _now()
         self.first_event: float | None = None
         self.first_output: float | None = None
+        self.first_visible: float | None = None
         self._last = self.start
         self.max_model_gap = 0.0
         self._open_tools: set[str] = set()
@@ -166,6 +182,8 @@ class TurnTimer:
             self._user_ask = False
         if kind in _OUTPUT_KINDS and self.first_output is None:
             self.first_output = now
+        if self.first_visible is None and is_visible(event):
+            self.first_visible = now
         call_id = getattr(event, "tool_call_id", "") or ""
         if kind == "tool_call":
             self.tool_calls += 1
@@ -200,6 +218,11 @@ class TurnTimer:
         if self.first_output is not None:
             if self.first_output - self.start > FIRST_OUTPUT_SLOW_SECS:
                 out.append("slow_first_output")
+            elif (
+                self.first_visible if self.first_visible is not None else end
+            ) - self.start > FIRST_OUTPUT_SLOW_SECS:
+                # Output came in time, but only thinking: the reply still had not started.
+                out.append("slow_first_visible")
         elif end - self.start > FIRST_OUTPUT_SLOW_SECS:
             out.append("no_output")
         if self.max_model_gap > MODEL_GAP_SLOW_SECS:
@@ -218,6 +241,7 @@ class TurnTimer:
         end = _now()
         first_event = None if self.first_event is None else self.first_event - self.start
         first_output = None if self.first_output is None else self.first_output - self.start
+        first_visible = None if self.first_visible is None else self.first_visible - self.start
         return {
             "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "session_key": _chain_attr(self._source, ("_session_key",))[:256],
@@ -226,6 +250,7 @@ class TurnTimer:
             "reasons": reasons,
             "first_event_s": _round(first_event),
             "first_output_s": _round(first_output),
+            "first_visible_s": _round(first_visible),
             "max_model_gap_s": _round(self.max_model_gap),
             "total_s": _round(end - self.start),
             "events": self.events,

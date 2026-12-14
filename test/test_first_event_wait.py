@@ -20,7 +20,13 @@ from kiro_crew.acp.types import EVENT_HARNESS_NOTICE, TurnUsage
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.dashboard.chat import _run_chat
 from kiro_crew.dashboard.gateway_notice import GATEWAY_NOTICE_FIRST_EVENT_WAIT
-from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+from kiro_crew.providers.base import (
+    EVENT_COMPLETE,
+    EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
+    EVENT_TOOL_CALL,
+    LLMEvent,
+)
 from kiro_crew.testing.wait import async_wait_until
 
 _DONE = LLMEvent(kind=EVENT_COMPLETE, usage=TurnUsage(duration_ms=0, credits=0.5))
@@ -123,6 +129,49 @@ async def test_first_event_ms_times_only_the_stream(tmp_path, monkeypatch, clock
     stats = _stats(slot)
     assert stats["first_event_ms"] == 125
     assert stats["ttft_ms"] == 625
+
+
+# Longer than the thinking redactor's tail hold, so the chunk reaches the wire at once.
+_THOUGHT = LLMEvent(
+    kind=EVENT_THINKING_CHUNK,
+    text="let me think about this step by step before writing the answer...",
+)
+
+
+@pytest.mark.asyncio
+async def test_thinking_stops_ttft_but_not_first_visible(tmp_path, monkeypatch, clock):
+    """A turn that thinks 2 s before its first text: ``ttft_ms`` stops at the
+    thought, as it always has, and ``first_visible_ms`` at the text, not at the
+    empty text chunk half a second before it."""
+
+    async def _stream(msg):
+        clock.now += 0.25
+        yield _THOUGHT
+        clock.now += 1.5
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="")
+        clock.now += 0.5
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done. ")
+        yield _DONE
+
+    stats = _stats(await _run(tmp_path, monkeypatch, _stream))
+    assert stats["ttft_ms"] == 250
+    assert stats["first_visible_ms"] == 2250
+
+
+@pytest.mark.asyncio
+async def test_a_tool_call_stops_first_visible(tmp_path, monkeypatch, clock):
+    async def _stream(msg):
+        clock.now += 0.25
+        yield _THOUGHT
+        clock.now += 1.0
+        yield LLMEvent(kind=EVENT_TOOL_CALL, tool_call_id="tc-1", title="read_file")
+        clock.now += 4.0
+        yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="done. ")
+        yield _DONE
+
+    stats = _stats(await _run(tmp_path, monkeypatch, _stream))
+    assert stats["ttft_ms"] == 250
+    assert stats["first_visible_ms"] == 1250
 
 
 @pytest.mark.asyncio

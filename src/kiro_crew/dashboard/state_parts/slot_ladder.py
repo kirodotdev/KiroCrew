@@ -7,7 +7,8 @@ The chat runner reads and writes these; this module declares their defaults.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_acp_pipe_death_retries``, ``_active_fallback_model``, ``_batch_rejected``,
-``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_compact_command_turn``,
+``_batch_rejected_cause``, ``_carried_ttft_clock``, ``_carried_visible_clock``,
+``_compact_command_turn``,
 ``_compaction_continue_retries``,
 ``_compaction_fail_cooldown_until``, ``_compaction_fail_streak``,
 ``_compaction_failed_retries``, ``_empty_episode_productive``,
@@ -298,6 +299,8 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # First-token clock of the last top-level turn, reused by its recovery
     # turns until one saves the row (``chat_turn.turn_stats._turn_clock``).
     self._carried_ttft_clock = None
+    # Its thinking-excluded twin (``first_visible_ms``), carried the same way.
+    self._carried_visible_clock = None
     # Context size the last completed turn ended at, in memory only, and the
     # backend session it was read in: the next turn's cache-rewrite check compares
     # against it only in that same session (``cache_rewrite``). 0 means no previous

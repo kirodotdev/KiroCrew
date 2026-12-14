@@ -307,6 +307,23 @@ class TestTurnStatsTtft:
         assert slot._carried_ttft_clock is first
         assert chat_runner._turn_clock(slot, None, top_level=True, recovery_turn=True) is first
 
+    def test_the_visible_clock_is_carried_apart_from_the_ttft_clock(self):
+        # A re-sent user turn keeps the thinking-excluded clock of the turn it
+        # retries, in its own slot attribute, so ``first_visible_ms`` times from
+        # the original send just as ``ttft_ms`` does.
+        slot = _make_slot_with_assistant_message()
+        ttft = chat_runner._turn_clock(slot, 10.0, top_level=True, recovery_turn=False)
+        visible = chat_runner._turn_clock(
+            slot, 10.0, top_level=True, recovery_turn=False, carried="_carried_visible_clock"
+        )
+        assert visible is not ttft
+        assert slot._carried_ttft_clock is ttft
+        assert slot._carried_visible_clock is visible
+        again = chat_runner._turn_clock(
+            slot, None, top_level=True, recovery_turn=True, carried="_carried_visible_clock"
+        )
+        assert again is visible
+
     def test_nested_prompt_never_takes_the_carried_clock(self):
         slot = _make_slot_with_assistant_message()
         carried = chat_runner._FirstVisibleClock(None)

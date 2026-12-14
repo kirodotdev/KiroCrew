@@ -12,6 +12,7 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
     EVENT_TEXT_CHUNK,
+    EVENT_THINKING_CHUNK,
     EVENT_TOOL_CALL,
     EVENT_TOOL_RESULT,
     AcpEvent,
@@ -120,6 +121,55 @@ def test_a_slow_first_output_writes_one_line_without_content(log):
     assert line["model"] == "claude-sonnet"
     assert line["stop_reason"] == "end_turn"
     assert PROMPT_TEXT not in path.read_text()
+
+
+def _thought():
+    return AcpEvent(kind=EVENT_THINKING_CHUNK, text="weighing the options")
+
+
+def test_thinking_is_output_but_not_visible(log):
+    """A turn that thinks for 50 s before its first text: the first output is the
+    thought at 1 s, the first visible output the text at 53 s (an empty text
+    chunk at 51 s does not count), and only the visible wait makes the turn
+    abnormal."""
+    path, clock = log
+    thinking = [(1, _thought())] + [(10, _thought()) for _ in range(5)]
+    _run(
+        _Source(),
+        clock,
+        [*thinking, (0, AcpEvent(kind=EVENT_TEXT_CHUNK, text="")), (2, _text()), (1, _done())],
+    )
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+    assert line["first_output_s"] == 1.0
+    assert line["first_visible_s"] == 53.0
+
+
+def test_a_tool_call_is_the_first_visible_output(log):
+    path, clock = log
+    call = AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="t1")
+    _run(
+        _Source(),
+        clock,
+        [(1, _thought()), (20, _thought()), (20, call), (5, _text()), (1, _done())],
+    )
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+    assert line["first_visible_s"] == 41.0
+
+
+def test_a_turn_that_only_thinks_has_no_visible_output(log):
+    path, clock = log
+    _run(_Source(), clock, [(1, _thought()), (20, _thought()), (20, _done())])
+    (line,) = _lines(path)
+    assert line["reasons"] == ["slow_first_visible"]
+    assert line["first_visible_s"] is None
+
+
+def test_quick_thinking_then_text_writes_nothing(log):
+    path, clock = log
+    _run(_Source(), clock, [(1, _thought()), (5, _text()), (1, _done())])
+    assert not path.exists()
 
 
 def test_a_long_tool_or_user_wait_is_not_a_model_gap(log):

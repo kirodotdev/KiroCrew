@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.segment_flush import _reset_segment_copy
     from kiro_crew.dashboard.chat_turn.steer_queue import _mark_held_steers_possibly_delivered
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
-    from kiro_crew.dashboard.chat_turn.turn_stats import _turn_clock
+    from kiro_crew.dashboard.chat_turn.turn_stats import _FirstVisibleClock, _turn_clock
 
 
 def _session_stop_generation(turn) -> int:
@@ -533,6 +533,20 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         recovery_turn=_synthetic_recovery_turn,
     )
     turn._ttft_visible = _ttft_visible
+    # Same start and the same carry across recovery turns, stopped by the first
+    # text or tool call only: thinking stops the clock above, so a turn that
+    # thinks for minutes reads fast there. Nested prompts store nothing.
+    turn._first_visible = (
+        _turn_clock(
+            slot,
+            None if _synthetic_recovery_turn else _ttft_t0,
+            top_level=True,
+            recovery_turn=_synthetic_recovery_turn,
+            carried="_carried_visible_clock",
+        )
+        if _prompt_depth == 0
+        else _FirstVisibleClock(None)
+    )
     # Same episode boundary for the re-send count: a recovery turn adds to it.
     if _prompt_depth == 0 and not _synthetic_recovery_turn:
         slot._turn_retries = {}

@@ -288,6 +288,7 @@ class _ChatSlot:
         "_empty_response_retries",
         "_empty_episode_productive",
         "_carried_ttft_clock",
+        "_carried_visible_clock",
         "_prev_turn_ctx_used",
         "_prev_turn_ctx_session",
         "_prev_turn_ended_at",
@@ -780,6 +781,7 @@ class _ChatSlot:
     _empty_response_retries: int
     _empty_episode_productive: bool
     _carried_ttft_clock: Any
+    _carried_visible_clock: Any
     _prev_turn_ctx_used: int
     _prev_turn_ctx_session: str
     _prev_turn_ended_at: float

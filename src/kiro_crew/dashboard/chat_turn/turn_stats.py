@@ -249,6 +249,7 @@ def _attach_turn_stats(
     cache_rewrite: bool = False,
     cache_likely: bool = False,
     first_event_ms: int = 0,
+    first_visible_ms: int = 0,
 ) -> bool:
     """Attach per-turn stats to the turn's last reply row.
 
@@ -272,6 +273,9 @@ def _attach_turn_stats(
     ``first_event_ms`` is the prompt stream's open to its first event of any
     kind (a tool call counts), so a slow ``ttft_ms`` can be split into the
     wait before the prompt went out and the wait for the model.
+    ``first_visible_ms`` has ``ttft_ms``'s start but stops at the first text
+    chunk or tool call only, so time the model spends thinking before its
+    reply starts is counted as waiting.
     Zero/empty fields are omitted so the frontend renders only what the
     provider actually reported.
 
@@ -300,6 +304,8 @@ def _attach_turn_stats(
         stats["ttft_ms"] = int(ttft_ms)
     if first_event_ms > 0:
         stats["first_event_ms"] = int(first_event_ms)
+    if first_visible_ms > 0:
+        stats["first_visible_ms"] = int(first_visible_ms)
     if retries > 0:
         stats["retries"] = int(retries)
     row = _completed_reply_row(slot, turn_boundary, turn_start_mid)
@@ -344,7 +350,12 @@ class _FirstVisibleClock:
 
 
 def _turn_clock(
-    slot: "_ChatSlot", t0: float | None, *, top_level: bool, recovery_turn: bool
+    slot: "_ChatSlot",
+    t0: float | None,
+    *,
+    top_level: bool,
+    recovery_turn: bool,
+    carried: str = "_carried_ttft_clock",
 ) -> _FirstVisibleClock:
     """The first-token clock a top-level turn measures with.
 
@@ -362,13 +373,18 @@ def _turn_clock(
     descends from the last non-recovery turn, so a reused clock always
     belongs to the episode it is attached to. Nested prompts neither read nor
     store it.
+
+    ``carried`` names the slot attribute the clock is kept in: the
+    thinking-excluded clock (``first_visible_ms``) follows the same rule in
+    ``_carried_visible_clock``.
     """
     if not top_level:
         return _FirstVisibleClock(t0)
-    if recovery_turn and slot._carried_ttft_clock is not None:
-        return slot._carried_ttft_clock
+    stored = getattr(slot, carried)
+    if recovery_turn and stored is not None:
+        return stored
     clock = _FirstVisibleClock(t0)
-    slot._carried_ttft_clock = clock
+    setattr(slot, carried, clock)
     return clock
 
 

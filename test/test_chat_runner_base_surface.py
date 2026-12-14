@@ -396,7 +396,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_attach_turn_stats",
             "function",
-            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0) -> 'bool'",
+            "(slot: \"'_ChatSlot'\", elapsed_ms: 'int', credits: 'float', cost_usd: 'float', turn_boundary: 'int' = 0, model: 'str' = '', ttft_ms: 'int' = 0, turn_start_mid: 'str | None' = None, retries: 'int' = 0, cache_rewrite: 'bool' = False, cache_likely: 'bool' = False, first_event_ms: 'int' = 0, first_visible_ms: 'int' = 0) -> 'bool'",
         ),
         (
             "_context_usage_payload",
@@ -406,7 +406,7 @@ _BASE_SURFACE: dict[str, tuple[tuple[str, str, str], ...]] = {
         (
             "_turn_clock",
             "function",
-            "(slot: \"'_ChatSlot'\", t0: 'float | None', *, top_level: 'bool', recovery_turn: 'bool') -> '_FirstVisibleClock'",
+            "(slot: \"'_ChatSlot'\", t0: 'float | None', *, top_level: 'bool', recovery_turn: 'bool', carried: 'str' = '_carried_ttft_clock') -> '_FirstVisibleClock'",
         ),
         (
             "_turn_outcome",
