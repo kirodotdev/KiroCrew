@@ -786,7 +786,11 @@ def build_caller_meta(ctx: CallerContext) -> dict[str, Any]:
         meta[CALLER_META_KEY]["identityDenial"] = ctx.identity_denial
     if ctx.tool_call_id:
         meta[CALLER_META_KEY]["toolCallId"] = ctx.tool_call_id
-    if ctx.origin in ORIGINS:
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    # The queue order is the runtime fabric's: off, a forwarded call carries main's
+    # block, with no origin, whatever the context holds.
+    if runtime_fabric_on() and ctx.origin in ORIGINS:
         meta[CALLER_META_KEY]["origin"] = ctx.origin
     return meta
 

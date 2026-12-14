@@ -35,6 +35,7 @@ def _tool_responses(harness) -> list:
     return [r for r in harness.responses if r[0] != _PING["id"]]
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the origin is the fabric's
 def test_the_origin_rides_the_caller_block_and_only_person_is_read() -> None:
     meta = build_caller_meta(CallerContext(session_key="dashboard:a", origin="person"))
     assert CallerContext.from_meta(meta).origin == "person"
@@ -130,6 +131,7 @@ def test_the_origin_of_a_start() -> None:
     assert origin_for("my-conductor", StartPriority.BACKGROUND) == ""
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the origin is the fabric's
 def test_a_stub_of_a_conductor_registers_a_conductor_caller() -> None:
     from kiro_crew.mcp_gateway.daemon.identity import _caller_from_register
 
