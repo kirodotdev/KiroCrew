@@ -770,7 +770,7 @@ class AcpSessionProvider(LLMProvider):
                             # that can free a session and keep it: the record is
                             # ``spawn_continue``'s resume material, so the session is
                             # closed instead, and the tombstone pruner deletes the
-                            # record with the run folder.
+                            # record once no other run folder holds it back.
                             with self._runtime.keep_record_on_teardown(self._handle.session_id):
                                 await self._handle.destroy()
                         else:
