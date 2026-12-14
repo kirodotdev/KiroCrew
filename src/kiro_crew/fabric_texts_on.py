@@ -271,6 +271,9 @@ unchanged:
   a worker you will bind to the next step of its own line.
 - Report at round close: counts by outcome, then only the items that failed, were
   abandoned or need the person.
+- The compact read is cut at about 30 to 40 rows when decisions are long (about
+  100 when items are short).
+- The plan reviewer reads the plan and the template, never every item.
 
 **Nothing is lost silently.** Each patrol, check `reconcile`: `balanced` is false
 when an item was created but is not on the board; `open_unbound` counts items with
