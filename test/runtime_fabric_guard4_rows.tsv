@@ -227,7 +227,7 @@ kiro_crew.fabric_fields	tool_off	3b873255568884f3	shaped	L2	P3: a helper whose o
 kiro_crew.fabric_texts	_on_text	d02f1f91ce3ac163	shaped	L2	I1: a call into a function that returns at its first line off (a new function whose off body is `return None`: nothing runs off; its caller's row judges the call)	
 kiro_crew.fabric_texts	rules_block	05dcadc23030a830	shaped	L2	main's lines moved out of kiro_crew.memory_provider.render	
 kiro_crew.fabric_texts	sections	be73fa74bc135d51	shaped	L2	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return list(base)`: main's constant, main's call, or its input unchanged)	
-kiro_crew.fabric_texts	text	e6fabaae034a66db	shaped	?	I1: a call into a function that returns at its first line off (_on_text returns None at its first line off, so text() returns main_text; a seam stub)	
+kiro_crew.fabric_texts	text	e6fabaae034a66db	shaped	L2	I1: a call into a function that returns at its first line off (_on_text returns None at its first line off, so text() returns main_text; a seam stub)	
 kiro_crew.history_append	append	4c155a4ec4fc997d	main	L7a		kiro_crew.history_append:append
 kiro_crew.history_consolidation	HistoryConsolidator._count_rows	3cc944e650666d27	main	L7a		kiro_crew.history_consolidation:HistoryConsolidator._count_rows
 kiro_crew.history_consolidation	HistoryConsolidator._scan_unconsolidated_transcripts	c4946d401182bea4	main	L7a		kiro_crew.history_consolidation:HistoryConsolidator._scan_unconsolidated_transcripts
