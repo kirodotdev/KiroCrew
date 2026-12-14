@@ -108,6 +108,31 @@ PATROL_MESSAGE = (
 _ON_RUN_PATROL_MESSAGES: frozenset[str] = frozenset(
     {
         fabric_texts.ON_TEXTS["patrol_message"],  # what an on run armed
+        # what an on run armed before the item-close plan check
+        "Conductor patrol (armed by the gateway when you dispatched work and had no "
+        "active loop). Run work_ledger_read with compact=true, or with summary=true past "
+        "about 30 items or once a compact read comes back truncated, unless this wake "
+        "names an item whose status is done. For done items call the accept_eval tool "
+        "with no arguments: it reads each done item's bar from your ledger and returns "
+        "the worker's report beside each verdict. Settle a pass with one write, "
+        "work_ledger_record action=close state=accepted verdict=pass; record any other "
+        "answer with work_ledger_record action=verdict. With more than a few done items, "
+        "call accept_eval with settle=true instead, but not for a done that finished a "
+        "step while its own acceptance is a later step: settle records that as a fail, so"
+        " check it with item_id. A done whose report says it finished a step and whose "
+        "own acceptance is a later step is not a failed attempt: do not count it in fails"
+        " or reject it; send it the next step with session_send with steer: true. Answer "
+        "question and blocked items with session_send with steer: true. An item whose "
+        "reason is approval waits on a person, and so does one whose reason is "
+        "needs_human unless your own rules let you decide it. Do not answer such an item "
+        "yourself: load and call work_ask_record for it, then put the question to the "
+        "user in your reply, not with ask_question, which would block this turn. Ignore "
+        "progress. This loop has no cycle cap; its one bound is the runaway backstop: 7 "
+        "days with no ledger activity. When you close the last item, send the user one "
+        "final report (what landed, what is left, links) in that turn: once every item is"
+        " closed and your turn is over, the gateway ends this loop, so open the next item"
+        " in that same turn to keep it. If the user says stop while items are open, send "
+        "that report, then, in a later step, call autonudge_stop.",
         # what an on run armed with the 7-day backstop wording
         "Conductor patrol (armed by the gateway when you dispatched work and had no "
         "active loop). Run work_ledger_read with compact=true, or with summary=true "

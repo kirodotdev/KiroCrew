@@ -99,8 +99,9 @@ With nothing wrong, reply as your patrol-reply rule says.
 
 Per item, `work_dispatch` runs the four steps below in one call and seeds only
 after the bind succeeded. It never opens your ledger, so record the goal first
-(`work_ledger_record` `action=goal`). For more than a handful of like items,
-send ONE `work_dispatch` with `items`: the title, acceptance and seed are
+(`work_ledger_record` `action=goal`). Several items take several `work_dispatch`
+calls, sent together in one block: they do not depend on each other. For more
+than a handful of like items, send ONE `work_dispatch` with `items` instead: the title, acceptance and seed are
 templates with named placeholders, each item gives its values, and the
 gateway creates every item, then opens, binds and seeds the sessions in this
 same order, writing any failed start on its item. Run the steps as four calls yourself, one
@@ -151,6 +152,9 @@ item.
         "finished a step and whose own acceptance is a later step is not a failed "
         "attempt: do not count it in fails or reject it; send it the next step with "
         "session_send with steer: true. "
+        "When you close an item, check that the plan still holds, read the whole "
+        "board with work_ledger_read, and open the plan's next independent line in "
+        "this turn; when the board shows the plan is wrong, rewrite the plan first. "
         "Answer question and blocked "
         "items with session_send with steer: true. An item whose reason is approval "
         "waits on a person, and so does one whose reason is needs_human unless your "
@@ -232,7 +236,8 @@ item.
         '"accept": {"kind": "file", ...}, "status": "done"}].'
     ),
     "desc:work_dispatch": (
-        "Dispatch ONE work item in one call: work_ledger_record action=create, "
+        "Dispatch one work item per call (several go in one block): "
+        "work_ledger_record action=create, "
         "session_create, action=bind, then session_send the seed, sent only after the "
         "bind and only to the session this call opened. Returns the item_id and "
         "worker_session_key. A failure names the step (create, session_create, bind, "

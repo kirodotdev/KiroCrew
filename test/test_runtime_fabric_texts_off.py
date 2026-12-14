@@ -8,7 +8,8 @@ crewmate pieces the fabric changes. The hashes are of main 7be16d2b480's renderi
 and member patrol ones are main 7c8d101d998's and this line's on that main, and the
 conductor and team-lead specs' and the member patrol's main add36d38c6d's (its first-step
 paragraph in the conductor's, its time sentence and its wake-check wording in all three,
-carried as written into the on text too).
+carried as written into the on text too), and every hash main 41b3bb88f3c's (one worker
+per independent line, and the plan check when an item closes).
 """
 
 from __future__ import annotations
@@ -25,40 +26,40 @@ from kiro_crew import agent, edition_locks, fabric_fields, fabric_texts
 #: consumer -> (main's sha256, the trunk's sha256).
 HASHES = {
     "conductor_spec": (
-        "faa8d9aaafdfc5b98f8f31190c535a3adab0c22a027f84b719ef3e7e7530ad67",
-        "fd24dda0b81a2082cd5a3b1b66281ebbe6947ee8abbcdcfb22bcd5881cfeba5a",
+        "8ce231f2958db7706f5219c30a80b4ca6c153040247d01e436ba62173d7c8f3c",
+        "bec268baede4779d1e443010f2fbf45525a239688ca26e69c3c79619551539a1",
     ),
     "team_lead_spec": (
-        "0edd0ec6061fc730d6a1ac0d558f43278547a883669b165a974a5ff7e1a1b594",
-        "56aed66dda159b89d8e63ec8329c7d5162aeed424d3651c1befc6fdd072b541f",
+        "385c19fe4bc85a204e06e7cca809ffecd847de3fcbb71e97d28e44e4115895b0",
+        "a1c39bbd8ee0f1d3589470ec80ad2b13b4e14b914a27cbe9bcf1dec75df1411d",
     ),
     "worker_spec": (
-        "05fa964af26c1b65e8f549520ff72bbad1aaf7ea0491062d5fc5eb09c2640e32",
-        "4b3066e9fef170fa187a182f40ed5b7825131fb1f6acfe72653bf18c29d6863a",
+        "8e7023576a63cf94097f0a617f8653e58ef2be66a572d567110941346cf7cd65",
+        "2663335889c8e3f1840b601094ba8bb1f0d1bc227ce662ed87ebdf0be2d8b2ad",
     ),
     "member:conductor.patrol": (
-        "1481e02d6a910a072a98b1a5e243d5fd34809c17bd5b1173667bbef1be4c8ca5",
-        "c252078aafae81919273e90a059301cf87a87b457a04dbe15f999cc967674bcf",
+        "f0fa4e9c3874f278b4b2c56d333be793282641fbe0369600cde4af8cfa5a059f",
+        "c1d3dc07c89f6e0ba655a077d3e88bf8cb70884812f5653929ab9ff1bc0cd8b0",
     ),
     "patrol_message": (
-        "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
-        "a2d44d14fae34daf6ec08899a1a9ddeabb173943707ff370235228afc8f26373",
+        "bcd1933abe1c684ad4d46451ea29b001fdfb2ed5ffdf788913f9c774a8096d3c",
+        "3b4c890273571fab4cefbdd87083d354b9864a71b285a017f79dd3d1c9bbfa8f",
     ),
     "wake_line": (
         "16f030f2ae542a12de0dd53ec7bb66847807ec8e8fa90b7defa80e7c76acfb88",
         "ff53f87722fd9a8f0424b9ed27b129d16a3348e5c9c38fce502104a4b12e2831",
     ),
     "crewmate:conductor.patrol": (
-        "a1079e7b019f682bc6d79c1073077ecbc7cee31182165a4b6cc11e9ada2a12ab",
-        "de10b3f7bfd888f89bc071f6c764d6e9b421ce5af1433e06d13f11d1c08137b7",
+        "08e2dbe9dd50736fcc6768896fdda24a8f9da65503b0bfc3a3b8a0c1b53a1a2d",
+        "b5789b50ce58f493b8576ca90acce9d60e5481a8793706d8dbefde09596da733",
     ),
     "crewmate:worker.conducts": (
-        "b546d2b7284dab394a542dfcfadacb808ddc8d35050175b1adeb5f6af0e7d3a1",
-        "819a6e2e102198239cb3c45b1009786d0c509fd50e13c65aafd90bb13532e13e",
+        "a951ae512063b4505490d83959d115b7abe739eae68d0ac2c7ac80380136c63f",
+        "a3e9a9cd92aab85695134a7b56436d0b251df8976a6431538474bb94bcdcf966",
     ),
     "crewmate:worker.principles": (
-        "28d9a23e94250493b9fc550c609e72cdd437651149f9bbc4cae3211040c39930",
-        "418299c3380ab143f79258126c12b2aeb59f982ef99bc6015a679d20e300ee99",
+        "19ac466061c0d166ea1c597a71b107cf7ecb6c51faa1bc16a77c8219ff8181f9",
+        "06ce5e272eeba7270df3dcb21701c5cadda5f4a554b199257f6f7bff3f44a818",
     ),
 }
 
@@ -89,20 +90,20 @@ RECORDED = {
 #: Main's own text of each wrapped name, by sha256, as read when its fabric text was
 #: last brought up to date (``test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against``).
 MAINS_TEXT_SHAS = {
-    "crewmate:conductor.patrol": "a1079e7b019f682bc6d79c1073077ecbc7cee31182165a4b6cc11e9ada2a12ab",
-    "crewmate:worker.conducts": "b546d2b7284dab394a542dfcfadacb808ddc8d35050175b1adeb5f6af0e7d3a1",
-    "crewmate:worker.principles": "28d9a23e94250493b9fc550c609e72cdd437651149f9bbc4cae3211040c39930",
+    "crewmate:conductor.patrol": "08e2dbe9dd50736fcc6768896fdda24a8f9da65503b0bfc3a3b8a0c1b53a1a2d",
+    "crewmate:worker.conducts": "a951ae512063b4505490d83959d115b7abe739eae68d0ac2c7ac80380136c63f",
+    "crewmate:worker.principles": "19ac466061c0d166ea1c597a71b107cf7ecb6c51faa1bc16a77c8219ff8181f9",
     "desc:accept_eval": "3c38025179bfe30893705770309575cbee4ae64f3b764bd18e3e5025cc5231ba",
     "desc:accept_eval.items": "2257dd13ccc70a6bf23b1a8a5270dde6e252377d5229ee9f516d5e5e52b3ebf3",
-    "desc:work_dispatch": "90f8ace489143bef4626d14a8c6dfc898d4f0745d7db93ebc01a6185289ff8ea",
+    "desc:work_dispatch": "762803ac730f1f90cd6f76e6aea51e9418b0e567467a621eb66f67a5741da6d5",
     "desc:work_ledger_read": "06633c2c09c6f4e3c22860d04b65c950afb455cc8bedf01fdada3f42cfd7d738",
     "desc:work_ledger_read.compact": "46083d15808fc81b02c46841250b50224d84b4bf4bccc871da2f513cfc5a78f3",
-    "patrol_message": "a1ed3519fc118e39c3329f633691a9d424e912083f76a282d4b0ba7199eb47e1",
+    "patrol_message": "bcd1933abe1c684ad4d46451ea29b001fdfb2ed5ffdf788913f9c774a8096d3c",
     "rule:act_by_status": "468abab8c4172ba434336495e227005b81db702987cc39ac84e69e4911a17166",
     "rule:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
     "rule:wake_check": "4ac36c3b6fcb1e3c6fcfa8d704f723d94cd08fcb488d0b1572402e46757065ed",
     "section:conductor:act_by_status": "468abab8c4172ba434336495e227005b81db702987cc39ac84e69e4911a17166",
-    "section:conductor:dispatch_in_one_call": "a0c499bbcf956debf9e42acb117e1d2bef5c9cade0ee0f4c1b3822956b2a7af9",
+    "section:conductor:dispatch_in_one_call": "55de5d60863bcbf9d58bb9ea084a4ca60a3cc880eb9cdf3b42ac952c56bf0079",
     "section:conductor:read_message_detail": "63188eece1b24ac47f20e84081c5f53fc7eacebdaa536c7dcb53d313f2950a3c",
     "section:conductor:steer": "6d295e2039795ed34331f698c8ebfc1cfd8271711b552e253765587f4fa0fb92",
     "section:conductor:tracker": "3d7205d480b7a02f28d5554f3e6051279a7f19511fbbce55eb4fb0791c4ac4a3",
@@ -401,3 +402,47 @@ def test_each_wrapped_names_main_text_is_the_one_its_on_text_was_read_against(mo
         "main's text changed under these names; carry the change into the fabric's "
         f"text, then record the new sha: {stale}"
     )
+
+
+#: Main's rules added to a text the fabric replaces, each carried into the fabric's
+#: version: (fabric name, main's sentence). The one deliberate difference is in the
+#: same two texts: with the fabric on, many like items also go in ONE ``work_dispatch``
+#: with ``items`` (``dispatch_in_one_call``, ``desc:work_dispatch``).
+CARRIED_FROM_MAIN = (
+    (
+        "dispatch_in_one_call",
+        "Several items take several `work_dispatch` calls, sent together in one block: "
+        "they do not depend on each other.",
+    ),
+    (
+        "patrol_message",
+        "When you close an item, check that the plan still holds, read the whole board "
+        "with work_ledger_read, and open the plan's next independent line in this turn; "
+        "when the board shows the plan is wrong, rewrite the plan first.",
+    ),
+    ("desc:work_dispatch", "Dispatch one work item per call (several go in one block)"),
+    (
+        "crewmate:conductor.patrol",
+        "Then per item, one call at a time and in this order; another item's calls do not "
+        "wait for these, so different items' steps may share a block:",
+    ),
+    (
+        "crewmate:worker.conducts",
+        "Then per sub-item, one call at a time and in this order; another sub-item's calls "
+        "do not wait for these, so different sub-items' steps may share a block:",
+    ),
+    ("crewmate:worker.principles", "{split_line}"),
+)
+
+
+def _words(text: str) -> str:
+    return " ".join(text.split())
+
+
+@pytest.mark.parametrize("name, sentence", CARRIED_FROM_MAIN, ids=[n for n, _ in CARRIED_FROM_MAIN])
+def test_main_rule_is_in_mains_text_and_in_the_fabrics(name, sentence, monkeypatch):
+    monkeypatch.delenv(edition_locks.RUNTIME_FABRIC_ENV, raising=False)
+    texts = _mains_text_by_name()
+    keys = _main_keys(name, texts)
+    assert keys and all(_words(sentence) in _words(texts[key]) for key in keys)
+    assert _words(sentence) in _words(fabric_texts._on_text(name) or "")

@@ -64,9 +64,9 @@ MAIN_TEXTS = sorted(
 ON_RUN_TEXTS = sorted(conductor_patrol._ON_RUN_PATROL_MESSAGES)
 
 
-def test_the_shipped_texts_are_mains_ten_and_two_only_an_on_run_arms():
-    assert len(MAIN_TEXTS) == 10 and OFF_TEXT in MAIN_TEXTS
-    assert len(ON_RUN_TEXTS) == 2 and ON_TEXT in ON_RUN_TEXTS
+def test_the_shipped_texts_are_mains_eleven_and_three_only_an_on_run_arms():
+    assert len(MAIN_TEXTS) == 11 and OFF_TEXT in MAIN_TEXTS
+    assert len(ON_RUN_TEXTS) == 3 and ON_TEXT in ON_RUN_TEXTS
 
 
 async def _fired_text(tmp_path, stored: str) -> str:
@@ -86,14 +86,18 @@ async def test_off_a_patrol_armed_with_one_of_mains_texts_fires_it_as_stored(sto
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stored", ON_RUN_TEXTS, ids=["on-run-0", "on-run-1"])
+@pytest.mark.parametrize(
+    "stored", ON_RUN_TEXTS, ids=[f"on-run-{i}" for i in range(len(ON_RUN_TEXTS))]
+)
 async def test_off_a_patrol_armed_by_an_on_run_fires_mains_patrol_text(stored, tmp_path):
     assert await _fired_text(tmp_path, stored) == OFF_TEXT
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "stored", MAIN_TEXTS + ON_RUN_TEXTS, ids=[f"shipped-{i}" for i in range(12)]
+    "stored",
+    MAIN_TEXTS + ON_RUN_TEXTS,
+    ids=[f"shipped-{i}" for i in range(len(MAIN_TEXTS + ON_RUN_TEXTS))],
 )
 async def test_on_every_shipped_patrol_fires_the_on_text(runtime_fabric_on, stored, tmp_path):
     assert fabric_texts.runtime_fabric_on()

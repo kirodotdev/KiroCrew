@@ -891,6 +891,8 @@ SHIPPED_PATROL_FINGERPRINTS = (
     "a2d44d14fae34daf6ec08899a1a9ddeabb173943707ff370235228afc8f26373",
     # What it armed with the 7-day backstop wording.
     "d5fe1660d11d98618dfac8971f31f746b3621ae7f9e1e6216289c53733a57753",
+    # What it armed with the item-close plan check.
+    "3b4c890273571fab4cefbdd87083d354b9864a71b285a017f79dd3d1c9bbfa8f",
 )
 
 

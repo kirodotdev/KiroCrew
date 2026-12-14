@@ -65,8 +65,9 @@ def test_work_dispatch_takes_its_batch_and_mcp_servers_only_with_the_fabric_on(f
     assert ("MANY ITEMS" in tool["description"]) is fabric
     assert (
         tool["description"].startswith(
-            "Dispatch ONE work item in one call: work_ledger_record action=create, then "
-            "session_create, then work_ledger_record action=bind"
+            "Dispatch one work item per call (several go in one block): "
+            "work_ledger_record action=create, then session_create, then "
+            "work_ledger_record action=bind"
         )
         is not fabric
     )
