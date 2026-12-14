@@ -24,7 +24,7 @@ from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard import worker_recovery as wr
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.session_control_parts import caller_access
+from kiro_crew.dashboard.session_control_parts import session_create_fabric
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
@@ -58,7 +58,7 @@ class _Gateway:
         monkeypatch.setattr(sc, "close_target", self.close)
         monkeypatch.setattr(sc, "send_to_target", self.send)
         monkeypatch.setattr(sc, "prewarm_enabled_check", self.nothing)
-        monkeypatch.setattr(caller_access, "release_ledger_exempt", lambda *a, **k: None)
+        monkeypatch.setattr(session_create_fabric, "release_ledger_exempt", lambda *a, **k: None)
         monkeypatch.setattr(batch, "_seat_refusal", lambda *a, **k: None)
 
     async def nothing(self) -> None:

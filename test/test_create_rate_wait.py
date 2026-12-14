@@ -28,7 +28,7 @@ from kiro_crew import work_ledger as wl
 from kiro_crew.config.loader import _invalidate_config_cache
 from kiro_crew.dashboard import create_rate_limit as rl
 from kiro_crew.dashboard import session_control as sc
-from kiro_crew.dashboard.session_control_parts import caller_access
+from kiro_crew.dashboard.session_control_parts import session_create_fabric
 
 #: These tests exercise the runtime fabric's own behaviour (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -226,9 +226,9 @@ def test_an_item_exempts_one_create_only(tmp_path, monkeypatch):
 
     async def run() -> tuple[bool, bool, bool]:
         return (
-            await caller_access._ledger_dispatch_exempt(lead.key, item),
-            await caller_access._ledger_dispatch_exempt(lead.key, item),
-            await caller_access._ledger_dispatch_exempt(lead.key, "it_not_mine"),
+            await session_create_fabric._ledger_dispatch_exempt(lead.key, item),
+            await session_create_fabric._ledger_dispatch_exempt(lead.key, item),
+            await session_create_fabric._ledger_dispatch_exempt(lead.key, "it_not_mine"),
         )
 
     assert asyncio.run(run()) == (True, False, False)

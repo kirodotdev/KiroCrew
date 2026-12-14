@@ -40,7 +40,7 @@ from kiro_crew.dashboard import create_rate_limit as rl
 from kiro_crew.dashboard import session_control as sc
 from kiro_crew.dashboard import setup_failure_report, worker_recovery
 from kiro_crew.dashboard.chat_turn import recovery
-from kiro_crew.dashboard.session_control_parts import caller_access
+from kiro_crew.dashboard.session_control_parts import session_create_fabric
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import default_timeout
 from kiro_crew.validation_parts import input_bounds
@@ -328,7 +328,7 @@ def test_off_a_create_past_the_window_is_refused_and_a_ledger_dispatch_counts(
         "create_rate_limited",
         "dry:create_rate_limited",
     ]
-    assert caller_access._LEDGER_EXEMPT_USED == {}
+    assert session_create_fabric._LEDGER_EXEMPT_USED == {}
 
 
 # ── row 13: a workflow's default width ─────────────────────────────────────────
