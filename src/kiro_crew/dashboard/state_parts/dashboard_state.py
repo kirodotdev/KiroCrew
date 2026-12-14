@@ -23,7 +23,6 @@ from kiro_crew import pinned_memory
 from kiro_crew._facade_bindings import own_methods
 from kiro_crew.config.loader import DASHBOARD_PORT, config_dir
 from kiro_crew.dashboard import pinned_memory_notices, pinned_session_order
-from kiro_crew.dashboard.chat_share_readers import _share_principal, _share_tree_placement
 from kiro_crew.dashboard.folder_repository import FOLDERS_FILE
 from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
 from kiro_crew.dashboard.repeated_failures_notice import RepeatedFailuresNotifier
@@ -46,6 +45,7 @@ from kiro_crew.dashboard.state_parts.dashboard_services import (
 from kiro_crew.dashboard.state_parts.notification_log import _load_notifications
 from kiro_crew.dashboard.state_parts.session_events import _record_crew_log_class
 from kiro_crew.dashboard.state_parts.slots_frame import _SLOTS_BROADCAST_INTERVAL_S
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.keepalive_route import serve_keepalive_route
 from kiro_crew.knowledge.store import KnowledgeStore
 from kiro_crew.loop_lock import LoopBoundLock
@@ -110,6 +110,34 @@ def set_build_info(info: tuple[str, str]) -> None:
     _build_info = info
 
 
+def _share_tree_placement(state: Any, session_key: str) -> tuple[str, bool]:
+    """The session key of *session_key*'s tree root, over this gateway's live slots.
+
+    The provider hands a session key (``dashboard:chat-...``) while the slots, the
+    creator edges and the persisted lineage are all keyed by slot name, so the key
+    is folded to its slot name before the walk and the root slot is mapped back to
+    the session key its turns run on (the member record is read by that key). The
+    flag is :func:`crew_mode.share_tree_placement`'s verdict on the walk. No I/O.
+    """
+    from kiro_crew import crew_mode
+    from kiro_crew.dashboard.chat_utils_slots import _history_key_for, effective_session_key
+    from kiro_crew.dashboard.session_control_parts.crew_filing import _frame_parents
+
+    slot_key = _slot_directory._normalize_slot_key(session_key)
+    root, verified = crew_mode.share_tree_placement(
+        state._slots,
+        slot_key,
+        _frame_parents(state),
+        settled=crew_mode.lineage_is_settled(),
+    )
+    if root == slot_key:
+        return session_key, verified
+    root_slot = state._slots.get(root)
+    if root_slot is not None:
+        return effective_session_key(root_slot), verified
+    return _history_key_for(root), verified
+
+
 # ── Constants ──
 
 
@@ -123,8 +151,7 @@ def _while_alive(owner: Any, call: Callable[..., Any], gone: Callable[..., Any])
     """A hook for a process-global seam that does not keep *owner* alive.
 
     ``DashboardState`` wires a few module globals that live for the process
-    (``set_share_principal_reader``, ``set_share_tree_placement_reader``,
-    ``set_parent_project_resolver``,
+    (``set_share_tree_placement_reader``, ``set_parent_project_resolver``,
     ``impl_llm.set_runner_factory``). A closure over the state there pins the state, and
     everything it holds, until the next state replaces it. The gateway keeps its state for
     the process, so this answers exactly as before; once *owner* is gone the hook returns
@@ -242,7 +269,7 @@ class DashboardState:
     # ``_slots_broadcast_interval_for``). Written and read under the lock.
     _slots_broadcast_interval: float = _SLOTS_BROADCAST_INTERVAL_S
 
-    # The sliced slot-list pass (``slots_push._run_slots_pass``), event-loop only: how
+    # The sliced slot-list pass (``slots_push_fabric.run_slots_pass``), event-loop only: how
     # long the last pass held the loop, the one running, whether it owes one more,
     # whether an inline pass sent newer rows while it ran, and the rows a frame
     # re-stated while it ran (None while none runs).
@@ -1112,14 +1139,18 @@ class DashboardState:
             self.subagents._parent_steering_dirs = lambda key: session_folder_steering_dirs(
                 self, key
             )
-        # Chat runtime sharing places a chat only with the same person's sessions; the
-        # scratch resume checks a directory's recorded keys against the session tree.
-        from kiro_crew.agent_sdk.chat_runtime_sharing import (
-            set_share_principal_reader,
-            set_share_tree_placement_reader,
-        )
+        # Chat runtime sharing places a chat only inside its own session tree.
+        from kiro_crew.agent_sdk.chat_runtime_sharing import set_share_tree_placement_reader
 
-        set_share_principal_reader(_while_alive(self, _share_principal, lambda _key: None))
+        if runtime_fabric_on():  # and only with the same person's sessions
+            from kiro_crew.agent_sdk.chat_runtime_sharing import (  # noqa: PLC0415 -- on only
+                set_share_principal_reader,
+            )
+            from kiro_crew.dashboard.chat_share_readers import (  # noqa: PLC0415 -- on only
+                _share_principal,
+            )
+
+            set_share_principal_reader(_while_alive(self, _share_principal, lambda _key: None))
         set_share_tree_placement_reader(
             _while_alive(self, _share_tree_placement, lambda _key: ("", False))
         )

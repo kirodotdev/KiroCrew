@@ -8,8 +8,6 @@ Instance fields of ``DashboardState`` this module reads and writes:
 
 Writes: ``_listing_refresh_owed``, ``_serving_loop``, ``_slot_diff_bases``,
 ``_slots_broadcast_interval``, ``_slots_broadcast_last``, ``_slots_broadcast_timer``,
-``_slots_last_pass_secs``, ``_slots_pass_owed``, ``_slots_pass_patched``,
-``_slots_pass_subagents``, ``_slots_pass_superseded``, ``_slots_pass_task``,
 ``_slots_push_all_owed``,
 ``_slots_push_legacy_owed``, ``_slots_push_overlapped``, ``_slots_push_pending``,
 ``_slots_push_suspend``, ``_update_progress``.
@@ -35,8 +33,6 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
-from kiro_crew.cpu_lane import person_frame_wait
-from kiro_crew.dashboard.slot_projection import turn_in_flight
 from kiro_crew.dashboard.state_parts import refresh_coalesce as _refresh_coalesce
 from kiro_crew.dashboard.state_parts.dashboard_services import _persistence_for, _websocket_for
 from kiro_crew.dashboard.state_parts.sidebar_stores import _safe_folder_tree
@@ -53,10 +49,6 @@ from kiro_crew.dashboard.state_parts.slots_diff import (
 )
 from kiro_crew.dashboard.state_parts.slots_frame import (
     _SLOTS_BROADCAST_INTERVAL_S,
-    SLOT_PASS_SLICE_S,
-    _build_rows,
-    _finish_rows,
-    _row_memo_context,
     _slots_broadcast_interval_for,
     _slots_serialization_note,
     _slots_ws_envelope,
@@ -64,7 +56,6 @@ from kiro_crew.dashboard.state_parts.slots_frame import (
 )
 from kiro_crew.dashboard.state_parts.slots_patch import (  # noqa: F401 -- read here by a test
     _SLOT_PATCH_FIELDS,
-    _note_restated,
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import chat_message_frame
 from kiro_crew.dashboard.websocket_hub import SLOT_DIFF_WS_FLAG, SLOT_PATCH_WS_FLAG, WsPayload
@@ -336,10 +327,16 @@ def push_slots_update(
     # serialize_slots() and _broadcast() are the expensive half; running them
     # outside the lock stops a cross-thread caller from blocking behind them.
     if broadcast_now:
-        if inline:  # the caller reads this pass's failure: never sliced
-            self._do_slots_broadcast()
+        # A sliced pass is Runtime Fabric behaviour (``slots_push_fabric``); the caller
+        # passing ``inline`` reads this pass's failure, so it is never sliced.
+        if runtime_fabric_on() and not inline:
+            from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+                run_slots_pass,
+            )
+
+            run_slots_pass(self)
         else:
-            _run_slots_pass(self)
+            self._do_slots_broadcast()
 
 
 def _running_loop() -> asyncio.AbstractEventLoop | None:
@@ -440,120 +437,14 @@ def _trailing_slots_flush(self: DashboardState) -> None:
         with lock:
             self._slots_broadcast_timer = None
             self._slots_broadcast_last = _slots_broadcast_clock()
-    _run_slots_pass(self)
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+            run_slots_pass,
+        )
 
-
-#: A shorter list (about one slice of rows) runs inline: a slow first pass never slices it.
-_SLICED_PASS_MIN_ROWS = 100
-
-#: Loop turns a sliced pass round yields before its first gate check: a send's turn takes
-#: two task hops (``turn_dispatch.spawn_guarded_turn``'s wrapper, then the turn) to its gate.
-_DISPATCH_HOPS = 2
-
-
-def _run_slots_pass(self: DashboardState) -> None:
-    """One broadcast: inline while the last pass fit in one slice, else sliced on a task.
-
-    Sliced, the push returns before any row is built (:func:`_sliced_slots_pass`). One
-    pass runs at a time: one due meanwhile is owed and the running pass makes it. Off
-    the serving loop, or on a loop refusing a task (closing), it runs inline. A sliced
-    pass is Runtime Fabric behaviour: with the fabric off every pass is inline, as on main.
-    """
-    loop = self._serving_loop
-    if (
-        not runtime_fabric_on()
-        or loop is None
-        or loop is not self._running_loop()
-        or getattr(self, "_slots_last_pass_secs", 0.0) < SLOT_PASS_SLICE_S
-        or len(self._slots) < _SLICED_PASS_MIN_ROWS
-    ):
+        run_slots_pass(self)
+    else:
         self._do_slots_broadcast()
-        return
-    if self._slots_pass_task is not None:
-        self._slots_pass_owed = True
-        return
-    sliced = _sliced_slots_pass(self)
-    try:
-        self._slots_pass_task = loop.create_task(sliced)
-    except RuntimeError:
-        sliced.close()
-        self._do_slots_broadcast()
-
-
-async def _sliced_slots_pass(self: DashboardState) -> None:
-    """Build the bare rows in slices, then send every frame in one step, as the inline pass does."""
-    try:
-        while True:
-            # A send pushes before it dispatches its turn: the turn's two task hops (the
-            # wrapper, then the turn) reach the gate before this round checks it.
-            for _ in range(_DISPATCH_HOPS):
-                await asyncio.sleep(0)
-            await person_frame_wait(step=False)  # a waiting person first; this round has its pushes
-            self._slots_pass_owed = self._slots_pass_superseded = False
-            self._slots_pass_patched, self._slots_pass_subagents = set(), {}
-            try:
-                if (
-                    self._slots_push_legacy_owed
-                    and not self._slots_push_all_owed
-                    and not self._has_legacy_slots_audience()
-                ):
-                    self._do_slots_broadcast()  # takes the flags, reaches nobody, builds nothing
-                else:
-                    rows, busy = await _sliced_rows(self)
-                    if self._slots_pass_superseded:  # an inline pass sent newer rows: build again
-                        self._slots_pass_owed = True
-                    else:
-                        self._do_slots_broadcast(bare=rows, bare_secs=busy)
-            except Exception:  # its push has returned: logged, as a trailing flush's is
-                logger.error("Sliced slots broadcast failed", exc_info=True)
-            if not self._slots_pass_owed:
-                return
-    finally:
-        self._slots_pass_task = None
-        self._slots_pass_patched = self._slots_pass_subagents = None
-
-
-async def _sliced_rows(self: DashboardState) -> tuple[list[dict], float]:
-    """``serialize_slots()``'s rows, built :data:`SLOT_PASS_SLICE_S` at a time; and the busy seconds.
-
-    Sent, the list is the slots registered then, in their order: a row is built again
-    when its slot was created, replaced, re-stated or its turn flipped meanwhile, every row when the
-    display redaction moved. Parents, stamps and work summaries follow the last slice.
-    """
-    out: list[dict] = []
-    saved: dict[str, str] = {}
-    busy, started = 0.0, _pass_clock()
-    flags = {"include_check_status": False, "dashboard_user": False}
-    first, before = dict(self._slots), getattr(_row_memo_context(self), "redaction", None)
-    for _ in _build_rows(self, list(first.values()), out, saved, **flags):
-        if _pass_clock() - started >= SLOT_PASS_SLICE_S:
-            busy += _pass_clock() - started
-            await person_frame_wait()  # and at most 2 s a round, while a person's turn has no frame
-            started = _pass_clock()
-    patched = self._slots_pass_patched or set()
-    whole = getattr(_row_memo_context(self), "redaction", None) != before
-    rows_of = {row["key"]: row for row in out}
-    # A turn that started or ended since its row was built re-states that row: an
-    # idle row sent after a turn started would finalize the live reply.
-    again = [
-        s
-        for key, s in self._slots.items()
-        if whole
-        or key in patched
-        or key not in rows_of
-        or first.get(key) is not s
-        or rows_of[key].get("running") != turn_in_flight(s)
-    ]
-    fresh: list[dict] = []
-    for _ in _build_rows(self, again, fresh, saved, **flags):
-        pass
-    for key, counts in (self._slots_pass_subagents or {}).items():
-        if key in rows_of:  # a sub-agent patch moved only these two fields
-            rows_of[key].update(counts)
-    rows_of.update((row["key"], row) for row in fresh)
-    out = [rows_of[key] for key in self._slots if key in rows_of]
-    rows = _finish_rows(self, out, saved, **flags)
-    return rows, busy + _pass_clock() - started
 
 
 def _take_slots_audience(self: DashboardState) -> bool:
@@ -609,20 +500,33 @@ def _do_slots_broadcast(
     loop = self._serving_loop
     if loop is not None and loop is not self._running_loop() and loop.is_running():
         try:
-            loop.call_soon_threadsafe(_run_slots_pass, self)
+            if runtime_fabric_on():
+                from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+                    run_slots_pass,
+                )
+
+                loop.call_soon_threadsafe(run_slots_pass, self)
+            else:
+                loop.call_soon_threadsafe(self._do_slots_broadcast)
             return
         except RuntimeError:
             pass  # closed between the check and the call: broadcast here
 
-    pass_started = _pass_clock()
+    fabric = runtime_fabric_on()
+    if fabric:
+        from kiro_crew.dashboard.state_parts import (  # noqa: PLC0415 -- on only
+            slots_push_fabric,
+        )
+
+        pass_started = _pass_clock()
     legacy_only = self._take_slots_audience()
     if legacy_only and not self._has_legacy_slots_audience():
         # Every consumer already applied the patch this broadcast was owed
         # for, so serializing the whole list would reach nobody.
         self._emit_member_slot_transitions()
         return
-    if bare is None and self._slots_pass_task is not None:
-        self._slots_pass_superseded = True  # the sliced pass in flight never sends older rows
+    if fabric:
+        slots_push_fabric.note_inline_pass(self, bare)
 
     yolo_active = self.is_yolo_active()  # expire first if needed
     # PUBLIC-repo chip status rides the general frame so any authenticated
@@ -809,14 +713,12 @@ def _do_slots_broadcast(
     lock = self._slots_broadcast_lock
     if lock is not None:
         with lock:
-            self._slots_last_pass_secs = _pass_clock() - pass_started + bare_secs
-            # Stretching the window by the pass's own time is Runtime Fabric
-            # behaviour; with the fabric off the window follows the bytes, as on main.
-            self._slots_broadcast_interval = (
-                _slots_broadcast_interval_for(frame_len, self._slots_last_pass_secs)
-                if runtime_fabric_on()
-                else _slots_broadcast_interval_for(frame_len)
-            )
+            if fabric:  # the window also follows the pass's own time
+                self._slots_broadcast_interval = slots_push_fabric.pass_interval(
+                    self, frame_len, pass_started, bare_secs
+                )
+            else:
+                self._slots_broadcast_interval = _slots_broadcast_interval_for(frame_len)
 
     self._emit_member_slot_transitions()
 
@@ -907,7 +809,12 @@ def push_slot_title(self: DashboardState, key: str, title: str, *, full: bool = 
     call once.
     """
     self._broadcast({"_type": "slot_title", "key": key, "title": title})
-    _note_restated(self, (key,))
+    if runtime_fabric_on():
+        from kiro_crew.dashboard.state_parts.slots_push_fabric import (  # noqa: PLC0415 -- on only
+            note_restated,
+        )
+
+        note_restated(self, (key,))
     if full:
         self.push_slots_update()
 

@@ -285,15 +285,22 @@ class TestLoopShare:
     ``_SLOTS_BROADCAST_LOOP_SHARE`` of the loop."""
 
     def test_a_slow_pass_stretches_the_window_past_the_byte_ceiling(self):
-        from kiro_crew.dashboard.state_parts.slots_frame import _SLOTS_BROADCAST_LOOP_SHARE
+        from kiro_crew.dashboard.state_parts.slots_push_fabric import (
+            _SLOTS_BROADCAST_LOOP_SHARE,
+            slots_broadcast_interval_for,
+        )
 
-        window = _slots_broadcast_interval_for(4_000_000, 0.8)
+        window = slots_broadcast_interval_for(4_000_000, 0.8)
         assert window == pytest.approx(0.8 / _SLOTS_BROADCAST_LOOP_SHARE)
         assert window > _SLOTS_BROADCAST_MAX_INTERVAL_S
 
     def test_a_quick_pass_keeps_todays_window(self):
-        assert _slots_broadcast_interval_for(40_000, 0.002) == _SLOTS_BROADCAST_INTERVAL_S
-        assert _slots_broadcast_interval_for(10**8, 0.01) == _SLOTS_BROADCAST_MAX_INTERVAL_S
+        from kiro_crew.dashboard.state_parts.slots_push_fabric import (
+            slots_broadcast_interval_for,
+        )
+
+        assert slots_broadcast_interval_for(40_000, 0.002) == _SLOTS_BROADCAST_INTERVAL_S
+        assert slots_broadcast_interval_for(10**8, 0.01) == _SLOTS_BROADCAST_MAX_INTERVAL_S
 
     def test_the_broadcast_feeds_its_own_pass_time(self, state, monkeypatch):
         from kiro_crew.dashboard.state_parts import slots_push
