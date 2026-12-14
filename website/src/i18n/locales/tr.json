@@ -11492,6 +11492,9 @@
         "expand_pinned_prompt": "Sabitlenmiş turu genişlet",
         "jump_to_this_turn": "Bu tura git"
       },
+      "unreadMark": {
+        "unread": "Okunmadı"
+      },
       "pins": {
         "assistant": "Asistan",
         "copied": "Kopyalandı",

@@ -8,6 +8,7 @@ import type { RootState } from '../index'
 import type { ChatMessage } from '../../types'
 import { emitSlotRead, newerTs, newestServerRowTs } from '../../lib/slotReadRelay'
 import { isStopEvent } from '../../lib/stopEvent'
+import { requestMessageJump } from '../../lib/pendingMessageJump'
 import { devLog, inspectorOn } from '../../dev/scrollInspector'
 import { armConfirmedCloseHold, markSlotRead, confirmOrphanUnread, removeSlotOptimistic } from '../dashboardSlice'
 import { slotLastTsOf } from '../slotLastTs'
@@ -272,7 +273,23 @@ export const switchSlot = createAsyncThunk<
     // Safe unconditionally: this fetch resets the pane's messages and cursor, so
     // any older page still in flight is superseded even when the key is unchanged.
     abortActiveOlderFetch()
-    dispatch(markSlotRead(key))
+    // A reply marked unread in this chat is where the reader meant to come
+    // back to: ask the chat page to land on it. Read before `markSlotRead`,
+    // which forgets the mark, because opening the chat is the read.
+    //
+    // Coming back means from another chat. Two switches are not that, and
+    // leave the mark where the reader put it: one to the chat that is already
+    // open (the chat page mounting again), and the first chat a page load
+    // opens (a reload putting its chat back). `pending` has already made *key*
+    // the active slot and counted the move, so both are read from what it
+    // recorded: the origin it saved, and one entry so far with no origin.
+    const atDispatch = getState() as RootState
+    const markedReply = atDispatch.dashboard?.unreadFrom?.[key]
+    const from = atDispatch.chat?.slotSwitchOrigin
+    const entries = (atDispatch.chat?.activeSlotMoves ?? 0) + (atDispatch.chat?.activeSlotAutoMoves ?? 0) + (atDispatch.chat?.activeSlotRequestMoves ?? 0)
+    const keepsMark = !!markedReply && (from ? from.key === key : entries <= 1)
+    if (markedReply && !keepsMark) requestMessageJump({ slotKey: key, ...markedReply })
+    if (!keepsMark) dispatch(markSlotRead(key))
     void dispatch(confirmOrphanUnread(key))
     // Opening a session is the canonical read gesture: relay it so every
     // other open dashboard window retires this slot's unread bubble too —

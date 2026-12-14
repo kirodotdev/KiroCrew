@@ -4,7 +4,8 @@ import { i18nT } from '../../i18n/t'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { Btn } from '../../components/ui'
 
-const MARK_CLS = 'inline-flex items-center gap-1 mt-1 text-[11px] leading-4 text-accent px-1 py-0.5 rounded'
+/** The look of a state mark under a message; the Unread mark shares it. */
+export const MARK_CLS ='inline-flex items-center gap-1 mt-1 text-[11px] leading-4 text-accent px-1 py-0.5 rounded'
 
 /**
  * The pinned state a message keeps on screen. The row's Pin / Unpin toggle sits

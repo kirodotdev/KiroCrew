@@ -10875,6 +10875,9 @@
         "events_count_one": "{{n}}টি ইভেন্ট",
         "events_count_other": "{{n}}টি ইভেন্ট"
       },
+      "unreadMark": {
+        "unread": "অপঠিত"
+      },
       "pins": {
         "pinned_messages": "পিন করা বার্তা",
         "loading": "লোড হচ্ছে…",

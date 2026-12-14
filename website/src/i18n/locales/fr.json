@@ -11119,6 +11119,9 @@
         "events_count_many": "{{n}} événements",
         "events_count_other": "{{n}} événements"
       },
+      "unreadMark": {
+        "unread": "Non lu"
+      },
       "pins": {
         "pinned_messages": "Messages épinglés",
         "loading": "Chargement…",
