@@ -523,7 +523,7 @@ async def _record_conductor_write(
                 payload["warning"] = warning
         conductor = result.get("conductor")
         if conductor is not None:
-            payload["conductor"] = conductor.to_dict()
+            payload["conductor"] = conductor.client_dict()
         if code_channel:
             # The reply is the conductor's next words in its code channel: the same
             # published fields a read returns, never the stored item whole.

@@ -183,17 +183,6 @@ def is_recovery_trace(summary: object) -> bool:
     return RECOVERY_TRACE_RE.match(summary) is not None or summary == RECOVERY_SIGN_IN_WAIT
 
 
-def is_death_report(summary: object) -> bool:
-    """Whether *summary* is the gateway's report of one worker death: the give-up ("Cause:
-    <why>. Automatic resume gave up ...", or an earlier build's, prefix first) or the
-    switch-off report. Each is filed once per death, so it never repeats the wait before it."""
-    text = summary if isinstance(summary, str) else ""
-    heads = (text, text.partition(". ")[2] if text.startswith("Cause: ") else "")
-    return text.startswith((RECOVERY_STOPPED_PREFIX, RECOVERY_PERSON_STOPPED)) or any(
-        s.startswith(RECOVERY_GAVE_UP_PREFIX) for s in heads
-    )
-
-
 #: Ids of items the ``work`` fold has forgotten, oldest first, so a late entry for one
 #: is dropped instead of parked. Past the cap the oldest CREATED id goes first (a late
 #: entry for it then parks and counts in ``omitted``); a baseline-born id goes last,

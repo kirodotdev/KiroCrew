@@ -394,6 +394,15 @@ class ConductorRecord:
             **({"worker_guidance": dict(self.worker_guidance)} if self.worker_guidance else {}),
         }
 
+    def client_dict(self) -> dict[str, Any]:
+        """:meth:`to_dict` as a client reads it: off, without the fabric's cap mark."""
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        out = self.to_dict()
+        if not runtime_fabric_on():
+            out.pop("concurrency_cap_set", None)
+        return out
+
     @classmethod
     def from_dict(cls, raw: Any) -> ConductorRecord:
         """Coerce stored JSON into a record. NEVER raises.

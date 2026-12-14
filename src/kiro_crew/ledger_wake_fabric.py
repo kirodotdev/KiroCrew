@@ -13,7 +13,11 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import ledger_wake
-from kiro_crew.work_vocab import is_death_report
+from kiro_crew.work_vocab import (
+    RECOVERY_GAVE_UP_PREFIX,
+    RECOVERY_PERSON_STOPPED,
+    RECOVERY_STOPPED_PREFIX,
+)
 
 #: The open-item cap the rate file is sized from with the fabric on (main's is 32).
 MAX_ITEMS_PER_CONDUCTOR = 256
@@ -88,9 +92,20 @@ def remember_written(path: Path, current: dict[str, Any]) -> None:
             _RATE_MEMO[str(path)] = (st.st_ino, st.st_mtime_ns, st.st_size, current)
 
 
+def is_death_report(summary: object) -> bool:
+    """Whether *summary* is the gateway's report of one worker death: the give-up ("Cause:
+    <why>. Automatic resume gave up ...", or an earlier build's, prefix first) or the
+    switch-off report. Each is filed once per death, so it never repeats the wait before it."""
+    text = summary if isinstance(summary, str) else ""
+    heads = (text, text.partition(". ")[2] if text.startswith("Cause: ") else "")
+    return text.startswith((RECOVERY_STOPPED_PREFIX, RECOVERY_PERSON_STOPPED)) or any(
+        s.startswith(RECOVERY_GAVE_UP_PREFIX) for s in heads
+    )
+
+
 def breaks_repeat(*texts: Any) -> bool:
     """Whether one of *texts* (a report's, then the one before it) is the gateway's
-    report of a worker death (``work_vocab.is_death_report``): it is filed once per
+    report of a worker death (:func:`is_death_report`): it is filed once per
     death, and what the worker says after it is news, so neither repeats."""
     return any(map(is_death_report, texts))
 

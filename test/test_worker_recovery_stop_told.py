@@ -19,6 +19,7 @@ from work_ledger_helpers import CONDUCTOR, WORKER, _new_item
 
 from kiro_crew import work_ledger as wl
 from kiro_crew.dashboard import worker_recovery as wr
+from kiro_crew.ledger_wake_fabric import is_death_report
 from kiro_crew.testing.wait import finished
 
 #: The runtime fabric's own behaviour (``conftest_limits_on``).
@@ -230,7 +231,7 @@ def test_a_stop_after_a_death_already_told_and_filed_is_told_again(
 
     item, rung, dispatched = asyncio.run(main())
     got = wl.read_work_item(CONDUCTOR, w.item)
-    assert wr.work_vocab.is_death_report(item.summary) and item.reason is None
+    assert is_death_report(item.summary) and item.reason is None
     assert w.rung == rung + ["chat_stopped_error"]
     assert w.dispatched == dispatched
     assert (got.status, got.reason) == ("blocked", "needs_human")
