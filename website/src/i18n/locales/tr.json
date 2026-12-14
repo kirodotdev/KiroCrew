@@ -8425,6 +8425,13 @@
       "steering_open": "Bu sohbetteki yönlendirmeyi gör",
       "title": "Yalnızca bu sohbet için çalışan yönergeleri"
     },
+    "uninstalledBuiltinSkillsList": {
+      "title": "Silinen yerleşik beceriler",
+      "load_failed": "Silinen yerleşik beceriler yüklenemedi.",
+      "restore": "Geri yükle",
+      "restoring": "Geri yükleniyor…",
+      "restore_failed": "Bu beceri geri yüklenemedi. Yeniden deneyin."
+    },
     "workspacePicker": {
       "back": "Geri",
       "create": "Oluştur",
@@ -16897,6 +16904,7 @@
         "pointer": "işaretçi",
         "proposed_change": "Önerilen değişiklik",
         "readonly_skill_error": "Bu beceri diskte yönetiliyor ve bu sayfadan değiştirilemez.",
+        "uninstall_not_recorded_error": "Beceriler klasörüne yazılabildiğinde beceriyi yeniden silin. Silme işlemi kaydedilmedi; beceri bir sonraki yeniden başlatmada geri gelir.",
         "refresh_skills": "Becerileri yenile",
         "refreshing_skills": "Beceriler yenileniyor…",
         "related_skills": "İlgili beceriler",
