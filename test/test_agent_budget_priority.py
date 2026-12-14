@@ -163,7 +163,10 @@ def test_a_persons_throttled_retry_skips_the_cooldown_agents_share(monkeypatch):
         RuntimeError("429"), 24.0, slot_key="dashboard:chat-1-1"
     )
     assert person <= agent_budget.PERSON_THROTTLE_DELAY_SECS
-    assert chat_recovery_fabric.shared_dependency_delay(RuntimeError("429"), 6.0, slot_key="worker") >= 59
+    assert (
+        chat_recovery_fabric.shared_dependency_delay(RuntimeError("429"), 6.0, slot_key="worker")
+        >= 59
+    )
     assert budget.throttle_held()
 
 
@@ -172,8 +175,7 @@ def test_a_persons_retry_arm_asks_the_budget_under_the_session_key(monkeypatch):
     person by the session key, and the agents' shared cooldown is 60 s out."""
     from types import SimpleNamespace
 
-    from kiro_crew.dashboard import chat_runner
-    from kiro_crew.dashboard import chat_recovery_fabric
+    from kiro_crew.dashboard import chat_recovery_fabric, chat_runner
     from kiro_crew.taskq import dependency
 
     signal = SimpleNamespace(
