@@ -30,6 +30,7 @@ from kiro_crew.agent_files import (
 )
 from kiro_crew.agent_materialization import auto_approve, managed_mcp, skill_resources
 from kiro_crew.context_assembly.output_contract import ASK_CORE, CONDUCTOR_ASK_TAIL
+from kiro_crew.edition_locks import runtime_fabric_on
 
 
 def _conductor_prompt(charter: str) -> str:
@@ -231,7 +232,6 @@ _SHIPPED_GRANT_HISTORY: dict[str, frozenset[str]] = {
         | {"@kirocrew-core/select_crew", "@kirocrew-core/reset_conversation"}
         | _HISTORY_DASHBOARD_VERBS
         | {"@kirocrew-dashboard/chat_folder_file_self", "@kirocrew-dashboard/worker_capabilities"}
-        | {"@kirocrew-dashboard/work_grant_mcp"}
         | _HISTORY_WORK_VERBS
         | {"@kirocrew-work/work_ledger_rebuild", "@kirocrew-work/work_ask_record"}
         | _HISTORY_CHECK_VERBS
@@ -242,7 +242,6 @@ _SHIPPED_GRANT_HISTORY: dict[str, frozenset[str]] = {
         | {"@kirocrew-core/select_crew", "@kirocrew-core/reset_conversation"}
         | _HISTORY_DASHBOARD_VERBS
         | {"@kirocrew-dashboard/chat_folder_file_self", "@kirocrew-dashboard/worker_capabilities"}
-        | {"@kirocrew-dashboard/work_grant_mcp"}
         | _HISTORY_WORK_VERBS
         | {"@kirocrew-work/work_ledger_rebuild", "@kirocrew-work/work_ask_record"}
         | _HISTORY_CHECK_VERBS
@@ -561,6 +560,10 @@ def _governed_grants(
     # retired grant is Crew's and goes, and only an entry no release ever shipped
     # is the user's.
     crews = _SHIPPED_GRANT_HISTORY[name]
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import SHIPPED_GRANTS  # noqa: PLC0415 -- on only
+
+        crews = crews | SHIPPED_GRANTS.get(name, frozenset())
     users_own = [ref for ref in on_disk if ref not in crews]
     # A wildcard among the user's entries is a pattern, not an approval of anything
     # the gate can name: ``may_skip_gate`` judges by exact name and would pass it,

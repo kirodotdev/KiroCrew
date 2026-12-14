@@ -56,7 +56,10 @@ def test_the_early_list_is_the_tables_list_byte_for_byte(
         from_table = [t for t in from_table if t["name"] != "crew_list"]
     if fabric:
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
-    from_table = mcp_dashboard_tool_list.with_fabric_schema(from_table, fabric)
+    if fabric:
+        from kiro_crew.fabric_fields_on import listed
+
+        from_table = listed(from_table, server=mcp_dashboard_tool_list.SERVER_NAME)
     from_table = with_guidance_schema(with_backend_schema(from_table, harness), guidance)
     early = mcp_dashboard_tool_list.SERVER.list_tools()
     assert json.dumps(early) == json.dumps(from_table)

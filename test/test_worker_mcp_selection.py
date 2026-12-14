@@ -651,11 +651,13 @@ def test_a_remote_crew_is_refused_the_list():
     assert out.startswith("Error: mcp_servers is taken only") and not creates
 
 
-def test_both_schemas_take_the_list():
-    from kiro_crew.mcp_dashboard import TABLE
+def test_both_schemas_take_the_list(runtime_fabric_on):
+    """With the fabric on, the list carries ``mcp_servers`` (main's static rows do not)."""
+    from kiro_crew import mcp_dashboard_tool_list
 
+    tools = {tool["name"]: tool for tool in mcp_dashboard_tool_list._list_tools()}
     for name in ("session_create", "work_dispatch"):
-        schema = next(tool for tool in TABLE if tool.name == name).schema
+        schema = tools[name]["inputSchema"]
         assert schema["properties"]["mcp_servers"]["type"] == "array"
         assert "mcp_servers" not in schema.get("required", [])
 
@@ -972,18 +974,14 @@ def test_kas_without_a_selection_projects_byte_for_byte(selections, kas_agents, 
 
 def test_the_texts_say_where_the_default_holds_and_what_a_worker_gets_elsewhere():
     """L5: the default narrows only on SELECTION_BACKENDS; every text says so."""
-    from kiro_crew import fabric_texts
+    from kiro_crew import fabric_texts_on
     from kiro_crew.context_assembly import worker_mcp
 
     names = (
         ", ".join(sorted(sel.SELECTION_BACKENDS)[:-1]) + f" or {sorted(sel.SELECTION_BACKENDS)[-1]}"
     )
-    dispatch = (
-        Path(sel.__file__).parent / "builtin_skills/goal-conductor/references/dispatch.md"
-    ).read_text(encoding="utf-8")
     texts = {
-        "prompt": fabric_texts.ON_INSERTS["bind_before_seed"][1],
-        "dispatch.md": dispatch,
+        "prompt": fabric_texts_on.ON_INSERTS["bind_before_seed"][1],
         "[WORKER MCP]": worker_mcp._PLAIN_RULES,
         "[WORKER MCP] for a Bot": worker_mcp._BOT_RULES,
     }
@@ -1367,7 +1365,7 @@ def test_the_session_tools_schema_says_what_an_omitted_list_gives():
     """``session_create`` / ``work_dispatch``'s ``mcp_servers`` text matches the code:
     the kept set is named, and an omitted list on the worker template is not every
     server (``takes_default``)."""
-    from kiro_crew.mcp_dashboard_session_tools import _MCP_SERVERS_PROPERTY
+    from kiro_crew.fabric_fields_on import _MCP_SERVERS_PROPERTY
 
     text = " ".join(_MCP_SERVERS_PROPERTY["description"].split())
 

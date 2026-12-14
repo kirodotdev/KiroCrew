@@ -380,19 +380,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
         "injection-failure alerts still ring. Spawns under a silent cron are "
         "always silent, with or without this flag."
     )
-    # The runtime fabric's ``mcp_servers`` and the sentences naming it: off, the three
-    # tools list as main's.
-    fabric = runtime_fabric_on()
-    # Shared by spawn_run and spawn_sub_agents, like the context switches above.
-    _mcp_servers_prop = {
-        "type": "array",
-        "items": {"type": "string", "maxLength": 128},
-        "maxItems": 64,
-        "description": (
-            "Name them on this first call. On the default agent a child gets only "
-            "kirocrew-core; a named agent keeps its own. Never more than this session has."
-        ),
-    }
     tools: list[dict[str, Any]] = [
         {
             "name": "spawn_run",
@@ -416,7 +403,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 " name means pick from the returned roster. awaiting_approval means the"
                 " run launched and waits on the parent's approval surface, not that it"
                 " failed: tell the user and end your turn."
-                + (" Name the MCP servers the tasks call in mcp_servers." if fabric else "")
             ),
             "inputSchema": {
                 "type": "object",
@@ -606,7 +592,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": _SILENT_DESC,
                     },
-                    "mcp_servers": _mcp_servers_prop,
                     **_context_group_props,
                 },
             },
@@ -627,12 +612,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "context-free). Context scope is inherited from the run being "
                 "continued, so the include_* flags are not accepted here. "
                 "A continue always means yield: report it and end your turn."
-                + (
-                    " It is also the way to add an MCP server a run reported missing: "
-                    "name it in mcp_servers and the run continues with it."
-                    if fabric
-                    else ""
-                )
             ),
             "inputSchema": {
                 "type": "object",
@@ -663,16 +642,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         ),
                     },
                     "model": {"type": "string", "description": "Model override"},
-                    "mcp_servers": {
-                        "type": "array",
-                        "items": {"type": "string", "maxLength": 128},
-                        "maxItems": 64,
-                        "description": (
-                            "MCP servers to add to this run, by name, when it reported "
-                            "one missing. Never more than this session has; they last "
-                            "for the conversation."
-                        ),
-                    },
                 },
                 "required": ["conversation", "task"],
             },
@@ -842,9 +811,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "waits, and its result arrives later as a completion event. "
                 "Use spawn_run instead unless the user explicitly asks to wait for results "
                 "before continuing — spawn_run keeps the chat responsive and shows a task "
-                "card while sub-agents work in the background."
-                + _cap_hint
-                + (" Name the MCP servers the sub-agents call in mcp_servers." if fabric else "")
+                "card while sub-agents work in the background." + _cap_hint
             ),
             "inputSchema": {
                 "type": "object",
@@ -885,7 +852,6 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         "type": "boolean",
                         "description": _SILENT_DESC,
                     },
-                    "mcp_servers": _mcp_servers_prop,
                     **_context_group_props,
                 },
                 "required": ["agents"],
@@ -917,7 +883,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "inputSchema": {"type": "object", "properties": {}},
         },
     ]
-    if not fabric:
-        for tool in tools:
-            tool["inputSchema"]["properties"].pop("mcp_servers", None)
+    if runtime_fabric_on():
+        from kiro_crew.fabric_fields_on import listed  # noqa: PLC0415 -- on only
+
+        return listed(tools)
     return tools

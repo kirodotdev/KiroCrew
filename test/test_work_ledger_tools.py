@@ -597,8 +597,8 @@ async def test_a_cap_past_its_ceiling_is_refused_400():
 
 @pytest.mark.parametrize("fabric", [False, True])
 def test_the_tool_schemas_spell_the_stores_cap_ceilings(fabric, monkeypatch):
-    """The validator is built at import with the fabric's ceiling and narrowed per call
-    to main's bound with the fabric off (``fabric_fields.narrowed``). The MCP schema is
+    """The validator is main's, bounded at main's 32, and widened per call to the
+    fabric's ceiling with the fabric on (``fabric_fields.narrowed``). The MCP schema is
     built per list, so it quotes the bound in force: main's off, the fabric's on."""
     from kiro_crew import mcp_work
 
@@ -606,10 +606,14 @@ def test_the_tool_schemas_spell_the_stores_cap_ceilings(fabric, monkeypatch):
         monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     ceiling = wl.FABRIC_MAX_GOAL_CONCURRENCY_CAP if fabric else wl.MAX_GOAL_CONCURRENCY_CAP
 
+    from kiro_crew.fabric_fields import narrowed
+
     record = validation.WORK_LEDGER_RECORD_SCHEMA
     assert all(f.name != "item_cap" for f in record.fields)
     concurrency = next(f for f in record.fields if f.name == "concurrency_cap")
-    assert (concurrency.min_val, concurrency.max_val) == (1, wl.FABRIC_MAX_GOAL_CONCURRENCY_CAP)
+    assert (concurrency.min_val, concurrency.max_val) == (1, wl.MAX_GOAL_CONCURRENCY_CAP)
+    in_force = next(f for f in narrowed(record).fields if f.name == "concurrency_cap")
+    assert in_force.max_val == ceiling
     tool = next(t for t in mcp_work._tool_definitions() if t["name"] == "work_ledger_record")
     props = tool["inputSchema"]["properties"]
     assert "item_cap" not in props and "item_cap" not in mcp_work._RECORD_FIELDS

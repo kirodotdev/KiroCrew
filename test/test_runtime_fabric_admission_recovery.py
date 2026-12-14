@@ -88,7 +88,17 @@ def test_off_every_message_build_reads_resources_fresh(monkeypatch):
 
     readings: list[object] = []
     monkeypatch.setattr(resource_status, "probe", lambda: readings.append(object()) or readings[-1])
-    assert turn._turn_probe() is not turn._turn_probe()
+    for _ in range(2):
+        turn.rail_parts(
+            project=None,
+            context_groups=None,
+            board_tags=None,
+            minimal_context=False,
+            folder_path=None,
+            session_key=None,
+            agent=None,
+            request_prefix_context=None,
+        )
     assert len(readings) == 2
 
 

@@ -371,7 +371,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         CHANNEL_ID_RE,
         CHANNEL_MAX_LEN,
         CRON_SESSION_RE,
-        FABRIC_MAX_BROADCAST_TARGETS,
         JIRA_ISSUE_KEY_RE,
         JIRA_PROJECT_KEY_RE,
         JIRA_SITE_ID_RE,
@@ -409,7 +408,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         clamp_query_offset,
         infer_use_case,
         is_registered_agent_name,
-        max_broadcast_targets,
         normalize_lesson_category,
         normalize_theme_consent_sha,
     )
@@ -488,7 +486,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SESSION_SUMMARY_SCHEMA,
         WAIT_SCHEMA,
         WORK_DISPATCH_SCHEMA,
-        WORK_GRANT_MCP_SCHEMA,
         WORKER_CAPABILITIES_SCHEMA,
         _validate_channel_routing,
         _validate_get_chat_session,

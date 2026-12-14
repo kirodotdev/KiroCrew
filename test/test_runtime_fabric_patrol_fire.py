@@ -13,10 +13,10 @@ from __future__ import annotations
 import pytest
 from test_dashboard_nudge_skill_trigger_text import _fire
 
-from kiro_crew import conductor_patrol, fabric_texts
+from kiro_crew import conductor_patrol, fabric_texts, fabric_texts_on
 from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
 
-ON_TEXT = fabric_texts.ON_TEXTS["patrol_message"]
+ON_TEXT = fabric_texts_on.ON_TEXTS["patrol_message"]
 OFF_TEXT = conductor_patrol.PATROL_MESSAGE
 
 

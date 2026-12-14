@@ -1070,7 +1070,7 @@ class TestConductorInstaller(conductor_agent_checks.PromptDoesNotCarryTheRetired
             " either (`agent.conductor_own_child_verbs`, on by default)"
         ) in text
         assert "aimed at any other session they prompt" in text
-        assert "`work_dispatch` prompts once per call" in text
+        assert "`work_dispatch` prompts once per item" in text
         assert (
             "`session_stop` (it discards the target's in-flight work), `execute_bash`"
             " and every other core tool prompt"

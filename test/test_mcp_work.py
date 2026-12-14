@@ -89,10 +89,34 @@ def test_the_brief_tool_says_what_not_bound_means():
     )
 
 
-def test_work_ledger_read_advertises_the_five_optional_filters(runtime_fabric_on):
+def test_work_ledger_read_advertises_the_five_optional_filters():
     """Every parameter narrows or shapes the read and none is required, so a
     conductor that passes nothing still gets its whole board — and the advertised
     schema, the validation schema and the forwarded fields name the same five."""
+    definition = next(t for t in mcp_work._list_tools() if t["name"] == "work_ledger_read")
+    props = definition["inputSchema"]["properties"]
+    assert set(props) == {"events", "item_id", "state", "since", "compact"}
+    assert "required" not in definition["inputSchema"]
+    assert {f.name for f in MCP_WORK_SCHEMAS["work_ledger_read"].fields} == set(props)
+    assert set(mcp_work._READ_FIELDS) == set(props)
+    assert all(not f.required for f in MCP_WORK_SCHEMAS["work_ledger_read"].fields)
+    # The advertised bounds are the validated bounds.
+    events = next(f for f in MCP_WORK_SCHEMAS["work_ledger_read"].fields if f.name == "events")
+    assert (props["events"]["minimum"], props["events"]["maximum"]) == (
+        events.min_val,
+        events.max_val,
+    )
+    state = next(f for f in MCP_WORK_SCHEMAS["work_ledger_read"].fields if f.name == "state")
+    assert set(props["state"]["enum"]) == state.allowed
+
+
+def test_work_ledger_read_advertises_its_paging_with_the_fabric_on(runtime_fabric_on):
+    """Every parameter narrows or shapes the read and none is required, so a
+    conductor that passes nothing still gets its whole board — and the advertised
+    schema, the validation schema and the forwarded fields name the same eight."""
+    from kiro_crew.fabric_fields import narrowed
+
+    schema = narrowed(MCP_WORK_SCHEMAS["work_ledger_read"])
     definition = next(t for t in mcp_work._list_tools() if t["name"] == "work_ledger_read")
     props = definition["inputSchema"]["properties"]
     assert set(props) == {
@@ -106,16 +130,15 @@ def test_work_ledger_read_advertises_the_five_optional_filters(runtime_fabric_on
         "after",
     }
     assert "required" not in definition["inputSchema"]
-    assert {f.name for f in MCP_WORK_SCHEMAS["work_ledger_read"].fields} == set(props)
-    assert set(mcp_work._READ_FIELDS) == set(props)
-    assert all(not f.required for f in MCP_WORK_SCHEMAS["work_ledger_read"].fields)
+    assert {f.name for f in schema.fields} == set(props)
+    assert all(not f.required for f in schema.fields)
     # The advertised bounds are the validated bounds.
-    events = next(f for f in MCP_WORK_SCHEMAS["work_ledger_read"].fields if f.name == "events")
+    events = next(f for f in schema.fields if f.name == "events")
     assert (props["events"]["minimum"], props["events"]["maximum"]) == (
         events.min_val,
         events.max_val,
     )
-    state = next(f for f in MCP_WORK_SCHEMAS["work_ledger_read"].fields if f.name == "state")
+    state = next(f for f in schema.fields if f.name == "state")
     assert set(props["state"]["enum"]) == state.allowed
 
 

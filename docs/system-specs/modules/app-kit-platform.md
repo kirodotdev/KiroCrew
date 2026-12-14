@@ -8736,7 +8736,9 @@ a remote session's whole-`@kirocrew-core` grant is expanded per tool from it
 (`acp/runtime_remote_workspace._without_local_only_grants`), where every row is
 reviewed remote-safe or local-only. A declared tool with no row there shows its
 humanized name in the chat and is not granted to a remote session by a whole-server
-grant; its descriptor still carries its own `title`.
+grant; its descriptor still carries its own `title`. The file is main's table; with
+the Runtime Fabric on, `declared_tool_title` also titles the fabric's own tools
+(`work_grant_mcp`) from `fabric_fields_on.TOOL_TITLES`, so the file never names them.
 
 **Level.** The seam is App Kit seam level 2 (`APP_SDK_LEVEL`); `namespace`,
 `timeoutSeconds` and `result` are level 4. A host below level 2 reads `agentTools` as

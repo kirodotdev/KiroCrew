@@ -19,8 +19,6 @@ New per-turn blocks belong here.
 from __future__ import annotations
 
 import logging
-import threading
-import time
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
@@ -36,50 +34,6 @@ if TYPE_CHECKING:
     from kiro_crew.hooks import HookResult
 
 logger = logging.getLogger("kiro_crew.context")
-
-#: Seconds one resource reading serves every message built on this host. The line it
-#: words only warns (tight or critical memory, a full task slice), so a threshold
-#: crossing shows one message late at most; each probe is ~117 file reads.
-_PROBE_REUSE_SECS = 2.0
-_probe_clock = time.monotonic
-_PROBE_HELD: list[tuple[float, object, Any]] = []
-_PROBE_LOCK = threading.Lock()
-
-
-def _turn_probe() -> Any:
-    """``resource_status.probe()`` for a message build, one reading kept for :data:`_PROBE_REUSE_SECS`.
-
-    Only this call site reuses it; every other caller of ``probe`` reads fresh. A
-    reading taken by another ``probe`` function (a test's) is not served. With the
-    runtime fabric off every build reads fresh, as on main.
-    """
-    from kiro_crew import resource_status
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    if not runtime_fabric_on():
-        return resource_status.probe()
-    probe, now = resource_status.probe, _probe_clock()
-    with _PROBE_LOCK:
-        if _PROBE_HELD:
-            at, held_probe, status = _PROBE_HELD[0]
-            if held_probe is probe and 0.0 <= now - at < _PROBE_REUSE_SECS:
-                return status
-    status = probe()
-    with _PROBE_LOCK:
-        _PROBE_HELD[:] = [(now, probe, status)]
-    return status
-
-
-def _budget_report() -> dict[str, Any] | None:
-    """The agent budget's report for the ``[RESOURCES]`` rail, or ``None`` if it cannot be built."""
-    try:
-        from kiro_crew.agent_budget import AGENT_BUDGET
-
-        return AGENT_BUDGET.report()
-    except Exception:
-        logger.debug("agent budget report unavailable", exc_info=True)
-        return None
-
 
 #: The opener of :data:`APPROVAL_MODE_NOTE` (``context_blocks`` books it as
 #: ``approval_mode``; ``markers`` scrubs a copy from every untrusted source).
@@ -765,7 +719,7 @@ def conductor_reread_part(
 
         if mode != DM_SLOT_MODE:
             return ""
-        cfg = ctx.live.snapshot() or ctx.KiroCrewConfig.load()
+        cfg = ctx.live.adopted()
         crewmate = crewmate_for_session(cfg, session_key)
         if not (
             ctx._member_dispatch_held(dispatch_mounted, cfg, crewmate)
@@ -971,9 +925,9 @@ def rail_parts(
     waiting line: it tells an agent not to add a wave, and a person's own ask is not
     a wave to hold back.
     """
-    from kiro_crew import budget_report
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew import turn_timing
+    from kiro_crew.edition_locks import runtime_fabric_on
 
     parts: list[str] = []
     # Project context — inject on every message so the LLM always knows
@@ -1050,16 +1004,21 @@ def rail_parts(
     # cannot). Skipped for minimal contexts. Best-effort — never let a probe
     # failure break message assembly.
     turn_timing.segment("rails.lines")
-    # The agent budget's one reading (``AgentBudget.report``: no host read, on any
-    # thread). While starts wait in it, every build but a person's own says so in one
-    # line, a minimal one too; otherwise it adds nothing.
-    _budget = _budget_report()
-    _queued_line = "" if producer_is_user_facing else budget_report.queued_line(_budget)
-    if _queued_line:
-        parts.append(_queued_line + "\n\n")
+    _fabric = None
+    if runtime_fabric_on():
+        from kiro_crew.context_turn_fabric import Rail  # noqa: PLC0415 -- on only
+
+        _fabric = Rail(producer_is_user_facing)
+        if _fabric.queued_line:
+            parts.append(_fabric.queued_line + "\n\n")
     if not minimal_context:
         try:
-            _rstatus = _turn_probe()
+            if _fabric is not None:
+                _rstatus = _fabric.probe()
+            else:
+                from kiro_crew.resource_status import probe as _probe_resources
+
+                _rstatus = _probe_resources()
             _wsmem = None
             if remote is not None and _rstatus.pressure_gb > 0:
                 from kiro_crew.session_environment import (
@@ -1076,8 +1035,8 @@ def rail_parts(
                     _wsmem = (_cached[0], _cached[1])
                 refresh_remote_memory_soon(session_key)
             _rline = _rstatus.context_line(remote=remote is not None, workspace_memory=_wsmem)
-            if _rline and not _queued_line and _rstatus.posture in ("tight", "critical"):
-                _rline += budget_report.posture_clause(_budget)
+            if _fabric is not None:
+                _rline = _fabric.with_posture(_rline, _rstatus.posture)
             if _rline:
                 parts.append(_rline + "\n\n")
                 logger.info(
