@@ -38,6 +38,7 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     repo_fixture,
     sandboxed_git_fixture,
 )
+from path_identity import lists_worktree
 from test_chat_agent_selection import _finished
 from test_crewmate_worker_approval import home  # noqa: F401
 from test_mate_worker_dispatch import _create, _fresh_create_budget, crewmate  # noqa: F401
@@ -437,11 +438,12 @@ def test_a_worktree_add_that_times_out_leaves_no_branch_and_no_folder(repo, tmp_
     dest = cw.path_for(ws, "atlas", repo)
     assert not os.path.exists(dest)
     assert _git(repo, "branch", "--list", "crew/atlas/tasklog") == ""
-    assert dest not in _git(repo, "worktree", "list", "--porcelain")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
     # The next turn builds it whole.
     monkeypatch.setattr(wt, "_run_git", real)
     again = cw.ensure("atlas", ws, repo)
     assert again.path == dest and os.path.isfile(os.path.join(dest, ".git"))
+    assert lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
 
 def test_a_failed_add_keeps_a_branch_it_did_not_cut(repo, tmp_path, monkeypatch):
@@ -1388,7 +1390,7 @@ async def test_removing_the_crewmate_removes_its_worktrees_and_keeps_dirty_ones(
         assert resp.status == 200
 
     assert not os.path.exists(clean.path)
-    assert clean.path not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), clean.path)
     assert os.path.exists(os.path.join(dirty.path, "README.md")), "uncommitted work was deleted"
     # Branches stay, and the shared checkout keeps the user's uncommitted file.
     assert _git(repo, "branch", "--list", "crew/atlas/tasklog")
