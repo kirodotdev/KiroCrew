@@ -2,7 +2,7 @@ module	function	digest	kind	lane	reason	main_at
 kiro_crew._durable_vouch	_off_form	45e0605790fb9da7	shaped	L5b-2	I2: state written off and read only on (strips mcp_selection/mcp_granted/mcp_bare, which an off record never holds)	
 kiro_crew.acp.chat_runtime_sharing	chat_runtime_cap	c73808db20879024	main	L1b		kiro_crew.acp.chat_runtime_sharing:chat_runtime_cap
 kiro_crew.acp.chat_runtime_sharing	chat_runtime_sharing_enabled	a44c44d8c337553b	main	L1b		kiro_crew.acp.chat_runtime_sharing:chat_runtime_sharing_enabled
-kiro_crew.acp.chat_runtime_sharing	chat_runtime_sharing_preview_on	58a080f518c3888b	shaped	L1b	P3: off it returns chat_runtime_sharing_enabled(cfg), whose off projection equals main's, and kas_route.py:338 calls it where main called chat_runtime_sharing_enabled(cfg). The caller's cfg differs (see the kas_route note)	
+kiro_crew.acp.chat_runtime_sharing	chat_runtime_sharing_preview_on	58a080f518c3888b	shaped	L1b	P3: off it returns chat_runtime_sharing_enabled(cfg), whose off projection equals main's, and kas_route.py:338 calls it where main called chat_runtime_sharing_enabled(cfg); the caller's live.adopted() is KiroCrewConfig.load() off (config/live.py:1519-1523)	
 kiro_crew.acp.chat_runtime_sharing	engine_shares_chats	111403e89db46d53	main	L1b		kiro_crew.acp.chat_runtime_sharing:engine_shares_chats
 kiro_crew.acp.chat_runtime_sharing	kas_chat_sharing_ready	47deab7ec9381512	main	L1b		kiro_crew.acp.chat_runtime_sharing:kas_chat_sharing_ready
 kiro_crew.acp.chat_runtime_sharing	last_kas_ready	55bb96a833e949a0	shaped	L1b	no off reference	
@@ -111,6 +111,7 @@ kiro_crew.context_assembly.budget	_prompt_build_embedding_deadline	b5a0b72a26a0c
 kiro_crew.context_assembly.turn	rail_parts	e748018f6e5168a9	shaped	L2	I1: a call into a function that returns at its first line off (turn_timing.segment returns unless ENABLED and the switch is on (turn_timing.py:336-340); `_fabric = None` keeps main's probe and line)	kiro_crew.context_assembly.turn:rail_parts
 kiro_crew.context_assembly.worker_mcp	turn_block	ff2eef9507a12f84	shaped	L5b-2	P1: the new project= keyword is passed off (context_assembly/turn_message.py:1160), but the off body never reads it; past the signature the off projection equals main's function line for line	kiro_crew.context_assembly.worker_mcp:turn_block
 kiro_crew.crew_log.projection_budget	slot_fold_cell_bytes	336d63786c169c87	main	L7a		kiro_crew.crew_log.projection_budget:slot_fold_cell_bytes
+kiro_crew.crew_log.projection_work	_item_limit	660fcd8ca55decec	shaped	L8a	P3: a helper whose off branch returns main's literal (off `return WORK_ITEM_LIMIT`, 256 = work_vocab.WORK_STORED_ITEM_LIMIT, main's constant at its three call sites projection_work.py:378, 408, 440; main :365, 395, 427)	
 kiro_crew.crew_log.session_tree	SessionTree._records_with_fault	4a330e07008e415a	shaped	L8b	I2: state written off and read only on (self.spare_evicted stays False off (`... or bool(hit_cap and runtime_fabric_on())`); _hit_cap renamed hit_cap)	kiro_crew.crew_log.session_tree:SessionTree._records_with_fault
 kiro_crew.crew_log.session_tree_projection	SessionTreeProjection._evict_spawned_to_cap_locked	bab8b8e00c23e2e5	main	L8b		kiro_crew.crew_log.session_tree_projection:SessionTreeProjection._evict_spawned_to_cap_locked
 kiro_crew.crew_log.session_tree_projection_seed	_fabric_on	e0f36381523e1b35	shaped	L8b	P3: a helper whose off branch returns main's literal (a new helper that returns the literal `False` off)	
@@ -118,7 +119,7 @@ kiro_crew.crew_log.store_retention	find_spawned_entries	4d24f38aef86e416	shaped	
 kiro_crew.crew_log.store_units	session_units_by_slot	15c4c689c54305d7	main	L7a		kiro_crew.crew_log.store_units:session_units_by_slot
 kiro_crew.cron_service.service.run_kill	_reset_and_kill_once	ccefae4cbf606858	main	L7b		kiro_crew.cron_service.service.run_kill:_reset_and_kill_once
 kiro_crew.dashboard.chat_api.chat_send	_api_chat_send	7ee8f7361f342237	shaped	L9	I2: state written off and read only on: the crew_log_fresh mark is read only behind `fresh_on = runtime_fabric_on()` in chat_turn/crew_log_attribution.py:99-109 on rf/rw-l9 47c43b9419c; restamp_live_creator returns at its first line off	kiro_crew.dashboard.chat_api.chat_send:_api_chat_send
-kiro_crew.dashboard.chat_api.resume	_resume_slot_from_history_noted	2365084a6b00efe3	main	L9		kiro_crew.dashboard.chat_api.resume:_resume_slot_from_history_noted
+kiro_crew.dashboard.chat_api.resume	_resume_slot_from_history_noted	77f62dd1f94f008f	main	L9		kiro_crew.dashboard.chat_api.resume:_resume_slot_from_history_noted
 kiro_crew.dashboard.chat_api.resume	api_chat_slot_resume	af124e7c858c3a1f	main	L9		kiro_crew.dashboard.chat_api.resume:api_chat_slot_resume
 kiro_crew.dashboard.chat_api.slot_lifecycle	_close_slot	d84c1d60643bca45	main	L9		kiro_crew.dashboard.chat_api.slot_lifecycle:_close_slot
 kiro_crew.dashboard.chat_api.turn_stop	stop_slot_turn	002c6871d12496be	main	L9		kiro_crew.dashboard.chat_api.turn_stop:stop_slot_turn
@@ -166,7 +167,7 @@ kiro_crew.dashboard.listen_backlog	dashboard_listen_backlog	a437aec79817af18	sha
 kiro_crew.dashboard.loop_watchdog	LoopStallWatchdog._defer_exit_while_paging	bd60b6fdd825e79a	main	L7b		kiro_crew.dashboard.loop_watchdog:LoopStallWatchdog._defer_exit_while_paging
 kiro_crew.dashboard.loop_watchdog	LoopStallWatchdog._rearm_alarm	31c9fb5176fa1ea0	main	L7b		kiro_crew.dashboard.loop_watchdog:LoopStallWatchdog._rearm_alarm
 kiro_crew.dashboard.loop_watchdog	LoopStallWatchdog.check	e760ef38dd4face9	main	L7b		kiro_crew.dashboard.loop_watchdog:LoopStallWatchdog.check
-kiro_crew.dashboard.messaging_api.spawn	api_spawn	637030dfddd4b267	shaped	L4	P1: a local fixed to a literal off, read only in an on branch or passed through (mcp_receipt is {} off with no off reader (filled and read only under `if fabric:`))	kiro_crew.dashboard.messaging_api.spawn:api_spawn
+kiro_crew.dashboard.messaging_api.spawn	api_spawn	9e3392b8f910822e	shaped	L4	P1: a local fixed to a literal off, read only in an on branch or passed through (mcp_receipt is {} off with no off reader (filled and read only under `if fabric:`))	kiro_crew.dashboard.messaging_api.spawn:api_spawn
 kiro_crew.dashboard.messaging_api.spawn	api_spawn_continue	75cdc683837af2d8	shaped	L4	P1: a local fixed to a literal off, read only in an on branch or passed through (mcp_done None and mcp_keys {} off; `**mcp_keys` adds nothing to main's reply; the undo calls sit under `if fabric:`)	kiro_crew.dashboard.messaging_api.spawn:api_spawn_continue
 kiro_crew.dashboard.ready_worker	_prestarts_on	9c9ecc90efdefa79	main	L8a		kiro_crew.dashboard.ready_worker:_prestarts_on
 kiro_crew.dashboard.ready_worker	take	84c466e68e21aca7	main	L8a		kiro_crew.dashboard.ready_worker:take
@@ -360,7 +361,7 @@ kiro_crew.messaging.dispatch_admission	end_person_window	6918622bced6ea54	shaped
 kiro_crew.messaging.dispatch_admission	person_window	78584d79853dc363	shaped	L8a	P3: a helper whose off branch returns main's literal (`if not (person and runtime_fabric_on()): return contextlib.nullcontext()`: off it returns nullcontext() (the fold keeps `person and False` because person is evaluated))	
 kiro_crew.messaging.dispatch_recovery	conv_gen_at_claim	ba64c5d8d25cacbd	shaped	L8b	main's lines moved out of kiro_crew.slack.transport_dispatch	
 kiro_crew.messaging.dispatch_recovery	turn_still_due	e6b99c24820d2104	shaped	L8b	main's lines moved out of kiro_crew.slack.transport_dispatch	
-kiro_crew.messaging.driver	TurnDriver._drive	50c6a512048c1e4f	shaped	L8b	equals main once single-use locals are inlined	kiro_crew.messaging.driver:TurnDriver._drive
+kiro_crew.messaging.driver	TurnDriver._drive	a85ab9407b5a2161	shaped	L8b	equals main once single-use locals are inlined	kiro_crew.messaging.driver:TurnDriver._drive
 kiro_crew.messaging.link	telemetry_channel_of	813043967d923001	main	L7a		kiro_crew.messaging.link:telemetry_channel_of
 kiro_crew.metrics.chat_runtime_share	tenants_bucket	384ca82c0071e6cc	shaped	L1	P3: a helper whose off branch returns main's literal (off it walks _MAIN_TENANT_RANGES, which is main's _TENANT_RANGES value ((7,'4-7'),(10,'8-10')))	kiro_crew.metrics.chat_runtime_share:tenants_bucket
 kiro_crew.permission_floor	refusal_for	1005c6cac11362e0	shaped	L1	equals main once single-use locals are inlined	kiro_crew.permission_floor:refusal_for
@@ -445,7 +446,7 @@ kiro_crew.subprocess_pool.executor	_Child.request	bf3d91a3eac86b1a	shaped	L5a	eq
 kiro_crew.subprocess_pool.executor	_read_exactly	d4b24b530fd6f272	main	L5a		kiro_crew.subprocess_pool.executor:_read_exactly
 kiro_crew.taskrunner_parts.run_inputs	_clamp_parallel_steps	8c9dd795dfd63485	main	L4		kiro_crew.taskrunner_parts.run_inputs:_clamp_parallel_steps
 kiro_crew.taskrunner_parts.run_lifecycle	start_background	792f9a02496de9ef	shaped	L4	P2: a new keyword with a default, which no off caller passes (mcp_servers: passed only through api_taskrunner_start's `optional` dict, under `if fabric:` (taskrunner.py:596-597); caller check (Guard 2's _guarded over every call that passes the new keyword at the tip))	kiro_crew.taskrunner_parts.run_lifecycle:start_background
-kiro_crew.telegram.dispatch.turn_engine	_run_turn	7e83e19b94bd1719	shaped	L8b	P2: TurnDriver gains still_due=turn_still_due(...), None off and read only on (driver.py:1121); _conv_gen is None off; no other keyword of the two calls changes	kiro_crew.telegram.dispatch.turn_engine:_run_turn
+kiro_crew.telegram.dispatch.turn_engine	_run_turn	76f667a7c34c630b	shaped	L8b	P2: TurnDriver gains still_due=turn_still_due(...), None off and read only on (driver.py:1121); _conv_gen is None off; no other keyword of the two calls changes	kiro_crew.telegram.dispatch.turn_engine:_run_turn
 kiro_crew.turn_timing	begin	e3be33596d49c011	main	L9		kiro_crew.turn_timing:begin
 kiro_crew.turn_timing	emit	cc0c4ba1bae295b1	main	L9		kiro_crew.turn_timing:emit
 kiro_crew.turn_timing	gate_acquired	65af1734d8e43874	main	L9		kiro_crew.turn_timing:gate_acquired
