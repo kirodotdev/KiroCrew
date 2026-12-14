@@ -202,6 +202,22 @@ def flush_all_for_shutdown() -> bool:
     return ok
 
 
+def merge_ledger_file(path: Path, source: Path) -> bool | None:
+    """Fold the ledger file *source* into *path* for a merge restore, through its locked flush.
+
+    Per skill the later last use and the larger count win, so a bundle of this same home counts
+    nothing twice. None when *source* holds no use; False when the flush failed.
+    """
+    theirs = SkillUsageLedger(source)
+    if not (theirs._hits or theirs._last_used):
+        return None
+    ledger = SkillUsageLedger(path)
+    with ledger._lock:
+        ledger._adopt_locked((theirs._hits, theirs._last_seen, theirs._last_used))
+        ledger._dirty = True
+    return ledger.flush()
+
+
 async def flush_all_before_exec() -> None:
     """``flush_all_for_shutdown`` off-loop, bounded by ``SHUTDOWN_FLUSH_SECS``.
 
