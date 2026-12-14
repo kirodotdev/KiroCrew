@@ -34,7 +34,9 @@
       "token_exchange_unreachable": "Ağ geçidine ulaşılamadığı için oturum açma URL'si denetlenmedi. Ağ geçidinin çalıştığından emin olun, ardından yeniden Enter tuşuna basın.",
       "token_not_accepted": "Bu oturum açma URL'si kabul edilmedi. kirocrew token komutunu yeniden çalıştırın ve yeni oturum açma URL'sini aşağıya yapıştırın.",
       "too_many_open_sessions_http_429_close_old": "Çok fazla oturum açık. Birkaç eski oturumu kapatın (Geçmiş bölümünde kalırlar ve istediğiniz zaman yeniden açılabilirler), ardından yeniden deneyin.",
-      "unexpected_server_response": "Beklenmeyen sunucu yanıtı"
+      "unexpected_server_response": "Beklenmeyen sunucu yanıtı",
+      "relay_rate_limited_http_429": "Lütfen biraz bekleyin: Kiro aktarıcısı bu ekibe gelen istekleri sınırlıyor (HTTP 429). Pano, aktarıcı izin verdiğinde yeniden dener.",
+      "rate_limited_http_429": "Lütfen biraz bekleyin: ekibinizin önündeki bir sunucu istekleri sınırlıyor (HTTP 429). Pano kısa süre içinde yeniden dener."
     }
   },
   "app": {
@@ -4277,6 +4279,7 @@
     "errorNotice": {
       "dismiss": "Kapat",
       "open_config_note": "Notu Bildirimler'de aç",
+      "waiting_for_crew": "Ekibinizin yanıt vermesi bekleniyor.",
       "review_pending_change": "Değişikliği incele"
     },
     "excalidrawBlock": {
@@ -7603,6 +7606,18 @@
       "always_exact": "Şimdi çalıştır, sonra bu komutun tam haline her zaman izin ver",
       "always_root": "Şimdi çalıştır, sonra bu komuta her bağımsız değişkenle her zaman izin ver",
       "always_rule": "Şimdi çalıştır, sonra tüm bu komutlara her zaman izin ver"
+    },
+    "connectionBanner": {
+      "title": "Şu anda ekibinize ulaşılamıyor",
+      "cause_relay_rate_limited": "Kiro aktarıcısı bu ekibe gelen istekleri sınırlıyor.",
+      "cause_edge_rate_limited": "Tünel ucu bu ekibe gelen istekleri sınırlıyor.",
+      "cause_rate_limited": "Ekibinizin önündeki bir sunucu istekleri sınırlıyor (HTTP 429).",
+      "cause_relay_offline": "Ekibinizin bilgisayarı Kiro aktarıcısına bağlı değil.",
+      "cause_proxy_unavailable": "Ekibinizin önündeki bir sunucu HTTP {{status}} yanıtı verdi.",
+      "cause_network": "Ekibinize giden ağ bağlantısı koptu.",
+      "retry_in": "{{wait}} içinde yeniden denenecek.",
+      "retrying_now": "Şimdi yeniden deneniyor.",
+      "retry": "Şimdi yeniden dene"
     },
     "startupModules": {
       "dismiss": "{{name}} için başlangıç bildirimini yeniden yüklemeye kadar kapat",
