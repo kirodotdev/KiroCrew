@@ -110,6 +110,7 @@ from kiro_crew.agent_sdk.tool_search import (  # noqa: F401
 from kiro_crew.atomic_write import atomic_write  # noqa: F401
 from kiro_crew.config.paths import kiro_sessions_dir  # noqa: F401
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS  # noqa: F401
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.effort import (  # noqa: F401
     EFFORT_LEVELS,
     effort_settings_key,
@@ -853,6 +854,11 @@ class AcpProvider(LLMProvider):
         if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
             from kiro_crew.acp.kas_subagent_sharing import runtime_hosts_subagents
 
+            if not runtime_fabric_on():
+                return runtime_hosts_subagents(
+                    getattr(self._client, "_runtime", None),
+                    chat_shared=getattr(self._client, "_shared_runtime", False) is True,
+                )
             # Deliberate difference from main: a process that serves several chats
             # (``chat_runtime_sharing``) hosts its chats' sub-agents too. Main
             # refuses it (``chat_shared``) because there a chat's process is
@@ -875,6 +881,11 @@ class AcpProvider(LLMProvider):
         if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
             from kiro_crew.acp.kas_subagent_sharing import subagent_host_refusal
 
+            if not runtime_fabric_on():
+                return subagent_host_refusal(
+                    getattr(self._client, "_runtime", None),
+                    chat_shared=getattr(self._client, "_shared_runtime", False) is True,
+                )
             # The same deliberate difference as ``is_session_sharing_eligible``: a
             # process that serves several chats hosts their sub-agents, so the reason
             # is asked without ``chat_shared`` and says "" exactly when that says True.
