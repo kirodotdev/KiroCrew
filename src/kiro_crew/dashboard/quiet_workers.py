@@ -4,9 +4,8 @@ A conductor's ``work_dispatch`` opens a chat, binds it to a work item and seeds 
 nobody may ever look at it. For such a chat the gateway does not spend the model on
 anyone's behalf: no session summary until a person opens it, and no memory
 consolidation (``HistoryConsolidator.quiet_worker``; the item's report is the
-record, and ``memory.consolidate_dispatched_workers`` turns it back on). Its title
-is the one the dispatch gave (``session_create`` locks it), so the auto-titler never
-runs for it either.
+record). Its title is the one the dispatch gave (``session_create`` locks it), so
+the auto-titler never runs for it either.
 
 "Bound" is the worker's binding file (``work_ledger.read_binding``), the record the
 ledger itself trusts. "Opened" is a person's dashboard focusing the chat (an owner
