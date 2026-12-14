@@ -242,7 +242,7 @@ async def _answer_kas_hooks_request(self: AcpSessionHandle, msg: JsonRpcMessage)
     if msg.method == kas_wire.METHOD_HOOKS_LIST and runtime_fabric_on():
         # Always empty: the turn loop fires Crew's hooks itself, so a listed one
         # would run twice. The answer is the return gate's hold point.
-        result = {"hooks": []}
+        result: dict[str, Any] = {"hooks": []}
         if params.get("trigger") == kas_wire.ACP_TRIGGER_POST_TOOL_USE:
             from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
 

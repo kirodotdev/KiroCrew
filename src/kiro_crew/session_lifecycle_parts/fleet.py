@@ -395,7 +395,7 @@ async def close_all(self: SessionLifecycleService, drain_timeout: float | None =
         from kiro_crew.runtime_ownership import table  # noqa: PLC0415
 
         try:
-            await runtime_spare.kill_spares(table())
+            await runtime_spare.kill_spares(table())  # type: ignore[arg-type]  # on: the fabric's table
         except Exception:
             logger.debug("close_all: warm spare kill failed", exc_info=True)
     for bg_runtime in bg_doomed:
