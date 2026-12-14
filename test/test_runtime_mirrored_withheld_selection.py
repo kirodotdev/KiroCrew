@@ -21,6 +21,9 @@ from kiro_crew.acp import runtime_session_setup as setup_owner
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX
 
+#: The selection filter these tests pin is the runtime fabric's: on only.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 _SPEC = {"name": "kirocrew-worker", "tools": ["*"], "mcpServers": {"foo": {"command": "/bin/foo"}}}
 #: What the mirror decided not to hand the session, the array's own control plane included.
 _PROJECTED = (
@@ -52,7 +55,7 @@ def _withheld(tmp_path, monkeypatch, backend: str, scope) -> dict[str, str]:
     monkeypatch.setattr(setup, "injection_server_names", lambda *a, **k: frozenset())
     monkeypatch.setattr(setup, "pooled_session_servers", lambda *a, **k: [])
     monkeypatch.setattr(setup, "_ref_spec_snapshot", lambda *a, **k: None)
-    monkeypatch.setattr(setup_owner, "guard_scope", lambda _key: scope)
+    monkeypatch.setattr("kiro_crew.worker_mcp_selection.guard_scope", lambda _key: scope)
     monkeypatch.setattr(setup_owner, "with_ipc_pickups", lambda servers, **k: servers)
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     runtime = AcpRuntime(work_dir=str(tmp_path), acp_backend=backend)
