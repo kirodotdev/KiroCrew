@@ -162,3 +162,33 @@ def test_off_a_launch_leaves_no_record_on_the_host(tmp_path: Path) -> None:
     # B=41b3bb88f3c value: main's host has no such attribute; agent.env still applied
     assert getattr(host, child_spawn_record.HOST_ATTR, None) is None
     assert seen["env"]["FROM_AGENT_ENV"] == "1"
+
+
+@pytest.mark.parametrize("scoped", [True, False])
+def test_off_and_on_wrap_the_engine_with_the_same_arguments(tmp_path: Path, scoped: bool) -> None:
+    """The fabric's wrap dict (``launch_fabric.wrap_child``) and main's literal call
+    in ``launch`` are two lists: a keyword added to or dropped from one alone is red."""
+
+    def wrap(on: bool) -> dict[str, Any]:
+        seen: dict[str, Any] = {}
+        request = launch.LaunchRequest(
+            argv=["/opt/bin/engine", "acp"],
+            backend="kas",
+            sandbox_mode="standard",
+            extra_env={},
+            scratch_label="probe",
+            env_before_scrub=_passthrough_env,
+            extra_hidden_dirs=("/h/one",),
+            extra_expose_files=("/h/one/keep",),
+        )
+        with (
+            patch("kiro_crew.edition_locks.runtime_fabric_on", return_value=on),
+            patch("kiro_crew.aws_vend.wiring.apply", lambda h, env: None),
+            pytest.raises(_Stop),
+        ):
+            asyncio.run(launch.launch(_Host(tmp_path), request, _tools(seen, scoped=scoped)))
+        return {
+            k: type(v) if callable(v) or isinstance(v, list) else v for k, v in seen["wrap"].items()
+        }
+
+    assert wrap(False) == wrap(True)
