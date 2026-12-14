@@ -395,57 +395,123 @@ class TestASpawnedChildFollowsItsRootChatsYolo:
         assert spawned_child_follows_chat_mode(state, "subagent:a3") is False
         assert spawned_child_follows_chat_mode(state, "cron:job-1") is False
 
-    def test_a_child_spawned_on_a_turn_reading_a_channel_runs_end_does_not_follow(self):
-        # The owner's turn into which the end of a run channel content started
-        # folded: its child gets no YOLO pass (``spawned_child_deny_pass``).
-        slot = SimpleNamespace(
-            _app="",
-            unattended=False,
-            _origin="user",
-            linked_session_key="",
-            _slack_linked=False,
-            channel_origin=False,
-            _channel_runtime_origin=False,
-            _turn_owner_sent=True,
-            _turn_channel_origin=False,
-            _turn_channel_narrowed=False,
-            _turn_foreign_steered=False,
-            _turn_mode_opener=False,
-            _turn_run_from_channel=True,
-            running=True,
-        )
-        state = SimpleNamespace(get_slot=lambda _name: slot)
-        assert spawned_child_follows_chat_mode(state, "dashboard:chat-1") is False
 
-    def test_a_child_spawned_before_a_channel_runs_end_folded_in_stops_following(self, monkeypatch):
-        from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+class TestAChannelRunsEndReachingTheChat:
+    """The end of a run channel content started reaches the owner's chat: the chat
+    counts as one other work reached (``_others_wrote``), so a sub-agent of it gets
+    no YOLO pass of a deny rule, whichever order the end and the spawn come in."""
+
+    @staticmethod
+    def _owner_chat(monkeypatch, *, turn_running: bool):
+        """The owner's chat under a live YOLO, and a router that reads every
+        run's end as one channel content started; ``(state, slot)``."""
         from kiro_crew.kas_workflows import router as router_mod
 
-        # Given: the owner's running turn spawned a run that follows the chat's mode,
-        # and a cron's run follows its own root
-        slot = SimpleNamespace(running=True, turn_running=True)
-        child = SimpleNamespace(
-            root_session_key="",
-            parent_session_key="dashboard:chat-1",
-            _deny_follows_chat_mode=True,
-        )
-        cron_run = SimpleNamespace(
-            root_session_key="cron:job-1",
-            parent_session_key="subagent:c1",
-            _deny_follows_chat_mode=True,
-        )
+        slot = _make_slot()
+        if turn_running:
+            slot.task = SimpleNamespace(done=lambda: False)
         state = SimpleNamespace(
             get_slot=lambda _name: slot,
-            subagents=SimpleNamespace(_agents={"a1": child, "a2": cron_run}),
+            is_yolo_active=lambda: True,
+            yolo_reaches=lambda _slot, **_kw: True,
+            subagents=SimpleNamespace(_agents={}),
         )
-        router = SimpleNamespace(observe_from_channel=lambda _message: True)
+        monkeypatch.setattr("kiro_crew.slack.handler.get_dashboard_state", lambda: state)
+        monkeypatch.setattr("kiro_crew.shared_crew.preview.preview_enabled", lambda: False)
+        _no_pins(monkeypatch)
+        monkeypatch.setattr("kiro_crew.dashboard.deny_override._overlay_patterns", lambda: set())
+        router = SimpleNamespace(
+            observe_from_channel=lambda _message: True,
+            note_chat_session=lambda *_args, **_kw: None,
+            schedule_reattach=lambda *_args: None,
+        )
         monkeypatch.setattr(router_mod, "_ROUTER", router)
+        monkeypatch.setattr(router_mod, "get_router", lambda: router)
+        monkeypatch.setattr(router_mod, "observe_from_turn", lambda *_args, **_kw: None)
+        return state, slot
+
+    @staticmethod
+    def _run(state, key: str, follows: bool) -> SimpleNamespace:
+        """A sub-agent run of chat-1 registered in *state* under *key*."""
+        run = SimpleNamespace(
+            id=key,
+            root_session_key="",
+            parent_session_key="dashboard:chat-1",
+            _deny_follows_chat_mode=follows,
+        )
+        state.subagents._agents[key] = run
+        return run
+
+    @staticmethod
+    async def _pass(run) -> frozenset[str]:
+        """What the YOLO pass waives for *run*'s ``chmod 777`` deny-rule refusal."""
+        from kiro_crew.dashboard.deny_override import spawned_child_deny_pass
+        from kiro_crew.tool_permission import Refusal
+
+        class _Client:
+            async def approve_tool(self, request_id, deny_waivers=frozenset()):
+                return True
+
+        refusal = Refusal.host(
+            "hook_deny", f"{DENY_REASON_PREFIX}{_CHMOD_777}", "policy", {"rule_id": "deny-rules"}
+        )
+        ask = SimpleNamespace(wire=SimpleNamespace(client=_Client()), event=_shell_event())
+        return await spawned_child_deny_pass("dashboard:chat-1", run, ask, refusal)
+
+    @pytest.mark.asyncio
+    async def test_an_end_folding_in_after_a_spawn_ends_the_childs_pass(self, monkeypatch):
+        from kiro_crew.dashboard.deny_override import spawned_child_yolo_waivers
+        from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+        # Given: the owner's running turn spawned a sub-agent that gets the YOLO pass
+        state, slot = self._owner_chat(monkeypatch, turn_running=True)
+        run = self._run(state, "a1", spawned_child_follows_chat_mode(state, "dashboard:chat-1"))
+        assert await self._pass(run) == {_CHMOD_777}
         # When: the end of a run channel content started folds into that turn
         assert observe_turn_starter(state)("chat-1", "run ended") is False
-        # Then: the chat's run no longer follows its mode, so it gets no YOLO pass
+        # Then: the chat's own record refuses the pass, whatever the run's flag says
+        reason = f"{DENY_REASON_PREFIX}{_CHMOD_777}"
+        assert spawned_child_yolo_waivers("dashboard:chat-1", "deny-rules", reason) == set()
+        assert await self._pass(run) == set()
+        assert slot._others_wrote is True
+
+    @pytest.mark.asyncio
+    async def test_a_spawn_in_flight_when_the_end_folds_in_gets_no_pass(self, monkeypatch):
+        from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+
+        # Given: a spawn request arrived on the owner's turn and read that it follows
+        state, _slot = self._owner_chat(monkeypatch, turn_running=True)
+        arrived_follows = spawned_child_follows_chat_mode(state, "dashboard:chat-1")
+        assert arrived_follows is True
+        # When: the end folds in before the run is registered, then the run is
+        assert observe_turn_starter(state)("chat-1", "run ended") is False
+        run = self._run(state, "a1", arrived_follows)
+        # Then: the run gets no YOLO pass
+        assert await self._pass(run) == set()
+
+    @pytest.mark.asyncio
+    async def test_an_observe_turn_ends_the_pass_of_a_child_from_an_earlier_turn(self, monkeypatch):
+        from kiro_crew.dashboard.chat_runner import _turn_kas_workflows
+
+        # Given: a sub-agent an earlier owner turn spawned still runs, with the pass
+        state, slot = self._owner_chat(monkeypatch, turn_running=False)
+        run = self._run(state, "a1", True)
+        assert await self._pass(run) == {_CHMOD_777}
+        turn = SimpleNamespace(
+            client=None,
+            is_new=False,
+            message="run ended",
+            slot=slot,
+            state=state,
+            _kas_observe=True,
+        )
+        cfg = SimpleNamespace(agent=SimpleNamespace(acp_backend="kas", kas_workflows=False))
+        # When: the observe turn reads the end of a run channel content started
+        flow = await _turn_kas_workflows(turn, cfg, reconnect=False, observes_run_parent=False)
+        # Then: the turn goes on, and the sub-agent gets no YOLO pass
+        assert flow is None
         assert slot._turn_run_from_channel is True
-        assert child._deny_follows_chat_mode is False
-        assert cron_run._deny_follows_chat_mode is True
+        assert await self._pass(run) == set()
 
 
 class TestProvenanceTheTurnCannotProve:
