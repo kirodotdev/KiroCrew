@@ -1113,6 +1113,7 @@ class KasHarness(MembershipHarness):
             mcp_scope=mcp_scope,
             marks_pointers=_loopback.harness_marks_pointers(self),
             required=required,
+            harness=None if fabric else self,
         )
 
         try:

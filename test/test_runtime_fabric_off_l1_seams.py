@@ -195,3 +195,29 @@ def test_off_a_flip_of_the_stored_runtime_fabric_preview_counts_no_toggle(monkey
     # B=41b3bb88f3c value: the counts of the same three flips
     assert counted == []
 
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("off", "fabric_helpers_refused")
+async def test_off_the_build_reads_the_head_flag_where_main_did(kas_layout, monkeypatch):
+    from kiro_crew.acp.harness import kas as kas_mod
+    from kiro_crew.acp.harness.kas import KasHarness
+
+    _user, checkout = kas_layout
+    harness = KasHarness()
+    harness.session_head_sent = False
+    build = kas_mod.kas_agents_mod.build_kas_custom_agents
+
+    def build_then_flip(*a, **k):
+        # A loop write that lands while the build thread runs.
+        harness.session_head_sent = True
+        return build(*a, **k)
+
+    headed: list[bool] = []
+    monkeypatch.setattr(kas_mod.kas_agents_mod, "build_kas_custom_agents", build_then_flip)
+    monkeypatch.setattr(kas_mod.session_head, "head_blocks", lambda *a, **k: [])
+    monkeypatch.setattr(
+        kas_mod.session_head, "with_head", lambda agents, head: headed.append(True) or agents
+    )
+    await harness.session_extras("mine", work_dir=str(checkout), session_key="chat-abc")
+    # B=41b3bb88f3c value: main's _build reads self.session_head_sent after the write
+    assert headed == [True]

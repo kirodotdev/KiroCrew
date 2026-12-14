@@ -45,6 +45,8 @@ class ProjectionRequest:
     marks_pointers: bool = False
     #: The run's required harness guarantee (``required_harness.session_pick``), or None.
     required: Any = None
+    #: Off, the harness: the build reads the two fields above off it where main did.
+    harness: Any = None
 
 
 class ProjectionResult(NamedTuple):
@@ -81,8 +83,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     ssh_auth_sock_forwarded = req.ssh_auth_sock_forwarded
     governance_app = req.governance_app
     remote_workspace = req.remote_workspace
-    session_head_sent = req.session_head_sent
-    spawn_sandbox_mode = req.spawn_sandbox_mode
+    live = req if req.harness is None else req.harness
     ACP_BACKEND_KAS = _k.ACP_BACKEND_KAS  # harness-ok: kas.py's binding, read for its patches
     LITE_AGENT_FILENAME = _k.LITE_AGENT_FILENAME
     MATE_WORKER_AGENT = _k.MATE_WORKER_AGENT
@@ -383,8 +384,8 @@ def project(req: ProjectionRequest) -> ProjectionResult:
     # consent revoked since must not reach new servers. The AND only drops.
     forward_ssh_auth_sock = bool(
         ssh_auth_sock_forwarded
-        and spawn_sandbox_mode is not None
-        and sandbox_mod._forward_ssh_auth_sock(spawn_sandbox_mode, ())
+        and live.spawn_sandbox_mode is not None
+        and sandbox_mod._forward_ssh_auth_sock(live.spawn_sandbox_mode, ())
     )
     custom_agents = kas_agents_mod.build_kas_custom_agents(
         prompt_dir,
@@ -541,7 +542,7 @@ def project(req: ProjectionRequest) -> ProjectionResult:
         if n
     )
     # Only the route the session head was measured on carries it.
-    if session_head_sent:
+    if live.session_head_sent:
         head = session_head.head_blocks(agent, spec, session_key, PROVIDER_LABEL_KAS)
         custom_agents = session_head.with_head(custom_agents, head)
     folder = session_cwd or work_dir
