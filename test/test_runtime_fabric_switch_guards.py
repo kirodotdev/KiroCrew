@@ -39,6 +39,10 @@ FAKE = SimpleNamespace(
 )
 SEAMS = frozenset({("kiro_crew.main_mod", "f"), ("kiro_crew.main_mod", "Box.m")})
 REL = "src/kiro_crew/main_mod.py"
+#: The whole-tree tests below are red until the lanes land.
+_DRAFT = pytest.mark.xfail(
+    DATA.DRAFT_RED, reason="draft: red until every lane lands; set DRAFT_RED False then"
+)
 
 
 def _is_fabric(tmp_path: Path):
@@ -463,10 +467,6 @@ def test_the_module_lists_are_disjoint_and_exist() -> None:
 
 
 # ── The guards on this tree (red until the lanes land) ───────────────────────────
-
-_DRAFT = pytest.mark.xfail(
-    DATA.DRAFT_RED, reason="draft: red until every lane lands; set DRAFT_RED False then"
-)
 
 
 @_DRAFT
