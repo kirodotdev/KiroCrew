@@ -155,9 +155,7 @@ class TestResetLeavesACoTenantsProcessAlone:
         ro._reset_for_tests()
         try:
             rt = FakeRuntime(pid=48273)
-            asyncio.run(
-                ro.table().acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=25)
-            )
+            asyncio.run(ro.table().acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=25))
             rt.die()
             assert (
                 _pid_is_still_held(48273) is False
