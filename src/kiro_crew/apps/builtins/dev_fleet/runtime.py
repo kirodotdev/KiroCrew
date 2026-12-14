@@ -304,7 +304,9 @@ def _sanitize_helper_value(val: str) -> str | None:
         trusted_gh = _trusted_bin("gh")
         if trusted_gh is None:
             return None
-        return f"!{trusted_gh} auth git-credential"
+        # git runs a ``!`` helper through ``sh -c``; quote the path so one with a
+        # space or backslashes (``C:\Program Files\GitHub CLI\gh.exe``) stays one word.
+        return f"!{shlex.quote(trusted_gh)} auth git-credential"
     if len(val.split()) != 1:
         return None
     return val if val in _KEYCHAIN_HELPER_NAMES else None
