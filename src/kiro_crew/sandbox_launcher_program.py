@@ -276,6 +276,38 @@ class Launch:
 # -- the launcher program continues in sandbox_launcher_parts/pinned_mounts.py --
 
 
+def _refuse_if_lookups_denied():
+    """Refuse, naming the cause, when this process cannot look up a path.
+
+    A seccomp user-notify supervisor outside Kiro Crew (an agent sandbox or an endpoint
+    tool the gateway was started under) reads each path argument from the caller's
+    memory. Once this process is non-dumpable it cannot, and it denies the call, so
+    every later path lookup fails EACCES. Without this check the first one to fail is a
+    mask pin, whose refusal names a home directory the user can open fine.
+
+    Two calls are made because a supervisor may trap one syscall and not the other.
+    ``os.stat("/")`` needs only search permission, so a host where ``/`` is mode 0711 is
+    not refused. ``open`` is the call a denying supervisor was seen to reject, so
+    ``/proc/self/status`` (world-readable, no pin involved) is opened too. A host
+    without ``/proc`` skips that open.
+    """
+    path = "/"
+    try:
+        os.stat(path)
+        path = "/proc/self/status"
+        os.close(os.open(path, os.O_RDONLY))
+    except OSError as exc:
+        if path != "/" and isinstance(exc, FileNotFoundError):
+            return
+        sys.exit(
+            f"sandbox: BLOCKED -- a path lookup of {path} failed once this launcher is "
+            f"non-dumpable: {exc.strerror} (errno {exc.errno}). Most likely a seccomp "
+            "supervisor outside Kiro Crew is filtering this process tree and cannot read "
+            "the call's path (check Seccomp in /proc/<gateway pid>/status). Start the "
+            "gateway from a shell that supervisor does not watch."
+        )
+
+
 def enter_namespaces(launch, c2p_w, p2c_r):
     """Unshare the user namespace, wait for the parent's maps, then the mount namespace.
 
@@ -301,6 +333,8 @@ def enter_namespaces(launch, c2p_w, p2c_r):
     # written the uid/gid maps, which is the one thing that needed this process to be
     # dumpable.
     launch.nondumpable = bool(libc.prctl) and (libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) == 0)
+    if launch.nondumpable:
+        _refuse_if_lookups_denied()
 
     if libc.unshare(_CLONE_NEWNS) != 0:
         sys.exit(f"sandbox: unshare(NEWNS) failed: errno {ctypes.get_errno()}")
