@@ -40,14 +40,14 @@ def _run(coro):
 
 
 @pytest.fixture(autouse=True)
-def _cloud_deployment_admitted(monkeypatch):
+def _cloud_deployment_admitted(_floor_monkeypatch):
     """These pin the publish lists, not the platform gate, which withholds AWS on native Windows.
 
     A test about the platform gate sets it to False itself.
     """
     from kiro_crew.dashboard.handlers import _shared
 
-    monkeypatch.setattr(_shared, "admits_cloud_deployment", lambda _t="aws": True)
+    _floor_monkeypatch.setattr(_shared, "admits_cloud_deployment", lambda _t="aws": True)
 
 
 class _NonRestrictedState:

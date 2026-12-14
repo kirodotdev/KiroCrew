@@ -20,8 +20,27 @@ import pytest
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard.handlers._shared import admits_registry as _admits
 from kiro_crew.platform import context as ctx_mod
+from kiro_crew.platform import defaults as defaults_mod
 from kiro_crew.platform.bootstrap import build_default_context
 from kiro_crew.platform.defaults import DefaultExternalAccessPolicy
+
+
+def _report_os_name(monkeypatch, name: str) -> None:
+    """Make the policy and the config read see *name*, leaving the real ``os`` alone.
+
+    A global ``os.name`` spoof breaks ``pathlib`` on the other OS (the SEL audit
+    builds a ``Path``), so only these two modules' ``os`` binding is replaced.
+    """
+    from kiro_crew.deploy import handlers as deploy_handlers
+
+    class _Os:
+        def __getattr__(self, attr):  # pragma: no cover - delegation
+            return getattr(os, attr)
+
+    proxy = _Os()
+    proxy.name = name
+    for mod in (defaults_mod, deploy_handlers):
+        monkeypatch.setattr(mod, "os", proxy)
 
 
 def _base_context():
@@ -148,12 +167,12 @@ class TestMcpProviderGating:
 
 class TestCloudDeploymentGating:
     def test_default_admits_cloud_deployment(self, monkeypatch):
-        monkeypatch.setattr(os, "name", "posix")
+        _report_os_name(monkeypatch, "posix")
         assert DefaultExternalAccessPolicy().admits_cloud_deployment("aws") is True
 
     def test_default_withholds_cloud_deployment_on_native_windows(self, monkeypatch):
         """Every deploy route refuses on native Windows, so the default must not offer it."""
-        monkeypatch.setattr(os, "name", "nt")
+        _report_os_name(monkeypatch, "nt")
         assert DefaultExternalAccessPolicy().admits_cloud_deployment("aws") is False
 
     def test_config_reports_the_windows_reason_on_native_windows(self, monkeypatch):
@@ -164,7 +183,7 @@ class TestCloudDeploymentGating:
 
         _with_policy(monkeypatch, DefaultExternalAccessPolicy())
         monkeypatch.setattr(dh, "_load_config", lambda: {"profile": "p", "region": "r"})
-        monkeypatch.setattr(os, "name", "nt")
+        _report_os_name(monkeypatch, "nt")
 
         payload = json.loads(_asyncio.run(dh._handle_get_config(_FakeRequest())).text)
 
@@ -180,7 +199,7 @@ class TestCloudDeploymentGating:
 
         _with_policy(monkeypatch, _NoCloud())
         monkeypatch.setattr(dh, "_load_config", lambda: {"profile": "p", "region": "r"})
-        monkeypatch.setattr(os, "name", "posix")
+        _report_os_name(monkeypatch, "posix")
 
         payload = json.loads(_asyncio.run(dh._handle_get_config(_FakeRequest())).text)
 
