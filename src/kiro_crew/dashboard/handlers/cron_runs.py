@@ -195,7 +195,11 @@ async def api_cron_run(request: web.Request) -> web.Response:
         # A restart's committed hold stands (restart_gate._arm_commit_hold): a
         # run started now would be cut by the stop that follows, so none starts.
         return web.json_response(
-            {"error": "the gateway is restarting; connect again once it is back"}, status=409
+            {
+                "error": "the gateway is restarting; connect again once it is back",
+                "code": "restarting",
+            },
+            status=409,
         )
     if not state.crons.trigger_run(job_id):
         return web.json_response({"error": "job is already running"}, status=409)
