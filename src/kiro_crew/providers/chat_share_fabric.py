@@ -60,6 +60,7 @@ from kiro_crew.providers.chat_share import (
     _self_signed_era,
 )
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, Acquisition
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -255,7 +256,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
     async def _place(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
         """Take a lease on a compatible runtime (or found one), then confirm the placement."""
         for _ in range(_PLACEMENT_ATTEMPTS):
-            placed = await runtime_ownership.table().acquire(
+            placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
                 self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
             )
             turn_timing.lap("place", "acquire")
@@ -366,7 +367,7 @@ class ChatSharePlacement(main.ChatSharePlacement):
         self.joinable = False
         self.key = self._build_key()
         logger.warning("chat runtime sharing: %s; this session takes its own process", why)
-        placed = await runtime_ownership.table().acquire(
+        placed = await cast(FabricRuntimeOwnership, runtime_ownership.table()).acquire(
             self.key, self.session_key, spawn, cap=self.cap, clock=self._clock
         )
         return self._accept(placed)

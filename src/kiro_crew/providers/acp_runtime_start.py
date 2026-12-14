@@ -1368,10 +1368,13 @@ async def _start_kiro_runtime_impl(
         # A live reload re-sends exactly the policy this SID stated.
         self.kas_memory_mode = handle.kas_memory_mode
         if share is not None and runtime_fabric_on():
+            from typing import cast
+
             from kiro_crew.runtime_ownership import table
+            from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 
             # This session is up: its shared process may take the next start.
-            table().mark_started(share.lease)
+            cast(FabricRuntimeOwnership, table()).mark_started(share.lease)
         # Replace the placeholder AcpClient with the real AcpSessionProvider
         provider = AcpSessionProvider(
             handle,

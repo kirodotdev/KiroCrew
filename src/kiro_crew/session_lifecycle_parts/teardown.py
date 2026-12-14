@@ -90,14 +90,17 @@ def _pid_is_still_held(
     from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
     if holders is None and runtime_fabric_on():
+        from typing import cast
+
         from kiro_crew.runtime_ownership import table
+        from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
         from kiro_crew.runtime_spare import spares_on_pid
 
         def holders(p: int) -> int:
             return (
                 table().leases_on_pid(p)
                 + RUNTIME_TENANCY.claims_on_pid(p)
-                + spares_on_pid(table(), p)
+                + spares_on_pid(cast(FabricRuntimeOwnership, table()), p)
             )
 
     elif holders is None:
