@@ -495,6 +495,32 @@ def _doctor_sandbox_backend(issues: list[str]) -> None:
                 "sandbox error. Remove the key to accept this platform's "
                 "default, or set it to true to allow unconfined execution."
             )
+            return
+        # No config file was read, so the gate keeps its fail-closed default even
+        # where the platform default allows. Name the file, as the spawn refusal in
+        # sandbox_wrap does, rather than asking for an opt-in that may already be set.
+        config_state = cli_doctor.sandbox._config_not_read()
+        if config_state == cli_doctor.sandbox.CONFIG_UNREADABLE:
+            render._print_wrapped(
+                "Kiro Crew could not read ~/.kiro/crew/config.json (or "
+                "config.local.json), so it refuses unsandboxed execution "
+                "(agent.sandbox_allow_unsandboxed_exec) and MCP servers, app "
+                "backends and the provider CLIs will report a sandbox error. Make "
+                "the file readable, valid JSON (the log says why after 'Failed to "
+                "load config' or 'Config is not a JSON object')."
+            )
+        elif (
+            config_state == cli_doctor.sandbox.CONFIG_MISSING
+            and cli_doctor.sandbox._platform_allows_unsandboxed()
+        ):
+            render._print_wrapped(
+                "There is no ~/.kiro/crew/config.json, so Kiro Crew cannot tell "
+                "whether unsandboxed execution (agent.sandbox_allow_unsandboxed_exec) "
+                "is allowed and refuses it: MCP servers, app backends and the "
+                "provider CLIs will report a sandbox error. Restart the gateway "
+                "(`kirocrew restart`), which writes a default config.json when "
+                "none exists."
+            )
         else:
             # Undeclared AND fail-closed: a platform with no backend whose default
             # is still refuse (a macOS build without sandbox-exec). Telling this
