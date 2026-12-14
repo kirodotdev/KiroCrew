@@ -3,7 +3,8 @@
 The always-on param-paths tier refuses a call whose ``target_paths`` walk is
 truncated. A conductor learns how large one batch call may be only from the
 ``items`` description, so the figure it states must be the gate's own constant,
-and a batch built to that figure must pass the real walk.
+and a batch built to that figure must pass the real walk. ``items`` is the runtime
+fabric's argument: only the list advertised with the fabric on carries it.
 """
 
 from __future__ import annotations
@@ -12,14 +13,16 @@ import re
 
 import pytest
 
-from kiro_crew.mcp_dashboard_session_tools import _session_tools
+from kiro_crew.mcp_dashboard_tool_list import _list_tools
 from kiro_crew.platform import tool_paths
 from kiro_crew.platform.tool_paths import target_paths
 
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's batch argument
+
 
 def _stated_bound() -> int:
-    dispatch = next(t for t in _session_tools() if t.name == "work_dispatch")
-    text = dispatch.schema["properties"]["items"]["description"]
+    dispatch = next(t for t in _list_tools() if t["name"] == "work_dispatch")
+    text = dispatch["inputSchema"]["properties"]["items"]["description"]
     found = re.search(r"under (\d+) paths in all", text)
     assert found, text
     return int(found.group(1))
