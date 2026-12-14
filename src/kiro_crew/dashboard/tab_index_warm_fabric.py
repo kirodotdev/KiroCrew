@@ -1,7 +1,8 @@
 """The gateway's post-bind warm-ups that run only with the runtime fabric on.
 
-``maintenance._kick_tab_index_warm`` reads the switch and imports this module only
-in its on branch.
+``server_runtime.maintenance._kick_tab_index_warm`` reads the switch and imports this
+module only in its on branch. It lives outside ``server_runtime``, whose every module
+is an owner the server facade composes.
 """
 
 from __future__ import annotations
