@@ -1490,6 +1490,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _kas_flow = await _turn_kas_workflows(
         turn, loaded_cfg, reconnect=_kas_reconnect, observes_run_parent=_observes_run_parent
     )
+    turn_timing.lap("prompt", "_turn_kas_workflows")
     if _kas_flow is not None:
         return _kas_flow
     if _deferred_options_expiry:
