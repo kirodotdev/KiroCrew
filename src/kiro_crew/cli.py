@@ -733,6 +733,22 @@ def main() -> None:
         from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 
         os.environ.pop(RUNTIME_FABRIC_ENV, None)
+    else:
+        # A command no gateway started reads the stored switch once, from the raw
+        # files and silently, so the whole process and its children give one answer;
+        # any failure leaves it unset (off). Between a stored change and the gateway's
+        # restart it follows the stored value, the gateway its frozen one.
+        from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV, runtime_fabric_on
+
+        if os.environ.get(RUNTIME_FABRIC_ENV) is None:
+            from kiro_crew.config import loader_locations as _loc
+
+            try:
+                stored = _loc.read_merged_config_files(_loc.config_path(), _loc.config_local_path())
+                if runtime_fabric_on(stored):
+                    os.environ[RUNTIME_FABRIC_ENV] = "1"
+            except Exception:  # noqa: BLE001 - unreadable reads off, silently
+                pass
 
     # The mcp-* stdio servers run one per agent session, so a gateway hosts
     # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning

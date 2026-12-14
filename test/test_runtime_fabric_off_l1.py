@@ -174,3 +174,82 @@ def test_off_the_stub_set_is_mains_and_reads_no_fabric_module(monkeypatch):
     assert "kiro_crew.config.integration_sections_fabric" not in sys.modules
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     assert _resolve_stub_servers({"enabled": True}) == _CORE_AND_FOLLOWERS
+
+
+_CLI_PROBE = """
+import json, os, sys
+sys.argv = ["kirocrew", *json.loads(sys.argv[1])]
+from kiro_crew import cli, cli_server
+
+async def _stop(*a, **k):
+    print("GATEWAY", os.environ.get("KIROCREW_RUNTIME_FABRIC"))
+    raise SystemExit(0)
+
+cli_server.run_gateway = _stop
+try:
+    cli.main()
+except SystemExit:
+    pass
+from kiro_crew.config.loader import KiroCrewConfig
+from kiro_crew.edition_locks import runtime_fabric_on
+
+cfg = KiroCrewConfig.load()
+print("ANSWER", json.dumps([
+    runtime_fabric_on(),
+    cfg.agent.chat_runtime_sharing_max_sessions,
+    "kirocrew-core" in cfg.mcp_gateway.stub_servers,
+    os.environ.get("KIROCREW_RUNTIME_FABRIC"),
+]))
+"""
+
+
+def _cli(tmp_path, argv, stored_on, env_value=None):
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    previews = {"runtime_fabric": True} if stored_on else {}
+    (home / "config.json").write_text(
+        json.dumps(
+            {
+                "dashboard": {"feature_previews": previews},
+                "agent": {"chat_runtime_sharing_max_sessions": 100},
+                "mcp_gateway": {"enabled": True},
+            }
+        ),
+        encoding="utf-8",
+    )
+    env = {k: v for k, v in os.environ.items() if k != "KIROCREW_RUNTIME_FABRIC"}
+    env.update(KIROCREW_HOME=str(home), PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    if env_value is not None:
+        env["KIROCREW_RUNTIME_FABRIC"] = env_value
+    out = subprocess.run(
+        [sys.executable, "-c", _CLI_PROBE, json.dumps(argv)],
+        env=env,
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    lines = out.stdout.splitlines()
+    answer = next((json.loads(x[7:]) for x in lines if x.startswith("ANSWER ")), None)
+    gateway = next((x[8:] for x in lines if x.startswith("GATEWAY ")), None)
+    return answer, gateway, out.stderr
+
+
+def test_a_command_no_gateway_started_gives_one_answer_with_the_preview_stored_on(tmp_path):
+    answer, _gw, err = _cli(tmp_path, ["config", "get", "agent.model"], stored_on=True)
+    assert answer == [True, 100, True, "1"], err[-2000:]
+
+
+def test_off_a_command_no_gateway_started_reads_mains_answers_and_sets_nothing(tmp_path):
+    answer, _gw, err = _cli(tmp_path, ["config", "get", "agent.model"], stored_on=False)
+    # B=41b3bb88f3c value: the clamp reads a stored 100 as 64 and no stub is added
+    assert answer == [False, 64, False, None], err[-2000:]
+
+
+@pytest.mark.parametrize("stored_on, exported", [(False, "1"), (True, "0")])
+def test_the_gateway_drops_an_inherited_value_before_its_own_freeze(tmp_path, stored_on, exported):
+    _answer, gateway, err = _cli(
+        tmp_path, ["gateway", "--port", "47911"], stored_on=stored_on, env_value=exported
+    )
+    assert gateway == "None", err[-2000:]
