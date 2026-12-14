@@ -2,8 +2,10 @@ import { useState, useEffect, useRef, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, Bot, FolderOpen, Brain, Settings, Lock, Flame, Plus } from 'lucide-react'
 import { api } from '../../api/client'
+import { saveFailureText } from '../../api/apiError'
 import { Card, CardTitle, Badge, Btn, EmptyState, Input } from '../../components/ui'
 import ErrorNotice from '../../components/ErrorNotice'
+import { withOriginLink } from '../../components/withOriginLink'
 import InfoTip from '../../components/InfoTip'
 import SimpleSelect from '../../components/SimpleSelect'
 // The crew editor's create dialog, shared the way the Crewmates dialog shares it.
@@ -270,7 +272,7 @@ export default function KiroCrewCfgTab() {
       }
     },
     onError: (e: Error) => {
-      setSaveErr(e.message)
+      setSaveErr(saveFailureText(e, e.message))
       setTimeout(() => setSaveErr(''), 4000)
       queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] })
       setRev(r => r + 1)
@@ -497,7 +499,7 @@ export default function KiroCrewCfgTab() {
       {/* Quick Info */}
       <Card>
         <CardTitle><Settings className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.config_summary')}</CardTitle>
-        {saveErr && <p className="text-danger text-[13px] mb-2">{saveErr}</p>}
+        <ErrorNotice message={saveErr} variant="inline" className="mb-2" />
         <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
           <div className={readonlyCls}><span className="text-muted"><Lock className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.provider')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.provider}</span></div>
           <CfgSelect key={`approval-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.approval_mode')} path="agent.approval_mode" value={cfg.agent.approval_mode} options={['auto', 'interactive']} hint={i18nT('pages.overview.kiroCrewCfgTab.immediate_auto_approves_all_tools_interactive_as')} onSave={save} />
@@ -535,7 +537,7 @@ export function AgentRunSettings() {
     mutationFn: ({ path, value }: { path: string; value: unknown }) => api.patchConfig(path, value),
     onSuccess: (updated) => { queryClient.setQueryData(['kirocrewConfig'], updated) },
     onError: (e: Error) => {
-      setSaveErr(e.message)
+      setSaveErr(saveFailureText(e, e.message))
       setTimeout(() => setSaveErr(''), 4000)
       queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] })
       setRev(r => r + 1)
@@ -598,7 +600,7 @@ function SubagentSettings({ cfg, onSaved }: { cfg: KiroCrewCfg; onSaved: () => v
     try {
       const res = await api.saveKirocrewConfig({ subagent_max_turns: maxTurns, max_subagents: maxSubs, subagent_auto_max: autoMax })
       if (res.error) { setMsg(res.error); setMsgOk(false) } else { setMsg(<><Check className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.saved')}</>); setMsgOk(true); onSaved() }
-    } catch (e) { setMsg(e instanceof Error ? e.message : String(e)); setMsgOk(false) }
+    } catch (e) { setMsg(withOriginLink(saveFailureText(e, e instanceof Error ? e.message : String(e)))); setMsgOk(false) }
     finally { setSaving(false) }
   }
 
