@@ -136,7 +136,7 @@ def test_a_conductors_start_goes_to_the_peoples_engines():
 
     from kiro_crew import cpu_lane
     from kiro_crew.acp.mcp_start_wait import person_waits
-    from kiro_crew.session_parts.claims import _budget_claim
+    from kiro_crew.session_parts.claims_fabric import _budget_claim
     from kiro_crew.start_priority import StartPriority
 
     wl.ensure_conductor(CONDUCTOR, goal="g")

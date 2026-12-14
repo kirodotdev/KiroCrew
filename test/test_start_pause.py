@@ -81,14 +81,14 @@ async def test_no_start_waits_past_the_cap(_clean):
 
 @pytest.mark.asyncio
 async def test_a_session_claim_waits_on_the_pause(_clean, monkeypatch):
-    from kiro_crew.session_parts import claims
+    from kiro_crew.session_parts import claims, claims_fabric
 
     clock = _clean
     start_pause.note_paging()
     entered: list[str] = []
 
     async def claim() -> None:
-        async with claims._budget_claim("dashboard:chat-1-1", StartPriority.FOREGROUND):
+        async with claims_fabric._budget_claim("dashboard:chat-1-1", StartPriority.FOREGROUND):
             entered.append("in")
 
     task = asyncio.ensure_future(claim())
@@ -109,7 +109,7 @@ async def test_a_claim_on_a_live_session_is_not_held(_clean, monkeypatch):
     from types import SimpleNamespace
 
     from kiro_crew.agent_budget import AGENT_BUDGET
-    from kiro_crew.session_parts import claims
+    from kiro_crew.session_parts import claims, claims_fabric
 
     start_pause.note_paging()
     key = "dashboard:chat-live-1"
@@ -117,7 +117,7 @@ async def test_a_claim_on_a_live_session_is_not_held(_clean, monkeypatch):
     async def held(_manager, _key, **_kwargs):
         return "provider", False, False
 
-    monkeypatch.setattr(claims, "_get_or_create_held", held)
+    monkeypatch.setattr(claims_fabric, "_get_or_create_held", held)
     manager = SimpleNamespace(
         cancel_idle_compaction=lambda _k: None, get_provider=lambda _k: _running()
     )
@@ -142,7 +142,7 @@ async def test_a_claim_on_a_dead_session_waits_on_the_pause(_clean, monkeypatch)
     from types import SimpleNamespace
 
     from kiro_crew.agent_budget import AGENT_BUDGET
-    from kiro_crew.session_parts import claims
+    from kiro_crew.session_parts import claims, claims_fabric
 
     key = "dashboard:chat-dead-1"
     waited: list[str] = []
@@ -155,7 +155,7 @@ async def test_a_claim_on_a_dead_session_waits_on_the_pause(_clean, monkeypatch)
         return "provider", True, False
 
     monkeypatch.setattr(start_pause, "wait_clear", wait_clear)
-    monkeypatch.setattr(claims, "_get_or_create_held", held)
+    monkeypatch.setattr(claims_fabric, "_get_or_create_held", held)
     manager = SimpleNamespace(
         cancel_idle_compaction=lambda _k: None,
         has_session=lambda _k: True,  # the entry is still in the map

@@ -106,10 +106,10 @@ _NEVER = float("-inf")
 
 
 def enabled_now() -> bool:
-    """Whether ``agent.learned_throttle_cap`` is on and the gateway runs a harness in
-    :data:`ACP_BACKENDS_LEARNED_THROTTLE_CAP`. Reads the adopted config snapshot, never
-    the file; with no snapshot (no watcher: the CLI, a test) the field defaults hold.
-    Off whatever the setting says while the runtime fabric is off: main has no cap."""
+    """Whether the runtime fabric is on and the gateway runs a harness in
+    :data:`ACP_BACKENDS_LEARNED_THROTTLE_CAP`: the cap has no setting of its own. Reads
+    the adopted config snapshot, never the file; with no snapshot (no watcher: the CLI,
+    a test) the default backend decides. Off while the runtime fabric is off: main has no cap."""
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if not runtime_fabric_on():
@@ -124,8 +124,6 @@ def enabled_now() -> bool:
         from kiro_crew.acp_backends import DEFAULT_ACP_BACKEND
 
         return DEFAULT_ACP_BACKEND in ACP_BACKENDS_LEARNED_THROTTLE_CAP
-    if getattr(agent, "learned_throttle_cap", True) is False:
-        return False
     return getattr(agent, "acp_backend", None) in ACP_BACKENDS_LEARNED_THROTTLE_CAP
 
 

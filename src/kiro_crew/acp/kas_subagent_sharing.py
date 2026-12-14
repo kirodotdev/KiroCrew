@@ -108,6 +108,10 @@ def parent_places_capped() -> bool:
     path, which on this line is pooled and may place it on any process of the
     pool, the chat's own included.
     """
-    from kiro_crew import limits_off
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return True  # main's bound of 8
+    from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
     return not limits_off.lifted(limits_off.PARENT_PLACES)

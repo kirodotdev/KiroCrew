@@ -641,21 +641,17 @@ def _cgroup_limits_from_config(
         # Opt-in: 0 keeps the "emit no CPUQuota" default rather than capping.
         if rl.max_cpu_percent is not None and rl.max_cpu_percent > 0:
             max_cpu_percent = rl.max_cpu_percent
-    from kiro_crew import limits_off
-
-    if limits_off.lifted(limits_off.PROCESS_CAP):
-        max_procs = limits_off.UNLIMITED
     return max_procs, max_mem_mb, cpu_weight, max_cpu_percent
 
 
 def _background_cpu_weight(cpu_weight: int, rl: ResourceLimitsConfig | None) -> int:
     """The ``CPUWeight`` of a background agent scope: ``resource_limits.background_cpu_weight``,
-    or :data:`_CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT` when unset; ``0`` is the off
-    switch (the scope gets *cpu_weight*, as every scope did). Never above *cpu_weight*."""
+    or :data:`_CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT` when unset; at least 1 and never
+    above *cpu_weight*. Read only with the runtime fabric on (``background_scope_argv``)."""
     weight = _CGROUP_DEFAULT_BACKGROUND_CPU_WEIGHT
     if rl is not None and rl.background_cpu_weight is not None:
         weight = rl.background_cpu_weight
-    return cpu_weight if weight <= 0 else min(weight, cpu_weight)
+    return min(max(1, weight), cpu_weight)
 
 
 def _scope_memory_high_mb(max_mem_mb: int, rl: ResourceLimitsConfig | None) -> int | None:
@@ -675,12 +671,15 @@ def _scope_memory_high_mb(max_mem_mb: int, rl: ResourceLimitsConfig | None) -> i
     :func:`_cgroup_limits_from_config` so that function's four-value return,
     which several readers unpack, stays as it is.
     """
-    from kiro_crew import limits_off
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    if limits_off.lifted(limits_off.HOST_MEMORY):
-        # No soft ceiling while memory limits are lifted (the default): the
-        # scope's hard MemoryMax still stops a runaway tree.
-        return None
+    if runtime_fabric_on():
+        from kiro_crew import limits_off  # noqa: PLC0415 -- on only
+
+        if limits_off.lifted(limits_off.HOST_MEMORY):
+            # No soft ceiling while memory limits are lifted (the default): the
+            # scope's hard MemoryMax still stops a runaway tree.
+            return None
     pct = _CGROUP_DEFAULT_SCOPE_MEMORY_HIGH_PCT
     # Range-checked at the parse site (0..100), so a value that arrives here is
     # usable as-is.
