@@ -151,12 +151,15 @@ def _refuse_override_answer(
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
     from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
 
-    card = is_override_record(state._pending_approvals.get(approval_id))
+    record = state._pending_approvals.get(approval_id)
+    card = is_override_record(record)
     wants = action in DENY_OVERRIDE_ACTIONS
     if not (card or wants):
         return None
     code, status = "", 409
-    if wants and not card:
+    # A record that is gone (answered, expired) goes on to the route, which
+    # replays its settled decision or answers 404; only a live plain card refuses.
+    if wants and record is not None and not card:
         code = "deny_override_not_offered"
     elif card and action == "approve":
         code = "deny_override_card_answer"

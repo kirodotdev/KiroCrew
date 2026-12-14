@@ -15,9 +15,10 @@ overrides waived, and writes its audit row as the person's or YOLO's
 
 "Allow for this session" adds the key to the chat's ``_deny_waivers``, the set the
 chat's own override card writes, only after the second judgement allowed the
-call (``Ask.deny_commit``). Later calls in that chat and its sub-agents skip the
-card until the chat ends or the gateway restarts, and go on through the run's
-own ladder, as the chat's own calls do.
+call (``Ask.deny_commit``). Later calls in that chat and its sub-agents carry the
+key from the gate's first judgement on (:func:`spawned_child_session_waivers`),
+so they meet no card and go on through the run's own ladder, as the chat's own
+calls do, until the chat ends or the gateway restarts.
 """
 
 from __future__ import annotations
@@ -77,15 +78,13 @@ async def spawned_child_override(
     watch: Any = None,
     state: Any = None,
 ) -> frozenset[str]:
-    """The deny-rule keys a spawned child's refused *ask* is judged again with, or none.
+    """The deny-rule key the owner allows for a spawned child's refused *ask*, or none.
 
-    A key the chat already allows for this session is waived with no card, and
-    the call then goes on through the run's own ladder (``Ask.deny_ladder_goes_on``),
-    as the chat's own call does: under Normal its ordinary prompt still asks.
-    Otherwise the chat shows the override card and waits, inside the run's
-    approval *watch* (``ApprovalWatch``: the wait flag and the crew-log pair); the
-    owner's allow, or turning YOLO on (:func:`yolo_would_pass`), answers the call.
-    Either way every key the chat allows for this session is waived with it, and
+    The chat's session overrides were waived from the first judgement on
+    (:func:`spawned_child_session_waivers`), so the refused key is a new one: the
+    chat shows the override card and waits, inside the run's approval *watch*
+    (``ApprovalWatch``: the wait flag and the crew-log pair). The owner's allow,
+    or turning YOLO on (:func:`yolo_would_pass`), answers the call;
     ``ask.deny_commit``, run by ``tool_permission._deny_rule_pass`` once the second
     judgement allowed the call, reads the chat again and only then keeps a
     session scope.
@@ -96,14 +95,10 @@ async def spawned_child_override(
     key = await asyncio.to_thread(_offered_key, tier, reason)
     if key is None:
         return frozenset()
-    scope, by = "session", ""
-    if key not in getattr(slot, "_deny_waivers", ()):
-        scope, by = await _ask_owner(state, slot, ask, key, reason, watch)
-        if scope not in ("once", "session") or not await asyncio.to_thread(deny_override_enabled):
-            # Rejected, expired, or the switch went off while the card showed.
-            return frozenset()
-    else:
-        ask.deny_ladder_goes_on = True
+    scope, by = await _ask_owner(state, slot, ask, key, reason, watch)
+    if scope not in ("once", "session") or not await asyncio.to_thread(deny_override_enabled):
+        # Rejected, expired, or the switch went off while the card showed.
+        return frozenset()
 
     def _commit() -> bool:
         # The chat ended or other work reached it since: the allow grants nothing.
@@ -113,11 +108,37 @@ async def spawned_child_override(
             slot._deny_waivers.add(key)
         return True
 
-    if by:
-        ask.deny_waived_by_person = by == "person"
-        ask.deny_waiver_scope = scope
+    ask.deny_waived_by_person = by == "person"
+    ask.deny_waiver_scope = scope
     ask.deny_commit = _commit
-    return frozenset(getattr(slot, "_deny_waivers", ())) | {key}
+    return frozenset({key})
+
+
+async def spawned_child_session_waivers(
+    root_session_key: str, info: Any, ask: Any, *, state: Any = None
+) -> frozenset[str]:
+    """The keys the chat a spawned run follows allows for this session, for *ask*.
+
+    The same conditions as the run's deny pass: the run follows its chat's mode
+    (``info._deny_follows_chat_mode``), the call is one an override may reach,
+    its client carries waivers to the transport floor, and the chat is one a
+    person drives with no other work in it. Empty otherwise.
+    """
+    from kiro_crew.dashboard.deny_override import call_may_override, client_accepts_deny_waivers
+
+    if getattr(info, "_deny_follows_chat_mode", False) is not True:
+        return frozenset()
+    if not call_may_override(ask.event):
+        return frozenset()
+    if not client_accepts_deny_waivers(getattr(ask.wire, "client", None)):
+        return frozenset()
+    _, slot = _root_chat(root_session_key, state)
+    waivers = (
+        frozenset(getattr(slot, "_deny_waivers", ()) or ()) if slot is not None else frozenset()
+    )
+    if not waivers or not await asyncio.to_thread(deny_override_enabled):
+        return frozenset()
+    return waivers
 
 
 def yolo_would_pass(state: Any, record: Any) -> bool:

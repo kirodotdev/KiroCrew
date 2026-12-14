@@ -170,6 +170,25 @@ async def test_a_teammate_or_a_relayed_pane_cannot_allow_an_override(state, monk
 
 
 @pytest.mark.asyncio
+async def test_a_retried_override_click_replays_after_the_card_is_gone(state, monkeypatch):
+    """The waiting request removed the record: a retry of the winning click is
+    the route's own replay, never ``deny_override_not_offered``."""
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.source_providers.is_host_owner_dashboard_request",
+        lambda _request: True,
+    )
+    task, instance = await _card(state, "a1", dict(_CARD))
+    async with _client(state) as client:
+        body = {"response_id": "r-1"}
+        first = await client.post(_url("deny_override_once", instance), json=body)
+        assert first.status == 200
+        assert await asyncio.wait_for(task, 5) is True
+        again = await client.post(_url("deny_override_once", instance), json=body)
+        assert again.status == 200
+        assert (await again.json()).get("replayed") is True
+
+
+@pytest.mark.asyncio
 async def test_the_decide_route_refuses_an_override_for_a_plain_card(state, monkeypatch):
     monkeypatch.setattr(
         "kiro_crew.dashboard.handlers.source_providers.is_host_owner_dashboard_request",
@@ -256,7 +275,6 @@ def _setup(monkeypatch, answer: tuple[bool, str], *, others_wrote=False, waivers
         deny_waived_by_person=False,
         deny_waiver_scope="once",
         deny_commit=None,
-        deny_ladder_goes_on=False,
     )
     return fake, slot, ask
 
@@ -342,22 +360,19 @@ async def test_a_rejected_card_keeps_the_refusal(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_a_rule_the_chat_allows_for_the_session_needs_no_card(monkeypatch):
-    """No card, and the call goes on through the run's ladder, as the chat's own
-    call does: under Normal its ordinary prompt still asks."""
-    fake, _slot, ask = _setup(monkeypatch, (False, ""), waivers={"rule-1"})
-    assert await _override(ask) == {"rule-1"}
-    assert ask.deny_ladder_goes_on is True
-    assert ask.deny_waived_by_person is False
-    assert fake.cards == []
-    assert ask.deny_commit() is True
+@pytest.mark.parametrize("follows", [True, False])
+async def test_the_chats_session_overrides_reach_the_childs_first_judgement(monkeypatch, follows):
+    """Waived from the first judgement on, as the chat's own calls are, so a hit
+    is always on a new rule and gets its card."""
+    from kiro_crew.dashboard import deny_override
 
-
-@pytest.mark.asyncio
-async def test_the_chats_other_session_overrides_are_waived_with_the_cards(monkeypatch):
-    fake, _slot, ask = _setup(monkeypatch, (True, "once"), waivers={"rule-2"})
-    assert await _override(ask) == {"rule-1", "rule-2"}
-    assert len(fake.cards) == 1
+    _fake, _slot, ask = _setup(monkeypatch, (False, ""), waivers={"rule-1", "rule-2"})
+    ask.wire = SimpleNamespace(client=object())
+    monkeypatch.setattr(deny_override, "call_may_override", lambda _event: True)
+    monkeypatch.setattr(deny_override, "client_accepts_deny_waivers", lambda _client: True)
+    info = SimpleNamespace(_deny_follows_chat_mode=follows)
+    got = await child_deny_override.spawned_child_session_waivers("dashboard:chat-1", info, ask)
+    assert got == ({"rule-1", "rule-2"} if follows else frozenset())
 
 
 @pytest.mark.asyncio
@@ -368,11 +383,10 @@ async def test_a_chat_other_work_reached_shows_no_card(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("waivers", [set(), {"rule-1"}])
-async def test_other_work_reaching_the_chat_before_the_allow_grants_nothing(monkeypatch, waivers):
-    """Read again when the second judgement has allowed the call: on both paths."""
-    _fake, slot, ask = _setup(monkeypatch, (True, "session"), waivers=waivers)
+async def test_other_work_reaching_the_chat_before_the_allow_grants_nothing(monkeypatch):
+    """Read again when the second judgement has allowed the call."""
+    _fake, slot, ask = _setup(monkeypatch, (True, "session"))
     assert await _override(ask) == {"rule-1"}
     slot._others_wrote = True
     assert ask.deny_commit() is False
-    assert slot._deny_waivers == waivers
+    assert slot._deny_waivers == set()

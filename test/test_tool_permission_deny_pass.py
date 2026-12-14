@@ -6,6 +6,8 @@ Driven through ``settle`` with the test adapters of ``test_tool_permission.py``.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 from test_tool_permission import (
     RecordingWire,
@@ -93,28 +95,63 @@ async def test_a_pass_a_person_allowed_on_the_card_settles_as_the_persons(monkey
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", [True, False])
-async def test_a_session_override_goes_on_through_the_ladder(monkeypatch, answer):
-    """A rule the chat already allows for this session is waived, and the call then
-    meets the surface's own prompt, as the chat's own call does under Normal."""
+async def test_session_overrides_reach_the_first_judgement(monkeypatch, answer):
+    """A rule the chat allows for this session is waived from the first judgement
+    on, so the call meets the surface's own prompt, as the chat's own call does."""
     from kiro_crew import mate_held_rules
 
     monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
     log: list = []
 
-    async def _session(ask: Ask, refusal: Refusal) -> frozenset[str]:
-        ask.deny_ladder_goes_on = True
+    async def _session(ask: Ask) -> frozenset[str]:
         return frozenset({"rule-1"})
+
+    async def _no_pass(ask: Ask, refusal: Refusal) -> frozenset[str]:
+        raise AssertionError("no refusal reaches the pass")
 
     policy = _policy(
         log,
         gate=_WaivableGate(log),
-        deny_pass=_session,
+        deny_pass=_no_pass,
         responders=(Scripted(log, "callback", answer),),
     )
+    policy = dataclasses.replace(policy, session_waivers=_session)
     settled = await settle(Ask(_event(), RecordingWire(log), "k"), policy)
     assert settled.approved is answer
-    assert settled.rung != "deny_override"
+    assert [e for e in log if e[0] == "gate"] == [("gate", ("rule-1",))]
     assert any(e[0] == "ask" for e in log)
+
+
+@pytest.mark.asyncio
+async def test_a_pass_adds_its_key_to_the_session_overrides(monkeypatch):
+    """The second judgement keeps the chat's session overrides beside the new key."""
+    from kiro_crew import mate_held_rules
+
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
+    log: list = []
+
+    class _Gate:
+        def judge(self, ask: Ask) -> Refusal | None:
+            log.append(("gate", tuple(sorted(ask.deny_waivers))))
+            if "rule-1" in ask.deny_waivers and "rule-2" in ask.deny_waivers:
+                return None
+            return Refusal.host(
+                "hook_deny", "denied: rule-1", DENY_CAUSE_POLICY, {"rule_id": "deny-rules"}
+            )
+
+    async def _session(ask: Ask) -> frozenset[str]:
+        return frozenset({"rule-2"})
+
+    policy = dataclasses.replace(
+        _policy(log, gate=_Gate(), deny_pass=_deny_pass(log, frozenset({"rule-1"}))),
+        session_waivers=_session,
+    )
+    settled = await settle(Ask(_event(), RecordingWire(log), "k"), policy)
+    assert settled == Settled("auto_approved", "deny_override", "rule")
+    assert [e for e in log if e[0] == "gate"] == [
+        ("gate", ("rule-2",)),
+        ("gate", ("rule-1", "rule-2")),
+    ]
 
 
 class _TwoRuleGate:

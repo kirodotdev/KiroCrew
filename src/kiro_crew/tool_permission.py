@@ -260,9 +260,6 @@ class Ask:
         #: allowed the call: run then, with no await before the allow, it re-checks
         #: what the grant rests on and keeps a session scope; False refuses the call.
         self.deny_commit: Callable[[], bool] | None = None
-        #: Set by a pass that only waives a rule the chat already allows for this
-        #: session: the call then goes on through the ladder, as the chat's own does.
-        self.deny_ladder_goes_on = False
 
     @property
     def request_id(self) -> Any:
@@ -450,6 +447,10 @@ class Policy:
     #: reaching this surface's chat waives, or none (:func:`_deny_rule_pass`).
     #: None for a surface whose deny refusals never follow a chat's mode.
     deny_pass: Callable[[Ask, Refusal], Awaitable[frozenset[str]]] | None = None
+    #: The deny-rule keys the chat this surface follows allows for this session,
+    #: waived from the gate's first judgement on, as that chat's own calls are;
+    #: None for a surface with no such chat.
+    session_waivers: Callable[[Ask], Awaitable[frozenset[str]]] | None = None
 
     def __post_init__(self) -> None:
         if sum(grant is GATE_GRANT for grant in self.grants) != 1:
@@ -482,18 +483,14 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
         refusal = await floor.refuse(ask)
         if refusal is not None:
             return await _refuse(ask, policy, refusal)
+    if policy.session_waivers is not None and not ask.low_fidelity:
+        ask.deny_waivers = await policy.session_waivers(ask)
     # The gate's path tier waits on the mc-pathres resolver on the calling
     # thread; run it on the tool-gate pool so a slow resolution parks a gate
     # worker, not the event loop. A call no worker ran is refused unjudged.
     verdict = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
     if isinstance(verdict, Refusal):
-        passed = await _deny_rule_pass(ask, policy, verdict)
-        if passed is None:
-            return await _refuse(ask, policy, verdict)
-        if isinstance(passed, Settled):
-            return passed
-        # A session override: the second judgement's verdict goes on through the ladder.
-        verdict = passed.verdict
+        return await _deny_rule_pass(ask, policy, verdict) or await _refuse(ask, policy, verdict)
     low = _low_fidelity(ask, policy)
     held: Hit | None = None
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
@@ -552,17 +549,7 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
     return await _refuse(ask, policy, policy.otherwise)
 
 
-@dataclass(frozen=True)
-class _LadderGoesOn:
-    """:func:`_deny_rule_pass`'s answer for a session override: the second
-    judgement's *verdict*, which the rest of :func:`settle` then decides."""
-
-    verdict: Hit | None
-
-
-async def _deny_rule_pass(
-    ask: Ask, policy: Policy, refusal: Refusal
-) -> Settled | _LadderGoesOn | None:
+async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled | None:
     """Allow *ask* once past the unlocked deny rule *refusal* names: under a live
     YOLO, or on a person's override card (``Ask.deny_waived_by_person``).
 
@@ -586,14 +573,13 @@ async def _deny_rule_pass(
     keys = await policy.deny_pass(ask, refusal)
     if not keys:
         return None
-    ask.deny_waivers = keys
+    # Added to the session overrides the first judgement already carried.
+    ask.deny_waivers = ask.deny_waivers | keys
     again = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
     if isinstance(again, Refusal):
         return await _refuse(ask, policy, again)
     if ask.deny_commit is not None and not ask.deny_commit():
         return await _refuse(ask, policy, refusal)
-    if ask.deny_ladder_goes_on:
-        return _LadderGoesOn(again)
     if ask.deny_waived_by_person:
         return await _allow(ask, policy, "deny_override", "approved", "person")
     from kiro_crew.security import soft_confirm
