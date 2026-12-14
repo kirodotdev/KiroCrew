@@ -22,12 +22,26 @@ _KEYS_NAMED = 20
 
 
 def claude_project_settings_text(
-    paths: list[str], keys: list[str], *, on: bool, unread: list[str] | None = None
+    paths: list[str],
+    keys: list[str],
+    *,
+    on: bool,
+    unread: list[str] | None = None,
+    turn_on: bool = True,
 ) -> str:
     """The row's English: what is held, from where, and what turning it on does.
 
     *unread* names held files whose deny and ask rules could not be read safely.
+    *turn_on* False is a row that offers no Turn on (it cannot show a file, or lists
+    too many rows): its sentence names no Show commands or Turn on, and the caller adds
+    what that row says to do instead.
     """
+    from kiro_crew.agent_sdk.claude_project_settings_gate import (
+        SENSITIVE,
+        TOO_LARGE,
+        UNREADABLE,
+    )
+
     files = ", ".join(paths)
     tail = (
         f" {', '.join(unread)} could not be read safely, so its deny and ask rules do "
@@ -40,14 +54,24 @@ def claude_project_settings_text(
             f"ℹ This folder's Claude Code settings ({files}) are turned on. "
             "They load from your next session, until the files change."
         )
-    named = ", ".join(keys[:_KEYS_NAMED])
-    if len(keys) > _KEYS_NAMED:
-        named += f" and {len(keys) - _KEYS_NAMED} more"
+    # A file the row cannot show names its marker as its one key; the caller's own
+    # sentence says what that file needs, so the marker is not named as a setting.
+    shown = [k for k in keys if k not in (UNREADABLE, TOO_LARGE, SENSITIVE)]
+    named = ", ".join(shown[:_KEYS_NAMED])
+    if len(shown) > _KEYS_NAMED:
+        named += f" and {len(shown) - _KEYS_NAMED} more"
+    sets = (
+        f" {files} sets {named}, which can run commands on this computer or approve "
+        "tools without asking you."
+        if named
+        else ""
+    )
+    lead = "ℹ This folder's Claude Code settings are off in this session." + sets
+    if not turn_on:
+        return lead + tail
     return (
-        f"ℹ This folder's Claude Code settings are off in this session. {files} "
-        f"sets {named}, which can run commands on this computer or approve "
-        "tools without asking you. Open Show commands to read them first. Turn on "
-        "loads them from your next session." + tail
+        lead + " Open Show commands to read them first. Turn on loads them from your "
+        "next session, for this folder only. Turn off undoes it." + tail
     )
 
 
@@ -61,34 +85,55 @@ def too_many_rows_text(folder: str, count: int, limit: int) -> str:
     )
 
 
-def cannot_show_text(folder: str, *, approvable: bool = True) -> str:
+def cannot_show_text(folder: str, blocked: list[tuple[str, str]]) -> str:
     """The row's English when a held file's content cannot be shown: no Turn on here.
 
-    *approvable* False is a file no yes can cover (over the size bound, or a link to a
-    protected file: it gets no digest), so the row names the change that lets it load,
-    never ``kirocrew project-settings allow``.
+    *blocked* is each such file's path and its marker key. A file no yes can cover
+    (over the size bound, or a link to a protected file: it gets no digest) is named
+    with the one change that lets it load, and the row never names
+    ``kirocrew project-settings allow``, which refuses it too.
     """
-    if not approvable:
-        return (
-            " This row cannot show what that file sets, and it cannot be approved, here "
-            "or with kirocrew project-settings allow. Do what its name says above "
-            "(remove the link or make it smaller); a new chat then lists it again."
+    from kiro_crew.agent_sdk import claude_project_settings_gate as gate
+
+    bound = gate.APPROVABLE_MAX_BYTES // (1024 * 1024)
+    parts: list[str] = []
+    for path, key in blocked:
+        if key == gate.TOO_LARGE:
+            parts.append(f" {path} is over {bound} MB; make it smaller.")
+        elif key == gate.SENSITIVE:
+            parts.append(f" {path} links to a protected file; replace the link with a real file.")
+        else:
+            parts.append(f" This row cannot show what {path} sets.")
+    if any(key in (gate.TOO_LARGE, gate.SENSITIVE) for _path, key in blocked):
+        return "".join(parts) + (
+            " It cannot be turned on until then, here or with kirocrew project-settings "
+            "allow. A new chat then lists it again."
         )
-    return (
-        " This row cannot show what that file sets, so it cannot be turned on here. "
-        f"Read the file yourself, then turn it on with: kirocrew project-settings "
+    return "".join(parts) + (
+        " Read the file yourself, then turn it on with: kirocrew project-settings "
         f"allow {folder}"
     )
 
 
 def notice_rows_by_folder(hold: Any) -> dict[str, dict[str, Any]]:
     """For each folder a held file belongs to: its paths, keys and command rows."""
+    from kiro_crew.agent_sdk.claude_project_settings_gate import (
+        SENSITIVE,
+        TOO_LARGE,
+        UNREADABLE,
+    )
+
+    _UNSHOWABLE = (UNREADABLE, TOO_LARGE, SENSITIVE)
     by_folder: dict[str, dict[str, Any]] = {}
     for held in hold.files:
         entry = by_folder.setdefault(
-            str(held.folder), {"paths": [], "keys": [], "rows": [], "unread": [], "prints": {}}
+            str(held.folder),
+            {"paths": [], "keys": [], "rows": [], "unread": [], "prints": {}, "blocked": []},
         )
         entry["paths"].append(str(held.path))
+        # A file the row cannot show carries one marker key: kept per file, so the
+        # row can name the file and the one change it needs.
+        entry["blocked"].extend((str(held.path), k) for k in held.keys if k in _UNSHOWABLE)
         if getattr(held, "digest", ""):
             entry["prints"][held.path.name] = held.digest
         if held.path in getattr(hold, "restrictions_unread", ()):
@@ -165,12 +210,7 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
     *again* shows a row this chat already showed once more, for a refused start whose
     text points at it.
     """
-    from kiro_crew.agent_sdk.claude_project_settings_gate import (
-        SENSITIVE,
-        TOO_LARGE,
-        UNREADABLE,
-        folder_hold,
-    )
+    from kiro_crew.agent_sdk.claude_project_settings_gate import folder_hold
     from kiro_crew.dashboard.chat_runner import (
         _PROJECT_HOOK_ROWS,
         PROJECT_HOOKS_NOTICE_OFF,
@@ -181,8 +221,6 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
     from kiro_crew.dashboard.session_notice_marks import _session_notice_is_new
     from kiro_crew.dashboard.state import append_and_surface
     from kiro_crew.project_hooks_consent import folder_key
-
-    _UNSHOWABLE = (UNREADABLE, TOO_LARGE, SENSITIVE)
 
     try:
         if not isinstance(work_dir, str) or not work_dir:
@@ -198,9 +236,23 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
         key = keys_of.get(folder)
         if not key:
             continue
+        more = ""
+        if entry["blocked"]:
+            # A file whose content this row cannot show is never turned on from it.
+            more = cannot_show_text(key, entry["blocked"])
+        elif len(entry["rows"]) > _PROJECT_HOOK_ROWS:
+            # The owner could not read every row before a click, so the row offers
+            # no Turn on and names the command that lists them all.
+            more = too_many_rows_text(key, len(entry["rows"]), _PROJECT_HOOK_ROWS)
+        # A row with no Turn on gets the sentence that names neither Show commands
+        # nor Turn on: it says what that row needs instead (*more*).
         text = _redact_display_text(
             claude_project_settings_text(
-                entry["paths"], entry["keys"], on=False, unread=entry["unread"]
+                entry["paths"],
+                entry["keys"],
+                on=False,
+                unread=entry["unread"],
+                turn_on=not more,
             )
         )
         # What a Turn on from this row may cover: each held file's digest, taken in
@@ -208,15 +260,6 @@ async def _surface_for_folder(state: Any, slot: Any, work_dir: Any, *, again: bo
         prints: dict[str, str] = entry["prints"]
         if not _session_notice_is_new(slot, text, key, *sorted(prints.items())) and not again:
             continue
-        more = ""
-        if any(k in _UNSHOWABLE for k in entry["keys"]):
-            # A file whose content this row cannot show is never turned on from it.
-            approvable = not any(k in (TOO_LARGE, SENSITIVE) for k in entry["keys"])
-            more = cannot_show_text(key, approvable=approvable)
-        elif len(entry["rows"]) > _PROJECT_HOOK_ROWS:
-            # The owner could not read every row before a click, so the row offers
-            # no Turn on and names the command that lists them all.
-            more = too_many_rows_text(key, len(entry["rows"]), _PROJECT_HOOK_ROWS)
         if more:
             append_and_surface(
                 state, slot, "notice", _redact_display_text(text + more), "msg msg-info"

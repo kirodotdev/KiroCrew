@@ -1528,7 +1528,9 @@ their front matter can itself pre-approve tools (`allowed-tools`) or set hooks.
 A new dashboard session shows one row per folder
 (`dashboard.claude_project_settings_notice`), listing the keys' values and then the
 hook commands, with the KAS row's Turn on link; the choice applies from the next
-session. When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
+session, and the row says it covers that folder only and that Turn off undoes it. A row
+that offers no Turn on (`claude_project_settings_text(turn_on=False)`) names neither
+Show commands nor Turn on. When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
 how many more there are and offers no Turn on: it names `kirocrew project-settings
 status <folder>`, which lists every value and command, and `allow <folder>`. The row carries `project_hooks_tier: "claude"`, and its card reads back
 `GET /api/project-hooks/consent?tier=claude&files=<names>`, whose `enabled` is false
@@ -1562,10 +1564,13 @@ the row listed. Every hook entry gets a row: a plain `command` hook (only `type:
 hook, one with any other field beside its `command`, or another shape) is shown as its
 JSON. The digests are part of the row's once-per-chat mark,
 so a changed file shows a new row. A folder whose held file the row cannot show
-(`UNREADABLE`, `TOO_LARGE`, `SENSITIVE`) gets a row with no Turn on. An `UNREADABLE`
+(`UNREADABLE`, `TOO_LARGE`, `SENSITIVE`) gets a row with no Turn on, which names each
+such file (`cannot_show_text`) and never lists its marker as a setting. An `UNREADABLE`
 file's row names `kirocrew project-settings allow <folder>` (the folder the file belongs
 to), as a row with too many rows does; a `TOO_LARGE` or `SENSITIVE` file gets no digest,
-so no yes covers it and its row says to remove the link or make the file smaller. The CLI is
+so no yes covers it and its row names the one change it needs: the file is over the
+bound, so make it smaller, or it links to a protected file, so replace the link with a
+real file. The CLI is
 a second writer process, so every load-modify-write of the record holds `_store_lock`,
 an advisory lock on the record itself (`platform_compat.file_lock`, past the data on
 Windows) inside the thread lock; a missing record is created empty under that lock,

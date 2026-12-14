@@ -478,7 +478,8 @@ def test_a_refused_start_whose_row_offers_no_turn_on_points_at_what_works(
         assert f"kirocrew project-settings allow {os.path.realpath(repo)}" in row
         assert f"allow {os.path.realpath(work)}" not in row
     else:
-        assert "cannot be approved" in row and "make it smaller" in row
+        assert "settings.json is over 32 MB; make it smaller." in row
+        assert "cannot be turned on until then" in row
 
 
 def test_another_refusal_gets_no_turn_on_row():
