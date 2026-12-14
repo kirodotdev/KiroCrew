@@ -55,7 +55,7 @@ function TierItem({ tier, label, detail, onSelect }: { tier: Tier; label: string
  *  write lands; if the write fails, nothing is approved. The two narrower tiers
  *  send the card's own words, which the server parses or checks again, so the
  *  stored words are the parser's. */
-export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disabled, className, onAllowOnce, onError }: {
+export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disabled, className, onAllowOnce, onError, modal }: {
   rule: string
   always: boolean
   /** How the exact and root tiers read (`soft_confirm_exact`, `soft_confirm_root`); empty hides them. */
@@ -67,6 +67,10 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disab
   className: string
   onAllowOnce: () => void
   onError: (message: string) => void
+  /** Modal on touch too (`DropdownMenu`'s `modal`): on the approval card the
+   *  menu opens beside Allow once, so a tap that only closes it must not also
+   *  land on that button and run the command. */
+  modal?: boolean
 }) {
   const queryClient = useQueryClient()
   // The narrower tiers are the machine owner's alone (the route answers anyone
@@ -94,7 +98,7 @@ export function SoftConfirmActions({ rule, always, exact, root, ruleLabel, disab
         <CheckCircle size={12} className="shrink-0" />{i18nT('components.chatInput.allow_once')}
       </Btn>
       {always && (
-        <DropdownMenu>
+        <DropdownMenu modal={modal}>
           <DropdownMenuTrigger asChild>
             <Btn type="button" disabled={disabled || saving} className={className} data-testid="soft-confirm-always">
               <ShieldCheck size={12} className="shrink-0" />{i18nT('components.softConfirm.always_allow')}
