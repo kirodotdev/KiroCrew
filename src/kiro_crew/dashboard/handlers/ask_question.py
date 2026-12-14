@@ -51,6 +51,7 @@ from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_utils import dashboard_slot_key
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.member_memory_auth import session_key_is_attested
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import MAX_TOOL_RESULT_CHARS
@@ -858,9 +859,10 @@ async def api_agent_ask_open(request: web.Request) -> web.Response:
 async def api_agent_ask_wait(request: web.Request) -> web.Response:
     """POST /api/agent-ask/{ask_id}/wait — wait one fixed slice for the answer.
 
-    Body ``{}``, or ``{"peek": true}`` to answer at once without waiting: a caller
-    told by ``/api/agent-ask/watch`` that the card ended reads it that way. Responds ``{status: "pending"}`` or the final outcome
+    No body. Responds ``{status: "pending"}`` or the final outcome
     ``{status, questions, answers}``; 404 once dropped or for another session.
+    With the runtime fabric on, a body ``{"peek": true}`` answers at once without
+    waiting: a caller told by ``/api/agent-ask/watch`` that the card ended reads it so.
     """
     state: DashboardState = request.app["state"]
     session_key = await _attested_session(request)
@@ -868,12 +870,17 @@ async def api_agent_ask_wait(request: web.Request) -> web.Response:
         return _unattested(request, "agent_ask_wait")
     ask_id = request.match_info["ask_id"]
     ask = state._agent_asks.get(ask_id)
-    try:
-        body = await request.json() if request.can_read_body else {}
-    except (ValueError, UnicodeDecodeError):
-        body = {}
-    peek = isinstance(body, dict) and body.get("peek") is True
-    outcome = await state.wait_agent_ask(ask_id, session_key, 0.0 if peek else ASK_WAIT_SLICE_SECS)
+    if runtime_fabric_on():
+        try:
+            body = await request.json() if request.can_read_body else {}
+        except (ValueError, UnicodeDecodeError):
+            body = {}
+        peek = isinstance(body, dict) and body.get("peek") is True
+        outcome = await state.wait_agent_ask(
+            ask_id, session_key, 0.0 if peek else ASK_WAIT_SLICE_SECS
+        )
+    else:
+        outcome = await state.wait_agent_ask(ask_id, session_key, ASK_WAIT_SLICE_SECS)
     if outcome is None:
         if ask is not None and ask["session_key"] != session_key:
             message = "no such ask for this session"

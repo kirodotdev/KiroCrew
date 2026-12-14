@@ -1155,7 +1155,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         )
         channel_prompt.stamp_queued(slot, qid, body)
         _send_race.commit_request(request, message_id=qid)
-        logger.info("chat send: queued a send on slot %s as %s", slot.key, qid)  # never its text
+        from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+        if runtime_fabric_on():
+            logger.info("chat send: queued a send on slot %s as %s", slot.key, qid)  # no text
         # The admission await (a config refresh included, even when admission
         # turns out off) may have outlived the running turn's handoff: the
         # guarded drain starts the entry if the slot went idle meanwhile.

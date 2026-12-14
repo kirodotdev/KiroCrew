@@ -25,6 +25,9 @@ from kiro_crew.dashboard.chat_runner import _slot_predecessor_store
 from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.state import _ChatSlot
 
+#: The fresh-slot mark is the runtime fabric's: it runs only with the switch on.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 
 def _recording():
     calls: list[str] = []

@@ -14,6 +14,9 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app, _make_state
 
+#: The queued-send line is the runtime fabric's: it runs only with the switch on.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 _SLOT = "queued-log-chat"
 _TEXT = "please carry on with the private plan"
 

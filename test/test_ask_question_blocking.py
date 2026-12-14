@@ -784,6 +784,7 @@ def test_wait_ignores_the_request_body(attested):
     assert _run(go()) == [attested.ASK_WAIT_SLICE_SECS] * 3
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the peek body is the runtime fabric's
 def test_wait_with_peek_reads_the_card_without_waiting(attested):
     """A watched call told its card ended reads it at once (``/api/agent-ask/watch``)."""
 

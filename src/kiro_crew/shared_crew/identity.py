@@ -41,6 +41,7 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.shared_crew.contracts import (
     ACTOR_REQUEST_KEY,
     SSM_GUEST_REQUEST_KEY,
@@ -457,7 +458,8 @@ async def _derive_actor(
         direct_peer=direct_peer,
         remote=request.remote or "",
         forwarded=is_proxied_request(request),
-        unix_self=not request.remote and _unix_peer_is_self(request),
+        # The unix-socket peer check is the runtime fabric's; off, main's principal.
+        unix_self=runtime_fabric_on() and not request.remote and _unix_peer_is_self(request),
     )
     request[DEVICE_REQUEST_KEY] = _device_of(principal, serve_peer or direct_peer)
     request_id = uuid.uuid4().hex

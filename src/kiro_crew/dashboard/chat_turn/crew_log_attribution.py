@@ -93,15 +93,20 @@ async def _slot_predecessor_store(sessions: Any, slot: Any, session_key: str) ->
         # the store rather than with this slot. Undecided is false because nothing was
         # read to be undecided ABOUT -- the record, not a refusal, is what answers.
         return CrewLogPrevious(sid="", undecided=False)
+    from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
+
+    # The fresh-slot mark is the runtime fabric's; off every first claim lists the store.
+    fresh_on = runtime_fabric_on()
     if (
-        getattr(slot, "_crew_log_fresh_answered", False) is True
+        fresh_on
+        and getattr(slot, "_crew_log_fresh_answered", False) is True
         and getattr(slot, "_crew_log_previous_undecided", None) is False
     ):
         # The mark answered an earlier read of this slot (the eager prefetch) and the
         # latch took that decided answer. The latch is write-once, so a listing now
         # would be discarded: the record answers, as in tier 1.
         return CrewLogPrevious(sid="", undecided=False)
-    if getattr(slot, "_crew_log_fresh", False) is True:
+    if fresh_on and getattr(slot, "_crew_log_fresh", False) is True:
         # A key this process minted, no claim read yet: the store holds no unit
         # under it, so this is the read's answer for an empty store. Consumed
         # here, so a later claim (after a first open that failed) reads.
