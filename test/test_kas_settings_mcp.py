@@ -389,6 +389,19 @@ class TestTimeout:
         kept = {"id": "t", "mcpServers": {"k": servers["k"]}}
         assert finish_settings_mcp(kept) is kept
 
+    def test_an_unstamped_entry_gets_its_short_timeout_ms_replaced(self):
+        servers = {
+            "s": {"command": "x", "timeoutMs": 60},
+            "k": {"command": "y", "timeoutMs": 90_000},
+        }
+        out = finish_settings_mcp({"id": "t", "mcpServers": servers})
+        assert out["mcpServers"] == {
+            "s": {"command": "x", "timeout": 120_000},
+            "k": {"command": "y", "timeoutMs": 90_000},
+        }
+        kept = {"id": "t", "mcpServers": {"k": servers["k"]}}
+        assert finish_settings_mcp(kept) is kept
+
     def test_a_one_second_timeout_is_kept(self, home, work):
         out = _finish(_agent(mcpServers={"s": {"command": "x", "timeout": 1000}}), work)
         assert out["mcpServers"]["s"]["timeout"] == 1000
