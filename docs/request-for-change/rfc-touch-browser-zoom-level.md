@@ -29,7 +29,8 @@ In a phone browser there is no way to make the dashboard bigger.
   a fixed app shell.
 - Settings > Display > Zoom Level needs the desktop app's `window.zoomAPI`
   (`website/src/hooks/useZoom.ts`). In a browser it shows a `Cmd/Ctrl +/-` hint
-  (`website/src/pages/settings/DisplayPanel.tsx:730-745`), and a phone has no such keys.
+  (the `zoomSupported` branch of `DisplayPanel` in
+  `website/src/pages/settings/DisplayPanel.tsx`), and a phone has no such keys.
 - The View menu's Content Text Size ladder is in the desktop app only (#41910).
 - Settings > Chat > Message Font Size works in a browser, but scales the conversation only.
 
