@@ -77,6 +77,7 @@ async def test_on_a_taken_worker_whose_creator_has_no_session_id_records_no_edge
 
     from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
 
+    monkeypatch.setenv(RUNTIME_FABRIC_ENV, "0")
     state = _make_state(tmp_path)
     conductor = _slot(state, "chat-1")
     ready = await _goal(state, conductor)
