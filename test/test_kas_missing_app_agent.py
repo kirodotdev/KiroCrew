@@ -407,7 +407,7 @@ async def test_a_default_agent_set_to_a_kiro_cli_builtin_names_the_managed_defau
 @pytest.fixture
 def _memo_kept_off_windows(monkeypatch):
     """The owner-lookup memo is the fabric's and is kept off Windows only (on Windows
-    ``st_ctime_ns`` is creation time, ``manager_lookup._remembered_declared_agents``),
+    ``st_ctime_ns`` is creation time, ``declared_agents_fabric.remembered_declared_agents``),
     so the cases that pin it run as off Windows on every runner."""
     from kiro_crew import platform_compat
 
@@ -420,12 +420,14 @@ def test_owning_app_lookup_rereads_an_app_only_when_its_files_change(agents_dir,
     are unchanged since its last read is not read again; an edited agent file is."""
     import time as time_mod
 
-    from kiro_crew.apps import manager_lookup
+    from kiro_crew.apps import declared_agents_fabric, manager_lookup
 
     _install_app(enabled=True)
     # The files were just written; read them as an older clock would see them.
-    clock = ManualClock(start=(time_mod.time_ns() + 10 * manager_lookup._RACY_WINDOW_NS) / 1e9)
-    clock.install(monkeypatch, manager_lookup)
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
     reads: list[str] = []
     real = manager_lookup._owner_json
 
@@ -442,7 +444,7 @@ def test_owning_app_lookup_rereads_an_app_only_when_its_files_change(agents_dir,
     assert reads == []
     spec = manager_mod.app_dir(APP) / "agents" / "worker.json"
     spec.write_text(json.dumps({"name": "renamed", "prompt": "p", "tools": []}), encoding="utf-8")
-    clock.advance(10 * manager_lookup._RACY_WINDOW_NS / 1e9)
+    clock.advance(10 * declared_agents_fabric._RACY_WINDOW_NS / 1e9)
     assert manager_mod.owning_app_for_agent("worker") is None
     assert manager_mod.owning_app_for_agent("renamed").app == APP
 
@@ -452,11 +454,13 @@ def test_off_owning_app_lookup_reads_an_unchanged_app_on_every_lookup(agents_dir
     however old they are."""
     import time as time_mod
 
-    from kiro_crew.apps import manager_lookup
+    from kiro_crew.apps import declared_agents_fabric, manager_lookup
 
     _install_app(enabled=True)
-    clock = ManualClock(start=(time_mod.time_ns() + 10 * manager_lookup._RACY_WINDOW_NS) / 1e9)
-    clock.install(monkeypatch, manager_lookup)
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
     reads: list[str] = []
     real = manager_lookup._owner_json
 
@@ -471,14 +475,14 @@ def test_off_owning_app_lookup_reads_an_unchanged_app_on_every_lookup(agents_dir
     reads.clear()
     assert manager_mod.owning_app_for_agent("worker").app == APP
     assert reads == first
-    assert str(manager_mod.app_dir(APP)) not in manager_lookup._DECLARED_MEMO
+    assert str(manager_mod.app_dir(APP)) not in declared_agents_fabric._DECLARED_MEMO
 
 
 @pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
 def test_an_answer_read_from_no_file_is_never_remembered(tmp_path, monkeypatch):
     """The memo keeps an answer only while every file it was read from stats the same,
     so a read that noted no file has nothing to stand on and is read again."""
-    from kiro_crew.apps import manager_lookup
+    from kiro_crew.apps import declared_agents_fabric, manager_lookup
 
     calls: list[str] = []
 
@@ -488,10 +492,10 @@ def test_an_answer_read_from_no_file_is_never_remembered(tmp_path, monkeypatch):
 
     monkeypatch.setattr(manager_lookup, "_declared_agents", reads_nothing)
     entry = tmp_path / "noted-nothing"
-    first = manager_lookup._remembered_declared_agents(entry)
-    assert manager_lookup._remembered_declared_agents(entry) == first
+    first = declared_agents_fabric.remembered_declared_agents(entry)
+    assert declared_agents_fabric.remembered_declared_agents(entry) == first
     assert calls == ["noted-nothing", "noted-nothing"]
-    assert str(entry) not in manager_lookup._DECLARED_MEMO
+    assert str(entry) not in declared_agents_fabric._DECLARED_MEMO
 
 
 @pytest.mark.usefixtures("runtime_fabric_on", "_memo_kept_off_windows")
@@ -500,7 +504,7 @@ def test_owning_app_lookup_stamps_only_the_agent_paths_the_screen_accepts(
 ):
     """A manifest agent path the path screen refuses (rooted here; a UNC path on
     Windows) is never stat'ed to stamp the remembered answer."""
-    from kiro_crew.apps import manager_lookup
+    from kiro_crew.apps import declared_agents_fabric
 
     _install_app(enabled=True)
     refused = tmp_path / "elsewhere" / "agent.json"
@@ -509,13 +513,13 @@ def test_owning_app_lookup_stamps_only_the_agent_paths_the_screen_accepts(
     raw["agents"].append(str(refused))
     manifest.write_text(json.dumps(raw), encoding="utf-8")
     stamped: list[Path] = []
-    real = manager_lookup._stamps
+    real = declared_agents_fabric._stamps
 
     def recording(paths):
         stamped.extend(paths)
         return real(paths)
 
-    monkeypatch.setattr(manager_lookup, "_stamps", recording)
+    monkeypatch.setattr(declared_agents_fabric, "_stamps", recording)
     assert manager_mod.owning_app_for_agent("worker").app == APP
     assert manager_mod.app_dir(APP) / "agents" / "worker.json" in stamped
     assert refused not in stamped
@@ -529,12 +533,14 @@ def test_owning_app_lookup_keeps_no_answer_on_windows(agents_dir, monkeypatch, w
     import time as time_mod
 
     from kiro_crew import platform_compat
-    from kiro_crew.apps import manager_lookup
+    from kiro_crew.apps import declared_agents_fabric, manager_lookup
 
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
     _install_app(enabled=True)
-    clock = ManualClock(start=(time_mod.time_ns() + 10 * manager_lookup._RACY_WINDOW_NS) / 1e9)
-    clock.install(monkeypatch, manager_lookup)
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
     reads: list[str] = []
     real = manager_lookup._owner_json
 
@@ -556,11 +562,13 @@ def test_off_owning_app_lookup_gives_an_edited_agent_files_new_answer(agents_dir
     lookup, which reads the files again."""
     import time as time_mod
 
-    from kiro_crew.apps import manager_lookup
+    from kiro_crew.apps import declared_agents_fabric, manager_lookup
 
     _install_app(enabled=True)
-    clock = ManualClock(start=(time_mod.time_ns() + 10 * manager_lookup._RACY_WINDOW_NS) / 1e9)
-    clock.install(monkeypatch, manager_lookup)
+    clock = ManualClock(
+        start=(time_mod.time_ns() + 10 * declared_agents_fabric._RACY_WINDOW_NS) / 1e9
+    )
+    clock.install(monkeypatch, declared_agents_fabric)
     reads: list[str] = []
     real = manager_lookup._owner_json
 
@@ -638,7 +646,7 @@ def test_a_file_the_owner_screen_refuses_is_never_stat_ed_and_never_remembered(
 def test_an_app_with_one_bad_agent_file_still_owns_its_good_agent(agents_dir, monkeypatch, bad):
     """A refused or missing agent file costs only that agent: the app still owns its
     good one on every lookup, and is read through the screens again each time."""
-    from kiro_crew.apps import manager_lookup
+    from kiro_crew.apps import declared_agents_fabric, manager_lookup
 
     _install_app(enabled=True)
     root = manager_mod.app_dir(APP)
@@ -650,7 +658,7 @@ def test_an_app_with_one_bad_agent_file_still_owns_its_good_agent(agents_dir, mo
     if bad == "refused":
         bad_path.write_text(json.dumps({"name": "bad", "prompt": "p"}), encoding="utf-8")
     # Every file older than the racy window, so only the refusal keeps the answer out.
-    monkeypatch.setattr(manager_lookup, "_RACY_WINDOW_NS", -(10**12))
+    monkeypatch.setattr(declared_agents_fabric, "_RACY_WINDOW_NS", -(10**12))
     real_screen = manager_lookup._screened_spec_path
     real_read = manager_lookup._owner_json
     asked: list[Path] = []
@@ -683,12 +691,12 @@ def test_an_answer_resting_on_a_refused_read_is_read_again_once_it_is_lifted(
     with every stamped file unchanged: the next lookup reads the app again and finds
     its agent, so a passing refusal is never remembered as the app's answer."""
     from kiro_crew import hooks
-    from kiro_crew.apps import manager_lookup
+    from kiro_crew.apps import declared_agents_fabric, manager_lookup
 
     _install_app(enabled=True)
     root = manager_mod.app_dir(APP)
     # Every file older than the racy window, so only the refusal keeps the answer out.
-    monkeypatch.setattr(manager_lookup, "_RACY_WINDOW_NS", -(10**12))
+    monkeypatch.setattr(declared_agents_fabric, "_RACY_WINDOW_NS", -(10**12))
     refusing = [True]
     file = {
         "installed.json": root / manager_mod.INSTALLED_META_FILENAME,

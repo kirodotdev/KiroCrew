@@ -15,7 +15,7 @@ from conftest_guards import per_test_guard
 #: tests reuse, so an answer one test left would answer for the next test's own.
 _MEMOS = (
     ("kiro_crew.acp.chat_runtime_sharing", "_LAST_KAS_READY"),
-    ("kiro_crew.apps.manager_lookup_fabric", "_DECLARED_MEMO"),
+    ("kiro_crew.apps.declared_agents_fabric", "_DECLARED_MEMO"),
     ("kiro_crew.ledger_wake", "_RATE_MEMO"),
     ("kiro_crew.turn_class", "_CACHE"),
 )
