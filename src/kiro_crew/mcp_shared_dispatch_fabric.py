@@ -17,7 +17,9 @@ import time
 import types
 from typing import Any, Callable
 
-from kiro_crew.mcp_shared_calls import DEFERRED_STEP_WORKERS, DeferredTool
+from kiro_crew import mcp_shared_wire  # its ``respond`` read per call: the facade patches it
+from kiro_crew import mcp_shared_calls
+from kiro_crew.mcp_shared_calls import DeferredTool
 from kiro_crew.mcp_shared_calls_fabric import (
     FABRIC_DEFERRED_PARKED_MAX,
     FABRIC_PENDING_CALLS_MAX,
@@ -26,7 +28,6 @@ from kiro_crew.mcp_shared_calls_fabric import (
     RankedStepPool,
 )
 from kiro_crew.mcp_shared_dispatch_queue import _answer_waited_too_long, _take_next_call
-from kiro_crew import mcp_shared_wire  # its ``respond`` read per call: the facade patches it
 from kiro_crew.validation_parts.wire_envelopes import JSONRPC_INTERNAL_ERROR
 
 logger = logging.getLogger("kiro_crew.mcp_shared")
@@ -76,7 +77,8 @@ class LoopFabric:
         self.offload_calls = offload_calls
         if offload_calls and step_workers is None:
             step_workers = OFFLOAD_STEP_WORKERS
-        self.step_workers = step_workers or DEFERRED_STEP_WORKERS
+        # Read from its owner when the loop starts: the ``mcp_shared`` facade patches it there.
+        self.step_workers = step_workers or mcp_shared_calls.DEFERRED_STEP_WORKERS
         self.pending_wait_max_secs = pending_wait_max_secs
         #: ``id(request)`` -> when it was buffered, for the wait bound.
         self.pending_since: dict[int, float] = {}

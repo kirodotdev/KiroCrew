@@ -8300,7 +8300,7 @@ server also answers `tools/list` off its read loop (with the switch on only), on
 pool: a person's list first. Each list reads the session's tool policy and the app tools
 through the gateway, and on the loop a 1000-session restart wave listed one after
 another, 133.6 s for the last at a 50 ms gateway, past the engine's connect timeout. The
-per-session policy cache holds 4096 sessions with the switch on (off, main's
+per-session policy cache holds `_FABRIC_EXCLUDED_TOOLS_CACHE_MAX` (4096) sessions with the switch on (off, main's
 `_EXCLUDED_TOOLS_CACHE_MAX`, 256), a whole fleet, under one lock, so a list or call of a session that resolved once does not read
 the gateway again; a read that failed or was refused is never cached. With the switch on these servers report their
 parked calls in flight (`StdioServer.inflight`: a server that offloads reports); off, a server reports only when it declares `reports_inflight`, as on main. On, `kirocrew-work`'s routes wait

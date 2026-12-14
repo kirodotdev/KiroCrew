@@ -342,6 +342,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.mcp_shared_policy import (  # noqa: F401
         _EXCLUDED_TOOLS_CACHE_MAX,
+        _FABRIC_EXCLUDED_TOOLS_CACHE_MAX,
         _FAILURE_MESSAGE_MAX,
         _MAX_WARNING_FAILURES,
         _NEGATIVE_CACHE_PROBE_INTERVAL,

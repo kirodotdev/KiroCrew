@@ -56,10 +56,11 @@ logger = logging.getLogger("kiro_crew.mcp_shared")
 # BOUNDED: a long-lived pooled backend serves churning sessions;
 # evict past the cap so the dict cannot grow without limit. Eviction only costs a re-fetch on that session's next call, and a re-fetch
 # that times out on a busy gateway refuses every tool, so the entry dropped is the
-# least recently USED one, never a session that is still calling tools. With the
-# runtime fabric on the bound is 4096 (``_resolve_tool_policy``): sized past a whole
-# fleet, which one ``kirocrew-core`` serves; an entry is a few tool names.
+# least recently USED one, never a session that is still calling tools.
 _EXCLUDED_TOOLS_CACHE_MAX = 256
+# The bound with the runtime fabric on (``_resolve_tool_policy``): sized past a whole
+# fleet, which one ``kirocrew-core`` serves; an entry is a few tool names.
+_FABRIC_EXCLUDED_TOOLS_CACHE_MAX = 4096
 
 # Guards the cache maps: a shared backend lists on several threads. Never held across
 # the gateway read.
@@ -1001,7 +1002,9 @@ def _resolve_tool_policy(
         # backends serve churning sessions).
         from kiro_crew.edition_locks import runtime_fabric_on
 
-        cache_max = 4096 if runtime_fabric_on() else _EXCLUDED_TOOLS_CACHE_MAX
+        cache_max = (
+            _FABRIC_EXCLUDED_TOOLS_CACHE_MAX if runtime_fabric_on() else _EXCLUDED_TOOLS_CACHE_MAX
+        )
         with _policy_cache_lock:
             while len(_excluded_tools_by_session) >= cache_max:
                 _evicted = min(

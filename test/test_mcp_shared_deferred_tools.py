@@ -237,6 +237,10 @@ class TestDeferredAdmission:
     def test_parked_overflow_is_cancelled_audited_and_never_retained(self, monkeypatch):
         """A full table refuses only the overflow; admitted calls still settle."""
         monkeypatch.setattr(mcp_shared, "DEFERRED_PARKED_MAX", 2)
+        # The fabric's bound, for a run with the switch on (``mcp_shared_dispatch_fabric``).
+        from kiro_crew import mcp_shared_dispatch_fabric
+
+        monkeypatch.setattr(mcp_shared_dispatch_fabric, "FABRIC_DEFERRED_PARKED_MAX", 2)
         reports = self._parked_ids(monkeypatch)
         release = threading.Event()
         parked = [_IdentityParked(f"slept-{i}", release=release) for i in range(3)]
@@ -301,6 +305,10 @@ class TestDeferredAdmission:
         cancelled, so the caller does not retry and spawn the batch again; one
         whose hook returns None still gets the retryable busy error."""
         monkeypatch.setattr(mcp_shared, "DEFERRED_PARKED_MAX", 1)
+        # The fabric's bound, for a run with the switch on (``mcp_shared_dispatch_fabric``).
+        from kiro_crew import mcp_shared_dispatch_fabric
+
+        monkeypatch.setattr(mcp_shared_dispatch_fabric, "FABRIC_DEFERRED_PARKED_MAX", 1)
         reports = self._parked_ids(monkeypatch)
         release = threading.Event()
         holder = _Parked("slept", release=release)
@@ -632,6 +640,17 @@ class TestLoopSurvivesStepFailures:
                 super().__init__(workers, name)
 
         monkeypatch.setattr(mcp_shared, "_StepPool", _StarvedOnce)
+        # With the runtime fabric on the loop builds the fabric's ranked pool instead.
+        from kiro_crew import mcp_shared_dispatch_fabric
+
+        class _StarvedRanked(mcp_shared_dispatch_fabric.RankedStepPool):
+            def __init__(self, workers: int, name: str) -> None:
+                attempts.append(1)
+                if len(attempts) == 1:
+                    raise RuntimeError("can't start new thread")
+                super().__init__(workers, name)
+
+        monkeypatch.setattr(mcp_shared_dispatch_fabric, "RankedStepPool", _StarvedRanked)
         harness = _LoopHarness(monkeypatch, lambda n, a: parked.get(n, "ok"))
         try:
             harness.send(_tools_call_named(1, "wait-a"))
@@ -673,6 +692,17 @@ class TestLoopSurvivesStepFailures:
                 super().__init__(workers, name)
 
         monkeypatch.setattr(mcp_shared, "_StepPool", _StarvedOnce)
+        # With the runtime fabric on the loop builds the fabric's ranked pool instead.
+        from kiro_crew import mcp_shared_dispatch_fabric
+
+        class _StarvedRanked(mcp_shared_dispatch_fabric.RankedStepPool):
+            def __init__(self, workers: int, name: str) -> None:
+                attempts.append(1)
+                if len(attempts) == 1:
+                    raise RuntimeError("can't start new thread")
+                super().__init__(workers, name)
+
+        monkeypatch.setattr(mcp_shared_dispatch_fabric, "RankedStepPool", _StarvedRanked)
         harness = _LoopHarness(monkeypatch, lambda n, a: parked.get(n, "ok"))
         try:
             harness.send(_identity_call(1, "spawn", "dashboard:spawner", "spawn-nonce"))

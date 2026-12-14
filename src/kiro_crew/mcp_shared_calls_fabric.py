@@ -118,22 +118,39 @@ class OnStepPool(DeferredTool):
         return self._inner.watch() if self._inner is not None else None
 
 
-class RankedStepPool(_StepPool):
-    """Main's step pool with a ranked queue: a lower rank first (a person's call, then a
-    conductor's: the dispatch loop's ``step_rank``), each rank in arrival order.
-
-    Its own ``__init__``: main's starts its threads on a ``SimpleQueue``, and a thread
-    already waiting on that queue would never see this one.
-    """
+class _RankedQueue:
+    """The queue main's pool code reads (``put``/``get``), ordered by rank: a lower rank
+    first, each rank in arrival order, the shutdown sentinel (``None``) after them all."""
 
     #: Below every step, so a worker exits only once the queue ahead of it drains.
     _SHUTDOWN_RANK = 1 << 30
 
-    def __init__(self, workers: int, name: str) -> None:
-        self._ranked: "queue.PriorityQueue[tuple[int, int, _StepPool._Item | None]]" = (
-            queue.PriorityQueue()
-        )
+    def __init__(self) -> None:
+        self._queue: "queue.PriorityQueue[tuple[int, int, Any]]" = queue.PriorityQueue()
         self._seq = itertools.count()
+        #: The rank the next ``put`` takes, set by :meth:`RankedStepPool.submit`.
+        self.next_rank = STEP_RANK_DEFAULT
+
+    def put(self, item: Any) -> None:
+        rank = self._SHUTDOWN_RANK if item is None else self.next_rank
+        self._queue.put((rank, next(self._seq), item))
+
+    def get(self) -> Any:
+        return self._queue.get()[2]
+
+
+class RankedStepPool(_StepPool):
+    """Main's step pool with a ranked queue: a lower rank first (a person's call, then a
+    conductor's: the dispatch loop's ``step_rank``), each rank in arrival order.
+
+    Main's ``submit``, ``_run`` and ``shutdown`` run unchanged on :class:`_RankedQueue`.
+    Its own ``__init__``: main's starts its threads on a ``SimpleQueue``, and a thread
+    already waiting on that queue would never see this one.
+    """
+
+    def __init__(self, workers: int, name: str) -> None:
+        self._queue = _RankedQueue()  # type: ignore[assignment]
+        self._rank_lock = threading.Lock()
         self._threads: list[threading.Thread] = []
         for i in range(workers):
             thread = threading.Thread(target=self._run, name=f"{name}-{i}", daemon=True)
@@ -147,27 +164,10 @@ class RankedStepPool(_StepPool):
     def submit(  # type: ignore[override]
         self, fn: Callable[..., Any], *args: Any, rank: int = STEP_RANK_DEFAULT
     ) -> "concurrent.futures.Future[Any]":
-        """Queue ``fn(*args)`` at *rank*; never starts a thread, so it never raises."""
-        item = self._Item(fn, args)
-        self._ranked.put((rank, next(self._seq), item))
-        return item.fut
-
-    def _run(self) -> None:
-        while True:
-            _rank, _seq, item = self._ranked.get()
-            if item is None:
-                return
-            fut, fn, args = item.fut, item.fn, item.args
-            if not fut.set_running_or_notify_cancel():
-                continue
-            # Only a cancel clears ``fn``, and a cancelled future never runs.
-            assert fn is not None
+        """Queue ``fn(*args)`` at *rank* through main's ``submit``; never raises."""
+        with self._rank_lock:
+            self._queue.next_rank = rank  # type: ignore[attr-defined]
             try:
-                fut.set_result(fn(*args))
-            except BaseException as exc:  # noqa: BLE001 - delivered through the future
-                fut.set_exception(exc)
-
-    def shutdown(self) -> None:
-        """Let every worker exit once the queue ahead of the sentinel drains."""
-        for _ in self._threads:
-            self._ranked.put((self._SHUTDOWN_RANK, next(self._seq), None))
+                return super().submit(fn, *args)
+            finally:
+                self._queue.next_rank = STEP_RANK_DEFAULT  # type: ignore[attr-defined]
