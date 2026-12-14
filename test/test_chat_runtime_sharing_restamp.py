@@ -136,6 +136,7 @@ async def _send(state, name: str, principal: Principal) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the live restamp is the fabric's
 async def test_the_creator_reopening_an_idle_closed_chat_shares_again(state):
     await asyncio.to_thread(_on_disk, state, "c-idle", ALICE)
     await _resume(state, "c-idle", ALICE)
@@ -143,6 +144,7 @@ async def test_the_creator_reopening_an_idle_closed_chat_shares_again(state):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the live restamp is the fabric's
 async def test_the_creator_sending_after_a_restart_shares_again(state):
     _restored(state, "c-restart", ALICE)
     assert sharing_fabric.share_principal_of("dashboard:c-restart") == "dashboard:c-restart"

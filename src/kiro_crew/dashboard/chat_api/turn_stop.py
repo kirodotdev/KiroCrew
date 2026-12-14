@@ -836,20 +836,23 @@ async def stop_slot_turn(
         if not slot.running:
             logger.info("Stop: slot %s not running, ignoring", name)
             _info = "not running"
-            from kiro_crew.dashboard import worker_recovery
+            from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-            stopped = await worker_recovery.stop_held(state, slot)
-            if stopped is False:  # as a cron pause that did not save: stopped, not on disk
-                state.push_slots_update()
-                return {
-                    "ok": False,
-                    "error": worker_recovery.STOP_NOT_SAVED,
-                    "code": "stop_not_saved",
-                    "retryable": False,
-                }
-            if stopped:
-                _info = "held retry dropped"  # a worker's throttle retry, held off the turn
-                state.push_slots_update()
+            if runtime_fabric_on():
+                from kiro_crew.dashboard import worker_recovery  # noqa: PLC0415 -- on only
+
+                stopped = await worker_recovery.stop_held(state, slot)
+                if stopped is False:  # as a cron pause that did not save: not on disk
+                    state.push_slots_update()
+                    return {
+                        "ok": False,
+                        "error": worker_recovery.STOP_NOT_SAVED,
+                        "code": "stop_not_saved",
+                        "retryable": False,
+                    }
+                if stopped:
+                    _info = "held retry dropped"  # a worker's throttle retry, held off the turn
+                    state.push_slots_update()
         else:
             _info = "stop already in progress"
         _meta: dict[str, Any] = {"slot": name, "via": source, "reason": _info}

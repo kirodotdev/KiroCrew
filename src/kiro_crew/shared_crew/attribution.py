@@ -26,6 +26,7 @@ import time
 from collections.abc import Mapping
 from typing import Any
 
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.history_schema import is_retracted_steer_row
 from kiro_crew.shared_crew.codec import SCHEMA_VERSION
 from kiro_crew.shared_crew.contracts import (
@@ -97,11 +98,13 @@ def stamp_creator(
     """
     existing = slot_attribution(slot)
     kept = keep_creator(existing, attribution_for(actor, now=now))
-    if kept is not existing and _set(slot, kept):
-        try:
-            setattr(slot, SLOT_LIVE_STAMP_ATTR, kept)
-        except AttributeError:  # a slot shape without the attribute keeps no live stamp
-            logger.debug("slot %r keeps no live stamp", getattr(slot, "key", "?"))
+    if kept is not existing:
+        # The live stamp is the runtime fabric's (chat runtime sharing reads it).
+        if _set(slot, kept) and runtime_fabric_on():
+            try:
+                setattr(slot, SLOT_LIVE_STAMP_ATTR, kept)
+            except AttributeError:  # a slot shape without the attribute keeps no live stamp
+                logger.debug("slot %r keeps no live stamp", getattr(slot, "key", "?"))
     return kept
 
 
@@ -130,8 +133,11 @@ def inherit_live_creator(slot: Any, parent: Any) -> SessionAttribution | None:
     the same person's work, so it shares that person's process. Read from the parent's
     live stamp (:func:`live_slot_creator`), never from a record on disk, so a parent
     the gateway has not seen its person act on passes on nobody. ``None`` when the
-    parent has no live creator; the slot then stays unstamped.
+    parent has no live creator; the slot then stays unstamped. With the runtime
+    fabric off, nothing: main keeps no live stamp.
     """
+    if not runtime_fabric_on():
+        return None
     creator = live_slot_creator(parent) if parent is not None else Principal.unknown()
     if creator.is_unknown:
         return None
@@ -149,8 +155,11 @@ def restamp_live_creator(slot: Any, actor: ActorContext) -> bool:
     attribution becomes the live stamp again. Any other actor (Unknown, a system
     component, another person) leaves the slot as it is. The record alone grants
     nothing: an agent that edits it can only name the person who must then send.
-    Returns whether the slot holds a live stamp afterwards.
+    Returns whether the slot holds a live stamp afterwards; with the runtime fabric
+    off, False at once (main keeps no live stamp).
     """
+    if not runtime_fabric_on():
+        return False
     existing = slot_attribution(slot)
     if existing is None or existing.availability is not AttributionAvailability.RECORDED:
         return False

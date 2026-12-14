@@ -285,7 +285,7 @@ def test_the_line_names_the_engine_process_its_co_tenants_and_its_cpu(
     import os
     from types import SimpleNamespace
 
-    from kiro_crew import runtime_ownership
+    from kiro_crew import runtime_ownership, turn_timing_fabric
 
     monkeypatch.setattr(
         runtime_ownership.table(),
@@ -432,6 +432,8 @@ async def test_only_a_turn_a_person_sent_arms_the_stack_window(
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc/<pid>/stat is Linux's")
 def test_the_cpu_reader_parses_utime_and_stime_from_a_stat_line(tmp_path, monkeypatch):
     """A comm with spaces and a ')' is cut at the LAST ')'; fields 14 and 15 sum."""
+    from kiro_crew import turn_timing_fabric
+
     stat = tmp_path / "stat"
     stat.write_text(
         "4242 (kiro engine (x)) S 1 4242 4242 0 -1 4194560 100 0 0 0 37 5 0 0 20 0 9\n",
@@ -456,7 +458,7 @@ _MAIN_LINE_KEYS = ["outcome", "slot", "origin", "total_ms", "exec_q0", "exec_q_c
 
 
 @pytest.mark.asyncio
-async def test_off_a_turn_through_the_fabric_s_points_writes_mains_line(timing_on):
+async def test_off_a_turn_through_the_fabric_s_points_writes_mains_line(timing_on, monkeypatch):
     """With the switch off, the fabric's marks, phases and start-place wait reach the
     record and the line keeps main's keys only, in main's order; nothing loads it."""
 
@@ -478,7 +480,14 @@ async def test_off_a_turn_through_the_fabric_s_points_writes_mains_line(timing_o
         turn_timing.emit("visible")
 
     sys.modules.pop("kiro_crew.turn_timing_probe", None)
+    import kiro_crew
+
+    # Unloaded for this test only: a seam that took the fabric branch would load it again.
+    monkeypatch.delitem(sys.modules, "kiro_crew.turn_timing_fabric", raising=False)
+    monkeypatch.delattr(kiro_crew, "turn_timing_fabric", raising=False)
     await turn()
     (line,) = _lines(timing_on)
     assert [part.split("=", 1)[0] for part in line.split()[1:]] == _MAIN_LINE_KEYS
     assert "kiro_crew.turn_timing_probe" not in sys.modules
+    assert "kiro_crew.turn_timing_fabric" not in sys.modules
+    assert not hasattr(kiro_crew, "turn_timing_fabric")

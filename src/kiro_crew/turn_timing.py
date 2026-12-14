@@ -349,7 +349,7 @@ def prep_window_open() -> object:
 
 
 def prep_window_close(window: object) -> None:
-    if window is not None:
+    if window is not None and runtime_fabric_on():
         from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
 
         turn_timing_fabric.prep_window_close(window)
@@ -378,14 +378,14 @@ def stage_open() -> dict[str, Any] | None:
 
 
 def stage_mark(rec: dict[str, Any] | None, name: str) -> None:
-    if rec is not None:
+    if rec is not None and runtime_fabric_on():
         from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
 
         turn_timing_fabric.stage_mark(rec, name)
 
 
 def stage_emit(rec: dict[str, Any] | None, stage: str, slot_key: str) -> None:
-    if rec is not None:
+    if rec is not None and runtime_fabric_on():
         from kiro_crew import turn_timing_fabric  # noqa: PLC0415 -- on only
 
         turn_timing_fabric.stage_emit(rec, stage, slot_key)

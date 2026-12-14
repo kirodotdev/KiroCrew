@@ -18,7 +18,8 @@ from kiro_crew.dashboard.chat_utils import slot_history_key
 from kiro_crew.dashboard.handlers import work_grant_mcp as grant
 from kiro_crew.history import ConversationLog
 
-pytestmark = pytest.mark.asyncio
+# The grant check on resume is the runtime fabric's: it runs only with the switch on.
+pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("runtime_fabric_on")]
 
 
 async def _archived(tmp_path, monkeypatch):

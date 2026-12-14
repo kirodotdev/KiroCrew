@@ -29,7 +29,6 @@ from typing import (  # noqa: F401
 
 from kiro_crew import (  # noqa: F401
     context_omissions,
-    cpu_lane,
     injection_receipts,
     mcp_apps_kas,
     mcp_apps_render,
@@ -469,6 +468,7 @@ from kiro_crew.deny_guidance import (  # noqa: F401
     DENY_CLASS_AWS_CREDENTIAL,
     DENY_CLASS_SSO_CREDENTIAL,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.execution_context import (  # noqa: F401
     read_session_execution,
     tighten_live_session_execution,
@@ -568,7 +568,7 @@ from kiro_crew.slack.code_channels.binding import (
 from kiro_crew.slack.code_channels.worker_approvals import finish as finish_worker_approval
 from kiro_crew.slack.code_channels.worker_approvals import start as start_worker_approval_relay
 from kiro_crew.slack.handler import _reply_by_voice, post_linked_approval
-from kiro_crew.start_priority import PrioritySemaphore, StartPriority
+from kiro_crew.start_priority import StartPriority
 from kiro_crew.steering_plan import entries_matching_a_file
 from kiro_crew.tracing import turns as trace_turns
 from kiro_crew.trust_patterns import (  # noqa: F401 -- compatibility re-export
@@ -711,13 +711,13 @@ _RECIPIENT_LOGGED_CAP = 512
 _name_grant_refusal_off_loop = refusal_for_command_off_loop
 
 
-# Concurrent speculative spawns that FOUND a process. Bounds the process/RSS
-# burst when many slots fire signals at once (bulk restore, slot surfing). A
-# start that joins a shared process takes no permit; one that must found a
-# process waits its turn here at its start priority instead of being skipped
-# (``eager_spawn._eager_start_place``).
+# Global cap on concurrent speculative spawns. Bounds the process/RSS burst
+# when many slots fire signals at once (bulk restore, slot surfing); a spawn
+# that cannot get a permit simply skips — the first message cold-starts as
+# it does today, so the cap only ever degrades back to current behavior.
+# With the runtime fabric on the permits are ``chat_eager_spawn_fabric``'s.
 _EAGER_SPAWN_MAX_CONCURRENT = 2
-_eager_spawn_sem = PrioritySemaphore(_EAGER_SPAWN_MAX_CONCURRENT)
+_eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 
 
 # Insertion-ordered arm registry (loop-owned, like all chat_runner state):
@@ -1249,8 +1249,11 @@ async def _run_chat(
         message = turn.message
         if _timed:
             turn_timing.mark("prompt_built")
-        # Background work yields only while a person waits on the claim and the build.
-        cpu_lane.person_turn_end(turn)
+        if runtime_fabric_on():
+            # Background work yields only while a person waits on the claim and the build.
+            from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+            cpu_lane.person_turn_end(turn)
 
         # No await from here to the stream loop: begin_turn (in _turn_dispatch_gates) and the
         # stream's turn registration stay one yield-free span.
@@ -1328,7 +1331,10 @@ async def _run_chat(
                 turn_timing.note_first_event()
                 turn_timing.tool_event(event)
             turn._first_event.mark("event")
-            cpu_lane.person_frame_close(turn)
+            if runtime_fabric_on():
+                from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+                cpu_lane.person_frame_close(turn)
             prompt_answered(slot)
             _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so
@@ -1646,8 +1652,11 @@ async def _run_chat(
         await _on_error(turn, exc)
     finally:
         running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
-        cpu_lane.person_turn_end(turn)
-        cpu_lane.person_frame_close(turn)
+        if runtime_fabric_on():
+            from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+
+            cpu_lane.person_turn_end(turn)
+            cpu_lane.person_frame_close(turn)
         _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)

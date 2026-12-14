@@ -65,21 +65,22 @@ def _store(tmp_path: Path, document: dict) -> None:
 
 
 def test_off_a_chat_turns_throttle_reaches_no_budget(monkeypatch):
-    """Main reports a throttle to the adaptive controller only; no budget hears it."""
-    heard: list[Any] = []
-    monkeypatch.setattr(AGENT_BUDGET, "note_throttle", lambda **kw: heard.append(kw))
-    signal = SimpleNamespace(retry_at=None, dependency_scope="scope")
-    recovery._report_throttle(RuntimeError("429"), signal, slot_key="chat-1", account="")
-    assert heard == [] and not AGENT_BUDGET.enabled
+    """Main reports a throttle to the adaptive controller only; no budget hears it,
+    and the fabric's half of the retry is never loaded."""
+    import sys
 
-
-def test_off_a_throttle_after_output_reports_nothing(monkeypatch):
     from kiro_crew.taskq import dependency
 
-    asked: list[Any] = []
-    monkeypatch.setattr(dependency, "classify_exception", lambda exc: asked.append(exc))
-    recovery._report_throttle_after_output(RuntimeError("429"), slot_key="chat-1", account="")
-    assert asked == []
+    heard: list[Any] = []
+    monkeypatch.setattr(AGENT_BUDGET, "note_throttle", lambda **kw: heard.append(kw))
+    signal = SimpleNamespace(
+        retry_at=None, dependency_scope="scope", terminal=False, kind=dependency.KIND_RATE_LIMITED
+    )
+    monkeypatch.setattr(dependency, "classify_exception", lambda exc: signal)
+    monkeypatch.delitem(sys.modules, "kiro_crew.dashboard.chat_recovery_fabric", raising=False)
+    recovery._shared_dependency_delay(RuntimeError("429"), 1.0, slot_key="chat-1")
+    assert heard == [] and not AGENT_BUDGET.enabled
+    assert "kiro_crew.dashboard.chat_recovery_fabric" not in sys.modules
 
 
 def test_off_every_message_build_reads_resources_fresh(monkeypatch):
@@ -296,7 +297,6 @@ def _lead(state, monkeypatch):
 
 def test_off_the_window_ignores_the_rate_setting(tmp_path):
     _store(tmp_path, {"dashboard": {"session_create_rate": 0}})
-    assert rl.session_create_budget() == rl.MAX_SESSION_CREATES_PER_WINDOW
     assert all(rl.allow_create(rl.SESSION_CREATE, "c") for _ in range(20))
     assert not rl.allow_create(rl.SESSION_CREATE, "c")
 
@@ -455,21 +455,25 @@ def test_off_an_admission_slot_holds_nothing_unheld():
 # ── a pre-warm past its permits (``dashboard/chat_turn/eager_spawn.py``) ────────
 
 
-async def _third_prewarm(monkeypatch) -> tuple[list[str], int]:
+async def _third_prewarm(monkeypatch, *, fabric: bool) -> tuple[list[str], int]:
     """Two pre-warms hold both permits; what a third does."""
     from unittest.mock import patch
 
     from eager_spawn_helpers import _bindings, _cfg
     from test_eager_spawn_shared_runtime import _sessions, _slots
 
-    from kiro_crew.dashboard import chat_runner
+    from kiro_crew.dashboard import chat_eager_spawn_fabric, chat_runner
     from kiro_crew.dashboard.chat_runner import _eager_spawn
     from kiro_crew.start_priority import PrioritySemaphore
     from kiro_crew.testing.wait import async_wait_until
 
     monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
-    sem = PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
-    monkeypatch.setattr(chat_runner, "_eager_spawn_sem", sem)
+    if fabric:
+        sem: Any = PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
+        monkeypatch.setattr(chat_eager_spawn_fabric, "_SEM", sem)
+    else:  # main's permit object: a plain asyncio.Semaphore
+        sem = asyncio.Semaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
+        monkeypatch.setattr(chat_runner, "_eager_spawn_sem", sem)
     gate = asyncio.Event()
     sessions = _sessions(gate)
     pairs = _slots(3, sessions)
@@ -482,21 +486,21 @@ async def _third_prewarm(monkeypatch) -> tuple[list[str], int]:
         first = [asyncio.create_task(_eager_spawn(state, slot)) for slot, state in pairs[:2]]
         await async_wait_until(lambda: len(sessions.started) == 2)
         third = asyncio.create_task(_eager_spawn(pairs[2][1], pairs[2][0]))
-        await async_wait_until(lambda: third.done() or sem.queued == 1)
-        queued = sem.queued
+        await async_wait_until(lambda: third.done() or getattr(sem, "queued", 0) == 1)
+        queued = getattr(sem, "queued", 0)
         gate.set()
         await asyncio.wait_for(asyncio.gather(*first, third), default_timeout())
     return sorted(sessions.started), queued
 
 
 def test_off_a_prewarm_past_both_permits_is_skipped_and_starts_nothing(monkeypatch):
-    started, queued = asyncio.run(_third_prewarm(monkeypatch))
+    started, queued = asyncio.run(_third_prewarm(monkeypatch, fabric=False))
     assert queued == 0 and started == ["dashboard:t0", "dashboard:t1"]
 
 
 @pytest.mark.usefixtures("runtime_fabric_on")
 def test_on_a_prewarm_past_both_permits_waits_its_turn(monkeypatch):
-    started, queued = asyncio.run(_third_prewarm(monkeypatch))
+    started, queued = asyncio.run(_third_prewarm(monkeypatch, fabric=True))
     assert queued == 1 and started == ["dashboard:t0", "dashboard:t1", "dashboard:t2"]
 
 

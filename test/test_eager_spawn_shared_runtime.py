@@ -18,7 +18,7 @@ from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
 )
 
 from kiro_crew import runtime_ownership as ro
-from kiro_crew.dashboard import chat_runner
+from kiro_crew.dashboard import chat_eager_spawn_fabric, chat_runner
 from kiro_crew.dashboard.chat_runner import _eager_spawn
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.start_priority import PrioritySemaphore
@@ -70,7 +70,7 @@ def _sessions(gate: asyncio.Event, provider_factory=MagicMock) -> MagicMock:
 def _no_debounce(_floor_monkeypatch):
     _floor_monkeypatch.setattr(chat_runner, "_EAGER_SPAWN_DEBOUNCE_SECS", 0)
     _floor_monkeypatch.setattr(
-        chat_runner, "_eager_spawn_sem", PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
+        chat_eager_spawn_fabric, "_SEM", PrioritySemaphore(chat_runner._EAGER_SPAWN_MAX_CONCURRENT)
     )
     ro._reset_for_tests()
     yield
@@ -129,7 +129,7 @@ async def test_starts_that_found_a_process_queue_instead_of_being_skipped():
         await async_wait_until(
             lambda: len(sessions.started) == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
         )
-        await async_wait_until(lambda: chat_runner._eager_spawn_sem.queued == 3)
+        await async_wait_until(lambda: chat_eager_spawn_fabric._SEM.queued == 3)
         assert len(sessions.started) == chat_runner._EAGER_SPAWN_MAX_CONCURRENT
         gate.set()
         await asyncio.wait_for(asyncio.gather(*tasks), _BOUND_SECS)
