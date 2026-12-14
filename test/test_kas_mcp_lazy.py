@@ -373,7 +373,7 @@ def test_npx_and_uvx_run_the_installed_server_directly(tmp_path):
     """L7: the launcher process is skipped when the package is already installed."""
     install = tmp_path / ".npm" / "_npx" / "abc"
     install.mkdir(parents=True)
-    (install / "package.json").write_text(json.dumps({"_npx": {"packages": ["@x/srv"]}}))
+    (install / "package.json").write_text(json.dumps({"_npx": {"packages": ["@x/srv@1.2.0"]}}))
     pkg = install / "node_modules" / "@x" / "srv"
     pkg.mkdir(parents=True)
     (pkg / "package.json").write_text(json.dumps({"bin": {"mcp-srv": "dist/index.js"}}))
@@ -389,26 +389,30 @@ def test_npx_and_uvx_run_the_installed_server_directly(tmp_path):
         / "mcp-server-time"
     )
     env = {"HOME": str(tmp_path)}
+    cwd = str(tmp_path / "work")
     bin_dir = str(install / "node_modules" / ".bin")
-    assert kas_mcp_lazy.direct_command(["npx", "-y", "@x/srv", "/data"], env) == (
+    assert kas_mcp_lazy.direct_command(["npx", "-y", "@x/srv@1.2.0", "/data"], env, cwd) == (
         [os.path.join(bin_dir, "mcp-srv"), "/data"],
         bin_dir,
     )
     uv_bin = str(tmp_path / ".local" / "share" / "uv" / "tools" / "mcp-server-time" / "bin")
-    assert kas_mcp_lazy.direct_command(["/usr/bin/uvx", "mcp-server-time", "--tz", "UTC"], env) == (
+    assert kas_mcp_lazy.direct_command(
+        ["/usr/bin/uvx", "mcp-server-time", "--tz", "UTC"], env, cwd
+    ) == (
         [os.path.join(uv_bin, "mcp-server-time"), "--tz", "UTC"],
         uv_bin,
     )
     # Anything else keeps its launcher.
     for argv in (
         ["npx", "-y", "@x/srv@latest"],
+        ["npx", "-y", "@x/srv"],  # a name alone: npm asks the registry
         ["npx", "--package", "@x/srv", "mcp-srv"],
         ["npx", "-y", "@x/other"],
         ["uvx", "--from", "x", "mcp-server-time"],
         ["uvx", "mcp-server-fetch"],
         ["node", "server.js"],
     ):
-        assert kas_mcp_lazy.direct_command(argv, env) is None, argv
+        assert kas_mcp_lazy.direct_command(argv, env, cwd) is None, argv
 
 
 def test_a_stateless_server_s_first_request_is_the_session_s_own(shim_factory, tmp_path):

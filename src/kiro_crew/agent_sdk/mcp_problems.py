@@ -50,8 +50,9 @@ def unattended_mcp_wait(*, shared_runtime: bool) -> float:
     the runtime fabric off every run holds main's :data:`UNATTENDED_MCP_WAIT_SECS`."""
     from kiro_crew.edition_locks import runtime_fabric_on  # noqa: PLC0415
 
-    longer = shared_runtime and runtime_fabric_on()
-    return SHARED_RUNTIME_MCP_WAIT_SECS if longer else UNATTENDED_MCP_WAIT_SECS
+    if runtime_fabric_on() and shared_runtime:
+        return SHARED_RUNTIME_MCP_WAIT_SECS
+    return UNATTENDED_MCP_WAIT_SECS
 
 
 def session_mcp_problems(provider: Any) -> str:

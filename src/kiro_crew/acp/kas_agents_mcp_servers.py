@@ -19,7 +19,7 @@ from typing import Any
 
 from kiro_crew import mcp_cleanup, verdict_log
 from kiro_crew.acp import kas_engine_features as engine
-from kiro_crew.acp import kas_env_launch, kas_mcp_lazy_launch, session_label
+from kiro_crew.acp import kas_env_launch, session_label
 from kiro_crew.acp.kas_app_identity import gateway_bound_port
 from kiro_crew.acp.kas_env_withhold import _withhold_credential_fields
 from kiro_crew.acp.kas_projection_reads import (
@@ -456,20 +456,21 @@ def _project_mcp_servers(
         if managed:
             # The spec's own marker copies are not a withheld credential to report.
             agent_facade.drop_policy_markers(projected)
-        raw_env = entry.get("env")
-        # Only the fabric's lazy launcher reads the marker; off, the entry is main's.
-        lazy_off = (
-            isinstance(raw_env, dict)
-            and kas_mcp_lazy_launch.opted_out(raw_env)
-            and runtime_fabric_on()
-        )
+        # Only the fabric's lazy launcher reads the opt-out marker; off, the entry is main's.
+        lazy_env = ""
+        if runtime_fabric_on():
+            from kiro_crew.acp import kas_mcp_lazy_launch  # noqa: PLC0415
+
+            raw_env = entry.get("env")
+            if isinstance(raw_env, dict) and kas_mcp_lazy_launch.opted_out(raw_env):
+                lazy_env = kas_mcp_lazy_launch.LAZY_ENV
         withheld = _withhold_credential_fields(
             projected, managed=managed, relayed=relayed, dropped_env=dropped_env
         )
-        if lazy_off and not managed:
+        if lazy_env and not managed:
             # Read before the withhold, which keeps only boolean literals: the
             # scope's lazy wrap reads it back in the spelling the wire relays.
-            projected.setdefault("env", {})[kas_mcp_lazy_launch.LAZY_ENV] = "false"
+            projected.setdefault("env", {})[lazy_env] = "false"
         if managed and projected.get("command"):
             # On the entry, so the child adopts this gateway's policy cache
             # whatever the engine's own environment holds.

@@ -356,7 +356,7 @@ _TOKEN = "stub-token-front"
 
 
 @pytest.fixture
-def granted(monkeypatch):
+def granted(monkeypatch, runtime_fabric_on):
     """Grant *servers* on the front to the session holding ``_TOKEN``."""
     from kiro_crew.mcp_gateway import http_session
 

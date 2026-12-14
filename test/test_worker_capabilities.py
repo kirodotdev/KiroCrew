@@ -370,7 +370,7 @@ def test_the_session_spec_comes_from_the_read_that_session_makes(monkeypatch, mi
 
 
 def test_on_kas_a_same_name_checkout_spec_only_switches_off_the_user_levels_servers(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, runtime_fabric_on
 ):
     """KAS runs the user-level spec; a checkout spec of the same name keeps only its
     switch-off keys (``kas_spec_projection._resolve_projected_spec``)."""
@@ -426,7 +426,9 @@ def test_on_kas_a_service_agent_read_for_a_check_records_no_withheld_approval(
 
 
 @pytest.mark.parametrize("where", ["shared_user_level", "service"])
-def test_on_kas_the_lookup_lists_the_servers_kas_startup_projects(monkeypatch, tmp_path, where):
+def test_on_kas_the_lookup_lists_the_servers_kas_startup_projects(
+    monkeypatch, tmp_path, where, runtime_fabric_on
+):
     """With a checkout spec of the same name, the lookup reads the user level KAS
     startup reads (``kas_projection.project``), not the checkout's servers."""
     import kiro_crew.agent as agent_mod

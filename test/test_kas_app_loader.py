@@ -41,7 +41,7 @@ def agents(monkeypatch):
     return write
 
 
-def test_an_app_agent_with_tools_shares_its_person_s_process(agents):
+def test_an_app_agent_with_tools_shares_its_person_s_process(agents, runtime_fabric_on):
     agents(APP_AGENT, tools=TOOLS)
     assert crs.agent_pins_tool_surface(None, APP_AGENT, ON) is False
     spec, _ = kas.resolve_projected_spec(paths.kiro_agents_dir(), APP_AGENT, None)

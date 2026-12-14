@@ -21,8 +21,8 @@ STUB_TOKEN = "stub-tok"
 
 
 @pytest.fixture
-def grant(monkeypatch):
-    """Grant STUB_TOKEN's session only ``kirocrew-core`` on the front."""
+def grant(monkeypatch, runtime_fabric_on):
+    """Grant STUB_TOKEN's session only ``kirocrew-core`` on the front (Runtime Fabric on)."""
     frame = {"token": "t" * 64, "servers": ["kirocrew-core"]}
     granted = {STUB_TOKEN: http_session._Granted("/run/gw.sock", frame, 40000, 1)}
     monkeypatch.setattr(http_session, "_GRANTED", granted)

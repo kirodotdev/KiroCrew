@@ -28,10 +28,8 @@ from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 from test_kas_mcp_reinject_unchanged_set import _BATCH, _old_handle
 
-from kiro_crew.acp import mcp_projection_fingerprint as fingerprint_mod
 from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp import runtime_session_load, runtime_session_setup
-from kiro_crew.acp import session_provider_mcp_reinject as reinject_mod
 from kiro_crew.acp.session_provider import AcpSessionProvider
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_CLOSE, METHOD_SESSION_LOAD
 from kiro_crew.edition_locks import RUNTIME_FABRIC_ENV
@@ -259,8 +257,8 @@ async def test_fabric_off_reaches_no_grant_code(world, monkeypatch) -> None:
     # Unset even under a run that forces the fabric on for every test.
     monkeypatch.delenv(RUNTIME_FABRIC_ENV, raising=False)
     calls: list[str] = []
-    monkeypatch.setattr(fingerprint_mod, "granted_frame", lambda stub: calls.append(stub) or {})
-    monkeypatch.setattr(reinject_mod, "grant_lost", lambda stub: calls.append(stub) or False)
+    monkeypatch.setattr(http_session, "granted_frame", lambda stub: calls.append(stub) or {})
+    monkeypatch.setattr(http_session, "grant_lost", lambda stub: calls.append(stub) or False)
     await world.start()
     assert _front_elements(world.last_servers) == []
 
