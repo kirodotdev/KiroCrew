@@ -403,7 +403,7 @@ async def load_session(
         # priority and origin (``call_origin``). With the runtime fabric off a load
         # stamps nothing, as on main.
         if runtime_fabric_on():
-            from kiro_crew.acp.runtime_session_create_fabric import (  # noqa: PLC0415
+            from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
                 placed_pooled_servers,
             )
 

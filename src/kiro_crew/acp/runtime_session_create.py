@@ -261,6 +261,13 @@ def revoked_on_failed_start(start: Any) -> Any:
             return await revoke_on_failed_start(start)(runtime, *args, **kwargs)
         return await start(runtime, *args, **kwargs)
 
+    # Name the wrapper's code after the method, as the start's other wrappers do
+    # (``mcp_reattempt.retried_over_loopback``): a coroutine's repr prints it.
+    code = wrapper.__code__  # type: ignore[attr-defined]
+    if hasattr(code, "co_qualname"):
+        wrapper.__code__ = code.replace(  # type: ignore[attr-defined]
+            co_name=start.__name__, co_qualname=start.__code__.co_qualname
+        )
     return wrapper
 
 
@@ -514,7 +521,7 @@ async def create_session(
             # of exactly the session token; stamp them when the priority can
             # reach the stub without a second env pair.
             if runtime_fabric_on():
-                from kiro_crew.acp.runtime_session_create_fabric import (  # noqa: PLC0415
+                from kiro_crew.acp.fabric_runtime_session_create import (  # noqa: PLC0415
                     placed_pooled_servers,
                 )
 

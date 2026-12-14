@@ -392,7 +392,7 @@ async def _session_work_dir(self: AcpRuntime, cwd: str | Path | None = None) -> 
         if resolved and _is_disposable_dir_name(Path(resolved).name):
             await asyncio.to_thread(_ensure_unbound_session_workspace, resolved)
         elif resolved and runtime_fabric_on():
-            from kiro_crew.acp.runtime_session_setup_fabric import (  # noqa: PLC0415
+            from kiro_crew.acp.fabric_runtime_session_setup import (  # noqa: PLC0415
                 ensure_joined_folder,
             )
 
@@ -501,7 +501,7 @@ def _refuse_if_loader_unreachable(self: AcpRuntime, active_agent: str, kas_agent
     ):
         return
     if runtime_fabric_on():
-        from kiro_crew.acp.runtime_session_setup_fabric import (  # noqa: PLC0415
+        from kiro_crew.acp.fabric_runtime_session_setup import (  # noqa: PLC0415
             grants_nothing,
         )
 
@@ -941,7 +941,7 @@ async def _mirrored_session_mcp(
         # exactly the entries these stubs replace, from this one lookup.
         stubbed = frozenset(str(s["name"]) for s in stubs if s.get("name"))
     if runtime_fabric_on():
-        from kiro_crew.acp.runtime_session_setup_fabric import (  # noqa: PLC0415
+        from kiro_crew.acp.fabric_runtime_session_setup import (  # noqa: PLC0415
             without_spec_side,
         )
 
@@ -999,7 +999,7 @@ async def _mirrored_session_mcp(
 
     projection, ref_spec, withdrawn, spec_dropped, scope = await asyncio.to_thread(_project_all)
     if runtime_fabric_on():
-        from kiro_crew.acp.runtime_session_setup_fabric import note_ref_scope  # noqa: PLC0415
+        from kiro_crew.acp.fabric_runtime_session_setup import note_ref_scope  # noqa: PLC0415
 
         note_ref_scope(harness_state, scope)
     servers = projection.params.get("mcpServers") or []
@@ -1343,7 +1343,7 @@ async def _own_stub_session(
         if runtime_fabric_on():
             # With the Runtime Fabric off there is no HTTP front and the stubs stay,
             # as on main.
-            from kiro_crew.acp.runtime_session_setup_fabric import (  # noqa: PLC0415
+            from kiro_crew.acp.fabric_runtime_session_setup import (  # noqa: PLC0415
                 served_over_http,
             )
 
