@@ -612,9 +612,9 @@ def _reported(summary: str, *, recovery: bool) -> Any:
     ids=["resume-trace", "sign-in-wait"],
 )
 def test_a_recovery_wake_at_holds_the_stale_flag_off_as_on_main_and_on(summary, monkeypatch):
+    from kiro_crew.dashboard.worker_recovery import RECOVERY_SIGN_IN_WAIT
     from kiro_crew.work_ledger_records import WorkItem
     from kiro_crew.work_ledger_rules import is_stale
-    from kiro_crew.work_vocab import RECOVERY_SIGN_IN_WAIT
 
     item = _reported(RECOVERY_SIGN_IN_WAIT if summary == "SIGN_IN" else summary, recovery=True)
     assert item.wake_at is not None  # nothing written to clear it
@@ -640,7 +640,7 @@ def test_every_summary_worker_recovery_files_with_a_wake_at_is_a_recovery_trace(
     import ast
     import inspect
 
-    from kiro_crew.work_vocab import RECOVERY_SIGN_IN_WAIT, is_recovery_trace
+    from kiro_crew.dashboard.worker_recovery import RECOVERY_SIGN_IN_WAIT, is_recovery_trace
 
     tree = ast.parse(inspect.getsource(worker_recovery))
     calls = [

@@ -42,14 +42,14 @@ import itertools
 import logging
 import math
 import random
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from kiro_crew import session_ledger, work_ledger, work_vocab
+from kiro_crew import session_ledger, work_ledger
 from kiro_crew.remote_dispatch_mailbox import bound_mailbox, is_mailbox
-from kiro_crew.work_vocab import RECOVERY_SIGN_IN_WAIT, RECOVERY_TRACE_PREFIX, RECOVERY_TRACE_RE
 
 logger = logging.getLogger(__name__)
 
@@ -90,13 +90,34 @@ VIA = "worker_recovery"
 #: The refusal code when the resume's trace did not land: nothing is dispatched.
 TRACE_REFUSED = "worker_recovery_trace_refused"
 
-# The two summaries filed with a ``wake_at``, spelled once (``work_vocab``).
+#: The summaries this recovery files on a worker's item together with a ``wake_at``:
+#: the resume trace (``Auto-resume 2/6: <why>``) and the sign-in wait. Owned here, so
+#: the store's stale reader and the writer use one spelling.
+RECOVERY_TRACE_PREFIX = "Auto-resume"
+RECOVERY_TRACE_RE = re.compile(r"^Auto-resume (\d+)/\d+")
+RECOVERY_SIGN_IN_WAIT = "Waiting for the Kiro sign-in: the turn resumes by itself once it is back."
+#: How this recovery's two reports on a worker's dead turn start: the give-up, which
+#: leads with its cause, and the report filed while ``work_ledger.auto_resume`` is off.
+RECOVERY_GAVE_UP_PREFIX = "Automatic resume gave up after"
+RECOVERY_STOPPED_PREFIX = "Automatic resume is off: Resume the chat, or send the step again."
+#: The report on a turn a person's Stop ended, filed with reason ``needs_human``.
+RECOVERY_PERSON_STOPPED = "A person stopped this worker on purpose. It waits for them to decide."
+
+
+def is_recovery_trace(summary: object) -> bool:
+    """Whether *summary* is one the gateway's worker recovery wrote with a ``wake_at``."""
+    if not isinstance(summary, str):
+        return False
+    return RECOVERY_TRACE_RE.match(summary) is not None or summary == RECOVERY_SIGN_IN_WAIT
+
+
+# The two summaries filed with a ``wake_at``, spelled once (above).
 TRACE_PREFIX = RECOVERY_TRACE_PREFIX
 _TRACE_RE = RECOVERY_TRACE_RE
 #: How the give-up report starts: it counts as every try spent.
-GAVE_UP_PREFIX = work_vocab.RECOVERY_GAVE_UP_PREFIX
+GAVE_UP_PREFIX = RECOVERY_GAVE_UP_PREFIX
 #: How the report on a dead turn starts while ``work_ledger.auto_resume`` is off.
-STOPPED_PREFIX = work_vocab.RECOVERY_STOPPED_PREFIX
+STOPPED_PREFIX = RECOVERY_STOPPED_PREFIX
 
 #: Why a turn stopped, as the worker and the item read it.
 WHY: dict[str, str] = {
@@ -800,7 +821,7 @@ class _Recovery:
         summary = summary if spent else f"{STOPPED_PREFIX} Cause: {cause}.{last}"  # 0: off
         # A person's Stop: theirs to decide, so no re-send, no resume, no switch.
         person = why[0] == "stopped"
-        summary = f"{work_vocab.RECOVERY_PERSON_STOPPED} Cause: {cause}." if person else summary
+        summary = f"{RECOVERY_PERSON_STOPPED} Cause: {cause}." if person else summary
         summary = " ".join(summary.split())
         if len(summary) > MAX_SUMMARY_CHARS:
             summary = summary[: MAX_SUMMARY_CHARS - 1] + "…"

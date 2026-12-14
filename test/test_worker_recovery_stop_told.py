@@ -186,7 +186,7 @@ def test_a_turn_a_person_resumed_after_a_stop_is_resumed_when_it_dies(
     asyncio.run(main())
     assert w.dispatched == [w.worker.key]
     assert w.rung == ["chat_stopped_error"]  # the Stop's own tell, once
-    assert sum(wr.work_vocab.RECOVERY_PERSON_STOPPED in f for f in w.filed) == 1
+    assert sum(wr.RECOVERY_PERSON_STOPPED in f for f in w.filed) == 1
 
 
 async def _give_up_at_one_try(w, rec) -> None:
@@ -235,7 +235,7 @@ def test_a_stop_after_a_death_already_told_and_filed_is_told_again(
     assert w.rung == rung + ["chat_stopped_error"]
     assert w.dispatched == dispatched
     assert (got.status, got.reason) == ("blocked", "needs_human")
-    assert got.summary.startswith(wr.work_vocab.RECOVERY_PERSON_STOPPED)
+    assert got.summary.startswith(wr.RECOVERY_PERSON_STOPPED)
 
 
 def test_a_stop_while_a_signed_out_death_after_a_give_up_is_read_starts_nothing(
