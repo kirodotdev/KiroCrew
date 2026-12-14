@@ -18,19 +18,6 @@ from kiro_crew.edition_locks import runtime_fabric_on
 FABRIC_TOOLS = frozenset({"work_grant_mcp"})
 
 
-def __getattr__(name: str) -> Any:
-    """``FABRIC_FIELDS``, read from :mod:`kiro_crew.fabric_fields_on`.
-
-    shortcut: kept for the callers that still read it here; delete once each
-    imports it from ``fabric_fields_on``.
-    """
-    if name == "FABRIC_FIELDS":
-        from kiro_crew import fabric_fields_on
-
-        return fabric_fields_on.FABRIC_FIELDS
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
 def tool_off(name: str) -> bool:
     """Whether *name* is one of the fabric's tools and the fabric is off."""
     return name in FABRIC_TOOLS and not runtime_fabric_on()

@@ -22,20 +22,22 @@ from kiro_crew.edition_locks import runtime_fabric_on
 
 
 def __getattr__(name: str) -> Any:
-    """``ON_TEXTS`` and ``ON_INSERTS``, read from :mod:`kiro_crew.fabric_texts_on`.
+    """``ON_TEXTS``, read from :mod:`kiro_crew.fabric_texts_on`.
 
-    shortcut: kept for the callers that still read them here; delete once each
-    imports them from ``fabric_texts_on``.
+    shortcut: kept only for ``conductor_patrol._ON_RUN_PATROL_MESSAGES``, which reads
+    it at import; delete once that table imports it from ``fabric_texts_on``.
     """
-    if name in ("ON_TEXTS", "ON_INSERTS"):
+    if name == "ON_TEXTS":
         from kiro_crew import fabric_texts_on
 
-        return getattr(fabric_texts_on, name)
+        return fabric_texts_on.ON_TEXTS
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _on_text(name: str) -> str | None:
-    """The fabric's version of *name*, or ``None`` (``fabric_texts_on.on_text``)."""
+    """The fabric's version of *name* while it is on, else ``None``."""
+    if not runtime_fabric_on():
+        return None
     from kiro_crew.fabric_texts_on import on_text
 
     return on_text(name)
@@ -43,8 +45,6 @@ def _on_text(name: str) -> str | None:
 
 def text(name: str, main_text: str) -> str:
     """*main_text* (main's text of *name*) off; the fabric's version on."""
-    if not runtime_fabric_on():
-        return main_text
     on = _on_text(name)
     return main_text if on is None else on
 
