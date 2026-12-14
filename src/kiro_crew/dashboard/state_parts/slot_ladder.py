@@ -467,10 +467,12 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # (`kas_workflow_turn`), or a turn the run ended during (`handlers/kas_workflows`
     # `_mark_running_turn`, as Kiro Agent folds the end into that turn). Read
     # only by the `--approval yolo` grant's reach (`yolo_reaches`), by the
-    # origin a run the turn's model starts is kept with (`kas_step_mode`) and by
-    # `grant_answers.grant_answering`, so the turn keeps that grant away as the
-    # run's own steps do, and neither YOLO nor the owner's Trust answers a
-    # deny-rules override or a confirm-only ask on it. Cleared beside
+    # origin a run the turn's model starts is kept with (`kas_step_mode`), by
+    # `grant_answers.grant_answering` and `yolo_would_answer`, by the YOLO
+    # sweep's override check (`slot_approval`) and by
+    # `deny_override.spawned_child_follows_chat_mode`, so the turn keeps that
+    # grant away as the run's own steps do, and neither YOLO nor the owner's
+    # Trust answers a deny-rules override or a confirm-only ask on it. Cleared beside
     # `_turn_channel_narrowed`.
     self._turn_run_from_channel = False
     # Whether the running turn is one the person sent from the dashboard

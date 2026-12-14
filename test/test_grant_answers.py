@@ -829,6 +829,7 @@ def _sweep(
     reaches=True,
     owner_sent=True,
     live=True,
+    run_from_channel=False,
 ):
     """Run *mode*'s sweep over open *cards* (request id -> card meta); the futures."""
     import asyncio
@@ -842,6 +843,7 @@ def _sweep(
     try:
         slot = _make_helper_slot()
         slot._turn_owner_sent = owner_sent
+        slot._turn_run_from_channel = run_from_channel
         for rid, meta in cards.items():
             slot.messages.append(
                 {
@@ -910,6 +912,20 @@ def test_turning_yolo_on_leaves_an_override_on_a_turn_reading_a_channel_runs_end
     marked = yolo_would_answer(slot, turn, _soft_event(), override_card=True)
     card = {DENY_OVERRIDE_META_KEY: _RM_ROOT, **({YOLO_ANSWERS_META_KEY: "1"} if marked else {})}
     assert _sweep(monkeypatch, "yolo", {"override": card}) == {"override": None}
+
+
+def test_an_override_marked_before_a_channel_runs_end_folded_in_waits(monkeypatch):
+    # Given: an override permission request marked with YOLO off, then the end of a
+    # run channel content started folded into the owner's turn
+    # When: YOLO is turned on
+    answered = _sweep(monkeypatch, "yolo", _YOLO_CARDS, run_from_channel=True)
+    # Then: the override is left to the owner; the soft-confirm request is answered
+    assert answered == {
+        "soft": ("approved", True),
+        "override": None,
+        "aws": None,
+        "held-override": None,
+    }
 
 
 def test_a_yolo_turned_off_before_the_sweep_answers_nothing(monkeypatch):

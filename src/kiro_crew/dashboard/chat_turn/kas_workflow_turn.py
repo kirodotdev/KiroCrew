@@ -86,8 +86,8 @@ async def _turn_kas_workflows(
             # The turn's own calls and a run its model starts keep the
             # ``--approval yolo`` grant away, as the run's steps do, and neither
             # YOLO nor the owner's Trust answers a deny-rules override or a
-            # confirm-only ask on it (``grant_answers.grant_answering``); nothing
-            # else about the turn reads this mark.
+            # confirm-only ask on it, and a sub-agent it spawns gets no YOLO pass
+            # (readers: ``slot_ladder``'s comment on the field).
             slot._turn_run_from_channel = True
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.

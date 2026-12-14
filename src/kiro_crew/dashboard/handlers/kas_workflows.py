@@ -309,21 +309,31 @@ def cancel_kas_boot_recovery() -> None:
             task.cancel()
 
 
-def _mark_running_turn(slot: Any, message: str) -> None:
+def _mark_running_turn(state: Any, slot: Any, message: str) -> None:
     """Give *slot*'s running turn the origin of the run whose end observe *message* reads.
 
     Kiro Agent folds a run's end into the turn its parent session is running, so
     that turn reads it and, as an observe turn does (``kas_workflow_turn``), keeps
     the ``--approval yolo`` grant from its later calls and from a run its model
     starts when channel content started the run or its origin was not kept. Read
-    before the router drops the message's token.
+    before the router drops the message's token. The sub-agents of the chat stop
+    following its mode, so none keeps a YOLO pass of deny rules after that.
     """
+    from kiro_crew.dashboard.chat_utils_slots import dashboard_slot_key
     from kiro_crew.kas_workflows import router as router_mod
 
     router = getattr(router_mod, "_ROUTER", None)
     if getattr(slot, "turn_running", False) is True and router is not None:
         if router.observe_from_channel(message):
             slot._turn_run_from_channel = True
+            agents = getattr(getattr(state, "subagents", None), "_agents", None) or {}
+            for run in list(agents.values()):
+                root = run.root_session_key or run.parent_session_key
+                if (
+                    root.startswith("dashboard:")
+                    and state.get_slot(dashboard_slot_key(root)) is slot
+                ):
+                    run._deny_follows_chat_mode = False
 
 
 def observe_turn_starter(state: Any) -> Any:
@@ -369,7 +379,7 @@ def observe_turn_starter(state: Any) -> Any:
             if slot is not None and not _busy_or_paused(slot):
                 started = enqueue(slot, message)
             elif slot is not None:
-                _mark_running_turn(slot, message)
+                _mark_running_turn(state, slot, message)
         except Exception:  # noqa: BLE001 -- a chat that cannot take it loses only the view
             logger.warning("KAS workflow observe turn not started for %s", slot_key, exc_info=True)
         router = getattr(router_mod, "_ROUTER", None)
@@ -382,7 +392,7 @@ def observe_turn_starter(state: Any) -> Any:
         if slot is None:
             return False
         if _busy_or_paused(slot):
-            _mark_running_turn(slot, message)
+            _mark_running_turn(state, slot, message)
             return False
         if getattr(slot, "window_pending", False) is not True:
             return enqueue(slot, message)

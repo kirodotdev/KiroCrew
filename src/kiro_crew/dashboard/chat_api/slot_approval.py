@@ -908,7 +908,9 @@ def _sweep_pending_approvals(
             # as YOLO would have, an override card by Allow once (re-judged), and
             # only while the turn is still the owner's (``grant_answering``).
             if _is_deny_override_card(slot, aid) and not (
-                slot_is_owners(slot) and turn_is_owners(slot)
+                slot_is_owners(slot)
+                and turn_is_owners(slot)
+                and getattr(slot, "_turn_run_from_channel", False) is not True
             ):
                 continue
             _swept = True

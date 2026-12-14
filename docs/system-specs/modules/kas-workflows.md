@@ -205,7 +205,9 @@ Every run has a visible parent, the chat it belongs to:
   the turn carries the slot's `_turn_run_from_channel` mark, so neither its own
   calls nor the steps of a run its model starts take the `gateway --approval yolo`
   grant. Only the grant's reach (`yolo_reaches`), the origin reader of a run the
-  turn's model starts and `grant_answers.grant_answering` read that mark: on that
+  turn's model starts, `grant_answers.grant_answering`, `yolo_would_answer`, the
+  YOLO sweep's override check (`slot_approval._sweep_pending_approvals`) and
+  `deny_override.spawned_child_follows_chat_mode` read that mark: on that
   turn neither a live YOLO nor the owner's "Trust all tools" answers a deny-rules
   override or a confirm-only MCP ask, which wait for the owner's click. Nothing
   else about the turn changes (a quiet end, a directive's producer, the guide

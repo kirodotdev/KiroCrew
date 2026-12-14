@@ -417,6 +417,36 @@ class TestASpawnedChildFollowsItsRootChatsYolo:
         state = SimpleNamespace(get_slot=lambda _name: slot)
         assert spawned_child_follows_chat_mode(state, "dashboard:chat-1") is False
 
+    def test_a_child_spawned_before_a_channel_runs_end_folded_in_stops_following(self, monkeypatch):
+        from kiro_crew.dashboard.handlers.kas_workflows import observe_turn_starter
+        from kiro_crew.kas_workflows import router as router_mod
+
+        # Given: the owner's running turn spawned a run that follows the chat's mode,
+        # and a cron's run follows its own root
+        slot = SimpleNamespace(running=True, turn_running=True)
+        child = SimpleNamespace(
+            root_session_key="",
+            parent_session_key="dashboard:chat-1",
+            _deny_follows_chat_mode=True,
+        )
+        cron_run = SimpleNamespace(
+            root_session_key="cron:job-1",
+            parent_session_key="subagent:c1",
+            _deny_follows_chat_mode=True,
+        )
+        state = SimpleNamespace(
+            get_slot=lambda _name: slot,
+            subagents=SimpleNamespace(_agents={"a1": child, "a2": cron_run}),
+        )
+        router = SimpleNamespace(observe_from_channel=lambda _message: True)
+        monkeypatch.setattr(router_mod, "_ROUTER", router)
+        # When: the end of a run channel content started folds into that turn
+        assert observe_turn_starter(state)("chat-1", "run ended") is False
+        # Then: the chat's run no longer follows its mode, so it gets no YOLO pass
+        assert slot._turn_run_from_channel is True
+        assert child._deny_follows_chat_mode is False
+        assert cron_run._deny_follows_chat_mode is True
+
 
 class TestProvenanceTheTurnCannotProve:
     @pytest.mark.asyncio
