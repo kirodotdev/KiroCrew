@@ -2276,7 +2276,10 @@ coercers' warn-once set, which the same disk read clears.
 A channel's `soft_threshold_pct`/`hard_threshold_pct` report through `read` as well,
 the soft read bounded by the hard value (`_threshold_pair`); the `agent` start widths
 (`session_start_concurrency` and its two siblings) through `read`'s bounds; and
-`messaging.idle_reset_minutes` and `daily_reset_hour` through `unclamped=`. A WhatsApp
+`messaging.idle_reset_minutes` and `daily_reset_hour` through `unclamped=`, as does
+`slack.observe_ttl_hours` (`_observe_ttl_hours`): at least 0, and a value too large to
+count in seconds (above about 4.99e304, where the gateway's `int(hours * 3600)` would
+raise) loads as the default, 168. A WhatsApp
 group's `cooldown_s` is a list entry, not a key, so `_coerce_whatsapp_groups` calls the
 same report, `_report_clamp`, keyed by the entry's index (`groups[0].cooldown_s`). A `default_factory` field gives
 a fresh value on each read, and a key with no field raises `KeyError`. A DTO's own
