@@ -34,6 +34,7 @@ _SRC = Path(__file__).resolve().parents[1] / "src"
 @pytest.mark.parametrize(
     "module",
     [
+        "kiro_crew.acp.client_mcp_array",
         "kiro_crew.acp.kas_agents_mcp_servers",
         "kiro_crew.acp.kas_legacy_negotiation",
         "kiro_crew.acp.mcp_projection_fingerprint",
