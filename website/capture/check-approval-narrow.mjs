@@ -36,6 +36,9 @@ const sweep = root => {
   const r = root.getBoundingClientRect()
   const bad = []
   for (const el of root.querySelectorAll('*')) {
+    // A glass pane's own layers (the receipt sits on one) are decoration,
+    // sized past the pane and clipped by it on purpose; they hold no text.
+    if (el.closest('[data-liquid-glass-layer]')) continue
     const s = getComputedStyle(el)
     if (s.display === 'none' || s.visibility === 'hidden') continue
     const b = el.getBoundingClientRect()
