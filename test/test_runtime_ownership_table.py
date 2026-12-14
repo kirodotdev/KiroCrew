@@ -8,6 +8,7 @@ import sys
 from kiro_crew import runtime_ownership
 from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP, table
 from kiro_crew.runtime_ownership_leases import RuntimeOwnership
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 
 def test_off_the_table_is_mains_instance_of_mains_class(monkeypatch):
@@ -44,7 +45,7 @@ def test_off_the_kill_gate_and_table_load_no_fabric_module(tmp_path):
         capture_output=True,
         text=True,
         encoding="utf-8",
-        timeout=120,
+        timeout=FALLBACK_TIMEOUT_SECS,
         check=True,
     )
     assert out.stdout.strip() == "[]"
