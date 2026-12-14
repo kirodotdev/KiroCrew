@@ -13,13 +13,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from kiro_crew import llm_helpers, memory_stores
+from kiro_crew import memory_stores
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.agent_sdk import person_background as person_background_mod
 from kiro_crew.dashboard.handlers import usage as usage_handlers
 from kiro_crew.llm_helpers_parts import person_background_turns as pbt
 from kiro_crew.session import BACKGROUND_AGENT
 from kiro_crew.start_priority import StartPriority
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's path
 
 
 def _verdict(monkeypatch: pytest.MonkeyPatch, answer: bool | None) -> list[tuple[Any, Any]]:
@@ -102,10 +104,10 @@ def _turn_deps(monkeypatch: pytest.MonkeyPatch, usage: Any, billed: bool) -> Asy
     monkeypatch.setattr(person_background_mod, "AcpSessionProvider", _Provider)
     # Names the llm_helpers family shares: patched through its facade, which reaches
     # every owner that binds them (test_facade_mirror_guards).
-    monkeypatch.setattr(llm_helpers, "_billing_stats", lambda client: "before")
-    monkeypatch.setattr(llm_helpers, "provider_last_turn_usage", lambda client, since: usage)
-    monkeypatch.setattr(llm_helpers, "usage_has_billing", lambda u: billed)
-    monkeypatch.setattr(llm_helpers, "_provider_label", lambda client: "kas")
+    monkeypatch.setattr(pbt, "_billing_stats", lambda client: "before")
+    monkeypatch.setattr(pbt, "provider_last_turn_usage", lambda client, since: usage)
+    monkeypatch.setattr(pbt, "usage_has_billing", lambda u: billed)
+    monkeypatch.setattr(pbt, "_provider_label", lambda client: "kas")
     persist = AsyncMock()
     monkeypatch.setattr(usage_handlers, "persist_token_record_async", persist)
     return persist

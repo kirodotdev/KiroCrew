@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from kiro_crew.agent_sdk import backends as acp_backends
-from kiro_crew.consolidation_gate import CONSOLIDATE_KEYS
+from kiro_crew.consolidation_gate import keys as consolidation_keys
 from kiro_crew.knowledge import llm_pool as llm_pool_mod
 from kiro_crew.knowledge import llm_pool_session as session_mod
 from kiro_crew.knowledge.extractor import EntityExtractor
@@ -543,7 +543,7 @@ class TestZeroTools:
         assert await session_mod._lite_spec_toolless(FakeSessions(KAS), KAS) is True
         assert background_turns._lite_rewrites["begun"] == begun + 1
         assert background_turns._lite_rewrites["running"] == 0
-        assert reset == [("_bg", *CONSOLIDATE_KEYS)]
+        assert reset == [("_bg", *consolidation_keys())]
 
     @pytest.mark.parametrize(
         ("entry", "expected"),
