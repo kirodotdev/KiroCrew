@@ -2883,9 +2883,10 @@ is not a dead end: it says the host may reach AWS another way that its
 administrator set up, and the agent's copy adds the step
 (`resolve.NOT_SERVED_STEP`): tell the person what it ran and ask which way the
 host uses. The text names no route and no tool, because Kiro Crew points an
-agent at no credential tool it does not own. The person gets no card on such a
-host: nothing can be handed out there, so a yes could grant nothing, and an
-agent that asked again raised one more card each time. `hold.first_use` holds
+agent at no credential tool it does not own. The person gets no person-only
+AWS card on such a host: nothing can be handed out there, so a yes could grant
+nothing, and an agent that asked again raised one more card each time. A chat
+whose approval mode asks about every tool still shows its ordinary card. `hold.first_use` holds
 no call there, and `acp.kas_aws_ask` adds no `ask` rule, so the call runs and
 the tool refuses it, also when the hold never saw it (`access.answer` reads
 `host_is_served` itself then). The flag is not chosen by the sentence:
@@ -2908,7 +2909,7 @@ says: the agent reports the answer, and
 2. Its waiting card carries the person-only mark in all three card stores (a
    chat, the background registry, a channel), so a Trust or YOLO grant's sweep
    of waiting cards leaves it open. The dashboard card offers no standing grant.
-3. On KAS an exact `ask` rule for the tool outranks every `allow`
+3. On KAS, on a host that is served, an exact `ask` rule for the tool outranks every `allow`
    (`acp.kas_aws_ask`), so the call comes back as a request. The harness is
    answered allow-once whatever was pressed.
 4. The gateway confirms nothing unless its own gate recorded an approval for

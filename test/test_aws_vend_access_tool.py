@@ -817,10 +817,11 @@ async def test_the_route_answers_for_the_attested_session_only(fake_aws, monkeyp
 # -- the KAS rule -------------------------------------------------------------
 
 
-def test_an_exact_ask_outranks_a_whole_server_allow():
+def test_an_exact_ask_outranks_a_whole_server_allow(monkeypatch):
     """The default agent allows every tool of the core server; this one must still ask."""
     from kiro_crew.acp import batch_guard
 
+    monkeypatch.setattr(resolve, "host_is_served", lambda: True)
     policy = {"rules": [{"capability": "mcp", "effect": "allow", "match": ["kirocrew-core/*"]}]}
     assert batch_guard._auto_approved(policy["rules"], kas_aws_ask.RESOURCE) is True
 
@@ -869,9 +870,10 @@ def test_a_host_that_is_not_served_gets_no_ask_rule(monkeypatch):
 
 
 @pytest.mark.parametrize("allow", ["kirocrew-core/aws_access", "kirocrew-core/*", "*"])
-def test_every_allow_that_reaches_the_tool_gets_the_ask(allow):
+def test_every_allow_that_reaches_the_tool_gets_the_ask(allow, monkeypatch):
     from kiro_crew.acp import batch_guard
 
+    monkeypatch.setattr(resolve, "host_is_served", lambda: True)
     policy = {"rules": [{"capability": "mcp", "effect": "allow", "match": [allow]}]}
 
     out = kas_aws_ask.with_access_ask(policy)
