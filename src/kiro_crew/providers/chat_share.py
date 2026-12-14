@@ -1335,7 +1335,7 @@ async def resolve_chat_share(
             pinned,
             _self_signed_era(backend, extra_env),
             project_seal_of(work_dir) if "work_dir" in per_session else (),
-            backend != ACP_BACKEND_KAS or kiro_cli_code_intelligence_enabled(work_dir),
+            kiro_cli_code_intelligence_enabled(work_dir) if backend == ACP_BACKEND_KAS else True,
         )
 
     (
