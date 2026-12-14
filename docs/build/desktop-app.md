@@ -937,7 +937,11 @@ open).
 
 The shell replaces an older gateway only when it is a plain local Kiro Crew
 listener that holds this data folder's `gateway.lock` and that no service runs,
-so nothing would start it again. An older gateway from this app's bundle or
+so nothing would start it again. A gateway that runs in its parent's process
+group with no terminal (the shape of a shell-script loop's or a runit-style
+supervisor's child, which the gateway's own restart-in-place check reads) is
+not replaced either, and nor is one whose group `ps` cannot read; an orphan
+whose parent is PID 1 is not taken for one. An older gateway from this app's bundle or
 the previous version's folder that does not hold this home's lock is reused as
 it is, with no dialog, and so is any other older gateway the shell may not
 replace. For one it may replace, the shell first asks the gateway

@@ -24,8 +24,9 @@ The app will:
    liveness recovery, which reconnects or spawns fresh once it has exited.
    Before reusing a same-family gateway on a packaged POSIX install, the app checks whether it is an older gateway it may
    replace: the port's sole listener, a plain local Kiro Crew gateway that
-   holds this data folder's `gateway.lock`, with no service manager behind it
-   (whatever path it runs from, a separate CLI install included). It asks that
+   holds this data folder's `gateway.lock`, with no service manager or
+   supervisor loop behind it (whatever path it runs from, a separate CLI
+   install included). It asks that
    gateway whether work is running. One that stays idle when asked to hold new
    turns, and proves that no cron run would be cut, is replaced with no
    dialog. One that is running work, or cannot say or prove it,

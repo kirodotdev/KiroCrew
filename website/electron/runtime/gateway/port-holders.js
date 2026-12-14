@@ -281,6 +281,19 @@ function createPortHolders({
     });
   }
 
+  // A pid's process group and its terminal's foreground group (`pgid tpgid`,
+  // tpgid 0 or -1 with no terminal), raw; "" when ps fails.
+  function psGroup(pid) {
+    return new Promise((resolve) => {
+      execFile(
+        "/bin/ps",
+        ["-p", String(pid), "-o", "pgid=,tpgid="],
+        { timeout: 5000 },
+        (_error, stdout) => resolve(String(stdout || "")),
+      );
+    });
+  }
+
   // macOS only: the pids launchd runs as jobs in this user's gui and user
   // domains and in the system domain. PPID 1 alone cannot tell a LaunchAgent
   // gateway from an orphan the previous app left behind (both are children of
@@ -406,6 +419,7 @@ function createPortHolders({
     lsofHoldsFile,
     psCommand,
     psPpid,
+    psGroup,
     launchdJobPids,
     isLaunchdJob,
     snapshotGatewayPortPids,

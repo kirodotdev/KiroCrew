@@ -51,6 +51,7 @@ function olderHomeGateway({
   stallMs = 121_000,
   stalls = 1,
   remoteHost = "",
+  group = null,
 } = {}) {
   // A committed idle answer counts no cron run unless a test says otherwise.
   const answers = {
@@ -98,6 +99,10 @@ function olderHomeGateway({
     psCommand: async () => command,
     // Without `orphan`, a live parent: only the home lock proves this gateway.
     psPpid: async (pid) => (orphan && pid === OLD_PID ? "1" : "900"),
+    // `pgid tpgid`. By default the gateway leads its own group with no
+    // terminal (a detached start). `group` replaces that answer for the gateway;
+    // the parent 900 leads group 900.
+    psGroup: async (pid) => (pid === 900 ? "900 0" : group ?? `${pid} 0`),
     isLaunchdJob: async () => false,
     sameHomeGatewayPid: async () => (!port.held ? 0 : port.pid === OLD_PID ? lockHolder : port.pid),
     probeLockHolderPid: async () => ({ verdict: "captured", pid: lockHolder }),
@@ -474,6 +479,25 @@ test("an older gateway that is not local is never asked or stopped", async () =>
     assert.strictEqual(state.dialogs.length, 0, label);
     assert.deepStrictEqual(state.idleAsks(), [], label);
     assert.deepStrictEqual(state.stops(), [], label);
+  }
+});
+
+test("an older gateway a supervisor may start again is never asked or stopped", async () => {
+  // In its parent's process group with no terminal: a shell-script loop or a
+  // runit-style supervisor; and a group that cannot be read counts the same.
+  for (const group of ["900 0", "900 -1", ""]) {
+    const state = olderHomeGateway({ group });
+    assert.strictEqual(await state.decision.resolveGatewayConflict(), "reuse", JSON.stringify(group));
+    assert.strictEqual(state.dialogs.length, 0, JSON.stringify(group));
+    assert.deepStrictEqual(state.events, [], JSON.stringify(group));
+  }
+});
+
+test("a gateway with a terminal, or in a group of its own, or an orphan, is not taken for a supervised one", async () => {
+  for (const options of [{ group: "900 900" }, { group: `${OLD_PID} 0` }, { group: "900 0", orphan: true }]) {
+    const state = olderHomeGateway(options);
+    assert.strictEqual(await state.decision.resolveGatewayConflict(), "spawn", JSON.stringify(options));
+    assert.deepStrictEqual(state.stops(), ["port-stop"], JSON.stringify(options));
   }
 });
 

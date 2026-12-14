@@ -85,6 +85,8 @@ function createHolderDecision({
   snapshotGatewayPortPids,
   psCommand,
   psPpid,
+  // A pid's `pgid tpgid` from ps, raw (port-holders.js psGroup).
+  psGroup = async () => "",
   unverifiedIncumbent,
   waitForIncumbentExit,
   sameHomeGatewayPid,
@@ -223,11 +225,38 @@ function createHolderDecision({
   async function homeLockHolderPid() {
     if (!app.isPackaged || IS_WIN) return 0;
     const pid = await sameHomeGatewayPid();
-    if (!pid || processObj.platform !== "linux") return pid;
+    if (!pid) return 0;
+    if (await maySupervise(pid)) {
+      glog(`older gateway: pid ${pid} on :${PORT} runs in its parent's process group with no terminal, so a supervisor may start it again; not replacing it`);
+      return 0;
+    }
+    if (processObj.platform !== "linux") return pid;
     let cgroup = "";
     try { cgroup = String(await fs.promises.readFile(`/proc/${pid}/cgroup`, "utf8")); } catch { return 0; }
     const inServiceUnit = cgroup.split("\n").some((line) => line.trim().endsWith(".service"));
     return inServiceUnit || !cgroup.trim() ? 0 : pid;
+  }
+
+  /**
+   * Whether `pid` has the shape of a supervisor's child, the shape the gateway's
+   * own restart-in-place check reads (platform_compat_liveness.py
+   * supervision_shape_failure): a shell-script loop or a runit or daemontools
+   * service runs its child in the supervisor's own process group with no
+   * terminal. Such a child would be started again after a stop. A process with
+   * a terminal, one that leads its own group, or one whose parent is outside its
+   * group does not have it. A shape that cannot be read counts as one.
+   */
+  async function maySupervise(pid) {
+    const parent = parseInt(String(await psPpid(pid)).trim(), 10);
+    if (!Number.isInteger(parent) || parent <= 0) return true;
+    // An orphan: nothing that started it is left to start it again.
+    if (parent === INIT_PPID) return false;
+    const [pgid, tpgid] = String(await psGroup(pid)).trim().split(/\s+/).map((v) => parseInt(v, 10));
+    if (!Number.isInteger(pgid) || !Number.isInteger(tpgid)) return true;
+    if (tpgid > 0 || pgid === pid) return false;
+    const [parentGroup] = String(await psGroup(parent)).trim().split(/\s+/).map((v) => parseInt(v, 10));
+    if (!Number.isInteger(parentGroup)) return true;
+    return parentGroup === pgid;
   }
 
   /**

@@ -1016,6 +1016,10 @@ function adoptedGatewayHarness({
         callback(null, rows.map((pid) => `  TCP    127.0.0.1:5476    0.0.0.0:0    LISTENING    ${pid}\r\n`).join(""), "");
       } else if (args.includes("ppid=")) {
         callback(null, String(parentPid), "");
+      } else if (args.includes("pgid=,tpgid=")) {
+        // Every process leads its own group with no terminal: none is a
+        // supervisor's child.
+        callback(null, `${args[args.indexOf("-p") + 1]} 0`, "");
       } else {
         callback(null, command, "");
       }
