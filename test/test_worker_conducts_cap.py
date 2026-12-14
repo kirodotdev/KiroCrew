@@ -7,8 +7,7 @@ from the Bot's thread or from one of its conducting workers, a ``session_revive`
 a ``session_fork`` that would open the Bot's fifth worker is refused
 ``bot_worker_cap_reached`` with nothing opened. With the switch off it is not, and a
 limit the owner set applies as is. All three verbs ask
-``mate_worker_conducts.effective_worker_cap_refusal``; ``bot_worker_cap.py`` is not
-edited.
+``mate_worker_conducts.effective_worker_cap_refusal``.
 """
 
 from __future__ import annotations
@@ -16,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from pathlib import Path
 
 import pytest
 from test_mate_worker_dispatch import (  # noqa: F401
@@ -245,6 +245,34 @@ def test_a_limit_the_owner_set_is_used_as_is(crewmate, tmp_path, cap):  # noqa: 
     assert f"allows {cap}" in str(refusal)
 
 
+def test_the_refusal_names_the_two_settings_behind_the_bound(crewmate, tmp_path):  # noqa: F811
+    """The owner chose no number, so the refusal names what sets 4 and what lifts it."""
+    state, caller, _execution = crewmate
+    _bot(tmp_path, worker_conducts=True)
+    _open_workers(state, caller, FOUR)
+    assert _refused(lambda: _create(state, caller)).message == (
+        "this Bot already has 4 sessions open and allows 4 at once: the limit Workers "
+        "can conduct sets when no number is set under Workers at once. A session "
+        "keeps its seat until it is closed: close one that has finished "
+        "(session_close), then try again. Only the owner can change this limit, on "
+        "the Bot's settings page: a number under Workers at once replaces it, and "
+        "turning Workers can conduct off removes it."
+    )
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_limit_the_owner_set_keeps_its_refusal(crewmate, tmp_path, on):  # noqa: F811
+    state, caller, _execution = crewmate
+    _bot(tmp_path, worker_conducts=on, max_workers=2)
+    _open_workers(state, caller, 2)
+    assert _refused(lambda: _create(state, caller)).message == (
+        "this Bot already has 2 sessions open and its owner allows 2 at once. A "
+        "session keeps its seat until it is closed: close one that has finished "
+        "(session_close), then try again. Only the owner can change this limit, on "
+        "the Bot's settings page."
+    )
+
+
 def test_an_unreadable_switch_leaves_todays_check(crewmate, tmp_path, monkeypatch):  # noqa: F811
     """Read as ``bot_max_workers`` reads the limit: unreadable never refuses."""
     from kiro_crew import crewmate_harness
@@ -272,6 +300,11 @@ def test_the_texts_that_name_the_limit_name_the_constant():
     assert f"0 means at most {BOT_MAX_WORKERS_CONDUCTING}." in help_of["max_workers"]
     assert f"at most {BOT_MAX_WORKERS_CONDUCTING} of the Bot's workers" in (
         help_of["worker_conducts"]
+    )
+    # The Settings page prints that number as the Workers at once value.
+    page = Path(__file__).resolve().parents[1] / "website/src/pages/members/CrewProfileSettings.tsx"
+    assert f"\nconst CONDUCTING_WORKER_LIMIT = {BOT_MAX_WORKERS_CONDUCTING}\n" in page.read_text(
+        encoding="utf-8"
     )
 
 

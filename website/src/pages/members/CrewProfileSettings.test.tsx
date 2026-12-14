@@ -1205,4 +1205,38 @@ describe('CrewProfileSettings workers at once', () => {
     open('max_workers')
     expect(checked('max_workers')).toHaveAccessibleName('5')
   })
+
+  // While Workers can conduct is on, the record's 0 holds the Bot to 4
+  // (BOT_MAX_WORKERS_CONDUCTING), so neither the row nor that choice says No limit.
+  it('reads the 4 that Workers can conduct sets when the record sets no limit', () => {
+    setup(member({ worker_conducts: true }))
+    expect(rowValue('max_workers')).toHaveTextContent(/^4 \(Workers can conduct is on\)$/)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('4 (Workers can conduct is on)')
+    expect(within(page('max_workers')).queryByRole('radio', { name: 'No limit' })).toBeNull()
+  })
+
+  it.each([[true], [false]])('reads a limit the owner set as set, and names what its 0 choice holds to (switch on: %s)', (on) => {
+    setup(member({ max_workers: 3, worker_conducts: on }))
+    expect(rowValue('max_workers')).toHaveTextContent(/^3$/)
+    open('max_workers')
+    expect(checked('max_workers')).toHaveAccessibleName('3')
+    expect(within(page('max_workers')).getByRole('radio', { name: on ? '4 (Workers can conduct is on)' : 'No limit' })).toBeInTheDocument()
+  })
+
+  it('still sends that choice as 0', async () => {
+    setup(member({ max_workers: 3, worker_conducts: true }))
+    pick('max_workers', '4 (Workers can conduct is on)')
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('oncall', { max_workers: 0 }))
+  })
+
+  it('follows the switch as it is flipped', async () => {
+    setupRosterBacked(member())
+    const value = () => screen.getByTestId('crew-profile-setting-max_workers-value')
+    expect(value()).toHaveTextContent(/^No limit$/)
+    fireEvent.click(screen.getByRole('switch', { name: "Let oncall's workers hand parts of a task to further workers" }))
+    await waitFor(() => expect(value()).toHaveTextContent(/^4 \(Workers can conduct is on\)$/))
+    fireEvent.click(screen.getByRole('switch', { name: "Let oncall's workers hand parts of a task to further workers" }))
+    await waitFor(() => expect(value()).toHaveTextContent(/^No limit$/))
+  })
 })

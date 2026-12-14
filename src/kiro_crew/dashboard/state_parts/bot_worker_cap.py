@@ -101,6 +101,9 @@ def bot_worker_cap_refusal(
     """Why Bot *member_id* may not open another session under *cap*, or ``None``.
 
     *exclude* is a slot key left out of the count: a fork's own just-minted child.
+    The reason names the setting behind *cap*: the owner's ``max_workers``, or, when
+    the owner set none, the bound Workers can conduct sets
+    (``mate_worker_conducts.effective_worker_cap_refusal``).
     """
     from kiro_crew.members import _slot_part, crewmate_worker_member_id
 
@@ -117,11 +120,23 @@ def bot_worker_cap_refusal(
     )
     if held < cap:
         return None
+    if bot_max_workers(member_id):
+        limit = f"its owner allows {cap} at once"
+        change = "Only the owner can change this limit, on the Bot's settings page."
+    else:
+        limit = (
+            f"allows {cap} at once: the limit Workers can conduct sets when no number "
+            "is set under Workers at once"
+        )
+        change = (
+            "Only the owner can change this limit, on the Bot's settings page: a number "
+            "under Workers at once replaces it, and turning Workers can conduct off "
+            "removes it."
+        )
     return (
-        f"this Bot already has {held} sessions open and its owner allows {cap} "
-        "at once. A session keeps its seat until it is closed: close one that has "
-        "finished (session_close), then try again. Only the owner can change this "
-        "limit, on the Bot's settings page."
+        f"this Bot already has {held} sessions open and {limit}. A session keeps its "
+        "seat until it is closed: close one that has finished (session_close), then "
+        f"try again. {change}"
     )
 
 
