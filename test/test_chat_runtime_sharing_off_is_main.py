@@ -146,3 +146,214 @@ def test_the_key_is_mains():
     key = crs.ChatRuntimeKey.build(**{a: v for a, v in kw.items() if a in params})
     assert [f.name for f in dataclasses.fields(key)] == MAIN["key_fields"]
     assert json.loads(json.dumps(dataclasses.asdict(key), default=repr)) == MAIN["key"]
+
+
+# ── The sharing seams, switch off ──
+#
+# Each case passes on main (41b3bb88f3c, ``git archive``) and on this branch with the
+# switch off, and goes red when its seam's switch read is forced on.
+
+_SWITCH = "KIROCREW_RUNTIME_FABRIC"
+_CHAT = "dashboard:chat-1-1790000000"
+
+
+def _previews_cfg(previews: dict):
+    from types import SimpleNamespace
+
+    agent = SimpleNamespace(chat_runtime_sharing_max_sessions=4)
+    return SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews), agent=agent)
+
+
+def _placement_class_off(monkeypatch, previews: dict) -> str | None:
+    """Which placement class ``resolve_chat_share`` returns off, by its dotted name."""
+    import asyncio
+    import importlib
+
+    from chat_runtime_sharing_helpers import _PlacementProvider
+
+    import kiro_crew.sandbox as sandbox_mod
+    from kiro_crew.acp_backends import ACP_BACKEND_KAS
+    from kiro_crew.config import live
+    from kiro_crew.providers import chat_share
+
+    monkeypatch.setenv(_SWITCH, "0")
+    monkeypatch.setattr(live, "snapshot", lambda: _previews_cfg(previews))
+    monkeypatch.setattr(sandbox_mod, "effective_sandbox_mode", lambda mode: mode)
+    monkeypatch.setattr(sandbox_mod, "_forward_ssh_auth_sock", lambda mode, hidden: False)
+    readers = {
+        "agent_spec_generation": lambda w, a: "gen-1",
+        "kas_chat_sharing_ready": lambda pin="": True,
+        "agent_spawns_native_subagents": lambda w, a, b="": False,
+        "agent_pins_tool_surface": lambda w, a, t: False,
+    }
+    # The fabric's module gets the same readers, so a seam forced on would place.
+    for name in ("kiro_crew.providers.chat_share", "kiro_crew.providers.chat_share_fabric"):
+        try:
+            module = importlib.import_module(name)
+        except ModuleNotFoundError:  # main has no fabric module
+            continue
+        for attr, reader in readers.items():
+            monkeypatch.setattr(module, attr, reader, raising=False)
+    placement = asyncio.run(
+        chat_share.resolve_chat_share(
+            _PlacementProvider(backend=ACP_BACKEND_KAS),
+            work_dir="/w",
+            agent="kirocrew",
+            sandbox_mode="auto",
+            extra_env={},
+            mcp_gateway_overlay=None,
+            mcp_gateway_socket=None,
+            configured_model="",
+            launch_agent="",
+            remote_workspace=False,
+        )
+    )
+    return None if placement is None else f"{type(placement).__module__}.{type(placement).__name__}"
+
+
+def test_off_a_stored_preview_places_with_mains_class(monkeypatch):
+    got = _placement_class_off(monkeypatch, {"chat_runtime_sharing": True})
+    assert got == "kiro_crew.providers.chat_share.ChatSharePlacement"
+
+
+def test_off_with_no_preview_nothing_is_placed(monkeypatch):
+    assert _placement_class_off(monkeypatch, {}) is None
+
+
+class _SessionUp(Exception):
+    """Raised where the start builds its provider: the session is up by then."""
+
+
+def _start_off(monkeypatch, *, up: bool):
+    """A shared start, switch off: up to the provider build, or failing at session/new."""
+    import asyncio
+    import logging
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from test_failed_start_keeps_runtime import _kiro_provider, _runtime
+
+    monkeypatch.setenv(_SWITCH, "0")
+    provider = _kiro_provider()
+    rt = _runtime(AsyncMock())
+    if up:
+        rt.create_session = AsyncMock(return_value=MagicMock(session_id="sess-up"))
+    share = MagicMock(lease="lease-1", joined=True, leases_on_runtime=2)
+    share.place = AsyncMock(return_value=rt)
+    share.abandon = AsyncMock()
+    records: list[str] = []
+    handler = logging.Handler()
+    handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
+    logger = logging.getLogger("kiro_crew.providers.acp")
+    logger.addHandler(handler)
+    try:
+        with (
+            patch(
+                "kiro_crew.providers.chat_share.resolve_chat_share",
+                AsyncMock(return_value=share),
+            ),
+            patch(
+                "kiro_crew.providers.acp_runtime_start.AcpSessionProvider",
+                side_effect=_SessionUp,
+            ),
+        ):
+            with pytest.raises(_SessionUp if up else TimeoutError):
+                asyncio.run(provider._start_kiro_runtime())
+    finally:
+        logger.removeHandler(handler)
+    return rt, share, [r for r in records if "session setup failed" in r]
+
+
+def test_off_a_shared_start_that_comes_up_marks_nothing_started(monkeypatch):
+    # Forced on, the start asks main's table for ``mark_started``, which it lacks.
+    rt, share, _ = _start_off(monkeypatch, up=True)
+    share.abandon.assert_awaited_once()
+    assert share.abandon.await_args.args == (rt, "sess-up")
+
+
+def test_off_a_failed_shared_start_abandons_with_mains_two_arguments(monkeypatch):
+    rt, share, lines = _start_off(monkeypatch, up=False)
+    assert share.abandon.await_args.args == (rt, None)
+    assert share.abandon.await_args.kwargs == {}
+    assert len(lines) == 1 and lines[0].endswith("; killing the runtime")
+
+
+def test_off_the_reset_survivor_check_loads_no_spare_count(monkeypatch):
+    import sys
+
+    from kiro_crew.session_lifecycle_parts.teardown import _pid_is_still_held
+    from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+    monkeypatch.setenv(_SWITCH, "0")
+    monkeypatch.delitem(sys.modules, "kiro_crew.runtime_spare", raising=False)
+    assert _pid_is_still_held(UNALLOCATABLE_PID) is False
+    assert "kiro_crew.runtime_spare" not in sys.modules
+
+
+def test_off_a_reset_of_the_last_holder_leaves_mains_table_open_to_joins(monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    import kiro_crew.runtime_ownership as ro
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.session import SessionManager
+    from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+    monkeypatch.setenv(_SWITCH, "0")
+    closed: list[int] = []
+    monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "close_to_joins", closed.append)
+    runtime = MagicMock(pid=UNALLOCATABLE_PID + 7100, acp_backend="kas")
+    runtime.is_alive = lambda: True
+
+    provider = AsyncMock()
+    provider.context_usage_pct = lambda: 0.0
+    provider.has_active_turn = lambda: False
+    provider.session_activity_at = None
+    provider._shared_runtime = True
+    provider._client = MagicMock(_pid=runtime.pid, _child_pids={}, _start_time=None)
+    provider.lease = None
+
+    async def shutdown(*_a, **_k) -> None:
+        if provider.lease is not None:
+            await ro.RUNTIME_OWNERSHIP.release(provider.lease)
+            provider.lease = None
+
+    provider.shutdown.side_effect = shutdown
+
+    async def scenario() -> None:
+        cfg = KiroCrewConfig()
+        cfg.session.timeout_secs = 2
+        mgr = SessionManager(cfg, provider_factory=lambda session_key=None, **_k: provider)
+        await mgr.get_or_create(_CHAT)
+        mgr.release(_CHAT)
+
+        async def spawn():
+            return runtime
+
+        provider.lease = (await ro.RUNTIME_OWNERSHIP.acquire("k", _CHAT, spawn, cap=16)).lease
+        with (
+            patch("kiro_crew.platform_compat.pid_exists", return_value=False),
+            patch("kiro_crew.platform_compat.kill_process_tree_async", AsyncMock()),
+            patch("kiro_crew.platform_compat.kill_pid_async", AsyncMock()),
+            patch("kiro_crew.acp.client._get_child_pids", return_value=[]),
+            patch("kiro_crew.acp.client._kill_escaped_children", MagicMock()),
+        ):
+            assert await mgr.reset(_CHAT) is True
+
+    ro._reset_for_tests()
+    try:
+        asyncio.run(scenario())
+    finally:
+        ro._reset_for_tests()
+    assert closed == []
+
+
+def test_off_a_stored_sharing_preview_keeps_the_engine_subagent_mount_off():
+    from kiro_crew.acp.kas_engine_subagents import engine_subagents_on
+
+    def on(previews: dict) -> bool:
+        return engine_subagents_on(
+            _previews_cfg(previews), "kirocrew", _CHAT, member_dispatch=False, crew_panel=False
+        )
+
+    assert on({"kas_subagents": True}) is True
+    assert on({"kas_subagents": True, "chat_runtime_sharing": True}) is False
