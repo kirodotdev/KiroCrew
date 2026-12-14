@@ -17,9 +17,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.history_listing_index")
 
 
-def log_on_again(index: "SessionListingIndex", transcripts: int) -> None:
-    """The index was off and a build fit again."""
-    logger.info("Session listing index on again for %s: %d transcripts", index._base, transcripts)
+def log_on_again(base: str, transcripts: int) -> None:
+    """The index for directory *base* was off and a build fit again."""
+    logger.info("Session listing index on again for %s: %d transcripts", base, transcripts)
 
 
 def move_key_maps(index: "SessionListingIndex", order: list[str]) -> None:

@@ -604,7 +604,7 @@ class SessionListingIndex:
         if self._over and runtime_fabric_on():  # off: main logs no "on again" line
             from kiro_crew.history_listing_index_fabric import log_on_again
 
-            log_on_again(self, len(order))
+            log_on_again(self._base, len(order))
         self._built = True
         self._over = False
         self._rebuild_due = False
