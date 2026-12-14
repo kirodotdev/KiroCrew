@@ -1,8 +1,8 @@
 """Settings that behave differently with the runtime_fabric preview say so in their help.
 
-Settings help is one static string per key, shown the same with the preview on or
-off, so a key whose behaviour the preview changes must name the preview in its
-help, or a person without it reads a promise the code does not keep.
+A key only the fabric reads names the preview in its own help. A key main also has
+keeps main's help in the settings schema, and the fabric's help for it lives in the
+section's ``config/<section>_fabric.py`` ``HELP`` table, which names the preview.
 """
 
 from __future__ import annotations
@@ -28,11 +28,38 @@ FABRIC_GATED_KEYS: dict[str, str] = {
 
 _HELP = {entry.path: entry.help or "" for entry in SCHEMA_REGISTRY}
 
+_FABRIC_HELP_MODULES = (
+    "sections_agent_fabric",
+    "sections_dashboard_fabric",
+    "sections_limits_fabric",
+    "sections_session_fabric",
+    "service_sections_fabric",
+)
+
+
+def _fabric_help() -> dict[str, str]:
+    import importlib
+
+    table: dict[str, str] = {}
+    for name in _FABRIC_HELP_MODULES:
+        table.update(importlib.import_module(f"kiro_crew.config.{name}").HELP)
+    return table
+
 
 @pytest.mark.parametrize("key", sorted(FABRIC_GATED_KEYS))
 def test_fabric_gated_help_names_the_preview(key: str) -> None:
     assert key in _HELP, f"{key} is not a settings key any more"
-    assert "runtime_fabric" in _HELP[key], (
+    help_text = _fabric_help().get(key, _HELP[key])
+    assert "runtime_fabric" in help_text or "Runtime Fabric" in help_text, (
         f"{key} behaves differently with the runtime_fabric preview on "
         f"({FABRIC_GATED_KEYS[key]}), but its help does not say so"
     )
+
+
+def test_a_key_main_has_shows_mains_help_and_the_fabric_table_names_the_preview():
+    table = _fabric_help()
+    assert table, "no fabric help"
+    for key, text in table.items():
+        assert key in _HELP, key
+        assert "runtime_fabric" not in _HELP[key] and "Runtime Fabric" not in _HELP[key], key
+        assert text != _HELP[key], key
