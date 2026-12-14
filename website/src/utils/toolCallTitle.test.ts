@@ -39,6 +39,49 @@ type Case = {
 
 const cases: Case[] = JSON.parse(readFileSync(FIXTURE, 'utf8')).cases
 
+describe('a find title names what it searches for, not what it skips (mirror of test_find_title_excluded_path.py)', () => {
+  const derive = (command: string) => deriveToolCallTitle({ kind: 'execute', rawInput: { command } })
+  it.each([
+    ["find . -not -path '*/node_modules/*' -name '*.ts'", "Search '*.ts' in ."],
+    ["find src -path '*/__pycache__' -prune -o -name '*.py' -print", "Search '*.py' in src"],
+    ["find . -type d -name node_modules -prune -o -type f -name '*.json' -print", "Search '*.json' in ."],
+    ["find . '(' -path ./dist -o -path ./build ')' -prune -o -name '*.js' -print", "Search '*.js' in ."],
+    ["find . -not '(' -path ./a -o -path ./b ')' -name '*.md'", "Search '*.md' in ."],
+    ["find . -path ./x -prune -o -name y -print | head", "Search 'y' in ."],
+    ["find . -path ./build -prune -or -name '*.c' -print", "Search '*.c' in ."],
+    ["find . -name node_modules -type d -prune -o -name '*.js' -print", "Search '*.js' in ."],
+    ["find . -path ./x -a -prune -o -name y -print", "Search 'y' in ."],
+    ["find . -name .git -prune -false -o -name '*.js'", "Search '*.js' in ."],
+    ["find . '(' -path ./a -prune ')' -o -name y -print", "Search 'y' in ."],
+    ["find . '(' -type d -path ./a -prune ')' -o -name y", "Search 'y' in ."],
+    ["find . '(' -path ./a -prune -o -path ./b -prune ')' -o -name y -print", "Search 'y' in ."],
+    ["find . '(' -path ./a -prune -o -name b ')' -o -name y", "Search 'b' in ."],
+    ["find . -type f ! -path './.git/*'", "List files in ."],
+    ["find . ! -name '*.pyc'", "List files in ."],
+    ["find . -path ./node_modules -prune -o -print", "List files in ."],
+    ["find . -maxdepth 1 -not -name '.*'", "List files in ."],
+    ["find . -name '*.py'", "Search '*.py' in ."],
+    ["find . -name '*.py' -not -path './venv/*'", "Search '*.py' in ."],
+    ["find . -name '*.py' -o -name '*.pyi'", "Search '*.py' in ."],
+    ["find . -not -newer x -name y", "Search 'y' in ."],
+    ["find src -type f", "List files in src"],
+    ["find . -iname readme.md", "Search 'readme.md' in ."],
+    ["find . -name a -prune", "Search 'a' in ."],
+    ["find . ! ! -name '*.py'", "Search '*.py' in ."],
+    ["find . ! '(' ! -name '*.py' ')'", "Search '*.py' in ."],
+  ])('%s', (command, want) => {
+    expect(derive(command).title).toBe(want)
+  })
+  it.each([
+    "find . \\( -path ./a -o -path ./b \\) -prune -o -name x -print",
+    "find . -not -path './keep/*' -name '*.pyc' -delete",
+    "find . -path ./vendor -prune -o -name '*.tmp' -exec rm {} \\;",
+  ])('%s keeps the raw command', command => {
+    const d = derive(command)
+    expect([d.title, d.kind, d.derived]).toEqual([command, 'execute', false])
+  })
+})
+
 describe('toolCallTitle fixture conformance', () => {
   it('has at least the corpus-shaped cases', () => {
     expect(cases.length).toBeGreaterThan(50)
@@ -59,6 +102,66 @@ describe('toolCallTitle fixture conformance', () => {
       expect(derived.derived).toBe(c.expect.derived)
     })
   }
+})
+
+describe('a grep or rg option value is never the query (mirror of test_tool_call_title_search_flag_values.py)', () => {
+  const title = (command: string) => deriveToolCallTitle({ kind: 'execute', rawInput: { command } }).title
+  it.each([
+    'grep -rn --include \'*.py\' TODO src',
+    'grep -rn --exclude-dir node_modules TODO src',
+    'grep -rn --exclude \'*.min.js\' TODO src',
+    'grep -d skip TODO src',
+    'grep -D skip TODO src',
+    'grep --binary-files without-match TODO src',
+    'rg -M 200 TODO src',
+    'rg --max-columns 150 TODO src',
+    'rg --sort path TODO src',
+    'rg --sortr modified TODO src',
+    'rg -T js TODO src',
+    'rg -j 4 TODO src',
+    'rg --color never TODO src',
+    'rg -d 2 TODO src',
+    'rg -r X TODO src',
+    'rg -E latin1 TODO src',
+    'rg --max-filesize 1M TODO src',
+    'rg --type-clear py TODO src',
+    'rg --dfa-size-limit 1G TODO src',
+    'rg --regex-size-limit 1G TODO src',
+    'rg --field-match-separator : TODO src',
+    'rg --field-context-separator :: TODO src',
+    'rg --hyperlink-format default TODO src',
+    'rg --maxdepth 2 TODO src',
+    'git grep --max-depth 1 TODO src',
+    'git grep --threads 4 TODO src',
+  ])('%s', command => {
+    expect(title(command)).toBe("Search 'TODO' in src")
+  })
+})
+
+describe('a search with only a valued flag keeps the raw command (mirror of test_a_search_with_only_a_valued_flag_keeps_the_raw_command)', () => {
+  // With the flag's value skipped there is no pattern left to name, so the
+  // title is the command itself rather than the value shown as a query.
+  it.each([
+    'grep --label x',
+    'rg --sort path',
+    'rg -T js',
+    'git grep --max-depth 1',
+    'grep -d skip',
+  ])('%s', command => {
+    const d = deriveToolCallTitle({ kind: 'execute', rawInput: { command } })
+    expect([d.title, d.kind, d.derived]).toEqual([command, 'execute', false])
+  })
+})
+
+describe('a preprocessor option keeps the raw command (mirror of test_a_preprocessor_option_keeps_the_raw_command)', () => {
+  const title = (command: string) => deriveToolCallTitle({ kind: 'execute', rawInput: { command } }).title
+  // `--pre` runs a program on every file, so the title stays the command.
+  it.each([
+    'rg --pre ./bin/pre TODO src',
+    'rg --pre cat TODO src',
+  ])('%s', command => {
+    expect(title(command)).toBe(command)
+  })
 })
 
 describe('tokenizeShell', () => {
@@ -129,6 +232,8 @@ describe('mcpIdentityFromTitle', () => {
     ['Running: @kirocrew-dashboard/chat_folder_tree', 'kirocrew-dashboard', 'chat_folder_tree'],
     ['kirocrew-core___wait', 'kirocrew-core', 'wait'],
     ['mcp__github__list_prs', 'github', 'list_prs'],
+    ['kirocrew-core: list_sessions', 'kirocrew-core', 'list_sessions'],
+    ['kirocrew-cron: cron_list', 'kirocrew-cron', 'cron_list'],
   ])('%s', (title, server, tool) => {
     expect(mcpIdentityFromTitle(title)).toEqual({ server, tool })
   })
@@ -137,6 +242,16 @@ describe('mcpIdentityFromTitle', () => {
     expect(mcpIdentityFromTitle('Running: ls -la')).toBeUndefined()
     expect(mcpIdentityFromTitle('Reading a.rs:1-20')).toBeUndefined()
     expect(mcpIdentityFromTitle('user@host/path')).toBeUndefined()
+  })
+
+  it('reads server: tool only for a tool Kiro Crew declares on that server', () => {
+    expect(mcpIdentityFromTitle('github: list_prs')).toBeUndefined()
+    expect(mcpIdentityFromTitle('kirocrew-core: no_such_tool')).toBeUndefined()
+    // `session_send` is declared on kirocrew-dashboard, not on kirocrew-core.
+    expect(mcpIdentityFromTitle('kirocrew-core: session_send')).toBeUndefined()
+    expect(mcpIdentityFromTitle('kirocrew-core: constructor')).toBeUndefined()
+    expect(mcpIdentityFromTitle('Note: done')).toBeUndefined()
+    expect(mcpIdentityFromTitle('kirocrew-core: list_sessions now')).toBeUndefined()
   })
 })
 

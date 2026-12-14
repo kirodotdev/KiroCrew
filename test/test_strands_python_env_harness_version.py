@@ -1,0 +1,121 @@
+"""A Strands ``.venv`` holding another strands-harness release is not reported ready.
+
+``STRANDS_PYTHON_REQUIREMENT`` pins strands-harness to one release, and the install
+command every Python issue names installs exactly that release. The readiness check
+reads the installed release from the environment's ``dist-info`` metadata, so an
+environment set up on an earlier pin reads as not ready, to the spawn and to the
+backend card, and both name the command that moves it to the pinned release. The
+rule is the CLI check's (``_strands_version_issue``): only a release read and found
+different is an issue, so an environment whose release cannot be read stays ready.
+"""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from kiro_crew.acp.harness import strands as strands_mod
+from kiro_crew.agent_sdk.backends_launch import STRANDS_PYTHON_REQUIREMENT
+from kiro_crew.agent_sdk.drivers import acp as acp_driver
+
+PINNED = STRANDS_PYTHON_REQUIREMENT.rpartition("==")[2]
+
+
+def _venv_with_harness(project: Path, version: str | None, *, metadata: str | None = None) -> None:
+    """A project ``.venv`` with ``strands_harness/`` and, given *version*, its dist-info."""
+    python = Path(strands_mod.strands_python(str(project)))
+    python.parent.mkdir(parents=True)
+    python.write_text("", encoding="utf-8")
+    if sys.platform == "win32":
+        site = project / ".venv" / "Lib" / "site-packages"
+    else:
+        site = project / ".venv" / "lib" / "python3.12" / "site-packages"
+    (site / "strands_harness").mkdir(parents=True)
+    if version is not None:
+        _dist_info(site, "strands_harness", version, metadata)
+
+
+def _dist_info(site: Path, name: str, version: str, metadata: str | None = None) -> None:
+    """A ``dist-info`` folder; *metadata* ``""`` leaves it without a METADATA file."""
+    info = site / f"{name}-{version}.dist-info"
+    info.mkdir()
+    if metadata is None:
+        metadata = f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+    if metadata:
+        (info / "METADATA").write_text(metadata, encoding="utf-8")
+
+
+def _site(project: Path) -> Path:
+    return next(iter(strands_mod._site_packages(str(project))))
+
+
+def _install_issue(project: Path) -> str:
+    python = strands_mod.strands_python(str(project))
+    return (
+        f"the Python environment at {project / '.venv'} does not have "
+        f"{STRANDS_PYTHON_REQUIREMENT} installed. Install it in a terminal on the gateway "
+        f"host. {strands_mod.HOST_TERMINAL_NOTE} Run: {strands_mod._pip_install_command(python)}"
+    )
+
+
+@pytest.mark.parametrize("old", ["0.3.3", "0.5.1"])
+def test_an_environment_on_another_harness_release_names_the_pinned_install(tmp_path, old) -> None:
+    _venv_with_harness(tmp_path, old)
+    assert strands_mod.strands_python_env_issue(str(tmp_path)) == _install_issue(tmp_path)
+
+
+def test_the_pinned_release_is_ready(tmp_path) -> None:
+    _venv_with_harness(tmp_path, PINNED)
+    assert strands_mod.strands_python_env_issue(str(tmp_path)) == ""
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [None, "Metadata-Version: 2.1\nName: strands-harness\n", ""],
+    ids=["no-dist-info", "no-version-field", "no-metadata-file"],
+)
+def test_an_unreadable_release_is_ready(tmp_path, metadata) -> None:
+    """No release to read: the same "unreadable means no issue" the CLI check keeps."""
+    _venv_with_harness(tmp_path, None if metadata is None else "0.3.3", metadata=metadata)
+    assert strands_mod.strands_python_env_issue(str(tmp_path)) == ""
+
+
+def test_an_unreadable_neighbour_does_not_hide_the_release(tmp_path) -> None:
+    """Only strands-harness's own metadata is read: a broken neighbour changes nothing."""
+    _venv_with_harness(tmp_path, "0.3.3")
+    _dist_info(_site(tmp_path), "broken_neighbour", "1.0", metadata="")
+    assert strands_mod.strands_python_env_issue(str(tmp_path)) == _install_issue(tmp_path)
+
+
+def test_a_pinned_dist_info_beside_another_release_is_ready(tmp_path) -> None:
+    """Any site naming the pin counts: with two releases in one site the check fails open."""
+    _venv_with_harness(tmp_path, "0.3.3")
+    _dist_info(_site(tmp_path), "strands_harness", PINNED)
+    assert strands_mod.strands_python_env_issue(str(tmp_path)) == ""
+
+
+def test_the_requirement_pins_one_plain_release() -> None:
+    """The release the check compares is the requirement's exact pin, not a range."""
+    assert STRANDS_PYTHON_REQUIREMENT.count("==") == 1
+    assert strands_mod._STRANDS_HARNESS_RELEASE == PINNED
+    assert PINNED and all(part.isdigit() for part in PINNED.split("."))
+
+
+def test_the_backend_card_probe_names_the_environment_on_another_release(
+    tmp_path, monkeypatch
+) -> None:
+    """The install probe reads the same check: ready there means ready at spawn."""
+    _venv_with_harness(tmp_path, "0.3.3")
+    monkeypatch.setattr(strands_mod, "strands_project_dir", lambda: str(tmp_path))
+    assert acp_driver.strands_python_env_missing() == (
+        "Strands Python environment",
+        strands_mod.strands_python_setup_command(str(tmp_path)),
+    )
+
+
+def test_the_backend_card_probe_reads_the_pinned_release_as_ready(tmp_path, monkeypatch) -> None:
+    _venv_with_harness(tmp_path, PINNED)
+    monkeypatch.setattr(strands_mod, "strands_project_dir", lambda: str(tmp_path))
+    assert acp_driver.strands_python_env_missing() == ("", "")

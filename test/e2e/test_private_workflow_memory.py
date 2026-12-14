@@ -299,9 +299,10 @@ def test_private_workflows_execute_over_real_projected_mcp():
                 assert f"WF_E2E_{other}_PRIVATE_LESSON" not in content
         from e2e.test_gateway_boot_matrix import _await_memory_recovery, _Client
 
-        old_pid, old_home = handle.proc.pid, handle.home
+        old_proc, old_home = handle.proc, handle.home
         handle = handle.restart()
-        assert handle.proc.pid != old_pid
+        # A new process, told apart by its object: the OS may hand it the old pid.
+        assert handle.proc is not old_proc
         assert handle.home == old_home
         client = _Client(handle.port, handle.token)
         client.diagnostics = handle.diagnostics

@@ -1472,7 +1472,7 @@ def _build_otlp_reader(
     # After the gate: this module imports the OTel metrics SDK at module scope,
     # and the whole point of _load_otel is that a default-off host never pays
     # for it.
-    from kiro_crew.metrics import temporality
+    from kiro_crew.metrics import app_present, temporality
 
     try:
         from opentelemetry.exporter.otlp.proto.http.metric_exporter import (
@@ -1527,6 +1527,9 @@ def _build_otlp_reader(
         otlp_governance.gate_exporter(
             exporter, endpoint, _policy_ceiling, redact=_policy_redactor(), named_by=named_by
         )
+        # Stamps the day's app.present rows once this destination has received them.
+        # Inside the narrowing below, so it sees the batch actually sent.
+        app_present.watch_exporter(exporter)
         # Narrowing, when this destination declared any (or hides app names, which
         # the operator's own entries never do), as a WRAPPER around this
         # destination's own exporter: the local sink and every other destination
@@ -1537,6 +1540,9 @@ def _build_otlp_reader(
             operator_owned=dest in otlp_endpoints.config_destinations(cfg),
             personal_ids=personal_ids,
         )
+        # Outermost, for every destination whatever it declared: a held name
+        # (product_metrics.HELD_FROM_EXPORT) leaves through no network reader.
+        exporter = destination_filter.hold_back(exporter, dest.name)
         return PeriodicExportingMetricReader(
             exporter,
             export_interval_millis=float(getattr(cfg, "export_interval_seconds", 60)) * 1000.0,

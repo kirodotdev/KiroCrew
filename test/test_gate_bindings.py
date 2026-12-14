@@ -160,9 +160,7 @@ def _members() -> dict[str, object]:
     }
 
 
-# --------------------------------------------------------------------------- #
 # The member inventory and the binding.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_kind_reader_tells_a_coroutine_from_a_function() -> None:
@@ -219,9 +217,7 @@ def test_no_owner_keeps_an_unbound_self_function(owner: str) -> None:
     assert unbound == []
 
 
-# --------------------------------------------------------------------------- #
 # Where each bound member's globals come from.
-# --------------------------------------------------------------------------- #
 
 
 def _global_loads(code: CodeType) -> set[str]:
@@ -263,9 +259,7 @@ def test_a_plain_member_runs_on_its_owner_globals(name: str) -> None:
     assert _unresolved(function) == []
 
 
-# --------------------------------------------------------------------------- #
 # Constructs that only work inside a class body.
-# --------------------------------------------------------------------------- #
 
 
 def _class_only_constructs(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
@@ -297,9 +291,7 @@ def test_no_bound_function_needs_its_class_body(owner: str) -> None:
     assert [c for fn in functions for c in _class_only_constructs(fn)] == []
 
 
-# --------------------------------------------------------------------------- #
 # Owners never import the gate, and only the gate imports an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _runtime_imports(tree: ast.Module) -> set[str]:
@@ -389,9 +381,7 @@ def test_the_owner_importer_scan_can_fail(tmp_path: Path) -> None:
     ]
 
 
-# --------------------------------------------------------------------------- #
 # Each owner names the manager fields it writes and reads.
-# --------------------------------------------------------------------------- #
 
 
 def _fields(tree: ast.Module) -> tuple[set[str], set[str]]:
@@ -457,19 +447,19 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
     assert read <= _listed(doc, "Reads")
 
 
-# --------------------------------------------------------------------------- #
 # No name a test patches through the gate module is read by an owner.
-# --------------------------------------------------------------------------- #
 
 
 def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/`` and the builtin apps' test modules and conftests."""
+    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
+    and the crew image."""
     files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    builtins_root = _REPO_ROOT / "src" / "kiro_crew" / "apps" / "builtins"
-    for path in sorted(builtins_root.rglob("*.py")):
-        rel = path.relative_to(builtins_root).as_posix()
-        if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-            files.append(path)
+    for tree in (("apps", "builtins"), ("crew_image",)):
+        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
+        for path in sorted(tree_root.rglob("*.py")):
+            rel = path.relative_to(tree_root).as_posix()
+            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
+                files.append(path)
     return files
 
 

@@ -7,7 +7,7 @@ for the type checker; this module assigns them.
 
 Orchestrator fields read: none.
 Orchestrator fields written: ``_adaptive_controller``, ``_allowed_users``,
-``_app_token``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
+``_app_token``, ``_app_update_task``, ``_approval_mode``, ``_auto_migrate_task``, ``_background_tasks``,
 ``_batch_progress``, ``_bot_token``, ``_cfg``, ``_channel_handles``,
 ``_channel_restart_gen``, ``_channel_restart_lock``, ``_channel_restart_tasks``,
 ``_channel_transports_started``, ``_config_subs``, ``_console_script_repair_task``,
@@ -109,7 +109,15 @@ def __init__(
         c["channel_id"] for c in cfg.slack.tracking_channels if c.get("channel_id")
     }
     self._open_channels = set(cfg.slack.open_channels)
-    self._slack_enabled = bool(self._app_token and self._bot_token)
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY, SLACK_TRANSPORT_SOCKET
+
+    # Boot value only. No setting writes it yet, so it is always socket here.
+    self._slack_transport = getattr(cfg.slack, "transport", SLACK_TRANSPORT_SOCKET)
+    # Relay mode needs no Slack token: the relay's shared app holds it. The owner
+    # check in prepare_slack still applies to both.
+    self._slack_enabled = self._slack_transport == SLACK_TRANSPORT_RELAY or bool(
+        self._app_token and self._bot_token
+    )
     # One hoist per channel, in roster order. Each reads the credential
     # store + that channel's config section into the ``_<channel>_*``
     # attributes its ``maybe_start_*`` factory consumes. Kept as methods so
@@ -172,6 +180,9 @@ def __init__(
     # session whose permit one of them holds to that run's finalizer
     # (_reset_cron_parent_when_idle).
     self._cron_runs_holding = set()
+    # The task of every cron fire, from the callback's start to its end, every
+    # job kind and a reminder's delivery included: what a restart would cut.
+    self._cron_fires_in_flight = set()
     # Completions whose inline-returned members' turn still held the parent's
     # permit, keyed by that holding; settled at its release (_settle_inline).
     self._inline_parked = {}
@@ -226,6 +237,8 @@ def __init__(
     self._session_tasks = {}  # type: ignore[type-arg]
     self._pending_queue = {}
     self._socket_client = None
+    # Relay mode's Slack door (slack.relay_inbound), set by init_relay_mode.
+    self._slack_relay_door = None
     # Slack reconnect state (kiro_crew.slack.reconnect): the boot SeenCache a
     # rebuilt socket keeps using, the workspace published Slack clients belong
     # to, whether work may already be bound to that workspace, the one
@@ -255,6 +268,7 @@ def __init__(
     # installed. Cancelled on shutdown so stalled network or installer work
     # cannot hold the process open.
     self._update_check_task = None
+    self._app_update_task = None
     # Periodic governance-profile re-projection; cancelled at shutdown beside the
     # distribution refresher, so no rebuild starts into a closing gateway.
     self._profile_watch_task = None

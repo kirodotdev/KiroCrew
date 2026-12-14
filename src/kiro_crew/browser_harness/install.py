@@ -259,6 +259,20 @@ def harness_current(home: Path) -> bool:
         return False
 
 
+def broke_after_install(home: Path) -> bool:
+    """A finished install whose interpreter is gone: the marker is there, the venv's Python is not.
+
+    The venv links to the interpreter that built it. A packaged runtime that keeps
+    each release in its own directory (an update installs the new one, then prunes
+    an old one) can remove that interpreter while the gateway runs, after the
+    startup check already found the install whole. The gateway's repair reinstalls
+    exactly this, and the prompt's browse gate keeps the Browser section for it, so
+    both read this one predicate. Never raises; blocking (stats).
+    """
+    state = install_state(home)
+    return state.version is not None and state.python is None
+
+
 async def install(
     home: Path,
     progress: ProgressCallback | None = None,

@@ -24,6 +24,7 @@ from handlers_messaging_coverage_helpers import _payload, _Req, _run, _state
 
 import kiro_crew.dashboard.handlers.messaging as messaging
 from kiro_crew.cron import CronService, CronStoreBusy
+from kiro_crew.cron_service.store import _CRONS_FILE
 from kiro_crew.dashboard.cron_note_ack import (
     CRON_ACK_ITEM_KEY,
     mark_cron_item_recorded,
@@ -208,7 +209,8 @@ def test_malformed_stored_ids_load_as_none_and_the_store_still_saves(tmp_path, s
     svc = CronService(base_dir=tmp_path)
     job = svc.add_job(name="digest", message="m", every_secs=3600)
     svc.ack_job(job.id, "seen", "a1")
-    path = tmp_path / "crons.json"
+    path = tmp_path / _CRONS_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["jobs"][0]["acked_item_ids"] = stored
     path.write_text(json.dumps(doc), encoding="utf-8")

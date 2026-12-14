@@ -6,7 +6,8 @@ Run as ``python computer_use_fake_driver.py mcp [--log PATH] [--env-out PATH]
 
 * ``initialize`` / ``tools/list`` answer like the real server;
 * every ``tools/call`` is appended to ``--log`` (one JSON object per line) BEFORE
-  it is acted on, so a test can count deliveries;
+  it is acted on, so a test can count deliveries; each line and each reply name
+  the process by ``pid`` and by ``process``, an id no later process reuses;
 * ``--crash-on`` exits without replying when that tool is called;
   ``--crash-once-on`` does so only the first time (a marker file remembers);
 * ``--stall-on`` never replies to that tool;
@@ -22,6 +23,7 @@ import json
 import os
 import sys
 import time
+import uuid
 
 TOOLS = [
     "list_apps",
@@ -40,6 +42,9 @@ TOOLS = [
     "launch_app",
     "run_script",
 ]
+
+#: An id unique to this process. Unlike the pid, no later process carries it.
+PROCESS = uuid.uuid4().hex
 
 
 def _opt(argv: list[str], name: str) -> str:
@@ -88,7 +93,12 @@ def main() -> int:
                 with open(log, "a", encoding="utf-8") as fh:
                     fh.write(
                         json.dumps(
-                            {"pid": os.getpid(), "name": name, "arguments": params.get("arguments")}
+                            {
+                                "pid": os.getpid(),
+                                "process": PROCESS,
+                                "name": name,
+                                "arguments": params.get("arguments"),
+                            }
                         )
                         + "\n"
                     )
@@ -107,7 +117,12 @@ def main() -> int:
                 time.sleep(3600)
             reply = {
                 "content": [{"type": "text", "text": f"ok {name}"}],
-                "structuredContent": {"effect": "confirmed", "tool": name, "pid": os.getpid()},
+                "structuredContent": {
+                    "effect": "confirmed",
+                    "tool": name,
+                    "pid": os.getpid(),
+                    "process": PROCESS,
+                },
             }
         elif rid is None:
             continue

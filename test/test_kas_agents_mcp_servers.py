@@ -1138,7 +1138,9 @@ class TestRuntimeSuppliesTheStubbedSet:
         # The projection is handed the spec the harness read under the gate, so the read
         # is the harness's own and is stubbed here rather than inside the builder.
         monkeypatch.setattr(
-            kas_agents_mod, "load_agent_spec", lambda _dir, agent: {"name": agent, "prompt": "p"}
+            kas_agents_mod,
+            "load_agent_spec",
+            lambda _dir, agent, **_kw: {"name": agent, "prompt": "p"},
         )
 
         def _capture(
@@ -1158,6 +1160,8 @@ class TestRuntimeSuppliesTheStubbedSet:
             governance_app=None,
             scope_muted=None,
             prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append(stub_server_names)
             return [{"id": agent}]
@@ -1189,6 +1193,8 @@ class TestRuntimeSuppliesTheStubbedSet:
             governance_app=None,
             scope_muted=None,
             prereg_out=None,
+            hook_checkout=None,
+            dropped_out=None,
         ):
             seen.append((session_key, member_dispatch))
             return [{"id": agent}]
@@ -1414,9 +1420,10 @@ class TestHoistManagedServers:
         # waits for Crew's own: a user server sorted ahead of them must not delay it.
         pooled = self._stubs("alpha", "beta", "gamma", "kirocrew-core", "kirocrew-cron", "zz")
         _, array = hoist_servers_for_session([self._projected()], "kirocrew", pooled)
+        # kirocrew-core, the longest list, starts last of Crew's own (_STARTED_LAST).
         assert [e["name"] for e in array] == [
-            "kirocrew-core",
             "kirocrew-cron",
+            "kirocrew-core",
             "alpha",
             "beta",
             "gamma",
@@ -1719,12 +1726,12 @@ class TestHoistManagedServers:
 
     def test_hoisted_elements_are_ordered_by_name(self):
         spec = _spec(
-            mcpServers={"kirocrew-work": {"command": "w"}, "kirocrew-core": {"command": "c"}},
-            tools=["@kirocrew-core", "@kirocrew-work"],
+            mcpServers={"kirocrew-work": {"command": "w"}, "kirocrew-cron": {"command": "c"}},
+            tools=["@kirocrew-cron", "@kirocrew-work"],
         )
         projected = to_client_custom_agent("kirocrew", spec, "p")
         _, array = hoist_servers_for_session([projected], "kirocrew", [])
-        assert [e["name"] for e in array] == ["kirocrew-core", "kirocrew-work"]
+        assert [e["name"] for e in array] == ["kirocrew-cron", "kirocrew-work"]
 
     def test_every_managed_element_is_pinned_to_legacy_negotiation(self):
         # Hoisted and caller-supplied managed elements alike, on both start paths
@@ -1775,16 +1782,17 @@ class TestHoistManagedServers:
             return {"name": name, "command": "/usr/bin/python3", "args": args, "env": [], **keys}
 
         slow = stub("slow", timeout=200_000)  # flake-ok: server spec data, not a wait
-        _, array = hoist_servers_for_session(
-            [stamped], "kirocrew", [slow, stub("aliased", timeoutMs=90_000), stub("plain")]
-        )
+        secs = stub("secs", timeout=60)  # flake-ok: server spec data, not a wait
+        pooled = [slow, stub("aliased", timeoutMs=90_000), stub("plain"), secs]
+        _, array = hoist_servers_for_session([stamped], "kirocrew", pooled)
         timeouts = {e["name"]: e.get("_meta", {}).get("kiro", {}).get("timeout") for e in array}
         assert timeouts == {
             "kirocrew-core": 120_000,
             "slow": 200_000,
             "aliased": 90_000,
             "plain": 150_000,
-        }, "its own timeout, else the default the agent block gets"
+            "secs": 150_000,
+        }, "its own timeout (when it is at least a second), else the agent block's default"
         assert "_meta" not in slow, "the caller's entry is copied, never mutated"
 
     def test_the_non_kas_path_returns_its_array_unpinned(self):

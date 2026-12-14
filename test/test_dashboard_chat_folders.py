@@ -501,7 +501,7 @@ class TestFolderCRUD:
         slot.folder_id = "f1"
         slot.append("user", "old msg")
         slot.drain()
-        _save_slot_to_history(state, slot, closed=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=True)
         # Closed BEFORE the resume begins, whatever the clock's resolution.
         await asyncio.to_thread(close_before_resume, state.conversation_log, "dashboard:revive1")
         state._slots.pop("revive1", None)
@@ -532,7 +532,7 @@ class TestFolderCRUD:
         slot.folder_id = "f1"
         slot.append("user", "old msg")
         slot.drain()
-        _save_slot_to_history(state, slot, closed=True)
+        await asyncio.to_thread(_save_slot_to_history, state, slot, closed=True)
         await asyncio.to_thread(close_before_resume, state.conversation_log, "dashboard:revive2")
         state._slots.pop("revive2", None)
 

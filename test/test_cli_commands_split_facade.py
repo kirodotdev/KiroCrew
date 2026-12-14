@@ -167,9 +167,7 @@ def patched_names(source: str) -> set[str]:
     return facade_mirror_scan.patched_names(source, {FACADE: FACADE}).get(FACADE, set())
 
 
-# --------------------------------------------------------------------------- #
 # The patch scan
-# --------------------------------------------------------------------------- #
 
 
 #: Each spelling the patch scan must read, and each it must skip, keyed by case id.
@@ -239,9 +237,7 @@ def _corpus_patched_names() -> frozenset[str]:
     return frozenset(found)
 
 
-# --------------------------------------------------------------------------- #
 # Reach: a patch through the facade lands on every module holding the name
-# --------------------------------------------------------------------------- #
 
 
 def _reach_gaps(names: set[str], index: _facade_mirror.MirrorIndex) -> list[str]:
@@ -283,9 +279,7 @@ def test_the_mirror_indexes_exactly_the_owners_with_no_exclusion_and_no_forward(
     assert index.divergent() == ()
 
 
-# --------------------------------------------------------------------------- #
 # Layering: owners import the facade never, and other owners only from below
-# --------------------------------------------------------------------------- #
 
 
 def _owner_imports(tree: ast.Module) -> set[str]:
@@ -328,9 +322,7 @@ def test_the_layering_check_can_fail() -> None:
     assert layering_violations(trees) == {OWNERS[0]: sorted({FACADE, OWNERS[1]})}
 
 
-# --------------------------------------------------------------------------- #
 # The frozen import inventory: what F401 would otherwise check
-# --------------------------------------------------------------------------- #
 
 
 def runtime_imports(source: str) -> set[str]:
@@ -429,9 +421,7 @@ def test_a_star_import_binds_what_the_unsplit_module_bound() -> None:
     assert set(cli_commands.__all__) == public_imports | defined
 
 
-# --------------------------------------------------------------------------- #
 # Static visibility
-# --------------------------------------------------------------------------- #
 
 
 def _statically_bound(tree: ast.Module) -> set[str]:
@@ -459,9 +449,7 @@ def test_every_served_name_is_defined_by_the_owner_serving_it() -> None:
     assert {name: owner for name, owner in exports.items() if name not in defined[owner]} == {}
 
 
-# --------------------------------------------------------------------------- #
 # Names the moved code reports itself under
-# --------------------------------------------------------------------------- #
 
 
 def logger_names(tree: ast.Module) -> list[str]:

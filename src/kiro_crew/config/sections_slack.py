@@ -26,6 +26,12 @@ CODE_CHANNEL_DEFAULT_MAX = 256
 CODE_CHANNEL_APPROVAL_ASK = "ask"
 CODE_CHANNEL_APPROVAL_MODES = (CODE_CHANNEL_APPROVAL_ASK, "trust_reads", "trust")
 
+#: How Slack reaches the Crew. ``socket`` is the Crew's own app over Socket Mode;
+#: ``relay`` is the Kiro relay's shared app, over the host connection. No setting
+#: selects ``relay`` yet: it needs the relay-mode answers as well.
+SLACK_TRANSPORT_SOCKET = "socket"
+SLACK_TRANSPORT_RELAY = "relay"
+
 
 @dataclass
 class CodeChannelDefaultsConfig:
@@ -552,7 +558,7 @@ class SlackConfig:
         default_factory=SlackSharedAccessConfig,
         metadata=_meta(
             "Shared Access",
-            "Let other Slack users drive this Crew as you. Off by default.",
+            "Let other Slack users drive this Crew as you, under your approval mode and any active !yolo. Off by default.",
             tags=["slack"],
         ),
     )
@@ -610,6 +616,14 @@ class ChannelConfig:
             "<name> or empty this key.",
         ),
     )
+    show_thinking: bool | None = field(
+        default=None,
+        metadata=_meta(
+            "Show Thinking",
+            "Post the model's thinking as a thread reply in this channel. true or false "
+            "wins over slack.show_thinking here; unset follows it.",
+        ),
+    )
 
     @classmethod
     def from_dict(cls, data: dict) -> ChannelConfig:
@@ -629,6 +643,8 @@ class ChannelConfig:
             # A mark that names another agent is stale (the agent was changed by
             # another writer since): the agent is the owner's, so the mark is dropped.
             shared_agent=shared_agent if shared_agent and shared_agent == agent else "",
+            # Not a boolean reads as unset, so the channel follows slack.show_thinking.
+            show_thinking=show if isinstance(show := section.get("show_thinking"), bool) else None,
         )
 
 

@@ -12,13 +12,19 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from knowledge_helpers import counting_state_rows
 
 from kiro_crew.dashboard.handlers.knowledge import (
+    _HELD_BY_SOURCE,
+    _SOURCE_ORDER,
+    _attach_file_paths,
+    _items_page,
     _load_items_by_id,
     _matches_source,
     list_items,
     source_counts,
 )
+from kiro_crew.knowledge import retrieval as retrieval_mod
 from kiro_crew.knowledge.store import KnowledgeStore
 
 
@@ -508,3 +514,116 @@ def test_load_items_by_id_chunks_below_the_sqlite_variable_limit(seeded):
 def test_load_items_by_id_handles_empty_input(seeded):
     store, _alpha, _beta = seeded
     assert _load_items_by_id(store, []) == {}
+
+
+# ---------- Row labels read only the state rows naming the page ----------
+
+_FOLDER_ROW = (
+    "INSERT INTO folder_file_state (source_id, file_path, item_ids, last_seen) "
+    "VALUES (?, ?, ?, 'now')"
+)
+_ARTIFACT_ROW = (
+    "INSERT INTO artifact_item_state (source_id, slug, item_ids, updated_at, name) "
+    "VALUES (?, ?, ?, 'now', ?)"
+)
+
+
+def _source_page(store, source_id: str, limit: int) -> tuple[int, list[dict]]:
+    """One page of a source as ``GET /api/knowledge/items?source_id=`` reads it,
+    with the number of state rows read to label it."""
+    with counting_state_rows(store) as counting:
+        _total, items = _items_page(
+            store,
+            "1=1 AND " + _HELD_BY_SOURCE,
+            [source_id, source_id],
+            limit,
+            0,
+            _SOURCE_ORDER,
+            source_id,
+        )
+    return counting.state_rows, items
+
+
+@pytest.mark.parametrize("source_type", ["local_folder", "artifact"])
+def test_a_page_reads_the_state_rows_naming_its_items_not_the_whole_source(
+    store, monkeypatch, source_type
+):
+    monkeypatch.setattr(retrieval_mod, "_has_json1", lambda db: True)
+    sid = store.add_source("src", source_type, f"{source_type}://root")
+    documents = 300
+    for i in range(documents):
+        item = store.add_item(f"doc {i}", f"text {i}", "doc", source_id=sid)
+        if source_type == "artifact":
+            store.db.execute(_ARTIFACT_ROW, (sid, f"slug-{i:03d}", json.dumps([item]), f"A{i}"))
+        else:
+            store.db.execute(_FOLDER_ROW, (sid, f"/x/f{i:03d}.md", json.dumps([item])))
+    store.db.commit()
+
+    limit = 20
+    state_rows, items = _source_page(store, sid, limit=limit)
+
+    assert len(items) == limit
+    assert all(item.get("_file_path") for item in items)
+    assert state_rows <= len(items), (
+        f"{state_rows} state rows read to label a page of {len(items)} items "
+        f"from a {documents}-document source"
+    )
+
+
+def _labels(store) -> list[list[str | None]]:
+    """Every row label of each source's page and of one unscoped labelling, on a
+    library holding the rows labels must survive: an item two files name, a
+    malformed ``item_ids`` row, and artifact rows with no name."""
+    folder = store.add_source("docs", "local_folder", "/x/docs")
+    other = store.add_source("more", "local_folder", "/x/more")
+    art = store.add_source("artifacts", "artifact", "artifact://all")
+    shared = store.add_item("shared", "alpha shared", "doc", source_id=folder)
+    for i in range(30):
+        ids = [
+            store.add_item(f"f{i} p{j}", f"alpha {i}", "doc", source_id=folder, chunk_index=j)
+            for j in range(2)
+        ]
+        if i == 3:
+            ids.append(shared)
+        store.db.execute(_FOLDER_ROW, (folder, f"/x/f{i:02d}.md", json.dumps(ids)))
+    store.db.execute(_FOLDER_ROW, (folder, "/x/bad.md", "not json"))
+    store.db.execute(_FOLDER_ROW, (folder, "/x/zz-dup.md", json.dumps([shared])))
+    for i in range(10):
+        item = store.add_item(f"m{i}", f"alpha more {i}", "doc", source_id=other)
+        store.db.execute(_FOLDER_ROW, (other, f"/y/m{i}.md", json.dumps([item])))
+    for i in range(10):
+        item = store.add_item(f"a{i}", f"alpha art {i}", "doc", source_id=art)
+        name = None if i % 2 else f"Art {i}"
+        store.db.execute(_ARTIFACT_ROW, (art, f"slug-{i}", json.dumps([item]), name))
+    store.db.commit()
+    pages = []
+    for scope in (folder, other, art):
+        _rows, items = _source_page(store, scope, limit=100)
+        pages.append([i.get("_file_path") for i in items])
+    mixed = [
+        store._serialize_item(r)
+        for r in store.db.execute("SELECT * FROM items ORDER BY rowid").fetchall()
+    ]
+    _attach_file_paths(store, mixed)
+    pages.append([i.get("_file_path") for i in mixed])
+    return pages
+
+
+def test_json1_and_fallback_paths_label_every_row_the_same(tmp_path, monkeypatch):
+    labelled = {}
+    for json1 in (True, False):
+        monkeypatch.setattr(retrieval_mod, "_has_json1", lambda db, on=json1: on)
+        s = KnowledgeStore(str(tmp_path / f"labels-{json1}.db"))
+        try:
+            labelled[json1] = _labels(s)
+        finally:
+            s.close()
+
+    assert labelled[True] == labelled[False]
+    folder_page, other_page, art_page, mixed = labelled[True]
+    assert all(folder_page) and all(other_page) and all(mixed)
+    assert len(mixed) == len(folder_page) + len(other_page) + len(art_page)
+    assert set(art_page) == {f"Art {i}" if i % 2 == 0 else f"slug-{i}" for i in range(10)}
+    # The last row in file order naming the shared item (added first) labels it.
+    assert "/x/zz-dup.md" in folder_page
+    assert mixed[0] == "/x/zz-dup.md"

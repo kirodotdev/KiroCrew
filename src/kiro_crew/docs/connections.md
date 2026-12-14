@@ -43,8 +43,9 @@ has no card, you can still add its MCP endpoint by hand as an ordinary remote se
 — you give up the curated scopes, the revoke link and the **Sign in** control, and
 you keep the tools. A vendor that admits clients by allowlist or waitlist (the last
 row above) is the exception on the Kiro Agent harness: until it admits Kiro, a row at
-its url reads **Sign-in unavailable**, unless its `oauth` block names a public client
-of your own.
+its url reads **Sign-in unavailable**, unless its `oauth` block names a `clientId`
+of your own. A confidential client's secret goes on that server's row on the
+**MCP Servers** page.
 
 ## Adding your own MCP server
 
@@ -95,7 +96,7 @@ provider's own card. Minting is deliberately fenced to catalogue providers, so a
 hand-added row — even one pointing at a vendor that *is* in the catalogue — is sent
 to chat instead. That is accurate routing, not a missing button. On the Kiro Agent
 harness, a row at the url of a vendor that admits clients by allowlist or waitlist
-reads **Sign-in unavailable** instead, unless its `oauth` block names a public client
+reads **Sign-in unavailable** instead, unless its `oauth` block names a `clientId`
 of your own (see [The vendor catalogue](#the-vendor-catalogue)).
 
 Two other ways to authorize a remote server:
@@ -315,8 +316,20 @@ containers and CI. Only the gateway reads that environment secret: agent process
 and scheduled jobs start without it. The registered redirect URI is fixed and cannot be renumbered —
 every operator who followed the runbook registered that exact string.
 
+The GitHub card asks for `repo`, `read:org` and `read:user`. GitHub's MCP server
+answers HTTP 403 to most repository tools, `list_issues` included, without `repo`,
+and `repo` also grants read and write on private repositories. A GitHub connection
+made before the card asked for `repo` keeps its old grant: press **Disconnect**,
+then **Connect**, so GitHub asks for the new access. **Reconnect** alone can ask
+for the old access again, because it keeps the scopes stored with the entry.
+
 Do not hand-write a client secret into a server entry instead. A secret there sits in
-plaintext in a file the agent can read. See [Secrets vault](secrets-vault.md) for what
+plaintext in a file the agent can read. For a remote server you added yourself whose
+`oauth` block names a `clientId`, enter the secret on its row on the **MCP Servers**
+page (the **Client secret** line): Kiro Crew keeps it in its encrypted MCP sign-in
+vault, never in `mcp.json`, and hands it to new Kiro Agent chats and Bot sessions.
+The line works only while MCP sign-in saving is on (`agent.kas_persist_mcp_sign_in`);
+a `clientSecret` still written in the entry wins over a saved one. See [Secrets vault](secrets-vault.md) for what
 the vault refuses the agent, and [Blocked commands](blocked-commands.md) for what
 happens when the agent tries to read one anyway.
 
@@ -494,6 +507,13 @@ mounted, and nothing writes `disabled` on your behalf — that key is your choic
 a counter that flipped it would be indistinguishable from you having switched the
 server off by hand.
 
+A row with a failure on record also shows when the server last failed and the error
+that check saved (left out when the row already shows the same error). When the error
+has a shape Kiro Crew knows, a one-line fix hint follows: install the command or fix
+its `PATH`, check the key or token the server was refused with (HTTP 401 or 403), add
+the environment variable it names, or check that it starts on this computer after a
+timeout. One successful check clears the record, and these lines go with it.
+
 To clear one: fix the underlying problem. If the fix changes how the server starts
 (its command, arguments, environment or URL, as an update to a new version path
 does), nothing else is needed: the next check tries the new setup, and one success
@@ -561,7 +581,7 @@ changes, Details names the folders added and removed. A row's state is one of:
 | State | Meaning |
 |---|---|
 | **shared** | All new chats use one copy |
-| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. The server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text |
+| **direct** | Each chat launches its own MCP server. A row with Share on also reads **direct** while the switch at the top is off, when its env names a vault secret, or when it needs a setting each chat keeps. On kiro-cli the server's [MCP Apps](mcp-apps.md) need Share on, whatever the switch at the top says; with Share off they show as plain text. On KAS the engine renders them with Share off too |
 | **Can't share** | It has no stdio pipe, it hands out credentials, or its command cannot be approved here, such as when too many agents start it with different settings (the row names the limit and the way back) |
 | **Paused · command changed** | Its command or settings changed since you approved it, so it runs inside each chat until you press **Approve update** |
 | **Paused · not approved yet** | It was added in a config file and never approved here; **Share across chats** shares it |

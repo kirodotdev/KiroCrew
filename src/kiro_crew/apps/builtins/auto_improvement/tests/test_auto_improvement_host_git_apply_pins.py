@@ -10,6 +10,7 @@ them, then drives the real call site and asserts the marker never ran.
 from __future__ import annotations
 
 import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -78,7 +79,7 @@ def _poisoned_clone(tmp_path: Path) -> tuple[Path, Path, str]:
     _g(clone, "checkout", "--", "a.txt")
     assert patch, "fixture produced no patch"
     for key in ("core.fsmonitor", "filter.pwn.clean", "filter.pwn.smudge"):
-        _g(clone, "config", key, str(prog))
+        _g(clone, "config", key, shlex.quote(str(prog)))
     # The fixture is live: an unpinned apply runs the planted program.
     _g(clone, "apply", "--check", stdin=patch.encode())
     assert marker.exists(), "fixture is inert: bare `git apply` ran no marker"
@@ -148,7 +149,7 @@ def test_three_way_apply_runs_no_repo_merge_driver(tmp_path):
     clone, marker, patch = _poisoned_clone(tmp_path)
     merge_marker, driver = _marker(tmp_path)
     (clone / ".gitattributes").write_text("* filter=pwn merge=pwn\n")
-    _g(clone, "config", "merge.pwn.driver", f"{driver} %O %A %B")
+    _g(clone, "config", "merge.pwn.driver", f"{shlex.quote(str(driver))} %O %A %B")
     # Drift the target so the plain apply cannot place the hunk and --3way merges.
     (clone / "a.txt").write_text("drifted\n")
     _g(clone, "-c", "core.fsmonitor=false", "-c", "filter.pwn.clean=cat", "commit", "-qam", "d")
@@ -183,7 +184,7 @@ def test_nested_repo_driver_is_refused(tmp_path):
     _g(nested, "add", "-A")
     _g(nested, "commit", "-qm", "n")
     _g(clone, "-c", "core.fsmonitor=false", "-c", "filter.pwn.clean=cat", "add", "n")
-    _g(nested, "config", "filter.evil.clean", str(prog))
+    _g(nested, "config", "filter.evil.clean", shlex.quote(str(prog)))
 
     with pytest.raises(git_safety.GitSafetyError, match="filter.evil.clean"):
         git_safety.git_argv(clone, "add", "-A")
@@ -205,7 +206,7 @@ def test_nested_repo_driver_is_refused_without_a_trusted_git(tmp_path, monkeypat
     _g(nested, "add", "-A")
     _g(nested, "commit", "-qm", "n")
     _g(clone, "-c", "core.fsmonitor=false", "-c", "filter.pwn.clean=cat", "add", "n")
-    _g(nested, "config", "filter.evil.clean", str(prog))
+    _g(nested, "config", "filter.evil.clean", shlex.quote(str(prog)))
     monkeypatch.setattr(platform_compat, "trusted_git_bin", lambda: None)
 
     with pytest.raises(git_safety.GitSafetyError, match="filter.evil.clean"):
@@ -306,7 +307,7 @@ def test_nested_driver_behind_a_global_conditioned_include_is_refused(tmp_path, 
     _g(nested, "commit", "-qm", "n")
     _g(clone, "-c", "core.fsmonitor=false", "-c", "filter.pwn.clean=cat", "add", "n")
     inc = tmp_path / "inc.gitconfig"
-    inc.write_text(f'[filter "evil"]\n\tclean = {prog}\n')
+    inc.write_text(f'[filter "evil"]\n\tclean = {shlex.quote(str(prog))}\n')
     _g(
         nested,
         "config",
@@ -337,7 +338,7 @@ def test_nested_repo_bound_to_a_global_filter_is_refused(tmp_path, monkeypatch):
     _g(nested, "commit", "-qm", "n")
     _g(clone, "-c", "core.fsmonitor=false", "-c", "filter.pwn.clean=cat", "add", "n")
     user = tmp_path / "gitconfig"
-    user.write_text(f'[filter "glob"]\n\tclean = {prog}\n')
+    user.write_text(f'[filter "glob"]\n\tclean = {shlex.quote(str(prog))}\n')
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
 
     with pytest.raises(git_safety.GitSafetyError, match="filter.glob.clean"):
@@ -384,7 +385,7 @@ def test_a_global_driver_named_like_a_sentinel_still_counts(tmp_path, monkeypatc
     _g(nested, "commit", "-qm", "n")
     _g(clone, "-c", "core.fsmonitor=false", "-c", "filter.pwn.clean=cat", "add", "n")
     user = tmp_path / "gitconfig"
-    user.write_text(f'[filter "{name}"]\n\tclean = {prog}\n')
+    user.write_text(f'[filter "{name}"]\n\tclean = {shlex.quote(str(prog))}\n')
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(user))
 
     with pytest.raises(git_safety.GitSafetyError, match=f"filter.{name}.clean"):

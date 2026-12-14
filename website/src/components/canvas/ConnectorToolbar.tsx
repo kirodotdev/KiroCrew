@@ -3,7 +3,7 @@
  * type, dashed, arrowheads, delete.
  */
 
-import { CornerDownRight, Ellipsis, Minus, MoveHorizontal, MoveRight, Spline, Trash2 } from 'lucide-react'
+import { CornerDownRight, Ellipsis, Minus, MoveHorizontal, MoveRight, Spline, Trash2, Type } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -14,6 +14,7 @@ import SwatchPicker from './SwatchPicker'
 interface Props {
   conn: Connector
   onChange: (patch: Partial<Connector>) => void
+  onLabel: () => void
   onDelete: () => void
 }
 
@@ -28,7 +29,7 @@ function Toggle({ on, label, onClick, children }: { on: boolean; label: string; 
   )
 }
 
-export default function ConnectorToolbar({ conn, onChange, onDelete }: Props) {
+export default function ConnectorToolbar({ conn, onChange, onLabel, onDelete }: Props) {
   const { t } = useTranslation()
   const line = conn.line ?? 'elbow'
   const arrows = conn.arrows ?? 'end'
@@ -52,6 +53,10 @@ export default function ConnectorToolbar({ conn, onChange, onDelete }: Props) {
       <Toggle on={!!conn.dashed} label={t('components.canvas.line_dashed')} onClick={() => onChange({ dashed: !conn.dashed || undefined })}><Ellipsis size={15} /></Toggle>
       {sep}
       {arrowModes.map(a => <Toggle key={a.arrows} on={arrows === a.arrows} label={a.label} onClick={() => onChange({ arrows: a.arrows })}>{a.icon}</Toggle>)}
+      {sep}
+      <button type="button" aria-label={t('components.canvas.line_label')} title={t('components.canvas.line_label')} onClick={onLabel} className="flex h-7 w-7 items-center justify-center rounded-lg text-text hover:bg-bg-hover">
+        <Type size={15} />
+      </button>
       {sep}
       <button type="button" aria-label={t('components.canvas.delete_connector')} title={t('components.canvas.delete')} onClick={onDelete} className="rounded-lg p-1.5 text-muted hover:bg-bg-hover hover:text-text">
         <Trash2 size={14} />

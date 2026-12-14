@@ -395,7 +395,7 @@ def release_dir(release: str) -> Path:
     from a validated manifest or from the running version, so an unsafe value is
     a bug in this module and must not silently resolve to a path.
     """
-    if not _RELEASE_RE.match(release):
+    if not _RELEASE_RE.fullmatch(release):
         raise ValueError(f"unsafe release folder name: {release!r}")
     return cache_root() / release
 
@@ -745,7 +745,7 @@ def is_safe_media_name(name: object) -> bool:
     route asks the union of those through :func:`served_content_type`, so a URL
     can only name a file the parser could have admitted.
     """
-    return isinstance(name, str) and bool(_SAFE_BASENAME_RE.match(name)) and ".." not in name
+    return isinstance(name, str) and bool(_SAFE_BASENAME_RE.fullmatch(name)) and ".." not in name
 
 
 #: What the serving route answers for each suffix the parser admits. A fixed
@@ -866,7 +866,7 @@ def _parse_entry(
         return None
     video_id = raw.get("id")
     reason = ""
-    if not isinstance(video_id, str) or not _SAFE_BASENAME_RE.match(video_id):
+    if not isinstance(video_id, str) or not _SAFE_BASENAME_RE.fullmatch(video_id):
         logger.warning("hosted feature video dropped: unsafe id %r", video_id)
         return None
     clip = _safe_media_name(raw.get("file"), (_CLIP_SUFFIX,))
@@ -879,9 +879,9 @@ def _parse_entry(
         reason = f"unsafe file {raw.get('file')!r}"
     elif not poster:
         reason = f"unsafe poster {raw.get('poster')!r}"
-    elif not isinstance(sha, str) or not _SHA256_RE.match(sha):
+    elif not isinstance(sha, str) or not _SHA256_RE.fullmatch(sha):
         reason = "sha256 is not a 64-character lowercase hex digest"
-    elif not isinstance(poster_sha, str) or not _SHA256_RE.match(poster_sha):
+    elif not isinstance(poster_sha, str) or not _SHA256_RE.fullmatch(poster_sha):
         reason = "poster_sha256 is not a 64-character lowercase hex digest"
     elif isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= _MAX_ENTRY_BYTES:
         reason = f"bytes {size!r} outside 1..{_MAX_ENTRY_BYTES}"
@@ -950,7 +950,7 @@ def parse_manifest(raw: object) -> "VideoManifest | None":
         logger.warning("feature-video manifest rejected: schema %r", raw.get("schema"))
         return None
     release = raw.get("release")
-    if not isinstance(release, str) or not _RELEASE_RE.match(release):
+    if not isinstance(release, str) or not _RELEASE_RE.fullmatch(release):
         logger.warning("feature-video manifest rejected: release %r", raw.get("release"))
         return None
     cdn_base = raw.get("cdn_base")

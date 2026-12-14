@@ -73,12 +73,6 @@ _DOES_NOT_FLUSH: dict[tuple[str, str], str] = {
     ("dashboard/server_runtime/workflow_startup.py", "_initialize_workflow_service"): (
         f"a finished workflow's result: {_AUTOMATIC}"
     ),
-    ("apps/builtins/issue_radar/backend/crew_runtime_session.py", "dispatch_crew_turn"): (
-        f"an Issue Radar crew turn: {_AUTOMATIC}"
-    ),
-    ("apps/builtins/issue_radar/backend/crew_runtime_session.py", "_capped_run_chat"): (
-        "the body of the crew turn dispatch_crew_turn starts, which writes no row"
-    ),
     ("dashboard/handlers/taskrunner.py", "api_taskrunner_to_chat"): (
         "starts a turn only on the fresh slot it just created, which holds no note"
     ),

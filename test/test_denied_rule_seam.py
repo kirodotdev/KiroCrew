@@ -18,6 +18,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
+from denied_builtins_on import ALL_ON
 
 from kiro_crew import security
 from kiro_crew.config.loader import KiroCrewConfig
@@ -61,6 +62,13 @@ def _with_context(monkeypatch, **overrides):
 
 
 def _config(**denied_commands) -> HooksConfig:
+    """Keystone state of an owner who turned on every built-in and edition rule.
+
+    Every such rule ships off; ``enabled_ids=[]`` asks for the shipped default.
+    """
+    denied_commands.setdefault(
+        "enabled_ids", [*ALL_ON, *(r.id for r in security.edition_denied_rules())]
+    )
     return HooksConfig.from_dict({"denied_commands": denied_commands})
 
 
@@ -109,7 +117,7 @@ def test_duplicate_edition_id_keeps_the_first(monkeypatch) -> None:
 
 
 def test_a_pattern_the_matcher_would_disable_is_not_published(monkeypatch) -> None:
-    """A pattern ``_DeniedMatcher`` refuses to run must not be published as a rule.
+    """A pattern ``_DenyMatcher`` refuses to run must not be published as a rule.
 
     The matcher DISABLES a malformed or ReDoS-prone regex and only logs, so a
     published row would read enabled in Settings → Security and toggle cleanly
@@ -197,12 +205,19 @@ def test_a_composition_error_still_fails_closed(monkeypatch) -> None:
         security.edition_denied_rules()
 
 
-# ── enforcement: ON by default, and genuinely disableable ─────────────────────
+# ── enforcement: OFF by default, turned on by id, and genuinely disableable ───
 
 
-def test_contributed_rule_is_enforced_by_default(monkeypatch) -> None:
+def test_contributed_rule_ships_off(monkeypatch) -> None:
     _with_context(monkeypatch, denied_rules=_Source([_rule()]))
-    assert _EDITION_PATTERN in resolve_effective_denied_regexes(_config())
+    assert _EDITION_PATTERN not in resolve_effective_denied_regexes(_config(enabled_ids=[]))
+
+
+def test_contributed_rule_is_enforced_once_turned_on(monkeypatch) -> None:
+    _with_context(monkeypatch, denied_rules=_Source([_rule()]))
+    effective = resolve_effective_denied_regexes(_config(enabled_ids=[_EDITION_ID]))
+    assert _EDITION_PATTERN in effective
+    assert security.BUILTIN_DENIED_RULES[0].pattern not in effective
 
 
 def test_contributed_rule_honours_disabled_ids(monkeypatch) -> None:
@@ -256,7 +271,8 @@ def test_snapshot_lists_the_edition_rule_as_toggleable(monkeypatch, home) -> Non
     assert len(rows) == 1
     row = rows[0]
     assert row["source"] == "edition"
-    assert row["enabled"] is True
+    # It ships off, like a built-in, until the owner turns it on.
+    assert row["enabled"] is False
     # Never locked: a governance pin resolves a pattern to a rule id against the
     # static catalog only, so it cannot name a rule from this seam.
     assert row["pinned"] is False

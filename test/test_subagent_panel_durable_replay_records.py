@@ -278,6 +278,39 @@ class TestEndingClassification:
         assert classify_persisted_ending(agent_root / "path111") == ("failed", "boom", False)
         assert classify_persisted_ending(agent_root / "absent") == ("", "", False)
 
+    def test_one_poll_reads_each_tombstone_once_and_classifies_it_unchanged(
+        self, agent_root, monkeypatch
+    ):
+        """The record's own tombstone reading is the one the classifier uses."""
+        from kiro_crew import subagent_persistence
+
+        endings = {
+            "end111": {"tombstone_cause": "reaped", "outcome": "completed"},
+            "end222": {"tombstone_cause": "user_stop", "outcome": "stopped"},
+            "end333": {"tombstone_cause": "delivered"},
+            "end444": {"tombstone_cause": "gateway_restart"},
+            "end555": {"tombstone_cause": CORRUPT},
+            "end666": {"tombstone_cause": None},
+        }
+        for agent_id, ending in endings.items():
+            write_record(agent_root, agent_id, **ending)
+        reads: list[str] = []
+        real = subagent_persistence._read_tombstone_at
+        monkeypatch.setattr(
+            subagent_persistence,
+            "_read_tombstone_at",
+            lambda path: (reads.append(path.parent.name), real(path))[1],
+        )
+        records = panel(keep=10, max_age_secs=DAY)
+        assert sorted(reads) == sorted(endings)
+        assert {r["id"]: (r["outcome"], r["error"], r["stopped"]) for r in records} == {
+            "end111": ("completed", "", False),
+            "end222": ("stopped", "", True),
+            "end333": ("completed", "", False),
+            "end444": ("failed", "Orphaned: gateway_restart", False),
+            "end555": ("failed", "Orphaned (unknown cause)", False),
+        }
+
     def test_elapsed_spans_start_to_death(self, agent_root):
         moment = time.time()
         write_record(agent_root, "span111", started=moment - 300, died=moment - 60)
@@ -827,8 +860,12 @@ class TestTheCarryForwardReadIsNeverOnTheLoop:
                 for node in ast.walk(fn):
                     if not isinstance(node, ast.Call):
                         continue
-                    if getattr(node.func, "attr", "") == "to_thread" and node.args:
-                        first = node.args[0]
+                    # ``_write_record_in_order(runs, writer, ...)`` offloads its
+                    # writer too, behind the runs' earlier record writes.
+                    offload = getattr(node.func, "attr", "")
+                    at = {"to_thread": 0, "_write_record_in_order": 1}.get(offload)
+                    if at is not None and len(node.args) > at:
+                        first = node.args[at]
                         nm = getattr(first, "id", None) or getattr(first, "attr", None)
                         if nm:
                             off.add(nm)
@@ -896,22 +933,27 @@ class TestTheCarryForwardReadIsNeverOnTheLoop:
                 for node in ast.walk(fn):
                     if not isinstance(node, ast.Call):
                         continue
-                    if getattr(node.func, "attr", "") != "to_thread" or not node.args:
+                    offload = getattr(node.func, "attr", "")
+                    at = {"to_thread": 0, "_write_record_in_order": 1}.get(offload)
+                    if at is None or len(node.args) <= at:
                         continue
-                    first = node.args[0]
+                    first = node.args[at]
                     nm = getattr(first, "id", None) or getattr(first, "attr", None)
                     if nm not in self.WRITERS:
                         continue
-                    module = getattr(node.func.value, "id", "")
-                    assert module == "asyncio", (
-                        f"{rel}:{node.lineno} offloads {nm} via {module!r};"
-                        " an _impl method resolves 'asyncio' only"
-                    )
+                    if offload == "to_thread":
+                        module = getattr(node.func.value, "id", "")
+                        assert module == "asyncio", (
+                            f"{rel}:{node.lineno} offloads {nm} via {module!r};"
+                            " an _impl method resolves 'asyncio' only"
+                        )
                     checked += 1
-        # Seven offloads live in _impl methods: the delivery path, the leaked
-        # delivery's mark, the two gateway_restart writes, the digest-hold
-        # settlement, and the drained queue's two (the delivered mark, and a
-        # restart orphan's carried record), the pattern the others follow.
+        # Seven offloads live in _impl methods. Four write a ``delivered``
+        # tombstone through the runs' writer queue (``_write_record_in_order``):
+        # the delivery path, the leaked delivery's mark, the digest-hold
+        # settlement and the drained queue's delivered mark. Three go straight to
+        # ``asyncio.to_thread``: the two gateway_restart writes and a restart
+        # orphan's carried record, whose runs have no live writer here.
         assert checked == 7, f"expected 7 _impl offloads, found {checked}"
 
     def test_the_source_reads_do_not_depend_on_the_working_directory(self, tmp_path, monkeypatch):
@@ -1209,12 +1251,15 @@ class TestADetachedSettleBatchSurvivesCancellation:
             node
             for node in ast.walk(settle)
             if isinstance(node, ast.Call)
-            and getattr(node.func, "attr", "") == "to_thread"
+            and getattr(node.func, "attr", "") in ("to_thread", "_write_record_in_order")
             and node.args
         ]
         assert len(offloads) == 1, f"expected one offload, found {len(offloads)}"
         (offload,) = offloads
-        assert getattr(offload.args[0], "id", "") == "settle_delivered_batch", (
+        # Through the members' writer queue: its first argument is the runs, its
+        # second the write it hands to one worker.
+        assert getattr(offload.func, "attr", "") == "_write_record_in_order"
+        assert getattr(offload.args[1], "id", "") == "settle_delivered_batch", (
             "the settle offloads something other than the batch helper, so a"
             " cancellation could abandon part of a detached batch"
         )

@@ -14,7 +14,7 @@ superseded-by: []
 
 # RFC: Crew API
 
-- Status: partial. A maintainer accepted the design on 2026-11-14, with open question Q7 decided. The first Owner-tier route is built: [#34104](https://github.com/kirodotdev/KiroCrew/pull/34104) serves `GET /v1/crew/owner/bots` (`src/kiro_crew/dashboard/routes/crew_api.py`), the twin of `GET /api/members`. [#39564](https://github.com/kirodotdev/KiroCrew/pull/39564), merged 2026-11-20, adds phase 1's local authorization: the four routes `/.well-known/oauth-authorization-server`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke` (`src/kiro_crew/dashboard/routes/local_authorization.py`), and one `/v1` route serves the token: a valid one sent from this machine reaches `GET /v1/models` and is answered 403 on every other Crew API path, by the route's row in the scope table (`crew_api_auth.judge_app_credential`). [#39574](https://github.com/kirodotdev/KiroCrew/pull/39574) makes a `/v1/` path other than `POST /v1/chat/completions` take its credential from `Authorization: Bearer` and refuse `?token=` (`src/kiro_crew/dashboard/crew_api_auth.py`), and serves `GET /v1/models` for the owner and for a local app credential. An app credential gets `200` with `{"object": "list", "data": []}` until a route lets an app run a Bot in its grant or an agent; its list comes only from the grant, without reading the owner's catalog. `GET /v1/crew/info` and `GET /v1/crew/capabilities` are served for the owner and for a local app credential (`src/kiro_crew/dashboard/crew_api_instance.py`): `info` answers the instance id, `form` `local` and the API version, the same to both, and `capabilities` reports every feature `false`, text input for each agent and the input size limit. An app credential's `agents` holds only what its grant can use, which is nothing today, and no caller gets a `quota`: quota is not built. `POST /v1/responses` is served for the machine owner (`src/kiro_crew/dashboard/crew_api_responses.py`): one turn in a conversation, answered as JSON or, with `stream: true`, as the stream events of the subset. A stopped turn ends its stream with `response.incomplete`, and the `Response` inside it carries `status: cancelled`, the status the JSON answer gives. Every other field of [the Responses subset](#33-the-responses-subset) that needs more than that (`background`, tools, the phase 2 fields) answers 422 `capability_unavailable`, the `Idempotency-Key` header is not read, and a turn that fair admission refuses is answered 200 with `status: failed`. `GET /v1/crew/owner/grants` is served for the machine owner (`src/kiro_crew/dashboard/crew_api_grant_requests.py`): it lists the grants made through local authorization. The same module serves the rest of the grant routes for the machine owner: `GET /v1/crew/owner/grant-requests`, `GET /v1/crew/owner/grant-requests/{request_id}`, `POST /v1/crew/owner/grant-requests/{request_id}/decision` and `DELETE /v1/crew/owner/grants/{grant_id}`. The three tool-approval routes are served for the machine owner too (`src/kiro_crew/dashboard/crew_api_approvals.py`): `GET /v1/crew/owner/approvals`, `GET /v1/crew/owner/approvals/{approval_id}` and `POST /v1/crew/owner/approvals/{approval_id}/decision`. `GET /v1/responses/{id}` and `GET /v1/responses/{id}/input_items` are served for the machine owner (`src/kiro_crew/dashboard/crew_api_response_reads.py`): a turn that ended is kept 30 days (`src/kiro_crew/dashboard/crew_api_response_records.py`) and read back as the `Response` it was answered with; `?stream=true` sends the stream events of a turn that was streamed again, and for a turn answered as JSON events made from that `Response`; a turn whose reply text or whose request text is larger than 1 MiB is not kept; a turn still running reads `in_progress`, and the rest of its stream cannot be followed; the retention setting is not built. Where these two routes differ from the contract's text, the difference is written in the OpenAPI as an amendment that a maintainer accepted on 2026-12-02. `GET /v1/crew/grant` is served to an app credential from local authorization (`src/kiro_crew/dashboard/crew_api_grant_self.py`): it reads its own grant's scopes and Bots, and the owner's own credential gets 404. Pause, throttle, entitlements and quota are not built, so `status` is always `active`. The token of a revoked grant is answered 401 `token_revoked` while the token is in date and the grant's record is kept. `GET /v1/crew/bots` is served (`src/kiro_crew/dashboard/crew_api_bots.py`): an app credential that holds `bots:read` or `bots:chat` lists the Bots of its own grant, and the machine owner lists every Bot, both paged with `after` and `limit`. `GET /v1/crew/bots/{bot_id}/goals` and `GET /v1/crew/bots/{bot_id}/reports` are served (`src/kiro_crew/dashboard/crew_api_bot_goals.py`) for the machine owner and for an app credential that holds `bots:read`, which reads a Bot of its own grant and gets 404 for any other. `id` is the Bot's name, `avatar_url` is always null, `created_by_app` is left out, and `status` is `busy` while a turn runs in the Bot's own thread or a dashboard turn runs as the Bot: a `POST /v1/responses` or `POST /v1/chat/completions` turn with the Bot as `model`, a dashboard chat on the Bot, a session another session sends a message to, a task review. A scheduled run counts when the job runs one agent and selected the Bot as a member, also for a Bot that owns its own agent file and so runs its schedule on its worker. A webhook turn counts when it runs the agent its registration holds. An agent sequence, a job made from a worker session and a webhook request that names another agent read `idle`. A channel turn counts when its session's execution record is a member selection of the Bot, its session was started as that Bot and the turn asked for it; a subagent run, a workflow or task step and a Bot's worker session are not turns of the Bot. A grant keeps the member id of each Bot the owner gave, and an app is listed a Bot only while that Bot still holds it. A Bot with no member id is not listed to an app. On a new install the default agent has none, so it is not listed; `mate` and a Bot made in the dashboard or with the CLI have one and are listed. A Bot made later under the same name gets a new member id and is not listed; one made from the memory store the deleted Bot left behind holds that Bot's member id and is listed. The Bots of a grant made before this was kept are not listed to an app. `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and `GET /v1/crew/artifacts/{artifact_id}` are served (`src/kiro_crew/dashboard/crew_api_artifacts.py`) for the machine owner and for an app credential that holds `artifacts:write` to create or `artifacts:read` to list and read: the artifact is saved into the user's own library, an app lists and reads only the artifacts its own grant created and gets 404 for any other, and an app creates `text` and `json` only. Where these routes differ from the contract's text, the difference is written in the OpenAPI as amendments, proposed. The six conversation operations are served for the machine owner (`src/kiro_crew/dashboard/crew_api_conversations.py`, `src/kiro_crew/dashboard/crew_api_conversation_lists.py`): `POST /v1/conversations`, `GET /v1/conversations`, and the `GET`, `POST` and `DELETE` of `/v1/conversations/{id}` and `GET /v1/conversations/{id}/items`. Deleting a conversation deletes the stored responses of its turns, and is 409 `response_in_progress` while a turn runs in it. What the list holds and how it is ordered, what the history holds (a turn that did not complete included, its items `incomplete`), that an update replaces the metadata whole and does not renew retention, and what a delete removes are written in the OpenAPI as amendments, 2026-11-26, that a maintainer accepted on 2026-12-02. `POST /v1/responses` runs its turn in the conversation `conversation` names, in the one the turn `previous_response_id` names ran in, or in a new one; a conversation runs one turn at a time, and the `Response` names its conversation. A conversation is a record of its turns and is not a dashboard chat. The `Idempotency-Key` header is not read, `crew.latest_seq` and `needs_approval` are not reported, and no `conversation.created` event is sent: the instance stream is not built. `GET /v1/crew/events` is served for the machine owner as the conversation stream in paged JSON, with `since`, `limit` and `wait` (`src/kiro_crew/dashboard/crew_api_events.py`, `src/kiro_crew/dashboard/crew_api_event_records.py`): it holds `turn.started`, `message.created` and `turn.completed` for the turns `POST /v1/responses` runs in the conversation, and `approval.requested` and `approval.decided` for the tool approvals those turns wait on: such an approval gets its `apr_` id when it is raised, not when an Owner approval route first lists it. The instance stream, the SSE form, the other event types, the retention setting and the ceilings on streams are not built. `POST /v1/responses/{response_id}/cancel` is served for the machine owner (`src/kiro_crew/dashboard/crew_api_response_cancel.py`): it stops a running turn and answers its `Response`, and a tool approval the turn was waiting on reads `expired` with reason `turn_cancelled`. What it answers when the turn has not ended within the stop limit (200 `in_progress`), what a turn that ended by itself meanwhile reads, that a turn that is not kept cannot be cancelled (404), and that `Idempotency-Key` and the body are not read are written in the OpenAPI as amendments, 2026-12-01, that a maintainer accepted on 2026-12-02. `GET /v1/crew/approvals` and `GET /v1/crew/approvals/{approval_id}` are served for the machine owner, read only (`src/kiro_crew/dashboard/crew_api_public_approvals.py`): they list and read the tool approvals of the turns that run in a conversation of this API. Which approvals they hold, that an approval from before a gateway restart is read from the Owner routes alone, what `answerable_by_you` means, that `expires_at` and `approval_url` are not given, and that `decided_by` holds `kind` alone are written in the OpenAPI as amendments, 2026-12-01, that a maintainer accepted on 2026-12-02. How a conversation's `seq` is counted, that its events are kept and deleted with it, when `message.created` is sent, what `approval.requested` and `approval.decided` carry (`approval_id` and no `tool` or `reason`; `state`, and `expired_reason` for an expired one), what a reader is told when an event could not be stored (410 `resync_required`), and that at most 10 requests wait at once are written in the OpenAPI as amendments, 2026-11-27, that a maintainer accepted on 2026-12-02, except item (4), which stays proposed. How a later turn is given the earlier ones, how large a conversation can grow (100 KiB of text, the limit one request's input already has) and how long it and the turns that ran in it are kept (30 days after its latest turn, the retention a stored response already has) are written in the OpenAPI as amendments, 2026-11-26, that a maintainer accepted on 2026-12-02. The `bots:chat` amendment, 2026-12-02 (what the scope allows, the grant's memory setting, the reason a delegated credential cannot answer an approval, the residual risk and Q12), was accepted by maintainer buluoray on 2026-12-02, as recorded in [#45825](https://github.com/kirodotdev/KiroCrew/issues/45825). None of it is built: `POST /v1/responses` is served for the machine owner alone, no app credential runs a turn, a grant stores no memory setting, and the grant's memory setting is not in the OpenAPI schema yet. The rest is not built. This document changes no code.
+- Status: partial. A maintainer accepted the design on 2026-11-14, with open question Q7 decided. The first Owner-tier route is built: [#34104](https://github.com/kirodotdev/KiroCrew/pull/34104) serves `GET /v1/crew/owner/bots` (`src/kiro_crew/dashboard/routes/crew_api.py`), the twin of `GET /api/members`. [#39564](https://github.com/kirodotdev/KiroCrew/pull/39564), merged 2026-11-20, adds phase 1's local authorization: the four routes `/.well-known/oauth-authorization-server`, `/oauth/authorize`, `/oauth/token` and `/oauth/revoke` (`src/kiro_crew/dashboard/routes/local_authorization.py`), and one `/v1` route serves the token: a valid one sent from this machine reaches `GET /v1/models` and is answered 403 on every other Crew API path, by the route's row in the scope table (`crew_api_auth.judge_app_credential`). [#39574](https://github.com/kirodotdev/KiroCrew/pull/39574) makes a `/v1/` path other than `POST /v1/chat/completions` take its credential from `Authorization: Bearer` and refuse `?token=` (`src/kiro_crew/dashboard/crew_api_auth.py`), and serves `GET /v1/models` for the owner and for a local app credential. An app credential is listed the Bots its grant may run a turn with, and none without `bots:chat`; its list comes only from the grant, without reading the owner's catalog. `GET /v1/crew/info` and `GET /v1/crew/capabilities` are served for the owner and for a local app credential (`src/kiro_crew/dashboard/crew_api_instance.py`): `info` answers the instance id, `form` `local` and the API version, the same to both, and `capabilities` reports every feature `false`, text input for each agent and the input size limit. An app credential's `agents` holds only what its grant can use, the same Bots, and no caller gets a `quota`: quota is not built. `POST /v1/responses` is served for the machine owner and, with a Bot of its grant as `model`, for a local app credential that holds `responses:write` and `bots:chat` (`src/kiro_crew/dashboard/crew_api_responses.py`, `src/kiro_crew/dashboard/crew_api_grant_turn.py`): one turn in a conversation, answered as JSON or, with `stream: true`, as the stream events of the subset. A stopped turn ends its stream with `response.incomplete`, and the `Response` inside it carries `status: cancelled`, the status the JSON answer gives. Every other field of [the Responses subset](#33-the-responses-subset) that needs more than that (`background`, tools, the phase 2 fields) answers 422 `capability_unavailable`, and a turn that fair admission refuses is answered 200 with `status: failed`. `GET /v1/crew/owner/grants` is served for the machine owner (`src/kiro_crew/dashboard/crew_api_grant_requests.py`): it lists the grants made through local authorization. The same module serves the rest of the grant routes for the machine owner: `GET /v1/crew/owner/grant-requests`, `GET /v1/crew/owner/grant-requests/{request_id}`, `POST /v1/crew/owner/grant-requests/{request_id}/decision` and `DELETE /v1/crew/owner/grants/{grant_id}`. It also serves `PATCH /v1/crew/owner/grants/{grant_id}`, for `status: paused` and for removing Bots, and `POST /v1/crew/owner/grants/{grant_id}/resume`: while a grant is paused, every operation that serves its app credential answers 403 `grant_paused`, except `GET /v1/crew/grant`. What a pause does to tokens, running turns and the grant's clocks is written in the OpenAPI as pause amendments, 2026-12-04, that are proposed. The other fields of the update are not built. The three tool-approval routes are served for the machine owner too (`src/kiro_crew/dashboard/crew_api_approvals.py`): `GET /v1/crew/owner/approvals`, `GET /v1/crew/owner/approvals/{approval_id}` and `POST /v1/crew/owner/approvals/{approval_id}/decision`. `GET /v1/responses/{id}` and `GET /v1/responses/{id}/input_items` are served for the machine owner (`src/kiro_crew/dashboard/crew_api_response_reads.py`): a turn that ended is kept 30 days (`src/kiro_crew/dashboard/crew_api_response_records.py`) and read back as the `Response` it was answered with; `?stream=true` sends the stream events of a turn that was streamed again, and for a turn answered as JSON events made from that `Response`; a turn whose reply text or whose request text is larger than 1 MiB is not kept; a turn still running reads `in_progress`, and the rest of its stream cannot be followed; the retention setting is not built. Where these two routes differ from the contract's text, the difference is written in the OpenAPI as an amendment that a maintainer accepted on 2026-12-02. The two routes also serve a local app credential: one that holds `conversations:read` or `responses:write` reads a turn, and one that holds `conversations:read` reads its input items. Either reads only the turns its own grant started, and any other turn, the owner's included, is 404 `not_found`; that this is narrower than [the Public endpoints](#31-the-public-endpoints) allow `conversations:read` is written in the OpenAPI as amendments, 2026-12-08, that are proposed. `GET /v1/crew/grant` is served to an app credential from local authorization (`src/kiro_crew/dashboard/crew_api_grant_self.py`): it reads its own grant's scopes and Bots, and the owner's own credential gets 404. `status` is `active` or `paused`; throttle, entitlements and quota are not built. The token of a revoked grant is answered 401 `token_revoked` while the token is in date and the grant's record is kept. `GET /v1/crew/bots` is served (`src/kiro_crew/dashboard/crew_api_bots.py`): an app credential that holds `bots:read` or `bots:chat` lists the Bots of its own grant, and the machine owner lists every Bot, both paged with `after` and `limit`. `GET /v1/crew/bots/{bot_id}/goals` and `GET /v1/crew/bots/{bot_id}/reports` are served (`src/kiro_crew/dashboard/crew_api_bot_goals.py`) for the machine owner and for an app credential that holds `bots:read`, which reads a Bot of its own grant and gets 404 for any other. `id` is the Bot's name, `avatar_url` is always null, `created_by_app` is left out, and `status` is `busy` while a turn runs in the Bot's own thread or a dashboard turn runs as the Bot: a `POST /v1/responses` or `POST /v1/chat/completions` turn with the Bot as `model`, a dashboard chat on the Bot, a session another session sends a message to, a task review. A scheduled run counts when the job runs one agent and selected the Bot as a member, also for a Bot that owns its own agent file and so runs its schedule on its worker. A webhook turn counts when it runs the agent its registration holds. An agent sequence, a job made from a worker session and a webhook request that names another agent read `idle`. A channel turn counts when its session's execution record is a member selection of the Bot, its session was started as that Bot and the turn asked for it; a subagent run, a workflow or task step and a Bot's worker session are not turns of the Bot. A grant keeps the member id of each Bot the owner gave, and an app is listed a Bot only while that Bot still holds it. A Bot with no member id is not listed to an app. On a new install the default agent has none, so it is not listed; `mate` and a Bot made in the dashboard or with the CLI have one and are listed. A Bot made later under the same name gets a new member id and is not listed; one made from the memory store the deleted Bot left behind holds that Bot's member id and is listed. The Bots of a grant made before this was kept are not listed to an app. `POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and `GET /v1/crew/artifacts/{artifact_id}` are served (`src/kiro_crew/dashboard/crew_api_artifacts.py`) for the machine owner and for an app credential that holds `artifacts:write` to create or `artifacts:read` to list and read: the artifact is saved into the user's own library, an app lists and reads only the artifacts its own grant created and gets 404 for any other, and an app creates `text` and `json` only. `PATCH` and `DELETE /v1/crew/artifacts/{artifact_id}` and `GET /v1/crew/artifacts/{artifact_id}/versions` are served on the same terms (`src/kiro_crew/dashboard/crew_api_artifact_changes.py`): an app changes only an artifact of its own grant whose kind is `text` or `json`, deletes one with its versions and comments, and a published artifact is 409 and stays. `GET` and `POST /v1/crew/artifacts/{artifact_id}/comments` are served on the same terms (`src/kiro_crew/dashboard/crew_api_artifact_comments.py`): an app reads, on an artifact of its own grant, its own comments and the ones the user and agents wrote there, and adds one, which is stored under its grant and the author `app`, is labelled in the dashboard as from an app, is never sent to a chat as the user's feedback, and cannot resolve a thread. Where these routes differ from the contract's text, the difference is written in the OpenAPI as amendments that a maintainer accepted on 2026-12-03. The six conversation operations are served for the machine owner and for a local app credential (`src/kiro_crew/dashboard/crew_api_conversations.py`, `src/kiro_crew/dashboard/crew_api_conversation_lists.py`): `POST /v1/conversations`, `GET /v1/conversations`, and the `GET`, `POST` and `DELETE` of `/v1/conversations/{id}` and `GET /v1/conversations/{id}/items`. An app credential that holds `responses:write` creates, updates and deletes, and one that holds `conversations:read` lists and reads; it reaches only the conversations its own grant made, here or by a turn that started one, and any other conversation, the owner's included, is 404 `not_found`. While an app's grant keeps 1,000 conversations with no turn in them, `POST /v1/conversations` is 403 `conversation_limit_reached` and writes nothing; the conversations its turns start are not limited, and neither are the machine owner's. This is written in the OpenAPI as an amendment, 2026-12-09, that a maintainer decided on [#49367](https://github.com/kirodotdev/KiroCrew/issues/49367). Deleting a conversation deletes the stored responses of its turns, and is 409 `response_in_progress` while a turn runs in it. What the list holds and how it is ordered, what the history holds (a turn that did not complete included, its items `incomplete`), that an update replaces the metadata whole and does not renew retention, and what a delete removes are written in the OpenAPI as amendments, 2026-11-26, that a maintainer accepted on 2026-12-02. `POST /v1/responses` runs its turn in the conversation `conversation` names, in the one the turn `previous_response_id` names ran in, or in a new one; a conversation runs one turn at a time, and the `Response` names its conversation. A conversation is a record of its turns and is not a dashboard chat. `crew.latest_seq` and `needs_approval` are not reported. `conversation.created` and `conversation.deleted` are sent on the owner's instance stream. `GET /v1/crew/events` is served for the machine owner, and for a local app credential that holds `conversations:read` and reads a conversation its own grant opened (any other is `404 not_found`), as the conversation stream in paged JSON, with `since`, `limit` and `wait` (`src/kiro_crew/dashboard/crew_api_events.py`, `src/kiro_crew/dashboard/crew_api_event_records.py`): it holds `turn.started`, `message.created` and `turn.completed` for the turns `POST /v1/responses` runs in the conversation, and `approval.requested` and `approval.decided` for the tool approvals those turns wait on: such an approval gets its `apr_` id when it is raised, not when an Owner approval route first lists it. With `Accept: text/event-stream` it answers the same stream as Server-Sent Events, resumed from `Last-Event-ID` or `since`, to the same callers; an app credential is checked again while its stream or its `wait` is open, and each caller's streams and waits are counted on their own (`src/kiro_crew/dashboard/crew_api_events.py`, `src/kiro_crew/dashboard/crew_api_event_sse.py`); how the stream starts, ends and is counted is written in the OpenAPI as amendments, 2026-12-04, that are proposed. Without `conversation` it answers the instance stream, in both forms: to the machine owner, `conversation.created`, `conversation.deleted`, `grant.revoked` and `chat.turn.completed`, numbered for the owner; to an app credential whose grant holds `chats:list`, its own grant's stream, numbered for that grant, with `chat.turn.completed` for the chats `GET /v1/crew/chats` lists to it (`src/kiro_crew/dashboard/crew_api_chat_turn_events.py`), as the chat turn event delivery amendment, 2026-12-11, accepted by maintainer rayrayxu on 2026-12-12, says; what it holds and how it is kept is written in the OpenAPI as instance stream amendments, 2026-12-04, that are proposed. The other instance events on an app's stream, the other event types, the retention setting and the instance ceiling on streams are not built. `POST /v1/responses/{response_id}/cancel` is served for the machine owner and for a local app credential that holds `responses:write` (`src/kiro_crew/dashboard/crew_api_response_cancel.py`): it stops a running turn and answers its `Response`, and a tool approval the turn was waiting on reads `expired` with reason `turn_cancelled`. Each caller stops only the turns it started: an app the turns of its own grant, and any other turn, the owner's included, is 404 `not_found` and runs on. What it answers when the turn has not ended within the stop limit (200 `in_progress`), what a turn that ended by itself meanwhile reads, that a turn that is not kept cannot be cancelled (404), and that `Idempotency-Key` and the body are not read are written in the OpenAPI as amendments, 2026-12-01, that a maintainer accepted on 2026-12-02. `GET /v1/crew/approvals` and `GET /v1/crew/approvals/{approval_id}` are served for the machine owner and for a local app credential that holds `conversations:read`, read only (`src/kiro_crew/dashboard/crew_api_public_approvals.py`): they list and read the tool approvals of the turns that run in a conversation of this API. Each caller reads the approvals of its own turns: an app those of the turns its own grant started, with `answerable_by_you` false, without `reason`, and with `tool` only when the engine named the tool itself, and any other approval, a grant's to the owner included, is not listed and is 404 `not_found`. Which approvals they hold, that an approval from before a gateway restart is read from the Owner routes alone, what `answerable_by_you` means, that `expires_at` and `approval_url` are not given, and that `decided_by` holds `kind` alone are written in the OpenAPI as amendments, 2026-12-01, that a maintainer accepted on 2026-12-02. How a conversation's `seq` is counted, that its events are kept and deleted with it, when `message.created` is sent, what `approval.requested` and `approval.decided` carry (`approval_id` and no `tool` or `reason`; `state`, and `expired_reason` for an expired one), what a reader is told when an event could not be stored (410 `resync_required`), and that at most 10 requests wait at once are written in the OpenAPI as amendments, 2026-11-27, that a maintainer accepted on 2026-12-02, except item (4), which stays proposed. How a later turn is given the earlier ones, how large a conversation can grow (100 KiB of text, the limit one request's input already has) and how long it and the turns that ran in it are kept (30 days after its latest turn, the retention a stored response already has) are written in the OpenAPI as amendments, 2026-11-26, that a maintainer accepted on 2026-12-02. The `bots:chat` amendment, 2026-12-02 (what the scope allows, the grant's memory setting, the reason a delegated credential cannot answer an approval, the residual risk and Q12), was accepted by maintainer buluoray on 2026-12-02, as recorded in [#45825](https://github.com/kirodotdev/KiroCrew/issues/45825). Of it, this is built: a local app credential whose grant holds `bots:chat` runs a turn with a Bot of its grant on `POST /v1/responses`; that turn takes none of the gateway's auto-approvals and starts only on an engine that asks the gateway about every tool call; the grant keeps the memory setting the owner chose (`read`, `read_write` or `none`), the Owner API shows it, and the turn's session runs in the mode it names. `kirocrew grants requests`, `show`, `approve` and `deny` reach the grant-request Owner routes from a terminal on the gateway's machine (`src/kiro_crew/cli_grants.py`): the owner lists the waiting requests and answers one with no dashboard open, and an approval asks the owner to type the request's `user_code`. `kirocrew grants list`, `pause`, `resume` and `revoke` reach the grant Owner routes from the same terminal (`src/kiro_crew/cli_grants_held.py`): the owner lists the grants apps hold and pauses, resumes or revokes one. Not built: a credential issued to a third party's product (every local grant is treated as issued on the user's own machine), the read-only-tools rule for such a credential, and a list of the Bot's tools at consent. `POST /v1/responses`, `POST /v1/conversations`, `POST /v1/conversations/{conversation_id}`, `POST /v1/crew/artifacts` and `POST /v1/crew/artifacts/{artifact_id}/comments` read `Idempotency-Key` (`src/kiro_crew/dashboard/crew_api_idempotency.py`): a retry with the same key and the same body answers the first result and does not run again, and the same key with another body is 422 `idempotency_key_reused`. How the keys of the owner and of each grant are kept apart, what a key may hold, what is kept and for how long, what a retry gets while the first request runs (409 `idempotency_key_in_use`) and once a turn is no longer kept (404 `idempotency_result_gone`), and the limits are written in the OpenAPI as amendments, 2026-12-03, proposed. `GET /v1/crew/chats` is served (`src/kiro_crew/dashboard/crew_api_chats.py`, rows from `src/kiro_crew/dashboard/crew_api_chat_rows.py`) for the machine owner and for an app credential that holds `chats:list`: this Kiro Crew's own live chats as metadata, newest first, paged with `after` and `limit`; what it lists and how it is consented to is written in [the Public endpoints](#31-the-public-endpoints) as the chat list amendment, 2026-12-06, and its paging as the chat list paging amendment, 2026-12-08, and in the OpenAPI as the chat list amendments, 2026-12-06 and 2026-12-08; all are proposed. The grant's crew range, connected crews and a rate limit are not built. `POST /v1/crew/github/commands/{command_id}` is served to the credential of an installed App's grant that holds `github:run` and `github.run`, behind the `installed_app_crew_api` feature preview (`src/kiro_crew/dashboard/crew_api_github_commands.py`): it runs one command of the gateway's fixed `gh` catalog that the App's manifest declares and the owner approved, with the checks `ctx.github_cli` makes, and answers the exit code and the redacted output; its request, answer and errors are written in the OpenAPI as amendments, 2026-12-12, that are proposed. The rest is not built. This document changes no code.
 - Machine-readable contract: the OpenAPI 3.1 drafts in [`assets/crew-api/`](assets/crew-api/crew-public.yaml):
   `crew-public.yaml` (the Public tier), `crew-owner.yaml` (the Owner tier) and `components.yaml`
   (shared schemas). Both `openapi-spec-validator` and `@redocly/cli lint` pass on them with the
@@ -43,7 +43,10 @@ Kiro Crew needs a stable, versioned HTTP API that clients other than the built-i
   [Authentication](#1-authentication)).
 - How the gateway decides when to rate limit, throttle or pause an app. The API only defines the
   error codes it returns.
-- Freezing the dashboard's own `/api/*` routes. They stay Internal.
+- Freezing the dashboard's own `/api/*` routes. They stay Internal. An installed App's use of
+  them moves to this contract as [Installed Apps](#10-installed-apps) says (amendment,
+  2026-12-10; accepted by a maintainer on 2026-12-10, as recorded in
+  [#50485](https://github.com/kirodotdev/KiroCrew/pull/50485)).
 
 ## Design
 
@@ -71,7 +74,9 @@ A delegated credential has two issuers, and both put the same claims in the toke
 2. **Local authorization**, for a client on the same machine: it runs authorization code + PKCE
    against the local gateway with a loopback redirect, and the gateway signs the token with a
    local key. This is an official phase 1 path, not a development shortcut. A grant from local
-   authorization starts with only the scopes that need no entitlement.
+   authorization holds an entitlement only when the app asked for it with the `entitlements`
+   parameter of `GET /oauth/authorize` and the owner gave it in the decision on that request
+   (proposed amendment, 2026-12-07).
 
 ### 2. Three tiers
 
@@ -126,6 +131,19 @@ at 1.3.x, and the third number is for the client's own fixes.
 The permission boundary is on the server, so an app that imports `@kiro/crew/owner` only gets 403s.
 Subpaths let bundlers drop the Owner code while keeping one version number.
 
+**SDK names and entry point (proposed amendment, 2026-12-07).** Waiting for a maintainer's
+sign-off; until then none of it is accepted text.
+
+1. The TypeScript package is `@aws/kiro-crew`, not `@kiro/crew`. The Python package stays
+   `kirocrew-client`. This answers the naming half of [Q13](#open-questions).
+2. `@aws/kiro-crew` has one entry point for now, holding the Public and the Owner operations
+   together. The `ui`, `owner` and `manifest` entry points above are not built. The server's
+   tier check is the boundary either way; an app that calls an Owner operation gets 403
+   `owner_only`.
+3. The clients are generated from this RFC's OpenAPI (`packages/crew-sdk/`) and cover only the
+   operations it marks `x-crew-status: available`. A CI check fails when the checked-in client
+   differs from what the OpenAPI gives.
+
 ### 3. Public API
 
 Two parts with one version, one error shape and one permission check:
@@ -150,11 +168,11 @@ gateway and its engine the protocol is ACP, and it stays there: a third party ne
 
 #### 3.1 The Public endpoints
 
-There are 48 Public operations, counted by method and path. Each belongs to one phase:
+There are 49 Public operations, counted by method and path, and one more proposed below (`POST /v1/crew/github/commands/{command_id}`, proposed amendment, 2026-12-12). Each belongs to one phase:
 
 1. **Phase 1a** (18 operations): what every integration needs. Turns, conversations, events,
    approvals, `/v1/models`, capabilities, instance information and the app's own grant.
-2. **Phase 1b** (13 operations): Bots, artifacts and notifications. They are marked **preview**
+2. **Phase 1b** (14 operations): Bots, the user's chat list, artifacts and notifications. They are marked **preview**
    (`x-crew-stability: preview` in the OpenAPI): their shape may still change, with notice for the
    preview deprecation period first (see [Versioning](#9-versioning-and-compatibility)).
 3. **Phase 2** (14 operations): files, helper Bots, schedules, workflows, memory recall and knowledge
@@ -188,6 +206,7 @@ There are 48 Public operations, counted by method and path. Each belongs to one 
 | GET | `/v1/crew/bots/{id}/goals` | `bots:read` | — | 1b, preview | A Bot's goals, key results and readings |
 | GET | `/v1/crew/bots/{id}/reports` | `bots:read` | — | 1b, preview | A Bot's weekly and monthly reports |
 | POST | `/v1/crew/bots/{id}/wake` | `bots:wake` | — | 1b, preview | Wake a Bot; the body carries only a reference number |
+| GET | `/v1/crew/chats` | `chats:list` | — | 1b, preview | The user's chats on this Kiro Crew, metadata only (proposed amendment, 2026-12-06) |
 | GET | `/v1/crew/artifacts` | `artifacts:read` | — | 1b, preview | List the grant's artifacts |
 | POST | `/v1/crew/artifacts` | `artifacts:write` | — | 1b, preview | Create an artifact |
 | GET | `/v1/crew/artifacts/{id}` | `artifacts:read` | — | 1b, preview | Read one |
@@ -197,6 +216,7 @@ There are 48 Public operations, counted by method and path. Each belongs to one 
 | GET | `/v1/crew/artifacts/{id}/comments` | `artifacts:read` | — | 1b, preview | Its comments |
 | POST | `/v1/crew/artifacts/{id}/comments` | `artifacts:write` | — | 1b, preview | Post a comment |
 | POST | `/v1/crew/notifications` | `notifications:send` | `notifications.send` | 1b, preview | Notify the user |
+| POST | `/v1/crew/github/commands/{command_id}` | `github:run` | `github.run` | 1b, preview | Have the gateway run one approved `gh` command for an installed App; only a grant of kind `installed` (proposed amendment, 2026-12-12) |
 | GET | `/v1/crew/schedules` | `schedules:manage` | `schedules.manage` | 2 | List the grant's schedules |
 | POST | `/v1/crew/schedules` | `schedules:manage` | `schedules.manage` | 2 | Create a schedule |
 | PATCH | `/v1/crew/schedules/{id}` | `schedules:manage` | `schedules.manage` | 2 | Change, pause, resume |
@@ -228,6 +248,43 @@ started. Anything else answers 404, so the app cannot learn it exists. `/v1/mode
 saved them and marked them "allow third parties"; schedules run only an agent message, never a
 script or command.
 
+**Chat list (proposed amendment, 2026-12-06).** Waiting for a maintainer's sign-off; until then
+none of it is accepted text.
+
+1. Goals, item 2, becomes: "An app acts only within the scopes its credential carries, and only on
+   what it created, except where a scope says it reads something of the user's: `bots:read` reads the
+   Bots the user ticked, and `chats:list` lists the user's chats as metadata."
+2. With `chats:list`, an app lists the user's live chats on this Kiro Crew, as metadata only: an
+   opaque id, the title, the `model` id of the agent
+   or Bot that runs it, its times, the chat that opened it, its status and who wrote last. It never reads a message, a
+   preview, an option, a tool's label or input, a path or a file, and it cannot change a chat.
+3. On a Kiro Crew where Shared Crew runs, `chats:list` lists only the chats whose recorded creator is
+   the person who approved the grant; a chat with no recorded creator is not listed.
+4. A chat id is the same for every caller and every grant, and across restarts. It does not reverse
+   to the gateway's own key for the chat, and no route outside the chat list accepts it.
+5. The chat list is newest first by default, by `created_at` and then `id`. One ETag covers the
+   whole list the caller may see, after every filter.
+6. Before the owner gives `chats:list`, the consent page shows up to three titles of the newest chats
+   as the app would get them, and says that a title is written from a chat's first messages and can
+   repeat a path, a name or an identifier from them.
+7. The owner's consent to `chats:list` covers the kinds of fact a chat row carries: its title, the
+   `model` id of the agent or Bot that runs it, its times, the chat that opened it, its status and who wrote last. A
+   new field of one of these kinds needs no new consent; a field of a new kind (a tool's kind, a link,
+   spend, read state) needs the owner to agree again. The maintainers judge the kind when they review
+   the change that adds the field, and a new kind raises the scope's terms number; a field of a new
+   kind is served only to grants whose owner agreed to the new terms.
+
+**Chat list paging (proposed amendment, 2026-12-08).** Waiting for a maintainer's sign-off; until then
+none of it is accepted text.
+
+1. `GET /v1/crew/chats` is paged with `after`, a chat id from an earlier page, and `limit`, 1 to 100
+   with no default. Without `limit` a page runs to the end of the list, so a request with neither gets
+   the whole list.
+2. A page starts past the place where the gateway last served the `after` chat, else past its place in
+   the list, so a chat that closes mid-read does not end the read. Any other `after` is
+   `400 invalid_request`; after a gateway restart the read starts again.
+3. The one ETag of the whole list covers every page.
+
 #### 3.2 Scopes and entitlements
 
 | Scope | Allows | Delegated credential may hold it | Default on the consent page |
@@ -239,6 +296,7 @@ script or command.
 | `bots:chat` | Give work to the Bots in the grant's range and read their answers. In such a conversation the Bot uses its own tools under its own permissions and reads its memory as the grant's memory setting says. The conversation is the app's own, never the Bot's private chat. A grant issued to a third party's product can hold a Bot only while every tool that Bot runs without asking is read-only | Yes | Never checked by default |
 | `bots:wake` | Wake a Bot in the grant's range, passing only a reference number | Yes | Not checked by default |
 | `bots:create` | Create helper Bots from templates in the app's manifest | Yes | Not checked by default |
+| `chats:list` | List the user's chats, metadata only, never message text. Incognito and temporary chats, other apps' chats, channel chats and the chats Crew API turns run in are never listed (proposed amendment, 2026-12-06) | Yes | Not checked by default |
 | `artifacts:read` | Read its own artifacts and comments | Yes | Checked |
 | `artifacts:write` | Create, update and delete its own artifacts and comments | Yes | Checked |
 | `notifications:send` | Notify the user, by default at most 10 per hour per grant (past that, 429 `notification_limited`) | Yes | Checked |
@@ -246,6 +304,7 @@ script or command.
 | `workflows:run` | Start saved workflows marked "allow third parties" | Yes | Not checked by default |
 | `memory:read` | Recall from the user's Global memory, never a Bot's private memory; works only when the grant's `memory_global` is `true` | Yes | Not checked by default, shown prominently |
 | `knowledge:read` | Search the user's knowledge base | Yes | Not checked by default, shown prominently |
+| `github:run` | Have the gateway run one command from its fixed `gh` catalog that the owner approved for this App, with the person's `gh` login. The App gets the exit code and the redacted output, never the token (proposed amendment, 2026-12-12) | **No**: only a grant of kind `installed` | — |
 | `webhooks:manage` | Choose webhook event types | Yes | — |
 | `approvals:answer` | Answer approvals | **No** | — |
 | `bots:manage`, `memory:write`, `knowledge:write` | Change Bots, write memory and lessons, add documents | **No** | — |
@@ -261,7 +320,7 @@ can also become part of the Bot's memory) or `none` (the Bot neither reads nor w
 default is `read` for a grant issued on the user's own machine and `none` for a grant issued to a
 third party's product. Only the user changes it.
 
-There are eight entitlements. The gateway checks the entitlement before the scope: a missing
+There are eight entitlements, and a ninth is proposed (`github.run`, proposed amendment, 2026-12-12). The gateway checks the entitlement before the scope: a missing
 entitlement is 403 `entitlement_required`, and an entitlement without the scope is 403
 `insufficient_scope`.
 
@@ -275,9 +334,22 @@ entitlement is 403 `entitlement_required`, and an entitlement without the scope 
 | `notifications.send` | Request the scope `notifications:send` |
 | `bots.create` | Request the scope `bots:create`, and ship a capability bundle that creates a Bot with private memory |
 | `quota.elevated` | Use the elevated quota tier |
+| `github.run` | Hold the scope `github:run`. Issued only to a grant of kind `installed`, while it holds that scope (proposed amendment, 2026-12-12) |
 
-In phase 1 the only entitlements are local-development ones, which an owner sets for apps they
-registered on their own Kiro Crew. Review by Kiro starts in phase 2.
+**Local entitlements (proposed amendment, 2026-12-07).** Waiting for a maintainer's sign-off; it
+replaces the sentence "In phase 1 the only entitlements are local-development ones, which an owner
+sets for apps they registered on their own Kiro Crew."
+
+In phase 1 the only entitlements are local ones. An app on the user's machine asks for them,
+space separated, in the `entitlements` parameter of `GET /oauth/authorize`; a scope that needs one
+may be asked only together with it. The owner gives all, some or none of them in the
+`entitlements` field of the decision on that request, and gives none when the field is left out;
+one the app did not ask for is 422 `entitlement_not_requested`. A scope that needs an entitlement
+is given only with it. The owner can take one back with `PATCH /v1/crew/owner/grants/{id}`, and
+the app's next call that needs it is 403 `entitlement_required`; adding one there is 422
+`entitlement_not_held`. The access token carries the entitlements as `ent`, and the gateway keeps
+only those the grant still holds on each request. Local authorization gives `memory.global` and
+`quota.elevated` to no app yet. Review by Kiro starts in phase 2.
 
 #### 3.3 The Responses subset
 
@@ -364,18 +436,25 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `owner_only` | A delegated, embed or local app credential called an Owner endpoint, or a Public endpoint currently restricted to the owner (`POST /v1/responses`). A valid credential refused by the app API allowlist gets this permission error too, without a `WWW-Authenticate` challenge |
 | 403 | `permission_error` | `approval_requires_first_party` | A delegated credential tried to answer an approval |
 | 403 | `permission_error` | `tool_not_registered` | A tool in the request is not in the grant's manifest |
+| 403 | `permission_error` | `command_refused` | Proposed, 2026-12-12: on `POST /v1/crew/github/commands/{command_id}`, the installed App may not run this command now; the body's `reason` says which check refused it |
 | 403 | `permission_error` | `connector_definition_changed` | The app's manifest changed its tools or permissions and the user has not consented again. The grant is paused with `pause.by: reconsent` and returns only this code |
 | 403 | `permission_error` | `grant_paused` | The grant is paused by the user, by the gateway's monitor, or because the app lost an entitlement. It is 403 and not 429: waiting does not help, and SDKs retry 429 by themselves |
 | 403 | `permission_error` | `use_responses_api` | A delegated credential called `/v1/chat/completions` |
+| 403 | `permission_error` | `comment_limit_reached` | The artifact holds the most comments it can, and none of the app's own comments can make room. Not 409 or 429: waiting does not help |
+| 403 | `permission_error` | `artifact_limit_reached` | Proposed, 2026-12-13: on `POST /v1/crew/artifacts`, the app's grant keeps 1,000 artifacts. A delete makes room. Not 429: waiting does not help |
+| 403 | `permission_error` | `conversation_limit_reached` | On `POST /v1/conversations`: the app's grant keeps 1,000 conversations with no turn in them. A turn in one or a delete makes room. Not 429: waiting does not help |
 | 404 | `not_found_error` | `not_found`, `model_not_found` | Missing, or the caller may not know it exists |
+| 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again |
 | 405 | `invalid_request_error` | `method_not_supported` | A method this API does not support |
 | 409 | `conflict_error` | `response_in_progress` | The conversation already has a turn running |
 | 409 | `conflict_error` | `approval_already_resolved` | Someone answered first; the body's `final` carries the result |
+| 409 | `conflict_error` | `idempotency_key_in_use` | Proposed, 2026-12-03: a request with the same `Idempotency-Key` and the same body is still running; with `Retry-After`. On `POST /v1/responses` the body's `response_id` names the turn once it can be read back |
 | 409 | `conflict_error` | `grant_request_already_resolved` | Owner tier only: the grant request named on `POST /v1/crew/owner/grant-requests/{request_id}/decision` was already answered |
 | 410 | `resync_required_error` | `resync_required` | The event cursor is stale or untrustworthy; the body carries `oldest_seq` and `latest_seq` |
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |
 | 422 | `invalid_request_error` | `idempotency_key_reused` | The same `Idempotency-Key` with a different body |
 | 422 | `capability_error` | `capability_unavailable` | The agent or this Kiro Crew cannot do it |
+| 422 | `invalid_request_error` | `entitlement_not_requested`, `entitlement_not_held` | Owner tier only, proposed amendment, 2026-12-07: a decision gives an entitlement the app did not ask for, or an update adds one the grant does not hold |
 | 429 | `rate_limit_error` | `rate_limited` | Too many requests; with `Retry-After` |
 | 429 | `rate_limit_error` | `concurrency_limit` | A concurrency limit was hit; `limit` says which: `turns` (running and queued turns are full) or `event_streams` (too many event streams). With `Retry-After` |
 | 429 | `rate_limit_error` | `quota_exhausted` | The grant's credit quota is used up; `Retry-After` runs until the quota resets |
@@ -437,6 +516,17 @@ is 422 `idempotency_key_reused`. The reason for "every": a retried request that 
 would create two schedules, and deciding POST by POST which ones are safe to repeat is easy to get
 wrong.
 
+Amendments, 2026-12-03, proposed (the `IdempotencyKey` parameter in `components.yaml` carries the
+full text): the owner's keys are apart from every grant's; a key is 1 to 255 printable ASCII
+characters; the 24 hours count from the first request's arrival, and only a 2xx answer is kept; a
+route's own checks of the caller and the body run first; while the first request runs a retry is
+409 `idempotency_key_in_use`, which on `POST /v1/responses` names the turn's `response_id`; a turn
+that is no longer kept is 404 `idempotency_result_gone`, and one whose record cannot be read now
+is 503; a JSON-answered turn stopped because its caller's connection dropped is a 500, not kept,
+so its retry runs a new turn; a JSON answer over 256 KiB is not kept;
+one caller keeps at most 10,000 keys at once. `POST /v1/responses/{response_id}/cancel` keeps its
+accepted amendment (5): it does not read the key, and a repeated cancel answers the turn's state.
+
 ### 5. Event stream
 
 `GET /v1/crew/events` serves two kinds of stream with one cursor rule:
@@ -457,6 +547,73 @@ Event types: `conversation.created`, `conversation.updated`, `turn.started`, `me
 `turn.completed`, `grant.revoked`, `notice`, `bot.reply`, `bot.turn.completed`. The set is open.
 Events carry ids, not message bodies; bodies are read from `/v1/conversations/{id}/items` under the
 same permission check.
+
+**Chat turn events** (amendment, 2026-12-10; accepted by maintainer rayrayxu on 2026-12-11).
+
+1. `chat.turn.completed` is sent on the instance stream when a turn ends in one of the user's
+   dashboard chats. Its `conversation` and `response` are null, and `data` holds `chat`, the
+   `chat_…` id that `GET /v1/crew/chats` lists for that chat, `turn`, the turn's number in the
+   chat, and `result`, one of `completed`, `cancelled`, `failed` and `incomplete`, the words
+   `turn.completed` uses. It carries no title, message text, tool, model or person.
+2. A caller receives it only for a chat that `GET /v1/crew/chats` lists to that caller when the
+   turn ends: the machine owner, and an app credential whose grant holds `chats:list`. The event
+   never names a chat the list leaves out.
+3. It is sent once for every turn that started, however the turn ends: the agent finished, a
+   person or an app stopped it, it failed, or its reply was cut at a limit. A turn has started
+   once the gateway opened it in the chat's crew log, just before it sent the prompt to the
+   agent. A message the gateway refused, expired, cancelled or dropped before its turn started
+   sends no event: the sender learns that from its own send call. A tool approval the turn
+   waits on does not end it. Two turns that run one after the other, a queued message starting
+   the second, send two events, in the order the turns ran.
+4. It is sent after the turn's reply is stored, so a read of the chat through the gateway made on
+   the event returns that reply. For a turn that was stopped or failed, that is the part of the
+   reply written before it ended, and a turn stopped before it wrote any reply has none. The
+   promise is about a read through the gateway, not about the gateway's files on disk.
+5. A turn that a gateway shutdown or a crash cuts off sends no event, because its reply may not
+   be stored. After the restart the chat reads as interrupted, and a client reads
+   `GET /v1/crew/chats` again when its stream reconnects.
+6. A client treats a `result` word it does not know as a turn that ended for a reason it cannot
+   name.
+7. The App Kit WebSocket carries the same turn end as the frame `chat.turn.completed`, with
+   `slot`, `turn` and `result`, to an app whose `permissions.events` lets it see that chat. The
+   gateway makes both from one event. Each layer numbers the turn as that layer already does:
+   the frame's `turn` is the chat's turn generation, the number `chat_done` carries, and the
+   event's `data.turn` is the turn's number in the chat, which a restart does not change.
+
+**Chat turn event delivery** (amendment, 2026-12-11; accepted by maintainer rayrayxu on 2026-12-12).
+
+1. An app credential reads its own grant's instance stream with `GET /v1/crew/events` and no
+   `conversation`, when its grant holds `chats:list`. The stream is numbered for that grant alone.
+   A credential that does not hold `chats:list` is answered `403 insufficient_scope` there.
+2. `chat.turn.completed` is written to the stream of every grant that may list the chat when the
+   turn ends, and to the machine owner's stream. A grant that is paused when the turn ends is not
+   sent it; after a resume, the app reads `GET /v1/crew/chats`.
+3. `data.turn` is the turn's number in the chat's own log. It increases with each turn of a chat and
+   is not consecutive: a turn that wrote more rows moves it further, so a client does no arithmetic
+   on it. A turn that regenerates an earlier reply carries the number of the turn it repeats.
+4. A turn of `POST /v1/responses` or `POST /v1/chat/completions` sends `turn.completed` on its
+   conversation stream and never `chat.turn.completed`.
+5. Two kinds of stop can leave a turn's event unwritten, and in both the readers are told. A
+   gateway that stops without its shutdown step, after it opened a reader's instance stream,
+   leaves that stream broken for the gateway that starts next; the gateway opens the owner's
+   stream and that of every grant that may list chats soon after it starts, a grant's when the
+   grant is made, and each stream before it writes a turn's event there. A shutdown that cannot
+   write a queued event within its wait (at most 1 second) leaves the same streams broken. In both cases, from the first read after the
+   restart, a cursor older than the stop is answered `410 resync_required`, until the reader reads
+   `GET /v1/crew/chats` again and continues from `latest_seq`. So a turn that ended just before
+   such a stop, whose event was never written, is not missed. A turn that ends after the shutdown
+   step began counts as one the shutdown cut off (item 5 of "Chat turn events"): its event may be
+   missing, and a client reads `GET /v1/crew/chats` again when its stream reconnects.
+6. While the gateway cannot read its grant record, a grant's instance stream is not written and the
+   grant is not told: a turn that ends then reaches the owner's stream alone. Once the record can
+   be read again, an app that needs certainty reads `GET /v1/crew/chats`.
+7. The gateway checks that a chat is still open when its turn ends, and then writes the event. A
+   chat closed between that check and the write can still be named by that one event, so a client
+   ignores a `chat.turn.completed` whose `chat` is not in its latest read of `GET /v1/crew/chats`,
+   or reads the list again.
+8. A grant's instance stream is deleted after the grant is revoked, and after an expired grant is
+   dropped from the grant record, which happens when the gateway next writes that record or starts.
+   The grant's credential is refused from then on, so no reader can read the stream again.
 
 Tool and plan events use four status words, the same ones ACP uses: `pending`, `in_progress`,
 `completed`, `failed`. `tool.called` and `tool.completed` share one `call_id`; `tool.completed`
@@ -635,7 +792,7 @@ after 24 hours unused and 7 days in all, and at most 5 requests wait per `client
 
 **Local authorization: what the owner reads and ends** (amendment, 2026-11-20; accepted by a
 maintainer on 2026-12-02, except three sentences in item 2 that stay proposed: the ones that begin
-"The app is expected to send", "Unlike `scopes`" and "The grants list returns"):
+"The app is expected to send", "Unlike the other scopes" and "The grants list returns"):
 
 1. `GET /v1/crew/owner/grant-requests/{request_id}` returns one request, answered or not. It is
    added to `crew-owner.yaml` and is not counted in the 59. The request stays readable until it
@@ -672,9 +829,7 @@ maintainer on 2026-12-02, except three sentences in item 2 that stay proposed: t
    The request carries `granted_bots`, and the grant stores them as `bots` with
    `mode: selected`. An app that omits the query parameter asks for no Bot; an approval
    that omits the body field gives no Bot. Explicit `null` gives 400 `invalid_request`
-   ("bots must be a list of strings"). A deny ignores `bots`. Unlike `scopes`, a Bot is
-   never given by default. Records without Bot fields read as none. The grants list
-   returns the owner's recorded Bot selection; no route enforces it yet.
+   ("bots must be a list of strings"). A deny ignores `bots`. Unlike the other scopes, a Bot is never given by default; `bots:chat` is not given by default either. Records without Bot fields read as none. The grants list returns the owner's recorded Bot selection; `GET /v1/crew/bots`, `GET /v1/models` and `POST /v1/responses` hold an app credential to it.
 3. `DELETE /v1/crew/owner/grants/{id}`, already in this RFC, is served for grants made through
    local authorization. Every token under the grant is refused from the next request. A second
    call answers the same 200 until the grant's own expiry, then 404. Such a grant has no outside
@@ -794,6 +949,129 @@ cannot confirm.
 local apps. It stays as it is and gets no new features. A delegated credential calling it gets 403
 `use_responses_api`.
 
+### 10. Installed Apps
+
+**Installed Apps** (amendment, 2026-12-10; accepted by a maintainer on 2026-12-10, as recorded
+in [#50485](https://github.com/kirodotdev/KiroCrew/pull/50485), except the 12-month period in
+10.4, which stays proposed). Nothing in this section is built, and none of the scopes,
+entitlements and operations it names is in [The Public endpoints](#31-the-public-endpoints),
+[Scopes and entitlements](#32-scopes-and-entitlements) or the OpenAPI drafts.
+
+There is one contract for every program that is not the gateway itself: the Crew API. An App
+installed in a Kiro Crew is a client of this contract, like a program outside the gateway. App
+Kit, the toolkit Apps are built with, is a layer on top of the contract: its `ctx` services and
+its SDK hooks call Crew API operations. App Kit also keeps what is not a call to the gateway:
+code that runs inside the gateway, and the way an App's pages appear in the dashboard.
+
+#### 10.1 What an installed App uses today
+
+Today an installed App reaches the gateway through App Kit alone. It calls `/api/*` routes with
+an app token, or calls `ctx` services from code that runs in the gateway. Those routes are
+Internal (see [Three tiers](#2-three-tiers)), so nothing in this contract covers them. An app
+token is refused on every `/v1` route except the frozen `/v1/chat/completions`, where it reaches
+only the App's own chats. An App that runs unattended work, such as one that turns new issues
+into pull requests on a team's shared Kiro Crew, depends on these App Kit surfaces:
+
+| App Kit surface | What the App does with it |
+|---|---|
+| Chat slots (`permissions.chatSlots`, `ctx.chat_slots`) | Opens work chats the owner can see in the dashboard, sends to them, stops, archives and reads them, files them in folders and tags them |
+| Unattended turns (`permissions.workerAutoApprove`, `permissions.unattended`) | Runs the tool calls of its own chats and tasks with nobody watching: on its own worker chats under a grant of at most 24 hours, and in its own tasks only for tools on the task's list. The owner approves the permission at install, and it never goes above the approval-mode policy |
+| GitHub CLI (`permissions.githubCli`, `ctx.github_cli`) | Has the gateway run `gh` commands from a fixed catalog with the person's `gh` login; the App never receives the token |
+| Slack (`permissions.slack`, `ctx.slack`) | Posts and edits its own messages in the channels the owner set up, and links a thread to one of its chats |
+| The gateway's HTTP application (`ctx.http_app`, given to an App with a `routes` hook) | Serves its own routes and background work from inside the gateway |
+| Storage, configuration and pages | Keeps its own data, reads the settings the owner gave it, and shows its own pages |
+
+Until each surface has a Crew API operation, the App Kit surface is what such an App relies on.
+It is kept working as it is, and is changed only as App Kit's own seam level says (see 10.4).
+
+#### 10.2 The installed-App credential
+
+1. When the owner turns an installed App on, the gateway creates a grant for it. The grant's
+   kind is `installed`. The gateway sets the kind; no request can choose it.
+2. The App's consent is its install: the scopes and entitlements of the grant are the ones its
+   manifest declares and the owner approved at install, or later on the App's page. A
+   permission an update adds is not in the grant until the owner approves it.
+3. The gateway hands the grant's access token to the App's backend, to its pages and to its
+   `ctx`. The token is never written where the App's agents can read it.
+4. Turning the App off pauses the grant. Removing the App revokes it. The owner sees, pauses and
+   revokes it on the same Owner routes as any other grant.
+5. The token is judged like any delegated credential: tier, binding, entitlement, then scope
+   (see [Three tiers](#2-three-tiers)). It reaches only what its own grant created.
+6. **Installed-only entitlements** (amendment, 2026-12-10; accepted by a maintainer on
+   2026-12-10, as recorded in [#50485](https://github.com/kirodotdev/KiroCrew/pull/50485)). Some scopes are issued only to a grant
+   of kind `installed`. Each scope that only a grant of kind `installed` may hold needs an
+   entitlement that is issued only to such a grant: `turns.unattended` for unattended turns and
+   `github.run` for `github:run`. A grant of any other kind that asks for one is refused it at
+   consent. A request that needs one and lacks it is answered 403 `entitlement_required`, with
+   the entitlement named in the body, as for any entitlement (see
+   [Scopes and entitlements](#32-scopes-and-entitlements)).
+
+#### 10.3 First operations
+
+The first operations an installed App needs, in this order:
+
+1. **Visible work chats.** `POST /v1/conversations` takes an optional `crew.chat` object
+   (`title`, `folder`, `tags`). The conversation stays a record of its turns and has no
+   dashboard chat id. The owner's dashboard already shows the session a grant's turn runs on
+   (accepted amendment (4), 2026-12-03, on `POST /v1/responses` in `crew-public.yaml`: "The
+   owner's dashboard still shows the session and can stop it."). `crew.chat` only lists that
+   session in the owner's sidebar, under its title, folder and tags; the dashboard reads it
+   through its own Internal routes. Turns, cancel and delete work on the conversation as on any
+   other. The sentence "A conversation is a record of its turns and is not a dashboard chat" in
+   this RFC's Status stays true.
+
+   This amendment changes one clause of an earlier accepted sentence. Amendment (2),
+   2026-11-26, on `POST /v1/conversations` in `crew-public.yaml` reads: "A conversation is a
+   record of its turns, not a dashboard chat: it is not shown in the dashboard, and a dashboard
+   chat has no conv_ id." With this amendment, "it is not shown in the dashboard" reads "it is
+   not listed in the dashboard's sidebar unless it was created with `crew.chat`". The rest of
+   that sentence stays.
+2. **Unattended turns.** The entitlement `turns.unattended`, issued only to a grant of kind
+   `installed`, holds a list of tools the owner approved. A turn of that grant runs a tool call
+   on the list without asking; any other call waits for the owner as before. The approval-mode
+   policy and the owner's security policy still apply, and an App still never answers an
+   approval.
+
+   **The exception to "every tool call waits"** (amendment, 2026-12-10; accepted by a maintainer
+   on 2026-12-10, as recorded in [#50485](https://github.com/kirodotdev/KiroCrew/pull/50485)). Two earlier texts say a grant's
+   turn never runs a tool call unasked, and both keep holding
+   for every grant that is not of kind `installed`. Amendment (2), 2026-12-03, on
+   `POST /v1/responses` in `crew-public.yaml` reads: "Every tool call in it waits for the
+   owner's answer". This RFC's Status says of a turn a local app credential runs: "that turn
+   takes none of the gateway's auto-approvals". With this amendment, a turn of a grant of kind
+   `installed` that holds `turns.unattended` is the one exception, and only for a call on that
+   grant's list. The OpenAPI text changes in the change that builds `turns.unattended`.
+3. **GitHub commands.** `POST /v1/crew/github/commands/{command_id}` runs one command from the
+   gateway's fixed catalog that the grant holds, with the scope `github:run`, issued only to a
+   grant of kind `installed`. The answer carries the exit code and the redacted output, never a
+   token.
+
+Schedules, workflows and helper Bots in [The Public endpoints](#31-the-public-endpoints) serve a
+grant of kind `installed` when they are built. Slack messages, the App's configuration and
+inbound events follow as their own operations.
+
+#### 10.4 Moving App Kit onto the contract
+
+Every step of this section ships behind one Feature Preview that is off by default. While it is
+off, an installed App works exactly as before: the gateway creates no grant for it, and its
+`ctx` services and the `/api/*` routes it calls run their existing code. The Feature Preview is
+removed only after installed Apps have been shown to keep working with it on.
+
+1. A `ctx` service whose capability has a Crew API operation calls that operation's code inside
+   the gateway. Its name and its arguments do not change.
+2. When an `/api/*` route an App uses has a Crew API operation, the route keeps answering an
+   app token, with a `Deprecation` header that names the operation, for at least 12 months
+   (proposal, not final). Its one basis is the 12 months a preview operation gets in
+   [Versioning](#9-versioning-and-compatibility): an App's author follows in two or three
+   releases.
+3. Each step raises App Kit's seam level, so an App can tell what its host offers.
+4. Staying in App Kit, on purpose: code that runs inside the gateway (an App's hooks), the way
+   an App's pages appear in the dashboard, an App's own storage, and the helper functions of
+   its backend. None of them is a call to the gateway.
+5. Never in the Crew API: answering an approval in a chat of the owner. App Kit's
+   `permissions.sessionApproval` stays an App Kit permission the owner grants at install, and
+   no Crew API scope carries it.
+
 ## Security considerations
 
 - **Fail closed on identity.** An unknown credential kind, a non-Public endpoint, a resource from
@@ -807,6 +1085,9 @@ local apps. It stays as it is and gets no new features. A delegated credential c
   notifications need an entitlement the app holds and a scope the user granted. A conversation with
   a Bot (`bots:chat`) has no entitlement: the user ticks the scope and each Bot by hand, and the
   grant's memory setting says whether the Bot reads its memory.
+- **Chat titles (proposed amendment, 2026-12-06).** A chat's title is written from its first
+  messages and can name its topic. `chats:list` returns titles only while the grant's `chat_titles`
+  is on, and the consent page says so.
 - **Residual risk.** What an app lets the agent read (memory, knowledge, tool output) can flow to
   that app's own tools. `memory:read` and `knowledge:read` therefore never reach a Bot's private
   memory, and no scope lets an app write memory directly. A conversation with a Bot (`bots:chat`) is
@@ -860,7 +1141,7 @@ local apps. It stays as it is and gets no new features. A delegated credential c
 
 | File | Contents |
 |---|---|
-| [`crew-public.yaml`](assets/crew-api/crew-public.yaml) | The 48 Public operations: request and response schemas, examples, security and scope, entitlement, phase, error responses, SSE event lists, and the `webhooks` callback |
+| [`crew-public.yaml`](assets/crew-api/crew-public.yaml) | The 49 Public operations: request and response schemas, examples, security and scope, entitlement, phase, error responses, SSE event lists, and the `webhooks` callback |
 | [`crew-owner.yaml`](assets/crew-api/crew-owner.yaml) | The 11 new Owner operations in full, the one wrapped route, and the 96 candidate routes as a list |
 | [`components.yaml`](assets/crew-api/components.yaml) | The error body, pagination, the Response object, stream and instance events, quota headers, `Idempotency-Key`, request id, webhook signature headers, tool errors |
 | [`redocly.yaml`](assets/crew-api/redocly.yaml) | Lint configuration; run `npx @redocly/cli lint` in that directory |

@@ -141,3 +141,14 @@ def test_the_turn_after_a_compaction_still_restores_the_block(tmp_path, monkeypa
     provider = _kas_provider({"template://writer#prompt": PERSONA})
     msg = _turn(tmp_path, provider, fresh=False)
     assert f"{BLOCK}\n{PERSONA}\n[END AGENT SYSTEM PROMPT]" in msg
+
+
+def test_a_spec_on_the_managed_pointer_keeps_the_block_beside_the_stub(tmp_path, monkeypatch):
+    # KAS is sent the stub for such a spec, so the block is the contract's one copy.
+    from kiro_crew.agent import _NATIVE_PROMPT_STUB, _prompt_path
+
+    _write_spec(tmp_path, monkeypatch, f"file://{_prompt_path()}")
+    msg = _turn(tmp_path, _kas_provider({"template://writer#prompt": _NATIVE_PROMPT_STUB}))
+    # The block itself, not the contract's own mention of its marker.
+    assert msg.count(f"{BLOCK}\n") == 1
+    assert _NATIVE_PROMPT_STUB not in msg

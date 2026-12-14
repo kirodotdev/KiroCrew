@@ -76,7 +76,9 @@ from kiro_crew.messaging.split import (
     FENCE_CLOSE,
     FENCE_OPEN,
     bounded_for_delivery,
+    close_open_fence,
     iter_fence_lines,
+    iter_fence_spans,
     split_markdown_safe,
 )
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -176,6 +178,20 @@ def _fence_info(opener: str) -> str:
     return match.group(1).lower() if match else ""
 
 
+def open_diagram_start(text: str) -> int | None:
+    """Where a ``mermaid`` fence still open at the end of *text* begins, else ``None``.
+
+    :func:`to_whatsapp_text` converts an open block as far as it goes: its source
+    as code while no line reads as an edge, flattened arrows once one does, so
+    every line in it can still change. A closed block, and any other open fence,
+    converts the same whatever follows.
+    """
+    if close_open_fence(text) == text:
+        return None
+    start = list(iter_fence_spans(text))[-1][0]
+    return start if _fence_info(text[start:].split("\n", 1)[0]) == MERMAID_INFO else None
+
+
 def _sub_outside_code(
     pattern: re.Pattern[str], repl: Callable[[re.Match[str]], str], line: str
 ) -> str:
@@ -241,6 +257,30 @@ def _convert_line(line: str) -> str:
     return f"*{line}*" if heading else line
 
 
+def screened_text(content: str) -> str:
+    """*content* as :func:`to_whatsapp_text` reads it before its first reduction.
+
+    For a caller that has to know where a reduction such as the thinking cut
+    starts in what conversion sees: ANSI stripped, display-screened and
+    normalised, as the authored text is before anything is removed from it.
+    """
+    # Normalise BEFORE anything reads line structure. Everything after this is
+    # line-shaped or anchored, so a colour escape in front of a ``#`` hides the
+    # heading from ``_convert_line`` and the reader gets a literal hash; the strip
+    # also reassembles a credential the escapes had split, which is why it belongs
+    # on the scanned side of a screen rather than after one.
+    #
+    # ``redact_for_display`` strips ANSI itself, so the explicit call is belt: it
+    # keeps the ordering visible here instead of resting on another function's
+    # internals. The screen is what the ANSI guarantee is PINNED against.
+    text = strip_ansi(content or "")
+    # The belt half of the screen (see the module docstring): the only scan that
+    # reads the authored text as one piece, before a reduction removes a span from
+    # it. It also carries the normalisation the conversion depends on.
+    text, _ = redact_for_display(text, _redact_all)
+    return text
+
+
 def to_whatsapp_text(content: str) -> str:
     """The text WhatsApp will show: dialect-converted and display-screened.
 
@@ -253,20 +293,7 @@ def to_whatsapp_text(content: str) -> str:
     runs once on the authored form and once on the delivered form, with every
     rewrite in between.
     """
-    # Normalise BEFORE anything reads line structure. Everything below is
-    # line-shaped or anchored, so a colour escape in front of a ``#`` hides the
-    # heading from ``_convert_line`` and the reader gets a literal hash; the strip
-    # also reassembles a credential the escapes had split, which is why it belongs
-    # on the scanned side of a screen rather than after one.
-    #
-    # ``redact_for_display`` strips ANSI itself, so the explicit call is belt: it
-    # keeps the ordering visible here instead of resting on another function's
-    # internals. The screen is what the ANSI guarantee is PINNED against.
-    text = strip_ansi(content or "")
-    # The belt half of the screen (see the module docstring): the only scan that
-    # reads the authored text as one piece, before a reduction removes a span from
-    # it. It also carries the normalisation the conversion below depends on.
-    text, _ = redact_for_display(text, _redact_all)
+    text = screened_text(content)
     # No closing tag arrives mid-stream, so an opener owns the remainder: on this
     # channel a live frame is a real send, and its notification would carry the
     # model's scratchpad.

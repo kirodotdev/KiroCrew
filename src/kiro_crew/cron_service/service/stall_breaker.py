@@ -54,10 +54,11 @@ def _apply_loop_stall_breaker(self: CronService) -> str | None:
     BEFORE they are swept, because the doctor and the restart notification
     read the same evidence afterwards: an ambiguous verdict the breaker
     declined to act on must still reach the operator who can act on it. Each
-    run the newest dump does not explain is filed instead
-    (:meth:`_file_cut_run`) before its marker goes: with no dump at all, or
-    with a dump an earlier boot settled (and swept its own markers for), that
-    is every run a marker names.
+    run other than the one the verdict blames is filed instead
+    (:meth:`_file_cut_run`) before its marker goes: a candidate the verdict
+    did not blame was cut all the same, and with no dump at all, or with a
+    dump an earlier boot settled (and swept its own markers for), that is
+    every run a marker names.
 
     A dump is CLAIMED, and its markers swept, only once the breaker has
     reached a verdict that survives a restart. A pause the store refused to
@@ -88,6 +89,14 @@ def _loop_stall_breaker_verdict(self: CronService) -> str | None:
         logger.debug("loop-stall attribution failed; breaker skipped", exc_info=True)
         return None
     paused: str | None = None
+    # The run a verdict blames: a cron-surface stall with exactly one run in
+    # flight. A host-wide pause ended the gateway whatever job was in flight, so
+    # the job is not what the breaker exists to stop.
+    blamed = (
+        attribution.job
+        if attribution is not None and attribution.is_cron and attribution.host_pause_secs is None
+        else None
+    )
     # Only a dump no earlier boot claimed gets a verdict: a claimed one's
     # evidence has been recorded, and re-pausing a job the operator resumed is
     # what the claim prevents.
@@ -100,13 +109,7 @@ def _loop_stall_breaker_verdict(self: CronService) -> str | None:
                 attribution.candidates,
                 attribution.unrelated_abandoned,
             )
-        # A host-wide pause ended the gateway whatever job was in flight, so the
-        # job is not what the breaker exists to stop.
-        if (
-            attribution.is_cron
-            and attribution.job is not None
-            and attribution.host_pause_secs is None
-        ):
+        if blamed is not None:
             settled, paused = self._pause_for_loop_stall(attribution)
             if not settled:
                 return None
@@ -118,15 +121,16 @@ def _loop_stall_breaker_verdict(self: CronService) -> str | None:
         # missing, the markers are the only copy of what the doctor has to show.
         if not (recorded and cron_inflight.write_claim(self._dir, attribution.dump.name)):
             return paused
-    # The dump's own runs are its candidates, and its verdict has consumed them.
-    # Every other abandoned marker names a run cut short by an exit that left no
-    # dump of its own (a crash, a kill, a power loss): a dump stays on disk long
-    # after its stall, so the newest one can be days older than the exit that
-    # cut these. A run still in its jitter wait is never a candidate either. Each
-    # such run is filed before its marker goes.
-    explained = {m.path for m in attribution.candidates} if attribution is not None else set()
+    # The blamed run is the verdict's own: the verdict pauses its job, or finds
+    # it paused or gone. Every other abandoned marker names a run the exit cut
+    # with nothing recorded: a candidate the verdict did not blame (a chat or
+    # channel stall, a host-wide pause, several runs in flight), or a run cut
+    # short by an exit that left no dump of its own (a crash, a kill, a power
+    # loss): a dump stays on disk long after its stall, so the newest one can be
+    # days older than the exit that cut these. A run still in its jitter wait is
+    # never a candidate either. Each such run is filed before its marker goes.
     for marker in cron_inflight.abandoned_markers(self._dir):
-        if marker.path in explained or self._file_cut_run(marker):
+        if (blamed is not None and marker.path == blamed.path) or self._file_cut_run(marker):
             cron_inflight.remove_markers([marker])
     return paused
 
@@ -239,6 +243,28 @@ def _pause_for_loop_stall(
     return (True, job.id)
 
 
+def _consumed_one_shot(
+    marker: cron_inflight.RunningMarker, notice: cron_inflight.CutRunNotice
+) -> CronJob:
+    """The fields of a consumed one-shot its cut run's row and notice read."""
+    from kiro_crew.cron_service.model import CronJob, CronSchedule
+
+    return CronJob(
+        id=marker.job_id,
+        name=marker.name,
+        message="",
+        schedule=CronSchedule(kind="at"),
+        enabled=False,
+        delete_after_run=True,
+        silent=notice.silent,
+        channel=notice.channel or None,
+        channel_type=notice.channel_type,
+        target_id=notice.target_id,
+        session_key=notice.session_key,
+        created_by=notice.created_by,
+    )
+
+
 def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> bool:
     """File the run *marker* names, which a hard exit cut short. WORKER-THREAD ONLY.
 
@@ -262,6 +288,12 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
     marker stays and the in-memory pause keeps this boot from firing it; the
     next boot retries from disk. A jitter-phase marker ran nothing, so that
     one-shot stays enabled and due.
+
+    A job gone from the store was removed, and its history with it, so there is
+    nothing to file, unless a token-bearing marker carries a
+    :class:`~kiro_crew.cron_inflight.CutRunNotice`: then a run ``stop()`` cut
+    had its one-shot consumed by its own merge and its process ended before the
+    row, and the row and the notice are filed from the marker, once.
     """
     run = marker.run_token
     note = interruption_note(dispatched=marker.phase != cron_inflight.JITTER_PHASE)
@@ -271,11 +303,18 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
         if self._load_failed or self.quarantined_store is not None:
             return False
         job = next((j for j in self._jobs if j.id == marker.job_id), None)
+        consumed = job is None
         if job is None:
-            # Nothing to file into: a removed job's history went with it.
-            return True
+            if run is None or marker.notice is None:
+                # Nothing to file into: a removed job's history went with it.
+                return True
+            # A one-shot the cut run's own merge consumed before its row landed:
+            # the marker carries what the row and the notice read from the job.
+            job = _consumed_one_shot(marker, marker.notice)
+            note = interruption_note(dispatched=marker.notice.dispatched)
         parks_one_shot = (
-            job.schedule.kind == "at"
+            not consumed
+            and job.schedule.kind == "at"
             and job.delete_after_run
             and marker.phase != cron_inflight.JITTER_PHASE
         )
@@ -329,6 +368,7 @@ def _file_cut_run(self: CronService, marker: cron_inflight.RunningMarker) -> boo
                 return False
     record = CronRunRecord(
         job_id=job.id,
+        job_name=job.name,
         started_at=marker.started_at,
         finished_at=marker.started_at,
         status="cancelled",

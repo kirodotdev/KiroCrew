@@ -26,7 +26,7 @@ from kiro_crew.constants import LEAKED_TOOL_CALL_NOTE, NO_TOOL_CALLS_NOTE, UNVER
 from kiro_crew.context_management import COMPLETION_KEEP_DEFAULT_CHARS
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DEFERRED_STEP_WORKERS, DeferredTool
-from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why
+from kiro_crew.mcp_tools.spawn_parts.listing import _queued_why, stopped_run_note
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.subagent_read_collected import post_mark_collected
 from kiro_crew.validation import (
@@ -466,6 +466,11 @@ class _SubAgentsStep(DeferredTool):
                     }
                 )
             )
+        self._append_unsettled(sa_results)
+        return "\n\n".join(sa_results)
+
+    def _append_unsettled(self, sa_results: list[str]) -> None:
+        """The members of unknown acceptance, then the plain refusals."""
         if self.sa_unknown:
             sa_results.append(
                 json.dumps(
@@ -483,7 +488,6 @@ class _SubAgentsStep(DeferredTool):
             )
         if self.sa_errors:
             sa_results.append(json.dumps({"status": "spawn_errors", "errors": self.sa_errors}))
-        return "\n\n".join(sa_results)
 
     def _submit_one(self) -> str | None:
         if self._submit_index < len(self.agents_input):
@@ -505,8 +509,8 @@ class _SubAgentsStep(DeferredTool):
             self._submit_index += 1
             if data.get("transport_error"):
                 line = f"{redact(prompt)[:60]}: {redact(str(data.get('error', '')))}"
+                # Never in ``sa_errors`` too: that list reads as "did not start".
                 self.sa_unknown.append(line[:_SA_ERROR_MAX_CHARS])
-                self.sa_errors.append(line[:_SA_ERROR_MAX_CHARS])
             elif data.get("error"):
                 self.sa_errors.append(
                     f"{redact(prompt)[:60]}: {redact(data['error'])}"[:_SA_ERROR_MAX_CHARS]
@@ -521,6 +525,24 @@ class _SubAgentsStep(DeferredTool):
         self.next_due = now
         if self._submit_index < len(self.agents_input):
             return None
+        if not self.sa_ids and self.sa_unknown:
+            # No confirmed start, yet some may run: ``spawn_run``'s wording.
+            refused = "".join(f"  - {e}\n" for e in self.sa_errors)
+            return (
+                (f"Error spawning sub-agents:\n{refused}" if refused else "")
+                + f"Error: acceptance status is unknown for {len(self.sa_unknown)} "
+                + "sub-agent(s):\n"
+                + "".join(f"  - {e}\n" for e in self.sa_unknown)
+                + "The gateway may have accepted these before the response failed. Do not "
+                "retry automatically. Check spawn_list"
+                # A ``subagent:`` parent gets no completion event (``spawn_run`` too).
+                + (
+                    " and wait for completion events"
+                    if self.parent_session and not self.parent_session.startswith("subagent:")
+                    else " and read a listed run with spawn_status"
+                )
+                + " before spawning them again."
+            )
         if not self.sa_ids and self.sa_errors:
             return "Error spawning sub-agents:\n" + "\n".join(f"  - {e}" for e in self.sa_errors)
         if not self.sa_ids:
@@ -687,6 +709,7 @@ class _SubAgentsStep(DeferredTool):
                 _block_of[aid] = len(sa_results)
                 failure = {
                     "agent": label,
+                    "id": aid,
                     "status": "error",
                     "error": redact(sa_st["error"]),
                     "text": self._inline_result(
@@ -701,9 +724,16 @@ class _SubAgentsStep(DeferredTool):
                 )
                 record: dict[str, Any] = {
                     "agent": label,
+                    "id": aid,
                     "status": "completed",
                     "text": result_text,
                 }
+                if sa_st.get("stopped") is True:
+                    # A stop leaves ``error`` unset, so it lands here. This call marks the
+                    # child collected, so the completion event that says it was stopped is
+                    # not injected either: the record has to say it.
+                    record["status"] = "stopped"
+                    record["note"] = stopped_run_note(sa_st)
                 # Exactly True: a status read that does not say (a run recovered
                 # from disk, a stopped or failed run) attaches nothing.
                 if sa_st.get("made_no_tool_calls") is True:
@@ -712,6 +742,12 @@ class _SubAgentsStep(DeferredTool):
                     record["leaked_tool_call"] = f"This agent {LEAKED_TOOL_CALL_NOTE}"
                 if sa_st.get("served_model_unverified") is True:
                     record["served_model_unverified"] = f"This agent {UNVERIFIED_MODEL_NOTE}"
+                stale = sa_st.get("stale_turn_end")
+                if isinstance(stale, str) and stale:
+                    record["stale_turn_end"] = f"This agent {stale}"
+                downgrade = sa_st.get("served_model_downgrade")
+                if isinstance(downgrade, str) and downgrade:
+                    record["served_model_downgrade"] = f"This agent ran on {downgrade}."
                 withheld = sa_st.get("crew_tools_withheld")
                 if isinstance(withheld, str) and withheld:
                     record["crew_tools_withheld"] = f"This agent {withheld}"
@@ -757,8 +793,7 @@ class _SubAgentsStep(DeferredTool):
             )
         if self.resume_note:
             sa_results.append(json.dumps(self.resume_note))
-        if self.sa_errors:
-            sa_results.append(json.dumps({"status": "spawn_errors", "errors": self.sa_errors}))
+        self._append_unsettled(sa_results)
         self._carried_ids = _carried_in_reply(sa_results, _block_of)
         self._counts = {
             "completed": completed,
@@ -795,13 +830,25 @@ class _SubAgentsStep(DeferredTool):
     def on_answered(self, written: bool) -> None:
         # The reply that carries these members is now in the parent's pipe, so
         # their completion events must not play as a second turn. Marked only
-        # then: a torn write, a pooled backend's answer, a cancel or a crash
-        # before the write marks nothing, and each member is delivered as an
-        # ordinary completion -- a duplicate at worst, never a loss.
+        # then: a torn write, a cancel or a crash before the write marks nothing,
+        # and each member is delivered as an ordinary completion -- a duplicate at
+        # worst, never a loss. A pooled backend's whole write is ``on_relayed``.
         ids, self._answered_ids = self._answered_ids, []
         if not written or not ids or not self.parent_session:
             return
         self._mark_collected(ids)
+
+    def on_relayed(self, text: str) -> None:
+        # A pooled backend's whole write reached the MCP broker, not kiro-cli. The
+        # mark says so (``relayed_ids`` and the digest of the text written, never
+        # ``written``): the gateway holds it under the spawning attempt and confirms
+        # it only when that attempt landed and kiro-cli reported, in the parent's
+        # session, a completed call with the same text. The text names each child
+        # by its run id, so no other call's reply has that digest.
+        ids, self._answered_ids = self._answered_ids, []
+        if not ids or not self.parent_session:
+            return
+        post_mark_collected(ids, self.parent_session, tool="spawn_sub_agents", relayed=text)
 
     def _mark_collected(self, ids: list[str]) -> None:
         """Tell the gateway these children's results were returned inline.

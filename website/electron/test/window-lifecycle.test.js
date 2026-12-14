@@ -164,6 +164,7 @@ describe("window lifecycle module boundary", () => {
       "chrome.js",
       "linux-captions.js",
       "prompts.js",
+      "relaunch-windows.js",
       "session-security.js",
     ]);
     for (const owner of owners) {

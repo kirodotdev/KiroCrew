@@ -6,7 +6,8 @@ records the session's end there, and then shuts the provider down, ends the pare
 sub-agent runs and releases its companion runtime. They differ in what survives: ``reset``
 recycles the process and keeps the conversation and its queued follow-ups, ``remove``
 keeps the session-map entry, ``discard_conversation`` drops only the native sid, and
-``destroy`` deletes the map entry. A new way to end one key's session goes here.
+``destroy`` deletes the map entry and drops what is parked for the key. A new way to
+end one key's session goes here.
 
 Instance fields written: none.
 
@@ -16,11 +17,14 @@ Instance fields read: ``_deps``, ``_owner``, ``state``.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.messaging import turn_ceiling
+from kiro_crew.messaging.link import canonical_key
 from kiro_crew.metrics.sessions import (
     END_REASON_DESTROYED,
     END_REASON_DISCARDED,
@@ -30,7 +34,12 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
 )
 from kiro_crew.runtime_ownership import RUNTIME_TENANCY, is_shared_chat_runtime
-from kiro_crew.session_lifecycle_parts.parked_queue import _park_queue, allocation_identity
+from kiro_crew.session_lifecycle_parts.parked_queue import (
+    _park_queue,
+    allocation_identity,
+    respawn_while_parked,
+    take_parked_queue,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.session_lifecycle import SessionLifecycleService, _SessionEntry, _TeardownScope
@@ -72,8 +81,9 @@ def _pid_is_still_held(
     shutdown already released what it held. A dead runtime's holdings are not
     counted, so a crashed process is still reaped and its children swept.
 
-    Asked only for a session on a SHARED chat runtime; every other reset keeps
-    its force-kill and child sweep unchanged.
+    A session on a SHARED chat runtime counts both. Every other reset passes
+    ``RUNTIME_TENANCY.claims_on_pid`` as *holders*, so only a tenancy spares its
+    process.
     """
     from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
@@ -118,6 +128,31 @@ def _turn_in_flight(session: Any, *, refuse_only_on_active_turn: bool = False) -
     # An unknown provider shape keeps the strict answer: refusing a teardown is recoverable,
     # tearing down a streaming reply is not.
     return bool(has_active_turn()) if callable(has_active_turn) else True
+
+
+def _track_respawn(state: Any, key: str, task: asyncio.Task[Any]) -> None:
+    """Record *task* as a successor respawn for *key* until it ends (``respawns``).
+
+    Called before any await after the task is created, so a ``remove`` or
+    ``destroy`` that lands before the task runs still finds it.
+    """
+    key = canonical_key(key)
+    state.respawns.setdefault(key, set()).add(task)
+
+    def _forget(done: asyncio.Task[Any]) -> None:
+        state.closed_respawns.pop(done, None)
+        _untrack_respawn(state, key, done)
+
+    task.add_done_callback(_forget)
+
+
+def _untrack_respawn(state: Any, key: str, task: object) -> None:
+    """Drop *task* from the canonical *key*'s ``respawns`` entry."""
+    tasks = state.respawns.get(key)
+    if tasks is not None:
+        tasks.discard(task)
+        if not tasks:
+            del state.respawns[key]
 
 
 async def reset(
@@ -298,8 +333,13 @@ async def reset(
         rescued = (
             self._park_reset_queue(key, session)
             if session is not None and not ends_conversation
-            else 0
+            else ()
         )
+        if rescued and scope is not None:
+            # The respawn below is created only after the teardown awaits, so the
+            # scope stands in for it from this pop: a close during those awaits
+            # marks it, and no successor starts for the closed chat.
+            scope.fence_respawn(self.state, canonical_key(key))
         if session is not None:
             # Order matters: the holder is recorded BEFORE its waiters are
             # woken, so the successor a woken waiter creates is already
@@ -382,7 +422,7 @@ async def reset(
                     )
                 )
         try:
-            await session.provider.shutdown()
+            await shutdown_retiring_unused(owner._session_map, key, session.provider)
         except BaseException as exc:  # noqa: BLE001 - re-raised below, after the cancel
             # DEFERRED rather than propagated, and re-raised at the end of the method.
             # The cancel that ends this parent's children lives past the bottom of this
@@ -397,14 +437,23 @@ async def reset(
             # A shared chat runtime (``chat_runtime_sharing`` preview) outlives
             # one session's shutdown by design: its co-tenants hold it and the
             # last to leave kills it. So a pid still held by anyone else is left
-            # alone, and so are its children.
-            shared_with_others = is_shared_chat_runtime(session.provider) and _pid_is_still_held(
-                pid, log_label=f"Reset {key}"
+            # alone, and so are its children. Any other runtime is left alone only
+            # for a TENANCY: a session-sharing sub-agent bound to or mid-turn on
+            # it, which the gate just refused the shutdown's kill for. A lease
+            # left on such a runtime does not spare it.
+            shared_with_others = _pid_is_still_held(
+                pid,
+                holders=(
+                    None
+                    if is_shared_chat_runtime(session.provider)
+                    else RUNTIME_TENANCY.claims_on_pid
+                ),
+                log_label=f"Reset {key}",
             )
             if shared_with_others:
                 logger.info(
-                    "Reset %s: PID %d still serves other live sessions; leaving it and "
-                    "its children alone",
+                    "Reset %s: PID %d is still held by another session or sub-agent; "
+                    "leaving it and its children alone",
                     key,
                     pid,
                 )
@@ -463,7 +512,11 @@ async def reset(
             await owner.release_subagent_runtime(key)
         except Exception:
             logger.debug("Reset %s: subagent runtime cleanup failed", key, exc_info=True)
-    if rescued and session is not None:
+    if rescued and session is not None and scope is not None and scope.take_fence():
+        # Closed during the teardown: ``remove`` left the follow-ups parked for the
+        # key's next session, and ``destroy`` dropped them.
+        logger.info("Reset %s: its chat closed during the teardown; no successor started", key)
+    elif rescued and session is not None:
         # Nothing else starts a successor for a key whose turn just failed: the
         # next message might never come, and the end-of-turn drain of the failed
         # turn finds no live session. The respawn registers one, which adopts
@@ -471,9 +524,19 @@ async def reset(
         # It starts under the popped session's own identity: a later claim
         # takes a live session as-is, so a default-agent successor would run
         # every follow-up, and every message after them, as the wrong agent.
-        task = asyncio.create_task(self._respawn_as(key, allocation_identity(owner, key, session)))
+        task = asyncio.create_task(
+            respawn_while_parked(
+                owner,
+                key,
+                rescued,
+                self._respawn_as,
+                functools.partial(allocation_identity, owner, key, session),
+            )
+        )
         owner._background_tasks.add(task)
         task.add_done_callback(owner._background_tasks.discard)
+        # ``_respawn_as`` runs inside this task, so it is the one a close marks.
+        _track_respawn(self.state, key, task)
     if shutdown_error is not None:
         # The caller still sees what went wrong; it just sees it after this parent's
         # children have been dealt with rather than instead of that.
@@ -486,7 +549,9 @@ async def reset(
     return session is not None
 
 
-def _park_reset_queue(self: SessionLifecycleService, key: str, session: _SessionEntry) -> int:
+def _park_reset_queue(
+    self: SessionLifecycleService, key: str, session: _SessionEntry
+) -> tuple[Any, ...]:
     """Park the popped *session*'s live queue entries for the key's successor.
 
     A recycling reset ends a process, not a conversation, and the queue holds
@@ -494,18 +559,18 @@ def _park_reset_queue(self: SessionLifecycleService, key: str, session: _Session
     asked to drop. Entries a mid-turn cancel marked in ``cancelled`` stay on
     the popped queue, so the teardown's unlink removes their files as before.
     Parking is bounded (``PARKED_QUEUE_MAX``); what does not fit is dropped,
-    counted and logged by ``_park_queue``. Returns how many were parked.
+    counted and logged by ``_park_queue``. Returns the entries handed to it.
     """
     cancelled = session.cancelled
     kept = tuple(entry for entry in session.queue if entry[0] not in cancelled)
     if not kept:
-        return 0
+        return ()
     wanted = {id(entry) for entry in kept}
     remaining = [entry for entry in session.queue if id(entry) not in wanted]
     session.queue.clear()
     session.queue.extend(remaining)
     _park_queue(self._owner, key, kept)
-    return len(kept)
+    return kept
 
 
 def _release_turn_ceiling(self: SessionLifecycleService, folded: str, requested: str) -> None:
@@ -533,13 +598,28 @@ def _release_turn_ceiling(self: SessionLifecycleService, folded: str, requested:
         ceiling.reset(requested)
 
 
-async def remove(self: SessionLifecycleService, key: str) -> None:
-    """Shut down a session while preserving its session-map entry."""
+async def remove(
+    self: SessionLifecycleService, key: str, *, forget_unused_start: bool = False
+) -> None:
+    """Shut down a session while preserving its session-map entry.
+
+    ``forget_unused_start=True`` drops the resume sid of a popped session no turn ever
+    prompted, decided in the pop's lock hold, exactly as ``reset`` does.
+    """
     owner = self._owner
     requested_key = key
     key = owner._fold_key(key)
     async with owner._lock:
+        ending_for = self.state.successor_endings.get(asyncio.current_task())
+        if ending_for is not None and owner._sessions.get(key) is not ending_for:
+            # A closed respawn's ending whose successor already left the key.
+            return
         session = owner._sessions.pop(key, None)
+        drop_sid = (
+            forget_unused_start
+            and session is not None
+            and session.first_turn is self._deps.constants().first_turn_fresh
+        )
         # Snapshot the runs this key owns in the SAME lock hold as the pop: every
         # await below is a window a cold start can register a successor under
         # this key in, and a selection made after one would name the
@@ -552,6 +632,15 @@ async def remove(self: SessionLifecycleService, key: str) -> None:
         self._origin_links.pop(key, None)
         self.state.stop_requests.pop(key, None)
         self._discard_replay_gap(key)
+        # A successor a reset or a hard Stop is still starting for the key is not
+        # wanted any more: it starts nothing, or ends what it registers.
+        for task in self.state.respawns.get(canonical_key(key), ()):
+            self.state.closed_respawns.setdefault(task, False)
+        if session is not None and asyncio.current_task() in self.state.closed_respawns:
+            # A closed respawn ending what it registered: its queue (what the
+            # registration adopted, and anything sent since) waits for the key's
+            # next session, decided with this verb's pop so no enqueue slips past.
+            self._park_reset_queue(key, session)
         # ``orphaned_holders`` is deliberately kept: a holder an earlier reset
         # recorded still owes its late release, and dropping the record would
         # let that release unlock the next session registered under the key.
@@ -562,6 +651,9 @@ async def remove(self: SessionLifecycleService, key: str) -> None:
             # Same tick as the pop: see reset for why recording after the
             # teardown awaits would consume a successor's start.
             await record_session_ended(key, end_reason=END_REASON_REMOVED)
+    if drop_sid:
+        # Before the first await past the lock, for the reason ``reset`` gives.
+        owner._session_map.clear_sid(key)
     # OUTSIDE the ``if session`` guard, because a live provider is not what makes this
     # a parent end. A reset pops the session and keeps the conversation, so the tab
     # close that follows arrives with ``session is None`` while the children are still
@@ -571,7 +663,7 @@ async def remove(self: SessionLifecycleService, key: str) -> None:
     await self._cancel_parent_children(key, teardown_children, verb="remove")
     if session:
         await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
-        await session.provider.shutdown()
+        await shutdown_retiring_unused(owner._session_map, key, session.provider)
         # INSIDE the guard, unlike the cancel above, and the asymmetry is this verb's
         # own contract: ``remove`` on a key it never held must touch nothing
         # (`test_missing_key_teardown_persistence_matrix[remove]` pins zero
@@ -683,7 +775,7 @@ async def remove_if_unclaimed(self: SessionLifecycleService, key: str) -> bool:
         owner._session_map.clear_sid(key)
     await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
     try:
-        await session.provider.shutdown()
+        await shutdown_retiring_unused(owner._session_map, key, session.provider)
     finally:
         # See ``destroy``: the entry is already gone, so a shutdown that raises must
         # not carry the exception past the cancel and leave orphaned children behind.
@@ -739,12 +831,26 @@ async def destroy(
         # this key in, and a selection made after one would name the
         # successor's runs. The cancel itself happens after the teardown.
         teardown_children = self._snapshot_parent_children(key)
+        # What a recycling reset or a forced Stop parked for the key's successor
+        # is this conversation's queue in transit, and a destroy drops the queue:
+        # left parked, the reset's respawn or the key's next session answers it.
+        parked = take_parked_queue(key)
+        if parked:
+            # Their staged files, as the unlink below removes the popped queue's own.
+            owner.clear_queue(key, only=parked)
         owner._advance_session_generation(key)
         owner._compact_cooldown_until.pop(key, None)
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
         self.state.stop_requests.pop(key, None)
         self._discard_replay_gap(key)
+        # As in ``remove``, and one already closed by a ``remove`` now destroys.
+        for task in self.state.respawns.get(canonical_key(key), ()):
+            self.state.closed_respawns[task] = True
+        if session is not None and asyncio.current_task() in self.state.closed_respawns:
+            # As in ``remove``. The deleted conversation's own entries went with
+            # the first destroy, so what is left was sent to the key since.
+            self._park_reset_queue(key, session)
         # ``orphaned_holders`` is kept, as in ``remove``.
         self._release_turn_ceiling(key, requested_key)
         if session is not None:
@@ -837,7 +943,7 @@ async def destroy(
     try:
         if session:
             await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
-            await session.provider.shutdown()
+            await shutdown_retiring_unused(owner._session_map, key, session.provider)
     finally:
         # In the FINALLY, because the parent has already been removed by the time the
         # provider is asked to stop. A shutdown that raises must not carry the
@@ -979,7 +1085,7 @@ async def discard_conversation(
     try:
         if session:
             await asyncio.to_thread(self._deps.get_unlink_session_queue(), session)
-            await session.provider.shutdown()
+            await shutdown_retiring_unused(owner._session_map, key, session.provider)
             if getattr(session.provider, "_kas_shutdown_unconfirmed", False):
                 rt = getattr(session.provider, "_kas_unconfirmed_runtime", None)
                 sid = getattr(session.provider, "_kas_unconfirmed_session_id", None)

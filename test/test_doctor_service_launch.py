@@ -272,3 +272,21 @@ def test_an_unreadable_plist_is_reported_unreadable(tmp_path, monkeypatch, host,
     install._doctor_service_launch()
 
     assert "could not read the program the service starts" in capsys.readouterr().out
+
+
+def test_a_launcher_whose_program_is_gone_is_not_ok(tmp_path, monkeypatch, host, capsys):
+    """A Toolbox update removed the version folder the launcher still names."""
+    from kiro_crew.service import macos
+
+    gone = tmp_path / ".toolbox" / "tools" / "kirocrew" / "0.12.2" / "bin" / "kirocrew"
+    launcher = tmp_path / "live-gateway" / "kirocrew"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text(f'#!/bin/sh\nexec "{gone}" "$@"\n', encoding="utf-8")
+    monkeypatch.setattr(macos, "LIVE_PROGRAM", launcher)
+    _point_at(monkeypatch, _plist(tmp_path, launcher))
+
+    install._doctor_service_launch()
+
+    out = capsys.readouterr().out
+    assert f"service runs: ⚠  {gone} (not found)" in out
+    assert "✅" not in out

@@ -28,9 +28,9 @@ Four parts, in the order you will need them:
   declares `"node": ">=22.12.0"`; `kirocrew doctor` fails below Node 22.12.0, and startup logs a warning.
 - **RAM**: there is no single published floor, because the footprint scales with
   concurrent sessions, spawned subagents, and MCP servers. Two figures from the
-  code give you the shape of it: `acp/runtime_liveness.py` recycles a long-lived
-  multiplexed backend once it passes 500 MiB RSS
-  (`_DEFAULT_MAX_RSS_MB = 500.0`), and the embedding model is loaded in-process
+  code give you the shape of it: `session_background.py` recycles the shared
+  background runtime once its process tree passes 1536 MiB RSS
+  (`BACKGROUND_RSS_FALLBACK_MB`), and the embedding model is loaded in-process
   from a ~610MB GGUF file. Measure your own steady state, then leave headroom:
   MCP cold starts and heavy tool calls spike well above it.
 - **CPU**: a couple of vCPUs is fine for a single user; extra cores help with
@@ -48,17 +48,18 @@ sudo apt-get update && sudo apt-get install -y git tmux python3 python3-pip pyth
 sudo dnf install -y git tmux python3.12 python3.12-pip
 
 # CentOS 7 / RHEL 7 (yum; base repos ship only Python 3.6, which is too old —
-# install a newer interpreter yourself first, e.g. mise; see below)
+# install a newer interpreter yourself first, e.g. with mise)
 sudo yum install -y git tmux
 curl https://mise.run | sh && mise use -g python@3.12
 ```
 
-The `curl … | sh` installer performs this distro Python bootstrap for you. On
-CentOS 7 and older Ubuntu, where no base-repo package supplies Python 3.12+, it
-uses an already-installed [mise](https://mise.jdx.dev/) if you have one and
-otherwise stops with instructions — the signed installer does not pipe an
-unsigned script into a shell, so install mise yourself first
-(`curl https://mise.run | sh`) if you want that path. Install Node.js from your
+The Python packages above, and the mise step on CentOS 7, are for the
+[from-source install](#install-kiro-crew) below; keep git and tmux either way.
+The one-line `curl … | sh` installer needs none of them: it provisions its own
+Python 3.12, with no package manager or sudo, and that interpreter runs on
+old-glibc distros such as CentOS 7. To run it on a system Python 3.12+ instead,
+pass `--system-python` (see
+[One-line install](install.md#a-one-line-install-fastest)). Install Node.js from your
 distro, [nodejs.org](https://nodejs.org/), or a
 version manager such as [nvm](https://github.com/nvm-sh/nvm). `tmux` is handy
 for a first smoke test before you install the service.
@@ -350,7 +351,7 @@ the same and the difference is the whole security story:
   internet, you get TLS and a stable MagicDNS hostname, and who can reach it is
   governed by your tailnet ACLs. This is the better answer for the phone case.
 
-  The guided path is in **Settings → Overview → Phone access**. It supports
+  The guided path is in **Settings → Remote Crew → Phone access**. It supports
   Windows, macOS, and Linux gateway hosts, but it does not pretend that
   tailnet-wide administrator consent is a local setting. Before the one-click
   action appears, Tailscale must be installed and signed in, MagicDNS must be on,
@@ -800,7 +801,7 @@ Safari's address bar.
 
 **The installed app can reopen the last page it showed.** iOS opens the
 manifest's `/`, not the page you added, so the app opens at Sessions. To change
-that on one device, turn on **Settings > Display > Reopen where I left off**.
+that on one device, turn on **Settings > General > Reopen where I left off**.
 The switch is off by default and shows only in the installed app. With it on, a
 launch at `/` replaces it with the last dashboard page the app was on on that
 device, such as one crewmate's chat. A link or notification that names a page
@@ -838,8 +839,10 @@ Everything not listed above is intercepted network-first, but only the shell is
 ever cached. So offline you get the shell and its reconnecting state — and only
 while the browser's own HTTP cache still holds the hashed `/assets/` bundles, which
 the worker never caches. After a build that changes those hashes, the cached shell
-references bundle URLs nothing has downloaded yet. Sessions, history, and
-notifications are never served from disk.
+references bundle URLs nothing has downloaded yet. A tab that booted this cached
+shell while the gateway was down compares it with the live shell once the
+gateway's first status frame arrives, and reloads onto the new build when they
+differ. Sessions, history, and notifications are never served from disk.
 
 **The worker's retry covers only a page it already controls.** It registers once
 the page has started loading, so a first visit, a fresh browser profile and the

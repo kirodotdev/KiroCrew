@@ -69,9 +69,11 @@ TEXT = {
 class SandboxEngineError(RuntimeError):
     """A launch step that stopped. ``code`` is a stable word; the message is plain text."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, failure_log: str = "") -> None:
         super().__init__(message)
         self.code = code
+        #: What the environment printed before it was removed (``launch_failure_log``).
+        self.failure_log = failure_log
 
 
 def validate_crew_name(name: str) -> str:
@@ -263,7 +265,9 @@ class SandboxLaunchEngine:
             if isinstance(exc, Exception):
                 why = str(exc) if isinstance(exc, SandboxEngineError) else type(exc).__name__
                 raise SandboxEngineError(
-                    "install_failed", TEXT["install_failed"].format(host=host, why=why)
+                    "install_failed",
+                    TEXT["install_failed"].format(host=host, why=why),
+                    getattr(exc, "failure_log", ""),
                 ) from None
             raise
         return host
@@ -297,7 +301,7 @@ class SandboxLaunchEngine:
                     block,
                 )
                 why = f"{name} exit {res.returncode}" + (f": {short}" if short else "")
-                raise SandboxEngineError(name, why)
+                raise SandboxEngineError(name, why, (res.stdout or "") + "\n" + (res.stderr or ""))
 
     def _delete_quietly(self, sid: str) -> bool:
         """One cleanup Delete by ledger id; a refused or failed one is logged and False."""

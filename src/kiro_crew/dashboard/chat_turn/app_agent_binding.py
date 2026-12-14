@@ -11,6 +11,7 @@ import functools
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_utils import APP_AGENT_REFUSED_KIND
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.slot_ownership import (
     BOT_IDENTITY_DENIED,
     _record_isolation_denial,
@@ -38,6 +39,11 @@ APP_BOT_TURN_REFUSAL = (
     "Start a new session on one of the app's own agents; a template that shares a "
     'Bot\'s name is picked with agent_kind "template".'
 )
+#: The row a grant's turn ends on when it cannot run as a currently allowed Bot.
+LOCAL_GRANT_TURN_REFUSAL = (
+    "This session belongs to a local grant and can only run as a Bot that grant "
+    "currently allows. The selected agent is not an allowed Bot."
+)
 
 
 def app_session_selects_bot(slot: "_ChatSlot", bindings: "ResolvedBindings | None") -> bool:
@@ -55,35 +61,48 @@ def app_session_selects_bot(slot: "_ChatSlot", bindings: "ResolvedBindings | Non
     return bool(getattr(slot, "_app", "")) and selects_bot_identity(bindings)
 
 
-def _refuse_app_bot_turn(slot: "_ChatSlot", bindings: "ResolvedBindings | None") -> bool:
-    """End the turn on app-owned *slot* when it would run as a Bot; True when refused.
+def _refuse_app_bot_turn(
+    slot: "_ChatSlot", bindings: "ResolvedBindings | None", *, granted: bool = False
+) -> bool:
+    """End an app-owned turn whose resolved selection is not allowed; True when refused.
 
     The caller returns before it attaches a memory store or writes an execution
-    record, so a refused turn binds nothing of the Bot's to the app's session.
+    record. A local grant's session requires *granted*, which says the grant may
+    run this Bot now (``crew_api_app_turn.runs_listed_bot``). Other apps' sessions
+    must not select a Bot's identity.
     """
-    if not app_session_selects_bot(slot, bindings):
+    local_grant = bool(grant_of(slot))
+    if granted or (not local_grant and not app_session_selects_bot(slot, bindings)):
         return False
-    # Says why, since the person may have made the pick themselves: the owner's
-    # own switch on an app's tab is accepted by the route and ends here.
-    logger.warning(
-        "refusing the turn on slot %s: the session belongs to app %r and its agent %r "
-        "selects a Bot's own memory store or chat (%s); an app's session never runs as "
-        "a Bot, whoever picked the agent",
-        slot.key,
-        slot._app,
-        slot.agent,
-        (
-            "the session's execution record names it"
-            if getattr(bindings, "execution_context", None) is not None
-            else "the name is stamped on the slot, with no execution record yet"
-        ),
-    )
+    if local_grant:
+        logger.warning(
+            "refusing the turn on slot %s: its agent %r does not select a Bot its local "
+            "grant may run",
+            slot.key,
+            slot.agent,
+        )
+        refusal = LOCAL_GRANT_TURN_REFUSAL
+    else:
+        # The owner's own switch on an installed app's tab ends here too.
+        logger.warning(
+            "refusing the turn on slot %s: the session belongs to app %r and its agent %r "
+            "selects a Bot's own memory store or chat (%s); an app's session never runs as "
+            "a Bot, whoever picked the agent",
+            slot.key,
+            slot._app,
+            slot.agent,
+            (
+                "the session's execution record names it"
+                if getattr(bindings, "execution_context", None) is not None
+                else "the name is stamped on the slot, with no execution record yet"
+            ),
+        )
+        refusal = APP_BOT_TURN_REFUSAL
     _record_isolation_denial(
         slot._app, "chat_runner.turn_admission", f"slot={slot.key}", BOT_IDENTITY_DENIED
     )
-    # shortcut: English only; give it a gateway-notice token when an app can be
-    # granted a Bot and this row starts naming the missing grant.
-    slot.append("error", APP_BOT_TURN_REFUSAL, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
+    # shortcut: English only; add gateway-notice tokens when these rows are localized.
+    slot.append("error", refusal, "msg msg-err", meta={"kind": APP_AGENT_REFUSED_KIND})
     return True
 
 
@@ -106,7 +125,9 @@ async def _retire_app_agent_session(
 
     Called when an app-owned turn is refused: whatever is registered under
     *session_key* was resolved without the ownership check and must not serve a
-    later turn.
+    later turn. A start no turn prompted also loses its resume pointer
+    (``forget_unused_start``), so that later turn starts fresh instead of
+    resuming an empty session.
     """
     eager = getattr(slot, "_eager_spawn_task", None)
     if eager is not None and not eager.done():
@@ -114,7 +135,7 @@ async def _retire_app_agent_session(
         await asyncio.gather(eager, return_exceptions=True)
     sessions = getattr(state, "sessions", None)
     if sessions is not None and sessions.has_session(session_key):
-        await sessions.remove(session_key)
+        await sessions.remove(session_key, forget_unused_start=True)
 
 
 async def _recover_app_agent_binding(

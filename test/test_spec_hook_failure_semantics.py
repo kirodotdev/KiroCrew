@@ -23,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from denied_builtins_on import keystone_with_builtins_on
 
 import kiro_crew.config.paths as paths_mod
 import kiro_crew.hooks as hooks_mod
@@ -30,6 +31,7 @@ from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.hooks import HOOK_EVENT_PRE_TOOL_USE, ScriptHook, ScriptHookStore
+from kiro_crew.shell_quoting import shell_quoted
 
 _AGENT = "a1"
 
@@ -47,6 +49,9 @@ def _passthrough_sandbox(_floor_monkeypatch):
     # code, not on the host's sandbox backend.
     _floor_monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     _floor_monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
+    # Every built-in rule ships off; these cases are about an owner who turned the
+    # deny rules on, which is what a vetted hook then meets.
+    keystone_with_builtins_on(_floor_monkeypatch)
 
 
 @pytest.fixture
@@ -70,7 +75,7 @@ def _deny_listed(tmp_path: Path, name: str) -> tuple[str, Path]:
     witness, sentinel = _witness(tmp_path, name)
     probe = tmp_path / "probe"
     probe.write_text("", encoding="utf-8")
-    return f"{witness} && chmod 777 {probe}", sentinel
+    return f"{witness} && chmod 777 {shell_quoted(probe)}", sentinel
 
 
 def _write_spec(agents_dir: Path, command: str) -> None:

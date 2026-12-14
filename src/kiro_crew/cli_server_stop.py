@@ -662,7 +662,9 @@ def _stop(cli_port: int | None = None, *, expect_pid: int | None = None) -> None
             resources=f"port={port} via=service",
         )
         _refuse_if_gateway_outlived_service_stop()
-        print("✅ Stopped kirocrew service. To remove it: kirocrew service uninstall")
+        print("✅ Stopped kirocrew service.")
+        print("   An enabled service starts again at the next boot or login.")
+        print("   To keep it stopped, remove it: kirocrew service uninstall")
         _stop_mcp_gateway_daemon()
         return
 

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
+import { fmtDateTime } from '../../i18n/format'
 import type { MemberGoals, MemberUsage } from '../../api/client'
 
 const memberGoals = vi.hoisted(() => ({
@@ -96,6 +97,17 @@ describe('CrewGoalsPane', () => {
     expect(report).toHaveAttribute('href', '/artifacts/week-41')
     // The row names the report the same way its switch does.
     expect(report).toHaveTextContent(/Weekly report · /)
+  })
+
+  it('offers Retry beside Ask the agent on a failed goal-record read, and Retry reads it again', async () => {
+    memberGoals.get.mockRejectedValueOnce(new Error('read failed')).mockResolvedValue(record())
+    renderWithProviders(<CrewGoalsPane slug="scout" member="scout" name="Scout" />)
+    const notice = await screen.findByTestId('crew-goals-error')
+    expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeEnabled()
+    const callsBefore = memberGoals.get.mock.calls.length
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    await waitFor(() => expect(memberGoals.get.mock.calls.length).toBe(callsBefore + 1))
+    expect(await screen.findByTestId('crew-goals-long-term-text')).toHaveTextContent('Keep the release notes current')
   })
 
   it('shows no short-term goals: the work ledger says what the mate is doing now', async () => {
@@ -398,12 +410,15 @@ describe('CrewGoalsPane', () => {
   })
 
   it('reports a failed goal-record read where the heartbeat row would be', async () => {
-    memberGoals.get.mockRejectedValue(new Error('read failed'))
+    memberGoals.get.mockRejectedValueOnce(new Error('read failed')).mockResolvedValue(record())
     renderWithProviders(<CrewHeartbeatRow slug="scout" member="scout" />)
     const notice = await screen.findByTestId('crew-heartbeat-load-error')
     expect(notice).toHaveTextContent("Couldn't load the goals.")
     expect(within(notice).getByRole('button', { name: 'Ask the agent' })).toBeEnabled()
     expect(screen.queryByTestId('crew-heartbeat-row')).toBeNull()
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('crew-heartbeat-row')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-heartbeat-load-error')).toBeNull()
   })
 
   it('publishes a heartbeat write as busy to the host guard until it settles', async () => {
@@ -873,11 +888,15 @@ describe('CrewSpendSections credits used', () => {
   })
 
   it('says the credits could not be loaded when the goal read fails, and keeps Usage', async () => {
-    memberGoals.get.mockRejectedValue(new Error('boom'))
+    memberGoals.get.mockRejectedValueOnce(new Error('boom')).mockResolvedValue(record({ spend: { status: 'reported', credits: 3.75, partial: false } }))
     renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
-    expect(await screen.findByTestId('crew-spend-error')).toHaveTextContent("Couldn't load the credits used.")
+    const notice = await screen.findByTestId('crew-spend-error')
+    expect(notice).toHaveTextContent("Couldn't load the credits used.")
     expect(screen.queryByTestId('crew-goals-spend')).toBeNull()
     await waitFor(() => expect(memberGoals.usage).toHaveBeenCalled())
+    fireEvent.click(within(notice).getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByTestId('crew-goals-spend')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-spend-error')).toBeNull()
   })
 
   it('says "at least" when the fold could not carry all the work', async () => {
@@ -937,7 +956,7 @@ describe('CrewSpendSections credits used', () => {
 })
 
 describe('CrewSpendSections usage', () => {
-  const kiroStyle: MemberUsage = { status: 'reported', partial: false, credits: 3.75, cost: null, model_calls: null, input_tokens: null, output_tokens: null }
+  const kiroStyle: MemberUsage = { status: 'reported', partial: false, credits: 3.75, cost: null, model_calls: null, input_tokens: null, output_tokens: null, last_used: null, models: [] }
   const answer = (usage: MemberUsage | null, days = 7) => ({ slug: 'scout', member: 'scout', days, usage })
   const usageCard = async () => screen.findByTestId('crew-goals-usage')
   const figure = (card: HTMLElement, key: string) => within(card).getByTestId(`crew-goals-usage-${key}`)
@@ -978,7 +997,7 @@ describe('CrewSpendSections usage', () => {
 
   it('shows a dollar-billed period in dollars, with its credits not reported', async () => {
     memberGoals.get.mockResolvedValue(record())
-    memberGoals.usage.mockResolvedValue(answer({ status: 'reported', partial: false, credits: null, cost: 0.42, model_calls: 3, input_tokens: 1200, output_tokens: 300 }))
+    memberGoals.usage.mockResolvedValue(answer({ status: 'reported', partial: false, credits: null, cost: 0.42, model_calls: 3, input_tokens: 1200, output_tokens: 300, last_used: null, models: [] }))
     renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
     const card = await usageCard()
     expect(figure(card, 'credits')).toHaveTextContent(/Not reported$/)
@@ -1050,6 +1069,67 @@ describe('CrewSpendSections usage', () => {
     expect(within(screen.getByTestId('crew-goals-spend')).getByTestId('crew-goals-spend-value')).toHaveTextContent('3.75 credits')
   })
 
+  const LAST_USED = '2026-12-02T14:05:00+00:00'
+  const PAUSED_AT = '2026-12-02T15:40:00+00:00'
+
+  it('shows when the Bot last used the model, as a date and time', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, last_used: LAST_USED }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(figure(card, 'last-used').textContent).toBe(`Last used${fmtDateTime(LAST_USED)}`)
+    expect(within(card).queryByTestId('crew-goals-usage-paused-since')).toBeNull()
+  })
+
+  it('shows no Last used row when the period counts no row', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer(kiroStyle))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(figure(card, 'credits')).toBeInTheDocument()
+    expect(within(card).queryByTestId('crew-goals-usage-last-used')).toBeNull()
+  })
+
+  it('shows no Last used row while the figures read At least', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, partial: true, last_used: LAST_USED }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(figure(card, 'credits')).toHaveTextContent(/At least 3\.75$/)
+    expect(within(card).queryByTestId('crew-goals-usage-last-used')).toBeNull()
+  })
+
+  it('shows Paused since beside Last used when the page passes a pause time', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, last_used: LAST_USED }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" pausedAt={PAUSED_AT} />)
+    const card = await usageCard()
+    expect(figure(card, 'paused-since').textContent).toBe(`Paused since${fmtDateTime(PAUSED_AT)}`)
+    expect(figure(card, 'last-used').nextElementSibling).toBe(figure(card, 'paused-since'))
+  })
+
+  it('shows no Paused since row with no pause time', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer(kiroStyle))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" pausedAt="" />)
+    const card = await usageCard()
+    expect(figure(card, 'credits')).toBeInTheDocument()
+    expect(within(card).queryByTestId('crew-goals-usage-paused-since')).toBeNull()
+  })
+
+  it('shows no Paused since while the card reads Still counting or failed', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ status: 'pending' }))
+    const view = renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" pausedAt={PAUSED_AT} />)
+    expect(await within(await usageCard()).findByTestId('crew-goals-usage-pending')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-goals-usage-paused-since')).toBeNull()
+    view.unmount()
+    memberGoals.usage.mockRejectedValue(new Error('boom'))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" pausedAt={PAUSED_AT} />)
+    expect(await within(await usageCard()).findByTestId('crew-goals-usage-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-goals-usage-paused-since')).toBeNull()
+  })
+
   it('reports a failed read in the card, under the period control', async () => {
     memberGoals.get.mockResolvedValue(record({ spend: { status: 'reported', credits: 3.75, partial: false } }))
     memberGoals.usage.mockRejectedValue(new Error('boom'))
@@ -1059,5 +1139,90 @@ describe('CrewSpendSections usage', () => {
     expect(within(card).getByRole('radiogroup', { name: 'Usage period' })).toBeInTheDocument()
     expect(within(card).queryByTestId('crew-goals-usage-figures')).toBeNull()
     expect(within(screen.getByTestId('crew-goals-spend')).getByTestId('crew-goals-spend-value')).toHaveTextContent('3.75 credits')
+  })
+
+  const MODELS: MemberUsage = {
+    ...kiroStyle,
+    credits: 5.25,
+    cost: 0.0462,
+    models: [
+      { model: 'model-b', credits: 3, cost: null },
+      { model: 'model-a', credits: 2, cost: null },
+      { model: '', credits: 0.25, cost: 0.0042 },
+      { model: 'model-c', credits: null, cost: 0.042 },
+    ],
+  }
+  const byModel = (card: HTMLElement) => within(card).queryByTestId('crew-goals-usage-by-model')
+  const modelRows = (card: HTMLElement) => within(card).getAllByTestId('crew-goals-usage-model')
+
+  it('lists one row per model with its value, in the order the gateway sent', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer(MODELS))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(within(card).getByLabelText('By model')).toBeInTheDocument()
+    expect(modelRows(card).map(r => r.textContent)).toEqual([
+      'model-b3.00 credits', 'model-a2.00 credits', 'Model not reported0.25 credits · $0.0042', 'model-c$0.042',
+    ])
+  })
+
+  it('reads a credits row in credits, with the unit', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, models: [{ model: 'model-a', credits: 12.5, cost: null }] }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const [row] = modelRows(await usageCard())
+    expect(row.querySelector('dd')).toHaveTextContent(/^12\.5 credits$/)
+  })
+
+  it('names a blank model Model not reported', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, models: [{ model: '', credits: 1, cost: null }] }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const [row] = modelRows(await usageCard())
+    expect(row.querySelector('dt')).toHaveTextContent(/^Model not reported$/)
+  })
+
+  it('shows a dollar-billed model in dollars', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, models: [{ model: 'model-c', credits: null, cost: 0.42 }] }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const [row] = modelRows(await usageCard())
+    expect(row.querySelector('dd')).toHaveTextContent(/^\$0\.42$/)
+  })
+
+  it('shows both units for a model fed by a credits row and a dollar row', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...kiroStyle, models: [{ model: '', credits: 12.5, cost: 0.42 }] }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const [row] = modelRows(await usageCard())
+    expect(row.querySelector('dd')).toHaveTextContent(/^12\.5 credits · \$0\.42$/)
+  })
+
+  it('lists no model while the figures read At least', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer({ ...MODELS, partial: true }))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(figure(card, 'credits')).toHaveTextContent(/At least 5\.25$/)
+    expect(byModel(card)).toBeNull()
+  })
+
+  it('lists no model for a period that counts none, nor while Still counting or failed', async () => {
+    memberGoals.get.mockResolvedValue(record())
+    memberGoals.usage.mockResolvedValue(answer(kiroStyle))
+    let view = renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    const card = await usageCard()
+    expect(figure(card, 'credits')).toBeInTheDocument()
+    expect(byModel(card)).toBeNull()
+    view.unmount()
+    memberGoals.usage.mockResolvedValue(answer({ status: 'pending' }))
+    view = renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    expect(await within(await usageCard()).findByTestId('crew-goals-usage-pending')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-goals-usage-by-model')).toBeNull()
+    view.unmount()
+    memberGoals.usage.mockRejectedValue(new Error('boom'))
+    renderWithProviders(<CrewSpendSections slug="scout" member="scout" name="Scout" />)
+    expect(await within(await usageCard()).findByTestId('crew-goals-usage-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('crew-goals-usage-by-model')).toBeNull()
   })
 })

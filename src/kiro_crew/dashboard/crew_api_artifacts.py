@@ -13,7 +13,9 @@ record is the only part of it read (``ArtifactStore.get_meta``). An artifact an 
 creates gets an id the gateway draws at random, never one made from its name, so a
 name the user already used is not shown to the app by a ``-2`` suffix.
 
-The machine owner creates, lists and reads every artifact of the contract's kinds.
+The machine owner creates, lists and reads every artifact of the contract's kinds. An
+app whose grant already keeps :data:`GRANT_ARTIFACTS_MAX` artifacts is ``403
+artifact_limit_reached`` on create; the owner has no such limit.
 
 The content is stored as the caller sent it: nothing here renders, runs or sniffs it.
 An app may create only the kinds in :data:`APP_KINDS`, which the dashboard shows as
@@ -42,12 +44,16 @@ from kiro_crew.artifact_store.model import (
     ArtifactNotFoundError,
     ArtifactValidationError,
 )
+from kiro_crew.dashboard import crew_api_idempotency as idempotency
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_bots import _Invalid, _limit, _page
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 from kiro_crew.dashboard.crew_api_owner import owner_route
 from kiro_crew.dashboard.crew_api_scopes import CREDENTIAL_KEY
+from kiro_crew.dashboard.handlers.artifacts import (
+    _notify_artifact_update,
+)
 from kiro_crew.sel import sel
 
 logger = logging.getLogger(__name__)
@@ -78,6 +84,9 @@ CREATE_FIELDS: Final = frozenset({"name", "content", "kind", "description", "tag
 BODY_OVERHEAD: Final = 1024 * 1024
 APP_ID_PREFIX: Final = "app-"
 _ID_ATTEMPTS: Final = 4
+#: The most artifacts ``POST /v1/crew/artifacts`` lets an app's grant keep at once. A
+#: delete makes room; the machine owner has no such limit.
+GRANT_ARTIFACTS_MAX: Final = 1000
 
 
 def _content_max() -> int:
@@ -93,6 +102,10 @@ def body_max() -> int:
 
 class _TooLarge(Exception):
     """The body or its content is over the limit."""
+
+
+class _LimitReached(Exception):
+    """The app's grant already keeps :data:`GRANT_ARTIFACTS_MAX` artifacts."""
 
 
 class _NoSuchArtifact(Exception):
@@ -218,11 +231,17 @@ def _fields(raw: bytes, grant_id: str | None) -> dict[str, Any]:
 def _create_artifact(fields: dict[str, Any], grant_id: str | None) -> Artifact:
     """Create the artifact. File IO.
 
-    An app's artifact takes a random id; a draw that is taken is drawn again.
+    An app's artifact takes a random id; a draw that is taken is drawn again. Raises
+    :class:`_LimitReached`, with nothing written, when the app's grant already keeps
+    :data:`GRANT_ARTIFACTS_MAX` artifacts. Counted before the write and not under the
+    store's lock: requests made at the same moment can each take the last place.
     """
     store = _store()
     if grant_id is None:
         return store.create(source="unknown", **fields)
+    kept = sum(1 for art in store.list() if art.created_by_grant == grant_id)
+    if kept >= GRANT_ARTIFACTS_MAX:
+        raise _LimitReached
     for _ in range(_ID_ATTEMPTS):
         slug = f"{APP_ID_PREFIX}{secrets.token_hex(8)}"
         try:
@@ -232,7 +251,7 @@ def _create_artifact(fields: dict[str, Any], grant_id: str | None) -> Artifact:
     raise OSError("no free artifact id")
 
 
-async def _create(request: web.Request) -> web.Response:
+async def _create(request: web.Request) -> web.StreamResponse:
     op = CREATE_OPERATION
     grant_id = await _caller(request, op)
     if isinstance(grant_id, web.Response):
@@ -251,8 +270,26 @@ async def _create(request: web.Request) -> web.Response:
         return await _refused(request, op, 400, "invalid_request", str(invalid))
     except _TooLarge:
         return await _refused(request, op, 413, "payload_too_large", "the content is too large")
+    # After the checks above, so they answer a retry as they answer any request.
+    return await idempotency.run_once(request, fields, lambda: _created(request, fields, grant_id))
+
+
+async def _created(
+    request: web.Request, fields: dict[str, Any], grant_id: str | None
+) -> web.Response:
+    op = CREATE_OPERATION
     try:
         art = await asyncio.to_thread(_create_artifact, fields, grant_id)
+    except _LimitReached:
+        # 403 and not 429, as ``comment_limit_reached``: only a delete makes room, so
+        # waiting does not help, and SDKs retry 429 by themselves.
+        return await _refused(
+            request,
+            op,
+            403,
+            "artifact_limit_reached",
+            f"this app keeps {GRANT_ARTIFACTS_MAX} artifacts, the most it can; delete one",
+        )
     except ArtifactValidationError as invalid:
         # The store's own rule on a field the caller sent (name, description, tags).
         return await _refused(request, op, 400, "invalid_request", str(invalid))
@@ -262,6 +299,7 @@ async def _create(request: web.Request) -> web.Response:
             request, op, 503, "instance_unavailable", "the artifacts are unavailable"
         )
     await _audit(request, op, f"artifact={art.slug}")
+    _notify_artifact_update(request.app.get("state"), art.slug, art.version)
     return web.json_response(served(art, False), status=201)
 
 
@@ -327,17 +365,17 @@ def _version(request: web.Request) -> int | None:
     return int(raw)
 
 
-def _read_one(grant_id: str | None, artifact_id: str, version: int | None) -> Artifact:
-    """The artifact with its body, when this caller may see it. File IO.
+def judged(store: Any, grant_id: str | None, artifact_id: str) -> Artifact:
+    """The record of *artifact_id* when this caller may see it, else :class:`_NoSuchArtifact`.
 
-    The record is judged before the body is read; the read is judged again, so an id
-    reused between the two is not served.
+    Every route on one artifact asks this first, so an id that is malformed, missing,
+    unreadable, of another grant or of the owner gets one and the same 404 before any
+    other check of that route runs. Reads the record alone. File IO.
     """
     from kiro_crew.artifacts import slug_is_well_formed
 
     if not slug_is_well_formed(artifact_id):
         raise _NoSuchArtifact
-    store = _store()
     try:
         meta = store.get_meta(artifact_id)
     except (ArtifactError, ValueError, TypeError) as exc:
@@ -346,6 +384,17 @@ def _read_one(grant_id: str | None, artifact_id: str, version: int | None) -> Ar
         raise _NoSuchArtifact from exc
     if not _visible(meta, grant_id):
         raise _NoSuchArtifact
+    return meta
+
+
+def _read_one(grant_id: str | None, artifact_id: str, version: int | None) -> Artifact:
+    """The artifact with its body, when this caller may see it. File IO.
+
+    The record is judged before the body is read; the read is judged again, so an id
+    reused between the two is not served.
+    """
+    store = _store()
+    judged(store, grant_id, artifact_id)
     try:
         art = store.get(artifact_id, version=version)
     except ArtifactNotFoundError as exc:

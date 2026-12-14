@@ -82,9 +82,7 @@ def _wire_view(mod, monkeypatch, view):
     monkeypatch.setattr(mod.subprocess, "run", lambda argv, **kwargs: _Proc(0, json.dumps(view)))
 
 
-# --------------------------------------------------------------------------- #
 # pr_checks names the head it judged
-# --------------------------------------------------------------------------- #
 
 
 def test_a_pr_checks_pass_names_the_head_it_judged(monkeypatch):
@@ -129,9 +127,7 @@ def test_a_failing_check_costs_no_second_head_probe(monkeypatch):
     assert sum("headRefOid" in argv for argv in seen) == 1
 
 
-# --------------------------------------------------------------------------- #
 # pr_merged names what merged, and a pinned head must be it
-# --------------------------------------------------------------------------- #
 
 
 def test_a_merged_pr_names_its_head_and_merge_commit(monkeypatch):
@@ -195,9 +191,7 @@ def test_a_malformed_pinned_head_is_an_error_before_any_subprocess(monkeypatch, 
     assert wl.is_acceptance_concrete(spec) is False
 
 
-# --------------------------------------------------------------------------- #
 # file names what it saw, and its pins hold the file to them
-# --------------------------------------------------------------------------- #
 
 
 def _made(tmp_path: Path, body: bytes = b"x" * 100) -> Path:

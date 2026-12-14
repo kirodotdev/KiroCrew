@@ -21,6 +21,7 @@ from kiro_crew.messaging import privacy_mode
 from kiro_crew.messaging.link import DM_SCOPE_UNIFIED, channel_namespace_of
 from kiro_crew.messaging.queue_drain import drain_when_free
 from kiro_crew.messaging.queue_receipt import STEER_ACK_EMOJI as _STEER_ACK_EMOJI
+from kiro_crew.session_lifecycle import compaction_in_flight
 from kiro_crew.telegram.client import audit_reply_parent, frame_reply_context_for_message
 from kiro_crew.telegram.dispatch import origin as _origin
 
@@ -42,6 +43,41 @@ _RESUMED_BUSY_REFUSAL = (
     "message again once it finishes, or /unlink to return to your "
     "Telegram conversation."
 )
+
+
+async def _refuse_non_owner_on_bot_key(
+    self: TelegramDispatcher,
+    session_key: str,
+    chat_id: int,
+    caller: str,
+    thread: int | None,
+    *,
+    operation: str = "telegram.bot_steer",
+) -> bool:
+    """Refuse a mid-turn message on a Bot-bound key from anyone but the owner.
+
+    A steer folds the message into the running turn, which runs on the Bot's
+    memory and workspace, so it needs the same owner check the turn itself
+    passed (``turn_engine``). A queued message would be refused when it drains,
+    so it is refused now instead of sitting in the queue. What the KEY records
+    decides, as in the turn's own gate. Returns whether it refused.
+
+    ``/spawn <task>`` and ``/task run`` start work on the key too, so
+    ``dispatch/commands.py`` asks the same question under its own *operation*.
+    An empty or non-numeric *caller* is nobody, so it never passes as the owner.
+    """
+    from kiro_crew.telegram.dispatch import pickers as _pickers
+    from kiro_crew.telegram.dispatch.turn_engine import _bot_bound_store
+
+    user_id = int(caller) if caller.lstrip("-").isdigit() else 0
+    if self._is_owner(user_id):
+        return False
+    bound = await asyncio.to_thread(_bot_bound_store, session_key)
+    if not bound:
+        return False
+    _pickers._audit_bot_refusal(user_id, operation, bound)
+    await self._reply(chat_id, _pickers.BOT_OWNER_ONLY, thread=thread)
+    return True
 
 
 async def _handle_busy(
@@ -74,6 +110,8 @@ async def _handle_busy(
     """
     assert self.client is not None
     chat_id = int(msg.conversation_id)
+    if await _refuse_non_owner_on_bot_key(self, session_key, chat_id, caller, thread):
+        return
     mode = override_mode or str(self._live_cfg().messaging.queue_mode)
     # An attachment-bearing message can never take the steer path: ``steer``
     # forwards TEXT ONLY, so steering a photo/document message would deliver
@@ -109,9 +147,17 @@ async def _handle_busy(
             own_turn = turn_chat[0] == chat_id
         else:
             own_turn = channel_namespace_of(session_key) != DM_SCOPE_UNIFIED
+        # Only the owner's message steers: the running turn may hold the owner's
+        # auto-approve grants, which no one else's text may ride. Anyone else's
+        # message queues and runs as its sender's own turn. A compaction (this
+        # dispatcher's /compact or Crew's automatic one) runs a prompt that answers
+        # nothing, so a message steered into it is never answered: it queues instead.
         can_steer = (
             live
             and own_turn
+            and self._is_owner(int(msg.user_id))
+            and session_key not in self._compacting
+            and not compaction_in_flight(self.sessions, session_key)
             and bool(getattr(provider, "supports_steer", False))
             and steer is not None
         )

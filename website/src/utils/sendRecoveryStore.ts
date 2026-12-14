@@ -3,6 +3,7 @@
 import { safeGetSessionItem, safeSetSessionItem } from './safeStorage'
 import { DRAFT_TTL_MS } from './draftConstants'
 import { ownsStoredSession } from './windowStorageOwner'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export const SEND_RECOVERY_KEY = 'mc-chat-send-recovery'
 
@@ -47,6 +48,7 @@ const dropCopiedFromOpener = (): void => {
 }
 
 export const __resetSendRecoveryLoadForTests = (): void => { copyChecked = false }
+registerModuleStateReset(__resetSendRecoveryLoadForTests)
 
 const read = (): Record<string, Stored> => {
   dropCopiedFromOpener()

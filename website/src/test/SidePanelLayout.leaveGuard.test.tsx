@@ -21,7 +21,7 @@
  */
 import React from 'react'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, act } from '@testing-library/react'
 import { MemoryRouter, useLocation, useSearchParams } from 'react-router-dom'
 import SidePanelLayout, { useSidePanelLeaveGuard, type SidePanelTab } from '../components/SidePanelLayout'
 
@@ -36,12 +36,12 @@ const TABS: SidePanelTab[] = [
 
 /** A pane shaped like the real ones: the draft lives in its own useState, so an
  *  unmount is what destroys it. Asks only when something is actually typed. */
-function DraftPane() {
+function DraftPane({ label = 'draft' }: { label?: string }) {
   const [draft, setDraft] = React.useState('')
   useSidePanelLeaveGuard(() => !draft || confirm('Discard unsaved changes?'))
   return (
     <input
-      aria-label="draft"
+      aria-label={label}
       value={draft}
       onChange={e => setDraft((e.target as HTMLInputElement).value)}
     />
@@ -163,6 +163,54 @@ describe('SidePanelLayout leave guard', () => {
     clickTab('Third')
     expect(confirmSpy).not.toHaveBeenCalled()
     expect(screen.getByTestId('plain').textContent).toBe('third')
+  })
+
+  it('keeps every guard of a pane that composes several drafts', () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    render(
+      <MemoryRouter initialEntries={['/capabilities']}>
+        <SidePanelLayout title="Capabilities" tabs={TABS}>
+          {tab => (tab === 'drafts'
+            ? <><DraftPane label="first" /><DraftPane label="second" /></>
+            : <div data-testid="plain">{tab}</div>)}
+        </SidePanelLayout>
+      </MemoryRouter>,
+    )
+    fireEvent.change(screen.getByLabelText('first'), { target: { value: 'half-written prompt' } })
+    clickTab('Other')
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect((screen.getByLabelText('first') as HTMLInputElement).value).toBe('half-written prompt')
+    expect(screen.queryByTestId('plain')).toBeNull()
+  })
+
+  it('finishes the switch when a refusing guard proceeds, asking the guards after it first', () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const proceeds: Array<(() => void) | undefined> = []
+    function AskLaterPane() {
+      useSidePanelLeaveGuard(proceed => { proceeds.push(proceed); return false })
+      return null
+    }
+    render(
+      <MemoryRouter initialEntries={['/capabilities']}>
+        <SidePanelLayout title="Capabilities" tabs={TABS}>
+          {tab => (tab === 'drafts'
+            ? <><AskLaterPane /><DraftPane /></>
+            : <div data-testid="plain">{tab}</div>)}
+        </SidePanelLayout>
+        <LocationProbe />
+      </MemoryRouter>,
+    )
+    typeDraft('half-written prompt')
+    clickTab('Other')
+    expect(proceeds).toHaveLength(1)
+    expect(confirmSpy).not.toHaveBeenCalled()
+    act(() => proceeds[0]?.())
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(draftValue()).toBe('half-written prompt')
+    confirmSpy.mockReturnValue(true)
+    act(() => proceeds[0]?.())
+    expect(screen.getByTestId('plain').textContent).toBe('other')
+    expect(loc()).toBe('/capabilities?tab=other')
   })
 
   it('guards the mobile back bar, which unmounts the pane just as a switch does', () => {

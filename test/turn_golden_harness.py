@@ -27,7 +27,9 @@ duration becomes ``<key>``.
 
 Determinism. ``slots_push._slots_broadcast_clock`` is replaced by a clock that
 moves one hour per read, so every ``push_slots_update`` is a leading-edge
-broadcast and no frame depends on a coalescing timer. The provider is a scripted
+broadcast and no frame depends on a coalescing timer. The hub's turn heartbeat
+gets an interval wait that never ends, so no ``heartbeat`` frame depends on how
+long the turn took. The provider is a scripted
 double, so no process is spawned and no model is called. The harness awaits every
 task the turn left in ``state._background_tasks`` before it reads the frames, so a
 frame such a task sends is always in the capture.
@@ -48,6 +50,8 @@ from chat_runner_coverage_helpers import _complete, _drive, _runner_state, _set_
 from kiro_crew.acp._dispatch import classify_notification, parse_session_update
 from kiro_crew.acp.types import AcpEvent, JsonRpcMessage
 from kiro_crew.dashboard import state as dashboard_state
+from kiro_crew.dashboard.state_parts.dashboard_services import _websocket_for
+from kiro_crew.dashboard.turn_heartbeat import TurnHeartbeat
 from kiro_crew.testing.wait import await_until
 
 #: The golden files' directory. Resolved from this file so script and test agree.
@@ -210,6 +214,21 @@ class _Normalizer:
         return self(value, key)
 
 
+class _ParkedSleep:
+    """A heartbeat interval wait that never ends, so no ``heartbeat`` frame is sent.
+
+    The real tick sends one per five seconds of turn, so a slow runner would add
+    one to the capture. ``calls`` shows the turn still started the tick.
+    """
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def __call__(self, _interval: float) -> None:
+        self.calls += 1
+        await asyncio.Event().wait()
+
+
 class _SteppingClock:
     """A monotonic clock that moves one hour per read, so no window ever holds."""
 
@@ -269,6 +288,9 @@ async def run_scenario(scenario: str, tmp_path: Path) -> dict[str, Any]:
     sockets = _sockets()
     state._ws_clients.extend(sockets.values())
     _set_stream(client, turn_events(scenario))
+    hub = _websocket_for(state)
+    heartbeat_sleep = _ParkedSleep()
+    hub.turn_heartbeat = TurnHeartbeat(hub.broadcast_heartbeat, sleep=heartbeat_sleep)
     clock = _SteppingClock()
     # Patched before the slot is created: its creation push stamps the window,
     # and a stamp from the real clock would sit hours past the stepping one, so
@@ -282,6 +304,11 @@ async def run_scenario(scenario: str, tmp_path: Path) -> dict[str, Any]:
         await _drive(state, slot, "hello")
         await _drain_sends()
         await _settle_background(state)
+    await hub.turn_heartbeat.stop()
+    if not heartbeat_sleep.calls:
+        # The turn stopped holding this tick, so another timer may send heartbeat
+        # frames again and the golden would flake. Find the new seam.
+        raise AssertionError("the turn never started the hub's turn heartbeat")
     if state._slots_broadcast_timer is not None:
         state._slots_broadcast_timer.cancel()
         raise AssertionError("a trailing slots flush is still armed, so a frame was deferred")

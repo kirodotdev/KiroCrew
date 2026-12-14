@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { KeyRound, ExternalLink, Loader2 } from 'lucide-react'
-import { Link } from 'react-router-dom'
 
 import { acpBackendName } from '../../api/acpBackend'
 import { api, type ConnectionMintState } from '../../api/client'
@@ -8,7 +7,8 @@ import { queryClient } from '../../api/queryClient'
 import { i18nT } from '../../i18n/t'
 import type { McpHarnessSignInUnused, McpKasChatSignIn, McpServer } from '../../types'
 import ErrorNotice from '../../components/ErrorNotice'
-import { settingsPath } from '../../components/settingsPath'
+import ShownLink from '../../components/ShownLink'
+import { CrewSignInSettingLink } from '../../components/CrewSignInSettingLink'
 import OAuthRelayAffordance, { isSafeOAuthUrl, type RelayStrings } from '../../components/OAuthRelayAffordance'
 import { OAUTH_ENDPOINT_ALLOWLIST_GUIDE_URL } from '../../utils/docsLink'
 import { useMcpHandoffHint, useMcpHandoffWouldLoseEdits } from '../connections/mcpStagedEditsContext'
@@ -155,19 +155,6 @@ function HarnessSignInNote({ note }: { note: McpHarnessSignInUnused }) {
         </>
       )}
     </span>
-  )
-}
-
-/** The link to the MCP sign-in by Kiro Crew switch under Settings → Developer →
- *  Feature previews, highlighted on arrival. */
-export function CrewSignInSettingLink() {
-  return (
-    <Link
-      to={settingsPath({ tab: 'developer', sub: 'feature-previews', highlight: 'developer.mcp-sign-in-by-kiro-crew' })}
-      className="underline hover:text-accent transition-colors"
-    >
-      {i18nT('pages.connectionsPage.open_crew_sign_in_setting')}
-    </Link>
   )
 }
 
@@ -368,6 +355,7 @@ function McpRowSignInControl({
         {i18nT('pages.overview.mcpTab.sign_in_authorize', { name: serverName })}
         <ExternalLink className="lucide-inline" size={13} aria-hidden="true" />
       </a>
+      <ShownLink url={oauthUrl} testId="mcp-row-sign-in-url" />
       <OAuthRelayAffordance serverName={serverName} strings={relayStrings()} onDeadEnd={onDeadEnd} />
       {/* The row's badge is the source of truth for success, not this component:
           after the relay delivers the code (or a local authorize completes) the

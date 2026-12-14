@@ -17,7 +17,7 @@
         "resume": {}
       }
     },
-    "agent_version": "1.19.1",
+    "agent_version": "1.19.6",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -87,9 +87,9 @@
     "frame": "response",
     "id": 9,
     "prompt_tokens": [
-      6297,
+      6330,
       2,
-      6231,
+      6198,
       0
     ],
     "stop_reason": "end_turn"
@@ -164,13 +164,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": " No"
+        "text": " The"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " No",
+      "text": " The",
       "thinking": false
     }
   },
@@ -180,13 +180,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": " specific"
+        "text": " user"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " specific",
+      "text": " user",
       "thinking": false
     }
   },
@@ -196,13 +196,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": " task"
+        "text": " is"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " task",
+      "text": " is",
       "thinking": false
     }
   },
@@ -212,29 +212,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": " was"
+        "text": " engaging"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " was",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": " described"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " described",
+      "text": " engaging",
       "thinking": false
     }
   },
@@ -260,13 +244,29 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": " the"
+        "text": " a"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " the",
+      "text": " a",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
+        "text": " filler"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " filler",
       "thinking": false
     }
   },
@@ -292,6 +292,134 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
+        "text": ","
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": ",",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
+        "text": " providing"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " providing",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
+        "text": " repeated"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " repeated",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
+        "text": " text"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " text",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
+        "text": " with"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " with",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
+        "text": " no"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " no",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
+        "text": " task"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " task",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
+        "text": ","
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": ",",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
         "text": " history"
       }
     ],
@@ -308,13 +436,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": ".\n\n"
+        "text": ","
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": ".\n\n",
+      "text": ",",
       "thinking": false
     }
   },
@@ -324,13 +452,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": "##"
+        "text": " containing"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "##",
+      "text": " containing",
       "thinking": false
     }
   },
@@ -340,13 +468,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": " Important"
+        "text": " multiple"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " Important",
+      "text": " multiple",
       "thinking": false
     }
   },
@@ -356,13 +484,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": " Details"
+        "text": " probes"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " Details",
+      "text": " probes",
       "thinking": false
     }
   },
@@ -372,13 +500,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": "\n"
+        "text": " and"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "\n",
+      "text": " and",
       "thinking": false
     }
   },
@@ -388,13 +516,13 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": "-"
+        "text": " single"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": "-",
+      "text": " single",
       "thinking": false
     }
   },
@@ -404,13 +532,29 @@
       {
         "kind": "text_chunk",
         "message_id": "msg-8",
-        "text": " None"
+        "text": "-word"
       }
     ],
     "frame": "session/update",
     "session_update": "agent_message_chunk",
     "text_chunk": {
-      "text": " None",
+      "text": "-word",
+      "thinking": false
+    }
+  },
+  {
+    "action": "update",
+    "events": [
+      {
+        "kind": "text_chunk",
+        "message_id": "msg-8",
+        "text": " responses"
+      }
+    ],
+    "frame": "session/update",
+    "session_update": "agent_message_chunk",
+    "text_chunk": {
+      "text": " responses",
       "thinking": false
     }
   },
@@ -432,155 +576,11 @@
   },
   {
     "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": " None"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " None",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": "\n\n"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "\n\n",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": "##"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "##",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": " Relevant"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " Relevant",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": " Files"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " Files",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": "\n"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "\n",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": "-"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": "-",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": " `<conversation"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": " `<conversation",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
-    "events": [
-      {
-        "kind": "text_chunk",
-        "message_id": "msg-8",
-        "text": ">`"
-      }
-    ],
-    "frame": "session/update",
-    "session_update": "agent_message_chunk",
-    "text_chunk": {
-      "text": ">`",
-      "thinking": false
-    }
-  },
-  {
-    "action": "update",
     "events": [],
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      3720,
+      3672,
       16384
     ],
     "usage_cost": 0.0
@@ -612,7 +612,7 @@
     "frame": "session/update",
     "session_update": "usage_update",
     "usage": [
-      10135,
+      10276,
       16384
     ],
     "usage_cost": 0.0
@@ -621,9 +621,9 @@
     "frame": "response",
     "id": 11,
     "prompt_tokens": [
-      8039,
+      10276,
       2,
-      2096,
+      0,
       0
     ],
     "stop_reason": "end_turn"

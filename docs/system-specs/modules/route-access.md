@@ -37,6 +37,11 @@ invented route registered as `/api/widgets/{name:.+}` is keyed as
 Registering a GET route registers a HEAD route beside it. That HEAD route takes the
 GET route's entry and needs none of its own.
 
+A built-in app labels the in-gateway routes it registers in its own
+`gateway_routes.ROUTE_ACCESS`, a dict shaped like `ROUTES`, so the core table names no
+app. `route_access.builtin_labels()` reads every built-in's table, and the label test
+checks the registered routes against both.
+
 The table sits apart from route registration for two reasons. One handler can serve
 two routes, so a label on the handler could not tell them apart. And registration runs
 on the gateway boot path, where a label must add no work.
@@ -97,7 +102,7 @@ not the callers the lists name. A change that opens a served route to apps chang
 `x-crew-available-to` in the same change.
 
 An available operation whose spec describes more than the gateway serves also carries
-`x-crew-not-served-yet`. Today sixteen operations carry it: `POST /v1/responses`, which the
+`x-crew-not-served-yet`. Today twenty-five operations carry it: `POST /v1/responses`, which the
 test below checks in full, and `GET /v1/models`, for its response headers, which the
 same test file checks; `GET /v1/responses/{response_id}` and its `input_items`, for
 their response headers, which `test/test_crew_api_response_reads.py` checks;
@@ -111,11 +116,12 @@ their headers, which `test/test_crew_api_conversation_routes.py` checks;
 checks; `GET /v1/crew/approvals` and `GET /v1/crew/approvals/{approval_id}`,
 for their headers, which `test/test_crew_api_public_approvals.py` checks; and
 `GET /v1/crew/bots/{bot_id}/goals` and `GET /v1/crew/bots/{bot_id}/reports`, for
-their headers, which `test/test_crew_api_bot_goals.py` checks; and the three
-artifact operations (`POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
-`GET /v1/crew/artifacts/{artifact_id}`), for their headers, which
-`test/test_crew_api_artifacts.py` checks. Each check
-sends the request as the owner; none sends one with an app credential. No test
+their headers, which `test/test_crew_api_bot_goals.py` checks. Each check
+sends the request as the owner; none sends one with an app credential. Nine more
+carry the mark for their response headers and no test checks it: `GET /v1/crew/chats`,
+the three artifact operations (`POST /v1/crew/artifacts`, `GET /v1/crew/artifacts` and
+`GET /v1/crew/artifacts/{artifact_id}`), `PATCH` and `DELETE` of one artifact and its
+`/versions`, and `GET` and `POST` of its `/comments`. No test
 compares the other available operations with their handlers field by field.
 
 ```yaml

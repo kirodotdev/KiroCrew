@@ -17,6 +17,7 @@ import logging
 from typing import Any
 
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
+from kiro_crew.knowledge import extraction_backend
 from kiro_crew.knowledge import llm_pool as _pool
 
 logger = logging.getLogger("kiro_crew.knowledge.llm_pool")
@@ -185,10 +186,19 @@ class SessionWorker(_pool.Worker):
     the ingest (:class:`~kiro_crew.knowledge.llm_pool.KnowledgeSpecUnconfirmed`).
     """
 
-    def __init__(self, sessions: Any, *, backend: str, effort: str | None = None) -> None:
+    def __init__(
+        self,
+        sessions: Any,
+        *,
+        backend: str,
+        effort: str | None = None,
+        backend_key: str | None = None,
+    ) -> None:
         self._sessions = sessions
         self._backend = backend
         self._effort = effort
+        # The pool's own harness key, which also decides the model (``worker_model``).
+        self._backend_key = backend_key
         self._closed = False
         # Set by a spec refusal during a call: the worker then reports dead, so the
         # pool replaces it, and the refusal the pool recorded (``LLMPool.send``)
@@ -232,6 +242,16 @@ class SessionWorker(_pool.Worker):
                 "seconds"
             )
 
+    def _message(self, prompt: str) -> str:
+        """The text sent for *prompt*: the knowledge system prompt, then *prompt*.
+
+        ``kirocrew-lite`` carries no prompt of the knowledge agent's, so its system
+        prompt leads. Each extraction prompt is self-contained.
+        """
+        from kiro_crew.agent import _KNOWLEDGE_SYSTEM_PROMPT
+
+        return f"{_KNOWLEDGE_SYSTEM_PROMPT}\n\n{prompt}"
+
     async def _confirm_session(self, session: Any, model: str | None) -> None:
         """Confirm the tool ban, then apply the pool's effort for the session's *model*."""
         await _confirm_session(session)
@@ -251,24 +271,8 @@ class SessionWorker(_pool.Worker):
         except _pool.KnowledgeSpecUnconfirmed as exc:
             self._refuse(exc)
             raise
-        from kiro_crew.agent import _KNOWLEDGE_SYSTEM_PROMPT
-        from kiro_crew.llm_helpers import run_bg_oneliner
-
-        model = await asyncio.to_thread(_pool._knowledge_spec_model)
-        # kirocrew-lite carries no prompt of the knowledge agent's, so its system
-        # prompt leads the message. Each extraction prompt is self-contained.
-        call = asyncio.ensure_future(
-            run_bg_oneliner(
-                self._sessions,
-                f"{_KNOWLEDGE_SYSTEM_PROMPT}\n\n{prompt}",
-                model=model,
-                sel_source=SESSION_WORKER_SEL_SOURCE,
-                timeout=timeout,
-                # The check above reads the file; this one reads what the session
-                # itself registered, before any document text is sent on it.
-                confirm_session=functools.partial(self._confirm_session, model=model),
-            )
-        )
+        model = await asyncio.to_thread(extraction_backend.worker_model, self._backend_key)
+        call = asyncio.ensure_future(self._call(prompt, model=model, timeout=timeout))
         self._calls.add(call)
         call.add_done_callback(self._calls.discard)
         # Shielded, as the decisions lane does: cancelling ``run_bg_oneliner`` while
@@ -300,6 +304,21 @@ class SessionWorker(_pool.Worker):
             if _kas_signed_out(exc):
                 raise KnowledgeKasSignedOut() from exc
             raise
+
+    async def _call(self, prompt: str, *, model: str | None, timeout: float) -> str:
+        """The call ``send_message`` shields: one ``run_bg_oneliner`` for *prompt*."""
+        from kiro_crew.llm_helpers import run_bg_oneliner
+
+        return await run_bg_oneliner(
+            self._sessions,
+            self._message(prompt),
+            model=model,
+            sel_source=SESSION_WORKER_SEL_SOURCE,
+            timeout=timeout,
+            # The check before the call reads the file; this one reads what the
+            # session itself registered, before any document text is sent on it.
+            confirm_session=functools.partial(self._confirm_session, model=model),
+        )
 
     async def shutdown(self) -> None:
         self._closed = True

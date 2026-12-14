@@ -374,7 +374,13 @@ class TestQueuedDepthReachesZero:
 
         mgr._fire_event = fire  # type: ignore[method-assign]
 
+        real_to_thread = asyncio.to_thread
+        pump_read: list[bool] = []
+
         async def slow_policy(fn, *a, **kw):
+            if not pump_read:
+                # Not the pump's read yet: the first spawn's folder write.
+                return await real_to_thread(fn, *a, **kw)
             hold.set()
             # flake-ok: pre-existing park until the test releases the pump's spec read -- moved verbatim; tracked for a de-flake pass
             await released.wait()
@@ -397,6 +403,8 @@ class TestQueuedDepthReachesZero:
             await settle_store_writes(mgr._taskq, rounds=4)
             await settle_depth_emits(mgr)
             popped_at = len(depths)
+            await mgr._await_spawn_record(first)
+            pump_read.append(True)
             mgr._drain_queue()
             await await_until(hold)
             assert second.id in mgr._dispatching_ids and not mgr._queue
@@ -436,7 +444,13 @@ class TestQueuedDepthReachesZero:
         hold = asyncio.Event()
         released = asyncio.Event()
 
+        real_to_thread = asyncio.to_thread
+        pump_read: list[bool] = []
+
         async def slow_policy(fn, *a, **kw):
+            if not pump_read:
+                # Not the pump's read yet: the first spawn's folder write.
+                return await real_to_thread(fn, *a, **kw)
             # The pump's off-loop spec read: park here so the popped row sits
             # unclaimed while the parent's Stop runs.
             hold.set()
@@ -458,6 +472,8 @@ class TestQueuedDepthReachesZero:
             mgr._claim_finalize(first)
             assert mgr._release_slot(first)
             mgr._running_count -= 1
+            await mgr._await_spawn_record(first)
+            pump_read.append(True)
             mgr._drain_queue()
             await await_until(hold)
             # Popped, marked, unclaimed, and invisible to the in-memory sweeps.

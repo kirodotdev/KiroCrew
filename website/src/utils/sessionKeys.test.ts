@@ -1,8 +1,21 @@
 import { describe, it, expect } from 'vitest'
 
-import { canonicalChatHref, chatHrefSid, classifyShortName, namesASession, sessionKeyFrom, sessionShortNameFrom, shortNameMatches, sessionKeyFromChatHref, sessionKeyFromShort } from './sessionKeys'
+import { canonicalChatHref, chatHrefSid, classifyShortName, linkSlotKey, namesASession, sessionKeyFrom, sessionShortNameFrom, shortNameMatches, sessionKeyFromChatHref, sessionKeyFromShort } from './sessionKeys'
 import { sessionRefUrl } from './sessionRefs'
 import { buildShareableUrl } from './shareUrl'
+
+describe('linkSlotKey', () => {
+  it('names the slot a chat link opens for each transcript spelling', () => {
+    expect(linkSlotKey('dashboard_chat-1-100')).toBe('chat-1-100')
+    expect(linkSlotKey('chat-1-100')).toBe('chat-1-100')
+    // A persistent cron job's transcript is shown in its job's tab.
+    expect(linkSlotKey('cron_0a1b2c3d')).toBe('cron-0a1b2c3d')
+    expect(linkSlotKey('cron-0a1b2c3d')).toBe('cron-0a1b2c3d')
+    // Not a minted job id, or a channel stem: kept as it is.
+    expect(linkSlotKey('cron_nightly')).toBe('cron_nightly')
+    expect(linkSlotKey('slack_1785370133.085469')).toBe('slack_1785370133.085469')
+  })
+})
 
 describe('sessionKeyFrom', () => {
   it('reads a bare slot key', () => {

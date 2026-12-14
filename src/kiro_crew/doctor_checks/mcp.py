@@ -70,10 +70,16 @@ def _doctor_unresolved_mcp_refs() -> None:
     so those refs get a ⏹ "withholds by design" row, never a dropped ref's ⚠.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_PI
-    from kiro_crew.agent_sdk.drivers.acp import agent_spec_mcp_refs, mirror_withheld_crew_refs
+    from kiro_crew.agent_sdk.drivers.acp import (
+        agent_spec_mcp_refs,
+        default_crew_servers_pass,
+        mirror_withheld_crew_refs,
+    )
 
     try:
-        with _dry_projection():
+        # One pass for every backend's projection: each resolves the same spec from
+        # the same agents directory, so the directory is read once for all the rows.
+        with _dry_projection(), default_crew_servers_pass():
             spec_found, rows = agent_spec_mcp_refs(_MAIN_AGENT_NAME)
             by_design = mirror_withheld_crew_refs(_MAIN_AGENT_NAME)
     except Exception:
@@ -812,8 +818,14 @@ def _doctor_dropped_mcp_servers(issues: list[str]) -> None:
     session ever starts it; the record it keeps (``mcp_dropped_servers``) is the
     only place outside the log that says so. Each is an issue: config lists a
     server the host cannot run.
+
+    A server some MCP scope switches off now is left out, as the MCP page leaves out
+    its note (``mcp_probe._annotate_agent_drops``): a toggle runs no rebuild, so the
+    record can predate the switch, and a rebuild records no switched-off server.
     """
+    from kiro_crew.mcp_cleanup import mcp_scope_muted_aliases
     from kiro_crew.mcp_dropped_servers import load_dropped
+    from kiro_crew.mcp_utils import mcp_server_alias
 
     try:
         dropped = load_dropped()
@@ -821,6 +833,14 @@ def _doctor_dropped_mcp_servers(issues: list[str]) -> None:
         return
     if not dropped:
         print("  mcp servers: ✅ the latest default-agent rebuild dropped no server")
+        return
+    muted = mcp_scope_muted_aliases()
+    dropped = {name: rec for name, rec in dropped.items() if mcp_server_alias(name) not in muted}
+    if not dropped:
+        print(
+            "  mcp servers: ✅ every server the latest default-agent rebuild dropped "
+            "is switched off"
+        )
         return
     for name, rec in sorted(dropped.items()):
         print(

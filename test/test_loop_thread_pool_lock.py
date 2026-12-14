@@ -6,8 +6,13 @@ and a slow ``Thread.start()`` -- seconds on a Windows host near its commit limit
 held the gateway loop inside ``submit`` for 20 s until its watchdog exited it.
 The pools the loop submits to are covered here: the default executor that
 ``configure_default_executor`` installs (``asyncio.to_thread``), ``spawn_executor()``,
-which builds every child the gateway loop starts, and every pool
-``kiro_crew.executors`` builds (``run_in_executor``).
+which builds every child the gateway loop starts, every pool
+``kiro_crew.executors`` builds (``run_in_executor``), the task store's writer
+(``TaskStore.run``), which ``open_default_store`` starts off the loop, the
+notification log's and member event log's single writers, which a loop-side
+notification delivery and member row submit to, and the two thread pools inside the
+path resolver's ``SubprocessPoolExecutor``, which its ``submit`` and its Windows
+pipe reads use.
 
 These tests hold that lock on a helper thread until the test releases it, so a
 start of any length is simulated without a sleep. A loop whose pool takes the lock
@@ -24,12 +29,17 @@ import inspect
 import sys
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
-from kiro_crew import executors
+from kiro_crew import enqueue_only_pool, eventlog_hooks, executors
 from kiro_crew import platform_compat_offloop_spawn as offloop
-from kiro_crew.testing.wait import finished
+from kiro_crew import taskq
+from kiro_crew.dashboard.state_parts import notification_log
+from kiro_crew.subprocess_pool import executor as subprocess_pool
+from kiro_crew.taskq.store import TaskStore
+from kiro_crew.testing.wait import async_wait_until, default_timeout, finished
 
 #: A lost-run bound only: the tests release what they hold themselves, and a hold
 #: still in place at this bound means the code under test waited for it.
@@ -101,6 +111,126 @@ async def test_run_in_executor_on_each_pool_runs_while_another_thread_holds_the_
             pool.shutdown(wait=True)
 
 
+@pytest.mark.asyncio
+async def test_notification_writes_run_while_another_thread_holds_the_pool_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``NotificationCoordinator.deliver`` queues each write with ``run_in_executor``."""
+    monkeypatch.setattr(notification_log, "_notification_io_pool", None)
+    loop = asyncio.get_running_loop()
+    with _held_pool_lock() as held:
+        # The first write builds the pool on the loop thread, the second submits to it.
+        for call in ("first", "second"):
+            worker = await finished(
+                loop.run_in_executor(
+                    notification_log._notification_io_executor(), threading.current_thread
+                ),
+                f"the {call} notification write",
+            )
+            assert worker.name.startswith("notif-io")
+    assert not held.timed_out, "the loop waited for another thread's worker start"
+
+
+@pytest.mark.asyncio
+async def test_member_event_log_appends_run_while_another_thread_holds_the_pool_lock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A loop-side member row queues its append through ``eventlog_hooks.submit``."""
+    monkeypatch.setattr(eventlog_hooks, "_io_pool", None)
+    workers: list[str] = []
+    with _held_pool_lock() as held:
+        # The first append builds the pool on the loop thread, the second submits to it.
+        for _call in ("first", "second"):
+            assert eventlog_hooks.submit(lambda: workers.append(threading.current_thread().name))
+        await async_wait_until(lambda: len(workers) == 2, describe=lambda: f"ran: {workers}")
+    assert not held.timed_out, "the loop waited for another thread's worker start"
+    assert all(name.startswith("eventlog-io") for name in workers)
+
+
+@pytest.mark.asyncio
+async def test_the_task_store_writer_runs_while_another_thread_holds_the_pool_lock(
+    tmp_path: Path,
+) -> None:
+    store = TaskStore(tmp_path / "taskq.db")
+    try:
+        with _held_pool_lock() as held:
+            # The first call builds the writer pool on the loop thread, the second
+            # submits to the built one.
+            for call in ("first", "second"):
+                worker = await finished(store.run(threading.current_thread), f"the {call} call")
+                assert worker.name.startswith("taskq-writer")
+        assert not held.timed_out, "the loop waited for another thread's worker start"
+    finally:
+        store.close()
+
+
+@pytest.mark.asyncio
+async def test_the_booted_task_store_runs_its_first_call_without_starting_a_thread(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``open_default_store`` runs off the loop and starts the writer's worker there."""
+    store: TaskStore | None = None
+    writer_starts: list[str] = []
+    real_start = threading.Thread.start
+
+    def recording_start(thread: threading.Thread) -> None:
+        # Only the writer's own threads: other code may start threads meanwhile.
+        if thread.name.startswith("taskq-writer"):
+            writer_starts.append(thread.name)
+        real_start(thread)
+
+    try:
+        store = taskq.open_default_store(tmp_path, import_legacy_records=False)
+        monkeypatch.setattr(enqueue_only_pool.threading.Thread, "start", recording_start)
+        worker = await finished(store.run(threading.current_thread), "the first call")
+        assert worker.name.startswith("taskq-writer")
+        assert writer_starts == [], "the loop's first call started a writer thread"
+    finally:
+        if store is not None:
+            store.close()
+
+
+def _refuse_writer_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_start = threading.Thread.start
+
+    def refusing_start(thread: threading.Thread) -> None:
+        if thread.name.startswith("taskq-writer"):
+            raise RuntimeError("can't start new thread")
+        real_start(thread)
+
+    monkeypatch.setattr(enqueue_only_pool.threading.Thread, "start", refusing_start)
+
+
+def test_a_writer_start_refused_at_boot_makes_the_store_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The opener's off-loop refusal and retry take it, never the loop's first call."""
+    _refuse_writer_starts(monkeypatch)
+    with pytest.raises(taskq.TaskStoreUnavailable, match="writer thread could not start"):
+        taskq.open_default_store(tmp_path, import_legacy_records=False)
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_the_admission_gates_store_starts_its_writer_where_it_is_opened(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, refused: bool
+) -> None:
+    from kiro_crew.config import paths
+    from kiro_crew.shared_crew import admission_gate
+
+    monkeypatch.setattr(paths, "data_home", lambda: tmp_path)
+    if refused:
+        _refuse_writer_starts(monkeypatch)
+    work = admission_gate._open_default_store()
+    try:
+        if refused:
+            assert work is None
+        else:
+            assert work is not None and work.tasks._executor is not None
+    finally:
+        if work is not None:
+            work.tasks.close()
+
+
 @pytest.mark.parametrize(
     "getter", [name for name in _POOL_GETTERS if name != "memory_preparation_executor"]
 )
@@ -137,3 +267,47 @@ def test_a_gateway_loop_spawn_runs_while_another_thread_holds_the_pool_lock() ->
         returncode, timed_out = runner.run(body())
     assert not timed_out, "the loop waited for another thread's worker start"
     assert returncode == 3
+
+
+# The pool's reaper starts a real child at once; the spawn tests keep them serial.
+@pytest.mark.xdist_group(name="spawn_off_loop")
+@pytest.mark.asyncio
+async def test_a_resolver_pool_submit_runs_while_another_thread_holds_the_pool_lock() -> None:
+    """The app-rows listing and the in-process fallback submit to the path resolver's pool."""
+    pool: subprocess_pool.SubprocessPoolExecutor | None = None
+    loop = asyncio.get_running_loop()
+    try:
+        with _held_pool_lock() as held:
+            # Built on the loop thread; the first call submits to the new pool, the
+            # second to a running one.
+            pool = subprocess_pool.SubprocessPoolExecutor(workers=1)
+            for call in ("first", "second"):
+                worker = await finished(
+                    loop.run_in_executor(pool, threading.current_thread), f"the {call} submit"
+                )
+                assert worker.name.startswith("mc-subproc-inline")
+        assert not held.timed_out, "the loop waited for another thread's worker start"
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=False)
+
+
+# The pool's reaper starts a real child at once; the spawn tests keep them serial.
+@pytest.mark.xdist_group(name="spawn_off_loop")
+@pytest.mark.asyncio
+async def test_a_resolver_read_off_select_runs_while_another_thread_holds_the_pool_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Where ``select`` cannot watch a pipe (Windows), a bounded request reads on a pool."""
+    monkeypatch.setattr(subprocess_pool, "_CAN_SELECT_PIPES", False)
+    pool = subprocess_pool.SubprocessPoolExecutor(workers=1)
+    try:
+        with _held_pool_lock() as held:
+            # The resolver's call, on the loop thread, with its deadline; the second
+            # call reads on a running reader.
+            for _call in ("first", "second"):
+                spellings = pool.realpath_spellings(str(tmp_path), timeout=default_timeout())
+                assert str(tmp_path.resolve()) in spellings
+        assert not held.timed_out, "the loop waited for another thread's worker start"
+    finally:
+        pool.shutdown(wait=False)

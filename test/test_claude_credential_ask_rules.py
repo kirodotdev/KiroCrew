@@ -30,10 +30,14 @@ from acp_seed_provenance_helpers import _client, _seed, _settings
 
 from kiro_crew import model_registry as mr
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp import client_claude_seed, client_claude_session
+from kiro_crew.acp import client_claude_file_asks, client_claude_seed, client_claude_session
 from kiro_crew.acp.transport_framing import _repair_lone_surrogates
 
 _SCHEDULER_TOOLS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
+#: The shell, file-write and web-fetch asks every session that did not request
+#: Claude's ``auto`` mode carries after them (``_CLAUDE_GATE_ASK_RULES``).
+_GATE_ASKS = ["Bash", "Edit", "MultiEdit", "NotebookEdit", "Write", "WebFetch"]
+_CREW_ASKS = [*_SCHEDULER_TOOLS, *_GATE_ASKS]
 _FAKE_TARGETS = ("/fake-home/.aws", "/fake-home/.ssh")
 _CREDENTIAL_ASKS = [
     "Read(//fake-home/.aws)",
@@ -53,6 +57,8 @@ _BUDGET_WARNING = "too long for the command line"
 def _fake_targets(_floor_monkeypatch):
     """A fixed credential target set and a cold model cache, so the payload is exact."""
     _floor_monkeypatch.setattr(client_mod, "sandbox_credential_targets", lambda: _FAKE_TARGETS)
+    # The write-protected asks have their own tests (test_claude_write_protected_ask_rules).
+    _floor_monkeypatch.setattr(client_claude_file_asks, "_claude_write_ask_rules", lambda: ())
     _floor_monkeypatch.setattr(mr, "_ADVERTISED_MODELS", {})
     _floor_monkeypatch.setattr(
         client_claude_seed, "other_sources_define_available_models", lambda *a, **k: False
@@ -95,10 +101,11 @@ class TestCredentialAskRules:
         client = _client(tmp_path, permission_mode=mode)
         _seeded(client)
 
+        crew_asks = _SCHEDULER_TOOLS if mode == "auto" else _CREW_ASKS
         assert client._claude_settings_authored is True
-        assert _seed(tmp_path)["permissions"]["ask"] == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _seed(tmp_path)["permissions"]["ask"] == [*crew_asks, *_CREDENTIAL_ASKS]
         # The seed carries them, so the envelope does not lengthen the command line.
-        assert _envelope_ask(client) == _SCHEDULER_TOOLS
+        assert _envelope_ask(client) == crew_asks
 
     def test_a_session_whose_seed_crew_does_not_govern_gets_them_in_its_envelope(self, tmp_path):
         client = _declined(tmp_path)
@@ -106,7 +113,7 @@ class TestCredentialAskRules:
 
         assert client._claude_settings_authored is False
         assert client._claude_local_settings_excluded is False
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _envelope_ask(client) == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
 
     def test_the_exclusion_path_carries_them_inline(self, tmp_path):
         _project_owned(tmp_path, {"permissions": {"ask": ["Bash(git push:*)"]}})
@@ -115,7 +122,7 @@ class TestCredentialAskRules:
         _seeded(client)
 
         assert client._claude_local_settings_excluded is True
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS, "Bash(git push:*)"]
+        assert _envelope_ask(client) == [*_CREW_ASKS, *_CREDENTIAL_ASKS, "Bash(git push:*)"]
 
     def test_a_zero_tool_envelope_carries_none(self, tmp_path):
         client = _declined(tmp_path)
@@ -130,7 +137,7 @@ class TestCredentialAskRules:
         asyncio.run(client._prepare_claude_side_read_denies())
 
         # The same seed as a sibling session's, so the two can share one file.
-        assert _seed(tmp_path)["permissions"]["ask"] == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _seed(tmp_path)["permissions"]["ask"] == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
         options = client._claude_session_meta()["claudeCode"]["options"]
         permissions = options["settings"]["permissions"]
         assert permissions["ask"] == list(client_mod._CLAUDE_SIDE_READ_ONLY_ASK_RULES)
@@ -149,9 +156,9 @@ class TestCredentialAskRules:
         options = client._claude_session_meta()["claudeCode"]["options"]
         permissions = options["settings"]["permissions"]
         assert permissions["ask"] == [
-            *_SCHEDULER_TOOLS,
+            *_CREW_ASKS,
             "Bash(git push:*)",
-            *client_mod._CLAUDE_SIDE_READ_ONLY_ASK_RULES,
+            *(r for r in client_mod._CLAUDE_SIDE_READ_ONLY_ASK_RULES if r not in _CREW_ASKS),
         ]
         assert permissions["deny"] == [
             rule for rule in _CREDENTIAL_ASKS if rule.startswith("Read(")
@@ -166,7 +173,7 @@ class TestCredentialAskRules:
             _seeded(client)
             ask = _envelope_ask(client)
 
-        assert ask == _SCHEDULER_TOOLS
+        assert ask == _CREW_ASKS
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
 
     def test_the_budget_counts_a_lone_surrogate_as_the_frame_sends_it(self, monkeypatch):
@@ -192,7 +199,7 @@ class TestCredentialAskRules:
             _seeded(client)
 
         assert client._claude_local_settings_excluded is True
-        assert _envelope_ask(client) == [*_SCHEDULER_TOOLS, _CREDENTIAL_ASKS[0], "Bash(git push:*)"]
+        assert _envelope_ask(client) == [*_CREW_ASKS, _CREDENTIAL_ASKS[0], "Bash(git push:*)"]
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
 
     def test_a_sibling_crew_seeds_copy_goes_over_the_budget_and_the_reread_passes(
@@ -202,7 +209,7 @@ class TestCredentialAskRules:
         # leaves it out; the credential asks it carries are Crew's, not the project's.
         owner = _client(tmp_path, permission_mode="default")
         _seeded(owner)
-        assert _seed(tmp_path)["permissions"]["ask"] == [*_SCHEDULER_TOOLS, *_CREDENTIAL_ASKS]
+        assert _seed(tmp_path)["permissions"]["ask"] == [*_CREW_ASKS, *_CREDENTIAL_ASKS]
         monkeypatch.setattr(client_claude_session, "_CLAUDE_CREDENTIAL_ASK_ARGV_BUDGET", 200)
         sibling = _client(tmp_path, permission_mode="auto")
         sibling._claude_adapter_disk_version = "0.84.0"
@@ -211,7 +218,7 @@ class TestCredentialAskRules:
             ask = _envelope_ask(sibling)
 
         assert sibling._claude_local_settings_excluded is True
-        assert ask == _SCHEDULER_TOOLS
+        assert ask == _CREW_ASKS
         assert len(_logged(caplog, _BUDGET_WARNING)) == 1
         # The pre-prompt re-read reads the sibling's seed the same way, so it does
         # not stop the session for the rules the budget left out.
@@ -233,7 +240,7 @@ class TestCredentialAskRules:
         with caplog.at_level(logging.WARNING):
             _seeded(own)
 
-        assert ask == _SCHEDULER_TOOLS
-        assert _seed(tmp_path / "own")["permissions"]["ask"] == _SCHEDULER_TOOLS
+        assert ask == _CREW_ASKS
+        assert _seed(tmp_path / "own")["permissions"]["ask"] == _CREW_ASKS
         # One warning per session that starts without them.
         assert len(_logged(caplog, _BUILD_WARNING)) == 2

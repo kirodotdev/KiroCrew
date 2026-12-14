@@ -6,9 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-# ---------------------------------------------------------------------------
 # Dashboard: _ChatSlot temporary mode properties
-# ---------------------------------------------------------------------------
 
 
 class TestChatSlotTemporary:
@@ -27,9 +25,7 @@ class TestChatSlotTemporary:
         assert slot.blocks_reads is False
 
 
-# ---------------------------------------------------------------------------
 # Dashboard: _save_slot_to_history persists all modes (no skip)
-# ---------------------------------------------------------------------------
 
 
 class TestSaveSlotToHistory:
@@ -64,9 +60,7 @@ class TestSaveSlotToHistory:
         assert files, "normal slot must persist history"
 
 
-# ---------------------------------------------------------------------------
 # Dashboard: _persist_title stamps a restricted slot's mode on the line it upserts
-# ---------------------------------------------------------------------------
 
 
 class TestPersistTitle:
@@ -182,9 +176,7 @@ class TestPersistTitle:
         assert meta.get("memory_mode") == "temporary"
 
 
-# ---------------------------------------------------------------------------
 # Slack: bounded _thread_temporary + is_thread_temporary helper
-# ---------------------------------------------------------------------------
 
 
 class TestSlackThreadTemporary:
@@ -209,9 +201,7 @@ class TestSlackThreadTemporary:
     # slack.handler into kiro_crew.messaging.privacy_mode).
 
 
-# ---------------------------------------------------------------------------
 # Slack: !temporary command handler
-# ---------------------------------------------------------------------------
 
 
 class TestTemporaryCommand:
@@ -225,9 +215,7 @@ class TestTemporaryCommand:
     # (the implementation moved into kiro_crew.messaging.privacy_mode).
 
 
-# ---------------------------------------------------------------------------
 # Dashboard: _is_restricted_session (header-based MCP gating)
-# ---------------------------------------------------------------------------
 
 
 class TestIsRestrictedSession:
@@ -299,9 +287,7 @@ class TestIsRestrictedSession:
         handler._thread_temporary.clear()
 
 
-# ---------------------------------------------------------------------------
 # MCP: session_key plumbed via X-Session-Key header (not body)
-# ---------------------------------------------------------------------------
 
 
 class TestMcpSessionKeyPlumbing:

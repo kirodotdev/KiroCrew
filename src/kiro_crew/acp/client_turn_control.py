@@ -75,10 +75,12 @@ from kiro_crew.acp.types import (
     OWN_STEERING_REQUEST_METHODS,
     STEERING_ANSWER_WAIT_SECS,
     STEERING_INJECTED,
+    STOP_REASON_CANCELLED,
     STOP_REASON_COMPACTION_FAILED,
     STOP_REASON_END_TURN,
     AcpEvent,
     JsonRpcMessage,
+    claude_steer_runs,
     goose_announced_run,
     goose_steer_echo_id,
     steering_outcome,
@@ -167,25 +169,24 @@ def steer_version_issue(backend: str, agent_version: str) -> str:
 
 
 #: The goose release Crew's goose contract was recorded on: the goose capture README
-#: (``test/fixtures/acp_frames/goose/README.md``) names 1.50.1 for every capture,
+#: (``test/fixtures/acp_frames/goose/README.md``) names 1.61.1 for every capture,
 #: ``handshake-live.jsonl`` reports it, and ``agent_sdk/backends.py`` declares the
-#: VERIFIED RANGE 1.50.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
-#: Steer was also measured on 1.54.0, but the routing contract was not. Lower bound
-#: inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds every goose
-#: capture to the lane pin.
-GOOSE_TESTED_VERSION = "1.50.1"
-GOOSE_TESTED_RANGE = ((1, 50, 0), (1, 51, 0))
+#: VERIFIED RANGE 1.61.x (the range ``GOOSE_VERIFIED_VERSION_PREFIX`` logs against).
+#: Lower bound inclusive, upper exclusive. ``test_real_adapter_fixture_pins.py`` holds
+#: every goose capture to the lane pin.
+GOOSE_TESTED_VERSION = "1.61.1"
+GOOSE_TESTED_RANGE = ((1, 61, 0), (1, 62, 0))
 
 #: The codex-acp release the Real Adapter Contract lane runs: ``test/real_adapters/
 #: package.json`` pins it, and every live codex capture's ``agentInfo.version`` reports
 #: it. codex-acp numbers its releases by semver, so the tested range is its major.
-CODEX_ACP_TESTED_VERSION = "2.3.0"
+CODEX_ACP_TESTED_VERSION = "2.12.1"
 CODEX_ACP_TESTED_RANGE = ((2, 0, 0), (3, 0, 0))
 
-#: The pi-acp release the same lane pins (spawning pi 1.4.0), which the live pi captures
+#: The pi-acp release the same lane pins (spawning pi 1.7.0), which the live pi captures
 #: report. It is 0.0.x, where each patch can break, so the range is that release.
-PI_ACP_TESTED_VERSION = "0.0.34"
-PI_ACP_TESTED_RANGE = ((0, 0, 34), (0, 0, 35))
+PI_ACP_TESTED_VERSION = "0.0.35"
+PI_ACP_TESTED_RANGE = ((0, 0, 35), (0, 0, 36))
 
 #: The kiro-cli releases Crew's kiro-cli and KAS relay contract was recorded on. No
 #: lane runs a live kiro-cli (it needs a sign-in), so the range is held to what the
@@ -202,7 +203,7 @@ KIRO_CLI_TESTED_RANGE = ((2, 27, 0), (4, 0, 0))
 #: line can break, so the range is 0.2.x. Read from dsh's own npm manifest at spawn
 #: (:data:`TESTED_VERSION_READ_AT_SPAWN`), because dsh-acp's handshake reports
 #: ``agentInfo.version`` 0.0.1 on every release.
-DEEPSEEK_DSH_TESTED_VERSION = "0.2.0-rc.2"
+DEEPSEEK_DSH_TESTED_VERSION = "0.2.2-rc.5"
 DEEPSEEK_DSH_TESTED_RANGE = ((0, 2, 0), (0, 3, 0))
 
 #: Per backend: the tested range and the command that installs the tested release.
@@ -250,8 +251,8 @@ _NOTICE_NAMES: dict[str, str] = {ACP_BACKEND_KIRO: "kiro-cli"}
 
 
 def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -> str:
-    """``2.x`` for a whole major, ``0.0.34`` for one release, ``2.27.0 to 3.x`` from a
-    release up to a major's end, else ``1.50.x`` for a minor line."""
+    """``2.x`` for a whole major, ``0.0.35`` for one release, ``2.27.0 to 3.x`` from a
+    release up to a major's end, else ``1.61.x`` for a minor line."""
     if low[1:] == (0, 0) and high == (low[0] + 1, 0, 0):
         return f"{low[0]}.x"
     if high == (low[0], low[1], low[2] + 1):
@@ -734,6 +735,17 @@ def _steering_waiters(self: AcpClient) -> dict[int, "asyncio.Future[Any]"]:
     return waiters
 
 
+def _steering_request_texts(self: AcpClient) -> dict[int, tuple[int, str]]:
+    """``(turn request id, wrapped text)`` of each unanswered steering request, by
+    request id. Created on first use so a client built without ``__init__`` (test
+    doubles) has one."""
+    texts = getattr(self, "_steering_request_text_map", None)
+    if texts is None:
+        texts = {}
+        self._steering_request_text_map = texts
+    return texts
+
+
 def _unanswered_steering_ids(self: AcpClient) -> set[int]:
     """Ids of steering requests whose answer has not been read yet. Created on
     first use so a client built without ``__init__`` (test doubles) has one."""
@@ -757,6 +769,17 @@ def _settle_steering_answer(self: AcpClient, msg: JsonRpcMessage) -> bool:
     answer = waiters.pop(msg.id, None)
     if answer is None:
         return False
+    sent = self._steering_request_texts().pop(msg.id, None)
+    if (
+        sent is not None
+        and msg.error is None
+        and sent[0] == self._steering_turn_req
+        and not self._turn_done.is_set()
+        and steering_outcome(msg.result) == STEERING_INJECTED
+    ):
+        # Noted where the one reader reads it, so the frames this turn reads next
+        # are the adapter's output after it (``ClaudeSteerRuns``).
+        claude_steer_runs(self).landed(sent[1])
     if not answer.done():
         if msg.error is not None:
             answer.set_exception(AcpError("steering request refused"))
@@ -953,11 +976,13 @@ async def _send_steering_request(self: AcpClient, aimed_at: int, text: str) -> b
     answer: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
     sent: list[int] = []
     unanswered = self._unanswered_steering_ids()
+    texts = self._steering_request_texts()
 
     def _register(request_id: int) -> None:
         sent.append(request_id)
         waiters[request_id] = answer
         unanswered.add(request_id)
+        texts[request_id] = (aimed_at, wrap_user_message(text))
 
     turn_done = self._turn_done
     batch_guard.note_prompt(getattr(self, "_batch_window", None), text)
@@ -984,6 +1009,7 @@ async def _send_steering_request(self: AcpClient, aimed_at: int, text: str) -> b
         # Every exit stops waiting, so a late answer is skipped as stray.
         if sent:
             waiters.pop(sent[0], None)
+            texts.pop(sent[0], None)
             if answer.done():
                 unanswered.discard(sent[0])
     if not answer.done() or answer.cancelled():
@@ -1033,12 +1059,16 @@ async def _await_steering_answer(
 
 
 def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal: Any) -> list[str]:
-    """Echo text for the steers accepted into turn *req_id*, at a clean end only.
+    """Echo text for the steers accepted into turn *req_id* that the turn ran.
 
     claude-agent-acp settles a steered turn only once a result answers the
     steer, so a turn that ends with ``end_turn``, uncancelled and unrefused,
-    has run every steer it accepted. On any other ending nothing is reported
-    and the caller's pending entry for each is queued instead. The turn
+    has run every steer it accepted. A Stop (a cancel, or a ``cancelled``
+    stop reason) reports the accepted steers a model cycle had already started
+    on (:class:`ClaudeSteerRuns`): those are in Claude Code's conversation, and
+    queueing one again would run it twice. On any other ending nothing is
+    reported, and the caller's pending entry for each steer not reported is
+    queued instead. The turn
     stops taking steers here, before its terminal is yielded, so a steer
     answered after this point is not accepted into a turn that has ended. A
     steer still held here was never sent, so it is dropped and queued the same
@@ -1046,6 +1076,9 @@ def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal:
     """
     accepted = getattr(self, "_steers_accepted", None) or []
     self._steers_accepted = []
+    ran = claude_steer_runs(self).take(
+        wrapped for aimed_at, wrapped in accepted if aimed_at == req_id
+    )
     unresolved = self._held_steer_writes()
     self._held_steer_unsent().update(
         text for _, text in self._held_steers() if text not in unresolved
@@ -1053,7 +1086,11 @@ def _release_accepted_steers(self: AcpClient, req_id: int, reason: str, refusal:
     self._steers_held = []
     if self._steering_turn_req == req_id:
         self._steering_turn_req = None
-    if self._cancelled or refusal or reason != STOP_REASON_END_TURN:
+    if refusal:
+        return []
+    if self._cancelled or reason == STOP_REASON_CANCELLED:
+        return ran
+    if reason != STOP_REASON_END_TURN:
         return []
     return [wrapped for aimed_at, wrapped in accepted if aimed_at == req_id]
 
@@ -1405,9 +1442,16 @@ async def _read_steer_answers(
     approval it asks for is answered ``cancelled``. Each answer is recorded in
     *into* the moment it is read, with whether such a frame came before it, so
     a caller cut short keeps what was read.
+
+    *bound* is the harness's time to answer. Crew's own handling of a request
+    the loop sends (an approval's SEL record, a hop on a shared thread pool) is
+    not charged to it, so a slow audit never reads as a loop that ignored its
+    cancel. That time is lent up to one more *bound*, so a loop that keeps
+    asking while the audit is stuck still ends the wait.
     """
     other_output = False
     deadline = time.monotonic() + bound
+    latest_deadline = deadline + bound
     while ids - set(into):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -1424,13 +1468,16 @@ async def _read_steer_answers(
             continue
         if msg.method is None and msg.id in ids:
             into[msg.id] = (msg, other_output)
-        elif msg.is_method(METHOD_REQUEST_PERMISSION) and msg.id is not None:
-            other_output = True
-            await self._audit_cancelled_approvals([msg.id], cause="steer_loop")
-            await self._send_response(msg.id, {"outcome": {"outcome": OUTCOME_CANCELLED}})
         elif msg.method is not None and msg.id is not None:
             other_output = True
-            await self._reject_unknown_server_request(msg)
+            handling_started = time.monotonic()
+            if msg.is_method(METHOD_REQUEST_PERMISSION):
+                await self._audit_cancelled_approvals([msg.id], cause="steer_loop")
+                await self._send_response(msg.id, {"outcome": {"outcome": OUTCOME_CANCELLED}})
+            else:
+                await self._reject_unknown_server_request(msg)
+            handling_secs = time.monotonic() - handling_started
+            deadline = min(latest_deadline, deadline + handling_secs)
         elif msg.is_method(METHOD_SESSION_UPDATE):
             other_output = True
 

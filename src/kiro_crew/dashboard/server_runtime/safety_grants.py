@@ -128,21 +128,18 @@ def _unattended_expiry_text(loop_count: int, source: str) -> str:
     Claiming the run has stopped would send an operator to rescue a healthy one.
     """
     stall = (
-        f"{loop_count} monitor loop(s) are still running, but auto-approval has "
-        f"ended, so any cycle that relied on it now waits on a per-tool approval "
-        f"that nobody is there to give. (A session granted its own trust is "
-        f"unaffected.)"
+        f"{loop_count} monitor loop(s) are still running, and any cycle that "
+        f"relied on it now waits for a tool approval. Sessions with their own "
+        f"trust are unaffected."
     )
     if source == POLICY_REVOKED_SOURCE:
         return (
-            f"{stall} Auto-approve was disabled by organization policy, so it "
-            f"cannot be re-enabled while the policy is in effect — contact your "
-            f"administrator if you believe this is unexpected."
+            f"Contact your administrator if this is unexpected: organization "
+            f"policy keeps auto-approve off. {stall}"
         )
     return (
-        f"{stall} Re-enable auto-approve to resume. For runs meant to go "
-        f"unattended overnight, Settings → agent.yolo_duration has an "
-        f"'until_shutdown' option that has no timed expiry."
+        f"Re-enable auto-approve to resume: {stall} For overnight runs, set "
+        f"agent.yolo_duration to until_shutdown in Settings."
     )
 
 
@@ -170,12 +167,17 @@ def _notify_unattended_expiry(state: "DashboardState", source: str) -> None:
         len(armed),
     )
     body = _unattended_expiry_text(len(armed), source)
+    # The dashboard copy of that body: one id per wording, the same split.
+    copy_id = "auto_approve_expired_unattended"
+    if source == POLICY_REVOKED_SOURCE:
+        copy_id = "auto_approve_expired_unattended_policy"
     try:
         state.notify(
             "safety_override",
             _UNATTENDED_EXPIRY_TITLE,
             body,
             meta={"loops": len(armed), "source": source},
+            i18n={"id": copy_id, "params": {"loops": len(armed)}},
         )
     except Exception:
         # ERROR, not debug: this notice is the only operator-visible trace that an
@@ -283,6 +285,7 @@ async def _notify_restart_dropped_grant(state: DashboardState) -> None:
     # dropped-grant notice below is withheld for it (``kept_yolo``). Both read the
     # previous process's records off the loop.
     from kiro_crew import kept_grants, kept_yolo
+    from kiro_crew.safety_override import dropped_grant_note_copy
 
     try:
         _kept = await asyncio.to_thread(kept_yolo.restore_at_boot)
@@ -292,6 +295,7 @@ async def _notify_restart_dropped_grant(state: DashboardState) -> None:
                 "Auto-approve was kept after a restart",
                 kept_yolo.describe(_kept),
                 meta={"source": _kept.source, "remaining_secs": _kept.remaining_secs},
+                i18n=kept_yolo.note_copy(_kept),
             )
     except Exception:
         logger.warning("Could not restore a kept safety override", exc_info=True)
@@ -308,6 +312,7 @@ async def _notify_restart_dropped_grant(state: DashboardState) -> None:
                     "source": _dropped_grant.source,
                     "remaining_secs": _dropped_grant.remaining_secs,
                 },
+                i18n=dropped_grant_note_copy(_dropped_grant),
             )
     except Exception:
         # Startup must not fail over a notification. The grant is off either

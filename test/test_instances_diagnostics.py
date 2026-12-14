@@ -444,7 +444,22 @@ class TestSsmRemoteProbeSnippet:
                 "remote_wrong_port",
                 ("port 7777, not 5476",),
             ),
-            ((), None, "", 5476, "remote_not_installed", ("user ec2-user", "Remote kirocrew")),
+            (
+                (),
+                None,
+                "",
+                5476,
+                "remote_not_installed",
+                (
+                    "user ec2-user",
+                    "Remote kirocrew",
+                    f"aws ssm start-session --target {_SSM_TARGET}",
+                    "sudo -iu ec2-user",
+                    "curl -fsSL https://download.crew.kiro.dev/cli.sh | sh",
+                    "kirocrew service install",
+                    "docs/guides/remote-crew-on-ec2.md",
+                ),
+            ),
             (
                 ("gateway-6100.bin",),
                 ".kirocrew-app/.venv/bin/kirocrew",

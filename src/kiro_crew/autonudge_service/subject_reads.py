@@ -10,7 +10,9 @@ place the observation gate never reaches:
   head that went conflicting waited out the whole interval before its loop saw
   it. ``sleep_until_cycle`` reads the subject every ``SUBJECT_READ_SECS`` while
   the loop sleeps and ends the sleep early, once per head, when the head
-  conflicts with its base. That is the only thing it may do: it never suppresses a cycle, never
+  conflicts with its base; a refused cycle leaves that wake owed and a delivered one
+  answers it (``settle_conflict_wake``), as does, for the next sleep, a tick cancelled
+  before its fire. That is the only thing it may do: it never suppresses a cycle, never
   acts on a terminal reading, and an unread subject only goes on sleeping.
 * **A held gated loop.** A loop paused for an unanswered approval fires nothing, which
   also left it blind: a pull request that merged during the hold kept its loop
@@ -50,6 +52,13 @@ if TYPE_CHECKING:
     from kiro_crew.autonudge import AutoNudgeService
 
 logger = logging.getLogger("kiro_crew.autonudge")
+
+#: Runtime-only marks on ``loop.__dict__``, as ``model``'s hold starts are, so neither
+#: is stored: the conflict a sleep last ended on, kept until a fire settles it, and a
+#: woken conflict whose cycle was refused, which ends the next sleep again. That sleep
+#: takes the owed mark back, so only another refused fire owes it once more.
+_WOKE_FOR = "_subject_woke_for"
+_WAKE_OWED = "_subject_wake_owed"
 
 
 async def _nap(secs: float) -> None:
@@ -108,9 +117,14 @@ async def sleep_until_cycle(svc: AutoNudgeService, loop: NudgeLoop, delay: float
                 svc._subject_wake_fp.pop(loop.id, None)
             continue
         fingerprint = _wake_fingerprint(observation)
-        if svc._subject_wake_fp.get(loop.id) == fingerprint:
+        if (
+            svc._subject_wake_fp.get(loop.id) == fingerprint
+            and loop.__dict__.get(_WAKE_OWED) != fingerprint
+        ):
             continue
         svc._subject_wake_fp[loop.id] = fingerprint
+        loop.__dict__[_WOKE_FOR] = fingerprint
+        loop.__dict__.pop(_WAKE_OWED, None)
         logger.info(
             "AutoNudge: loop %s's pull request %s conflicts with its base -- firing its cycle now",
             loop.id,
@@ -118,6 +132,21 @@ async def sleep_until_cycle(svc: AutoNudgeService, loop: NudgeLoop, delay: float
         )
         return
     await _nap(max(0.0, remaining))
+
+
+def settle_conflict_wake(loop: NudgeLoop, delivered: bool) -> None:
+    """Settle the conflict wake *loop*'s sleep last ended on, once a fire returned.
+
+    A delivered cycle answers it, and any wake still owed. A refused or failed one
+    answered nothing: the wake stays owed, so the next sleep ends again at its first
+    read of that same conflict instead of waiting out the interval toward the
+    deadline a busy turn's end re-arms.
+    """
+    woke = loop.__dict__.pop(_WOKE_FOR, None)
+    if delivered:
+        loop.__dict__.pop(_WAKE_OWED, None)
+    elif woke is not None:
+        loop.__dict__[_WAKE_OWED] = woke
 
 
 def _wake_fingerprint(observation: gh_pr.PrObservation) -> str:

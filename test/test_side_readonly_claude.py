@@ -176,7 +176,7 @@ async def test_a_normal_turn_gate_decides_as_without_the_stamp(tool, kind, polic
     assert (stamped.approved, stamped.rejected) == (bare.approved, bare.rejected)
 
 
-# --- In-cwd reads reach the gate (live capture, claude-agent-acp 0.107.0) ---
+# --- In-cwd reads reach the gate (live capture, claude-agent-acp 0.113.0) ---
 
 _CAPTURES = Path(__file__).parent / "fixtures" / "acp_frames" / "claude"
 

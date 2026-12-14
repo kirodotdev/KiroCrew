@@ -55,7 +55,7 @@ def _clean(raw: object) -> dict[str, object] | None:
         raw.get("requires"),
         raw.get("source"),
     )
-    if not isinstance(tip_id, str) or not _ID_RE.match(tip_id):
+    if not isinstance(tip_id, str) or not _ID_RE.fullmatch(tip_id):
         return None
     if not isinstance(body, str) or not body.strip() or len(body) > _BODY_MAX_CHARS:
         return None

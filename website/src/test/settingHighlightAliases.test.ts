@@ -59,8 +59,9 @@ describe('resolveLegacyHighlightId', () => {
 
   // The two About update switches were relabelled by what each one does.
   it('maps the update switch ids to their current labels', () => {
-    expect(resolveLegacyHighlightId('about.auto-update-on-restart')).toBe('about.install-app-updates-automatically')
-    expect(resolveLegacyHighlightId('about.update-notifications')).toBe('about.update-the-gateway-automatically')
+    expect(resolveLegacyHighlightId('about.auto-update-on-restart')).toBe('about.update-overnight')
+    expect(resolveLegacyHighlightId('about.update-notifications')).toBe('about.update-overnight')
+    expect(resolveLegacyHighlightId('about.update-the-gateway-automatically')).toBe('about.update-overnight')
   })
 
   it('rewrites no id a registry row has now', () => {

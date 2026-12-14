@@ -50,7 +50,7 @@ import math
 import os
 import sys as _sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Sequence
 
 from kiro_crew.edition_install_fence import install_root_write as _install_root_write
 
@@ -152,7 +152,7 @@ def _path_in_home_dirs(
 
         scratch_override = scratch_root_override_path_hint()
         if scratch_override is not None:
-            from kiro_crew.agent_scratch_trees import TREE_INDEX_FILENAME
+            from kiro_crew.agent_scratch_trees import OWNERS_FILENAME, TREE_INDEX_FILENAME
 
             scratch_targets = (
                 {os.path.realpath(os.path.expanduser(scratch_override))}
@@ -163,7 +163,8 @@ def _path_in_home_dirs(
             for cand in candidates:
                 cand_cf = cand.casefold()
                 if (
-                    os.path.basename(cand_cf) == TREE_INDEX_FILENAME or cand_cf.endswith(".tmp")
+                    os.path.basename(cand_cf) in (TREE_INDEX_FILENAME, OWNERS_FILENAME)
+                    or cand_cf.endswith(".tmp")
                 ) and os.path.dirname(cand_cf) in scratch_parents:
                     return True
     except PathResolutionStalled:
@@ -378,7 +379,7 @@ def is_sensitive_path(path_str: str, base_dir: str | None = None) -> bool:
     return sensitive_path_refusal(path_str, base_dir) is not None
 
 
-def is_sensitive_resolved_path(resolved: str) -> bool:
+def is_sensitive_resolved_path(resolved: str, *, follow_expansions: bool = True) -> bool:
     """:func:`is_sensitive_path` for a path the caller has ALREADY canonicalised.
 
     Same decision and same targets, with NO ``mc-pathres`` submission on either
@@ -391,7 +392,10 @@ def is_sensitive_resolved_path(resolved: str) -> bool:
     such an input is the same string back, since a canonical path has no link
     left to follow. Handing this an unresolved spelling is a link bypass, and
     calling it from the event loop forfeits the bound the pool exists to give
-    that loop. Its callers are bulk WALKs that pass only paths they resolved, readers that
+    that loop. A ``~`` or variable the gate would expand in *resolved* names another path,
+    so that spelling is resolved inline on the calling thread unless *follow_expansions*
+    is false, which a caller that must follow no link passes (the match stays lexical).
+    Its callers are bulk WALKs that pass only paths they resolved, readers that
     just canonicalised, and two callers that must not resolve (they follow no link and expand
     no 8.3 name, and a miss cannot admit); every shape: ``docs/system-specs/modules/security.md``.
 
@@ -411,7 +415,11 @@ def is_sensitive_resolved_path(resolved: str) -> bool:
     calling thread inside ``realpath``, exactly as that thread's own walk of the
     same mount would. Nothing is admitted while it blocks.
     """
-    return _matches_gate_rows(resolved, _SENSITIVE_HOME_DIRS, pre_resolved=True)
+    token = _resolve_expanded_inline.set(follow_expansions)
+    try:
+        return _matches_gate_rows(resolved, _SENSITIVE_HOME_DIRS, pre_resolved=True)
+    finally:
+        _resolve_expanded_inline.reset(token)
 
 
 def is_sensitive_canonical_path(resolved: str) -> bool:
@@ -807,8 +815,16 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
     and the macOS profile emits both a ``subpath`` and a ``literal`` deny for each
     entry, so both a directory and a plain file leaf are valid entries.
     """
+    return _anchored_home_targets(exclude_leaves, _SENSITIVE_HOME_DIRS)
+
+
+def _anchored_home_targets(
+    exclude_leaves: tuple[str, ...], leaves: Sequence[str]
+) -> tuple[str, ...]:
+    """*leaves* less *exclude_leaves*, anchored as :func:`sandbox_credential_targets` says."""
     excluded = set(exclude_leaves)
-    leaves = [d for d in _SENSITIVE_HOME_DIRS if d not in excluded]
+    listed = set(leaves)
+    kept = [d for d in leaves if d not in excluded]
     # Resolved INLINE, not through _resolved_root_key: that one is bounded for
     # the event loop and RAISES on a stall, and this runs off the loop already
     # (``_sandbox_preflight`` wraps it in ``asyncio.to_thread``). A sandbox mask
@@ -827,12 +843,12 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
     # form would leave every credential reachable through the symlinked one.
     home_anchors = {resolved.home, resolved.logical_home}
     targets: set[str] = {
-        os.path.join(anchor, *_leaf_segments(d)) for anchor in home_anchors for d in leaves
+        os.path.join(anchor, *_leaf_segments(d)) for anchor in home_anchors for d in kept
     }
     # KIROCREW_HOME: the crew secrets (signing keys, governance ceiling, .env)
     # live directly under the override, not under either default crew prefix.
     if resolved.crew_home:
-        for d in leaves:
+        for d in kept:
             for prefix in _CREW_HOME_PREFIXES:
                 if d == prefix or d.startswith(prefix + "/"):
                     leaf = d[len(prefix) :].lstrip("/")
@@ -843,18 +859,39 @@ def sandbox_credential_targets(exclude_leaves: tuple[str, ...] = ()) -> tuple[st
                     )
                     break
     # KAS's key store follows ``KIRO_HOME``, as it does in the read gate.
-    if resolved.kiro_home and _KAS_KEYS_DIR in leaves:
+    if resolved.kiro_home and _KAS_KEYS_DIR in kept:
         targets.add(os.path.join(resolved.kiro_home, *_leaf_segments(_KAS_KEYS_DIR)[1:]))
     # An adapter's credential store follows that adapter's own home override.
     adapter_roots = dict(resolved.adapter_roots)
     for leaf, root_envs, under_root in _OVERRIDE_ANCHORED_LEAVES:
-        if leaf in excluded or leaf not in _SENSITIVE_HOME_DIRS:
+        if leaf in excluded or leaf not in listed:
             continue
         for env in root_envs:
             root = adapter_roots.get(env)
             if root:
                 targets.add(os.path.join(root, *_leaf_segments(under_root)))
+    # kiro-cli's own rows follow ``KIRO_HOME``, as in the write gate's target set
+    # (``_home_dir_targets_uncached``); none of them is on the read+write floor.
+    if resolved.kiro_home:
+        for leaf in _KIRO_CLI_WRITE_TIER_LEAVES:
+            if leaf in excluded or leaf not in listed:
+                continue
+            under = _leaf_segments(leaf)[1:]
+            targets.add(os.path.join(resolved.kiro_home, *under) if under else resolved.kiro_home)
     return tuple(sorted(targets))
+
+
+def write_protected_home_targets() -> tuple[str, ...]:
+    """:func:`sandbox_credential_targets` for the static write-only rows.
+
+    The rows of :data:`_WRITE_PROTECTED_HOME_PATHS`, anchored under both home
+    spellings and under each override root, for a harness rule that must reach
+    the write gate before a file tool writes one of them. The rows the write gate
+    reads live (kiro-cli's permission rules while their fence is on, the installed
+    apps' read-only dirs) are not included, so two sessions build the same set.
+    Blocking (resolves the roots); call it off the loop.
+    """
+    return _anchored_home_targets((), _WRITE_PROTECTED_HOME_PATHS)
 
 
 # ---------------------------------------------------------------------------
@@ -964,6 +1001,7 @@ from .paths_lists import (  # noqa: E402
     _KAS_KEYS_DIR,
     _KEYSTONE_ARTIFACT_PARENTS,
     _KEYSTONE_ARTIFACT_SUFFIXES,
+    _KIRO_CLI_WRITE_TIER_LEAVES,
     _KIRO_PERMISSION_RULE_LEAVES,
     _MCP_REGISTRY_ROWS,
     _SENSITIVE_HOME_DIRS,
@@ -988,6 +1026,7 @@ from .paths_targets import (  # noqa: E402
     _has_target_ancestor,
     _home_dir_targets,
     _machine_token_targets,
+    _resolve_expanded_inline,
     _resolve_root_anchors,
     _ResolvedRoots,
     _target_ancestors,
@@ -1013,9 +1052,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CREW_MCP_REGISTRY_ROWS,
         _CREW_SECRET_LEAVES,
         _KIRO_AGENTS_DIR,
-        _KIRO_CLI_WRITE_TIER_LEAVES,
+        _KIRO_HOOKS_DIR,
         _KIRO_MATE_AGENTS_DIR,
         _KIRO_MATE_STATE_LEAVES,
+        _KIRO_SETTINGS_INTERNAL_JSON,
         _KIRO_SETTINGS_MCP_JSON,
         _LEAF_SEPARATOR,
         _NATIVE_ALLOW_STORE_LEAVES,
@@ -1050,6 +1090,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _child_request,
         _expanded_spellings,
         _extend_cooldown,
+        _fold_same_file_alias,
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
@@ -1073,6 +1114,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _tool_expandvars,
         _trim_windows_name_ends,
         bounded_judgment,
+        gate_expands_spelling,
     )
     from kiro_crew.security.paths_targets import (  # noqa: F401
         _ADAPTER_ROOT_ENVS,

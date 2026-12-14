@@ -29,12 +29,21 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.config.loader import _raw_config, config_dir
+from kiro_crew.config.loader import (
+    _raw_config,
+    config_dir,
+    config_local_path,
+    read_merged_config_files,
+)
+from kiro_crew.config.resolution import _deep_merge
 from kiro_crew.dashboard import background_turn_cap
 from kiro_crew.dashboard.background_turn_cap import CapSizing, TurnLimiter
 from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.dashboard_persistence import DashboardPersistenceCoordinator
-from kiro_crew.dashboard.interaction_coordinator import ApprovalCoordinator, QuestionCoordinator
+from kiro_crew.dashboard.interaction_coordinator import (
+    ApprovalCoordinator,
+    QuestionCoordinator,
+)
 from kiro_crew.dashboard.notification_coordinator import (
     NATIVE_TAG_MAX_BYTES,
     NotificationCoordinator,
@@ -158,7 +167,11 @@ def _web_push_payload(note: dict[str, Any]) -> dict[str, Any]:
     # The tag the coordinator stamped on the note, so the service worker's
     # banner replaces (not duplicates) the one an open tab already showed.
     tag = note.get("tag")
-    if not isinstance(tag, str) or not tag or _serialized_bytes(tag) > NATIVE_TAG_MAX_BYTES:
+    if (
+        not isinstance(tag, str)
+        or not tag
+        or _serialized_bytes(tag) > NATIVE_TAG_MAX_BYTES
+    ):
         tag = native_notification_tag(note)
     notification["tag"] = tag
     key = note.get("key")
@@ -180,7 +193,9 @@ def _new_notification_coordinator(
     """Build a coordinator whose providers resolve facade seams at call time."""
     return NotificationCoordinator(
         logger_provider=lambda: logger,
-        payload_from_legacy=lambda *args, **kwargs: payload_from_legacy(*args, **kwargs),
+        payload_from_legacy=lambda *args, **kwargs: payload_from_legacy(
+            *args, **kwargs
+        ),
         validation_error=NotificationValidationError,
         redact_value=lambda value: _redact_note_value(value),
         sweep_expired=lambda notes: sweep_expired_notifications(notes),
@@ -296,24 +311,32 @@ def approval_timeout_for(self: DashboardState, slot: "_ChatSlot") -> float:
 def background_turn_sizing(self: DashboardState) -> CapSizing:
     """Every figure behind the unattended-turn cap, read live.
 
-    Reads ``config.json → dashboard`` (same ``_raw_config`` route
-    ``sandbox.py`` and ``mcp_gateway/pool.py`` use for their tunables) on every
-    call, so an edit from Settings applies without a restart. The ceiling is
-    sized from host memory, between 16 and ``MAX_BACKGROUND_TURNS_CEIL``; see
+    Reads ``config.json → dashboard`` with ``config.local.json`` merged over
+    it (same ``_raw_config`` route ``sandbox.py`` and ``mcp_gateway/pool.py``
+    use for their tunables) on every call, so an edit from Settings applies
+    without a restart. The ceiling is sized from host memory, between 16 and ``MAX_BACKGROUND_TURNS_CEIL``; see
     :mod:`kiro_crew.dashboard.background_turn_cap`. Unreadable/garbage config
     falls back to the defaults rather than failing a turn.
     """
     try:
-        section = _raw_config().get("dashboard") or {}
+        # config.local.json merged over config.json, as the loader reads them.
+        merged = _deep_merge(
+            _raw_config(), read_merged_config_files(config_local_path())
+        )
+        section = merged.get("dashboard") or {}
         if not isinstance(section, Mapping):
             section = {}
     except Exception:
-        self._log.debug("background-turn cap config unavailable; using default", exc_info=True)
+        self._log.debug(
+            "background-turn cap config unavailable; using default", exc_info=True
+        )
         section = {}
     section = dict(section)
     section.setdefault("max_background_turns", self.MAX_BACKGROUND_TURNS)
     total_gb, slice_high_gb = background_turn_cap.host_static()
-    return background_turn_cap.size_cap(section, total_gb=total_gb, slice_high_gb=slice_high_gb)
+    return background_turn_cap.size_cap(
+        section, total_gb=total_gb, slice_high_gb=slice_high_gb
+    )
 
 
 def effective_max_background_turns(self: DashboardState) -> int:
@@ -395,7 +418,9 @@ def background_turn_stats(self: DashboardState) -> dict[str, Any]:
     }
 
 
-async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any) -> Any:
+async def run_background_turn(
+    self: DashboardState, slot: "_ChatSlot", coro: Any
+) -> Any:
     """Await *coro* under the unattended-turn cap.
 
     QUEUES rather than rejects at the cap: a rejected crew turn loses the
@@ -408,11 +433,19 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
         return await coro
     # Imported here: turn_dispatch loads the ACP client, which test_package_import_ratchet
     # keeps out of a fresh import of the dashboard state.
-    from kiro_crew.dashboard.turn_dispatch import BackgroundTurnAbandoned, mark_turn_unstarted
+    from kiro_crew.dashboard.turn_dispatch import (
+        BackgroundTurnAbandoned,
+        hold_turn_limit,
+        mark_turn_unstarted,
+    )
 
     sema = self._background_turn_sema()
     queued = sema.locked()
+    start_limit = None
     if queued:
+        # The turn has not started while it waits, so the wait spends none of its
+        # time limit: the limit counts in full from the permit.
+        start_limit = hold_turn_limit()
         self._bg_turns_waiting += 1
         # info, not debug: this is the difference between "the fleet is
         # throttled" and "a worker is hung", and it is the only signal a
@@ -437,7 +470,9 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
         )
         # Its own TimeoutError, so the dispatch reports a turn that never ran
         # rather than one the turn ceiling stopped.
-        raise BackgroundTurnAbandoned(self._BACKGROUND_QUEUE_WAIT_SECS, self._bg_turn_cap) from None
+        raise BackgroundTurnAbandoned(
+            self._BACKGROUND_QUEUE_WAIT_SECS, self._bg_turn_cap
+        ) from None
     except BaseException:
         # Cancelled while queued: the turn never ran, so close its coroutine
         # rather than leaving an un-awaited coroutine warning behind.
@@ -449,6 +484,13 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
             self._bg_turns_waiting -= 1
     self._bg_turns_running += 1
     try:
+        if start_limit is not None:
+            try:
+                start_limit()
+            except BaseException:
+                coro.close()
+                mark_turn_unstarted(slot)
+                raise
         return await coro
     finally:
         self._bg_turns_running -= 1
@@ -471,7 +513,9 @@ def is_yolo_active(self: DashboardState) -> bool:
     return safety_override().is_active()
 
 
-def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = False) -> bool:
+def yolo_reaches(
+    self: DashboardState, slot: Any, *, channel_origin: bool = False
+) -> bool:
     """Whether a live YOLO grant (``is_yolo_active``) reaches a dashboard turn in *slot*.
 
     ``gateway --approval yolo``'s grant (``is_cli_launch``) is the dashboard's only: a
@@ -482,7 +526,9 @@ def yolo_reaches(self: DashboardState, slot: Any, *, channel_origin: bool = Fals
     if safety_override().is_cli_launch is not True:
         return True
     linked_key = getattr(slot, "linked_session_key", "") or ""
-    linked = is_channel_session_key(linked_key) or bool(getattr(slot, "_slack_channel", ""))
+    linked = is_channel_session_key(linked_key) or bool(
+        getattr(slot, "_slack_channel", "")
+    )
     # The opener's provenance (``_turn_channel_origin``) holds for the whole turn,
     # even if the slot is unlinked mid-turn, as does a channel steer's narrowing.
     from_channel = channel_origin or any(
@@ -507,14 +553,16 @@ async def request_approval(
     on_host_decision: Callable[[str], object] | None = None,
     person_only: bool = False,
     aws_first_use: str = "",
+    soft_confirm: str = "",
+    soft_confirm_why: str = "",
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
     A task runner gate passes ``run_task_id`` and ``task_index``; the
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
-    see ``ApprovalCoordinator.request``, which also reads *person_only* and
-    *aws_first_use*.
+    see ``ApprovalCoordinator.request``, which also reads *person_only*,
+    *aws_first_use*, *soft_confirm* and *soft_confirm_why*.
     """
     return await _approvals_for(self).request(
         self,
@@ -532,6 +580,8 @@ async def request_approval(
         on_host_decision=on_host_decision,
         person_only=person_only,
         aws_first_use=aws_first_use,
+        soft_confirm=soft_confirm,
+        soft_confirm_why=soft_confirm_why,
     )
 
 
@@ -558,7 +608,9 @@ def linked_session_busy(self: DashboardState, session_key: str) -> bool:
         gap_probe = getattr(sessions, "has_open_replay_gap", None)
         return bool(callable(gap_probe) and gap_probe(session_key) is True)
     except Exception:
-        logger.debug("linked_session_busy: probe failed for %s", session_key, exc_info=True)
+        logger.debug(
+            "linked_session_busy: probe failed for %s", session_key, exc_info=True
+        )
         return False
 
 
@@ -616,7 +668,11 @@ def _audit_and_broadcast_approval(
 
 
 def _audit_approval(
-    self: DashboardState, session_key: str, approval_id: str, approved: bool, decision: str = ""
+    self: DashboardState,
+    session_key: str,
+    approval_id: str,
+    approved: bool,
+    decision: str = "",
 ) -> None:
     """Audit one approval outcome with no broadcast."""
     _approvals_for(self).audit(
@@ -624,7 +680,9 @@ def _audit_approval(
     )
 
 
-def resolve_state_approval(self: DashboardState, approval_id: str, approved: bool) -> bool:
+def resolve_state_approval(
+    self: DashboardState, approval_id: str, approved: bool
+) -> bool:
     """Resolve only a state-level background approval."""
     return _approvals_for(self).resolve_state(self, approval_id, approved)
 
@@ -694,7 +752,9 @@ async def post_question_card(
     ``native`` marks kiro-cli's own mid-turn ``AskUserQuestion`` card; see
     ``QuestionCoordinator.post_card``.
     """
-    return await _questions_for(self).post_card(self, slot_key, questions, native=native)
+    return await _questions_for(self).post_card(
+        self, slot_key, questions, native=native
+    )
 
 
 def mark_question_pending(
@@ -807,22 +867,35 @@ def resolve_question(
     registry (first valid response wins once).
     """
     return _questions_for(self).resolve(
-        self, ask_id, answers, reason=reason, responder=responder, response_id=response_id
+        self,
+        ask_id,
+        answers,
+        reason=reason,
+        responder=responder,
+        response_id=response_id,
     )
 
 
 async def open_agent_ask(
-    self: DashboardState, ask_id: str, slot_key: str, session_key: str, questions: list[dict]
+    self: DashboardState,
+    ask_id: str,
+    slot_key: str,
+    session_key: str,
+    questions: list[dict],
 ) -> int | None:
     """Open a blocking MCP ask, or return ``None`` when live asks fill the cap."""
-    return await _questions_for(self).open_agent_ask(self, ask_id, slot_key, session_key, questions)
+    return await _questions_for(self).open_agent_ask(
+        self, ask_id, slot_key, session_key, questions
+    )
 
 
 async def wait_agent_ask(
     self: DashboardState, ask_id: str, session_key: str, slice_secs: float
 ) -> dict | None:
     """Wait one slice for an agent ask; ``None`` when the caller does not own it."""
-    return await _questions_for(self).wait_agent_ask(self, ask_id, session_key, slice_secs)
+    return await _questions_for(self).wait_agent_ask(
+        self, ask_id, session_key, slice_secs
+    )
 
 
 def withdraw_agent_ask(self: DashboardState, ask_id: str, session_key: str) -> bool:
@@ -870,6 +943,7 @@ def notify(
     member: dict[str, str] | None = None,
     publisher_session: str | None = None,
     i18n: dict[str, Any] | None = None,
+    dnd_exempt: bool = False,
 ) -> None:
     """Validate and deliver a legacy notification without raising.
 
@@ -878,6 +952,7 @@ def notify(
     ``member`` attributes the note to the crewmate that published it.
     ``publisher_session`` is the attested session publishing it; its mute applies.
     ``i18n`` names the dashboard copy the bell renders in the reader's language.
+    ``dnd_exempt`` marks a note Do Not Disturb must not hold; a session mute still applies.
     """
     _notifications_for(self).notify(
         self,
@@ -891,6 +966,7 @@ def notify(
         member=member,
         publisher_session=publisher_session,
         i18n=i18n,
+        dnd_exempt=dnd_exempt,
     )
 
 
@@ -929,7 +1005,9 @@ def _queue_web_push(state: DashboardState, note: dict[str, Any]) -> None:
     drain = state._web_push_drain
     if drain is None or drain.done():
         # Held in a field until done: the loop keeps only a weak reference to a task.
-        state._web_push_drain = asyncio.get_running_loop().create_task(state._send_web_push_all())
+        state._web_push_drain = asyncio.get_running_loop().create_task(
+            state._send_web_push_all()
+        )
 
 
 async def _send_web_push_all(self: DashboardState) -> None:
@@ -952,7 +1030,10 @@ async def _send_web_push_all(self: DashboardState) -> None:
     # a host whose cryptography wheel does not load
     # (test_approval_chain_no_cryptography). The fan-out is the only user.
     try:
-        from kiro_crew.notifications.web_push import load_vapid_keys, public_push_session
+        from kiro_crew.notifications.web_push import (
+            load_vapid_keys,
+            public_push_session,
+        )
 
         # Checked again once the session has closed: a note queued while it
         # closed found this drain still running, so it is this drain's to send.
@@ -1002,7 +1083,9 @@ async def _push_note(
             # tombstones and re-POST to it every notification. remove() does an
             # atomic file write, so offload it rather than blocking the loop.
             if isinstance(result, PushResult) and result.gone:
-                await asyncio.to_thread(state.push_subscription_store.remove, sub["endpoint"])
+                await asyncio.to_thread(
+                    state.push_subscription_store.remove, sub["endpoint"]
+                )
     except Exception:
         logger.warning("Web push fan-out failed", exc_info=True)
 
@@ -1051,11 +1134,15 @@ def bridge_subjects(
     return tuple(dict.fromkeys(keys))
 
 
-def _bridge_note(self: DashboardState, note: dict[str, Any], publisher: str = "") -> None:
+def _bridge_note(
+    self: DashboardState, note: dict[str, Any], publisher: str = ""
+) -> None:
     """Hand a locally delivered note, and who published it, to the notification bridge."""
     bridge = getattr(self, "notification_bridge", None)
     if bridge is not None:
-        bridge.schedule(note, serving_loop=getattr(self, "serving_loop", None), publisher=publisher)
+        bridge.schedule(
+            note, serving_loop=getattr(self, "serving_loop", None), publisher=publisher
+        )
 
 
 def register_sse(self: DashboardState) -> asyncio.Queue[dict[str, Any]]:
@@ -1081,7 +1168,9 @@ async def delete_notification(self: DashboardState, ts: str) -> bool:
     return await _notifications_for(self).delete(self, ts)
 
 
-async def dismiss_notification(self: DashboardState, *, source: str, key: str) -> tuple[bool, bool]:
+async def dismiss_notification(
+    self: DashboardState, *, source: str, key: str
+) -> tuple[bool, bool]:
     """Remove the note *source* published under *key*; ``(removed, persisted)``."""
     return await _notifications_for(self).dismiss(self, source=source, key=key)
 

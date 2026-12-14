@@ -336,6 +336,46 @@ class TestYoloIsKept:
         assert kept.remaining_secs == 1234
         assert override.remaining_secs() == 1234
 
+    @pytest.mark.asyncio
+    async def test_the_boot_note_names_its_dashboard_copy(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Through the facade: importing it binds the names the owner module reads.
+        from kiro_crew.dashboard.server import _notify_restart_dropped_grant
+
+        _boot_and_arm()
+        _grant(3600)
+        deadline = _yolo_body(home)["expires_at"]
+
+        _new_process()
+        clock = SimpleNamespace(time=lambda: deadline - 1234.0, monotonic=lambda: 5000.0)
+        monkeypatch.setattr(kept_yolo, "time", clock)
+        monkeypatch.setattr(so_grant, "time", clock)
+        state = MagicMock()
+        await _notify_restart_dropped_grant(state)
+        [note] = state.notify.call_args_list
+        assert note.args[:2] == ("safety", "Auto-approve was kept after a restart")
+        assert note.kwargs["i18n"] == {"id": "auto_approve_kept_timed", "params": {"minutes": 20}}
+
+    @pytest.mark.parametrize(
+        ("remaining_secs", "copy"),
+        [
+            (-1, {"id": "auto_approve_kept_until_stop"}),
+            (1234, {"id": "auto_approve_kept_timed", "params": {"minutes": 20}}),
+            (30, {"id": "auto_approve_kept_timed", "params": {"minutes": 1}}),
+        ],
+    )
+    def test_the_note_copy_is_the_stored_english(self, remaining_secs: int, copy: dict) -> None:
+        kept = kept_yolo.KeptYolo(source="dashboard", remaining_secs=remaining_secs)
+        assert kept_yolo.note_copy(kept) == copy
+        catalog = Path(__file__).parent.parent / "website/src/i18n/locales/en.manual.json"
+        notes = json.loads(catalog.read_text(encoding="utf-8"))["components"]["notifications"]
+        copies = notes["systemNote"]
+        assert copies["auto_approve_kept_title"] == "Auto-approve was kept after a restart"
+        minutes = str(copy.get("params", {}).get("minutes"))
+        english = copies[f"{copy['id']}_body"].replace("{{minutes}}", minutes)
+        assert english.replace("{{productName}}", "Kiro Crew") == kept_yolo.describe(kept)
+
     def test_a_crash_keeps_it_too(self, home: Path) -> None:
         # No shutdown step runs on a crash: the record each transition wrote is all
         # the next boot has, and it is enough.

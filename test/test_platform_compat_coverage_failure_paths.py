@@ -47,14 +47,12 @@ pytestmark = [
 ]
 
 
-# ---------------------------------------------------------------------------
 # Lock release failures
 #
 # Every release path swallows its error on purpose: it runs from a ``finally``,
 # where raising would replace the real exception with a bookkeeping one. Forcing
 # the failure is the only way to execute those handlers, since a real fd never
 # refuses to unlock.
-# ---------------------------------------------------------------------------
 
 
 _POSIX_ONLY = pytest.mark.skipif(
@@ -136,9 +134,7 @@ class TestLockReleaseFailures:
         assert fake.calls == [_FakeMsvcrt.LK_UNLCK], "the unlock was attempted once"
 
 
-# ---------------------------------------------------------------------------
 # Start-time identity and ppid -- the remaining failure returns
-# ---------------------------------------------------------------------------
 
 
 class TestProcessStartIdRemainingPaths:
@@ -177,9 +173,7 @@ class TestGetPpidWindowsLoaderFailure:
         assert pc.get_ppid(77) == -1
 
 
-# ---------------------------------------------------------------------------
 # Trusted binary resolution and the process-table snapshots
-# ---------------------------------------------------------------------------
 
 
 class TestEnsureUtf8ConsoleRewrapFailure:
@@ -269,9 +263,7 @@ class TestWindowsParentMapWalk:
         assert pc._windows_process_parent_map() == {100: 4}
 
 
-# ---------------------------------------------------------------------------
 # PID-recycling lifetime validation
-# ---------------------------------------------------------------------------
 
 
 class TestWindowsLineageLifetimes:
@@ -621,9 +613,7 @@ class TestDescendantHandlesAsyncWindows:
         assert closed == []
 
 
-# ---------------------------------------------------------------------------
 # Kill paths
-# ---------------------------------------------------------------------------
 
 
 class TestKillProcessTreeBroadcastGuard:
@@ -752,9 +742,7 @@ class TestWindowsKillWithoutTaskkill:
             pc.kill_process_tree(4242, pc.SIGKILL)
 
 
-# ---------------------------------------------------------------------------
 # Directory links -- the junction fallback
-# ---------------------------------------------------------------------------
 
 
 class TestSymlinkJunctionFallback:
@@ -784,9 +772,7 @@ class TestSymlinkJunctionFallback:
         assert created == [(str(target), str(link))]
 
 
-# ---------------------------------------------------------------------------
 # Per-pid RSS -- the Win32 failure return
-# ---------------------------------------------------------------------------
 
 
 class TestProcRssForPidWindowsLoaderFailure:

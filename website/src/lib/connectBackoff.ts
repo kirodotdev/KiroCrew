@@ -20,6 +20,8 @@
  * is per window and in memory, so a reload starts it again too.
  */
 
+import { registerModuleStateReset } from './moduleStateReset'
+
 /** The wait after the first failed auto-connect: one poll of the viewport's list. */
 export const CONNECT_BACKOFF_BASE_MS = 60_000
 /** The longest wait between two auto-connects of one crew. */
@@ -62,3 +64,4 @@ export function clearConnectBackoff(id: string): void {
 export function __resetConnectBackoffForTests(): void {
   backoff.clear()
 }
+registerModuleStateReset(__resetConnectBackoffForTests)

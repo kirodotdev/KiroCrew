@@ -14,7 +14,8 @@ Orchestrator fields read: ``_cfg``, ``_cron_injecting``, ``_no_crons``,
 ``sessions``, ``subagent_mgr``.
 Orchestrator fields written: ``_cron_armed``, ``_cron_quarantine``,
 ``_cron_reconciled``, ``_cron_runs_holding`` (a message run's task, from before its
-first acquire to its end), ``cron_svc``.
+first acquire to its end), ``_cron_fires_in_flight`` (every fire's task, from the
+callback's start to its end), ``cron_svc``.
 
 Composed by :mod:`kiro_crew.slack.gateway`, whose globals its functions run on;
 see :mod:`kiro_crew.slack.gateway_runtime`.
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        work_holders,
     )
 
 
@@ -314,6 +316,12 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             return None
         # ── Reminder: the message reaches the user as written, no agent turn ──
         if job.notify_only is True:
+            # As a command or script job: a restart that closed admission must
+            # not see a delivery start after its last count of running work.
+            if getattr(self.sessions, "admission_closed", False) is True:
+                logger.info("Cron '%s': gateway admission is closed, deferring", job.name)
+                _defer_cron_before_dispatch(job, "gateway admission is closed")
+                return None
             return await self._deliver_cron_reminder(job)
         if await _awaits_host_sign_in(job):
             return None
@@ -376,7 +384,8 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
         _defer_cron_before_dispatch(job, expired.remedy)
         told = await self._alert_cron_failure(job, expired.remedy, awaiting_sign_in=True)
         # A one-shot is retried on every timer pass while it waits, so only the
-        # pass that told its owner writes a history row. A recurring job writes
+        # pass that opened the wait writes a history row (it told its owner, or
+        # told nobody because the owner turned the notice off). A recurring job writes
         # one for each slot it was held at, as a run at that slot would.
         job.quiet_run = job.schedule.kind == "at" and not told
         return True
@@ -400,13 +409,24 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             if owned is not None:
                 self._cron_runs_holding.discard(owned)
 
+    async def _cron_fire(job: CronJob) -> str | None:
+        # The whole fire, for the overnight restart's count of work it would
+        # cut: a reminder's send never reaches the agent dispatch _held tracks.
+        in_flight = getattr(self, "_cron_fires_in_flight", None)
+        if in_flight is None:
+            # An orchestrator built without its init (a test double) has none.
+            in_flight = self._cron_fires_in_flight = set()
+        return await work_holders.track(in_flight, _cron_callback(job))
+
     self._cron_reconciled = False
     self._cron_armed = False
+    # A store at the pre-directory location stays put here: readers resolve it
+    # through store_path, and the first writer moves it under the store lock.
     # An unparseable store refuses every write, and the app cron cleanup
     # below and in the dashboard's startup hooks writes to it, so the
     # gateway could not start. create() moves it aside instead.
     self.cron_svc = await CronService.create(
-        base_dir=data_home(), on_job=_cron_callback, quarantine_unreadable=True
+        base_dir=data_home(), on_job=_cron_fire, quarantine_unreadable=True
     )
     moved = getattr(self.cron_svc, "quarantined_store", None)
     self._cron_quarantine = moved if isinstance(moved, Path) else None
@@ -478,7 +498,7 @@ async def _record_bound_script_failure(self: GatewayOrchestrator, job: CronJob) 
     """
     import asyncio as _asyncio
 
-    from kiro_crew.dashboard.handlers.agent_panel_record import record_cron_failure
+    from kiro_crew.dashboard.handlers.agent_panel import record_cron_failure
 
     member_id = str(getattr(job, "member_id", "") or "")
     if not member_id:
@@ -1054,6 +1074,9 @@ async def _acquire_with_model_fallback(
         read_session_execution,
     )
 
+    # A stateless run's KAS record goes with its transcript.
+    from kiro_crew.kas_record_retirement import note_stateless_run_session
+
     bound_execution = execution if execution is not None else cron_execution
     if replace_execution:
         expected_execution = await asyncio.to_thread(read_session_execution, key)
@@ -1124,6 +1147,7 @@ async def _acquire_with_model_fallback(
         # hard Stop and a successor claim during that await cannot make the token
         # name the successor. See spec_hooks re-projection.
         _token = _claim_token(self.sessions, key)
+        await asyncio.to_thread(note_stateless_run_session, key, client)
         await _rebind_prepared_execution(client)
         # A config-option backend refuses a pin without raising and
         # stays on its default: the same downgrade as the except
@@ -1162,6 +1186,7 @@ async def _acquire_with_model_fallback(
         )
         # Minted before the rebind await, as on the primary arm.
         _token = _claim_token(self.sessions, key)
+        await asyncio.to_thread(note_stateless_run_session, key, client)
         await _rebind_prepared_execution(client)
         return client, is_new, resumed, True, _token
 
@@ -1247,7 +1272,7 @@ def _announce_cron_quarantine(self: GatewayOrchestrator) -> None:
         "The schedule file was not a readable schedule (invalid JSON, or no jobs "
         f"list), so Kiro Crew moved it to {moved} and started with no scheduled "
         "tasks. Nothing was deleted. To restore: fix that copy, stop Kiro Crew, "
-        f"move it back to {data_home() / 'crons.json'}, and start again. "
+        f"move it back to {data_home() / 'cron-store' / 'crons.json'}, and start again. "
         "`kirocrew doctor` shows the same steps.",
     )
 

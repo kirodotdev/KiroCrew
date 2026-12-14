@@ -15,6 +15,9 @@ never imports the facade.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import itertools
+import json
 import logging
 import time
 from collections.abc import Mapping
@@ -202,6 +205,9 @@ def _with_board_numbers(slot: str, record: dict[str, Any]) -> dict[str, Any]:
     publisher quietly overriding the log is the lie this whole contract exists to stop,
     so being overridden has to leave a mark.
     """
+    # Drawn BEFORE the fold read and the clock read, so it orders the snapshots, not the
+    # order in which their builds finish.
+    build = next(_BOARD_BUILDS)
     try:
         view = projection.read_slot_projection(slot, WORK_FOLD_NAME).value
     except Exception:
@@ -289,6 +295,16 @@ def _with_board_numbers(slot: str, record: dict[str, Any]) -> dict[str, Any]:
     # pair of numbers on it. The publisher's judgment is what belongs in a one-line
     # card: it is the sentence a person wrote.
     out["board"] = pipeline_board_contract.panel_payload(panel)
+    # How far into the log the board was derived, and in which build, so the card store can
+    # tell a drawer read over a grown log or a later clock (a refresh) from a delayed read
+    # built before the card it holds. Withheld.
+    conductor = view.get("conductor") if isinstance(view, dict) else None
+    conductor = conductor if isinstance(conductor, dict) else {}
+    out["board_fold"] = {
+        "generation": str(conductor.get("generation") or ""),
+        "entries": projection._as_int(conductor.get("entries")),
+        "build": build,
+    }
     if replaced:
         # On the RECORD, and deliberately not on the read route's JSON response: the
         # override has to leave a mark a reader of this record can find, but a response
@@ -454,11 +470,37 @@ def _publish_derived_card(
             card,
             str((record or {}).get("published_at") or ""),
             authoritative=authoritative,
+            board=_board_order(record),
         )
     except Exception:
         logger.warning(
             "could not store the derived board card for slot %s", slot_key, exc_info=True
         )
+
+
+#: Orders the boards this process builds. The age line and the stale mark are read off the
+#: clock at build time, so of two boards over the same entries the later build is newer.
+_BOARD_BUILDS = itertools.count(1)
+
+
+def _board_order(record: Mapping[str, Any]) -> tuple[str, int, int] | None:
+    """``(source, entries, build)`` for a card built from *record*, or ``None`` without a
+    fold mark. *source* hashes the record's template, title and data and the fold generation,
+    so two records sharing one ``published_at`` second never compare as one."""
+    fold = record.get("board_fold")
+    if not isinstance(fold, Mapping):
+        return None
+    blob = json.dumps(
+        [record.get("template"), record.get("title"), record.get("data"), fold.get("generation")],
+        sort_keys=True,
+        ensure_ascii=False,
+        default=str,
+    )
+    return (
+        hashlib.sha256(blob.encode("utf-8")).hexdigest(),
+        projection._as_int(fold.get("entries")),
+        projection._as_int(fold.get("build")),
+    )
 
 
 @lru_cache(maxsize=1)
@@ -662,7 +704,15 @@ _PANEL_SERVED_KEYS = frozenset(
 #    serving it here too would publish one board through two contracts and let a viewer
 #    see the two disagree.
 _PANEL_WITHHELD_KEYS = frozenset(
-    {"crew_key", "schema", "board", "card", "contract_replaced", "board_unreadable"}
+    {
+        "crew_key",
+        "schema",
+        "board",
+        "card",
+        "contract_replaced",
+        "board_unreadable",
+        "board_fold",
+    }
 )
 
 

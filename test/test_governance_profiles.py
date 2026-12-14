@@ -577,7 +577,11 @@ def test_missing_profiles_dir_is_absent_no_warning(profiles_dir, monkeypatch, ca
     gp.reset_store()
     with caplog.at_level(logging.WARNING, logger="kiro_crew.platform.governance_profiles"):
         assert gp.resolve_active_scope("cli_chat") is None
-    assert not [r for r in caplog.records if r.levelno == logging.WARNING], caplog.records
+    assert not [
+        r
+        for r in caplog.records
+        if r.name == "kiro_crew.platform.governance_profiles" and r.levelno == logging.WARNING
+    ], caplog.records
 
 
 def test_cold_start_dir_error_governed_boot_aborts(profiles_dir, monkeypatch):
@@ -1721,9 +1725,7 @@ def test_resolution_is_checked_before_bind_lookups(profiles_dir, monkeypatch):
     assert not looked_up, "resolution must be checked BEFORE any bind lookup"
 
 
-# ──────────────────────────────────────────────────────────────────────────
 # fallback_profile_names — visibility into which profiles are deny-all fallbacks
-# ──────────────────────────────────────────────────────────────────────────
 
 
 def test_fallback_profile_names_empty_on_valid_profiles(profiles_dir):

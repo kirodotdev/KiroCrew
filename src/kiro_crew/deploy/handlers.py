@@ -1048,6 +1048,22 @@ async def _handle_pending_confirm(request: web.Request) -> web.Response:
     stored_digest = entry.get("content_digest", "")
     if stored_digest and entry.get("local_dir"):
         local_dir = entry["local_dir"]
+        # A UNC-shaped path (``\\host\share``, ``//host/share``) is refused on
+        # the string before any Path, since resolving it would reach a remote
+        # host (SMB) before the containment check. _do_deploy screens it at
+        # preview, but confirm resolves the stored value directly. A local drive
+        # path (``C:\...``) is not UNC and still passes.
+        from kiro_crew.hooks import is_unc_shape as _is_unc_shape
+
+        if _is_unc_shape(local_dir):
+            _audit("pending_confirm", entry_id, "denied", error="local_dir is a network path")
+            return web.json_response(
+                {
+                    "error": "invalid local_dir: network paths are not deployable",
+                    "code": "local_dir_network_path",
+                },
+                status=400,
+            )
         local_path = Path(os.path.normpath(os.path.expanduser(local_dir)))
 
         # Consolidate ALL blocking confinement pre-checks into ONE
@@ -1460,6 +1476,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         is_credential_finding,
         scan_content,
         summarize,
+    )
+    from kiro_crew.hooks import (  # noqa: F401
+        is_unc_shape,
     )
     from kiro_crew.publish_governance import (  # noqa: F401
         deploy_target_denied_reason,

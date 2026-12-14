@@ -1,0 +1,120 @@
+"""A spawned sub-agent's deny-rule hit under its chat's live YOLO (``Policy.deny_pass``).
+
+The rule is a decision entry under ``docs/decisions/``.
+Driven through ``settle`` with the test adapters of ``test_tool_permission.py``.
+"""
+
+from __future__ import annotations
+
+import pytest
+from test_tool_permission import (
+    RecordingWire,
+    Scripted,
+    _event,
+    _low_fidelity_event,
+    _policy,
+)
+
+from kiro_crew.constants import DENY_CAUSE_POLICY
+from kiro_crew.tool_permission import AcpWire, Ask, Refusal, Settled, SubagentRows, settle
+
+
+class _WaivableGate:
+    """A gate refusing on one unlocked deny rule unless the ask carries its waiver."""
+
+    def __init__(self, log: list) -> None:
+        self.log = log
+
+    def judge(self, ask: Ask) -> Refusal | None:
+        self.log.append(("gate", tuple(sorted(ask.deny_waivers))))
+        if "rule-1" in ask.deny_waivers:
+            return None
+        return Refusal.host(
+            "hook_deny", "denied: rule-1", DENY_CAUSE_POLICY, {"rule_id": "deny-rules"}
+        )
+
+
+def _deny_pass(log: list, keys: frozenset[str]):
+    async def _pass(ask: Ask, refusal: Refusal) -> frozenset[str]:
+        log.append(("pass", refusal.rung))
+        return keys
+
+    return _pass
+
+
+@pytest.mark.asyncio
+async def test_a_deny_pass_judges_again_with_the_key_waived_and_allows_once(monkeypatch):
+    """A spawned sub-agent under its chat's live YOLO: the gate judges again with only
+    the passed key waived, and the call is approved once with nobody asked."""
+    from kiro_crew import mate_held_rules
+
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: [])
+    log: list = []
+    policy = _policy(
+        log,
+        gate=_WaivableGate(log),
+        deny_pass=_deny_pass(log, frozenset({"rule-1"})),
+        responders=(Scripted(log, "callback", False),),
+    )
+    ask = Ask(_event(), RecordingWire(log), "k")
+    settled = await settle(ask, policy)
+    assert settled == Settled("auto_approved", "deny_override", "rule")
+    assert ask.deny_waivers == {"rule-1"}
+    assert [e for e in log if e[0] in ("gate", "pass", "allow", "ask")] == [
+        ("gate", ()),
+        ("pass", "hook_deny"),
+        ("gate", ("rule-1",)),
+        ("allow", "req-1"),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["no_pass", "nothing_waived", "held", "low_fidelity"])
+async def test_without_a_deny_pass_the_refusal_stands(monkeypatch, case):
+    """Normal and Trust (no key passed), a surface with no pass, a held Bot limit or a
+    low-fidelity child: the gate's refusal is final, as before."""
+    from kiro_crew import mate_held_rules
+
+    held = ["deny shell"] if case == "held" else []
+    monkeypatch.setattr(mate_held_rules, "held_for", lambda *a, **k: held)
+    log: list = []
+    keys = frozenset() if case == "nothing_waived" else frozenset({"rule-1"})
+    policy = _policy(
+        log,
+        gate=_WaivableGate(log),
+        deny_pass=None if case == "no_pass" else _deny_pass(log, keys),
+    )
+    event = _low_fidelity_event(identity_verified=False) if case == "low_fidelity" else _event()
+    settled = await settle(Ask(event, RecordingWire(log), "k"), policy)
+    assert settled.outcome == "refused" and settled.rung == "hook_deny"
+    assert ("allow", "req-1") not in log
+    assert log.count(("gate", ())) == 1 and ("gate", ("rule-1",)) not in log
+
+
+@pytest.mark.asyncio
+async def test_acp_wire_carries_a_passed_key_to_the_transport_floor():
+    calls: list = []
+
+    class _WaiverClient:
+        async def approve_tool(self, request_id, **kw):
+            calls.append((request_id, kw))
+            return True
+
+    ask = Ask(_event(), None, "k")
+    ask.deny_waivers = frozenset({"rule-1"})
+    assert await AcpWire(_WaiverClient()).allow(ask) is True
+    assert calls == [("req-1", {"deny_waivers": frozenset({"rule-1"})})]
+
+
+def test_a_deny_pass_approval_row_names_yolo():
+    ask = Ask(_event(), None, "subagent:a1")
+    ask.deny_waivers = frozenset({"rule-1"})
+    row = SubagentRows("a1").approval(ask, Settled("auto_approved", "deny_override", "rule"))
+    assert row["outcome"] == "auto_approved"
+    assert row["metadata"] == {
+        "subagent_id": "a1",
+        "reason": "deny_override",
+        "scope": "once",
+        "answered_by": "yolo",
+        "rule": "rule-1",
+    }

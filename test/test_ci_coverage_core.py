@@ -427,10 +427,12 @@ def test_every_step_that_measures_hands_the_repository_variable_to_the_script():
     steps = [step for job in LANES.values() for step in _coverage_steps(job)]
     for step in steps:
         assert step.get("env", {}).get(SWITCH) == f"${{{{ vars.{SWITCH} }}}}", step["name"]
-    # One variable, read only where a lane measures.
+    # One variable, read only where a lane measures, and once by the shard pin
+    # refresh, whose report names the core the variable selects.
+    readers = {WORKFLOW_PATH.name: len(steps), "shard-pin-refresh.yml": 1}
     for path in sorted(WORKFLOW_PATH.parent.glob("*.yml")):
         text = path.read_text(encoding="utf-8")
-        assert text.count(f"vars.{SWITCH}") == (len(steps) if path == WORKFLOW_PATH else 0)
+        assert text.count(f"vars.{SWITCH}") == readers.get(path.name, 0), path.name
 
 
 @pytest.mark.parametrize("switch", ["", OFF[0]])

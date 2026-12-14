@@ -3,9 +3,7 @@ import {
   DECISIONS_LANE_LLM,
   DECISIONS_MODEL_ROUTE_PATH,
   DECISIONS_MODEL_ROUTE_TIERS,
-  DECISIONS_NUDGE_WAKE_MODEL_PATH,
   DECISIONS_NUDGE_WAKE_POINT,
-  DECISIONS_NUDGE_WAKE_PROVIDER_PATH,
   DECISIONS_NUDGE_WAKE_PROVIDERS,
   POINT_NEEDS_SCOPE,
   type DecisionPointRow,
@@ -209,7 +207,8 @@ export function DecisionsPointPanel({
             hint={i18nT(
               'pages.developer.featurePreviewsTab.decisions_judge_provider_desc',
             )}
-            configKey={DECISIONS_NUDGE_WAKE_PROVIDER_PATH}
+            // A literal: the settings registry reads only literal props.
+            configKey="decisions.nudge_wake.provider"
             value={judgeProvider}
             options={[...DECISIONS_NUDGE_WAKE_PROVIDERS]}
             optionLabels={DECISIONS_NUDGE_WAKE_PROVIDERS.map(p => providerLabel[p] ?? p)}
@@ -219,7 +218,8 @@ export function DecisionsPointPanel({
           <SettingsSelect
             label={i18nT('pages.developer.featurePreviewsTab.decisions_judge_model')}
             hint={i18nT('pages.developer.featurePreviewsTab.decisions_judge_model_desc')}
-            configKey={DECISIONS_NUDGE_WAKE_MODEL_PATH}
+            // A literal: the settings registry reads only literal props.
+            configKey="decisions.nudge_wake.llm_model"
             value={judgeModel}
             options={judgeModelOptions}
             optionLabels={judgeModelOptions.map(m => (m === '' ? judgeInheritLabel : m))}

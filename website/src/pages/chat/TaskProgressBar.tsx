@@ -2,6 +2,7 @@ import { useMemo, useCallback, useState, useEffect, memo } from 'react'
 import { ListTodo, ChevronDown, ChevronRight, CheckSquare2, Square, CheckCircle2, Circle, UserCheck, UserX } from 'lucide-react'
 import { useMutation } from '@tanstack/react-query'
 import { useAppSelector } from '../../store'
+import { slotRowByKey } from '../../store/slotIndex'
 import { api, ApiError } from '../../api/client'
 import { queryClient } from '../../api/queryClient'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -77,12 +78,12 @@ const TaskProgressBar = memo(function TaskProgressBar({ slot, disclosureKey }: {
   // Select the primitive-bearing todo object for this slot only, so unrelated
   // slot churn in the slots array doesn't re-render the pill.
   const todo = useAppSelector(s =>
-    (s.dashboard.slots ?? []).find(x => x.key === slot)?.todo ?? null
+    slotRowByKey(s.dashboard.slots ?? [], slot)?.todo ?? null
   ) as TodoList | null
   // An `executor: 'remote'` slot is a read-only relay archive: the local slot
   // holds no list to write, so the PATCH would 404. Rows stay read-only there.
   const remote = useAppSelector(s =>
-    (s.dashboard.slots ?? []).find(x => x.key === slot)?.executor === 'remote'
+    slotRowByKey(s.dashboard.slots ?? [], slot)?.executor === 'remote'
   )
   // A `read_only` list is one the harness keeps itself (an ACP `plan`): a click
   // could never reach the agent, so it takes the same read-only rows.

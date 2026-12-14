@@ -73,6 +73,11 @@ from kiro_crew.apps.registry_pipeline.checkout import (
     _git_fetch_branch,
     _rmtree_force_settled,
 )
+from kiro_crew.apps.registry_pipeline.gh_credential import (
+    _gh_access,
+    _github_https_repo,
+    _private_github_shaped,
+)
 from kiro_crew.apps.registry_pipeline.git_targets import (
     _entry_git_url,
     _git_target_is_unsupported,
@@ -86,6 +91,7 @@ from kiro_crew.apps.registry_pipeline.sources import (
     _TRUST_OWNER,
     _context_clone_sandbox_mode,
     _is_supported_registry_transport,
+    _owner_designated_repo_target,
     _registry_trust_tier_of,
     _repo_key_claims,
     _sel_credential_decision,
@@ -1208,7 +1214,35 @@ async def _fetch_owner_tier_store_assets(entry: dict[str, Any], registry_name: s
             sandbox_mode=sandbox_mode,
             mask_local_git_config=True,
             forward_ssh_auth_sock=True,
+            index_originated=False,
         )
+        # A private https://github.com repository the owner designated (the row's
+        # clone URL is the configured registry repo itself, credential-free) gets
+        # one more try through the host's gh sign-in, as the manifest fetch does.
+        gh_repo = _github_https_repo(git_url)
+        if (
+            err is not None
+            and gh_repo
+            and _private_github_shaped("\n".join(fetch_log))
+            and await asyncio.to_thread(_owner_designated_repo_target, entry) == git_url
+        ):
+            gh_path, gh_cause = await _gh_access(gh_repo)
+            if gh_cause:
+                logger.debug("store art prewarm through gh refused (%s)", gh_cause)
+            else:
+                # A fresh destination: the failed fetch may have left a partial one.
+                checkout_root = Path(tmp_root) / "branch-gh"
+                err = await _git_fetch_branch(
+                    git_url,
+                    branch,
+                    checkout_root,
+                    fetch_log,
+                    clone_env=clone_env,
+                    sandbox_mode=sandbox_mode,
+                    mask_local_git_config=True,
+                    index_originated=False,
+                    gh_path=gh_path,
+                )
         if err is not None:
             logger.info(
                 "store art prewarm: could not fetch %s from registry %r (%s)",
@@ -1415,14 +1449,21 @@ def _detach_prewarm_cleanup(unfinished: asyncio.Future[Any]) -> None:
 #: grows memory with the index size, not with what a batch can actually finish. What
 #: a batch CAN finish is bounded anyway: :data:`_PREWARM_BATCH_BUDGET` divided by the
 #: per-clone cost (measured ~0.4 s) at :data:`_PREWARM_CONCURRENCY` width is on the
-#: order of two hundred clones, so a cap of 200 is at or above the reachable ceiling
-#: and never leaves a row cold that the batch would otherwise have warmed. Rows past
-#: the cap stay cold: every batch examines the index in order and stops at the same
-#: cap, so a stable tail past it is never reached by a later fetch either (a row
-#: only moves into range when the publisher reorders or shrinks the index). The
-#: overflow is logged once per batch with the index size and the cap, so a
-#: persistently oversized index is visible rather than silently truncated.
+#: order of two hundred clones, so a cap of 200 is at or above the reachable ceiling.
+#: A larger index is examined as a window that moves: each batch starts at the row
+#: after the last one the previous batch examined (:data:`_PREWARM_NEXT_ROW`) and
+#: wraps at the end, so every row is reached within ``ceil(rows / cap)`` fresh
+#: fetches while one batch still examines at most the cap.
 _PREWARM_MAX_ROWS = 200
+
+
+#: Registry name -> index position the next prewarm batch of that registry starts
+#: at, for an index longer than :data:`_PREWARM_MAX_ROWS`. Read and advanced with no
+#: ``await`` between, so two batches of one registry that overlap take consecutive
+#: windows. An index that fits the cap drops its entry, so this holds one int per
+#: configured registry that is longer than the cap. Kept in memory: a restart starts
+#: the window at the top again, which costs one extra pass and loses no row.
+_PREWARM_NEXT_ROW: dict[str, int] = {}
 
 
 #: The row fields the prewarm retains per candidate -- everything
@@ -1569,23 +1610,24 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
     # (mark time, row) of rows the budget cancelled on an earlier batch, by art group.
     cold_marked: list[tuple[float, dict[str, Any]]] = []
     stale_marked: list[tuple[float, dict[str, Any]]] = []
-    overflow = 0
     field_rejects = 0
-    examined = 0
-    for entry in entries:
-        # Cap FIRST, before any per-row work, and on rows EXAMINED rather than rows
-        # kept: an owner-tier index is external input and can list thousands of rows,
-        # and the per-row provenance/cache/backoff reads below are I/O, so a cap that
-        # counted only cold candidates would let an index of arbitrarily many warm rows
-        # spend unbounded cache reads. Once the batch has examined as many rows as it
-        # can finish within _PREWARM_BATCH_BUDGET, every remaining row is counted as
-        # overflow and skipped without a read: they stay cold, and because every
-        # batch walks the index in order from the top, a stable tail past the cap
-        # stays cold on later fetches too (see _PREWARM_MAX_ROWS).
-        if examined >= _PREWARM_MAX_ROWS:
-            overflow += 1
-            continue
-        examined += 1
+    # The window is chosen FIRST, before any per-row work, and bounds rows EXAMINED
+    # rather than rows kept: an owner-tier index is external input and can list
+    # thousands of rows, and the per-row provenance/cache/backoff reads below are
+    # I/O, so a cap that counted only cold candidates would let an index of
+    # arbitrarily many warm rows spend unbounded cache reads. A longer index is
+    # examined from where the previous batch stopped, wrapping at the end, so no row
+    # stays out of reach (see _PREWARM_NEXT_ROW).
+    total = len(entries)
+    window = min(total, _PREWARM_MAX_ROWS)
+    start = _PREWARM_NEXT_ROW.get(registry_name, 0) % total
+    if window < total:
+        _PREWARM_NEXT_ROW[registry_name] = (start + window) % total
+    else:
+        _PREWARM_NEXT_ROW.pop(registry_name, None)
+        start = 0
+    for offset in range(window):
+        entry = entries[(start + offset) % total]
         if not isinstance(entry, dict):
             continue
         # A row tagged for another registry is not this fetch's row. The fetch
@@ -1675,14 +1717,16 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
         # cache), so this clone is the only reader of what its branch now publishes,
         # and without it the store and the app's update status stay on the installed
         # version. Few rows are installed, so this does not starve the others.
-        # A row the budget cancelled on an earlier batch goes after the unmarked rows
-        # of its own group (cold or stale), oldest mark first, so slow rows stop
-        # taking every slot from rows not yet tried; it is never skipped.
-        if await asyncio.to_thread(_installed_manifest_cache_path(entry).is_file):
+        # A row the budget cancelled on an earlier batch, installed or not, goes after
+        # the unmarked rows of its own group (cold or stale), oldest mark first, so
+        # slow rows stop taking every slot from rows not yet tried; it is never skipped.
+        marked_at = await asyncio.to_thread(_read_prewarm_budget_mark, entry)
+        if marked_at is None and await asyncio.to_thread(
+            _installed_manifest_cache_path(entry).is_file
+        ):
             installed.append(slim)
             continue
         art_present = await asyncio.to_thread(_stale_row_art_present, entry)
-        marked_at = await asyncio.to_thread(_read_prewarm_budget_mark, entry)
         if marked_at is not None:
             (stale_marked if art_present else cold_marked).append((marked_at, slim))
         elif art_present:
@@ -1703,19 +1747,6 @@ async def _prewarm_owner_tier_store_assets(reg: Any, entries: list[dict[str, Any
             registry_name,
             field_rejects,
             _PREWARM_FIELD_MAX_LEN,
-        )
-    if overflow:
-        # Report the INDEX size (rows examined plus rows skipped past the cap) and the
-        # cap, not the number of clone candidates: the candidates are the cold subset
-        # of the examined rows and say nothing about how oversized the index is.
-        logger.warning(
-            "store art prewarm: registry %r index has more rows than one batch "
-            "considers (%d rows, capped at %d); the %d past the cap stay cold on every "
-            "batch while the index keeps this order",
-            registry_name,
-            examined + overflow,
-            _PREWARM_MAX_ROWS,
-            overflow,
         )
     if not todo:
         return 0

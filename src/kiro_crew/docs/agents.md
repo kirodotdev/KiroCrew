@@ -48,7 +48,8 @@ passed through unchanged. kiro-cli's built-in agents (`kiro_default`,
 
 Send `/agent` (`!agent` on Discord) to see the conversation's agent and the
 agents you can pick: the same list Telegram's `/agent` picker shows, so Kiro
-Crew's own agents and app agents are not offered. `/agent <name>` switches:
+Crew's own agents and app agents are not offered. In Discord's `/` menu, the
+`/agent` argument suggests names from that list as you type. `/agent <name>` switches:
 the conversation moves to that agent's latest conversation in this chat, or a
 new one, and switching back returns to the one you left. `/agent default` goes
 back to the default agent. `/new` after a switch always starts fresh. A switch waits until the
@@ -107,7 +108,7 @@ members stay out of your folders.
 
 ## Custom Agents
 
-Custom agents are JSON or markdown files in `~/.kiro/agents/` (or a project's `.kiro/agents/`). They define their own system prompt, tools, MCP servers, and permissions. To create, edit or delete your own custom agents in the app, open **Customize → Custom agents**: it lists every installed custom agent by origin, edits the ones you own (description, model, prompt, tools, skills), duplicates a package or built-in one into one you own, and refuses to delete a custom agent while a Bot, the default agent, a schedule, a chat folder's default agent, a webhook token or a private copy still uses it — the refusal lists them. Deleting on disk also works: remove the file from `~/.kiro/agents/`. A crew still bound to a deleted name does not break: kiro-cli cannot resolve the missing spec and falls back to the default agent spec for that session, so the crew keeps running — with the default prompt and tools instead of the deleted template's. Check a template's bindings and repoint them before removing the file so no crew silently changes behavior.
+Custom agents are JSON or markdown files in `~/.kiro/agents/` (or a project's `.kiro/agents/`). They define their own system prompt, tools, MCP servers, and permissions. To create, edit or delete your own custom agents in the app, open **Customize → Custom agents**: it lists every installed custom agent by origin, edits the ones you own (description, model, prompt, tools, skills), duplicates a package or built-in one into one you own, and refuses to delete a custom agent while a Bot, the default agent, the conductor-mode agent (`agent.crew_mode_agent`), a schedule, a chat folder's default agent, a webhook token or a private copy still uses it — the refusal lists them. Deleting on disk also works: remove the file from `~/.kiro/agents/`. A crew still bound to a deleted name does not break: kiro-cli cannot resolve the missing spec and falls back to the default agent spec for that session, so the crew keeps running — with the default prompt and tools instead of the deleted template's. Check a template's bindings and repoint them before removing the file so no crew silently changes behavior.
 
 ```json
 {

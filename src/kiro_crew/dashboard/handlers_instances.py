@@ -74,7 +74,7 @@ from kiro_crew.dashboard.session_transfer import (
 from kiro_crew.dashboard.slot_ownership import app_owns_slot_session
 from kiro_crew.dashboard.state import MAX_LIVE_SLOTS  # noqa: F401
 from kiro_crew.history import SEARCH_MIN_CHARS
-from kiro_crew.history_search import search_coverage
+from kiro_crew.history_search import search_coverage, semantic_incomplete
 from kiro_crew.instances.constants import (  # noqa: F401
     PEER_SLOTS_REPLY_MAX_BYTES,
     PROXY_PATH_MAX_DECODE_PASSES,
@@ -158,6 +158,11 @@ async def api_instances_list(request: web.Request) -> web.Response:
             # Served as stored: the menu resolves it against ``instances`` above,
             # so an id naming no registered crew simply marks nothing.
             "default_destination": instances_cfg.default_destination,
+            # Whether the pane relay is on (RFC rfc-remote-crew-pane-relay). The SPA
+            # reads this to decide, when the dashboard is on a non-loopback origin,
+            # whether to open a pane through the relay instead of the loopback
+            # forward port. Off by default, so the SPA behaves exactly as today.
+            "pane_relay": instances_cfg.pane_relay,
         }
     )
 
@@ -1177,6 +1182,8 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
         # Deny decision made above; only the response label changes for a signed
         # pre-owner bootstrap subject (see stale_owner_session_response).
         return _owner_denial_response(request, "federated session search is owner-only")
+    from kiro_crew.search_marks import mark_rows
+
     state: DashboardState = request.app["state"]
     q = sanitize_string(request.query.get("q", "")).strip()[:256]
     if len(q) < SEARCH_MIN_CHARS:
@@ -1286,6 +1293,7 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
         from kiro_crew.dashboard.handlers.sessions import _mark_open_sessions
 
         _mark_open_sessions(redacted_local, state)
+        mark_rows(redacted_local, q)
         sources.append(redacted_local)
     for iid, result in zip(connected, results[1:]):
         if isinstance(result, BaseException):
@@ -1308,6 +1316,8 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
                 c = _clean(row, iid)
                 if c is not None:
                     cleaned.append(c)
+        # Marked here from the cleaned snippet: the peer's own spans are not trusted.
+        mark_rows(cleaned, q)
         sources.append(cleaned)
 
     merged: list[dict] = []
@@ -1327,6 +1337,9 @@ async def api_instances_search_sessions(request: web.Request) -> web.Response:
     coverage = search_coverage(local_rows)
     if coverage is not None:
         body["scan"] = {"searched": coverage[0], "total": coverage[1], "scope": "local"}
+    # The same for the meaning index: this machine's only, while it is still built.
+    if semantic_incomplete(local_rows):
+        body["semantic"] = {"complete": False, "scope": "local"}
     return web.json_response(body)
 
 
@@ -1486,6 +1499,19 @@ async def api_instances_send_session(request: web.Request) -> web.Response:
             },
             status=503,
         )
+    except OSError:
+        # The transcript or its rotated archive would not read. Shipping without
+        # the archive would drop the chat's oldest rows, so nothing is sent; the
+        # History view answers the same condition with a retryable 503.
+        logger.warning("send_session: could not read slot=%s", slot.key, exc_info=True)
+        _audit("send_session", "failure", request_id=instance_id, error="transcript unreadable")
+        return web.json_response(
+            {
+                "error": "the session could not be copied consistently right now; please retry",
+                "code": "transfer_snapshot_unstable",
+            },
+            status=503,
+        )
 
     def _recheck_before_post() -> dict | None:
         # Serialising a large session takes long enough for the privacy line to
@@ -1617,6 +1643,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CAP_MAX_ROWS,
         _CAP_MAX_STR,
         _CAP_MAX_VERSION_STR,
+        _NO_ANSWER_CODES,
         _PEER_SLOT_BOOL_FIELDS,
         _PEER_SLOT_PARENT_FIELDS,
         _PEER_SLOT_STR_FIELDS,

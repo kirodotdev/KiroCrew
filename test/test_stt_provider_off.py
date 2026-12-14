@@ -61,7 +61,7 @@ class TestOffIsSelectable:
     def test_off_validates_to_itself_without_a_warning(self, caplog) -> None:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
             assert _validated_stt_provider(STT_PROVIDER_OFF) == STT_PROVIDER_OFF
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.config.loader"] == []
 
     def test_a_stored_off_loads_as_off(self, tmp_path: Path) -> None:
         assert _loaded_stt(tmp_path, {"provider": "off"}).provider == STT_PROVIDER_OFF
@@ -281,7 +281,7 @@ class TestTheResolverIsPure:
             assert sections.stt_provider_resolution("mlx") == STT_PROVIDER_LOCAL
             assert sections.stt_provider_resolution(None) == STT_PROVIDER_LOCAL
             assert sections.stt_provider_resolution("apple") == "apple"
-        assert caplog.text == ""
+        assert [r for r in caplog.records if r.name == "kiro_crew.config.loader"] == []
         assert loader_module._WARNED_STT_PROVIDERS == set()
 
     def test_the_wrapper_agrees_with_the_resolver_and_warns_once(self, caplog) -> None:

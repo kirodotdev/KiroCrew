@@ -942,6 +942,13 @@ def harness_environment(
         # No KAS engine download (about 55 MB) at each fresh-home boot. Spelled
         # literally (``acp.kas_engine_startup.SKIP_ENGINE_INSTALL_ENV``).
         "KIROCREW_SKIP_KAS_ENGINE_INSTALL": "1",
+        # Nor a usearch install into the interpreter running the tests: the memory
+        # index is on by default. A probe that measures the real first start
+        # exports "0" before it spawns. Spelled literally
+        # (``dashboard.memory_index_install.SKIP_INSTALL_ENV``).
+        "KIROCREW_SKIP_MEMORY_INDEX_INSTALL": os.environ.get(
+            "KIROCREW_SKIP_MEMORY_INDEX_INSTALL", "1"
+        ),
         # The gateway imports this checkout but is not installed from it: without
         # the pin every update surface judges the checkout a git install, fetches
         # its upstream, and opens "Update available" over the dashboard once that

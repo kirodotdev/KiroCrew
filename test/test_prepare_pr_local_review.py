@@ -36,6 +36,7 @@ from pathlib import Path
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
 from git_repo_templates import copy_repo
+from push_guard_helpers import _git
 from skill_script_helpers import load_skill_script
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
@@ -121,18 +122,6 @@ def _fixture_git_env() -> dict[str, str]:
     # Last, so the entry lands after the GIT_CONFIG_COUNT this helper set.
     env.update(git_maintenance_off_entries(env))
     return env
-
-
-def _git(cwd, *args):
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=str(cwd),
-        capture_output=True,
-        text=True, encoding="utf-8",
-        check=True,
-        env=_fixture_git_env(),
-    )
-    return proc.stdout.strip()
 
 
 def _profile_on_main(root, toml_text):
@@ -1122,7 +1111,7 @@ def test_malformed_profile_is_an_environment_error_not_a_traceback(
     the wrong shape must not escape as a bare TypeError."""
     class Stub:
         @staticmethod
-        def resolve(worktree):
+        def resolve(worktree, base_ref=None, rerun=None):
             raise TypeError("'str' object has no attribute 'get'")
 
     monkeypatch.setattr(local_review, "_load_sibling", lambda *a, **k: Stub())
@@ -1131,7 +1120,7 @@ def test_malformed_profile_is_an_environment_error_not_a_traceback(
             str(parity_repo), "main", str(tmp_path / "out"), str(tmp_path / "stage")
         )
     assert "cannot read the kirocrew-prepare-pr profile" in str(exc.value)
-    assert "TypeError" in str(exc.value)
+    assert "TypeError: 'str' object has no attribute 'get'" in str(exc.value)
 
 
 def test_staged_dest_cannot_escape_the_stage_dir(tmp_path):

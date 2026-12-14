@@ -124,8 +124,8 @@ def _approved_tool_call_id(params: dict[str, Any], caller: "CallerContext | None
 _WORKER_WAIT_SECS = 1.0
 
 
-#: Poll interval when no wake pipe could be made, and while parked calls are
-#: waiting for their next ``due_at`` (their schedule is still polled).
+#: Poll interval when no wake pipe could be made (parked calls included), and
+#: the shortest wait for a parked call's next ``due_at``.
 _POLL_SECS = 0.1
 
 
@@ -334,6 +334,13 @@ def _run_stdio_dispatch_loop(
         flagged = error_prefix_is_error and text.startswith("Error:")
         return build_tool_response(text, is_error=flagged)
 
+    def _frame_text(frame: dict[str, Any]) -> str:
+        """The text block a framed tool result carries, as the client receives it."""
+        content = frame.get("content")
+        block = content[0] if isinstance(content, list) and content else None
+        text = block.get("text") if isinstance(block, dict) else None
+        return text if isinstance(text, str) else ""
+
     def _run_tool(
         req_id: Any,
         tool_name: str,
@@ -527,7 +534,7 @@ def _run_stdio_dispatch_loop(
                 error={
                     "code": JSONRPC_INVALID_PARAMS,
                     "message": "Invalid params: tools/call takes an object params "
-                    "with a non-empty string name",
+                    "with a non-empty string name and object arguments",
                 },
             )
 
@@ -555,6 +562,12 @@ def _run_stdio_dispatch_loop(
         if method == "tools/call" and _tool_call_name(params) is None:
             _refuse_tool_call(
                 req_id, _req_caller_key(params), f"name_type={type(params.get('name')).__name__}"
+            )
+            return None
+        arguments = params.get("arguments")
+        if method == "tools/call" and arguments is not None and not isinstance(arguments, dict):
+            _refuse_tool_call(
+                req_id, _req_caller_key(params), f"arguments_type={type(arguments).__name__}"
             )
             return None
         return method, req_id, params
@@ -1096,7 +1109,8 @@ def _run_stdio_dispatch_loop(
 
     def _commit_settled(entry: _DeferredEntry, text: str) -> None:
         """Commit with the call's identity installed, answer with ``text``, then
-        tell the call whether that answer reached the client (``on_answered``).
+        tell the call how far that answer got (``on_answered``, or ``on_relayed``
+        for a pooled backend's whole write).
         """
         set_current_caller(entry.caller_ctx)
         set_current_tenant_nonce(entry.tenant_nonce)
@@ -1113,20 +1127,31 @@ def _run_stdio_dispatch_loop(
             set_current_tenant_nonce("")
         # A write that raises propagates before the hook below: unanswered, the
         # call is told nothing, which claims nothing delivered.
-        written = respond(entry.req_id, _tool_response(text)) is True
+        frame = _tool_response(text)
+        written = respond(entry.req_id, frame) is True
         # A pooled backend writes into the MCP gateway's broker, whose relay to
-        # the client confirms nothing back, so none of its answers counts.
-        _tell_answered(entry, written and not is_pooled_backend())
+        # the client confirms nothing back, so none of its answers counts as
+        # written: a whole write there is only relayed, with the text it carried.
+        relayed = _frame_text(frame) if written and is_pooled_backend() else None
+        _tell_answered(entry, written and relayed is None, relayed=relayed)
 
-    def _tell_answered(entry: _DeferredEntry, written: bool) -> None:
-        """Run the call's ``on_answered`` with its identity installed."""
+    def _tell_answered(entry: _DeferredEntry, written: bool, *, relayed: str | None = None) -> None:
+        """Run the call's ``on_answered``, or ``on_relayed`` with the relayed text,
+        with its identity installed."""
         set_current_caller(entry.caller_ctx)
         set_current_tenant_nonce(entry.tenant_nonce)
         try:
-            entry.deferred.on_answered(written)
+            if relayed is not None:
+                entry.deferred.on_relayed(relayed)
+            else:
+                entry.deferred.on_answered(written)
         except Exception:  # noqa: BLE001 - one call's hook must not end the server
             logger.warning(
-                "%s: on_answered failed for request %s", server_name, entry.req_id, exc_info=True
+                "%s: %s failed for request %s",
+                server_name,
+                "on_answered" if relayed is None else "on_relayed",
+                entry.req_id,
+                exc_info=True,
             )
         finally:
             set_current_caller(None)
@@ -1247,6 +1272,27 @@ def _run_stdio_dispatch_loop(
         _sel_audit("cancelled", entry.tool_name, entry.req_id, entry.session_key)
         logger.info("cancel received for parked request %s", rid)
 
+    def _settle_cancelled_pending() -> None:
+        """Take the queued ``tools/call`` requests the client cancelled out of the
+        queue, settled as ``_dispatch`` settles one it reaches: no response, one
+        ``cancelled`` audit row. The live ones keep their order."""
+        live: collections.deque[dict[str, Any]] = collections.deque()
+        while _pending_calls:
+            queued = _pending_calls.popleft()
+            queued_id = queued.get("id")
+            if queued_id is None or str(queued_id) not in _cancelled_ids:
+                live.append(queued)
+                continue
+            queued_params = queued.get("params")
+            queued_params = queued_params if isinstance(queued_params, dict) else {}
+            _sel_audit(
+                "cancelled",
+                _tool_call_name(queued_params) or "",
+                queued_id,
+                _req_caller_key(queued_params),
+            )
+        _pending_calls.extend(live)
+
     def _queued_request_ids() -> list[Any]:
         """Ids of the tools/call requests still WAITING for the worker (not
         cancelled). The call running on the worker is not among them.
@@ -1296,6 +1342,25 @@ def _run_stdio_dispatch_loop(
                     notify(PROGRESS_NOTIFICATION, beat)
                 except Exception:  # noqa: BLE001 - a missed beat costs one beat, never the server
                     logger.warning("%s: progress heartbeat failed", server_name, exc_info=True)
+
+    def _parked_wait_secs() -> float:
+        """How long the loop may wait on stdin while calls are parked (POSIX).
+
+        Until the soonest parked call's next step is due, at most
+        ``_WORKER_WAIT_SECS`` (which also bounds how late a progress beat or an
+        in-flight report runs) and at least ``_POLL_SECS``. A step or worker that
+        finishes ends the wait at once through the wake pipe.
+        """
+        now = time.monotonic()
+        soonest = now + _WORKER_WAIT_SECS
+        for entry in _deferred.values():
+            if entry.stepping is not None:
+                continue
+            try:
+                soonest = min(soonest, entry.deferred.due_at())
+            except Exception:  # noqa: BLE001 - the next pass answers it (_service_deferred)
+                return _POLL_SECS
+        return max(_POLL_SECS, soonest - now)
 
     def _refuse_parked_on_pruned_exit() -> None:
         """A pruned install is exiting: answer every parked call.
@@ -1406,9 +1471,9 @@ def _run_stdio_dispatch_loop(
                 # loop can also deliver the worker, step parked calls and
                 # answer pings. The wake pipe ends the wait the moment the
                 # worker or a step finishes; the timeout is then only a
-                # backstop, except while parked calls wait for their next
-                # ``due_at`` (polled every _POLL_SECS), and on Windows, which
-                # has no wake pipe and keeps the _POLL_SECS tick.
+                # backstop. While calls are parked it runs to the soonest
+                # ``due_at`` (``_parked_wait_secs``); Windows has no wake pipe
+                # and keeps the _POLL_SECS tick.
                 _service_deferred()
                 _maybe_report_inflight()
                 _maybe_send_progress()
@@ -1417,7 +1482,9 @@ def _run_stdio_dispatch_loop(
                     # read next would end the loop with it unsent.
                     req = NO_FRAME
                 else:
-                    if _deferred or _wake.read_fd is None:
+                    if _deferred and _wake.read_fd is not None:
+                        timeout = _parked_wait_secs()
+                    elif _deferred or _wake.read_fd is None:
                         timeout = _POLL_SECS
                     else:
                         timeout = _WORKER_WAIT_SECS
@@ -1485,8 +1552,11 @@ def _run_stdio_dispatch_loop(
                     # Buffer tools/call requests that arrive while busy so they get a
                     # response when the worker frees (dropping them left the
                     # client waiting forever). Cancels against queued ids are honored
-                    # at dispatch time via _cancelled_ids.
+                    # at dispatch time via _cancelled_ids, or at the cap: a cancelled
+                    # call is no load, so it is settled then and holds no slot.
                     elif method == "tools/call" and req_id is not None:
+                        if len(_pending_calls) >= PENDING_CALLS_MAX:
+                            _settle_cancelled_pending()
                         if len(_pending_calls) >= PENDING_CALLS_MAX:
                             # Rejection is a tool-invocation decision -- audit it
                             # (security-controls: all invocation decisions emit SEL).

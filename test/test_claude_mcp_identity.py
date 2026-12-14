@@ -8,7 +8,7 @@ session array (``source == "dynamic"`` and a placed name) and the tool name is
 exactly ``mcp__<server>__<tool>`` as the tool_call frame stamped it. Every other
 frame keeps the empty identity it had before.
 
-The positive cases replay the two live captures (claude-agent-acp 0.107.0); the
+The positive cases replay the two live captures (claude-agent-acp 0.113.0); the
 gate-level cases run the real hook gate, heartbeat allowlist and permission
 resolution on the event the parser built.
 """
@@ -22,6 +22,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+from denied_builtins_on import manager_with_builtins_on
 
 import kiro_crew.sel as sel_mod
 from kiro_crew.acp import _dispatch as d
@@ -250,7 +251,7 @@ async def _resolve(event) -> bool:
             _Provider(),  # type: ignore[arg-type]
             event,
             ToolApprovalPolicy.AUTO_APPROVE,
-            None,
+            manager_with_builtins_on(),
         )
 
 

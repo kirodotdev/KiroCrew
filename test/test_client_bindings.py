@@ -152,7 +152,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_idle_reader_installed": ("data", False, "", ""),
     "_initialize_params": ("function", False, "16d9fe32838b", "client_start"),
     "_initialize_result": ("annotation", False, "", ""),
-    "_initialize_session": ("function", True, "b60c5fea256e", "client_start"),
+    "_initialize_session": ("function", True, "8c7633ea6908", "client_start"),
     "_install_idle_reader": ("function", False, "b60c5fea256e", "client_transport"),
     "_invalidate_session_mcp_projection": ("function", False, "b60c5fea256e", "client_mcp_array"),
     "_is_antigravity": ("property", False, "a6632a57e602", "client_class"),
@@ -296,6 +296,8 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_steering_advertised": ("data", False, "", ""),
     "_steering_request_ready": ("function", False, "a6632a57e602", "client_turn_control"),
     "_steering_turn_req": ("data", False, "", ""),
+    "_steering_request_text_map": ("annotation", False, "", ""),
+    "_steering_request_texts": ("function", False, "b0bcca61ff86", "client_turn_control"),
     "_steering_waiters": ("function", False, "425ee0793b31", "client_turn_control"),
     "_steers_accepted": ("annotation", False, "", ""),
     "_steers_held": ("annotation", False, "", ""),
@@ -317,6 +319,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_unanswered_steering_id_set": ("annotation", False, "", ""),
     "_unanswered_steering_ids": ("function", False, "6e67e49bb5fd", "client_turn_control"),
     "_unasked_call_attribution": ("function", False, "556f55260dba", "client_class"),
+    "_unasked_call_tripwire_remedy": ("data", False, "", ""),
     "_unclassified_tool_call": ("function", False, "2dfacffa6279", "client_permissions"),
     "_uses_advertised_model_selection": ("property", False, "a6632a57e602", "client_class"),
     "_verify_session_mode": ("function", False, "4d0ed6879afd", "client_class"),
@@ -363,7 +366,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "mcp_session_report": ("function", False, "ac691973b9b4", "client_mcp_array"),
     "member_dispatch_mounted": ("property", False, "16180c63d5e6", "client_class"),
     "native_child_resume_refusal": ("function", False, "61b23cbd0173", "client_native_children"),
-    "new_conversation": ("function", True, "b60c5fea256e", "client_class"),
+    "new_conversation": ("function", True, "b60c5fea256e", "client_new_conversation_base"),
     "on_agent_turn": ("data", False, "", ""),
     "pop_pending_oauth_requests": ("function", False, "92d6193dbe19", "client_mcp_array"),
     "process_instance": ("property", False, "bb418bb7ece8", "client_class"),
@@ -621,7 +624,7 @@ _DEEPSEEK_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_tool_call_ids_repeat_in_turn": ("data", False, "", ""),
 }
 
-#: ``MimocodeAcpClient``'s own members: the ``AcpClient`` hook it fills, bound from the
+#: ``MimocodeAcpClient``'s own members: the ``AcpClient`` hooks it fills, bound from the
 #: MiMo Code owner.
 _MIMOCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_refuse_harness_default_model": (
@@ -630,6 +633,7 @@ _MIMOCODE_MEMBERS: dict[str, tuple[str, object, str, str]] = {
         "b60c5fea256e",
         "client_mimocode_session",
     ),
+    "_unasked_call_tripwire_remedy": ("data", False, "", ""),
 }
 
 #: Class-level annotations the split adds: fields first set by a member an owner defines,
@@ -986,9 +990,7 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
     assert later == {owner: [] for owner in owners}
 
 
-# --------------------------------------------------------------------------- #
 # A write through the facade reaches every owner that reads the name.
-# --------------------------------------------------------------------------- #
 
 #: Names the launch capture patches through the facade from a table, which the patch scan
 #: reads as ``<dynamic>`` (``test/acp_launch_capture.py``).
@@ -1148,9 +1150,7 @@ def test_a_patch_through_the_facade_lands_on_the_owner_and_is_undone(
     assert acp_client._READ_TIMEOUT is before
 
 
-# --------------------------------------------------------------------------- #
 # The class lives in ``client_class``; callers, pickles and reprs still name the facade.
-# --------------------------------------------------------------------------- #
 
 #: ``typing.get_type_hints(AcpClient.__init__)`` before the class left ``client.py``.
 _INIT_HINTS = {
@@ -1256,10 +1256,8 @@ def test_a_facade_patch_of_the_class_reaches_its_class_resident_statics(
     assert calls == [(aside, path)]
 
 
-# --------------------------------------------------------------------------- #
 # The session start reads ``_resolve_spawn_env`` from the owner that defines it, and no
 # owner waits for the facade to fill a name.
-# --------------------------------------------------------------------------- #
 
 
 def test_the_session_start_binds_the_spawn_env_resolver_its_owner_defines() -> None:

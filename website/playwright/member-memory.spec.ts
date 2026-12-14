@@ -65,13 +65,34 @@ const memoryTabs = (page: Page, label: string) => page.getByRole('tablist', { na
 
 const storePicker = (page: Page) => page.getByRole('combobox', { name: 'Memory store', exact: true })
 
+/**
+ * Opens Settings > Memory in this context and waits for the page's first store
+ * list read. A fresh context reaches the tabs only after `load` plus two lazy
+ * chunks (`SettingsPage`, then `MemoryTab`), about 140 requests in all, and the
+ * store picker fills only when that read answers. On this route only
+ * `MemoryTab`'s cards send `GET /api/memory/stores`, so its answer means both
+ * chunks have mounted and the picker has its data. The wait is armed right
+ * before `goto`, a full navigation, so a read the previous page (such as the bot
+ * editor) sent cannot answer it, and a fast reply is not missed. Its bound covers the whole cold load: about 1 s on an idle
+ * Linux host, past 10 s with every core busy.
+ */
+const COLD_MEMORY_ROUTE_TIMEOUT = 20000
+
+async function gotoMemory(page: Page, path: string) {
+  const storeListRead = page.waitForResponse(r =>
+    r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/memory/stores',
+  { timeout: COLD_MEMORY_ROUTE_TIMEOUT })
+  await page.goto(path)
+  await (await storeListRead).finished()
+}
+
 async function openMemory(page: Page, owner: { name: string; store: string }) {
-  await page.goto(`/settings/memory?store=${encodeURIComponent(owner.store)}`)
+  await gotoMemory(page, `/settings/memory?store=${encodeURIComponent(owner.store)}`)
   await expect(memoryTabs(page, owner.name)).toBeVisible()
 }
 
 async function openGlobalMemory(page: Page) {
-  await page.goto('/settings/memory')
+  await gotoMemory(page, '/settings/memory')
   await expect(memoryTabs(page, GLOBAL_LABEL)).toBeVisible()
 }
 
@@ -174,7 +195,7 @@ test('member memory copy, correction and forgetting persist without changing V1 
   await page.screenshot({ path: testInfo.outputPath('member-memory-copy-dialog.png'), fullPage: false, animations: 'disabled' })
   await copy.getByRole('button', { name: 'Copy selected (1)' }).click()
   await expect(copy.getByRole('status')).toContainText('Copied 1.')
-  const copyNotice = 'Copy selected memories here without changing existing or source memories. Each copy records its origin.'
+  const copyNotice = 'Copies are added here. The source and existing memories do not change.'
   await expect(copy.getByText(copyNotice, { exact: true })).toBeVisible()
   await copy.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByText(copyNotice, { exact: true })).toHaveCount(0)
@@ -621,15 +642,15 @@ test('intentional bad memory configuration shows unavailable, mismatch and a rea
   expect(await rows(request, healthy.store)).toEqual([])
 
   for (const [name, message, screenshot] of [
-    [fixture.unavailable_member, 'This member’s configured memory store is unavailable.', 'member-memory-unavailable-binding.png'],
-    [fixture.mismatched_member, 'This member’s configured memory store belongs to another member. It cannot be used here.', 'member-memory-mismatched-binding.png'],
+    [fixture.unavailable_member, 'This bot’s configured memory store is unavailable.', 'member-memory-unavailable-binding.png'],
+    [fixture.mismatched_member, 'This bot’s configured memory store belongs to another bot. It cannot be used here.', 'member-memory-mismatched-binding.png'],
   ]) {
     await page.goto(`/capabilities?tab=crews&crew=${encodeURIComponent(name)}`)
     const editor = page.getByRole('dialog', { name: `Edit bot ${name}`, exact: true })
     await expect(editor).toBeVisible({ timeout: 10000 })
     await editor.getByTestId('next-rail-memory').click()
     const diagnostic = editor.getByTestId('next-memory-status')
-    await expect(diagnostic).toHaveText(`${message} Inspect the cause on the gateway: kirocrew doctor`)
+    await expect(diagnostic).toHaveText(`${message} To see why, run kirocrew doctor on the gateway host. The gateway owner can open a terminal there from the Terminal panel when it is on.`)
     await diagnostic.scrollIntoViewIfNeeded()
     await expect(diagnostic).toBeInViewport({ ratio: 1 })
     await expect(editor.getByRole('button', { name: 'Create private memory', exact: true })).toHaveCount(0)

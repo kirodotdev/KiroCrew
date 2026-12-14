@@ -46,11 +46,12 @@ export function filterCommentsForForward(comments: ArtifactComment[]): ArtifactC
 }
 
 /**
- * The batch a comment Submit sends: forwarding-eligible AND human-authored AND
- * not already submitted. The three filters answer different questions and all
- * three are needed: `filterCommentsForForward` drops resolved threads,
- * `!is_agent` drops agent-authored comments, and `!sentIds.has` stops an
- * already-submitted batch being re-sent.
+ * The batch a comment Submit sends: forwarding-eligible AND written by the user
+ * AND not already submitted. The filters answer different questions and all are
+ * needed: `filterCommentsForForward` drops resolved threads, `!is_agent` drops
+ * agent-authored comments, `!from_app` drops what an app wrote (the app's text,
+ * never the user's feedback), and `!sentIds.has` stops an already-submitted
+ * batch being re-sent.
  *
  * One function for the bar's count AND the sidebar's per-row marker, so the
  * rows a reader sees marked are exactly the ones the count is made of.
@@ -58,5 +59,5 @@ export function filterCommentsForForward(comments: ArtifactComment[]): ArtifactC
 export function pendingSubmitComments(
   comments: ArtifactComment[], sentIds: ReadonlySet<string>,
 ): ArtifactComment[] {
-  return filterCommentsForForward(comments).filter(c => !c.is_agent && !sentIds.has(c.id))
+  return filterCommentsForForward(comments).filter(c => !c.is_agent && !c.from_app && !sentIds.has(c.id))
 }

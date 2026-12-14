@@ -189,7 +189,7 @@ def test_the_argv_is_the_host_binary_plus_the_shipped_profile() -> None:
     # The installer names the HOST binary. The ACP package is a plugin with no
     # executable of its own, so advice naming it would not produce a runnable
     # harness -- which is the whole reason this fact is data rather than prose.
-    assert record.install_command == "npm i -g @deepseek-ai/dsh@0.2.0-rc.2"
+    assert record.install_command == "npm i -g @deepseek-ai/dsh@0.2.2-rc.5"
     assert "dsh" in record.missing_hint or "plugin" in record.missing_hint
 
 

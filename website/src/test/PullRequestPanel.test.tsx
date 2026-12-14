@@ -704,7 +704,7 @@ describe('PullRequestPanel', () => {
 
   it('does not refetch a retained payload the gateway would still serve from cache', () => {
     // Inside the window a refetch returns the same bytes; a sibling view that
-    // shares this key (Code Review Sage) would otherwise pay two reads per open.
+    // shares this key would otherwise pay two reads per open.
     renderWithRetained(Date.now() - 1_000)
     expect(screen.getAllByText(github.title).length).toBeGreaterThan(0)
     expect(mockApi.pullRequestSource).not.toHaveBeenCalled()
@@ -1026,9 +1026,9 @@ describe('PullRequestPanel', () => {
   })
 
   it('drops the source strip when there is only one source to pick', async () => {
-    // A single-source host (the Code Review Sage detail pane, whose left rail
-    // already chose the pull request) would otherwise get a tab bar holding one
-    // tab that does nothing. Two sources: the strip earns its row.
+    // A single-source host (an app's detail pane, whose own list already chose
+    // the pull request) would otherwise get a tab bar holding one tab that does
+    // nothing. Two sources: the strip earns its row.
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     render(
       <QueryClientProvider client={client}>
@@ -1083,8 +1083,8 @@ describe('PullRequestPanel', () => {
   })
 
   it('refreshes the SHARED source cache after a thread write', async () => {
-    // Sage's detail pane observes the same key, so invalidating anything else
-    // leaves both readers showing the state from before the write.
+    // Every reader of this payload observes the same key, so invalidating
+    // anything else leaves them showing the state from before the write.
     mockApi.resolvePullRequestThread.mockResolvedValue({ resolved: true })
     const { client } = renderPanel()
     await screen.findByText('Add source tabs')

@@ -26,11 +26,13 @@ from kiro_crew.dashboard.recovery_replays import (
     replays_of,
 )
 from kiro_crew.dashboard.slack_reconnect_wait import wait_for_slack_reconnect
+from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.hooks import HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.members import DM_SLOT_MODE
-from kiro_crew.metrics.feature_usage import record_context_composition
+from kiro_crew.metrics.feature_usage import record_approval_mode_turn, record_context_composition
 from kiro_crew.milestones import record_user_turn
+from kiro_crew.prompt_segments import SOURCE_USER, segments_of
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_runner import (
@@ -55,6 +57,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.decisions_hooks import (
         _jev_route_armed,
         _route_model_for_turn,
+        _turn_approval_mode,
     )
     from kiro_crew.dashboard.chat_turn.model_fallback import _probe_fallback_restore_for_slot
     from kiro_crew.dashboard.chat_turn.prompt_assembly import (
@@ -68,6 +71,7 @@ if TYPE_CHECKING:
         _mirror_echo_text,
         _prepare_mirror_msg,
         _prompt_typed_in_dashboard,
+        app_link_verdicts,
     )
     from kiro_crew.dashboard.chat_turn.steer_queue import _has_user_queued_followup
     from kiro_crew.dashboard.chat_turn.turn_context import _detach_appended_context
@@ -108,6 +112,18 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         )
         turn._request_prefix_context = _request_prefix_context
 
+    # What the person asked. A message its producer marked as partly context (an API
+    # request's earlier messages ahead of its last user message) is theirs only in its
+    # user segment, so nothing else in it expands a `$skill` or triggers a skill; a
+    # retry inside the same request carries that segment, as its text is plain. A
+    # package `@prompt` (typed words beside a mention) is read whole.
+    _asked = message
+    if isinstance(turn._carried_user_segment, str):
+        _asked = turn._carried_user_segment
+    elif turn._mention_typed_words is None:
+        _own = [text for source, text in segments_of(message) if source == SOURCE_USER]
+        _asked = _own[0] if len(_own) == 1 else message
+
     # ── $skill expansion: resolve $name tokens anywhere → load skill body ──
     # Operates ONLY on the user's typed message, never on @prompt-substituted
     # content: `prompt_expanded` is True when an @prompt body replaced `message`
@@ -118,7 +134,7 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     # path. Token is left literal; resolved bodies are appended. Skipped for a
     # chat option tap too (`_expansions_off`): the model wrote that label.
     if (
-        "$" in message
+        "$" in _asked
         and not is_slash
         and not prompt_expanded
         and _prompt_depth < 1
@@ -132,10 +148,9 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
         # rather than introducing it, so the fix is to move the whole call
         # off the loop instead of narrowing what it may discover.
         expanded_message, _n_skills = await asyncio.to_thread(
-            _expand_dollar_skills, message, state, slot, session_key, _turn_project
+            _expand_dollar_skills, _asked, state, slot, session_key, _turn_project
         )
-        message, skill_context = _detach_appended_context(message, expanded_message)
-        turn.message = message
+        _asked, skill_context = _detach_appended_context(_asked, expanded_message)
         _request_prefix_context += skill_context
         turn._request_prefix_context = _request_prefix_context
         if _n_skills:
@@ -186,6 +201,20 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
                 turn._request_prefix_context = _request_prefix_context
         except Exception:
             logger.debug("self-change undo block skipped", exc_info=True)
+        # Memories the user sent into this bot's memory with a ``memory.send``
+        # card: told once, as counts only, so the bot knows they are there.
+        try:
+            from kiro_crew.context_blocks import render_memory_received
+            from kiro_crew.dashboard import memory_send_notice
+
+            # Counted again now: copies an undo, a delete or an edit took away
+            # since the send are not named.
+            _received, _dropped = await memory_send_notice.take_live(turn.state, slot.key)
+            if _received or _dropped:
+                _request_prefix_context += render_memory_received(_received, _dropped)
+                turn._request_prefix_context = _request_prefix_context
+        except Exception:
+            logger.debug("memory received block skipped", exc_info=True)
 
     # Ensure the mirror-source message is always bound before both the Slack
     # and channel-neutral user-message mirror legs run. The assignment in _turn_build_prompt's
@@ -195,11 +224,11 @@ async def _turn_dispatch_prep(turn: _ChatTurn) -> None:
     _user_msg_for_mirror = message
     turn._user_msg_for_mirror = _user_msg_for_mirror
 
-    # What the PERSON asked, after `@prompt`/`$skill` expansion and before any
-    # prepend this runner authors -- no cancelled-turn preamble, no sub-agent
+    # What the PERSON asked (`_asked`, an API request's last user message), before
+    # any prepend this runner authors -- no cancelled-turn preamble, no sub-agent
     # failure text, no app context -- so the consented history budget is the only
     # prior transcript `model.route` can ever see.
-    _jev_route_text = message
+    _jev_route_text = _asked
     turn._jev_route_text = _jev_route_text
 
     # Per-turn injection breakdown, recorded on the usage row at turn end.
@@ -354,9 +383,8 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # tells them so (``"replay": true``), so one person turn is not taken for two.
     # A runner continuation (``_synthetic_payload``) is not a re-send, and nor is
     # a requeue whose earlier attempt died before this fire (``_prompt_hooks_ran``).
-    _replays_prompt = (
-        _synthetic_recovery_turn and not turn._synthetic_payload and _prompt_hooks_ran(turn)
-    )
+    _resent = _synthetic_recovery_turn or any(e.get(PUT_BACK_KEY) for e in turn._queued_entries)
+    _replays_prompt = _resent and not turn._synthetic_payload and _prompt_hooks_ran(turn)
     if _sends_prompt:
         injected = await _fire(turn, HOOK_EVENT_USER_PROMPT_SUBMIT, message, replay=_replays_prompt)
         turn._prompt_hooks_fired = True
@@ -449,11 +477,19 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # state resets only when the cycle lands or terminates), and a
     # post-token CONTINUE replay is a runner-authored continuation of an
     # interrupted turn — restoring there would swap the model mid-answer.
+    # The first prompt after a model-access swap is that swap's own replay
+    # (the user's message, or an owed completion requeued as a completion),
+    # and its walk index is 0 because that swap is no chain walk: restoring
+    # there would re-send it to the model that just refused the account.
+    _model_access_unserved = _sends_prompt and slot._model_access_swap_unserved
+    if _sends_prompt:
+        slot._model_access_swap_unserved = False
     if (
         _sends_prompt
         and slot._active_fallback_model
         and slot._fallback_candidate_idx == 0
         and message not in _SYNTHETIC_RECOVERY_MSGS
+        and not _model_access_unserved
     ):
         await _probe_fallback_restore_for_slot(slot, client)
 
@@ -603,6 +639,12 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         and all(state.sessions.get_slack_link(session_key))
     ):
         await wait_for_slack_reconnect(state)
+    # A thread an app linked (``ctx.slack.link_thread``) takes this turn only while a post
+    # of the app's there would still pass: asked here, off the loop, for the session's
+    # link and the slot's own, until a read after the asks finds each answered, with no
+    # await from that read to the mirror read below; the approval prompt reads it too
+    # (``recipient.app_link_verdicts``).
+    turn._slack_link_verdicts = await app_link_verdicts(state, slot, session_key)
     if (
         state.slack_client
         and not _slash_withholds_mirror
@@ -611,6 +653,13 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
         _mirror_thread, _mirror_chan = state.sessions.get_slack_link(session_key)
         turn._mirror_chan = _mirror_chan
         turn._mirror_thread = _mirror_thread
+        if _mirror_thread and turn._slack_link_verdicts.get(
+            (_mirror_thread, _mirror_chan or ""), True
+        ):
+            # Withheld here, it is withheld for every leg below, as a disconnect is.
+            _mirror_thread, _mirror_chan = None, None
+            turn._mirror_chan = _mirror_chan
+            turn._mirror_thread = _mirror_thread
         _mirror_post_ts = code_channel_post_thread(_mirror_chan, _mirror_thread)
         turn._mirror_post_ts = _mirror_post_ts
         if _mirror_thread and _mirror_chan:
@@ -969,6 +1018,9 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     # Memory and lesson use, for the same reason: only an admitted turn's
     # composition reached the model. An in-memory add; never raises.
     record_context_composition(slot_ctx_blocks, slot_ctx_receipts)
+    # The approval mode this turn runs under, counted here for the same reason: a
+    # refused dispatch ran under none. Memory reads and an in-memory add; never raises.
+    record_approval_mode_turn(_turn_approval_mode(turn))
     # Which lessons this composition carried, for the same reason the composition
     # is written here: only an ADMITTED turn put them in front of the model. The
     # write goes to a worker thread, so this adds no suspension point either.
@@ -1072,6 +1124,7 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
     turn._crew_log_turn_open = _crew_log_turn_open
     # And the cycle has a provider-backed reply to title and summarize.
     turn_exit.reached_provider = True
+    turn_exit.turn_no = _crew_log_turn_no
     # The turn's first model call, opened only once the turn is AUTHORIZED and
     # immediately before the stream. Written any earlier, every refused
     # dispatch would leave a step/started for a model call that never ran and

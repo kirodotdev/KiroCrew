@@ -46,6 +46,7 @@ import tempfile
 import time
 import uuid
 from contextlib import suppress
+from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -262,7 +263,8 @@ def strands_python_env_issue(project_dir: str) -> str:
     """Why the Python environment the CLI would run the project with is not ready, or ``""``.
 
     File reads only, so the install probe can poll it: the interpreter exists, and the
-    ``strands_harness`` package the CLI's worker imports is installed beside it.
+    ``strands_harness`` package the CLI's worker imports is installed beside it, at the
+    pinned release whenever its metadata names one.
     """
     python = strands_python(project_dir)
     if not os.path.isfile(python):
@@ -272,7 +274,11 @@ def strands_python_env_issue(project_dir: str) -> str:
             f"terminal on the gateway host. {HOST_TERMINAL_NOTE} Run: "
             f"{strands_python_setup_command(project_dir)}"
         )
-    if not any((site / "strands_harness").is_dir() for site in _site_packages(project_dir)):
+    sites = [site for site in _site_packages(project_dir) if (site / "strands_harness").is_dir()]
+    releases = _strands_harness_releases(sites)
+    if not sites or (
+        _STRANDS_HARNESS_RELEASE and releases and _STRANDS_HARNESS_RELEASE not in releases
+    ):
         return (
             f"the Python environment at {os.path.join(project_dir, '.venv')} does not "
             f"have {STRANDS_PYTHON_REQUIREMENT} installed. Install it in a terminal on "
@@ -280,6 +286,42 @@ def strands_python_env_issue(project_dir: str) -> str:
             f"{_pip_install_command(python)}"
         )
     return ""
+
+
+#: The strands-harness release ``STRANDS_PYTHON_REQUIREMENT`` pins, ``""`` when unpinned.
+_STRANDS_HARNESS_RELEASE = (
+    STRANDS_PYTHON_REQUIREMENT.rpartition("==")[2].strip()
+    if "==" in STRANDS_PYTHON_REQUIREMENT
+    else ""
+)
+
+
+def _strands_harness_releases(sites: list[Path]) -> set[str]:
+    """The strands-harness releases the ``dist-info`` metadata in *sites* names.
+
+    Read from the metadata files, never by running the environment's Python. Empty
+    when none is readable, which is no issue, as for the CLI check
+    (:func:`_strands_version_issue`): only a release read and found different is.
+
+    shortcut: any site naming the pin counts, so a stale pinned ``dist-info`` beside
+    another release reads as ready; match the site to ``pyvenv.cfg`` if that is seen.
+    """
+    releases: set[str] = set()
+    for site in sites:
+        try:
+            dists = list(importlib_metadata.distributions(name="strands-harness", path=[str(site)]))
+        except (OSError, ValueError):
+            continue
+        for dist in dists:
+            try:
+                metadata = dist.metadata
+                version = ((metadata.get("Version") if metadata is not None else "") or "").strip()
+            except (OSError, ValueError, TypeError):
+                # A METADATA file that cannot be read or parsed is an unreadable release.
+                continue
+            if version:
+                releases.add(version)
+    return releases
 
 
 #: The SDK each provider's model imports, as ``(pip name, path under site-packages)``.

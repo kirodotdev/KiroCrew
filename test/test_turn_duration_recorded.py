@@ -104,7 +104,8 @@ EXPECTED_SITES = {
     "dashboard/handlers/hooks_webhook_intake.py": 0,
     "dashboard/handlers/hooks_webhooks.py": 0,
     "slack/gateway.py": 0,  # the facade: its owners persist the gateway's rows
-    "slack/gateway_runtime/cron_turn.py": 2,  # 2 cron
+    "slack/gateway_runtime/cron_turn.py": 1,  # the single-agent run
+    "slack/gateway_runtime/cron_turn_sequence.py": 1,  # each sequence step
     "slack/gateway_runtime/heartbeat_turns.py": 1,  # _persist_turn_row helper
     # (the helper is the single call site for
     # heartbeat + its timeout + monitor + its

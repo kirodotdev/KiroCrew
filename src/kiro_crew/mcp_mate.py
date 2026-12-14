@@ -70,6 +70,7 @@ from kiro_crew.mcp_mate_tool_list import (  # noqa: F401
     _list_tools,
     _tool_definitions,
 )
+from kiro_crew.mcp_page_fit import fit_page_reply
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
 from kiro_crew.validation_parts.field_engine import validate_tool_args
@@ -116,7 +117,12 @@ def _off_dashboard(name: str, reason: str) -> str:
 def _error(d: dict[str, Any]) -> str | None:
     if d.get("error"):
         code = d.get("code")
-        return redact(f"Error: {d['error']}" + (f" ({code})" if code else ""))
+        text = f"Error: {d['error']}" + (f" ({code})" if code else "")
+        # The place a refusal names for the fix (``AdditionError.fix``), on its own line.
+        fix = d.get("remediation")
+        if isinstance(fix, str) and fix:
+            text += f"\n{fix}"
+        return redact(text)
     return None
 
 
@@ -126,8 +132,26 @@ def _error_for(name: str, d: dict[str, Any]) -> str | None:
     return _error(d)
 
 
-def _render(result: dict[str, Any]) -> str:
-    return redact(json.dumps(result, ensure_ascii=False, indent=2, default=str))
+def _write_refused(name: str, d: dict[str, Any], not_saved: str, check: str) -> str | None:
+    """A write's refusal text; a lost reply says its outcome is unknown.
+
+    ``transport_error`` marks a failure after the request may have reached the
+    gateway, most often this client's read timeout while the route is still
+    writing, and the route then still saves. "Not saved" would make the Bot save
+    again: a second report and notification, a second reading. A refused
+    connection never sets the flag, because nothing was sent.
+    """
+    if d.get("transport_error"):
+        return redact(
+            f"Error: {d.get('error')}. The outcome is unknown: the gateway may still "
+            f"finish this after the call stopped waiting. {check} Do not say it failed."
+        )
+    refused = _error_for(name, d)
+    return f"{refused}\n{not_saved}" if refused else None
+
+
+def _render(result: dict[str, Any], *, indent: int | None = 2) -> str:
+    return redact(json.dumps(result, ensure_ascii=False, indent=indent, default=str))
 
 
 def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -157,16 +181,27 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
     if name == "goal_read":
         d = _post("/api/member/self/goals/read", {}, session_key=sk)
         refused = _error_for(name, d)
-        return refused or _render(d)
+        # Unindented, as the record is stored: the record's size cap then keeps
+        # this answer under the tool-result cut, which the indent alone can push
+        # a full record's reading history past.
+        # shortcut: the cap is measured before scrubbing, so readings the view's
+        # scrubbers lengthen (credential-shaped URLs) eat the ~34,000-char
+        # margin; bound the view itself if real readings ever approach that margin.
+        return refused or _render(d, indent=None)
     if name == "key_result_progress":
         d = _post(
             "/api/member/self/goals/key-result",
             {"id": args.get("id", ""), "current": args.get("current", "")},
             session_key=sk,
         )
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "The reading was not saved; do not say it was.",
+            "Check its latest reading with goal_read before recording it again.",
+        )
         if refused:
-            return f"{refused}\nThe reading was not saved; do not say it was."
+            return refused
         return _render({**d, "next": "Saved; it shows on your Goals tab."})
     if name == "save_goal_report":
         d = _post(
@@ -174,9 +209,14 @@ def _goal_call(name: str, args: dict[str, Any], sk: str) -> str:
             {k: args.get(k, "") for k in ("kind", "title", "markdown", "html")},
             session_key=sk,
         )
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "The report was not saved; do not say it was.",
+            "Check the reports goal_read lists before saving it again.",
+        )
         if refused:
-            return f"{refused}\nThe report was not saved; do not say it was."
+            return refused
         return _render(
             {
                 **d,
@@ -203,10 +243,19 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         return _goal_call(name, args, sk)
 
     if name == "save_notes":
-        d = _post("/api/member/self/notes", {"text": args.get("text", "")}, session_key=sk)
-        refused = _error_for(name, d)
+        if not isinstance(args.get("text"), str):
+            # The schema lets "" through, which clears the notes; a call that
+            # leaves text out must not clear them.
+            return "Error: text: required\nYour notes were not saved; do not say they were."
+        d = _post("/api/member/self/notes", {"text": args["text"]}, session_key=sk)
+        refused = _write_refused(
+            name,
+            d,
+            "Your notes were not saved; do not say they were.",
+            "Saving the same text again is safe: it replaces the notes.",
+        )
         if refused:
-            return f"{refused}\nYour notes were not saved; do not say they were."
+            return refused
         return _render({**d, "next": "Saved; they open your next turn."})
 
     if name == "memory_list":
@@ -217,7 +266,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
             session_key=sk,
         )
         refused = _error_for(name, d)
-        return refused or _render(d)
+        return refused or fit_page_reply(d, args.get("offset", 0), _render)
 
     if name == "find_capabilities":
         d = _post("/api/member/self/capabilities", {"query": args.get("query", "")}, session_key=sk)
@@ -229,9 +278,14 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         if not fields:
             return "Error: update_self needs at least one of display_name, description, avatar."
         d = _post("/api/member/self/update", {"fields": fields}, session_key=sk)
-        refused = _error_for(name, d)
+        refused = _write_refused(
+            name,
+            d,
+            "Nothing about you changed; do not say it did.",
+            "Calling it again with the same values is safe: an applied change answers that nothing changed.",
+        )
         if refused:
-            return f"{refused}\nNothing about you changed; do not say it did."
+            return refused
         changed = d.get("changed") or []
         if not changed:
             return _render({**d, "next": "Those were already your values; nothing changed."})
@@ -263,18 +317,6 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
     refused = _error_for(name, d)
     if refused:
         return f"{refused}\nNo card was shown; answer in words."
-    if d.get("opt_in"):
-        # The crewmate's Dynamic capabilities is off: its first request raised the
-        # Preview opt-in card, and the request itself waits on the user's answer.
-        return _render(
-            {
-                **d,
-                "next": "This is a Preview opt-in card, not your request: it asks the "
-                "user to turn on Dynamic capabilities for you. If they press Turn on, "
-                "your request becomes its own card on its own; do not ask again. "
-                "Refer to the card once and end your turn.",
-            }
-        )
     if name == "propose_memory_changes":
         return _render(
             {

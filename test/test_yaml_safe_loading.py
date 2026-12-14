@@ -40,13 +40,9 @@ _NEEDLES = tuple(
 # The bundled llama.cpp binding is third-party source, not ours to restyle.
 _SKIP_DIRS = ("_vendor", "__pycache__", "node_modules")
 
-# This module asserts the ABSENCE of the pattern in another module, so the
-# needle appears there as string data rather than as a call.
-_ALLOWLIST = frozenset(
-    {
-        "src/kiro_crew/apps/builtins/ops_mission_control/tests/test_schedule_file.py",
-    }
-)
+# A module that asserts the ABSENCE of the pattern in another module names the
+# needle as string data rather than as a call; such a module is listed here.
+_ALLOWLIST: frozenset[str] = frozenset()
 
 
 def _candidate_files() -> list[Path]:
@@ -86,6 +82,14 @@ def test_load_with_parses_through_a_safe_subclass() -> None:
     assert doc == {"Name": "value"}
 
 
-def test_load_with_refuses_an_unsafe_loader() -> None:
+# FullLoader's constructor subclasses SafeConstructor, so a guard keyed on the
+# constructor instead of the loader class would let it through.
+_UNSAFE_LOADERS = ["BaseLoader", "Loader", "FullLoader", "UnsafeLoader"]
+if yaml.__with_libyaml__:
+    _UNSAFE_LOADERS += [f"C{name}" for name in _UNSAFE_LOADERS]
+
+
+@pytest.mark.parametrize("name", _UNSAFE_LOADERS)
+def test_load_with_refuses_an_unsafe_loader(name: str) -> None:
     with pytest.raises(TypeError):
-        load_with(yaml.UnsafeLoader, "a: 1\n")
+        load_with(getattr(yaml, name), "a: 1\n")

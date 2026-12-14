@@ -55,6 +55,7 @@ import { isDisabled, isDisplayed } from './liveRegistry'
 import { inUntrustedContent } from './guideMarkers'
 import { isTrustRootPath, isTrustRootTarget } from './findTargetPolicy'
 import { GUIDE_LAYER_SELECTOR, isPersonInput, PERSON_INPUTS, probeTargetById, probeTargets, type ProbeEntry, type ProbeKind } from './probeRegistry'
+import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export { isTrustRootPath, TRUST_ROOT_ROUTES } from './findTargetPolicy'
 
@@ -794,6 +795,7 @@ export function resetFindStates(): void {
   picks.clear()
   shownCandidates.clear()
 }
+registerModuleStateReset(resetFindStates)
 
 /**
  * The control a `ui.find` search points at now: the one visible match when

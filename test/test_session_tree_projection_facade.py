@@ -221,9 +221,7 @@ def _family() -> list[ModuleType]:
     return [facade, *(sys.modules[name] for name in _index().owners)]
 
 
-# --------------------------------------------------------------------------- #
 # The owners
-# --------------------------------------------------------------------------- #
 
 
 def test_the_facade_serves_a_mirror_over_every_sibling_owner_in_layer_order() -> None:
@@ -306,9 +304,7 @@ def test_every_owner_logs_under_the_facades_name() -> None:
         assert vars(_owner(owner)).get("logger") is shared, owner
 
 
-# --------------------------------------------------------------------------- #
 # The module surface
-# --------------------------------------------------------------------------- #
 
 
 def test_every_base_module_name_resolves_through_the_facade_to_each_holders_object() -> None:
@@ -416,9 +412,7 @@ def test_a_patched_owner_name_reaches_the_bound_method_that_reads_it(
     assert facade._current_root() == "planted"
 
 
-# --------------------------------------------------------------------------- #
 # The class surface
-# --------------------------------------------------------------------------- #
 
 
 def _kind(member: Any) -> str:

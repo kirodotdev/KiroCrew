@@ -22,7 +22,10 @@ import {
   sourceLinkKey,
   sourceProjectHost,
   sourceProjectPath,
+  forgeChipLabel,
+  gitlabHostSet,
   sourceSelection,
+  withGitlabUrlRoot,
   withSourceSelection,
 } from '../utils/pullRequestLinks'
 
@@ -606,6 +609,59 @@ describe('parseSourceLinkUrl', () => {
     expect(parseSourceLinkUrl(mr)).toBeNull()
     expect(parseSourceLinkUrl(mr, ['gitlab.acme.internal']))
       .toMatchObject({ provider: 'gitlab', number: 7, repo: 'api', kind: 'change' })
+  })
+
+  it('accepts a self-managed GitLab whose allowlist entry carries a URL root', () => {
+    const mr = 'https://gitlab.acme.internal/gitlab/team/api/-/merge_requests/7'
+    expect(parseSourceLinkUrl(mr, ['gitlab.acme.internal/gitlab']))
+      .toMatchObject({ url: mr, provider: 'gitlab', number: 7, repo: 'api', kind: 'change' })
+  })
+
+  it('keeps the URL root out of the project path of a rooted GitLab link', () => {
+    const mr = 'https://gitlab.acme.internal/gitlab/team/api/-/merge_requests/7'
+    const link = parseSourceLinkUrl(mr, ['gitlab.acme.internal/gitlab'])!
+    expect(link.urlRoot).toBe('gitlab')
+    expect(sourceProjectPath(link)).toBe('team/api')
+    expect(forgeChipLabel(link)).toBe('team/api!7')
+  })
+
+  it('refuses a link outside the URL root and a group work item under it', () => {
+    const hosts = ['gitlab.acme.internal/gitlab']
+    expect(parseSourceLinkUrl('https://gitlab.acme.internal/other/team/api/-/merge_requests/7', hosts)).toBeNull()
+    expect(parseSourceLinkUrl('https://gitlab.acme.internal/gitlab/groups/team/-/work_items/12', hosts)).toBeNull()
+  })
+
+  it('keeps the URL root on a link the transcript scan emits', () => {
+    const rooted = 'https://gitlab.acme.internal/gitlab/team/api/-/merge_requests/7'
+    const cloud = 'https://gitlab.com/team/api/-/merge_requests/7'
+    const messages = [{ role: 'assistant', content: `${rooted} and ${cloud}` }] as ChatMessage[]
+    const links = extractPullRequestLinks(messages, ['gitlab.acme.internal/gitlab'])
+    expect(links.map(link => sourceProjectPath(link))).toEqual(['team/api', 'team/api'])
+    const index = new PullRequestLinkIndex()
+    const indexed = index.update('s1', messages, ['gitlab.acme.internal/gitlab'])
+    expect(indexed.find(link => link.url === rooted)?.urlRoot).toBe('gitlab')
+  })
+
+  it('resolves the URL root of a reveal restored without the allowlist', () => {
+    const mr = 'https://gitlab.acme.internal/gitlab/team/api/-/merge_requests/7'
+    commitRevealedSource('s1', 'change', mr)
+    const restored = loadRevealedSources().s1!.change!
+    expect(restored.urlRoot).toBeUndefined()
+    const resolved = withGitlabUrlRoot(restored, ['gitlab.acme.internal/gitlab'])
+    expect(resolved.urlRoot).toBe('gitlab')
+    expect(sourceProjectPath(resolved)).toBe('team/api')
+    localStorage.clear()
+  })
+
+  it('leaves a bare-host entry without a URL root', () => {
+    const mr = 'https://gitlab.acme.internal/team/api/-/merge_requests/7'
+    expect(parseSourceLinkUrl(mr, ['gitlab.acme.internal'])).not.toHaveProperty('urlRoot')
+  })
+
+  it('leaves a URL-root entry out of the served-at-root host set Issue Radar offers', () => {
+    expect([...gitlabHostSet(['gitlab.acme.internal/gitlab', 'Plain.Example.com:443'])]).toEqual([
+      'plain.example.com',
+    ])
   })
 })
 

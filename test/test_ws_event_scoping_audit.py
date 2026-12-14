@@ -24,7 +24,6 @@ _clear_module_caches = ws_event_scoping_helpers._clear_module_caches
 _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_caches
 
 
-# ---------------------------------------------------------------------------
 # Grants are audited, not just denials.
 #
 # AUTOSDE.yaml `backend-security-controls` (blocking) requires a SEL event for
@@ -36,7 +35,6 @@ _clear_ws_scope_module_caches = ws_event_scoping_helpers._clear_ws_scope_module_
 # `return True`, so a branch added later is covered without remembering to
 # report itself. The per-tier test below is what pins that: it drives one event
 # from EACH tier and asserts all of them produce a record.
-# ---------------------------------------------------------------------------
 
 
 class TestGrantsAreAudited:
@@ -218,7 +216,6 @@ class TestSuppressedDenyCountIsReported:
         self._clear()
 
 
-# ---------------------------------------------------------------------------
 # Direct-send grant auditing in ws.py
 #
 # Three sends reach an app socket WITHOUT passing ``_send_ws_all``, so
@@ -230,7 +227,6 @@ class TestSuppressedDenyCountIsReported:
 # ``_audit_grant_quietly`` helper replaced the inlined ``try``/``except`` --
 # the same failure mode the off-loop guard in this file already documents
 # ("a guard that pins a spelling resists refactoring instead of catching bugs").
-# ---------------------------------------------------------------------------
 
 
 class TestDirectSendGrantsAreAudited:
@@ -482,7 +478,6 @@ class TestDirectSendGrantsAreAudited:
         )
 
 
-# ---------------------------------------------------------------------------
 # Dashboard-user grants reach the SEL trail
 #
 # ``_ws_client_allowed`` records the grant for a ``_is_dashboard_user`` socket
@@ -493,7 +488,6 @@ class TestDirectSendGrantsAreAudited:
 # has one identity in the stream whichever path delivers a frame, and the
 # trail shows what is handed to the operator as well as what is withheld from
 # app tokens.
-# ---------------------------------------------------------------------------
 
 
 def _dashboard_user_ws() -> MagicMock:

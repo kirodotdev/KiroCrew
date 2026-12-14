@@ -28,7 +28,7 @@ import type { Result, ResourceProvider } from '../types'
  * ## Security (Input Validation)
  *
  * The provider only ever emits the plain token `$<name>` and routes it through
- * the existing chat-submit path (`setPendingInput` / `createSlot`). Server-side
+ * the existing chat-submit path (`keepInComposer` / `createSlot`). Server-side
  * `SkillsLoader.get_triggered_skills()` / `load_skill()` — guarded by
  * `_safe_name()` (rejects `..` / `\\`) and `validate_file_path()` — does the
  * allowlisted resolution. No filesystem path is built from user input here and

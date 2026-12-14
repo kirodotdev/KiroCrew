@@ -1015,12 +1015,13 @@ def _pool(size: int = 2, **kw):
 
 
 class TestLLMPoolReconfigure:
-    def test_subscribes_on_the_two_knowledge_leaves(self) -> None:
+    def test_subscribes_on_the_pool_knowledge_leaves(self) -> None:
         pool = _pool()
         sub = _one_sub("LLMPool")
         assert sub.prefixes == (
             "knowledge.pool_idle_ttl_secs",
             "knowledge.extraction_pool_size",
+            "knowledge.extraction_backend",
         )
         assert pool._config_sub is sub
 

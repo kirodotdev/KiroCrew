@@ -69,7 +69,8 @@ function toggle(): HTMLElement {
 describe('SecurityPanel - credential redaction toggle', () => {
   beforeEach(() => {
     cleanup()
-    vi.clearAllMocks()
+    // Reset, not clear: a cleared mock keeps the answer an earlier test set.
+    vi.resetAllMocks()
     ;(api.deniedCommands as ReturnType<typeof vi.fn>).mockResolvedValue({
       builtins: [], user_added: [], disable_all: false, effective_count: 0, governance_locked: false,
     })

@@ -536,8 +536,8 @@ class TestAConcurrentEditIsNeverLost:
         """Merging from displaced bytes stays out of reach of a caller with a precondition.
 
         An unparseable file reads as the default tag, so a caller naming the default could
-        satisfy a precondition with a tag nobody read. The only caller of `expect_last_tag`
-        exits rather than yielding an empty tag.
+        satisfy a precondition with a tag nobody read. The only reader that acts on the tag,
+        `cli_cloud._resolve_tag`, exits rather than yielding an empty tag.
         """
         import argparse as _argparse
 

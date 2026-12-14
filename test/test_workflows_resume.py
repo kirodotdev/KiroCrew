@@ -67,9 +67,7 @@ def _checkpoint_sink():
     return sink, fingerprints
 
 
-# --------------------------------------------------------------------------- #
 # Runner-level replay
-# --------------------------------------------------------------------------- #
 
 
 async def test_runresult_captures_agent_results() -> None:
@@ -164,9 +162,7 @@ async def test_replay_hands_identical_prompts_their_results_in_order() -> None:
     assert second.result == [first.agent_results[0], "live#1:same"]
 
 
-# --------------------------------------------------------------------------- #
 # Service-level rerun_subtree
-# --------------------------------------------------------------------------- #
 
 
 class FakeSessions:

@@ -236,6 +236,7 @@ from kiro_crew.dashboard.agent_admin.crew_records import (  # noqa: F401
     api_kirocrew_agents_create,
 )
 from kiro_crew.dashboard.agent_admin.crew_removal import (  # noqa: F401
+    _close_member_thread_workers,
     _delete_crew_member,
     _destroy_member_thread_sessions,
     _member_slug_is_claimed,
@@ -257,6 +258,7 @@ from kiro_crew.dashboard.agent_admin.default_agent import (  # noqa: F401
     _BackgroundOnlyTemplate,
     _default_template_ineligible_reason,
     _installed_template_alias,
+    _InternalTemplate,
     _is_app_registered,
     _set_default_template,
     _spec_lock_or_unlocked_read,
@@ -472,9 +474,12 @@ async def _require_owner(request: web.Request, operation: str) -> web.Response |
 
 
 _CONFIG_SCHEMA_ACP_BACKEND = "agent.acp_backend"
+_CONFIG_SCHEMA_EXTRACTION_BACKEND = "knowledge.extraction_backend"
 
 
-def _supply_live_enum(entry: dict) -> None:
+def _supply_live_enum(
+    entry: dict, extraction_values: list[str] | None = None, extraction_default: str | None = None
+) -> None:
     """In place: give ``agent.acp_backend`` the values this build can actually serve.
 
     The field carries no static ``enum`` on purpose (see ``AgentConfig``): an
@@ -484,12 +489,21 @@ def _supply_live_enum(entry: dict) -> None:
 
     Resolved from the same owner as the PATCH allowlist and the config load path,
     so the three cannot disagree, and in the config-file vocabulary the PATCH
-    stores (Kiro CLI is ``"kiro"``). One binding today, so it is spelled once rather
-    than made a registry; turn it into a path -> callable map when a second
-    dynamic enum appears.
+    stores (Kiro CLI is ``"kiro"``).
+
+    ``knowledge.extraction_backend`` gets *extraction_values*, which the caller
+    reads off the loop: ``""`` (Default) and the harnesses the extraction pool can
+    run a pick on now (``extraction_backend.choices``). Two bindings, so two
+    branches rather than a registry. It also gets *extraction_default* as
+    ``defaultChoice``, the harness Default runs now (``default_choice``), when one is named.
     """
-    if entry.get("path") == _CONFIG_SCHEMA_ACP_BACKEND:
+    path = entry.get("path")
+    if path == _CONFIG_SCHEMA_ACP_BACKEND:
         entry["enumValues"] = selectable_stored_backend_values()
+    elif path == _CONFIG_SCHEMA_EXTRACTION_BACKEND and extraction_values is not None:
+        entry["enumValues"] = extraction_values
+        if extraction_default is not None:
+            entry["defaultChoice"] = extraction_default
 
 
 async def api_config_schema(request: web.Request) -> web.Response:
@@ -497,6 +511,7 @@ async def api_config_schema(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
     from kiro_crew.dashboard.handlers.config_all_settings import attach_descriptor
     from kiro_crew.edition_locks import LOCKED_BY_POLICY, config_path_locked
+    from kiro_crew.knowledge.extraction_backend import choices, default_choice
 
     denied = await require_owner_for_dashboard_caller(request, "config.schema")
     if denied is not None:
@@ -515,12 +530,16 @@ async def api_config_schema(request: web.Request) -> web.Response:
         entries = [e for e in entries if not e.deprecated]
 
     # Serialize; a sensitive or dataclass default (not JSON-serializable) is sent as None.
+    sessions = getattr(request.app.get("state"), "sessions", None)
+    # Off the loop: a harness's sandbox verdict can probe for a sandbox backend.
+    extraction_values = ["", *await asyncio.to_thread(choices, sessions)]
+    extraction_default = await asyncio.to_thread(default_choice, sessions)
     result = []
     for entry in entries:
         d = config_entry_to_dict(entry)
         if entry.sensitive or dataclasses.is_dataclass(d.get("defaultValue")):
             d["defaultValue"] = None
-        _supply_live_enum(d)
+        _supply_live_enum(d, extraction_values, extraction_default)
         # An LTS build ignores this local value (RFC D3, kiro_crew.edition_locks).
         if config_path_locked(entry.path):
             d["lockedByPolicy"] = LOCKED_BY_POLICY
@@ -1628,18 +1647,39 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
 
     hidden = await unchatted_legacy_bindings(cfg, state)
 
-    # Which rows are bound to their own mate file: one file stat per row, so it
-    # runs off the loop, against the config already in hand.
+    # Per row, which rows are bound to their own mate file and the model the
+    # agent sets itself (its crew pin, ``templates.<name>.model`` or its template
+    # file's ``model``: ``resolve_agent_tier_model``). Both read files, so one
+    # pass runs off the loop, against the config already in hand.
+    from kiro_crew.config.loader import resolve_agent_tier_model
+    from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable, pinned_entitlement_backend
     from kiro_crew.mate_capabilities import owns_mate_file
 
-    def _mate_file_owners() -> set[str]:
-        return {
-            name
-            for name, agent_cfg in cfg.agents.items()
-            if name not in hidden and owns_mate_file(name, agent_cfg.kiro_agent)
-        }
+    def _own_model(name: str) -> str:
+        # Judged where the Bot's chats start: its harness pin or worker-spec KAS, else
+        # its member route if it has a member id, else (or unstartable) Settings.
+        try:
+            backend: str | None = (
+                _pin_entitlement_backend(cfg, name)
+                if cfg.agents[name].member_id
+                else pinned_entitlement_backend(cfg, name, None)
+            )
+        except CrewmateHarnessUnavailable:
+            backend = None
+        return resolve_agent_tier_model(cfg, name, backend=backend)
 
-    mate_owners = await asyncio.to_thread(_mate_file_owners)
+    def _file_derived() -> tuple[set[str], dict[str, str]]:
+        owners: set[str] = set()
+        own_models: dict[str, str] = {}
+        for name, agent_cfg in cfg.agents.items():
+            if name in hidden:
+                continue
+            if owns_mate_file(name, agent_cfg.kiro_agent):
+                owners.add(name)
+            own_models[name] = _own_model(name)
+        return owners, own_models
+
+    mate_owners, own_models = await asyncio.to_thread(_file_derived)
     agents = []
     for name, agent_cfg in cfg.agents.items():
         if name in hidden:
@@ -1647,6 +1687,9 @@ async def api_kirocrew_agents(request: web.Request) -> web.Response:
         row = _agent_roster_row(name, "global", agent_cfg, redact=redact)
         # Keyed on the config name: the row's own ``name`` may be masked.
         row["owns_mate_file"] = name in mate_owners
+        # Template files are agent- and package-writable, so this is record
+        # content like ``model`` and is masked the same way.
+        row["own_model"] = _roster_mask(own_models.get(name, ""))
         agents.append(row)
 
     # Project rows come from a directory scan, so it runs on the discovery
@@ -1722,27 +1765,12 @@ def _pin_entitlement_backend(
 ) -> str:
     """The harness whose live catalog may judge a crew's model pin.
 
-    A Crew bot's own harness pin decides first and may raise (see
-    ``crewmate_harness.pinned_entitlement_backend``). With no pin, the answer is
-    always the Bot's own route: the resolved ``agent.member_acp_backend``, which
-    is what the Bot's DM slot (``member-<slug>``) runs on and what the editor's
-    Inherited option shows. It is never ``agent.acp_backend`` (a Kiro CLI install
-    runs its Bots on KAS). Returning that route (not ``None``) keeps the evidence
-    on the Bot's own namespace: a provider from an unrelated harness can neither
-    admit nor reject the pin, and when no provider for that route is live the
-    catalog is unknown (fail-open) rather than judged by another harness's ids.
+    One rule, owned by ``crewmate_harness.crew_model_pin_backend``: the Bot's own
+    harness pin (which may raise), else the Bot route ``agent.member_acp_backend``.
     """
-    from kiro_crew.crewmate_harness import pinned_entitlement_backend as pin_backend
+    from kiro_crew.crewmate_harness import crew_model_pin_backend
 
-    if (pinned := pin_backend(cfg, crew, acp_backend, for_workers=for_workers)) is not None:
-        return pinned
-    # The Bot's own route, the harness the editor's Inherited shows
-    # (``crewmate_harness.crewmate_inherited_source``): never the install's
-    # ``agent.acp_backend``, which a Bot does not run on (a Kiro CLI install runs
-    # its Bots on KAS).
-    from kiro_crew.acp_backends import resolve_selected_backend
-
-    return resolve_selected_backend(getattr(cfg.agent, "member_acp_backend", ""))
+    return crew_model_pin_backend(cfg, crew, acp_backend, for_workers=for_workers)
 
 
 async def _revalidate_crew_pin(
@@ -1808,8 +1836,8 @@ def _model_pin_rejected(
     A known wrong-flavour registry spelling is reported before entitlement: a
     live advertised set would otherwise replace the actionable ACP-id mapping
     with a generic "not available" error. All other values delegate to the
-    per-role validator so the crew form, the role pins and the session-init
-    withhold apply one predicate. ``""``/``"auto"`` mean inherit and always
+    per-role validator, with the session start's spelling fold, so the crew form
+    and the session-init withhold agree. ``""``/``"auto"`` mean inherit and always
     pass; an unknown advertised set means entitlement is unknowable, and the
     validator accepts, except a pin on an ``acp``-namespace backend that
     ``lacks_acp_id`` flags.
@@ -1851,7 +1879,7 @@ def _model_pin_rejected(
     # so importing it at module scope would close the cycle.
     from kiro_crew.dashboard.handlers.core import _validate_role_model
 
-    return _validate_role_model(model, request, provider=provider, backend=backend)
+    return _validate_role_model(model, request, provider=provider, backend=backend, wire_folds=True)
 
 
 # ── Per-crew uploaded avatars ────────────────────────────────────────

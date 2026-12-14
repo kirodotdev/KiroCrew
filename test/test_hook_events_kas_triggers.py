@@ -24,6 +24,7 @@ import re
 from pathlib import Path
 
 import pytest
+from hook_root_helpers import admitted_tmp_path_fixture, hook_plant_root_fixture  # noqa: F401
 
 from kiro_crew.hooks import (
     HOOK_EVENT_AGENT_SPAWN,
@@ -643,7 +644,7 @@ class TestTheKiroCliSpecBoundary:
         monkeypatch.setattr(
             agent_mod,
             "_sel_hook_rejected",
-            lambda event, command, reason: sel_calls.append((event, command, reason)),
+            lambda event, command, reason, **_: sel_calls.append((event, command, reason)),
         )
 
         config: dict = {"hooks": {}}
@@ -690,7 +691,7 @@ class TestTheKiroCliSpecBoundary:
         monkeypatch.setattr(
             agent_mod,
             "_sel_hook_rejected",
-            lambda event, command, reason: sel_calls.append((event, command, reason)),
+            lambda event, command, reason, **_: sel_calls.append((event, command, reason)),
         )
         monkeypatch.setattr(agent_mod, "_DEFAULT_KIRO_HOOKS_DIR", hooks_dir)
 

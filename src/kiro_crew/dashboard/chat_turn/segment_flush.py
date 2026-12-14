@@ -21,6 +21,7 @@ from kiro_crew.dashboard.chat_utils import (
     _ACTIVITY_NO_REPLY_CONTINUE_MSG,
     _COMPACTION_CONTINUE_MSG,
     _EMPTY_AUTO_CONTINUE_MSG,
+    _QUIET_END_REFUSED_CONTINUE_MSG,
     EMPTY_RUNG_CONTINUE,
     EMPTY_RUNG_GIVE_UP,
     EMPTY_RUNG_REPLAY,
@@ -309,6 +310,19 @@ def _cleared_segment_text(slot: _ChatSlot) -> str:
     """
     _reset_segment_copy(slot)
     return ""
+
+
+def _reset_segment_text(turn: _ChatTurn) -> None:
+    """Empty the turn's streamed text mid-segment and end its deferred cut.
+
+    ``turn._deferred_cut_text`` records the segment a tool call or approval
+    prompt deferred its cut over, and a compaction terminal keeps the pending
+    text only when it starts with that record. The record describes the text
+    this empties, so it ends with it: a record that outlived its text would
+    make the next terminal drop the answer streamed after it.
+    """
+    turn.assistant_text = _cleared_segment_text(turn.slot)
+    turn._deferred_cut_text = ""
 
 
 def _hold_segment_tail(slot: _ChatSlot, text: str, tail: str) -> str | None:
@@ -737,12 +751,16 @@ def _append_command_reply(slot: _ChatSlot, text: str) -> None:
     the row's ``meta`` on the same ``slot.append`` call, so the live frame
     carries them too (see :func:`_segment_row_meta`). The segment's raw copy,
     message id and decision strip are left alone: they belong to the model's
-    turn, not to a command answered without one.
+    turn, not to a command answered without one. ``meta.localCommand`` marks the
+    row as a command's reply, so the cancelled-turn restore does not read the
+    command as the turn a Stop cut off.
     """
     pending: dict[str, str] = {}
     redacted, redactions = _redact_segment_text(slot, text, _reveal_pending=pending)
     _commit_reveals(slot, redactions, pending)
-    meta = {"redactions": redactions} if redactions else None
+    meta: dict = {"localCommand": True}
+    if redactions:
+        meta["redactions"] = redactions
     row = slot.append("assistant", redacted, "msg msg-a", meta=meta)
     # A Regenerate whose message is a command replaces its previous reply with
     # this row at the turn's end, as it does with a model reply.
@@ -793,7 +811,10 @@ def _flush_segment(
     # stop_events from prior turns stay in place.
     def _is_stop_event(m: dict) -> bool:
         cls_val = m.get("cls", "")
-        if not cls_val or not isinstance(cls_val, str):
+        # Every chunk and tool row of the segment reaches this check, and its
+        # cls cannot parse to a stop event without the literal discriminator
+        # (the prefilter ``is_stop_event_row`` uses), so skip the parse.
+        if not isinstance(cls_val, str) or "stop_event" not in cls_val:
             return False
         try:
             parsed = json.loads(cls_val)
@@ -1502,7 +1523,11 @@ async def _turn_settle_answer(turn: _ChatTurn) -> None:
                         ),
                     },
                 )
-                _empty_continue_msg = _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                _empty_continue_msg = (
+                    _QUIET_END_REFUSED_CONTINUE_MSG
+                    if turn._terminal_directive_refused
+                    else _ACTIVITY_NO_REPLY_CONTINUE_MSG
+                )
             else:
                 slot.append(
                     "notice",

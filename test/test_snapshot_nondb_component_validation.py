@@ -15,6 +15,7 @@ import pytest
 from test_snapshot import unpinnable_argv
 
 from kiro_crew import snapshot as snap
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 
 def _real_db(path: Path) -> bytes:
@@ -37,7 +38,8 @@ def home(tmp_path, monkeypatch):
 def _bundle(tmp_path, crons: bytes, name: str = "b") -> Path:
     payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
     payload.mkdir(parents=True, exist_ok=True)
-    (payload / "crons.json").write_bytes(crons)
+    (payload / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (payload / _CRONS_FILE).write_bytes(crons)
     (payload / "MANIFEST.json").write_text(
         '{"version": 3, "components": {"crons": "unresolved"}}', encoding="utf-8"
     )
@@ -57,18 +59,20 @@ class TestComponentJsonIsValidatedBeforeInstall:
         out = capsys.readouterr().out
         assert rc == 1, out
         assert "crons.json" in out and "could not be read as JSON" in out, out
-        assert not (home / "crons.json").exists()
+        assert not (home / _CRONS_FILE).exists()
 
-    def test_a_byte_order_mark_is_refused_where_the_reader_keeps_it(self, home, tmp_path, capsys):
-        """The cron store's file reader parses the decoded text as is: a marked file is no jobs."""
+    def test_a_byte_order_mark_restores_because_the_scheduler_loads_it(
+        self, home, tmp_path, capsys
+    ):
+        """The scheduler parses the store's bytes (``decode_store``), mark and all."""
         bundle = _bundle(tmp_path, b'\xef\xbb\xbf{"jobs": []}', name="bom")
         rc = snap.restore_main(
             [str(bundle), "--mode", "replace", "--force", "--components", "crons"]
+            + unpinnable_argv()
         )
         out = capsys.readouterr().out
-        assert rc == 1, out
-        assert "could not be read as JSON" in out, out
-        assert not (home / "crons.json").exists()
+        assert rc == 0, out
+        assert (home / _CRONS_FILE).is_file()
 
     def test_a_json_array_is_refused_because_the_reader_expects_an_object(
         self, home, tmp_path, capsys
@@ -81,7 +85,7 @@ class TestComponentJsonIsValidatedBeforeInstall:
         out = capsys.readouterr().out
         assert rc == 1, out
         assert "not an" in out and "object" in out, out
-        assert not (home / "crons.json").exists()
+        assert not (home / _CRONS_FILE).exists()
 
     def test_a_sound_crons_file_still_restores(self, home, tmp_path, capsys):
         bundle = _bundle(tmp_path, b'{"jobs": []}', name="ok")
@@ -90,7 +94,7 @@ class TestComponentJsonIsValidatedBeforeInstall:
             + unpinnable_argv()
         )
         assert rc == 0, capsys.readouterr().out
-        assert (home / "crons.json").is_file()
+        assert (home / _CRONS_FILE).is_file()
 
     def test_merge_skips_a_crons_file_of_the_wrong_shape_rather_than_installing_it(
         self, home, tmp_path
@@ -105,31 +109,35 @@ class TestComponentJsonIsValidatedBeforeInstall:
         # stands aside and one unreadable component does not fail every other one.
         payload = tmp_path / "kirocrew-snapshot-20260101T000000Z"
         payload.mkdir(parents=True)
-        (payload / "crons.json").write_text('{"jobs": ["x"]}', encoding="utf-8")
-        (home / "crons.json").write_text('{"jobs": []}', encoding="utf-8")
+        (payload / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (payload / _CRONS_FILE).write_text('{"jobs": ["x"]}', encoding="utf-8")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text('{"jobs": []}', encoding="utf-8")
         snap._refuse_corrupt_source_databases(payload, ["crons"], mc_for_merge=home)
 
         # An ABSENT destination: merge copies verbatim, nothing downstream checks the shape,
         # so standing aside would install it. The pre-flight has to refuse here.
-        (home / "crons.json").unlink()
+        (home / _CRONS_FILE).unlink()
         with pytest.raises(snap.SourceComponentUnsound):
             snap._refuse_corrupt_source_databases(payload, ["crons"], mc_for_merge=home)
-        (home / "crons.json").write_text('{"jobs": []}', encoding="utf-8")
+        (home / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (home / _CRONS_FILE).write_text('{"jobs": []}', encoding="utf-8")
 
         # ...and it is the reader's shape guard that rejects it before any field access.
         import json as _json
 
         assert (
-            snap._usable_cron_shape(_json.loads('{"jobs": ["x"]}'), payload / "crons.json") is False
+            snap._usable_cron_shape(_json.loads('{"jobs": ["x"]}'), payload / _CRONS_FILE) is False
         )
         assert (
-            snap._usable_cron_shape(_json.loads('{"jobs": {"a": 1}}'), payload / "crons.json")
+            snap._usable_cron_shape(_json.loads('{"jobs": {"a": 1}}'), payload / _CRONS_FILE)
             is False
         )
 
         # Unparseable JSON is still the pre-flight's to refuse (an object reader can't
         # even reach), so it stands aside for the merger there too.
-        (payload / "crons.json").write_bytes(b"{ broken")
+        (payload / _CRONS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        (payload / _CRONS_FILE).write_bytes(b"{ broken")
         snap._refuse_corrupt_source_databases(payload, ["crons"], mc_for_merge=home)
 
     def test_merge_validates_the_index_when_a_missing_memory_db_drags_it_along(
@@ -162,7 +170,7 @@ class TestComponentJsonIsValidatedBeforeInstall:
         assert (
             snap.COMPONENT_JSON_OBJECTS <= declared
         ), "every entry must be a real component file, or it is never checked"
-        assert "crons.json" in snap.COMPONENT_JSON_OBJECTS
+        assert _CRONS_FILE in snap.COMPONENT_JSON_OBJECTS
 
 
 class TestAnUnredactedBackupSaysWhatItCarries:

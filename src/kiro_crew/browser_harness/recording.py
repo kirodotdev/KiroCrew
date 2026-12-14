@@ -12,7 +12,7 @@ Hard rules, each pinned by a test:
   JPEG itself before it touches disk. Unknown or failed mask, an undecodable
   JPEG, no imaging library: the frame is dropped. Fail closed.
 * **Never a typed secret.** Event args go through an allowlist; a ``type`` whose
-  args mark it ``secret`` (or that hit a password field) keeps its length only,
+  args or result mark it ``secret`` (or that hit a password field) keeps its length only,
   and the person's keystrokes during a takeover are never kept as text at all.
 * **Only on change, at most 5 fps.** A frame identical to the last kept one is
   skipped, and frames closer than :data:`MIN_FRAME_INTERVAL_MS` collapse onto the
@@ -163,6 +163,38 @@ def clean_url(url: object) -> str:
     except ValueError:
         return ""
     return kept[:MAX_URL_CHARS]
+
+
+def shown_title(title: str, url: object) -> str:
+    """*title* as the live card may show it.
+
+    Chrome titles a page that has no title of its own with its address, query
+    included, so a form sent with GET puts its fields (a password among them) in
+    the title. Such a title starts with the page's host, or ``https://`` and the
+    host, and a ``/``: it is shown as the address :func:`clean_url` keeps, with
+    ``http://`` left out as Chrome leaves it out. Any other title is the page's
+    own and is kept.
+    """
+    kept = clean_url(url)
+    scheme, sep, rest = kept.partition("://")
+    host = rest.split(_URL_SEP, 1)[0]
+    if not sep or not host:
+        return title
+    # Chrome titles an internationalized host in Unicode, not its "xn--" form.
+    labels = []
+    for label in host.split("."):
+        name, colon, port = label.partition(":")
+        if name.startswith("xn--"):
+            try:
+                name = name[4:].encode("ascii").decode("punycode")
+            except UnicodeError:
+                pass
+        labels.append(name + colon + port)
+    hosts = {host, ".".join(labels)}
+    lowered = title.lower()
+    if not any(lowered.startswith((f"{h}/", f"{scheme}://{h}/")) for h in hosts):
+        return title
+    return rest if scheme == "http" else kept
 
 
 def sanitize_args(op: str, args: Mapping[str, Any] | None, *, secret: bool = False) -> dict:
@@ -1334,8 +1366,9 @@ def agent_event(
     result = result if isinstance(result, Mapping) else {}
     ok = bool(result.get("ok"))
     # Text that did not land is kept as a length: a refusal or an interruption may
-    # have stopped it short of the password check that would have refused it.
-    secret = result.get("code") == "password_field" or not ok
+    # have stopped it short of the password check that would have refused it. Text
+    # that landed in a field the walker names secret (an OTP, a token) is too.
+    secret = result.get("code") == "password_field" or not ok or result.get("secret") is True
     kind = OP_KINDS.get(op, "other")
     scale = scale if scale > 0 else 1.0
     point: dict[str, int] | None = None

@@ -61,6 +61,15 @@ describe('invalidateRefreshQueries', () => {
     expect(refetched(fetches)).toEqual(['agent-templates', 'cron-history-all', 'cron-jobs', 'crons/crew-wake/ada'])
   })
 
+  it('refetches only the library and its folder list for a folder frame', async () => {
+    const fetches = await observeAll()
+    const stale = vi.fn()
+    invalidateRefreshQueries(qc, ['artifact_folders'], stale)
+    await settle()
+    expect(refetched(fetches)).toEqual(['artifact-folders', 'artifacts/all-tags'])
+    expect(stale).not.toHaveBeenCalled()
+  })
+
   it('still refetches a listed cache whose last read failed', async () => {
     const fetches = await observeAll(['artifacts/all-tags', 'kirocrewConfig'])
     invalidateRefreshQueries(qc, ['cron_history'])

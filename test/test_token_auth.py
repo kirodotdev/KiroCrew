@@ -815,7 +815,7 @@ async def test_apps_ui_bypass_blocks_unsafe_methods(method: str) -> None:
 @pytest.mark.parametrize(
     "path",
     [
-        "/apps/code-review-sage",
+        "/apps/issue-radar",
         "/apps/mochi",
         "/apps/system-monitor",
         "/apps/some-app-with-dashes",
@@ -828,7 +828,7 @@ async def test_bare_app_path_is_spa_shell_request(path: str, method: str) -> Non
     refresh (which issues a direct GET to the gateway) returns index.html
     rather than 404.
 
-    Without the shell fallback, GET /apps/code-review-sage on refresh returns 404 because
+    Without the shell fallback, GET /apps/issue-radar on refresh returns 404 because
     SPA_FALLBACK_EXCLUDED_PREFIXES included '/apps/' wholesale, causing the
     spa_fallback middleware to re-raise HTTPNotFound instead of serving shell.
     """
@@ -864,7 +864,7 @@ def test_apps_sub_paths_are_not_spa_shell(path: str) -> None:
     "path",
     [
         "/apps/detail/task-runner",
-        "/apps/detail/code-review-sage",
+        "/apps/detail/issue-radar",
         "/apps/migrate/legacy-app",
         # An app whose name collides with a sub-namespace verb. The app name and
         # the router's detail/migrate verbs share a segment position, so these
@@ -1322,7 +1322,7 @@ async def test_mixed_internal_app_token_keeps_layer_row(monkeypatch, remote):
     route is a distinct security decision, so its per-layer
     ``source=token_auth`` row survives.
     """
-    monkeypatch.setattr(token_auth_mod, "app_token_path_allowed", lambda app_name, path: True)
+    monkeypatch.setattr(token_auth_mod, "app_token_path_allowed", lambda *_a: True)
     calls = _capture_sel(monkeypatch)
     token = generate_token("someapp", ttl_seconds=300, app="someapp")
     bind_token_ip(token, remote)
@@ -1737,3 +1737,12 @@ def test_app_tokens_are_not_links() -> None:
     token = generate_token("myapp", app="myapp")
     assert "kind" not in _claims_of(token)
     assert validate_token_with_app(token, use_session_exp=True)[:1] == (True,)
+
+
+@pytest.mark.asyncio
+async def test_app_token_route_bypass_rejects_trailing_newline() -> None:
+    mw = token_auth_middleware()
+    allowed = await mw(_make_request(method="POST", path="/api/apps/myapp/token"), _ok_handler)
+    assert allowed.status == 200
+    refused = await mw(_make_request(method="POST", path="/api/apps/myapp/token\n"), _ok_handler)
+    assert refused.status == 403

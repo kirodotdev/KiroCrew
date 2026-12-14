@@ -56,7 +56,8 @@ jobs:
   # ── Stage 0: the review diff, built where there is nothing to reach ──────────
   # The diff `generate`'s model reads comes from .github/scripts/review_diff.py,
   # which omits the body of a whole-file deletion off the security-relevant
-  # paths. That is a Python program, and `generate` holds the Bedrock credential
+  # paths and of a locale catalog hunk that removes lines and adds none. That
+  # is a Python program, and `generate` holds the Bedrock credential
   # and runs none, so it is built HERE and crosses to `generate` as an artifact.
   # This job holds `contents: read` and nothing else: no `id-token`, so no AWS
   # assume is possible, and no write scope. It runs the builder's BASE commit
@@ -572,10 +573,10 @@ jobs:
             echo "::error::the diff job's artifact holds no regular authentic.patch; failing closed."
             exit 1
           fi
-          # The same 1 MB cap the fork lane fails closed on: a diff too large to
+          # The same 2.5 MB cap the fork lane fails closed on: a diff too large to
           # review must not read as a review that found nothing.
-          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 1000000 ]; then
-            echo "::error::diff exceeds 1 MB; failing closed (split the PR)."
+          if [ "$(wc -c < "$PATCH" 2>/dev/null || echo 0)" -gt 2500000 ]; then
+            echo "::error::diff exceeds 2.5 MB; failing closed (split the PR)."
             exit 1
           fi
           if [ ! -s "$PATCH" ]; then

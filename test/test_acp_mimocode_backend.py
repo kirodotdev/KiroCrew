@@ -21,7 +21,7 @@ from kiro_crew import acp_tool_gate, security
 from kiro_crew import sel as sel_module
 from kiro_crew.acp import _dispatch
 from kiro_crew.acp import client as client_mod
-from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable
+from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable, MimocodeAcpClient
 from kiro_crew.acp.harness import mimocode as mimocode_mod
 from kiro_crew.acp.harness import process_adapter_for
 from kiro_crew.acp.harness.base import HarnessReadBack, ProcessAdapter
@@ -48,11 +48,9 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.tool_gate import permission_setting_for
-from kiro_crew.apps.builtins.aws_control.crew.packaging.pipeline import (
-    sensitive as aws_control_sensitive,
-)
 from kiro_crew.config import sections as sections_mod
 from kiro_crew.config.sections import agent_env_refusal, coerce_agent_env
+from kiro_crew.crew_packaging.pipeline import sensitive as crew_packaging_sensitive
 from kiro_crew.hook_runtime.tool_identity import ToolCall
 from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig
 from kiro_crew.knowledge.llm_pool import _get_acp_backend
@@ -316,8 +314,47 @@ def test_the_spawn_env_strips_the_unseen_overrides_and_pins_the_import_switch() 
         "MIMOCODE_EXPERIMENTAL_CRON": "false",
         "MIMOCODE_DISABLE_CRON": "1",
         "MIMOCODE_CODEX_MODE": "false",
+        "MIMOCODE_DISABLE_PROJECT_CONFIG": "1",
         "MIMOCODE_CONFIG_CONTENT": '{"permission":"ask"}',
     }
+
+
+def test_a_consented_folder_keeps_the_operators_project_config_opt_out() -> None:
+    """When the owner turned the folder on (disable_project_config=False), Crew leaves the
+    operator's own MIMOCODE_DISABLE_PROJECT_CONFIG exactly as it arrived -- it never
+    deletes an operator's gateway-wide opt-out, nor forces the flag on. Mirrors the
+    opencode adapter, which only ever SETS the flag when disabling."""
+    # The operator set the opt-out gateway-wide: it survives a consented folder.
+    env = {"MIMOCODE_DISABLE_PROJECT_CONFIG": "1"}
+    mimocode_mod._apply_mimocode_env(env, disable_project_config=False)
+    assert env["MIMOCODE_DISABLE_PROJECT_CONFIG"] == "1"
+    # The operator did NOT set it: a consented folder does not force it on.
+    env_unset: dict[str, str] = {}
+    mimocode_mod._apply_mimocode_env(env_unset, disable_project_config=False)
+    assert "MIMOCODE_DISABLE_PROJECT_CONFIG" not in env_unset
+    # The default (Crew holds the folder) forces it on regardless of the incoming value.
+    env_hold: dict[str, str] = {}
+    mimocode_mod._apply_mimocode_env(env_hold, disable_project_config=True)
+    assert env_hold["MIMOCODE_DISABLE_PROJECT_CONFIG"] == "1"
+
+
+def test_a_held_mimo_folder_reseeds_the_repo_agents_md(tmp_path) -> None:
+    """A held MiMo folder is flag-only, which stops MiMo discovering the repo's own
+    AGENTS.md; re-supply it as an absolute `instructions` entry (the same way opencode
+    does) so the held session keeps the repo's guidance it had on main."""
+    (tmp_path / "AGENTS.md").write_text("# project guide\n", encoding="utf-8")
+    seed = mimocode_mod._seed_with_held_instructions('{"permission":"ask"}', str(tmp_path))
+    doc = json.loads(seed)
+    assert str(tmp_path / "AGENTS.md") in doc.get("instructions", [])
+    assert doc["permission"] == "ask"  # the operator's own seed is kept
+    # A folder with no AGENTS.md / CLAUDE.md is left unchanged. Its own .git stops the
+    # ancestor walk, so it does not pick up the AGENTS.md written above under tmp_path.
+    empty = tmp_path / "empty"
+    (empty / ".git").mkdir(parents=True)
+    assert (
+        mimocode_mod._seed_with_held_instructions('{"permission":"ask"}', str(empty))
+        == '{"permission":"ask"}'
+    )
 
 
 def test_the_codex_toolset_is_pinned_off_over_an_ambient_value() -> None:
@@ -555,7 +592,7 @@ def test_the_version_gate_holds_the_0_1_line(monkeypatch, tmp_path, stdout, refu
 
 
 def _tripwire_client() -> AcpClient:
-    client = AcpClient.__new__(AcpClient)
+    client = MimocodeAcpClient.__new__(MimocodeAcpClient)
     client._acp_backend = ACP_BACKEND_MIMOCODE
     client._unasked_shell_tripwire = True
     client._pi_gate_asked_ids = set()
@@ -1386,13 +1423,13 @@ def test_the_token_leaf_is_fenced_at_home_and_under_its_override(monkeypatch, tm
 
 
 def test_every_harness_owned_credential_leaf_is_fenced_standalone() -> None:
-    """Without ``kiro_crew.security`` the aws-control local list is the floor; a
+    """Without ``kiro_crew.security`` the crew bundle builder's local list is the floor; a
     ``host_auth`` credential absent there is bundled standalone."""
     missing = [
         leaf
         for decl in host_auth.AGENT_AUTH_DECLARATIONS
         for leaf in decl.adapter_own_leaves
-        if not aws_control_sensitive._looks_sensitive_standalone(f"/srv/crew/{leaf}")
+        if not crew_packaging_sensitive._looks_sensitive_standalone(f"/srv/crew/{leaf}")
     ]
     assert not missing, f"harness credential leaves the standalone fence lets through: {missing}"
 

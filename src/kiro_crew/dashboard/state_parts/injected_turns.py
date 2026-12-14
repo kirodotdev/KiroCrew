@@ -13,13 +13,15 @@ import json
 import re
 from collections.abc import Mapping
 
+from kiro_crew.agent_sdk.tool_input import shell_text
 from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     SUBAGENT_BATCH_COMPLETION_PREFIX,
     SUBAGENT_COMPLETION_PREFIX,
 )
 from kiro_crew.deny_guidance import remediation_for, rule_id_for
-from kiro_crew.deny_notice import POLICY_REROUTE_TEXT, cause_guidance
+from kiro_crew.deny_notice import DENY_CAUSE_HOOK_BLOCK, POLICY_REROUTE_TEXT, cause_guidance
+from kiro_crew.pinned_memory import PINNED_MEMORY_PREFIX as _PINNED_MEMORY_PREFIX
 from kiro_crew.timed_out_call import TOOL_STALL_RECOVERY_PREFIX as _TOOL_STALL_RECOVERY_PREFIX
 from kiro_crew.timed_out_call import timed_out_call_body
 
@@ -27,9 +29,8 @@ from kiro_crew.timed_out_call import timed_out_call_body
 # owns the complete envelope; every delivery surface passes it through unchanged.
 MONITOR_WAKE_PREFIX = "[Monitor wake]"
 
-# A wake for a subscription: an MCP resource subscription today
-# (rfc-mcp-resource-subscriptions.md §4.9.2), the webhook subscriptions'
-# ``session`` consumer once rfc-webhook-subscriptions PR 1 lands and reuses it.
+# A wake for a subscription: an MCP resource subscription
+# (rfc-mcp-resource-subscriptions.md §4.9.2).
 WEBHOOK_WAKE_PREFIX = "[Webhook wake]"
 WEBHOOK_WAKE_END = "[End of webhook wake]"
 
@@ -104,10 +105,9 @@ STALE_RECOVERY_PREFIX = "[Stalled turn — automatic recovery]"
 
 
 # Synthetic continuation injected after the per-session watchdog judged an
-# in-flight tool dead/stuck and cancelled the session. Unlike the legacy path
-# (which re-queued the ORIGINAL user message verbatim — restarting the whole
-# task from scratch), this hands the model the stall context so it can check
-# partial results and continue. Rendered as an "inject" message (not a user
+# in-flight tool dead/stuck and cancelled the session. It hands the model the
+# stall context so it can check partial results and continue rather than
+# restart the task. Rendered as an "inject" message (not a user
 # bubble) and never mirrored to a linked Slack thread as user input.
 TOOL_STALL_RECOVERY_PREFIX = _TOOL_STALL_RECOVERY_PREFIX
 
@@ -227,6 +227,13 @@ REFUSAL_INBAND_RECOVERY_PREFIX = "[Tool blocked — reason sent to the agent]"
 # the process. Prompt text only, never a transcript row: the person gets the
 # ``_SESSION_RECYCLED_NOTICE`` row instead.
 SESSION_RESTARTED_NOTICE_PREFIX = "[Session process restarted by Kiro Crew]"
+
+# Opens the pinned memory block: what this session must not forget, sent whole
+# after every compaction and steered into a turn the backend compacted mid-turn.
+# Prompt text and steer text only, never a transcript row. Defined by its owner,
+# :mod:`kiro_crew.pinned_memory`, which context assembly reads without
+# importing the dashboard.
+PINNED_MEMORY_PREFIX = _PINNED_MEMORY_PREFIX
 
 
 def session_restarted_notice(reason: str) -> str:
@@ -421,11 +428,17 @@ def build_refusal_recovery_prompt(
         for refusal in refusals
         if causes.get(refusal, DENY_CAUSE_POLICY) == DENY_CAUSE_POLICY
     ]
-    blocked = (
-        "blocked by a Kiro Crew safety policy"
-        if policy
-        else "refused by the Kiro Crew gateway, not judged by a safety policy"
-    )
+    # A PreToolUse hook's block: a verdict like a policy's, but the hook is named
+    # as the cause, and no remediation is guessed from its author's words.
+    hooks = [refusal for refusal in refusals if causes.get(refusal) == DENY_CAUSE_HOOK_BLOCK]
+    if policy and hooks:
+        blocked = "blocked by a Kiro Crew safety policy or a PreToolUse hook set up for this chat"
+    elif policy:
+        blocked = "blocked by a Kiro Crew safety policy"
+    elif hooks:
+        blocked = "blocked by a PreToolUse hook set up for this chat"
+    else:
+        blocked = "refused by the Kiro Crew gateway, not judged by a safety policy"
     lines = [
         (
             f"One or more tool calls in your previous turn were {blocked}. This was "
@@ -456,19 +469,21 @@ def build_refusal_recovery_prompt(
         # A catalog rule is named by its id before the pattern; the reason's
         # ``Blocked by security policy:`` marker stays at the line's end, where
         # RecoveryCard reads the pattern chip from.
-        rule_id = rule_id_for(reason)
+        # A hook's stderr is its author's words: it names no catalog rule.
+        hook = causes.get((title, reason)) == DENY_CAUSE_HOOK_BLOCK
+        rule_id = None if hook else rule_id_for(reason)
         if rule_id:
             lines.append(f"  - {title}: blocked by rule {rule_id}. {reason}")
         else:
             lines.append(f"  - {title}: {reason}" if reason else f"  - {title}")
-    gateway_refused = len(policy) < len(refusals)
+    gateway_refused = len(policy) + len(hooks) < len(refusals)
     lines += [
         "",
         (
             "Do NOT repeat, restate or re-derive what you already sent — the user "
             "has read it. If the task is NOT finished, continue from there: "
             + _next_step(
-                policy=bool(policy),
+                policy=bool(policy or hooks),
                 gateway=gateway_refused,
                 reroute=_ANSWERED_POLICY_REROUTE,
             )
@@ -479,7 +494,9 @@ def build_refusal_recovery_prompt(
             "the block, and stop."
             if answered
             else "Decide how to proceed: "
-            + _next_step(policy=bool(policy), gateway=gateway_refused, reroute=POLICY_REROUTE_TEXT)
+            + _next_step(
+                policy=bool(policy or hooks), gateway=gateway_refused, reroute=POLICY_REROUTE_TEXT
+            )
             + " Otherwise continue the task where you left off."
         ),
     ]
@@ -487,7 +504,7 @@ def build_refusal_recovery_prompt(
     cause_notes: list[str] = []
     for refusal in refusals:
         cause = causes.get(refusal, DENY_CAUSE_POLICY)
-        note = "" if cause == DENY_CAUSE_POLICY else cause_guidance(cause)
+        note = "" if cause in (DENY_CAUSE_POLICY, DENY_CAUSE_HOOK_BLOCK) else cause_guidance(cause)
         if note and note not in cause_notes:
             cause_notes.append(note)
     if cause_notes:
@@ -593,9 +610,17 @@ def extract_log_redirect_target(command: str) -> str:
     should inspect that file's tail instead of blindly re-running the command.
     ``/dev/null`` and fd-dups (``2>&1``) are ignored, and so is a ``>`` that is
     part of another token (``->``, ``=>``): the text scanned is whatever input the
-    stalled tool received, which for a file write is the file's content.
+    stalled tool received, which for a file write holds the file's content.
+
+    That input is the cached tool input, for a shell call its JSON arguments
+    (``{"command": "make > build.log", ...}``), so the shell text of a JSON input
+    is read out of its ``command`` field first, as the other liveness readers read
+    it: scanned as JSON, a target that ends the command carries the closing quote
+    and comma. Raw shell text is scanned as it is, JSON-looking words inside it
+    included. shortcut: a command over the retained bound whose cut splits a JSON
+    escape is scanned undecoded; decode the head and tail apart if that shows up.
     """
-    for m in _REDIRECT_TARGET_RE.finditer(command or ""):
+    for m in _REDIRECT_TARGET_RE.finditer(shell_text(command or "")):
         target = m.group(1).strip("\"'")
         if not target or target == "/dev/null":
             continue

@@ -197,7 +197,8 @@ def test_navigate_to_non_public_target_is_refused_without_posting(
 ) -> None:
     monkeypatch.setattr(mod, "_post_command", _must_not_post)
     monkeypatch.setattr(mod, "_allowed_local_origins", lambda: frozenset())
-    for url in ("http://localhost:5476/", "http://169.254.169.254/", "file:///etc/passwd", 5):
+    monkeypatch.setattr(mod.mcp_core, "_api_port", lambda: 5476)
+    for url in ("http://localhost:5173/", "http://169.254.169.254/", "file:///etc/passwd", 5):
         out = mod.browser("browser", {"op": "navigate", "args": {"url": url}})
         assert out == mod._URL_GATE_TEXT, url
     assert "playwright" not in mod._URL_GATE_TEXT
@@ -205,6 +206,7 @@ def test_navigate_to_non_public_target_is_refused_without_posting(
 
 def test_new_tab_url_runs_through_the_same_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mod, "_allowed_local_origins", lambda: frozenset())
+    monkeypatch.setattr(mod.mcp_core, "_api_port", lambda: 5476)
     monkeypatch.setattr(mod, "_post_command", _must_not_post)
     out = mod.browser(
         "browser", {"op": "tabs", "args": {"action": "new", "url": "http://127.0.0.1:9/"}}

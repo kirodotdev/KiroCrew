@@ -1,15 +1,21 @@
 """The spawn audit's benign-spawn rows for spawns outside ``apps/builtins/``.
 
 ``test_spawn_audit.py`` checks the unrouted spawns in ``src/kiro_crew`` against
-``BENIGN_SPAWNS``, the union of this table and ``BENIGN_APP_SPAWNS`` in
-``spawn_audit_app_spawns.py``. A row is keyed by ``<relpath>::<enclosing function>``, and a
-comment above a row or a run of rows justifies them; the rule for adding one is the
-comment above ``BENIGN_SPAWNS`` in ``test_spawn_audit.py``.
+``BENIGN_SPAWNS``, the union of ``BENIGN_PACKAGE_SPAWNS`` here and ``BENIGN_APP_SPAWNS``
+in ``spawn_audit_app_spawns.py``. ``BENIGN_PACKAGE_SPAWNS`` joins three tables: the
+desktop rows (computer use, speech and voice) in ``spawn_audit_desktop_spawns.py``, the
+agent harness rows in ``spawn_audit_agent_spawns.py``, and every other package row in
+``BENIGN_OTHER_SPAWNS`` below. A row is keyed by ``<relpath>::<enclosing function>``,
+and a comment above a row or a run of rows justifies them; the rule for adding one is
+the comment above ``BENIGN_SPAWNS`` in ``test_spawn_audit.py``.
 """
 
 from __future__ import annotations
 
-BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
+from spawn_audit_agent_spawns import BENIGN_AGENT_SPAWNS
+from spawn_audit_desktop_spawns import BENIGN_DESKTOP_SPAWNS
+
+BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
     {
         # boxd lifecycle: resolved operator CLI, fixed machine verbs, validated
         # generated names, saved snapshot/CPU and retention duration; no shell or
@@ -27,17 +33,18 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # `kiro_crew.memory_graph_build_child build`, the store database, a work file
         # (pid + random part) and the gateway's pid, all derived by the gateway
         # (`memory_graph_service._start_build`). stdin is a pipe the gateway writes,
-        # carrying nothing (its end-of-file ends the child); stdout and stderr are
-        # DEVNULL. On Windows: the fixed module
-        # `kiro_crew.memory_graph_layout build`, the store database and a pid-named
-        # work file, with stdin, stdout and stderr DEVNULL. No agent or model text
-        # reaches argv, env or cwd.
+        # carrying nothing (off Windows its end-of-file ends the child); stdout and
+        # stderr are DEVNULL. No agent or model text reaches argv, env or cwd.
         "memory_graph_layout.py::spawn_rebuild",
         # `kirocrew eval run --suite tasks` (rfc-builtin-eval.md §3-§5). Every argv
         # below is built by the runner from fixed strings, the suite's case files
         # and paths the runner created; none comes from the agent or the model.
         # The case's `build.sh`, run on a fresh empty directory before any agent.
         "eval/tasks.py::build_repo",
+        # A followup's `prepare` script from the case directory, run as `sh <script>
+        # <stage>` on a fresh directory the runner made, never the agent's repo: its
+        # files are then placed in the repo with no link followed (`_place_file`).
+        "eval/tasks.py::_prepare_round",
         # `git add/commit` in a repo `build_repo` just made, for the
         # no-model `--check` gate only; no agent has touched that repo.
         "eval/tasks.py::apply_reference",
@@ -81,12 +88,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # the reply is one JSON line on stdout. No agent input reaches the spawn.
         "sandbox_pin_scan_child.py::scan_in_child",
         # Slot backfill child: this interpreter, -P, a fixed module; the home, slot and
-        # fold travel on stdin as one JSON object, never as argv. No agent input
+        # folds travel on stdin as one JSON object, never as argv. No agent input
         # reaches the spawn.
-        "crew_log/slot_backfill_child.py::backfill",
-        # Recall pool child: this interpreter, -P, a fixed module; jobs travel on its
-        # pipes as data, never as argv. No agent input reaches the spawn.
-        "recall_pool.py::_spawn",
+        "crew_log/slot_backfill_child.py::backfill_group",
+        # Recall pool child (both pools spawn through it): this interpreter, -P, a
+        # fixed module; jobs travel on its pipes as data, never as argv. No agent input
+        # reaches the spawn.
+        "recall_pool.py::spawn_child",
         # Page-cache read-ahead child: this interpreter, -I -c with a fixed program;
         # argv is a chunk size and the gateway's own database paths. stdio DEVNULL,
         # no shell or cwd. A child so closing its descriptors keeps our SQLite locks.
@@ -101,6 +109,9 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # it is not a child spawn (the helper it hands off to is audited apart).
         "cli_desktop_update.py::apply_after_stop",
         "cli_desktop_update.py::update_desktop_install",
+        # asyncio.run drives the owner's `security ssh-ports` keystone write in-process;
+        # it is not a child spawn.
+        "cli_security_ssh_ports.py::_write",
         # asyncio.run drives the CLI loop in-process; it is not a child spawn.
         "remote_session/client.py::main",
         "remote_session/worker.py::main",
@@ -144,7 +155,6 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # folders, with fixed verbs and a hashed account id; the key travels on
         # stdin, never argv. No shell, no agent input.
         "connected_computers/protected_store.py::_run",
-        "acp/runtime_process_tree.py::_get_rss_mb",
         # The spawn primitive for three fixed-argv kiro-cli one-shots
         # (`chat --list-models`, `whoami`, the `/usage` scrape). Every caller has
         # already wrapped the argv with sandbox.wrap_argv and cgroup_scope_argv
@@ -160,178 +170,6 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # worker thread so CreateProcess leaves the gateway loop. Same pre-wrapped
         # rationale as spawn_supervised_oneshot above.
         "dashboard/source_providers/runner.py::_oneshot_drain_limited",
-        # Four pre-existing spawns in ``acp/client.py`` and
-        # ``acp/runtime_process_tree.py`` that the scan could not see until receivers
-        # were derived from each file's imports (``acp/client.py`` binds the module
-        # as ``subprocess_mod``). None is
-        # agent-influenced and each is a fixed argv with a bounded timeout and no
-        # shell: ``mise which <tool>`` where the tool is a module-level binary-name
-        # constant; ``pgrep -P <pid>``, ``ps -o lstart= -p <pid>`` and
-        # ``ps -o comm= -p <pid>``, all against a pid this core is already managing,
-        # with ``ps`` resolved through ``platform_compat.trusted_system_bin`` rather
-        # than PATH. They are listed rather than routed for the same reason the rest
-        # of this group is: they are how process management and toolchain discovery
-        # observe the machine, and the sandbox they would route through is a thing
-        # they run underneath.
-        "acp/client.py::_mise_which",
-        "acp/runtime_process_tree.py::_direct_children",
-        "acp/runtime_process_tree.py::_get_start_time",
-        "acp/runtime_process_tree.py::_read_basename",
-        # The opencode routing read-back. ONE fixed argv -- the resolved harness
-        # binary plus the two literal words in ``_OPENCODE_CONFIG_READBACK_ARGS``
-        # (``debug config``) -- with no shell, a 30s timeout, and a cwd that is the
-        # session work dir rather than anything the agent names in a turn. The only
-        # variable input is the child's ``OPENCODE_CONFIG_CONTENT``, which this core
-        # composes from its own permission-setting table (see
-        # ``acp/harness/opencode.py::_opencode_routing_config``); the agent supplies
-        # nothing to it.
-        # Stdout is read and nothing else: the JSON document is parsed for one key,
-        # the harness's resolved ``permission``, which decides whether the session
-        # may start at all.
-        #
-        # It is SANDBOX-WRAPPED before it is spawned: the caller runs the floor
-        # check first, then hands this function an argv already through
-        # ``wrap_argv_async`` with the same ``extra_hidden_dirs`` credential mask the
-        # session spawn gets. That matters because the child is the harness's own
-        # binary resolving config out of the work dir, which can load a project's
-        # plugins -- unwrapped, it would read the credential homes the mask exists to
-        # deny it. It is listed here rather than routed through
-        # ``sandboxed_spawn_argv`` because that wrapper is for agent-INFLUENCED argv,
-        # and nothing about this one comes from a turn.
-        # Called from a worker thread, never the event loop --
-        # ``test_the_routing_read_back_runs_off_the_event_loop`` in
-        # ``test/test_acp_opencode_backend.py`` pins that.
-        "acp/harness/opencode.py::_verify_opencode_routing",
-        # The opencode version gate's probe. ONE fixed argv -- the resolved
-        # harness binary plus the literal words in ``_OPENCODE_VERSION_ARGS``
-        # (``--version``) -- no shell, a 15s timeout, and a cwd that is the session
-        # work dir rather than anything the agent names in a turn; the agent
-        # supplies nothing to it, and stdout is read for the major version alone.
-        # SANDBOX-WRAPPED before it is spawned, exactly like the routing read-back
-        # above: the caller (``_opencode_version_refusal``) hands it an argv already
-        # through ``wrap_argv_async`` with the same ``extra_hidden_dirs`` credential
-        # mask, and reclaims the launcher artifact on every path. Listed rather than
-        # routed for the same reason the read-back is: ``sandboxed_spawn_argv`` is
-        # for agent-INFLUENCED argv, and nothing about this one comes from a turn.
-        # Called from a worker thread, never the event loop --
-        # ``test_the_version_child_is_wrapped_like_the_read_back`` in
-        # ``test/test_acp_opencode_backend.py`` pins that.
-        "acp/harness/opencode.py::_opencode_reported_major",
-        # MiMo Code's routing read-back and version probe: the same two shapes as
-        # the opencode pair above, in MiMo Code's own launch module. ONE fixed argv
-        # each -- the resolved ``mimo`` binary plus the literal words in
-        # ``_MIMOCODE_CONFIG_READBACK_ARGS`` (``debug config``) or ``_MIMOCODE_VERSION_ARGS``
-        # (``--version``) -- no shell, a 30s / 15s timeout, and the session work dir
-        # as cwd. The read-back's only variable input is the child's
-        # ``MIMOCODE_CONFIG_CONTENT``, composed by ``_mimocode_routing_config`` from this
-        # core's permission-setting table; the probe carries no seed. Both children
-        # get this harness's strip and pin of ``MIMOCODE_*`` variables, and the
-        # read-back refuses before spawning when a refused variable is set. Both are
-        # SANDBOX-WRAPPED by their callers through ``wrap_argv_async`` with the
-        # session's credential mask, and both run on a worker thread --
-        # ``test_the_read_back_and_the_version_probe_run_wrapped_and_off_the_loop``
-        # in ``test/test_acp_mimocode_backend.py`` pins that.
-        "acp/harness/mimocode.py::_verify_mimocode_routing",
-        "acp/harness/mimocode.py::_mimocode_reported_version",
-        # The pi gate read-back, the same shape as the opencode one above. ONE fixed
-        # argv -- Kiro Crew's own gate launcher (a file this core wrote into the
-        # sandbox run directory, execing the resolved ``pi`` binary) plus the three
-        # literal words in ``_PI_RPC_ARGS`` (``--mode rpc --no-themes``, what the
-        # adapter itself passes) -- no shell, a 30s timeout, and a cwd that is the
-        # session work dir. The only input written to the child is
-        # ``_PI_READBACK_REQUEST``, a constant ``get_commands`` frame on stdin; the
-        # agent supplies nothing to it. Stdout is read for one response, whose
-        # command list decides whether the session may start at all.
-        #
-        # SANDBOX-WRAPPED before it is spawned, by the same caller pattern: the
-        # floor check runs first and the argv arrives through ``wrap_argv_async``
-        # with the same credential mask the session spawn gets, because the child
-        # is the agent itself loading extensions out of the operator's own
-        # directories. Called from a worker thread, never the event loop --
-        # ``test/test_acp_pi_backend_spawn.py`` pins that.
-        "acp/harness/pi.py::_verify_pi_gate",
-        # pi's Node-engine probe, the same shape as the opencode version probe
-        # above. ONE fixed argv -- a ``node`` executable found on the session's
-        # PATH, beside the resolved ``pi`` or in pi's npm prefix, plus the literal
-        # ``--version`` -- no shell, a 10s timeout, stdin closed, an environment of
-        # only ``PATH`` and ``HOME``, and a cwd that is the session work dir; the
-        # agent supplies nothing to it in a turn, and stdout is read for a version
-        # alone. SANDBOX-WRAPPED for the life of the child by the caller's wrap
-        # (``acp/harness/pi.py::_pi_probe_wrap``: ``wrap_argv`` with the session's
-        # credential mask, run after the floor check, launcher reclaimed on exit),
-        # because a version-manager shim reads config from that work dir. Called
-        # from a worker thread, never the event loop --
-        # ``test/test_acp_pi_node_guard.py`` pins the wrap, the order and the thread.
-        "acp/harness/pi_node.py::_node_version",
-        # The codex host-binary version probe, the same shape as the opencode
-        # version probe above. ONE fixed argv -- the host ``codex`` the harness
-        # resolved (mise, then the augmented PATH) plus the literal ``--version``
-        # -- no shell, a 10s timeout, stdin closed, an environment of only ``PATH``
-        # and ``HOME`` (plus, on Windows, the fixed start-up variables a process
-        # needs to start), and a cwd that is the session work dir; the agent
-        # supplies nothing to it in a turn, and stdout is read for a version alone.
-        # SANDBOX-WRAPPED before it is spawned: the caller
-        # (``acp/harness/codex.py::_host_codex_version``) hands it an argv already
-        # through ``wrap_argv_async`` with the session's credential mask, after the
-        # floor check in ``resolve_spawn_masks``, and reclaims the launcher on every
-        # path. The child runs in its own process group, killed and reaped on
-        # timeout. Called from a worker thread, never the event loop --
-        # ``test/test_codex_host_binary.py`` (``TestVersionProbeIsSandboxed``,
-        # ``TestVersionChild``) pins the wrap and the reaping.
-        "acp/harness/codex.py::_codex_version_child",
-        # The DeepSeek Harness gate read-back, the same shape as the pi one above:
-        # the argv is the SESSION'S own argv already wrapped by ``wrap_argv_async``
-        # before it reaches this function, so the sandbox and credential mask are
-        # applied by the caller rather than here. Nothing in it is agent-influenced
-        # -- the harness binary comes from its ``ACP_BACKEND_LAUNCH`` row, the sealed
-        # plugin and its patch from the owner-only gate-artifact directory, and the
-        # marker path from the probe's OWN private scratch window (allocated by the
-        # adapter, passed as ``extra_private_dirs``, removed in its ``finally``) -- the
-        # one argument the child writes, and it lands nowhere the child could plant
-        # something a later session loads. stdin is a pipe that carries nothing and
-        # is closed once the plugin publishes its marker (EOF is the profile's own
-        # shutdown). The env adds only the operator's configured key NAMES under
-        # canary values, never the key. Called from a worker thread, never the
-        # event loop.
-        "acp/harness/deepseek.py::_verify_deepseek_gate",
-        # The Strands gate read-back, the same shape as the pi and DeepSeek ones above:
-        # the argv is the SESSION'S own argv already wrapped by ``wrap_argv_async`` in
-        # ``StrandsLaunch._prove_gate`` before it reaches this function, so the sandbox
-        # and credential mask are applied by the caller. Nothing in it is
-        # agent-influenced -- the ``strands`` binary from its ``ACP_BACKEND_LAUNCH``
-        # row, the sealed gate module from the owner-only gate-artifact directory, and
-        # the marker path from the probe's OWN private scratch window. stdin carries
-        # two fixed requests (``initialize``, ``session/new``) and is closed once the
-        # marker exists; a ``finally`` kills and reaps the probe on every exit path.
-        # The env adds the configured key NAMES under canary values through the
-        # one-time key file, never a key. Called from a worker thread, never the
-        # event loop.
-        "acp/harness/strands.py::_verify_strands_gate",
-        # The Strands gate module's child-environment probe. It runs INSIDE the
-        # Strands CLI's Python worker -- itself the sandboxed, credential-masked child
-        # Kiro Crew spawned -- and never in the gateway. ONE fixed argv:
-        # ``sys.executable -c <constant probe source> <the withheld NAMES>``, through
-        # the local sandbox's own ``_stream_process`` (the path the agent's shell
-        # commands take, which is exactly what it proves), to report which names a
-        # child still sees. No agent value reaches it; it runs once at load, before
-        # any tool call.
-        "agent_sdk/gate_extensions/strands/kiro_crew_strands_gate.py::in_thread",
-        # NOT a subprocess spawn: the AST heuristic matches ``asyncio.run``, which
-        # here only drives ``kiro_prerequisite_process._run_process`` -- the
-        # sandbox-routed probe runner listed below -- and that runner makes the spawn.
-        "agent_sdk/drivers/acp.py::_sandboxed_acp_help",
-        # Same pattern for the pinned kiro-cli's own fixed-argv probes (``--version``,
-        # ``acp --help``, ``chat --help``): the ``asyncio.run`` drives
-        # ``kiro_prerequisite._run_process``, which sandboxes, supervises and bounds
-        # the child; on a running loop the same call runs in one worker thread. No
-        # process is created here.
-        "kiro_cli.py::_sandboxed_probe",
-        # Same pattern again, for a kiro-cli found only through ``PATH``: one fixed
-        # ``--version`` argv, and the ``asyncio.run`` drives
-        # ``kiro_prerequisite._run_process`` in strict mode with
-        # ``require_crew_sandbox``, so the file an agent may have planted is run
-        # inside Kiro Crew's own sandbox or not at all. No process is created here.
-        "kiro_cli_path_probe.py::_sandboxed_version",
         # The sandbox's own pre-spawn gather of the gateway checkout's git control
         # files: ``git config --file <f> --path --show-origin -z
         # --get-regexp <fixed keys>``, one file per read. The binary is the host's git and the argv is
@@ -407,36 +245,6 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # it executes nothing else (the shim dlopens the already-loaded libc
         # rather than letting ctypes.util.find_library exec ldconfig/gcc).
         "sandbox_probe.py::_probe_unshare_via_spawn",
-        # The speech-runtime preflight child: `sys.executable -I -S -c <module-level
-        # string constant> <extension path>`, no shell, a bounded timeout, cwd
-        # pinned to the interpreter prefix, `-I` keeping the working directory
-        # off `sys.path` so nothing the gateway was started from can shadow the
-        # import, `-S` keeping `site` -- and with it every `.pth` in the venv's
-        # site-packages -- from running at all in a child that is unsandboxed on
-        # purpose, and an environment reduced to a fixed allow-list (no credentials,
-        # no `PYTHON*`, no `KIROCREW_*`). The one argument is the path of the
-        # installed `_pywhispercpp` extension as the interpreter's OWN finder
-        # resolved it (`binary_identity()`, i.e. `importlib.util.find_spec`), never
-        # anything an agent supplied; it is passed so the `-I` child, which cannot
-        # see a user-site install by name, loads the same file the parent would.
-        # The child prints the build's compile-time feature string. It is a
-        # subprocess for exactly one reason: that load can SIGILL on a CPU the build
-        # was not compiled for, which kills the process it runs in, so it must not
-        # be this one (kirodotdev/KiroCrew#13179); the child zeroes its own
-        # RLIMIT_CORE first so that death writes no core file. The interpreter is
-        # the one running the gateway, like the userns probe above.
-        "stt/preflight.py::_run_probe_child",
-        # _get_rss_tree_mb is deliberately NOT listed: its own spawn moved into
-        # _ps_process_table below, so an entry for it would be stale and would
-        # mask a future regression that put a spawn back inline.
-        #
-        # Whole-machine process-table snapshot behind _get_rss_tree_mb's macOS
-        # branch, extracted so N pids share ONE walk. Same trust profile as
-        # _get_rss_mb above: one fixed argv (`ps -Ao pid=,ppid=,rss=`) with a 2s
-        # timeout, no shell, no cwd, and no arguments at all — nothing here is
-        # agent-influenced, and the binary is resolved through
-        # platform_compat.trusted_system_bin (a vetted absolute path), not PATH.
-        "acp/runtime_process_tree.py::_ps_process_table",
         # (_bootstrap.py::_self_heal removed — the console-entry self-heal now
         # delegates its install to dep_sync.sync_or_reinstall, so the spawn lives
         # at that key below and an entry here would be stale.)
@@ -536,13 +344,21 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # ~/.ssh and credential helpers, which the sandbox hides.
         "apps/git_install.py::_run_clone",
         "apps/git_install.py::_cloned_head",
+        # Reads the owner's own TLS and credential-helper keys from their global
+        # and system git config, for an owner-designated registry transfer only.
+        # Fixed list argv (`git config --get <constant key>` and one constant
+        # `--get-regexp`), the validated absolute git, a neutral temp cwd, and no
+        # repository in scope, so nothing an agent or a repository supplies
+        # reaches the spawn. NOT sandbox-routed because it reads the owner's
+        # config, which the sandbox hides.
+        "apps/registry_pipeline/checkout.py::_config",
         # The SINGLE shared gh spawn chokepoint (github_runner.run_gh), serving
-        # Issue Radar (`_gh_run`), Code Review Sage (`run_gh_json`,
-        # `current_login`, `pipeline.list_open_prs`), and any future gh caller.
+        # the app registry's private fetch (`gh_credential`), an app's
+        # `ctx.github_cli` (`github_cli_sdk`), and any future gh caller.
         # A fixed `gh api`-style LIST argv (never shell=True): owner/repo
         # segments are charset-validated (^[A-Za-z0-9._-]+$) plus a github.com
-        # host allowlist by parse_github_repo_url / adapters.parse_repo_ref
-        # before they ever reach the argv; issue numbers are int()-coerced;
+        # host allowlist by parse_github_repo_url before they ever reach the
+        # argv; issue numbers are int()-coerced;
         # write bodies travel as JSON stdin (--input -), never argv; jq filters
         # are hardcoded module constants. NOT sandbox-routed because gh needs
         # the host's OWN authenticated session (~/.config/gh + the keychain),
@@ -682,18 +498,6 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # used. The argv is not agent-influenced; the config files it reads can be.
         "sdk_extras.py::_pip_config_list",
         "browser_harness/supervisor.py::_spawn",
-        # The KAS engine installer (`kirocrew kas install`, operator terminal, outside
-        # the sandbox). `_open_tar` runs the host's `zstd -d -c` on an archive whose
-        # name the manifest validated as a bare object name and whose bytes were
-        # sha256-pinned before extraction; `_probe_node` runs the just-extracted Node
-        # with `--version` from the gateway-owned staging directory. No agent input
-        # reaches either argv. `_run_tool` runs `lipo -create`/`lipo -archs` for
-        # `make_universal_node`, called only by packaging/build-desktop.sh at build
-        # time: the paths are the installed Node and the other arch's sha256-pinned
-        # Node, both under the build's own staging root.
-        "acp/kas_bundle.py::_open_tar",
-        "acp/kas_bundle.py::_probe_node",
-        "acp/kas_bundle.py::_run_tool",
         # The registry loopback site (Crew's own MCP servers on a KAS session under
         # an MCP registry). `_Bridge.start` runs one session's recorded launch of
         # a Crew control-plane server: only a `KIROCREW_BIN_MCP_SERVERS` name is
@@ -924,61 +728,6 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # Desktop app build for `setup --electron-only`: fixed npm / npx argv,
         # run by the operator from the CLI, each call capped by a timeout.
         "cli_setup.py::_run_desktop_build_step",
-        # Cursor Motion overlay renderer: `<this interpreter> -m
-        # kiro_crew.computer_use.overlay_proc`, a fixed argv built from
-        # sys.executable plus a module constant — no shell, no PATH lookup, and
-        # nothing agent-supplied (pinned structurally by
-        # test_computer_use_unsupported.py::test_overlay_spawn_is_a_fixed_module_launch).
-        # The only agent-influenced values in the subsystem are numeric screen
-        # coordinates, and they travel as JSON on the child's stdin, never as argv.
-        # It exists as a subprocess because AppKit requires a MAIN-THREAD run loop
-        # and the gateway's main thread is the asyncio loop; drawing in-process is
-        # impossible, and a segfaulting AppKit in the gateway would take the chat
-        # sessions, cron scheduler and Slack socket down with it. NOT sandbox-routed:
-        # the child's entire purpose is to draw on the user's real WindowServer
-        # session, which a sandbox that rewrites the process identity would deny.
-        # The child is purely cosmetic — it reads no window, captures no pixels, and
-        # imports none of the AX/capture modules (asserted in
-        # test_computer_use_overlay.py::test_the_renderer_never_reaches_into_the_ax_or_capture_surface).
-        "computer_use/overlay.py::_spawn",
-        # ``computer_launch_app``: opening an application IS creating a process, so
-        # this verb cannot exist without a spawn. Listed here rather than routed
-        # through ``sandboxed_spawn_argv`` for the same reason as the overlay above —
-        # the child's whole purpose is to appear on the operator's real desktop, which
-        # a sandbox that rewrites the process identity would deny — and the argv is
-        # bounded by verification rather than by the sandbox:
-        #
-        #  * the argv is exactly ``[executable]`` (Windows) or
-        #    ``[/usr/bin/open, -a, <bundle>]`` (macOS), with NO agent-supplied element:
-        #    no document, no flag, no URL. Pinned structurally by
-        #    test_computer_use_unsupported.py::
-        #    test_a_launch_spawn_interpolates_nothing_into_its_argv;
-        #  * the target is a NAME resolved against an OS catalog, never a path the
-        #    caller supplied — the MCP schema has one ``app`` field and no others
-        #    (pinned by test_computer_use_launch.py::
-        #    test_the_schema_accepts_no_path_or_argument_field);
-        #  * on Windows the resolved executable must sit under an install root this
-        #    user cannot write AND be named after the catalog key that found it, which
-        #    is what neutralises the measured fact that ``HKCU``'s ``App Paths`` and
-        #    ``%LOCALAPPDATA%\Microsoft\WindowsApps`` (on PATH) are both agent-writable.
-        #
-        # The honest residual, stated rather than discovered: this DOES let the agent
-        # start an installed application the operator did not ask for, and the built-in
-        # denylist is the only thing narrowing which. That is the same posture the rest
-        # of computer use takes once the operator enables it (see
-        # computer-use.md § Known limitations) — not a new plane.
-        "computer_use/launch_windows.py::spawn_detached",
-        "computer_use/launch_macos.py::spawn_detached",
-        # The upstream desktop driver child: argv is the installed, hash-verified
-        # pinned binary plus the fixed ``mcp`` verb; env is the allowlist fence in
-        # ``driver_runtime/env.py``; cwd its private home. Tool calls travel on its
-        # pipes as data, never as argv, and only a closed allowlist of tool names.
-        "computer_use/driver_runtime/supervisor.py::_default_spawn",
-        # Linux app launch: the argv is the Exec line of a root-owned desktop entry
-        # in a root-owned system directory, resolved to a root-owned program, with
-        # every field code removed; the caller supplies only the NAME that selects
-        # the entry (pinned by test_computer_use_linux_apps.py).
-        "computer_use/driver_runtime/linux_apps.py::spawn_detached",
         # NOT subprocess spawns: the AST heuristic matches ``asyncio.run``
         # (attribute ``run`` on base ``asyncio``). Both sites drive an in-process
         # coroutine from the loop-less CLI entry point; the network I/O is
@@ -1101,6 +850,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "frontend.py::_npm_build_and_stage_locked",
         "frontend.py::build_frontend_async",
         "frontend.py::build_frontend_sync",
+        # The gateway's opt-2 bytecode fill for the ``-OO`` chat servers: the
+        # install's own interpreter (its console script's shebang) running a fixed
+        # ``-c`` compileall program over the interpreter's stdlib/site-packages and
+        # the installed package directory. No argv, path or env value is agent input.
+        "opt2_pycache.py::_fill",
         # _write_build_source_fingerprint stamps the built bundle's source
         # identity beside static/dist, with two read-only spawns:
         # `<git> -C <root> status --porcelain -- website` and
@@ -1223,11 +977,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # `--`. Must NOT be sandboxed: it reads the real checkout's git metadata.
         # It does carry `git_neutralizer_env()`, so repo config cannot make these
         # reads exec a program (`core.fsmonitor` and friends are pinned).
+        # Its `check-attr -z --stdin filter diff`, fed the tracked path list on
+        # stdin, reads attributes and runs no driver. With the nested probe's
+        # `run=` set, every git goes through that runner instead (the backend
+        # SDK's sandboxed one).
+        # The backend SDK's `nested_repo_driver_reason_unsandboxed` sets none, so its
+        # gits run here, in the calling process.
         "platform/update_governance.py::_git_probe",
-        # Same trusted (or caller's) git, fixed argv `check-attr -z --stdin filter
-        # diff` fed the tracked path list on stdin: reads attributes, runs no
-        # driver, the probe's env. Same classification as `_git_probe`.
-        "platform/update_governance.py::_bound_driver_names",
         # `git config --system|--global --includes -z --get-all safe.directory`,
         # run so `git_command_env` can forward those values after it stops git
         # reading the home's config files. Fixed list-argv (no shell=True), no
@@ -1431,6 +1187,9 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # Sandboxing it would also be circular: it CONFIGURES the cgroup
         # containment that agent spawns are wrapped in.
         "sandbox_slice.py::_ensure_agent_slice_memory_high",
+        # Fixed `systemd-run --user --scope -p OOMPolicy=continue <true>` from
+        # trusted system dirs; nothing agent-influenced.
+        "sandbox_slice.py::probe_scope_oom_policy",
         # The chokepoint wrapper itself. It spawns whatever argv it is handed, so
         # it cannot route on its own behalf — its CALLERS are the ones this audit
         # holds to sandboxed_spawn_argv / wrap_argv, and they still appear here
@@ -1539,86 +1298,6 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # seed keeps its fixture-containment/main-home/nonempty guards and the
         # call has timeout=30. No HTTP/MCP-selected command reaches this site.
         "testing/harness.py::spawn_feature_gateway",
-        # Apple on-device speech (macOS only). None of these takes an agent-authored
-        # command: the argv is a fixed toolchain path or the helper Kiro Crew itself
-        # compiled. `_build_helper` runs swiftc over a file that ships inside the
-        # package, writing to the data home's `run/` dir (sensitive-path fenced,
-        # 0700). The three spawns that EXECUTE the compiled helper
-        # (`transcribe`, `inventory`, `StreamingSession.start`) now route through
-        # `sandbox.sandboxed_spawn_argv(mode="strict")` via `_sandboxed`, so they are
-        # wrapped rather than merely declared; `strict` was verified to leave batch,
-        # inventory and streaming all working. `_swiftc` and `_sdk_path` spawn only `/usr/bin/xcrun` with a
-        # fixed flag and no agent input; both pass `env=_build_env()`, which strips
-        # `DEVELOPER_DIR`/`SDKROOT`/`TOOLCHAINS`/`SWIFT_EXEC` and pins PATH, and both
-        # trust-check the returned path via `_is_trusted_toolchain` before it is used
-        # — so a redirected toolchain is refused rather than compiled with.
-        "apple_speech/__init__.py::_build_helper",
-        "apple_speech/__init__.py::_sdk_path",
-        "apple_speech/__init__.py::_swiftc",
-        "apple_speech/__init__.py::_to_native_audio",
-        "apple_speech/__init__.py::inventory",
-        "apple_speech/__init__.py::start",
-        "apple_speech/__init__.py::transcribe",
-        # Every runtime audio conversion now converges here so the authenticated
-        # bundled image stays bound until spawn. The executable is either that
-        # digest-verified image or a fixed-directory system candidate; the three
-        # current callers pass fixed ffmpeg flags and positional audio/temp paths,
-        # never a shell, custom cwd, or agent-controlled environment. A hostile path
-        # can only name a bad input, not a second command. `_SPAWN_NAMES` propagates
-        # this audit through the generic helper, so each caller remains independently
-        # reviewed and a future caller fails the gate until it is classified.
-        "transcribe_ffmpeg.py::_create_ffmpeg_subprocess",
-        # The macOS authenticity oracle for the bundled ffmpeg: spawns the
-        # absolute /usr/bin/codesign (never PATH) with constant flags and a
-        # requirement string built from a module-level team-ID constant. The
-        # only variable argument is the path of the process-private snapshot
-        # (`/proc/self/fd/N`-style descriptor or the 0o500 snapshot dir this
-        # module itself just wrote and digest-verified) — no agent influence
-        # over command, args, cwd, or env. It cannot route through
-        # sandboxed_spawn_argv: codesign must read the system trust store and
-        # evaluate the Apple certificate chain, which the OS sandbox denies.
-        "transcribe_ffmpeg.py::_macos_developer_id_authentic",
-        # NOT a subprocess spawn: ``asyncio.run`` drives a coroutine; no process is spawned.
-        "speech_providers.py::_run",
-        # `_pcm_via_ffmpeg` decodes a container the stdlib cannot read (a Slack
-        # voice memo's ogg/Opus, an uploaded m4a) down to the 16 kHz mono PCM the
-        # recogniser takes. Fixed argv, ffmpeg only; the sole variable part is a
-        # positional audio path that `_is_sensitive_audio_path` has already
-        # cleared, so a hostile value can only name a bad file, not a command.
-        # (`audio_exceeds_secs`, the meetings import route's duration probe, is
-        # the same ffmpeg on the same class of path and routes through
-        # `_create_ffmpeg_subprocess` above — `_SPAWN_NAMES` propagates the audit
-        # to each caller, so it is classified here like the other three: a null
-        # decode with fixed flags, `-t` bounded at the duration cap, no output
-        # file at all (`-f null -`), and the only variable argv element a
-        # positional path that `_vet_audio_file` validated and the route then
-        # snapshot-copied via `pinned_fs` into its own 0700 directory.)
-        "transcribe_local.py::_pcm_via_ffmpeg",
-        "transcribe.py::audio_exceeds_secs",
-        # The two spawns that split an over-cap recording for the meetings import
-        # route, both ffmpeg-only through `_create_ffmpeg_subprocess` above, so
-        # `_SPAWN_NAMES` propagates the same audit and both are classified here.
-        # `_detect_silence_ends` is a null decode (`-f null -`) with the fixed
-        # `silencedetect` filter and no output file; `_extract_segment` decodes one
-        # `-ss`/`-t` span to a 16 kHz mono WAV in the route's own 0700 snapshot dir.
-        # In both the only variable argv element is the positional input, which the
-        # route hands in as the process-private pinned descriptor path
-        # (`/dev/fd/N`) of the snapshot it already validated and copied — a hostile
-        # value can only name a bad input, never a second command, and the output
-        # path (`_extract_segment`) is a gateway-chosen name under the snapshot dir,
-        # not agent input. `_registered_clip` reuses `_extract_segment` to give a
-        # registered STT provider a WAV copy: same fixed flags, the input is the
-        # clip `transcribe_audio` already path-checked, and the output a fresh
-        # mkstemp name.
-        "transcribe.py::_detect_silence_ends",
-        "transcribe.py::_extract_segment",
-        "transcribe_aws.py::_transcribe_aws",
-        # The build probe executes the same authenticated image with the single
-        # fixed `-version` argument; it accepts no external input at all. Both
-        # streams are CAPTURED rather than discarded, so a refusal can name itself
-        # in the build log, and are decoded with errors="replace" because a loader
-        # complaint arrives in the host's console encoding.
-        "transcribe_ffmpeg.py::_packaged_ffmpeg_version_probe",
         # JSON-Schema ``pattern`` validation for MCP app→gateway tool-call args
         # (validate_mcp_tool_arguments). The spawn's command surface is FULLY
         # fixed and NOT agent-selectable: binary is our own ``sys.executable``,
@@ -1637,23 +1316,9 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # interpreter + stdin-only data + killed on timeout ⇒ benign, not routed.
         "validation_parts/json_schema_args.py::_bounded_pattern_search",
         "voice_reply.py::stitch_mp3s",
-        # Enumerating the host speech engine's voices. The whole argv is fixed
-        # by this module: the binary comes from ``trusted_system_bin`` (a system
-        # directory, resolved WITHOUT consulting PATH, so a shim in an
-        # agent-writable directory cannot be reached), and the arguments are
-        # module constants — ``-v ?`` for ``say``, ``--voices`` for
-        # ``espeak-ng``, or a constant base64 ``-EncodedCommand`` for Windows
-        # PowerShell. Nothing from the agent, the model, or user config enters
-        # the command, no stdin is written, and the output is only parsed.
-        # It stands on those properties ALONE, and deliberately not by analogy to
-        # the synthesis path: that path always goes through
-        # ``sandboxed_spawn_argv_async``, claiming the first-party carve-out only
-        # on the SAPI branch, so citing it here would teach the next reader an
-        # invariant the tree does not have. What makes this probe benign is that
-        # it parses no attacker-supplied text — synthesis parses a reply the model
-        # wrote, which is exactly why synthesis is confined and this is not.
-        # Fixed argv + trusted-directory binary + read-only output ⇒ benign, not
-        # routed.
-        "voice_reply.py::list_system_voices",
     }
+)
+
+BENIGN_PACKAGE_SPAWNS: frozenset[str] = (
+    BENIGN_DESKTOP_SPAWNS | BENIGN_AGENT_SPAWNS | BENIGN_OTHER_SPAWNS
 )

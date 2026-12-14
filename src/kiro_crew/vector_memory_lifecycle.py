@@ -461,6 +461,9 @@ def _init_database(self: VectorMemoryStore) -> None:
         self._bind_lineage(memory_schema.LINEAGE_CREW)
         self._memory_version = 2
         self._db.execute("PRAGMA busy_timeout=5000")
+        # Neither this reopen nor its close deletes the -wal, which a process that lost its
+        # POSIX locks may still be writing through: no enable_wal here (on a network
+        # filesystem it would move the file out of WAL), and keep_wal_on_close for the close.
         self._wal_kept_on_close = sqlite_wal.keep_wal_on_close(self._db)
         # A store provisioned before the search path index gets it once, here. Every
         # statement is correct without it, so a busy store keeps the next open's try.
@@ -472,6 +475,22 @@ def _init_database(self: VectorMemoryStore) -> None:
             except sqlite3.OperationalError as exc:
                 logger.warning(
                     "member memory: could not add the search path index to %s; will retry: %s",
+                    self._db_path,
+                    exc,
+                )
+        # A store provisioned before records kept an incarnation token gets the table
+        # here, before any write: every accepted write records a token in it.
+        if not self._db.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='memory_record_incarnation'"
+        ).fetchone():
+            from kiro_crew.memory_record_metadata import INCARNATION_TABLE_SQL
+
+            try:
+                with self._db:
+                    self._db.execute(INCARNATION_TABLE_SQL)
+            except sqlite3.OperationalError as exc:
+                logger.warning(
+                    "member memory: could not add the incarnation table to %s; will retry: %s",
                     self._db_path,
                     exc,
                 )

@@ -260,7 +260,7 @@ class Recipe:
     #: The digest of that base, which is what actually pins the content. The ARN
     #: names the image; the digest is what says which one.
     base_digest: str
-    #: The digest of this crew's signed bundle, as ``packaging.build`` produced it.
+    #: The digest of this crew's signed bundle, as ``kirocrew crew-bundle`` produced it.
     bundle_digest: str
     #: :func:`build_settings_digest` over the settings the build is sent beside
     #: the zip: the guest environment, the memory floor, the architecture, the

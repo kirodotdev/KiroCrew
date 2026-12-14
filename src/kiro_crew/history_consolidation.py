@@ -60,12 +60,15 @@ from kiro_crew.config import live
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.frontmatter import SKILL_UPDATE, frontmatter_value
 from kiro_crew.history_consolidation_skills import _session_touched_sensitive
-from kiro_crew.history_consolidation_span import (
+from kiro_crew.history_consolidation_span import (  # noqa: F401 - facade re-exports
     _CONSOLIDATION_DEFERRED,
     _CONSOLIDATION_EMPTY,
+    _CONSOLIDATION_META_KEYS,
     _CONSOLIDATION_STALE,
+    _CONSOLIDATION_SUBOFFSET_META_KEYS,
     AttemptedSpan,
     PrefsWindow,
+    _ConsolidationRefusedSentinel,
     _LeaseLostMidRun,
     _no_pass_ran,
     _persistence_disabled,
@@ -134,9 +137,18 @@ _IDLE_EXAMINED_PER_SWEEP = 64
 # Passes and off-loop counts in flight at which a sweep starts nothing more, so a
 # backlog of idle sessions drains a few at a time instead of all at once.
 _IDLE_MAX_IN_FLIGHT = 8
+# History passes one idle or session-end trigger runs while the transcript stays
+# quiet: a busy session gets few triggers, and one budget-sized chunk each never
+# catches up. The cap bounds what one trigger bills; the next one resumes.
+_HISTORY_PASSES_PER_TRIGGER = 8
 # Oldest transcript the restart seed backfills: older stranded work is left to a
 # manual ``kirocrew consolidate``, so one boot cannot bill a long-idle backlog.
 _SEED_MAX_AGE_SECS = 7 * 86400
+
+
+def _cursor_moved(before: tuple[int, int, int], after: tuple[int, int, int]) -> bool:
+    """The ``(generation, marker, sub-offset)`` cursor moved forward in one generation."""
+    return after[0] == before[0] and after[1:] > before[1:]
 
 
 class _CountClaim:
@@ -413,6 +425,14 @@ class HistoryConsolidator:
         admit. The gate inside ``_consolidate`` remains the enforcement.
         """
         return (_time.time() if now is None else now) < self._log.consolidation_retry_state(key)[1]
+
+    def _next_charge_abandons(self, key: str, span: AttemptedSpan) -> bool:
+        """True when :meth:`_note_failed_attempt` on *span* would reach the cap and abandon it.
+
+        One metadata-line read: the count that charge adds one to.
+        """
+        attempts = self._log.consolidation_retry_state(key, span.total)[0]
+        return attempts + 1 >= _CONSOLIDATION_MAX_ATTEMPTS
 
     async def _advance_history_marker(
         self, key: str, span: AttemptedSpan, lease: str | None = None
@@ -1070,7 +1090,7 @@ class HistoryConsolidator:
         finally:
             self._release_count(claim)
         try:
-            result = await self._consolidate(key, include_history=True, defer_unattended=True)
+            result = await self._drain_history(key)
         except Exception:
             return  # logged by _consolidate; no throttle, so the next sweep retries
         # A refusal is not a completed pass; setting the throttle for it would
@@ -1263,7 +1283,7 @@ class HistoryConsolidator:
         finally:
             self._release_count(claim)
         try:
-            result = await self._consolidate(key, include_history=True, defer_unattended=True)
+            result = await self._drain_history(key)
         except Exception as exc:
             self._logger.warning("consolidate_session failed for %s: %s", key, exc)
             return
@@ -1277,6 +1297,63 @@ class HistoryConsolidator:
             self._last_activity.setdefault(key, _time.time())
         elif not _no_pass_ran(result):
             self._history_consolidated[key] = _time.time()
+
+    def _history_position(
+        self, key: str, *, hold_writer_lock: bool = True
+    ) -> tuple[int, int, tuple[int, int, int]]:
+        """Worker thread: ``(rows left, total rows, (generation, marker, sub-offset))``."""
+        from kiro_crew.history_marker import _live_position  # circular: it imports us
+
+        meta = self._log._read_metadata(key)
+        generation = int(meta.get("rotation_generation", 0) or 0)
+        marker, sub_offset = _live_position(meta, generation)
+        total = self._log._count_messages(key, hold_writer_lock=hold_writer_lock)
+        return max(0, total - marker), total, (generation, marker, sub_offset)
+
+    async def _drain_history(self, key: str) -> _ConsolidationRefusedSentinel | None:
+        """Run up to :data:`_HISTORY_PASSES_PER_TRIGGER` history passes for *key*.
+
+        A later pass runs while the cursor moves, rows are left and none was
+        appended, so the session-end sensitive check covers every prompted row.
+        The caller's ``_running`` claim is held throughout. Returns the first
+        pass's outcome, which the caller's throttle reads.
+        """
+        try:
+            before = await asyncio.to_thread(self._history_position, key, hold_writer_lock=False)
+        except Exception:
+            before = None  # no baseline to compare against: one pass, as before
+        result = await self._consolidate(key, include_history=True, defer_unattended=True)
+        outcome = result
+        passes = 1
+        try:
+            while before is not None and passes < _HISTORY_PASSES_PER_TRIGGER:
+                # ``_consolidate`` released the claim; take it again before awaiting.
+                if _no_pass_ran(outcome) or self._busy(key):
+                    break
+                self._running.add(key)
+                proceed = False
+                try:
+                    after = await asyncio.to_thread(
+                        self._history_position, key, hold_writer_lock=False
+                    )
+                    proceed = (
+                        _cursor_moved(before[2], after[2])
+                        and after[0] > 0
+                        and after[1] == before[1]
+                    )
+                finally:
+                    if not proceed:
+                        self._running.discard(key)
+                if not proceed:
+                    break
+                before = after
+                passes += 1
+                outcome = await self._consolidate(key, include_history=True, defer_unattended=True)
+        except Exception:
+            pass  # a later pass's failure is logged by _consolidate and ends the drain
+        if passes > 1:
+            self._logger.info("History consolidation of %s ran %d passes", key, passes)
+        return result
 
     async def consolidate_now(self, key: str) -> bool:
         """Consolidate a session synchronously (blocking), draining the tail.
@@ -1294,8 +1371,18 @@ class HistoryConsolidator:
 
         The loop stops on the first pass that consolidates nothing, not only on
         an empty tail: a refusal, an unreadable transcript, or a span that the
-        marker cannot advance over all leave the count where it was, and
-        repeating them is an infinite loop rather than progress.
+        marker cannot advance over all leave the consolidation cursor where it
+        was, and repeating them is an infinite loop rather than progress.
+        Progress is the cursor moving forward within one rotation generation
+        (the row marker, or the durable sub-offset into an over-budget head),
+        never the count of rows left: a non-final slice leaves that count where
+        it was, and a live session appending a row during a pass raises it. So
+        the head drains slice by slice, as it does under the idle sweep, until
+        it is done or the per-head slice ceiling
+        (``_CONSOLIDATION_MAX_HEAD_SLICES`` budget spans) retires the remainder.
+        A rotation or a dashboard edit during the drain advances the
+        generation, which is not progress: the drain stops there, and a rerun
+        resumes from the re-based cursor, so every drain stays bounded.
 
         Returns ``False`` when the first pass recorded no completed pass —
         retry backoff, another process holding the consolidation lease, or a
@@ -1318,7 +1405,12 @@ class HistoryConsolidator:
         # Every transcript read here runs in a worker thread: on the loop a read's
         # retry over a transient OSError cannot pause, so a Windows sharing
         # violation during another process's metadata rewrite fails every attempt.
-        remaining = await asyncio.to_thread(self._log.unconsolidated_count, key)
+
+        def _position() -> tuple[int, tuple[int, int, int]]:
+            left, _total, cursor = self._history_position(key)
+            return left, cursor
+
+        remaining, cursor = await asyncio.to_thread(_position)
         if remaining < 1:
             return True
         messages = await asyncio.to_thread(self._log._read_messages, key)
@@ -1344,8 +1436,8 @@ class HistoryConsolidator:
             outcome = await self._consolidate(key, include_history=True)
             if _no_pass_ran(outcome):
                 return not first_pass
-            after = await asyncio.to_thread(self._log.unconsolidated_count, key)
-            if after >= remaining:
+            after, after_cursor = await asyncio.to_thread(_position)
+            if not _cursor_moved(cursor, after_cursor):
                 if after > 0:
                     self._logger.warning(
                         "consolidate_now made no progress on %s: %d message(s) "
@@ -1354,7 +1446,7 @@ class HistoryConsolidator:
                         after,
                     )
                 return True
-            remaining = after
+            remaining, cursor = after, after_cursor
             first_pass = False
         return True
 
@@ -1422,6 +1514,9 @@ _SURFACE = frozenset().union(globals(), *(vars(_sys.modules[o]) for o in _OWNERS
     for n, m in vars(HistoryConsolidator).items()
     if getattr(m, "__module__", None) in _MEMBER_OWNERS
 }
+# Callers import the class from ``kiro_crew.history``, the path it is named by; set here so
+# the name holds however the class is first imported (that facade loads this on first use).
+HistoryConsolidator.__module__ = "kiro_crew.history"
 _EXPORTS.update(
     _facade_mirror.install(_sys.modules[__name__], _OWNERS, excluded=(), surface=_SURFACE).served
 )
@@ -1488,14 +1583,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.history_consolidation_span import (  # noqa: F401
         _CONSOLIDATION_BUSY,
         _CONSOLIDATION_MAX_HEAD_SLICES,
-        _CONSOLIDATION_META_KEYS,
         _CONSOLIDATION_PROMPT_BUDGET_CHARS,
         _CONSOLIDATION_REFUSED,
-        _CONSOLIDATION_SUBOFFSET_META_KEYS,
         _consolidation_chunk,
         _consolidation_head_content,
         _ConsolidationNotDispatched,
-        _ConsolidationRefusedSentinel,
         _ConsolidationReplyUnusable,
         _fmt_message,
         _head_exceeds_budget,

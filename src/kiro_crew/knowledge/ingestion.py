@@ -33,8 +33,9 @@ from .chunker import CHUNK_OVERLAP, CHUNK_TOKEN_SIZE, HeadingAwareChunker
 from .dedup import PERSISTENT_SOURCE_TYPES, dedup_document
 from .embedder import embedder_signature, floats_to_bytes
 from .entity_resolution import resolve_entity, resolve_or_add_entity, sqlite_text
-from .extractor import EntityExtractor, _is_harness_refusal, extraction_source
+from .extractor import EntityExtractor, _is_harness_refusal, extraction_failed, extraction_source
 from .ingestion_budget import ImportChunkBudget, _import_chunk_budget
+from .ingestion_jobs import record_failed_extractions
 from .readers import FileReader
 from .store import AUTO_ADDED_PROP, MAX_ENTITY_ALIAS_LEN, MAX_ENTITY_ALIASES, KnowledgeStore
 
@@ -543,6 +544,15 @@ class IngestionPipeline:
                 "items_processed, created_at, updated_at) "
                 f"VALUES (?, ?, '{DUPLICATE_JOB_STATUS}', 0, 0, ?, ?)",
                 (job_id, source_id, now, now))
+            if source_id:
+                # An upload stamps its row 'syncing' before the ingest and leaves the
+                # terminal write to the pipeline; a refused ingest is the one end that
+                # writes none. Compare-and-set, so a pause or an error stays.
+                # shortcut: a row whose best-effort 'syncing' stamp failed still reads
+                # 'pending' and is not moved; widen only if that stamp starts failing.
+                self.store.db.execute(
+                    "UPDATE sources SET sync_status = 'synced', last_synced = ? "
+                    "WHERE id = ? AND sync_status = 'syncing'", (now, source_id))
             # The caller's terminal state row, written INSIDE this transaction.
             # After the COMMIT is too late: the row may not exist yet (a first-time
             # aggregate document), and a `delete_source_cascade` landing in the gap
@@ -1180,6 +1190,7 @@ class IngestionPipeline:
                         namespace=namespace,
                         tags=item_tags,
                         content_hash=content_hash,
+                        extraction_failed=extraction_failed(extraction),
                     )
                     created_item_ids.append(new_id)
                     self.store.add_source_location(
@@ -1290,6 +1301,7 @@ class IngestionPipeline:
             self.store.db.execute(
                 "UPDATE ingestion_jobs SET status = ?, items_processed = ?, updated_at = ? WHERE id = ?",
                 (_job_status(processed, total), processed, now, job_id))
+            record_failed_extractions(self.store, job_id, extractions, processed, kept)
             self.store.db.commit()
 
         await run_to_completion(_finalize)
@@ -1487,6 +1499,7 @@ class IngestionPipeline:
                         chunk_index=chunk.get('chunk_index', i),
                         summary=extraction.get('summary'),
                         content_hash=content_hash,
+                        extraction_failed=extraction_failed(extraction),
                     )
                     created_item_ids.append(new_id)
                     self.store.add_source_location(
@@ -1537,15 +1550,14 @@ class IngestionPipeline:
                                     source_id)
                 else:
                     self.store.delete_items_batch(_old_item_ids, owner_source_id=source_id)
-                if hash_keyed_source:
-                    # Restore the hash a failed attempt forgot, or every repeat
-                    # drop re-ingests; a key delta, as in _ingest_file_body.
-                    self.store.merge_source_properties(
-                        source_id, set_keys={'content_hash': content_hash},
-                        sync_status='synced', last_synced=now)
-                else:
-                    self.store.db.execute("UPDATE sources SET sync_status = 'synced' WHERE id = ?", (source_id,))
-                    self.store.update_source(source_id, last_synced=now)
+                # A hash-keyed text restores the hash a failed attempt forgot,
+                # or every repeat drop re-ingests; a key delta, as in
+                # _ingest_file_body. The store's take also keeps a pause
+                # clicked during this ingest.
+                self.store.merge_source_properties(
+                    source_id,
+                    set_keys={'content_hash': content_hash} if hash_keyed_source else None,
+                    sync_status='synced', last_synced=now)
             elif processed < total:
                 # Partial failure: remove only items created during THIS call so we
                 # never delete another item group sharing this source_id. Taken
@@ -1560,6 +1572,7 @@ class IngestionPipeline:
             self.store.db.execute(
                 "UPDATE ingestion_jobs SET status = ?, items_total = ?, items_processed = ?, updated_at = ? WHERE id = ?",
                 (_job_status(processed, total), total, processed, now, job_id))
+            record_failed_extractions(self.store, job_id, extractions, processed, kept)
             self.store.db.commit()
 
         await run_to_completion(_finalize)
@@ -1820,7 +1833,7 @@ class IngestionPipeline:
 #
 #   ``ingestion_budget`` -- the explicit-import chunk budget and its refusal.
 #   ``ingestion_rebuild`` -- the corpus re-embed sweep and its single-flight job row.
-#   ``ingestion_jobs`` -- the startup sweep of source-ingest job rows a stopped gateway left.
+#   ``ingestion_jobs`` -- source-ingest job rows: the startup sweep, a completed row's error.
 #
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
@@ -1843,6 +1856,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         ImportChunkBudgetError,
     )
     from kiro_crew.knowledge.ingestion_jobs import (  # noqa: F401
+        EXTRACTION_INCOMPLETE_PREFIX,
         INTERRUPTED_JOB_ERROR,
         reclaim_interrupted_ingest_jobs,
     )

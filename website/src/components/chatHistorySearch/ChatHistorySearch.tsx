@@ -22,7 +22,7 @@ import { useScrollEdges } from '../../hooks/useScrollEdges'
 import { fmtDate, fmtDateNumeric, fmtNumber, fmtTime, fmtWeekday } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { pinnedImageUrl } from '../../utils/pinnedPrompt'
-import { matchRanges } from '../globalChatSearch/highlight'
+import { usableRanges } from '../globalChatSearch/highlight'
 import CrewAvatar from '../CrewAvatar'
 import ErrorNotice from '../ErrorNotice'
 import { Btn } from '../ui'
@@ -61,11 +61,12 @@ export function hitTimeLabel(ts: string | undefined, now: Date = new Date()): st
   return fmtDateNumeric(d)
 }
 
-/** *text* with *query*'s words drawn in the accent colour. */
-function marked(text: string, query: string): ReactNode[] {
+/** *text* with the parts the search matched drawn in the accent colour: the gateway's
+ *  *marks* when it sent them, else *query*'s words (an older gateway). */
+function marked(text: string, query: string, marks?: ChatHistoryHit['marks']): ReactNode[] {
   const out: ReactNode[] = []
   let pos = 0
-  for (const [start, end] of matchRanges(text, query)) {
+  for (const [start, end] of usableRanges(text, query, marks)) {
     if (start > pos) out.push(text.slice(pos, start))
     out.push(<span key={start} className="text-accent font-medium">{text.slice(start, end)}</span>)
     pos = end
@@ -245,6 +246,19 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
     setActive(i => (down ? Math.min(i + 1, hits.length - 1) : Math.max(i - 1, 0)))
   }
 
+  // An unclaimed Escape pressed on the panel's other controls (Cancel, a tab,
+  // a hit) closes it too. The panel owns Escape ([data-escape-owner]), so a
+  // layer above it (a redaction card, the session control popover) yields
+  // the press here and the find's own stack layer is never asked (#25202).
+  // A press from a portal (a menu drawn outside the panel) is not the panel's.
+  const onPanelKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'Escape' || e.defaultPrevented || ime.isComposing(e)) return
+    if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return
+    if (e.currentTarget.closest('[data-history-search-off-screen]')) return
+    e.preventDefault()
+    onClose()
+  }
+
   const speaker = (hit: ChatHistoryHit) => (hit.role === 'user'
     ? i18nT('components.chatHistorySearch.role_you')
     // The bot's own name in its chat, Agent in a session chat.
@@ -278,7 +292,8 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
   return (
     // The panel answers Escape itself, so the composer's Escape-to-stop yields
     // to it (chat-input/escapeOwners.ts).
-    <div {...(escapeOwner ? { 'data-escape-owner': '' } : {})} className="flex flex-col h-full min-h-0 bg-bg" data-testid="chat-history-search">
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- Escape from any control inside closes the panel; the controls themselves are the focus targets.
+    <div {...(escapeOwner ? { 'data-escape-owner': '' } : {})} onKeyDown={onPanelKeyDown} className="flex flex-col h-full min-h-0 bg-bg" data-testid="chat-history-search">
       <div className="flex items-center gap-2 px-3 py-2 border-b border-border">
         <div className="flex flex-1 min-w-0 items-center gap-2 rounded-lg bg-bg-hover px-2.5 py-1.5 focus-within:ring-1 focus-within:ring-accent">
           <Search size={15} className="shrink-0 text-muted" aria-hidden />
@@ -406,7 +421,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
                       </span>
                       {hit.ts && <time dateTime={hit.ts} className="shrink-0 text-[12px] text-muted tabular-nums">{hitTimeLabel(hit.ts)}</time>}
                     </span>
-                    {hit.snippet && hit.role !== 'file' && <span className="min-w-0 break-words line-clamp-2 text-[13px] text-text">{textOn ? marked(hit.snippet, query) : hit.snippet}</span>}
+                    {hit.snippet && hit.role !== 'file' && <span className="min-w-0 break-words line-clamp-2 text-[13px] text-text">{textOn ? marked(hit.snippet, query, hit.marks) : hit.snippet}</span>}
                     <HitBadges hit={hit} />
                   </span>
                 </button>

@@ -9,13 +9,16 @@ import asyncio
 import getpass
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 from aiohttp import web
 
+from kiro_crew.artifact_store.comments import thread_root
+from kiro_crew.artifact_store.model import CommentParentNotFoundError
 from kiro_crew.artifacts import (
     ArtifactComment,
     ArtifactNotFoundError,
+    ArtifactReplacedError,
     ArtifactValidationError,
     filter_comments_for_forward,
     get_default_store,
@@ -37,6 +40,9 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     logger,
 )
 from kiro_crew.publish_provider import DEFAULT_PROVIDER, Capability, CommentAnchor, get_provider
+
+if TYPE_CHECKING:
+    from kiro_crew.artifact_store.model import CommentScope
 
 
 # ── Comments ──────────────────────────────────────────────────────────────────
@@ -173,6 +179,19 @@ async def api_artifact_comments(request: web.Request) -> web.Response:
 
     comments = await _run_off_loop(lambda: store.list_comments(slug))
 
+    # A comment an app wrote (``created_by_grant``) is listed only to a caller that
+    # asks with ``?include_app_comments=1``, which also handles its ``from_app``
+    # stamp. Without it the app's comments are left out, so a client from before the
+    # stamp existed (an open tab with an old script) never shows one as a person's,
+    # nor sends one to a chat as the user's feedback.
+    # A reply in a thread whose root is an app's goes with it: left behind, it would
+    # read as a root of its own, open, and a resolved thread would be forwarded again.
+    if request.query.get("include_app_comments", "").lower() not in ("1", "true"):
+        app_roots = {c.id for c in comments if c.created_by_grant}
+        comments = [
+            c for c in comments if not c.created_by_grant and (c.thread_id or c.id) not in app_roots
+        ]
+
     # ── Forwarding filter (comment→chat replay fix) ──
     # Opt-in: `?exclude_resolved=1` drops resolved threads, which is what the
     # forwarding paths want. Without the param the full list comes back, so
@@ -201,6 +220,9 @@ async def api_artifact_comments(request: web.Request) -> web.Response:
             "anchor_orphaned": c.anchor_orphaned,
             "created_at": c.created_at,
             "updated_at": c.updated_at,
+            # Written by an app credential through the Crew API: the app's text, never
+            # the user's. The sidebar labels it and Submit never sends it to a chat.
+            "from_app": bool(c.created_by_grant),
         }
         # comments.json is decoded verbatim, so a hand edit can leave anchor text
         # that is not a string; it is sent as no anchor (quote) or None (context)
@@ -303,7 +325,7 @@ async def api_artifact_post_comment(request: web.Request) -> web.Response:
         id=comment_id,
         origin="local",
         provider=None,
-        scope=scope,
+        scope=cast("CommentScope", scope),
         author=author,
         is_agent=is_agent,
         body=text,
@@ -494,7 +516,20 @@ async def api_artifact_reply_comment(request: web.Request) -> web.Response:
             logger.warning("reply_comment to provider failed: %s", exc)
             reply.sync_state = "push_failed"
 
-    await _run_off_loop(lambda: store.add_comment(slug, reply))
+    try:
+        # Under the store lock the reply hangs on its parent's thread root (a reply
+        # to a reply takes the root as parent), and a parent or artifact gone since
+        # the read above is refused, as the Crew API's reply does.
+        # shortcut: a provider reply pushed above stays remote-only when this write
+        # is refused; write locally before the push once the store can patch a
+        # comment's origin and sync_state.
+        await _run_off_loop(
+            lambda: store.add_comment(slug, reply, expect_created_at=art.created_at)
+        )
+    except CommentParentNotFoundError:
+        return _err("parent comment not found", status=404)
+    except (ArtifactNotFoundError, ArtifactReplacedError) as exc:
+        return _err(str(exc), status=404)
     _audit(
         tool="artifact_reply_comment",
         request=request,
@@ -535,11 +570,14 @@ async def api_artifact_mark_review(request: web.Request) -> web.Response:
     target = next((c for c in comments if c.id == comment_id), None)
     if not target:
         return _err("comment not found", status=404)
+    # A thread's status lives on its root (a reply keeps the status it was
+    # written with), so a reply's id acts on its thread root.
+    root = thread_root(target, {c.id: c for c in comments})
 
     # Resolve is human-only, so an agent must not undo it by moving a resolved
     # thread back to REVIEW. Same actor inference as resolve; a person can
     # still reopen or mark review from the dashboard.
-    if target.status == "resolved" and _is_agent_call(request):
+    if root.status == "resolved" and _is_agent_call(request):
         _audit(
             tool="artifact_mark_review",
             request=request,
@@ -556,13 +594,13 @@ async def api_artifact_mark_review(request: web.Request) -> web.Response:
     # capabilities.publish chokepoint (a provider-side review mutation is an
     # outbound state change). A denied policy keeps the review LOCAL.
     if (
-        target.origin
-        and target.origin != "local"
-        and target.target_external_id
+        root.origin
+        and root.origin != "local"
+        and root.target_external_id
         and (
             await _run_off_loop(
                 lambda: _publish_governance_denied(
-                    request, target.target_provider or DEFAULT_PROVIDER
+                    request, root.target_provider or DEFAULT_PROVIDER
                 )
             )
         )
@@ -570,19 +608,17 @@ async def api_artifact_mark_review(request: web.Request) -> web.Response:
     ):
         try:
 
-            provider = get_provider(target.target_provider or DEFAULT_PROVIDER)
+            provider = get_provider(root.target_provider or DEFAULT_PROVIDER)
             if Capability.COMMENTS_WRITE in provider.capabilities():
-                remote_id = target.origin.split(":", 1)[-1]
+                remote_id = root.origin.split(":", 1)[-1]
                 await asyncio.wait_for(
-                    provider.mark_review(
-                        external_id=target.target_external_id, remote_id=remote_id
-                    ),
+                    provider.mark_review(external_id=root.target_external_id, remote_id=remote_id),
                     timeout=_REMOTE_PROVIDER_TIMEOUT_S,
                 )
         except Exception as exc:
             logger.warning("mark_review on provider failed: %s", exc)
 
-    await _run_off_loop(lambda: store.update_comment(slug, comment_id, status="review"))
+    await _run_off_loop(lambda: store.update_comment(slug, root.id, status="review"))
     _audit(
         tool="artifact_mark_review",
         request=request,

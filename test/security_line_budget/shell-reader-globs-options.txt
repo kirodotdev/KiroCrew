@@ -1,0 +1,8 @@
++51
+`shell_normalizer.py` stood at 1,979 lines under the 2,000-line cap. Two groups of
+whole definitions move, byte for byte, into two new owners below it:
+`shell_normalizer_globs.py` (the glob and brace reading of a program name) and
+`shell_normalizer_options.py` (the option run of a nested shell's argv). The 51 lines
+are the two module docstrings, their imports, the import-back in `shell_normalizer.py`
+and the three `_EXPORTS` rows that now name `shell_normalizer_globs`. No function body
+changes.

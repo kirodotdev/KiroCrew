@@ -356,8 +356,10 @@ class OtlpDestination:
 
     - ``allow`` -- when set, a metric whose NAME is not in the set is dropped
       before encoding for this destination.  ``None`` means send every metric the
-      core collected, which is what an operator's own collector gets.  The set
-      holds full instrument names, ``kirocrew.`` prefix included.
+      core collected, which is what an operator's own collector gets, except a
+      name in ``product_metrics.HELD_FROM_EXPORT``, which no destination receives
+      whatever its ``allow`` says.  The set holds full instrument names,
+      ``kirocrew.`` prefix included.
     - ``point_attributes`` -- fixed key/value pairs added to every exported data
       point of this destination.  Values are constants fixed at construction; keys
       are checked at construction against a short reviewed allowlist
@@ -509,12 +511,16 @@ class BrowserCredentialTarget:
     own navigate was sent to a sign-in host) or ``"renew"`` (the page sent itself
     there, for example when the site's own sign-in ran out) or ``"page_request"``
     (a page's own request named another origin, through the optional
-    ``page_request_origin``).
+    ``page_request_origin``). ``start_url``, only with ``"page_request"``, is
+    the page on that origin the sign-in was sent from (``https://host/path``, no
+    query), or ``""``: start the sign-in there rather than at the origin's root, which
+    an API host behind a gateway answers with a 403 that redirects nowhere.
     """
 
     kind: str
     headless: bool
     reason: str
+    start_url: str = ""
 
 
 class BrowserCredentialProvider(Protocol):
@@ -557,12 +563,13 @@ class BrowserCredentialProvider(Protocol):
     still satisfies it; the gateway reads them with ``getattr``, and both must be
     callable. v1 addition (no ``CONTRACT_VERSION`` bump). WIRED:
     ``browser_harness.sign_in_guard``, on Kiro's Chromium with the same opt-in as
-    the cookies. ``sign_in_hosts()`` names the EXACT hosts of the sign-in service
-    the browser must never reach; answer it from memory. While it names one, the
-    gateway fails every request to those hosts and every redirect to them, so the
-    service never sets a cookie in the browser; the bulk :meth:`cookies` never sets
-    one there either. When a tab's main frame is sent there for a site, the gateway
-    calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
+    the cookies. ``sign_in_hosts()`` names the EXACT hosts of the sign-in service;
+    answer it from memory. Requests to those hosts go on (the bulk :meth:`cookies`
+    may seed the browser's own session there, both domain lists permitting). When a
+    tab's main frame is sent there for a site, the gateway holds that one bounce
+    (unless it leaves a sign-in host's own page, is the agent's own navigate there,
+    is a form post, or that site was asked about within 30 s, when it goes on
+    unasked) and calls ``sign_in_for_origin`` in a worker thread bounded at 15 s
     (``budgets.SIGN_IN_PROVIDER_S``): *origin* is ``https://host[:port]`` of that
     site. It is NOT checked against :meth:`domains` or ``browser.credentials.domains``
     and need not be a host the agent asked for: a page may have moved the tab there,
@@ -570,32 +577,60 @@ class BrowserCredentialProvider(Protocol):
     ``sign_in_for_origin`` MUST refuse (``refused``) an origin its own sign-in
     service does not serve; the gateway keeps only the sign-in-host fence, ``https``,
     the caller's URL gate, the governance ceiling and the switch. *sign_in_url* is
-    the intercepted URL, to hand to the signer as is, or EMPTY with ``target.reason
-    == "page_request"`` when the page built it (below); *site_cookies* the site's own
+    the intercepted URL, or EMPTY for a page's own request (below), with
+    ``target.reason == "page_request"``: start the sign-in at *origin* itself. When
+    the answer signs, the bounce is dropped and the page opened again; any other
+    answer lets the bounce go on to the sign-in host, so the browser signs in with
+    its own session. *site_cookies* the site's own
     ``{"name", "value"}`` pairs for that host. Answer ``{"ok": True, "cookies":
     [...]}`` with the cookies the SITE sets for that one origin (``domain`` absent
     or exactly its host; any other is dropped), or ``{"ok": False, "reason": code,
     "message": text}`` with ``code`` one of ``not_signed_in``,
     ``device_check_failed``, ``signer_missing``, ``signer_timeout``, ``refused`` or
-    ``other``. Refuse a sign-in whose last hop is not *origin*'s host. A raise or a
-    timeout is a fixed code; never put a secret in an exception or the message.
+    ``other``. Refuse a sign-in whose last hop is not *origin*'s host, except that an
+    ``ok`` answer may add ``"landing": url``: the ``https`` URL a sign-in whose
+    result is a one-time value in the URL (not a cookie) ends on, for the browser to
+    open, with ``cookies`` then possibly empty. The gateway opens it only on
+    *origin*'s host, a host the tab's op asked for or the page the tab showed before
+    it moved, and only when the caller's URL
+    gate passes, and never writes it to the audit log. A raise or a timeout is a fixed
+    code; never put a secret in an exception or the message.
 
     OPTIONAL ``page_request_origin(sign_in_url) -> Optional[str]``, read with
     ``getattr`` like the two above; absent, nothing changes. A page's own ``fetch``
-    or XHR to a sign-in host is always failed. With this method, the gateway hands
+    or XHR to a sign-in host goes on and signs nothing. With this method, the gateway hands
     it that request's URL and expects the bare ``https://host`` origin the URL would
     sign in (the API host a console calls), or ``None``. Parse it from memory; never
     fetch it. The gateway then signs that origin only when it passes every check
     above plus the caller's URL gate, whichever page named it. It then calls
     ``sign_in_for_origin`` with ``target.reason == "page_request"`` and an EMPTY
-    *sign_in_url*: the page built that URL, so start the sign-in at *origin*
-    itself and never use the page's URL. With this method present, the gateway
-    also signs a host the tab's main frame moved to by itself, and calls
-    ``sign_in_for_origin`` the same way (``page_request``, empty URL) whenever a
-    script sent the tab to the sign-in host itself, or a host in neither
-    :meth:`domains` nor ``browser.credentials.domains`` answered with its own 3xx
-    (that host wrote the URL). Only a listed host's own 3xx URL is handed on as it
-    is; without this method, a host off the lists is never signed.
+    *sign_in_url*: start the sign-in at *origin* itself, or at ``target.start_url``
+    when it is not empty (the URL on *origin* that request was redirected from, path
+    and no query). With this method present,
+    the gateway also signs a host the tab's main frame moved to by itself, and
+    calls ``sign_in_for_origin`` with ``target.reason == "page_request"`` and the
+    URL whenever a script sent the tab to the sign-in host itself, or a host in
+    neither :meth:`domains` nor ``browser.credentials.domains`` answered with its
+    own 3xx (that host wrote the URL). Only a listed host's own 3xx URL comes plain;
+    without this method, a host off the lists is never signed.
+
+    OPTIONAL ``sign_in_hop(hop_url) -> Optional[str]``, read with ``getattr`` and
+    used only beside ``sign_in_hosts`` and ``sign_in_for_origin``; absent, nothing
+    changes. The gateway asks it, in a worker thread bounded at 15 s, for one step
+    at the sign-in service: a main-frame ``GET`` to a sign-in host the background
+    signer did not sign, named by a sign-in host's own server redirect or reached by
+    the site's own move. Answer the callback URL that step would redirect to, or
+    ``None``; sign only a step your service would finish for the browser, and never
+    log the callback. The tab is redirected there only when it is ``https`` on one of
+    the step's hosts (for a site's own move, only that site) and passes the caller's
+    URL gate (``browser_harness.sign_in_hop``).
+
+    OPTIONAL ``sign_in_fetch(url, origin) -> Optional[str]``, read the same way and
+    used only beside ``sign_in_hop``: the body your sign-in host would answer the page
+    at *origin*'s own ``fetch`` or XHR ``GET`` of *url* with, or ``None``. The gateway
+    asks only when *url* carries one ``https`` ``redirect_uri`` on *origin*'s own host;
+    answer only a result issued to that host, and never log it. It is served ``200``,
+    readable by *origin* only.
 
     The agent must not be able to read whatever this provider reads from. The
     provider runs in the gateway, so its own files need no sandbox access; the
@@ -859,6 +894,146 @@ class SpeechProviderRegistry(Protocol):
     def default_tts(self) -> Optional[str]:
         """The ``voice_reply.provider`` an absent key resolves to; ``None`` = core default."""
         ...
+
+
+#: What a decision-model entry's ``check()`` answers (:class:`DecisionModelOffer`).
+#: Offered: the entry is listed and can be picked.
+DECISION_MODEL_OFFERED = "offered"
+#: Not available, shown: the entry is listed with its reason and cannot be picked.
+DECISION_MODEL_UNAVAILABLE = "unavailable"
+#: Not available, hidden: the entry is not listed at all.
+DECISION_MODEL_HIDDEN = "hidden"
+
+#: Where an entry sits in the Decision model list: above the built-in models, or
+#: after them and before "No model". Entries keep registration order within each.
+DECISION_MODEL_FIRST = "first"
+DECISION_MODEL_LAST = "last"
+
+
+@dataclass(frozen=True)
+class DecisionModelOffer:
+    """One answer of a :class:`DecisionModelEntry` ``check()``.
+
+    ``state`` is one of the three ``DECISION_MODEL_*`` states; anything else reads
+    as hidden. ``reason`` is the short line the list shows under an entry that is
+    not available. ``action`` is one step the owner can take about it; only a
+    sign-in step (:data:`PROVIDER_ACTION_LOGIN`) is defined, and taking it never
+    picks the entry.
+    """
+
+    state: str
+    reason: str = ""
+    action: Optional[ProviderAction] = None
+
+
+@dataclass(frozen=True)
+class DecisionCall:
+    """What core tells an entry's provider about the one decision it is asked.
+
+    Passed as the ``call=`` keyword of ``ask``, to a registered entry's provider
+    only. ``point`` is the decision point's name (``"skills.select"``), so a
+    provider can refuse or pause one kind of decision. ``time_left_s`` is what is
+    left of this decision's budget when ``ask`` is called: the configured
+    ``timeout_ms`` or a caller's shorter wait, less the time core already spent.
+    Core ends the decision at that limit whatever the provider does.
+    """
+
+    point: str
+    time_left_s: float
+
+
+class DecisionRefused(Exception):
+    """Raised by an entry's provider to refuse one decision: nothing was sent.
+
+    ``reason`` is one short word a reader can count: a lowercase slug of letters,
+    digits and ``-``, at most 32 characters (``"signed-out"``). Core writes it on
+    the decision row as ``error: "refused:<reason>"``, and anything that is not
+    such a slug as ``refused:unspecified``. A real failure stays ``error:
+    "provider"``, so the two can be counted apart. The decision then uses the
+    caller's built-in rule, as after any failure.
+    """
+
+    def __init__(self, reason: str = "") -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+@dataclass(frozen=True)
+class DecisionModelEntry:
+    """One decision model an edition adds to the Decision model list in Settings.
+
+    ``id`` is what the owner-only provider route takes as ``preset`` and the id a
+    fleet policy names in the ``providers`` allow list of ``capabilities.decisions``.
+    It is a lowercase slug and never a built-in id; boot refuses a context that
+    tries (``decision_models.validate_registry``). The route stores the address
+    ``edition://<id>``, which it builds itself, so the owner's consent is recorded
+    for this entry alone and no other model's consent is carried to it.
+
+    ``label`` and ``description`` are the entry's name and the line under it.
+    ``consent_text`` says what is sent and where; the list shows it before the pick
+    and while the entry is in use. ``policy_endpoint`` is the ``https://`` address of
+    the host a decision reaches: the ceiling's ``endpoints`` list is asked about that
+    host and its ``models`` list about ``model``. That host is the entry's alone: an
+    address written by hand that names it is never sent to, so a policy that allows
+    the host for the entry allows nothing else there. ``model`` is the id every
+    decision uses, whatever a config file says. It is a letter or digit, then
+    letters, digits, dots, dashes and underscores, 64 characters at most
+    (``decision_model_id.MODEL_ID_RE``, the rule the gate holds every model id to):
+    boot refuses any other, so no ``:`` and no ``/``. ``timeout_ms`` is at most
+    ``decision_models.MAX_TIMEOUT_MS``, the longest a built-in model takes.
+
+    ``provider(provider_config, model)`` builds the provider for one decision.
+    *model* is always this entry's ``model``. Core then awaits ``ask(state,
+    questions, call=DecisionCall(point, time_left_s))``, which returns every answer
+    or raises. **The provider is the gate on each decision.** It must refuse, by
+    raising :class:`DecisionRefused` with a reason word, whenever it does not know
+    that the entry is still allowed: the first decisions after a restart included,
+    because core does not run ``check`` at start. Core turns the refusal into the
+    built-in rule for that decision, writes the reason word on the decision row and
+    logs only the exception's class, so none of them carries decision text.
+
+    ``check`` says whether the entry is offered now. Core awaits it only on an
+    owner's action in the Decisions settings: when the owner opens them, picks this
+    entry or turns consent on for it. Never for a decision, never at start and
+    never for an entry the fleet policy refuses. It is bounded and fail-closed: a
+    check that raises, cancels itself or takes longer than
+    ``decision_models.CHECK_TIMEOUT_SECS`` reads as hidden. When two checks of one
+    entry overlap, the one that started last gives the answer. A not-available
+    answer stops the entry in this process until a later check answers offered, and
+    for at most ``decision_models.STOP_LAPSE_SECS`` (ten minutes): after that the
+    provider is the gate again, so one slow or failed check cannot keep a working
+    entry off. The loop rule on :class:`SttProvider` applies to ``check`` too.
+
+    WIRED through ``kiro_crew.decision_models``: ``GET`` and ``PUT
+    /api/decisions/provider``, ``PUT /api/decisions/consent``, ``provider.select``,
+    ``capability.provider_id`` and ``gate._consented_for``. v1 addition (no
+    ``CONTRACT_VERSION`` bump).
+    """
+
+    id: str
+    label: str
+    description: str
+    consent_text: str
+    policy_endpoint: str
+    model: str
+    provider: Callable[[Any, str], Any]
+    check: Callable[[], Awaitable[DecisionModelOffer]]
+    position: str = DECISION_MODEL_LAST
+    #: The ``provider.timeout_ms`` written when the entry is picked.
+    timeout_ms: int = 1000
+
+
+class DecisionModelRegistry(Protocol):
+    """The decision models an edition adds to the built-in ones.
+
+    ADD-only: an entry joins the built-in models and can never shadow one. Entries
+    come only from the composed context, never from config strings, so config can
+    SELECT a registered entry but cannot load code. The Default registers nothing,
+    so a standalone install has the same list, the same routes and the same
+    decisions as before the seam existed.
+    """
+
+    def entries(self) -> Tuple[DecisionModelEntry, ...]: ...
 
 
 class TelemetryProvider(Protocol):

@@ -58,6 +58,7 @@ from kiro_crew.dashboard.handlers.crew_worker_status import (  # noqa: F401
     _group,
     _looping,
     _progress_of,
+    _report_answered,
     _status,
 )
 from kiro_crew.dashboard.handlers.members import _deny_app_caller
@@ -575,13 +576,14 @@ def _ledger_items(root: str) -> dict[str, LedgerFacts]:
         value = work_ledger_board._redact_deep({"line": _markdown_line(text)}).get("line")
         return value[:WORKER_LINE_MAX] if isinstance(value, str) else ""
 
+    board = session_ledger.ledger_key(root)
     out: dict[str, LedgerFacts] = {}
     remote: list[Any] = []
     for worker, item in _ledger_work_items(root, remote).items():
         out[worker] = LedgerFacts(
             item.item_id,
             redacted(item.summary or item.title),
-            _progress_of(item),
+            _progress_of(item, _report_answered(board, item)),
             terminal=bool(getattr(item, "is_terminal", False)),
         )
     for item in remote:
@@ -590,9 +592,9 @@ def _ledger_items(root: str) -> dict[str, LedgerFacts]:
         out[REMOTE_KEY_PREFIX + item.item_id] = LedgerFacts(
             item.item_id,
             redacted(item.summary or item.title),
-            _progress_of(item),
+            _progress_of(item, _report_answered(board, item)),
             crew=str(item.worker_instance_id),
-            board=session_ledger.ledger_key(root),
+            board=board,
             title=redacted(item.title),
             work_item=item,
             terminal=bool(getattr(item, "is_terminal", False)),
@@ -841,6 +843,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
         [*(str(row.get("key")) for row in live), *closed],
     )
     workers: list[dict[str, Any]] = []
+    born = _created_at()
     get_slot = getattr(state, "get_slot", None)
     for row in live:
         key = str(row.get("key"))
@@ -857,6 +860,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 "status": status,
                 "group": _group(status, facts.progress, status == STATUS_IDLE and _looping(key)),
                 "last_activity": _last_activity(row),
+                "created_at": born.get(key, 0),
                 "ledger_item": item,
                 "summary": _worker_line(row, line, live_slot),
                 "created_by": str(row.get("created_by") or ""),
@@ -884,6 +888,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                 "status": STATUS_CLOSED,
                 "group": GROUP_DONE,
                 "last_activity": "",
+                "created_at": born.get(key, 0),
                 "ledger_item": item,
                 "summary": line,
                 "created_by": "",
@@ -903,6 +908,7 @@ async def api_crew_workers(request: web.Request) -> web.Response:
                     "status": status,
                     "group": _group(status, facts.progress),
                     "last_activity": "",
+                    "created_at": 0,
                     "ledger_item": facts.item,
                     "summary": facts.line,
                     "created_by": root,
@@ -1016,6 +1022,21 @@ async def api_crew_worker_approve(request: web.Request) -> web.Response:
     request_mid = body.get("request_mid")
     if action is None:
         return _bad("invalid_action", "action must be approve, reject or trust")
+    # A relayed pane answers one call at a time: a standing grant would outlive
+    # its capability (instance_pane_marker.refuses_standing_approval).
+    from kiro_crew.dashboard.instance_pane_marker import (
+        STANDING_APPROVAL_REFUSED,
+        refuses_standing_approval,
+    )
+
+    if refuses_standing_approval(request, action):
+        return web.json_response(
+            {
+                "error": "a relayed pane can only approve or reject this one call",
+                "code": STANDING_APPROVAL_REFUSED,
+            },
+            status=403,
+        )
     if not isinstance(request_id, str) or not request_id:
         return _bad("missing_request_id", "request_id is required")
     rows = await _stamped_rows(state)

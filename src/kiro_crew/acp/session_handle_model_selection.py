@@ -50,6 +50,12 @@ from kiro_crew.acp.client import (
     resolve_pin_spelling_on,
     resolve_usable_model,
 )
+from kiro_crew.acp.kas_start_late_answer import (
+    AcpAnswerSuperseded,
+    WriteMark,
+    note_config_write,
+    wait_past_start,
+)
 from kiro_crew.acp.session_handle_runtime_contract import (
     AcpRequestTimeout,
     AcpRuntimeDead,
@@ -563,7 +569,11 @@ async def set_model(self: AcpSessionHandle, model_id: str, *, inherit: bool = Fa
 
 
 async def apply_configured_model(
-    handle: AcpSessionHandle, configured_model: str, *, backend: str
+    handle: AcpSessionHandle,
+    configured_model: str,
+    *,
+    backend: str,
+    raise_on_error: bool = False,
 ) -> float | None:
     """Put a session that has just started on its configured model.
 
@@ -587,8 +597,9 @@ async def apply_configured_model(
     - anything else goes to :meth:`AcpSessionHandle.set_model`.
 
     Returns the milliseconds the model write took, or ``None`` when nothing was
-    sent. A write that fails is logged and the session keeps the model it has; it
-    never fails the start.
+    sent. A write that fails is logged and the session keeps the model it has.
+    With *raise_on_error*, the caller handles a write failure or runtime death.
+    Value refusals reported by the handle still use `model_pin_refused`.
     """
     if not configured_model or configured_model == DEFAULT_MODEL:
         return None
@@ -662,7 +673,11 @@ async def apply_configured_model(
     try:
         await handle.set_model(send_model)
         logger.info("Kiro runtime model set: %s", send_model)
+    except AcpAnswerSuperseded as exc:
+        logger.info("Kiro runtime model %s %s; the later write stands", send_model, exc)
     except Exception:
+        if raise_on_error:
+            raise
         logger.warning(
             "Failed to set model %s on kiro runtime session",
             send_model,
@@ -774,12 +789,15 @@ async def _config_option_answer(
     handle: AcpSessionHandle,
     answer: asyncio.Future[dict[str, Any]],
     drain_done: asyncio.Event | None,
+    sent: WriteMark | None = None,
 ) -> dict[str, Any]:
     """The result of a ``session/set_config_option`` *answer*, or the error it means.
 
     Waits :data:`_CONFIG_OPTION_REPLY_TIMEOUT` from the send, then, while the
     start's MCP wait is still running (*drain_done* not set), until that wait
-    ends: the deadline is the later of the two. No answer by then raises
+    ends: the deadline is the later of the two. A start's early pin write (*sent*
+    marks it) then lets the start go on and keeps waiting
+    (``kas_start_late_answer.wait_past_start``). No answer by then raises
     :class:`AcpTimeoutError`, as a reply read off the queue did, and the
     registration is dropped so a reply that never comes holds nothing.
     """
@@ -792,6 +810,7 @@ async def _config_option_answer(
                 await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 drain_end.cancel()
+        await wait_past_start(handle, answer, sent)
         if not answer.done():
             raise AcpTimeoutError(f"Timeout waiting for response to {METHOD_SET_CONFIG_OPTION}")
     finally:
@@ -866,14 +885,17 @@ async def set_config_option(self: AcpSessionHandle, config_id: str, value: str) 
     The wait lasts :data:`_CONFIG_OPTION_REPLY_TIMEOUT` from the send. For a write
     a task ``on_mode_set`` started sends, it lasts until the start's MCP wait ends
     (:data:`START_WAIT_END`) when that is later, since an answer that lands while
-    the start is still waiting costs it nothing.
+    the start is still waiting costs it nothing. The start's early pin task waits
+    on past that, after the start goes on (``kas_start_late_answer``).
     """
     drain_done = START_WAIT_END.get()
+    # Counted before the send, so an older answer read while this frame drains sees it.
+    sent = note_config_write(self, config_id)
     answer = await self._runtime.send_request_for_answer(
         METHOD_SET_CONFIG_OPTION,
         {"sessionId": self._session_id, "configId": config_id, "value": value},
     )
-    result = await _config_option_answer(self, answer, drain_done)
+    result = await _config_option_answer(self, answer, drain_done, sent)
     config_options = result.get("configOptions") if isinstance(result, dict) else None
     if isinstance(config_options, list):
         self._config_options = config_options
@@ -1099,7 +1121,9 @@ async def kas_switch_off_unserved_auto(handle: AcpSessionHandle) -> None:
         handle._model = intent
 
 
-async def settle_kas_model_select(self: AcpSessionHandle) -> None:
+async def settle_kas_model_select(
+    self: AcpSessionHandle, *, wait_secs: float | None = None
+) -> None:
     """Read a KAS select that came after the session answer, then judge the default.
 
     From engine 0.66.117 ``session/new`` answers without its ``model`` select
@@ -1111,6 +1135,10 @@ async def settle_kas_model_select(self: AcpSessionHandle) -> None:
     frame gets the same handling) until it is in or the bound runs out, and the
     served-default check then runs on it, whether the drain or this wait read
     it. A no-op on other backends and on an engine that answers with the select.
+
+    *wait_secs* replaces the start path's bound (``_KAS_SELECT_WAIT_SECS``) for a
+    caller that can wait longer: the cold model probe, whose session exists only
+    to read that select, waits as long as the engine's own model-list call may take.
     """
     if not self._runtime.acp_backend == ACP_BACKEND_KAS:
         return
@@ -1120,7 +1148,8 @@ async def settle_kas_model_select(self: AcpSessionHandle) -> None:
         return
     # Counted in rounds rather than read off a clock, so the bound holds
     # whatever the drain's own timing does.
-    for _ in range(int(_KAS_SELECT_WAIT_SECS / _KAS_SELECT_POLL_SECS)):
+    bound = _KAS_SELECT_WAIT_SECS if wait_secs is None else wait_secs
+    for _ in range(int(bound / _KAS_SELECT_POLL_SECS)):
         if self._kas_served_ids or not self._runtime.is_alive():
             break
         await self.drain_init(

@@ -288,11 +288,11 @@ jobs:
           & $python -B -I packaging/python_notices.py --extra-licenses packaging/python-licenses `
             --output (Join-Path $out "THIRD-PARTY-NOTICES.txt")
           if ($LASTEXITCODE -ne 0) { throw "a bundled Python package has no license text." }
-          # Ship checked-hash bytecode for the measured gateway import closure,
-          # which is what the script's pyc floor then verifies survived into the
-          # installed artifact.
+          # Ship unchecked-hash bytecode for the measured gateway and MCP stub
+          # import closures, which is what the script's pyc floor then verifies
+          # survived into the installed artifact.
           $env:PYTHONDONTWRITEBYTECODE = "1"
-          & $python -s packaging/precompile_windows.py --root $out --module kiro_crew.cli_server
+          & $python -s packaging/precompile_windows.py --root $out --module kiro_crew.cli_server --module kiro_crew.mcp_gateway.stub
           if ($LASTEXITCODE -ne 0) { throw "precompiling the gateway import closure failed." }
           Remove-Item Env:PYTHONDONTWRITEBYTECODE
           # Fail here, before the installer is built, when a payload file is too

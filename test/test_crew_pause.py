@@ -335,6 +335,19 @@ async def test_a_stop_the_compaction_declined_is_not_counted_as_stopped(routes, 
 
 
 @pytest.mark.asyncio
+async def test_a_root_turn_the_compaction_kept_running_is_named_not_stopped(routes, monkeypatch):
+    from kiro_crew.dashboard import chat_handlers
+
+    async def _stop(state: Any, slot: Any, **kw: Any) -> dict[str, Any]:
+        return {"ok": True, "info": "compacting"} if slot.key == "root" else {"ok": True}
+
+    monkeypatch.setattr(chat_handlers, "stop_slot_turn", _stop)
+    resp = await routes.handler.api_crew_pause(_req(_state(_TREE)))
+    body = json.loads(resp.text)
+    assert body["stopped"] == ["w1", "w3"] and body["not_stopped"] == ["root"]
+
+
+@pytest.mark.asyncio
 async def test_a_refused_stop_is_not_counted_as_stopped(routes, monkeypatch):
     """A stop refused with ``ok: False`` and no ``info`` (a cron run the pause may
     not cancel) stopped nothing, so Resume all owes it no Continue."""

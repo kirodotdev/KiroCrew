@@ -25,6 +25,7 @@ from test_snapshot import _setup_fake_kirocrew, unpinnable_argv
 
 from kiro_crew import pinned_fs
 from kiro_crew import snapshot as snap
+from kiro_crew.cron_service.store import _CRONS_FILE
 
 REPO_SRC = Path(__file__).resolve().parents[1] / "src"
 
@@ -469,7 +470,8 @@ def test_the_bundle_a_snapshot_writes_is_unchanged(
                 continue
             # A database is re-copied through the backup API, so only its presence is
             # the archive's promise; every other staged file is its live bytes.
-            assert tf.extractfile(m).read() == (home / rel).read_bytes(), rel
+            live = home / (_CRONS_FILE if rel == "crons.json" else rel)
+            assert tf.extractfile(m).read() == live.read_bytes(), rel
         manifest = json.loads(tf.extractfile(f"{root}/MANIFEST.json").read())
 
     assert list(manifest) == _MANIFEST_KEYS

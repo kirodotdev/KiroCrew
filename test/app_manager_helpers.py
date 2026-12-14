@@ -11,9 +11,7 @@ import pytest
 
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME
 
-# ---------------------------------------------------------------------------
 # Fixtures
-# ---------------------------------------------------------------------------
 
 #: The install's own refusal for a root `data` the data directory cannot stand
 #: beside -- the one explanation the install log, the AppResult and the audit

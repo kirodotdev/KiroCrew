@@ -328,6 +328,26 @@ def registry_local_control_plane_permitted() -> bool:
         return False
 
 
+def registry_mode_set_by_policy() -> bool:
+    """Whether the admin's security policy turns MCP registry mode on for this host.
+
+    The policy's top-level ``mcp_registry_mode`` (``GovernanceCeiling.mcp_registry_mode``),
+    read from the installed ceiling. ``True`` makes the host registry-governed whatever
+    ``agent.mcp_registry_mode`` says, so a reader of the mode takes
+    ``local is True or registry_mode_set_by_policy()``; the stored local value is never
+    rewritten, so taking the field out of the policy gives it back. Absent, ``false``,
+    no policy at all, or a ceiling that cannot be read all answer ``False``: the local
+    value then decides, as it did before the field existed.
+    """
+    try:
+        from kiro_crew.platform.context import current_context
+
+        return getattr(current_context().governance, "mcp_registry_mode", False) is True
+    except Exception:
+        logger.debug("security policy unreadable; agent.mcp_registry_mode decides", exc_info=True)
+        return False
+
+
 # ``distribution.on_unavailable`` dispositions.  Two values, because there are only
 # two questions: may this host run when the central ceiling cannot be established,
 # and may it run on a cache older than the fleet's staleness bound.
@@ -748,6 +768,17 @@ class GovernanceCeiling:
     # calls from those servers are refused there. A profile cannot carry this key.
     # Read through ``registry_local_control_plane_permitted`` below.
     mcp_registry_local_control_plane: bool = False
+    # Policy-only fleet switch (top-level ``mcp_registry_mode``). ``True`` puts every
+    # host reading this policy in MCP registry mode whatever its own
+    # ``agent.mcp_registry_mode`` says. A profile cannot carry this key. Read through
+    # ``registry_mode_set_by_policy`` above.
+    mcp_registry_mode: bool = False
+    # Policy-only fleet skill allowances (top-level ``skill_budgets``), in characters:
+    # the startup skill index and a trusted project's ``always: true`` bodies. 0 =
+    # unset, so the host's own ``skills.*`` config decides. A profile cannot carry
+    # this key. Read through ``context_assembly.budget.skill_allowances``.
+    skill_index_budget_chars: int = 0
+    skill_project_always_budget_chars: int = 0
     # Which precedence tier produced this ceiling (one of the ``TIER_*`` names, or
     # "" for a ceiling parsed outside the loader).  Its one consumer is the tier
     # audit in ``compose_tier_ladder``, which names authority and subordinate in the
@@ -816,6 +847,10 @@ class Profile:
     #: Defaults to ``()`` so every existing constructor and ``replace()`` call keeps
     #: working unchanged.
     unknown_scopes: Tuple[str, ...] = ()
+    #: Why the profile store substituted this profile for an unusable file of the
+    #: same name; "" for a profile loaded as written. A denial reports it in place
+    #: of the substitute's own rule, whose empty allow-set reads as a missing entry.
+    fallback_reason: str = ""
 
     def get(self, scope: str) -> Optional[object]:
         return self.controls.get(scope)

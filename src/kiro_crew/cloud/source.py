@@ -1279,26 +1279,36 @@ def _ensure_boundary(
     # through to the create below.
     if aws.is_access_denied(read_err):
         read_missing = aws.map_missing_action(read_err) or "iam:GetPolicy"
-        raise aws.AWSError(
+        summary = (
             f"could not read the permissions boundary '{name}': grant `{read_missing}` "
-            f"(see `kirocrew cloud iam-policy`) and retry — {(read_err or '').strip()[:300]}",
+            "(see `kirocrew cloud iam-policy`) and retry"
+        )
+        raise aws.AWSError(
+            f"{summary} — {(read_err or '').strip()[:300]}",
             action="iam:GetPolicy",
             missing_action=read_missing,
             returncode=rc,
             stderr=read_err or "",
+            summary=summary,
+            detail=(read_err or "").strip(),
         )
 
     # Absent, and this caller may not create it: refuse with the admin step that
     # can. The launcher policy grants no iam:CreatePolicy on such a name, so a
     # create here would only be denied.
     if admin_step:
-        raise aws.AWSError(
+        lead = (
             f"could not find the permissions boundary '{name}' (an AWS admin creates "
-            f"it once for this account with `{admin_step}`): "
-            f"{(read_err or '').strip()[:300]}",
+            f"it once for this account with `{admin_step}`)"
+        )
+        absent = aws.service_error_code(read_err or "") == "NoSuchEntity"
+        raise aws.AWSError(
+            f"{lead}: {(read_err or '').strip()[:300]}",
             action="iam:GetPolicy",
             returncode=rc,
             stderr=read_err or "",
+            summary=lead if absent else "",
+            detail=(read_err or "").strip() if absent else "",
         )
 
     # Not present → create it once from the content-fixed document.
@@ -1331,14 +1341,18 @@ def _ensure_boundary(
     missing = aws.map_missing_action(err)
     hint = f" — grant `{missing}` and retry" if missing else ""
     _audit_iam_policy_change("iam.create-policy", arn, "denied", error=(err or "").strip()[:300])
-    raise aws.AWSError(
+    lead = (
         f"could not create the permissions boundary '{name}' (an AWS admin can "
-        "create it once for this account with `kirocrew cloud iam-boundary`): "
-        f"{(err or '').strip()[:300]}{hint}",
+        "create it once for this account with `kirocrew cloud iam-boundary`)"
+    )
+    raise aws.AWSError(
+        f"{lead}: {(err or '').strip()[:300]}{hint}",
         action="iam:CreatePolicy",
         missing_action=missing,
         returncode=rc,
         stderr=err or "",
+        summary=f"{lead}{hint}" if missing else "",
+        detail=(err or "").strip() if missing else "",
     )
 
 

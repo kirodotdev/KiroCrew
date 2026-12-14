@@ -2,9 +2,10 @@
  * Mochi filters dashboard component CSS, while Crew Companion loads it.
  * Inline theme tokens let both galleries share one confirmation surface.
  */
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { i18nT } from '../i18n/t'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
+import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
 import { guideConfirm } from '../uiLocations/targetRegistry'
 
@@ -28,16 +29,19 @@ function InlineConfirmDialog({ question, settle }: { question: Question; settle:
   const titleId = useId()
   const ime = useDocumentImeLatch(true)
   useDialogFocusTrap(ref, NO_ESCAPE, { handleEscape: false })
-  // The window must skip the Escape that cancels this question.
-  useLayoutEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || !ime.claimKey(e)) return
-      e.preventDefault()
-      settle(false)
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [ime, settle])
+  // Escape cancels this question, as an overlay layer on the Escape stack
+  // (issue #25202): the question paints over the gallery that asked it, so it
+  // answers ahead of every document listener and ahead of a tip or viewer
+  // opened before it, which stays open. It marks the press and yields rather
+  // than takes: every layer under it and a window handler behind it skip a
+  // marked press, and the read-back stop, which must hear every Escape, still
+  // does. An Escape the IME owns is left to it.
+  useEscapeLayer(true, e => {
+    if (!ime.claimKey(e)) return 'yield'
+    e.preventDefault()
+    settle(false)
+    return 'yield'
+  }, ESCAPE_PRIORITY.overlay)
   // Neutral focus keeps Enter from approving a replacement question.
   useEffect(() => { ref.current?.focus({ preventScroll: true }) }, [question])
   return (

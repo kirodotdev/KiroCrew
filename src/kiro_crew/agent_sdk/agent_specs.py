@@ -7,7 +7,8 @@ custom-agent specs the way a session would: the hardened reader in
 The shared execution-prompt reader (``context_assembly.agent_spec``) takes KAS's
 prompt spelling, ``file://`` expansion and path check here too, the dashboard's
 unread-prompt notice its wording and backend gate, and a script cron's MCP client
-(``cron_script_mcp``) reads how KAS's header bridge dials a remote entry.
+(``cron_script_mcp``) reads how KAS's header bridge dials a remote entry, and a channel
+turn's spec-hook gate (``channel_spec_hooks``) asks whether its read finds a spec.
 Application code may not import ``kiro_crew.acp``
 (``scripts/check_agent_sdk_boundary.py``), so this module is the one seam they
 reach those reads through.
@@ -121,6 +122,29 @@ def agent_spec_absent(agents_dir: Path, agent_id: str) -> bool:
     return kas_agents.agent_spec_absent(agents_dir, agent_id)
 
 
+def turn_spec_declared(provider: object, agent: str) -> bool:
+    """Whether the spec read a turn on *provider* makes for *agent*'s hooks finds one. Blocking.
+
+    The read ``spec_hooks.turn_spec_hooks`` makes: a crewmate session's merged spec,
+    a trusted checkout spec, the user level, then on KAS the crewmate file the session
+    is handed or a consented folder agent. A spec that exists but cannot be read
+    answers ``True``; that read refuses on it.
+    """
+    from kiro_crew.agent_sdk import spec_hooks
+
+    try:
+        spec = spec_hooks._agent_spec(
+            agent,
+            spec_hooks.spec_project_dir(provider),
+            spec_hooks.provider_session_key(provider),
+            kas_checkout=spec_hooks.kas_hook_checkout(provider),
+            kas_folder=spec_hooks.kas_session_folder(provider),
+        )
+    except Exception:  # noqa: BLE001 - the turn's own read fails closed on it
+        return True
+    return bool(spec)
+
+
 def session_mcp_server_is_disabled(
     name: str, agent: str | None, *, work_dir: str | Path | None = None, session_key: str = ""
 ) -> bool:
@@ -191,8 +215,9 @@ def authored_spec_toolless_verdict(
     """Like :func:`authored_spec_is_toolless`, but ``None`` when no spec exists. Blocking.
 
     *backend* is the backend the caller's session starts on. On KAS the background
-    helper is judged as KAS is sent it (``client_mcp_array.kas_lite_spec_is_toolless``);
-    any other backend, or no backend, judges the file as the harness loads it.
+    helper is judged as KAS is sent it, Crew's own template, without reading a file
+    (``client_mcp_array.kas_lite_spec_is_toolless``); any other backend, or no
+    backend, judges the file as the harness loads it.
 
     ``False`` means a spec exists and it mounts something, or it exists and the
     reader will not answer for it: two specs declaring the name (ambiguous), a
@@ -211,12 +236,14 @@ def authored_spec_toolless_verdict(
     from kiro_crew.agent_spec_format import agent_spec_candidates
     from kiro_crew.config.paths import project_agents_dir
 
+    if backend == ACP_BACKEND_KAS:
+        # Judged before any file is read: KAS is sent Crew's own template for the
+        # background helper, so a missing, unreadable or edited file changes nothing.
+        sent = client_mcp_array.kas_lite_spec_is_toolless(agent, work_dir)
+        if sent is not None:
+            return sent
     spec = session_mcp.agent_spec_snapshot(agent, work_dir=work_dir)
     if spec is not None:
-        if backend == ACP_BACKEND_KAS:
-            sent = client_mcp_array.kas_lite_spec_is_toolless(agent, work_dir)
-            if sent is not None:
-                return sent
         return client_mcp_array.spec_is_toolless(spec)
     try:
         if agent_spec_path(agent) is not None:

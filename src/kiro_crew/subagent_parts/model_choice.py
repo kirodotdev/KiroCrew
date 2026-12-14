@@ -92,9 +92,14 @@ def _subagent_default_model(cfg: Any = None) -> str:
     caller holding one does not load it again here.
     """
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig, normalize_agent_model
 
-        cfg = cfg if cfg is not None else KiroCrewConfig.load()
+        cfg = (
+            cfg
+            if cfg is not None
+            else load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+        )
         model = normalize_agent_model(cfg.agent.role_models.get("subagent", ""))
         return model if isinstance(model, str) else ""
     except Exception:
@@ -109,9 +114,14 @@ def _subagent_default_effort(cfg: Any = None) -> str:
     Never raises. *cfg* as for :func:`_subagent_default_model`.
     """
     try:
+        from kiro_crew.config import load_memo
         from kiro_crew.config.loader import KiroCrewConfig
 
-        cfg = cfg if cfg is not None else KiroCrewConfig.load()
+        cfg = (
+            cfg
+            if cfg is not None
+            else load_memo.memoized("context.config", KiroCrewConfig.load, lambda c: c)
+        )
         val = cfg.agent.role_efforts.get("subagent", "")
         return val if isinstance(val, str) else ""
     except Exception:
@@ -323,9 +333,11 @@ def _effort_channel(backend: str | None) -> str | None:
     ``cli.json`` at spawn (kiro-cli), ``"config_option"`` for a harness that takes
     it as a live ``set_config_option`` push (KAS among them). Both answers are
     opt-in MEMBERSHIP in the sets the provider itself gates on, never "not one of
-    the others": a harness in neither set never receives the level. ``None`` (no
-    per-spawn backend) is the gateway default, which the verdict has always
-    described as the Kiro family.
+    the others": a harness in neither set receives no level on the wire. A harness
+    that takes the level as a launch argument (Strands) is the receipts' own check
+    (:func:`_launch_effort_note`), asked before this one. ``None`` (no per-spawn
+    backend) is the gateway default, which the verdict has always described as the
+    Kiro family.
     """
     from kiro_crew.acp_backends import (
         ACP_BACKENDS_EFFORT_OVERLAY,
@@ -337,6 +349,25 @@ def _effort_channel(backend: str | None) -> str | None:
     if backend in ACP_BACKENDS_EFFORT_VIA_CONFIG_OPTION:
         return "config_option"
     return None
+
+
+def _launch_effort_note(backend: str | None, reasoning_effort: str) -> str:
+    """The launch argument a per-spawn *backend* carries *reasoning_effort* as, or ``""``.
+
+    Non-empty where the harness's CLI takes the level on its argv whatever model
+    runs: the provider factory carries such a level by this same check
+    (``launch_effort_supported``) and the launch passes it, so the receipt says it
+    is applied rather than judging the model.
+    """
+    if not backend:
+        return ""
+    from kiro_crew.agent_sdk.backends import launch_effort_supported
+
+    if not launch_effort_supported(backend, reasoning_effort):
+        return ""
+    # shortcut: the flag ``strands_effort_args`` passes, as Strands is the one
+    # launch-effort harness; a second one with another flag names its own here.
+    return f"{backend} → --effort {reasoning_effort}"
 
 
 def _effort_judged_at_session_start(backend: str | None) -> bool:
@@ -374,6 +405,8 @@ def effort_drop_reason(
     Reporting-only: never raises and never influences whether or how a spawn
     proceeds. ``crew_agent`` has the same namespace semantics as allocation.
     """
+    if _launch_effort_note(backend, reasoning_effort):
+        return ""
     if not reasoning_effort or _effort_judged_at_session_start(backend):
         return ""
     if _effort_channel(backend) is None:
@@ -411,15 +444,21 @@ def effort_applied_note(
     """The delivery mirror of :func:`effort_drop_reason`, or ``""``.
 
     Names the resolved model and the family-specific cli.json settings key the
-    level is delivered under (``reasoning`` for GPT, ``output_config`` for
+    level is delivered under (``reasoning`` for GPT and Ergo, ``output_config`` for
     Claude) when a requested per-spawn effort WILL take effect. The key matters
     because kiro-cli silently ignores a level written under the wrong family
     key, so a bare "applied" would leave that failure mode unobservable.
     For a requested effort whose selection resolves, exactly one of this note,
     the drop reason and :func:`effort_pending_note` is non-empty. An unavailable
     selection leaves all three empty, and so does a per-spawn *backend* that
-    advertises its own effort levels. Reporting-only, same totality contract.
+    advertises its own effort levels. A *backend* that takes the level at launch
+    names the launch argument whether or not the selection resolves
+    (:func:`_launch_effort_note`).
+    Reporting-only, same totality contract.
     """
+    launch = _launch_effort_note(backend, reasoning_effort)
+    if launch:
+        return launch
     if not reasoning_effort or _effort_judged_at_session_start(backend):
         return ""
     resolved = _spawn_effective_model(model, agent, crew_agent=crew_agent, backend=backend)
@@ -455,6 +494,8 @@ def effort_pending_note(
     :func:`effort_drop_reason` and :func:`effort_applied_note`, same totality
     contract.
     """
+    if _launch_effort_note(backend, reasoning_effort):
+        return ""
     if not reasoning_effort or _effort_judged_at_session_start(backend):
         return ""
     if _effort_channel(backend) is None:

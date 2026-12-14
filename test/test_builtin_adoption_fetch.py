@@ -42,9 +42,7 @@ def _run(coro):
     return asyncio.run(asyncio.wait_for(coro, timeout=60))
 
 
-# --------------------------------------------------------------------------- #
 # Row 22: the tree digest
-# --------------------------------------------------------------------------- #
 
 
 def test_the_git_and_archive_paths_yield_the_same_digest(tmp_path, monkeypatch):
@@ -140,9 +138,7 @@ def test_an_over_cap_tree_is_refused(tmp_path, monkeypatch):
     assert refused.value.code == "tree_too_large"
 
 
-# --------------------------------------------------------------------------- #
 # Rows 17, 23: materializing an archive, and a tampered staged tree
-# --------------------------------------------------------------------------- #
 
 
 def _tar(members):
@@ -213,9 +209,7 @@ def test_a_staged_archive_changed_after_staging_fails_its_digest(tmp_path, monke
     assert refused.value.code == "archive_digest_mismatch"
 
 
-# --------------------------------------------------------------------------- #
 # Row 6: no git on the desktop, and the archive fallback
-# --------------------------------------------------------------------------- #
 
 
 def test_without_git_the_archive_path_stages_and_verifies(tmp_path, monkeypatch):

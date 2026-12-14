@@ -312,8 +312,8 @@ async def api_favorite_project_add(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "path must be a string", "code": "path_not_a_string"}, status=400
         )
-    path = path.strip()
-    if not path:
+    # Kept as sent: a folder name can end in a space.
+    if not path.strip():
         return web.json_response({"error": "path is required", "code": "path_required"}, status=400)
     path, is_dir, sensitive = await asyncio.to_thread(_probe_favorite_candidate, path)
     if not is_dir:
@@ -364,8 +364,8 @@ async def api_favorite_project_remove(request: web.Request) -> web.Response:
     denied = deny_non_dashboard_caller(request, "favorite_project_remove")
     if denied is not None:
         return denied
-    path = (request.query.get("path") or "").strip()
-    if not path:
+    path = request.query.get("path") or ""
+    if not path.strip():
         return web.json_response({"error": "path is required", "code": "path_required"}, status=400)
     try:
         dirs = await asyncio.to_thread(_remove_favorite_project, path)

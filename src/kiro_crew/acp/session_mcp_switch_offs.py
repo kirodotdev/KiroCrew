@@ -67,3 +67,40 @@ def _with_restrictions(
             entry["disabled"] = True
         servers[name] = entry
     return {**base, "mcpServers": servers}
+
+
+def session_mcp_disabled_servers(spec: Any, settings: Any) -> frozenset[str]:
+    """Every server switched off WHOLE by ``disabled: true``, from both sources.
+
+    A different question from :func:`session_mcp_restricted_servers`, and the
+    difference is what makes this its own function: a per-tool narrowing leaves a
+    server the user still wants, while ``disabled`` withdraws the server itself. The
+    array honours that through the ``tools`` allowlist -- ``agent.build_agent_config``
+    strips a disabled server's ``@alias``, so nothing mounts it -- but an allowlist
+    only governs elements the SPEC describes. A caller that appends an element of its
+    OWN (``AcpClient._append_member_dispatch_server``, which mounts a server the
+    template deliberately does not name) is outside that rule and has to ask this.
+
+    Unlike the restriction sets there is no backend condition on the answer: a
+    whole-server disable has no per-call form, so no harness can refuse a call to a
+    server it was handed. The only faithful action anywhere is not mounting it.
+
+    Same two sources as :func:`session_mcp_disabled_tools`, unioned for the same
+    reason -- a switch-off can only ever switch off -- and taken as the caller's
+    ALREADY-PARSED bytes so this cannot disagree with the array built beside it. The
+    control plane is NOT exempt: ``disabled`` on ``kirocrew-core`` is the user
+    saying so, and this function only reports it. Free of I/O.
+    """
+    names: set[str] = set()
+    for source in (spec, settings):
+        if not isinstance(source, dict):
+            continue
+        raw = source.get("mcpServers")
+        if not isinstance(raw, dict):
+            continue
+        for name, entry in raw.items():
+            # The shared launch predicate (fail-closed on a non-boolean), the same
+            # read the projections and the gateway rewriter make.
+            if mcp_entry_is_muted(entry):
+                names.add(str(name))
+    return frozenset(names)

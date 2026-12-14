@@ -106,6 +106,23 @@ describe('AppHost: a bundle replaced while no host showed it', () => {
     expect(reloadSpy).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps a mounted app running after an automatic update, and the next mount loads the new files', async () => {
+    const view = renderWithProviders(<AppHost app={app('auto-pad')} />)
+    expect(await screen.findByTestId('the-app', undefined, { timeout: LAZY_APP_TIMEOUT_MS })).toBeTruthy()
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('mc:app-reload', { detail: { app: 'auto-pad', unattended: true } }))
+    })
+    expect(reloadSpy).not.toHaveBeenCalled()
+    expect(screen.getByTestId('the-app')).toBeTruthy()
+    expect(screen.queryByTestId('app-host-replaced-bundle')).toBeNull()
+
+    view.unmount()
+    renderWithProviders(<AppHost app={app('auto-pad')} />)
+    expect(reloadSpy).toHaveBeenCalledTimes(1)
+    expect(bundle.calls).toEqual(['/apps/auto-pad/ui/index.mjs'])
+  })
+
   it('imports an app this document never loaded, whatever was announced for it', async () => {
     announce('fresh-app')
 

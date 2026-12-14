@@ -1,6 +1,6 @@
 // Task Runner workspace geometry — the run rail's persisted width and collapsed
-// state. Pure and React-free (mirrors apps/issue-radar/lib/format.ts), so it can
-// be imported from tests and from the page without pulling in the page itself.
+// state. Pure and React-free, so it can be imported from tests and from the
+// page without pulling in the page itself.
 import { loadColumnCollapsed, loadColumnWidth } from '../lib/columnWidth'
 
 export const RAIL_WIDTH_KEY = 'kc:task-runner:rail-width'

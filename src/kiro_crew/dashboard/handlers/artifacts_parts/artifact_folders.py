@@ -31,6 +31,8 @@ from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
     _err,
     _json_response,
     _non_owner_refusal,
+    _notify_artifact_folders_changed,
+    _notify_artifact_update,
     _read_json_body,
     _resolve_folder_ref_off_loop,
     _run_off_loop,
@@ -78,15 +80,14 @@ async def api_artifact_folders(request: web.Request) -> web.Response:
     try:
         # list_with_counts walks every artifact's meta.json (O(N) filesystem
         # scan). Offload it so the dashboard event loop stays responsive —
-        # same pattern as api_chat_folders. breadcrumb() rides along in the
-        # same executor call: it takes the folder-store lock once per folder,
-        # so leaving it inline would put O(folders) lock acquisitions back on
-        # the loop and cost a round trip each.
+        # same pattern as api_chat_folders. breadcrumbs() rides along in the
+        # same executor call and builds every path from one lock hold and one
+        # folder-id map; a breadcrumb() call per folder would rebuild the map
+        # once per folder.
         def _list_serialized() -> list[dict[str, Any]]:
-            return [
-                _serialize_folder(f, path=fstore.breadcrumb(f["id"]))
-                for f in fstore.list_with_counts(store)
-            ]
+            rows = fstore.list_with_counts(store)
+            paths = fstore.breadcrumbs()
+            return [_serialize_folder(f, path=paths.get(f["id"], "")) for f in rows]
 
         loop = asyncio.get_running_loop()
         out = await loop.run_in_executor(discovery_executor(), _list_serialized)
@@ -593,6 +594,15 @@ async def api_artifact_folder_delete(request: web.Request) -> web.Response:
         )
         return _err(str(exc), status=500)
     _cancel_artifact_folder_icon_tasks(summary.get("deleted_folder_ids") or [fid])
+    # Every open window drops what left: each artifact the cascade destroyed is a
+    # delete like the single-artifact route's (an open page of it says so), and the
+    # folder list is re-read for the folders, which no artifact frame names.
+    # shortcut: each deleted frame also re-reads the library list in every window, so a
+    # cascade of N artifacts costs up to N list reads per window; send one batched
+    # deleted frame if large cascades show up as load.
+    for gone in summary.get("deleted_artifact_slugs", []):
+        _notify_artifact_update(state, gone, 0, deleted=True)
+    _notify_artifact_folders_changed(state)
     kept = list(summary.get("kept_published_artifact_slugs", []))
     _audit(
         tool="artifact_folder_delete",

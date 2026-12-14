@@ -19,6 +19,7 @@ from aiohttp.test_utils import make_mocked_request
 from test_crew_api_app_credential import CLIENT, _bearer, _error, _grant, _send
 from token_auth_helpers import clear_nonces  # noqa: F401 -- autouse fixture
 
+from kiro_crew.apps.crew_api_grant import INSTALLED_ONLY_SCOPES
 from kiro_crew.dashboard import crew_api_auth, crew_api_scopes
 from kiro_crew.dashboard import local_authorization as la
 from kiro_crew.dashboard.crew_api_errors import contract_error, is_crew_api_path, is_owner_path
@@ -200,34 +201,49 @@ def test_the_owner_only_list_is_read_before_the_table() -> None:
 # ── through token auth: only a listed route serves an app credential ─────────
 
 
+#: The route only an installed App's credential reaches (crew_api_github_commands).
+INSTALLED_ONLY = ("POST", "/v1/crew/github/commands/{command_id}")
+
+
 def test_the_routes_that_serve_an_app_credential() -> None:
     """The whole list, so a route joins it only by a change to this test."""
     assert crew_api_auth.APP_SERVED_ROUTES == {
         MODELS,
+        ("POST", "/v1/responses"),
+        ("GET", "/v1/responses/{response_id}"),
+        ("GET", "/v1/responses/{response_id}/input_items"),
+        ("POST", "/v1/responses/{response_id}/cancel"),
+        ("POST", "/v1/conversations"),
+        ("GET", "/v1/conversations"),
+        ("GET", "/v1/conversations/{conversation_id}"),
+        ("POST", "/v1/conversations/{conversation_id}"),
+        ("DELETE", "/v1/conversations/{conversation_id}"),
+        ("GET", "/v1/conversations/{conversation_id}/items"),
+        ("GET", "/v1/crew/approvals"),
+        ("GET", "/v1/crew/approvals/{approval_id}"),
         ("GET", "/v1/crew/grant"),
         ("GET", "/v1/crew/bots"),
         ("GET", "/v1/crew/bots/{bot_id}/goals"),
         ("GET", "/v1/crew/bots/{bot_id}/reports"),
+        ("GET", "/v1/crew/chats"),
         ("GET", "/v1/crew/capabilities"),
         ("GET", "/v1/crew/info"),
+        ("GET", "/v1/crew/events"),
         ("GET", "/v1/crew/artifacts"),
         ("POST", "/v1/crew/artifacts"),
         ("GET", "/v1/crew/artifacts/{artifact_id}"),
+        ("PATCH", "/v1/crew/artifacts/{artifact_id}"),
+        ("DELETE", "/v1/crew/artifacts/{artifact_id}"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}/versions"),
+        ("GET", "/v1/crew/artifacts/{artifact_id}/comments"),
+        ("POST", "/v1/crew/artifacts/{artifact_id}/comments"),
+        INSTALLED_ONLY,
     }
+    # A served route needs no entitlement, except one an installed App's grant alone holds.
     for key in crew_api_auth.APP_SERVED_ROUTES:
-        assert ROUTES[key].api_tier == PUBLIC and not ROUTES[key].entitlements
-    assert crew_api_auth.app_owner_only_routes() == {
-        "/v1/responses",
-        "/v1/responses/{response_id}",
-        "/v1/responses/{response_id}/input_items",
-        "/v1/responses/{response_id}/cancel",
-        "/v1/conversations",
-        "/v1/conversations/{conversation_id}",
-        "/v1/conversations/{conversation_id}/items",
-        "/v1/crew/events",
-        "/v1/crew/approvals",
-        "/v1/crew/approvals/{approval_id}",
-    }
+        assert ROUTES[key].api_tier == PUBLIC
+        assert set(ROUTES[key].entitlements) <= set(INSTALLED_ONLY_SCOPES.values())
+    assert crew_api_auth.app_owner_only_routes() == set()
 
 
 @pytest.mark.asyncio
@@ -240,7 +256,8 @@ async def test_an_app_credential_holding_every_scope_reaches_only_the_listed_rou
         resp, _request, ran = await _send(
             router, path=_concrete(pattern), method=method, headers=_bearer(token)
         )
-        served = (method, pattern) in crew_api_auth.APP_SERVED_ROUTES
+        # A local grant can hold no installed-only scope, so that route refuses it.
+        served = (method, pattern) in crew_api_auth.APP_SERVED_ROUTES - {INSTALLED_ONLY}
         assert (resp.status, ran) == ((200, True) if served else (403, False)), (method, pattern)
 
 
@@ -268,6 +285,11 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
         resp, _request, ran = await _send(
             router, path=_concrete(pattern), method=method, headers=_bearer(token)
         )
+        if (method, pattern) == INSTALLED_ONLY:
+            # Served, but a local grant can hold no installed-only scope or entitlement.
+            assert (resp.status, ran) == (403, False), (method, pattern)
+            assert _error(resp)["code"] == "entitlement_required", (method, pattern)
+            continue
         if (method, pattern) in crew_api_auth.APP_SERVED_ROUTES:
             assert (resp.status, ran) == (200, True), (method, pattern)
             continue
@@ -281,30 +303,20 @@ async def test_an_app_credential_reaches_only_the_listed_routes_the_gateway_regi
     [
         # The row admits it, and no route serves an app: refused, and the row says why.
         (
-            "GET",
-            "/v1/crew/artifacts/{artifact_id}/versions",
-            "artifacts:read",
+            "POST",
+            "/v1/crew/bots/{bot_id}/wake",
+            "bots:wake",
             "owner_only",
             "owner_only:no-app-route",
             crew_api_auth.APP_CREDENTIAL_REFUSED,
         ),
         (
-            "GET",
-            "/v1/crew/artifacts/{artifact_id}/versions",
-            "responses:write",
-            "insufficient_scope",
-            "insufficient_scope",
-            "needs artifacts:read",
-        ),
-        # A route that serves the owner alone today is refused by tier, whatever
-        # the row would admit.
-        (
             "POST",
-            "/v1/conversations",
+            "/v1/crew/bots/{bot_id}/wake",
             "responses:write",
-            "owner_only",
-            "owner_only",
-            crew_api_auth.APP_CREDENTIAL_REFUSED,
+            "insufficient_scope",
+            "insufficient_scope",
+            "needs bots:wake",
         ),
         (
             "POST",
