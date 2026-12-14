@@ -401,6 +401,7 @@ class TestTick:
         Config and the learned-cost store are sizing inputs, not live signals,
         so the worker thread must not touch either.
         """
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         monkeypatch.setattr(
             KiroCrewConfig,
             "load",
