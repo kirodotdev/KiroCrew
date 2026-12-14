@@ -413,10 +413,12 @@ def test_an_old_adapter_on_an_unapproved_folder_offers_the_turn_on_row(
 
     with pytest.raises(ClaudeHeldProjectSettingsUnroutable) as refused:
         _start_on_old_adapter(repo, monkeypatch)
-    # Before any process starts, and the text names both ways out.
-    assert "0.33.1" in str(refused.value)
-    assert str(refused.value).startswith("Turn on this folder's Claude Code settings")
-    assert "npm i -g" in str(refused.value)
+    # Before any process starts. The safe fix leads, Turn on comes second, and the
+    # sentence names no version.
+    text = str(refused.value)
+    assert text.startswith("Update Claude Code support to chat here: run `npm i -g ")
+    assert text.index("Update Claude Code support") < text.index("if you trust this folder")
+    assert "0.33.1" not in text and "0.84.0" not in text
 
     rows: list[dict] = []
     monkeypatch.setattr(
@@ -425,7 +427,8 @@ def test_an_old_adapter_on_an_unapproved_folder_offers_the_turn_on_row(
     worded = asyncio.run(notice.offer_settings_for_refused_start(None, object(), refused.value))
 
     assert isinstance(worded, ClaudeHeldProjectSettingsUnroutable)
-    assert "row above" in str(worded) and "npm i -g" in str(worded)
+    assert str(worded).startswith("Update Claude Code support to chat here: run `npm i -g ")
+    assert "Or, if you trust this folder's settings, Turn on in the row above." in str(worded)
     assert [r["project_hooks_folder"] for r in rows] == [os.path.realpath(repo)]
     assert rows[0]["project_hooks"] == "off"
     # Its card reads back the Claude settings tier, not a KAS agent's hooks.
@@ -472,7 +475,8 @@ def test_a_refused_start_whose_row_offers_no_turn_on_points_at_what_works(
 
     assert rows and not (rows[0][1].get("meta") or {}).get("project_hooks")
     assert "project-settings allow" not in str(worded) and "npm i -g" in str(worded)
-    assert str(worded).startswith("Do what the row above says")
+    assert str(worded).startswith("Update Claude Code support to chat here: run `npm i -g ")
+    assert "Or, if you trust this folder's settings, do what the row above says" in str(worded)
     row = rows[0][0][3]
     if case == "too_many_root":
         # The row names the root, whose yes covers the root's file.

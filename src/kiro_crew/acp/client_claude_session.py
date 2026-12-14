@@ -672,10 +672,10 @@ def _claude_below_floor_refusal(
         # servers): turning them on removes it, so the text names that way.
         return ClaudeHeldProjectSettingsUnroutable.for_surface_without_prompt(
             folder=os.fspath(getattr(client, "_work_dir", None) or ""),
+            # No version in the sentence: the step is the same whatever is installed.
             lead=(
-                f"This chat didn't start: {named or 'this claude-agent-acp'} can't leave "
-                "out this folder's own Claude Code settings until you turn them on "
-                f"({floor} or newer can)."
+                "This chat didn't start: this Claude Code support can't leave out this "
+                "folder's own settings until you turn them on."
             ),
             upgrade=upgrade,
         )

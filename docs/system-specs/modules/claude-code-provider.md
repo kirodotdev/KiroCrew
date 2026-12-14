@@ -1546,8 +1546,11 @@ The row names each held key in plain words
 (`project_settings_cli._shown`), so a repository's key cannot add a line to the row, lists an `env` value as its `NAME=value` pairs, and
 labels Claude Code's own hook events (`SessionStart` and the rest) in
 `_PROJECT_HOOK_WHEN`. A refused Turn on on a Claude card is headed "Couldn't change
-Claude Code settings" (`save_failed_claude`). The old-adapter refusal opens with the
-step that lets the chat start and ends with the upgrade command. When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
+Claude Code settings" (`save_failed_claude`). Every wording of the old-adapter refusal
+(`held_project_refusal.ClaudeHeldProjectSettingsUnroutable`) opens with the fix that
+needs no yes, updating the adapter (`_update_step`, the command in backticks), and offers
+the folder's settings second, "if you trust this folder's settings"; its sentence names
+no adapter version (the gateway log has it). When the list is longer than the row shows (`_PROJECT_HOOK_ROWS`), the row says
 how many more there are and offers no Turn on: it names `kirocrew project-settings
 status <folder>`, which lists every value and command, and `allow <folder>`. The row carries `project_hooks_tier: "claude"`, and its card reads back
 `GET /api/project-hooks/consent?tier=claude&files=<names>`, whose `enabled` is false
