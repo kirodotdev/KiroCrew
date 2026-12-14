@@ -99,6 +99,32 @@ class TestSkillUsageLedger:
         assert led.score("old")[0] == 0.0  # dropped by TTL
         assert led.score("new")[0] == 1.0
 
+    def test_last_use_outlives_the_ranking_ttl(self, tmp_path):
+        # An old-format file: the 45-day entry leaves ranking but last_use keeps it.
+        old_ts = time.time() - 45 * 24 * 60 * 60
+        (tmp_path / "skill-usage.json").write_text(
+            json.dumps({"version": 1, "keys": {"old": {"hits": 3, "last_seen": old_ts}}})
+        )
+        led = _ledger(tmp_path)
+        assert led.score("old")[0] == 0.0
+        assert led.last_use("old") == old_ts
+        led._last_flush = time.time()
+        led.record("other")
+        assert led.flush() is True
+        data = json.loads((tmp_path / "skill-usage.json").read_text())
+        assert "old" not in data["keys"]
+        assert data["last_used"]["old"] == old_ts
+        assert _ledger(tmp_path).last_use("old") == old_ts
+
+    def test_last_use_past_retention_is_dropped(self, tmp_path):
+        gone_ts = time.time() - skill_usage._LAST_USE_RETAIN_SECS - 100
+        (tmp_path / "skill-usage.json").write_text(
+            json.dumps({"version": 1, "keys": {}, "last_used": {"gone": gone_ts, "bad": "x"}})
+        )
+        led = _ledger(tmp_path)
+        assert led.last_use("gone") == 0.0
+        assert led.last_use("bad") == 0.0
+
     @pytest.mark.parametrize("literal", ["NaN", "Infinity", "-Infinity"])
     def test_a_non_finite_time_is_dropped_on_load(self, tmp_path, literal):
         # No TTL can expire a NaN or Infinity time, so the load drops the entry.
