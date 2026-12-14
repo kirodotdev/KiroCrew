@@ -15,7 +15,7 @@ import { pickToolLabel } from '../../utils/toolLabel'
 import { deriveToolCallTitle } from '../../utils/toolCallTitle'
 import { toApiDecision } from '../../utils/approvalDecision'
 import { alreadyResolvedDecision, decisionVerdict, mintResponseId, resolvedByLine, settledElsewhereLine, settledNoticeKind } from './sharedDecision'
-import { baseCommandLabel, truncateCommandLabel } from '../../utils/trustPatterns'
+import { truncateCommandLabel } from '../../utils/trustPatterns'
 import { permissionRowTarget } from '../../types/approvalTarget'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import type { CoordinatorApprovalTarget, SubagentActivity } from '../../types'
@@ -29,6 +29,7 @@ import { REJECT_APPROVAL_EVENT } from '../../pages/chat/composerFocus'
 import { refusalText } from '../../utils/toolGrantRefusal'
 import { stripToolCallLead } from '../../lib/toolRowContract'
 import { COMMAND_WRAP } from './commandWrap'
+import { CommandFamily } from './commandFamily'
 
 /* The slot's approval chrome as state: the pending tool approval (its
    decision submit, the approval-mode discovery hint and nudge, the ghost
@@ -85,11 +86,11 @@ function decisionReceipt(decision: string, origin: string | undefined, ttlSecond
     components: { mono: createElement('span', { className: `bg-bg-elevated px-1.5 py-0.5 rounded font-mono ${COMMAND_WRAP} border border-border` }, truncateCommandLabel(fullCommand, 80)) },
   })
   const time = ttlSeconds !== undefined ? fmtTime(Date.now() + ttlSeconds * 1000) : ''
-  // The family as the Trust menu's family row prints it (a mono span, no
-  // quotes), so the receipt names it the same way the row did.
+  // The family as the Trust menu's family row prints it (each name in mono,
+  // or-joined, no quotes), so the receipt names it the same way the row did.
   const baseLine = (i18nKey: string, values?: Record<string, string>) => createElement(Trans, {
     i18nKey, values,
-    components: { mono: createElement('span', { className: `font-mono ${COMMAND_WRAP}` }, baseCommandLabel(baseCommand)) },
+    components: { mono: createElement('span', null, createElement(CommandFamily, { baseCommand })) },
   })
   switch (decision) {
     case 'approved':
@@ -219,14 +220,6 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     resolvedLine.current = ''
     if (line) setApprovalNotice(current => (current === line ? null : current))
   }, [])
-  // Only a card this tab has not shown before clears it; a card still on screen
-  // beside the settled one must not.
-  const shownCards = useRef(new Set<string>())
-  useEffect(() => {
-    const now = [approvalId, askId].filter((id): id is string => !!id)
-    if (now.some(id => !shownCards.current.has(id))) clearResolvedLine()
-    shownCards.current = new Set(now)
-  }, [approvalId, askId, clearResolvedLine])
   useEffect(() => clearResolvedLine, [slotId, clearResolvedLine])
   // A standing grant's line outlasts the next card, but never the session it
   // was made in: one composer serves whichever session is active, and "trusted
@@ -253,6 +246,16 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   const approvalKey = approvalRequestKey(approvalId, approvalMid, approvalTarget?.origin === 'coordinator' ? approvalTarget.instance : undefined)
   const shownRequest = useRef('')
   shownRequest.current = pendingApproval ? approvalKey : ''
+  // Only a card this tab has not shown before clears it; a card still on screen
+  // beside the settled one must not. A card is its request (`approvalKey`), not
+  // its id alone: a native and a coordinator row can share an `approval_id`,
+  // and the one promoted when the other is answered is a new card.
+  const shownCards = useRef(new Set<string>())
+  useEffect(() => {
+    const now = [pendingApproval && approvalId ? approvalKey : undefined, askId].filter((id): id is string => !!id)
+    if (now.some(id => !shownCards.current.has(id))) clearResolvedLine()
+    shownCards.current = new Set(now)
+  }, [pendingApproval, approvalId, approvalKey, askId, clearResolvedLine])
   const approvalToolInput = (approvalMeta?.tool_input as string) || ''
   const approvalIsReadOnly = !!(approvalMeta?.is_read_only)
   const approvalFullCommand = (approvalMeta?.full_command as string) || ''

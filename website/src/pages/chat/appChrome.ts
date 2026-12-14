@@ -1,4 +1,5 @@
-import { inUntrustedContent } from '../../guide/guideMarkers'
+import { GUIDE_UNTRUSTED_ATTR } from '../../guide/guideMarkers'
+import { GUIDE_APP_ATTR } from '../../guide/appTargets'
 
 /* The app's own chrome, found by its markers. A marker is a plain DOM attribute
    (`data-chat-pane`, `data-pane-title-row`, `data-transcript-top-overlay`,
@@ -10,11 +11,23 @@ import { inUntrustedContent } from '../../guide/guideMarkers'
    (composerFocus.ts) would focus or answer through a forged row. Every marker
    lookup that decides layout or where a chord acts goes through these, which
    never return an element inside content an agent or a file wrote
-   (`inUntrustedContent`, the renderer's untrusted root). */
+   (the renderer's untrusted root, `data-guide-untrusted`).
+
+   An installed app's routed page carries that marker too (`guideAppRootProps`,
+   with `data-guide-app`), so the guide never points into it, and an app can
+   host the whole chat page there (the SDK's `ChatPanel`). That root is not
+   message content: the chat inside it is the app's own, and its pane, overlays
+   and approval row are what the card's cap and the chords must find. So the
+   walk passes an app root and stops only at a root without `data-guide-app`.
+   A message rendered in that chat still sits under the renderer's own root,
+   which has no `data-guide-app`, however it marks its own elements. */
 
 /** Whether *el* is the app's own: not inside rendered agent or file content. */
 export function isAppChrome(el: Element): boolean {
-  return !inUntrustedContent(el)
+  for (let root = el.closest(`[${GUIDE_UNTRUSTED_ATTR}]`); root; root = root.parentElement?.closest(`[${GUIDE_UNTRUSTED_ATTR}]`) ?? null) {
+    if (!root.hasAttribute(GUIDE_APP_ATTR)) return false
+  }
+  return true
 }
 
 /** Every match of *selector* in *scope* that is the app's own. */

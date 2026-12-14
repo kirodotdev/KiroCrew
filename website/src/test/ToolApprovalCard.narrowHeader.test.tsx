@@ -42,7 +42,8 @@ describe('the approval card header on a narrow pane', () => {
     Object.assign(shell.chat!.messages[1].meta!, { full_command: '/work/bin/repository_automation_and_release_management --help', base_command: '/work/bin/repository_automation_and_release_management' })
     renderWithProviders(<ChatInput {...defaultProps} />, { store: createTestStore(shell) })
     openTrust()
-    expect(screen.getByTestId('trust-base-scope').className).toContain(COMMAND_WRAP)
+    // Each name in the family is its own mono box, which wraps at spaces.
+    expect(screen.getByTestId('trust-base-scope').querySelector('.font-mono')!.className).toContain(COMMAND_WRAP)
   })
 
   it('bounds every text that does not wrap: the status pill and the command key', () => {
