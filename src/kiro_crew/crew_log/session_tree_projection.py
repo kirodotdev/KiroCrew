@@ -757,7 +757,9 @@ class SessionTreeProjection:
         surplus = len(self._spawned) - TREE_UNIT_CAP
         if surplus <= 0:
             return
-        if _stp_seed._fabric_on():  # spare spawns go first (``store_retention.SpawnWindow``)
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        if runtime_fabric_on():  # spare spawns go first (``store_retention.SpawnWindow``)
             from kiro_crew.crew_log.spawn_eviction_fabric import evict_spawned
 
             return evict_spawned(self, surplus)
