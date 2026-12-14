@@ -19,9 +19,11 @@ from pathlib import Path
 from kiro_crew import platform_compat
 from kiro_crew.apps.manager import copy_app_tree_as_installed, preserved_data_awaits
 from kiro_crew.apps.manifest import (
+    REQUIREMENTS_TXT_MAX_BYTES,
     AppManifest,
     is_module_style_entry_point,
     requirements_in_tree,
+    requirements_verdict,
     runtime_provisions_requirements,
     spawn_launches_entry_point_as_python,
 )
@@ -209,6 +211,44 @@ def _packaging_file_refusal(files: list[str], *, final: bool) -> str:
     )
 
 
+def _unreadable_requirements_refusal(cause: str) -> str:
+    """The refusal for a root ``requirements.txt`` the runtime would not read.
+
+    Only an app the desktop exception covers reaches it -- one with a consumer the
+    runtime provisions and no ``backend.hooks`` -- so the shared
+    :data:`_DESKTOP_BUILD_REFUSAL`, which sends the author to those rules, names
+    nothing they can fix. *cause* is
+    :func:`~kiro_crew.apps.manifest.requirements_verdict`'s for the checkout's file,
+    the clause the provisioner logs when it refuses a file, and it names no path.
+    It is ``""`` when that file passes the rule and only the install's copy of the
+    app fails it, as a link into a name the copy leaves out does. That copy is a
+    preview, not the app directory: it sits elsewhere, and without the gateway's own
+    ``data`` and ``.app_secret``, so its clause can misname what the link meets
+    there, and the message gives the reason every such layout shares instead.
+    """
+    rule = (
+        "Kiro Crew's desktop build installs a requirements.txt only for an app's backend "
+        "or stdio MCP server, into the app's own dependency folder, from the installed app "
+        "directory. The install-time build step cannot install it instead: that step "
+        "installs into Kiro Crew's own interpreter, which is inside the signed application "
+        "bundle and cannot be installed into. The runtime reads a requirements.txt of at "
+        f"most {REQUIREMENTS_TXT_MAX_BYTES} bytes that is a regular file in the app "
+        "directory, or a link to one inside it."
+    )
+    if cause:
+        return f"This app's requirements.txt cannot be installed, because {cause}. {rule}"
+    return (
+        "This app's requirements.txt cannot be installed, because it does not lead to a "
+        "file the install copies into the app directory. The install leaves some names "
+        "out, puts the app's preserved data at data/ when it keeps data from an earlier "
+        "install, keeps .app_secret for itself, and keeps a link's text as written, so a "
+        "link that works in the repository can lead elsewhere once the app is installed. "
+        f"{rule} The install accepts a requirements.txt link only when it leads to a file "
+        "the install copies from the repository; the backend.hooks section of "
+        "docs/app-kit/manifest-reference.md gives examples of the links it refuses."
+    )
+
+
 def _desktop_build_refusal(
     build_dir: Path, manifest: AppManifest, *, self_managed: bool, final: bool
 ) -> str:
@@ -304,7 +344,12 @@ def _desktop_build_refusal(
                 # its window to create the target; the final pass judges the
                 # post-script checkout and refuses if it is still dangling there.
                 return ""
-            return _DESKTOP_BUILD_REFUSAL
+            # The checkout's own verdict names what the author wrote: a link out of
+            # the app directory, which the copy omits, fails there. A file that
+            # passes it fails only in the copy, and gets the copy's shared reason.
+            return _unreadable_requirements_refusal(
+                requirements_verdict(build_dir, requirements)[1]
+            )
     return ""
 
 
