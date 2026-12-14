@@ -268,11 +268,12 @@ def test_off_the_settings_schema_serves_mains_keys_and_none_of_the_fabrics(monke
     paths = [e.path for e in schema.served_entries()]
     # The switch's own preview row is served off: it is how the fabric is turned on.
     mains = [p for p in paths if p != "dashboard.feature_previews.runtime_fabric"]
-    # B=41b3bb88f3c value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1006 paths
+    # main f9666da3bac value: sha256(json.dumps([e.path for e in SCHEMA_REGISTRY])), 1008
+    # paths (41b3bb88f3c's 1006 plus browser.task_judge and slack.transport)
     digest = hashlib.sha256(json.dumps(mains).encode()).hexdigest()
     assert (len(mains), digest) == (
-        1006,
-        "36ad93188f10e0179e2b86d2a605a89f4818eff5e29cfde4981de7860b0b7798",
+        1008,
+        "4dca0f1d26ec7e0a9073605bdfbb855e61eac99151288c503e59ff4e39529905",
     )
     by_path = {e.path: e for e in schema.SCHEMA_REGISTRY}
     for path in _FABRIC_PATHS:

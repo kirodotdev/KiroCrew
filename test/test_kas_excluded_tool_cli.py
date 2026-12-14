@@ -88,11 +88,11 @@ def agents_dir(monkeypatch, tmp_path) -> Path:
 def preview(monkeypatch):
     """Store the ``kas_subagents`` preview: ``True``, ``False`` or ``None`` (never set)."""
 
-    def _set(value: bool | None, *, sharing: bool = False) -> None:
+    def _set(value: bool | None, *, sharing: bool | None = None) -> None:
         cfg = KiroCrewConfig()
         previews: dict = {} if value is None else {"kas_subagents": value}
-        # Sharing is on unless its preview holds False.
-        previews["chat_runtime_sharing"] = sharing
+        if sharing is not None:
+            previews["chat_runtime_sharing"] = sharing
         cfg.dashboard.feature_previews = previews
         monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda _cls, *a, **k: cfg))
 
@@ -423,14 +423,25 @@ async def test_a_session_the_preview_does_not_reach_keeps_the_rule(
 
 
 @pytest.mark.asyncio
-async def test_chat_runtime_sharing_reads_the_rule_as_without_it(agents_dir, preview):
-    """No engine below the native floor shares a chat, so sharing changes no rule."""
+async def test_the_chat_runtime_sharing_preview_keeps_the_rule(agents_dir, preview, monkeypatch):
+    """A chat on a shared runtime is placed by a spec that starts no native sub-agent."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")  # main's answer; on is pinned below
+    _write(agents_dir, "mine", excludedTools=_IDS)
+    preview(True, sharing=True)
+
+    assert _held(await _entry())
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # on, no engine below the native floor shares a chat
+async def test_on_chat_runtime_sharing_reads_the_rule_as_without_it(agents_dir, preview):
+    """With the fabric on, the sharing preview changes no rule: both answers are fixed."""
     _write(agents_dir, "mine", excludedTools=_IDS)
     preview(True, sharing=False)
     unshared = _held(await _entry())
     preview(True, sharing=True)
 
-    assert _held(await _entry()) == unshared
+    assert (unshared, _held(await _entry())) == (False, False)
 
 
 @pytest.mark.asyncio

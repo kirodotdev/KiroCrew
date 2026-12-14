@@ -63,6 +63,9 @@ class _Fixture:
             cancel_later=lambda: None,
             exit_now=lambda: self.exits.append(self.clock.t),
             loop_major_faults=lambda _tid: None,
+            # A wedged loop thread's progress is flat. Read for real (the fabric's busy
+            # deferral, on), any other thread taking the GIL moves this one's switches.
+            loop_progress=lambda _tid: 0,
             log=log,
             host_stalled=(lambda: self.stalled) if reader else None,
             desktop_hosted=desktop_hosted,
