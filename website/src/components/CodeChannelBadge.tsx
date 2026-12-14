@@ -1,4 +1,4 @@
-import { Archive, CircleCheck, Code, ExternalLink } from 'lucide-react'
+import { Archive, CircleCheck, Code, ExternalLink, Pause } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { i18nT } from '../i18n/t'
 import { cn } from '../lib/utils'
@@ -176,14 +176,16 @@ const LONG_CHANNEL_NAME = 24
 /** A header chip: the Slack mark, the visible text, then the link glyph. The
  *  same chip pattern as the header's other chips (`ChatHeaderChips`). The
  *  visible text is drawn for the eye; `name` stays the chip's accessible
- *  name at every width. */
-function HeaderChip({ href, title, testId, tone, name, long = false, children }: {
-  href: string; title: string; testId: string; tone: string; name: string; long?: boolean; children: ReactNode
+ *  name at every width. `cue` sits beside the mark at every width, so a
+ *  state the words carry (a paused thread) still shows in the mark-only form. */
+function HeaderChip({ href, title, testId, tone, name, long = false, cue, children }: {
+  href: string; title: string; testId: string; tone: string; name: string; long?: boolean; cue?: ReactNode; children: ReactNode
 }) {
   const tier = long ? HEADER_TIERS.long : HEADER_TIERS.fit
   const body = (
     <>
       <SlackMark size={11} />
+      {cue}
       <span aria-hidden="true" className={tier.words} data-testid={`${testId}-words`}>{children}</span>
       <span className="sr-only">{name}</span>
     </>
@@ -208,7 +210,7 @@ function HeaderLink({ info }: { info: CodeChannelInfo }) {
   const StateIcon = info.status === 'archived' ? Archive : info.status === 'wrapped_up' ? CircleCheck : null
   const stateTone = info.status === 'wrapped_up' ? 'text-ok' : 'text-muted'
   const tone = info.status === 'archived'
-    ? 'border-border border-dashed bg-bg-elevated/60 text-muted'
+    ? 'border-muted border-dashed bg-bg-elevated/60 text-muted'
     : 'border-border bg-accent-subtle text-text'
   const url = codeChannelUrl(info)
   return (
@@ -217,6 +219,7 @@ function HeaderLink({ info }: { info: CodeChannelInfo }) {
       testId="code-channel-badge-header"
       tone={tone}
       long={name.length > LONG_CHANNEL_NAME}
+      cue={StateIcon ? <StateIcon size={10} className={`shrink-0 ${stateTone}`} aria-hidden="true" data-testid="code-channel-status-mark" /> : undefined}
       // What the chip is comes first, so a screen reader hears it before the name.
       name={[i18nT('components.codeChannelBadge.label'), name, StateIcon ? state : ''].filter(Boolean).join(' ')}
       title={lines(
@@ -229,10 +232,7 @@ function HeaderLink({ info }: { info: CodeChannelInfo }) {
         ? <span className="whitespace-nowrap" dir="auto" data-testid="code-channel-name">{name}</span>
         : <span className="shrink-0 whitespace-nowrap">{i18nT('components.codeChannelBadge.label_short')}</span>}
       {StateIcon && (
-        <span className={`inline-flex shrink-0 items-center gap-0.5 ${stateTone}`} data-testid="code-channel-status">
-          <StateIcon size={10} className="shrink-0" aria-hidden="true" />
-          <span className="whitespace-nowrap">{state}</span>
-        </span>
+        <span className={`whitespace-nowrap ${stateTone}`} data-testid="code-channel-status">{state}</span>
       )}
     </HeaderChip>
   )
@@ -311,7 +311,8 @@ export function SlackThreadLink({ slot }: { slot?: SlackLinkSlot | null }) {
     <HeaderChip
       href={href}
       testId="slack-thread-link-header"
-      tone={paused ? 'border-border border-dashed bg-bg-elevated/60 text-muted' : 'border-border bg-accent-subtle text-text'}
+      tone={paused ? 'border-muted border-dashed bg-bg-elevated/60 text-muted' : 'border-border bg-accent-subtle text-text'}
+      cue={paused ? <Pause size={10} className="shrink-0 text-muted" aria-hidden="true" data-testid="slack-thread-paused-mark" /> : undefined}
       name={paused
         ? `${i18nT('components.codeChannelBadge.thread_label')} ${i18nT('components.codeChannelBadge.thread_paused')}`
         : i18nT('components.codeChannelBadge.thread_label')}

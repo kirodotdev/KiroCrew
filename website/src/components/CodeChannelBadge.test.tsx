@@ -171,6 +171,8 @@ describe('CodeChannelBadge header: the full link', () => {
   ] as const)('a %s channel says so in words', (status, key) => {
     render(<CodeChannelBadge info={info({ status })} variant="header" />)
     expect(screen.getByTestId('code-channel-status').textContent).toBe(k(key))
+    // Its state icon sits outside the width-tiered words, so the mark-only form keeps it.
+    expect(screen.getByTestId('code-channel-status-mark').closest('[data-testid="code-channel-badge-header-words"]')).toBeNull()
   })
 
   it('a narrow header row narrows the chip to its Slack mark, its name kept for a screen reader', () => {
@@ -225,8 +227,11 @@ describe('SlackThreadLink: the header link to a mirrored Slack thread', () => {
     const link = { channel: 'slack', label: 'Slack', target: '…0001', direction: 'out' as const, live: true }
     const { rerender } = render(<SlackThreadLink slot={{ ...THREAD, links: [{ ...link, paused: false }] }} />)
     expect(screen.queryByTestId('slack-thread-paused')).toBeNull()
+    expect(screen.queryByTestId('slack-thread-paused-mark')).toBeNull()
     rerender(<SlackThreadLink slot={{ ...THREAD, links: [{ ...link, paused: true }] }} />)
     expect(screen.getByTestId('slack-thread-paused').textContent).toBe(k('thread_paused'))
+    // The pause glyph sits outside the width-tiered words, so the mark-only form keeps it.
+    expect(screen.getByTestId('slack-thread-paused-mark').closest('[data-testid="slack-thread-link-header-words"]')).toBeNull()
     expect(screen.getByRole('link').getAttribute('title')?.split('\n')).toEqual([k('thread_open'), k('thread_paused_hint')])
     expect(screen.getByRole('link')).toHaveAccessibleName(`${k('thread_label')} ${k('thread_paused')} ${k('opens_in_slack')}`)
     // A paused ORIGIN row is not the mirror this chip names.

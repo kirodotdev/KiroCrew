@@ -24,6 +24,7 @@ const THREAD = { slack_linked: true, slack_channel: 'C0THREAD1', slack_thread_ts
 const PAUSED = { ...THREAD, links: [{ channel: 'slack', label: 'Slack', target: '…0001', direction: 'out' as const, live: true, paused: true }] }
 const CHANNEL = { channel_name: 'fix-login', status: 'active' as const, web_url: 'https://slack.com/app_redirect?channel=C0CODE1&team=T0TEAM1' }
 const LONG_CHANNEL = { ...CHANNEL, channel_name: 'incident-2026-login-regression-on-staging-eu-west' }
+const ARCHIVED = { ...CHANNEL, status: 'archived' as const }
 
 function Row({ width, children }: { width: string; children: ReactNode }) {
   return (
@@ -47,6 +48,7 @@ function App() {
           <Row width={width}><SlackThreadLink slot={PAUSED} /></Row>
           <Row width={width}><CodeChannelBadge info={CHANNEL} variant="header" /></Row>
           <Row width={width}><CodeChannelBadge info={LONG_CHANNEL} variant="header" /></Row>
+          <Row width={width}><CodeChannelBadge info={ARCHIVED} variant="header" /></Row>
         </div>
       ))}
     </div>
