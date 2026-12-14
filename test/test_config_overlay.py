@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import json
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -13,6 +12,7 @@ import pytest
 
 from kiro_crew import atomic_write as aw
 from kiro_crew import platform_compat, windows_acl
+from kiro_crew.config import loader_pipeline
 from kiro_crew.config.loader import (
     DEGRADED_WHOLE_CONFIG,
     KiroCrewConfig,
@@ -461,7 +461,6 @@ class TestConfigOverlayLoad:
 
         assert cfg.agent.dangerously_skip_permissions is False
 
-    @pytest.mark.skipif(sys.platform == "win32", reason="Windows uses its native DACL")
     def test_world_writable_warning_fires(self, tmp_path: Path, caplog) -> None:
         import logging
         import os
@@ -476,6 +475,7 @@ class TestConfigOverlayLoad:
 
         with (
             patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
+            patch.object(loader_pipeline, "_IS_WINDOWS", False),
             caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"),
         ):
             cfg = KiroCrewConfig.load()
@@ -483,67 +483,100 @@ class TestConfigOverlayLoad:
         assert cfg.agent.dangerously_skip_permissions is True
         assert "world-writable" in caplog.text
 
-    @pytest.mark.skipif(sys.platform != "win32", reason="Windows DACL semantics")
-    def test_windows_uses_dacl_instead_of_synthetic_mode_bits(self, tmp_path: Path, caplog) -> None:
-        import logging
+    _ME_SID = "S-1-5-21-1-2-3-1001"
 
-        config_dir = tmp_path / ".kirocrew"
-        config_dir.mkdir()
-        (config_dir / "config.json").write_text(json.dumps({"agent": {"provider": "acp"}}))
-        local_file = config_dir / "config.local.json"
-        local_file.write_text(json.dumps({"agent": {"yolo": True}}))
-        me_sid = platform_compat.current_user_sid()
-        assert me_sid
-        trusted = SimpleNamespace(
-            owner_sid=me_sid,
-            null_dacl=False,
-            writers=(),
-            unparsable_ace_types=(),
-            volume_is_local=True,
-        )
-
-        with (
-            patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
-            patch.object(windows_acl, "describe", return_value=trusted),
-            caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"),
-        ):
-            cfg = KiroCrewConfig.load()
-
-        assert cfg.agent.dangerously_skip_permissions is True
-        assert "world-writable" not in caplog.text
-        assert "unsafe or unverifiable Windows ACL" not in caplog.text
-
-    @pytest.mark.skipif(sys.platform != "win32", reason="Windows DACL semantics")
-    def test_windows_warns_for_an_untrusted_dacl_writer(self, tmp_path: Path, caplog) -> None:
-        import logging
-
+    def _load_on_windows(self, tmp_path: Path, security: SimpleNamespace) -> list[str]:
+        """Load with the Windows branch on; return the names of the threads it started."""
         config_dir = tmp_path / ".kirocrew"
         config_dir.mkdir()
         (config_dir / "config.json").write_text(json.dumps({"agent": {"provider": "acp"}}))
         (config_dir / "config.local.json").write_text(json.dumps({"agent": {"yolo": True}}))
-        me_sid = platform_compat.current_user_sid()
-        assert me_sid
-        offender = SimpleNamespace(
-            sid="S-1-1-0",
-            describe=lambda: "Everyone (S-1-1-0) [GENERIC_WRITE]",
-        )
-        unsafe = SimpleNamespace(
-            owner_sid=me_sid,
+        started: list[str] = []
+
+        class _InlineThread:
+            def __init__(self, *, target, args, daemon, name):
+                assert daemon
+                self._run = lambda: target(*args)
+                self._name = name
+
+            def start(self) -> None:
+                started.append(self._name)
+                self._run()
+
+        with (
+            patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
+            patch.object(loader_pipeline, "_IS_WINDOWS", True),
+            patch.object(loader_pipeline.threading, "Thread", _InlineThread),
+            patch.object(platform_compat, "current_user_sid", return_value=self._ME_SID),
+            patch.object(windows_acl, "describe", return_value=security),
+        ):
+            cfg = KiroCrewConfig.load()
+        assert cfg.agent.dangerously_skip_permissions is True
+        return started
+
+    @staticmethod
+    def _security(*, writers: tuple = (), owner_sid: str = _ME_SID) -> SimpleNamespace:
+        return SimpleNamespace(
+            owner_sid=owner_sid,
+            owner_name="me",
             null_dacl=False,
-            writers=(offender,),
+            writers=writers,
             unparsable_ace_types=(),
             volume_is_local=True,
         )
 
-        with (
-            patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
-            patch.object(windows_acl, "describe", return_value=unsafe),
-            caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"),
-        ):
-            KiroCrewConfig.load()
+    def test_windows_uses_dacl_instead_of_synthetic_mode_bits(self, tmp_path: Path, caplog) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            started = self._load_on_windows(tmp_path, self._security())
+
+        assert started == ["mc-overlay-acl"]
+        assert "world-writable" not in caplog.text
+        assert "Windows ACL" not in caplog.text
+
+    def test_windows_warns_for_an_untrusted_dacl_writer(self, tmp_path: Path, caplog) -> None:
+        import logging
+
+        offender = SimpleNamespace(
+            sid="S-1-1-0",
+            rights=("GENERIC_WRITE",),
+            describe=lambda: "Everyone (S-1-1-0) [GENERIC_WRITE]",
+        )
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            self._load_on_windows(tmp_path, self._security(writers=(offender,)))
 
         assert "unsafe or unverifiable Windows ACL" in caplog.text
         assert "S-1-1-0" in caplog.text
+
+    def test_windows_warns_for_a_foreign_owner(self, tmp_path: Path, caplog) -> None:
+        import logging
+
+        with caplog.at_level(logging.WARNING, logger="kiro_crew.config.loader"):
+            self._load_on_windows(tmp_path, self._security(owner_sid="S-1-5-21-9-9-9-2000"))
+
+        assert "owned by another account" in caplog.text
+
+    def test_windows_acl_check_runs_off_the_loading_thread(self, tmp_path: Path) -> None:
+        """The load starts the ACL check and returns without running it inline."""
+        config_dir = tmp_path / ".kirocrew"
+        config_dir.mkdir()
+        (config_dir / "config.json").write_text(json.dumps({"agent": {"provider": "acp"}}))
+        (config_dir / "config.local.json").write_text(json.dumps({"agent": {"yolo": True}}))
+        check = patch.object(loader_pipeline, "_check_overlay_acl")
+        with (
+            patch("kiro_crew.config.loader.config_dir", return_value=config_dir),
+            patch.object(loader_pipeline, "_IS_WINDOWS", True),
+            patch.object(loader_pipeline, "_OVERLAY_ACL_IN_FLIGHT", set()),
+            patch.object(loader_pipeline.threading, "Thread") as thread,
+            check as checked,
+        ):
+            KiroCrewConfig.load()
+
+        checked.assert_not_called()
+        thread.assert_called_once()
+        assert thread.call_args.kwargs["target"] is checked
+        thread.return_value.start.assert_called_once_with()
 
 
 class TestSubtractOverlay:
