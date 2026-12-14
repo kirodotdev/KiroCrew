@@ -561,18 +561,23 @@ async def test_a_yes_on_a_request_that_did_not_resolve_names_the_owners_step(fak
 
 
 @pytest.mark.asyncio
-async def test_a_yes_on_a_host_that_is_not_served_names_no_owners_step(
-    fake_aws, tmp_path, monkeypatch
+@pytest.mark.parametrize("seen_by_the_hold", [True, False], ids=["held_path", "kas_unasked"])
+async def test_on_a_host_that_is_not_served_each_call_is_refused_with_no_card(
+    fake_aws, monkeypatch, seen_by_the_hold
 ):
+    """Two calls in a row: neither waits for a person, both get the reason and the step."""
     monkeypatch.setattr(resolve, "host_is_served", lambda: False)
-    client, _sent = _client(tmp_path)
-    await _held_and_approved(client)
-
-    answer = await access.answer(SESSION, ARGS)
-
     reason = f"{resolve.NOT_SERVED} {resolve.NOT_SERVED_STEP}"
-    assert answer == {"ok": False, "reason": reason, "code": "not_served"}
+
+    for call_id in ("call-1", "call-2"):
+        if seen_by_the_hold:
+            event = event_from_wire("kas", call_id=call_id)
+            assert await person_ask.needs_person(event) == ""
+        answer = await access.answer(SESSION, ARGS)
+
+        assert answer == {"ok": False, "reason": reason, "code": "not_served"}
     assert resolve.OWNER_STEP not in reason
+    assert state._confirms == {}
     assert fake_aws.calls == []
 
 
@@ -852,6 +857,14 @@ def test_an_exact_ask_outranks_a_whole_server_allow():
     ],
 )
 def test_a_policy_that_does_not_run_the_tool_unasked_is_left_alone(policy):
+    assert kas_aws_ask.with_access_ask(policy) is policy
+
+
+def test_a_host_that_is_not_served_gets_no_ask_rule(monkeypatch):
+    """The tool then runs unasked and refuses; no card asks for a yes that grants nothing."""
+    monkeypatch.setattr(resolve, "host_is_served", lambda: False)
+    policy = {"rules": [{"capability": "mcp", "effect": "allow", "match": ["kirocrew-core/*"]}]}
+
     assert kas_aws_ask.with_access_ask(policy) is policy
 
 
