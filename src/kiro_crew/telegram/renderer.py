@@ -123,6 +123,7 @@ from kiro_crew.telegram.renderer_display import (
     _may_exceed_rendered,
     _neutralize_md,
     _shrunk_limit,
+    _stash_fences,
     _utf16_len,
 )
 from kiro_crew.telegram.renderer_tables import (
@@ -350,7 +351,11 @@ def _md_to_telegram_html(text: str) -> str:
             return _keep(f"<code>{html.escape(inner)}</code>") if inner else ""
         return _keep(f"<pre>{html.escape(inner.rstrip(chr(10)))}</pre>")
 
-    text = TELEGRAM_FALLBACK_FENCE.sub(_keep_fence, text)
+    text = _stash_fences(
+        text,
+        lambda _source, body: _keep(f"<pre>{html.escape(body.rstrip(chr(10)))}</pre>"),
+        _keep_fence,
+    )
     text = TELEGRAM_FALLBACK_INLINE_CODE.sub(
         lambda m: _keep(f"<code>{html.escape(m.group(1))}</code>"), text
     )
