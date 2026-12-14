@@ -1480,9 +1480,9 @@ object value is checked leaf by leaf; a rule with a clamp function is unchanged)
 because the loader answers such a value by clamping it or by falling back to UTC.
 The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
 
-A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array
-(`kirocrew config set agent.apps_trusted '["a","b"]'`); anything else is refused with nothing
-written. Details: [cli](cli.md) (`config set`).
+A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array with
+no control character in its items (`kirocrew config set agent.apps_trusted '["a","b"]'`);
+anything else is refused with nothing written. Details: [cli](cli.md) (`config set`).
 
 A `--local` dotted-leaf write keeps an overlay section's other keys; a whole-object
 write replaces the section and prints a stderr hint naming the keys it dropped (same

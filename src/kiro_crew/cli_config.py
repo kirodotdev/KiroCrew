@@ -1651,20 +1651,71 @@ def _parse_list_value(key: str, raw: str) -> list:
     held. No other spelling is guessed at: a list field's item type (``list[int]``
     for a Telegram user id, ``list[str]`` for a Slack one) is not known here, and a
     wrongly typed list is dropped the same way.
+
+    An array with a control character in an item is refused too. Shells pass the
+    backslashes of a typed Windows path through unchanged, and JSON reads the ``\\t``
+    and ``\\b`` of ``["C:\\tools\\bin"]`` as a tab and a backspace, so the stored path
+    is not the one typed. Most list settings hold paths, ids, names and hosts, where a
+    control character is a typed escape; a value that needs one, such as a newline in
+    a ``taskrunner.test_command`` script, is written with ``config edit`` or ``--file``.
     """
     text = raw.strip()
     try:
         loaded = json.loads(text)
     except ValueError:
-        raise ValueError(f"expected a JSON array, got {raw!r}\n" + _list_hint(key)) from None
+        backslash = _doubled_backslashes_mend(raw)
+        # repr doubles each backslash, which beside the advice to double them reads as
+        # done, so that value is shown as typed, with only an unprintable character escaped.
+        shown = (
+            "'" + "".join(c if c.isprintable() else repr(c)[1:-1] for c in raw) + "'"
+            if backslash
+            else repr(raw)
+        )
+        hint = _list_hint(key, backslash=backslash)
+        raise ValueError(f"expected a JSON array, got {shown}\n" + hint) from None
     if isinstance(loaded, list):
+        for number, item in enumerate(loaded, start=1):
+            if _holds_control_character(item):
+                raise ValueError(
+                    f"item {number} holds a control character (a JSON escape such as \\t)\n"
+                    + _list_hint(key, backslash=True)
+                    + "\n   A value that needs a tab or a newline is saved in config.json with"
+                    " kirocrew config edit."
+                )
         return loaded
     raise ValueError(
         f"expected a JSON array, got a JSON {type(loaded).__name__}\n" + _list_hint(key)
     )
 
 
-def _list_hint(key: str) -> str:
+def _holds_control_character(value: object) -> bool:
+    """Whether a decoded JSON *value* has a character below U+0020 in any of its strings."""
+    pending: list[object] = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if any(ord(char) < 0x20 for char in item):
+                return True
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
+def _doubled_backslashes_mend(raw: str) -> bool:
+    """Whether *raw* is an accepted list value once each of its backslashes is doubled."""
+    if "\\" not in raw:
+        return False
+    try:
+        loaded = json.loads(raw.strip().replace("\\", "\\\\"))
+    except ValueError:
+        return False
+    return isinstance(loaded, list) and not _holds_control_character(loaded)
+
+
+def _list_hint(key: str, *, backslash: bool = False) -> str:
     """The retry lines for a refused list value: the forms that survive PowerShell.
 
     Both the example items (``["a","b"]``) and the key are rendered so that nothing
@@ -1676,18 +1727,38 @@ def _list_hint(key: str) -> str:
     otherwise, so a wildcard segment carrying ``;`` or a quote never reaches the
     shell. The task is to demonstrate the quoting that survives each shell, which
     a safe key and fixed items do.
+
+    *backslash* asks for the backslash lines: in JSON a single backslash starts an
+    escape, so their static example is ``["C:\\\\tools"]``, a path with each
+    backslash doubled, and ``--value-base64`` is named as the other way to pass
+    it. ``_parse_list_value`` asks for them for an item with a control character,
+    which only an escape puts in a parsed string, and for a value that doubling
+    each backslash makes an accepted list. Every other refusal gets the quote
+    lines, the stripped-quote array of a doubled path (``[C:\\\\tools]``) included.
     """
-    as_json = '["a","b"]'
+    as_json = '["C:\\\\tools"]' if backslash else '["a","b"]'
     escaped = as_json.replace('"', '\\"')
     safe_chars = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.*-")
     safe_key = key if key and set(key) <= safe_chars else "<key>"
     prefix = f"kirocrew config set {safe_key}"
+    retry = [
+        f"     PowerShell 7.3+, sh:    {prefix} '{as_json}'",
+        f"     Windows PowerShell 5.1: {prefix} '{escaped}'",
+    ]
+    if backslash:
+        return "\n".join(
+            [
+                "   Nothing was written. In JSON a backslash starts an escape (\\t is a tab), so",
+                "   write each backslash in a path twice. Retry with:",
+                *retry,
+                "   or give that JSON as Base64 in one attached argument: --value-base64=<token>",
+            ]
+        )
     return "\n".join(
         [
             "   Nothing was written. A shell may have stripped the quotes of a JSON array",
             "   (Windows PowerShell 5.1 does), leaving [a,b], which is not JSON. Retry with:",
-            f"     PowerShell 7.3+, sh:    {prefix} '{as_json}'",
-            f"     Windows PowerShell 5.1: {prefix} '{escaped}'",
+            *retry,
         ]
     )
 
