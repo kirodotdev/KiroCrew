@@ -51,7 +51,11 @@ from kiro_crew.apps.registry_pipeline.git_targets import (
     _same_git_url_text,
     _strip_git_target_userinfo,
 )
-from kiro_crew.apps.registry_pipeline.recovery import _move_checkout_aside
+from kiro_crew.apps.registry_pipeline.recovery import (
+    _app_sources_dir,
+    _move_checkout_aside,
+    checkout_write_carveout,
+)
 from kiro_crew.apps.registry_pipeline.sources import (
     _context_clone_sandbox_mode,
     is_clone_host_trusted,
@@ -618,6 +622,7 @@ async def _local_checkout(
         mode=sandbox_mode,
         forward_ssh_auth_sock=forward_ssh_auth_sock,
         forward_ssh_auth_sock_out=forward_applied if forward_ssh_auth_sock else None,
+        extra_writable_dirs=await asyncio.to_thread(checkout_write_carveout, dest),
         _prepare=wrap_argv,
     )
     sandboxed = cgroup_scope_argv(sandboxed)
@@ -853,6 +858,7 @@ async def _git_fetch_ref(
             forward_ssh_auth_sock=fwd,
             forward_ssh_auth_sock_out=forward_applied if fwd else None,
             extra_visible_dirs=visible,
+            extra_writable_dirs=await asyncio.to_thread(checkout_write_carveout, dest),
             _prepare=wrap_argv,
         )
         sandboxed = cgroup_scope_argv(sandboxed)
@@ -988,6 +994,10 @@ async def _git_fetch_ref(
             # fail, or the spawn itself may raise, and either way the directory is
             # ours to discard.
             created_here = True
+            # Made by the gateway, not by the sandboxed `git init`: ``app-sources`` is
+            # read-only there, and the one checkout the steps below write is re-opened
+            # by naming an existing directory.
+            await _clone_carveout_settled(dest)
             code, out = await run(["git", "init", "--quiet", "--template=", str(dest)], timeout=15)
             if code != 0:
                 log_lines.append(f"git init failed (exit {code}): {out}")
@@ -1119,6 +1129,40 @@ async def _git_fetch_ref(
         # removal requirement as the clone path in `_git_clone_or_pull`.
         if created_here and not succeeded:
             await _rmtree_force_settled(dest)
+
+
+def _clone_carveout(dest: Path) -> tuple[str, ...]:
+    """The carve-out for ``git clone`` into *dest*: an empty directory made by the gateway.
+
+    ``git clone`` accepts an existing empty directory, and the sandbox can re-open only a
+    directory that exists. A path outside ``app-sources`` is cloned as before.
+    """
+    if dest.parent == _app_sources_dir():
+        dest.mkdir(exist_ok=True)
+    return checkout_write_carveout(dest)
+
+
+async def _clone_carveout_settled(dest: Path) -> tuple[str, ...]:
+    """:func:`_clone_carveout` off the loop; a cancel during the hop removes what it made.
+
+    Cancelling ``asyncio.to_thread`` does not stop its worker, so a cancel could reach
+    the caller's cleanup before the worker makes *dest*, and the empty directory left
+    behind would refuse every later install as "not a git checkout". Shield the hop, wait
+    for the worker through any further cancel, remove a directory it created, re-raise.
+    """
+    existed = await asyncio.to_thread(dest.exists)
+    worker = asyncio.ensure_future(asyncio.to_thread(_clone_carveout, dest))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        while not worker.done():
+            try:
+                await asyncio.wait({worker})
+            except asyncio.CancelledError:
+                continue
+        if not existed:
+            await _rmtree_force_settled(dest)
+        raise
 
 
 async def _git_fetch_commit(
@@ -1552,6 +1596,10 @@ async def _git_clone_or_pull(
     # copies could nest, stranding the user's old checkout. One restoration path,
     # exercised by both.
     clone_succeeded = False
+    # Whether this attempt made the empty clone destination (``_clone_carveout_settled``).
+    # The ``finally`` removes it on any failure, a refused sandbox wrap included, so a
+    # later pinned install does not meet an empty directory that is not a checkout.
+    created_dest = False
     try:
         if commit:
             result = await _git_fetch_commit(
@@ -1615,11 +1663,13 @@ async def _git_clone_or_pull(
             str(dest),
         ]
         clone_applied: list[bool] = []
+        created_dest = not await asyncio.to_thread(dest.exists)
         sandboxed_cmd, _cleanup = await wrap_argv_async(
             clone_cmd,
             mode=sandbox_mode,
             forward_ssh_auth_sock=forward_sock,
             forward_ssh_auth_sock_out=clone_applied if forward_sock else None,
+            extra_writable_dirs=await _clone_carveout_settled(dest),
             _prepare=wrap_argv,
         )
         sandboxed_cmd = cgroup_scope_argv(sandboxed_cmd)  # cgroup DoS ceiling
@@ -1776,6 +1826,8 @@ async def _git_clone_or_pull(
         clone_succeeded = True
         return None
     finally:
+        if created_dest and not clone_succeeded and moved_aside is None:
+            await _rmtree_force_settled(dest)
         if moved_aside is not None:
             if clone_succeeded:
                 # Clone verified — but do NOT delete moved_aside yet.
