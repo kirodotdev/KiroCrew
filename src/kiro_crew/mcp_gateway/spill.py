@@ -13,6 +13,7 @@ never broken.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -21,7 +22,8 @@ import stat as stat_mod
 import time
 from pathlib import Path
 
-from kiro_crew import platform_compat
+from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.atomic_write import _write_all
 from kiro_crew.config.paths import config_dir
 from kiro_crew.json_line import parse_json_object_line
 
@@ -168,10 +170,23 @@ def maybe_spill_response(
         if hasattr(os, "O_NOFOLLOW"):
             open_flags |= os.O_NOFOLLOW
         fd = os.open(str(spill_path), open_flags, 0o600)
+        made: os.stat_result | None = None
         try:
-            os.write(fd, spilled)
-        finally:
-            os.close(fd)
+            try:
+                made = os.fstat(fd)
+                _write_all(fd, spilled, spill_path)
+            finally:
+                os.close(fd)
+        except BaseException:
+            # A file holding part of the result must not stay where the agent may
+            # read it as the whole one; the original response goes instead. The name is
+            # removed only while it still holds the file this call made.
+            if made is not None:
+                with contextlib.suppress(OSError):
+                    pinned_fs.unlink_verified_by_name(
+                        spill_dir, filename, (made.st_dev, made.st_ino)
+                    )
+            raise
         abs_path = str(spill_path.resolve())
 
         # Truncate each text item's content to first 16 KiB + marker
