@@ -1,0 +1,48 @@
+"""Pins on the shared MCP loop's switch seams: each off answer stays main's, each on
+answer stays the runtime fabric's, and the fabric's hand copy of a main function is
+told when main's function moves."""
+
+from __future__ import annotations
+
+import ast
+import hashlib
+import inspect
+
+from kiro_crew import mcp_shared_dispatch
+
+#: sha256 of main's ``_service_deferred`` (41b3bb88f3c) without its docstring, its
+#: blank and comment lines, and the fabric's one ``if fabric is not None:`` seam.
+_MAINS_SERVICE_DEFERRED = "aa4aff859a3a74dcd4e322cbfa7120635f6071643fcb78bedaebaf4cd6b884c1"
+
+
+def _service_deferred_without_the_seam() -> str:
+    source = inspect.getsource(mcp_shared_dispatch)
+    lines = source.splitlines()
+    fn = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and node.name == "_service_deferred"
+    )
+    dropped: set[int] = set()
+    for stmt in fn.body:
+        is_doc = isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant)
+        is_seam = isinstance(stmt, ast.If) and ast.unparse(stmt.test) == "fabric is not None"
+        if is_doc or is_seam:
+            dropped.update(range(stmt.lineno, (stmt.end_lineno or stmt.lineno) + 1))
+    kept = [
+        lines[n - 1].rstrip()
+        for n in range(fn.lineno, (fn.end_lineno or fn.lineno) + 1)
+        if n not in dropped
+    ]
+    return "\n".join(line for line in kept if line.strip() and not line.strip().startswith("#"))
+
+
+def test_mains_service_deferred_is_the_one_the_fabric_copied() -> None:
+    """``LoopFabric.service_deferred`` is a hand copy of main's ``_service_deferred``
+    for the fabric's on path. A change to main's function must reach the copy too."""
+    digest = hashlib.sha256(_service_deferred_without_the_seam().encode()).hexdigest()
+    assert digest == _MAINS_SERVICE_DEFERRED, (
+        "main's _service_deferred changed: carry it into "
+        "mcp_shared_dispatch_fabric.LoopFabric.service_deferred, then update this pin "
+        f"to {digest}"
+    )
