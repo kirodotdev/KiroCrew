@@ -262,6 +262,11 @@ def _with_timeout(entry: Any, default_ms: int) -> Any:
     return out
 
 
+def _is_number(value: Any) -> bool:
+    """Whether *value* is an int or float, not a bool."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def _is_short_timeout(timeout: Any) -> bool:
     """Whether *timeout* is a number below :data:`MIN_MCP_TIMEOUT_MS`."""
     return (
@@ -276,7 +281,8 @@ def _without_short_timeouts(agent: dict[str, Any]) -> dict[str, Any]:
 
     Such an entry is a sub-agent target, whose block reaches KAS as written. Only a
     server with a ``timeout``, or a ``timeoutMs`` alias, below :data:`MIN_MCP_TIMEOUT_MS`
-    changes, as :func:`_with_timeout` changes it, with kiro-cli's 120 s as the default.
+    changes (the alias only when ``timeout`` is not a number), as :func:`_with_timeout` changes it,
+    with kiro-cli's 120 s as the default.
     *agent* itself is returned when no server has one.
     """
     block = agent.get("mcpServers")
@@ -286,7 +292,12 @@ def _without_short_timeouts(agent: dict[str, Any]) -> dict[str, Any]:
         n
         for n, e in block.items()
         if isinstance(e, dict)
-        and (_is_short_timeout(e.get("timeout")) or _is_short_timeout(e.get("timeoutMs")))
+        and (
+            _is_short_timeout(e.get("timeout"))
+            # The alias counts only when ``timeout`` is not a number; a numeric one is
+            # used as written.
+            or (not _is_number(e.get("timeout")) and _is_short_timeout(e.get("timeoutMs")))
+        )
     }
     if not short:
         return agent

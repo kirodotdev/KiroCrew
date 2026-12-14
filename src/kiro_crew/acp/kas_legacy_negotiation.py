@@ -35,13 +35,17 @@ def _pin_legacy_negotiation(
     :func:`~kiro_crew.acp.kas_settings_mcp.finish_settings_mcp` gives that server
     in the agent block: the ``timeout`` (or ``timeoutMs``) the stub carries from
     its declaration, which KAS does not read on a session-level element, else
-    *stub_timeout_ms*. It also gets the ``waitForReady`` its declaration sets,
-    unless *unwaited* names it (a server the session's own agent does not load):
-    KAS drops that key at the top level of a session-level element, so without it
-    there the engine does not wait for the server. Any other server keeps the
-    host's defaults. Copies, never mutates: the caller's entries are shared.
+    *stub_timeout_ms*. It is pinned to ``legacy`` too: the gateway daemon answers
+    every stub's ``server/discover`` with "method not found", so a probe always
+    ends on ``initialize`` after KAS has started and killed one extra stub. It
+    also gets the ``waitForReady`` its declaration sets, unless *unwaited* names
+    it (a server the session's own agent does not load): KAS drops that key at
+    the top level of a session-level element, so without it there the engine
+    does not wait for the server. Any other server keeps the host's defaults.
+    Copies, never mutates: the caller's entries are shared.
     With the Runtime Fabric on, an ``http`` element Crew's front put in a stub's
-    place gets that stub's pin too (``kas_legacy_negotiation_fabric``).
+    place gets that stub's ``timeout`` and ``waitForReady`` too
+    (``kas_legacy_negotiation_fabric``).
     """
     out: list[dict[str, Any]] = []
     for element in servers:
@@ -53,7 +57,10 @@ def _pin_legacy_negotiation(
         ):
             pin = {"versionNegotiation": "legacy", "timeout": KIRO_CLI_MCP_TIMEOUT_MS}
         elif isinstance(element, dict) and stub_server(element):
-            pin = {"timeout": _with_timeout(element, stub_timeout_ms)["timeout"]}
+            pin = {
+                "versionNegotiation": "legacy",
+                "timeout": _with_timeout(element, stub_timeout_ms)["timeout"],
+            }
             if element.get("waitForReady") is True and element.get("name") not in unwaited:
                 pin["waitForReady"] = True
         if pin:

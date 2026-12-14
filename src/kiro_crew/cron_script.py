@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import importlib as _importlib
 import json
+import locale
 import os
 import secrets
 import shutil
@@ -102,6 +103,40 @@ def _local_call_window(timeout: float) -> float:
 def _new_envelope_tag() -> str:
     """A fresh per-run marker for the launcher's status line (see ``_envelope_line``)."""
     return f"__kirocrew_cron_status_{secrets.token_hex(16)}__:"
+
+
+def _script_text(raw: bytes | str | None) -> str:
+    """One pipe of a script run as text, each line read whole in one encoding.
+
+    A granted run is read in text mode and arrives as ``str``. An ungranted
+    launcher inherits the ``PYTHONUTF8=1`` that ``ensure_utf8_console`` publishes
+    and writes UTF-8, but a program the script starts, such as the az CLI, can
+    write to the same pipe in the locale's encoding, the ANSI code page on
+    Windows. So each line reads as UTF-8, else in that encoding
+    (``locale.getencoding``, which a text pipe reads with outside UTF-8 mode),
+    else as UTF-8 with U+FFFD in place of what UTF-8 cannot read. A line holding
+    both writers' bytes is not split but takes the first of those reads that
+    succeeds: reading its UTF-8 runs as UTF-8 would also misread a plain ANSI
+    line that holds one byte UTF-8 rejects, since GBK writes many Chinese
+    characters (系统) and cp1252 writes "ß“" as byte pairs that are valid
+    UTF-8. An ANSI line that happens to be valid UTF-8 still reads as UTF-8. The
+    launcher writes its status line on a line of its own in ASCII JSON, so that
+    line always reads as UTF-8. Newlines are translated as a text-mode pipe
+    translates them.
+    """
+    if not isinstance(raw, bytes):
+        return raw or ""
+    fallback = locale.getencoding()
+    lines = []
+    for line in raw.splitlines(keepends=True):
+        try:
+            lines.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            try:
+                lines.append(line.decode(fallback))
+            except UnicodeDecodeError:
+                lines.append(line.decode("utf-8", "replace"))
+    return "".join(lines).replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _envelope_line(stdout: str, tag: str) -> str:
@@ -611,10 +646,11 @@ def run_script_sandboxed(
                 env=clean_env,
                 start_new_session=True,
                 abort_retry=lambda: _spawn_cancelled(job_id),
-                # Locale decoding, on purpose: an arbitrary command writes in
-                # the host's encoding, and forcing UTF-8 with errors="replace"
-                # would turn every other byte into U+FFFD before delivery.
-                text=True,  # subprocess-encoding: locale
+                # A granted child runs under -I, which ignores PYTHONUTF8. Text
+                # mode reads it in the locale's encoding outside UTF-8 mode and
+                # as UTF-8 in it. Windows has no OS sandbox backend to hold a
+                # grant. An ungranted run is read as bytes, for _script_text.
+                text=stdin_payload is not None,  # subprocess-encoding: locale
             )
         except Exception:
             # No child exists, so a cancel recorded against this spawn can never
@@ -645,11 +681,12 @@ def run_script_sandboxed(
                 cron_scratch_used = False
                 return {"status": "error", "error": _SCRATCH_OWNER_ERROR}
             try:
-                stdout, stderr = proc.communicate(
+                raw_stdout, raw_stderr = proc.communicate(
                     input=(stdin_payload + "\n") if stdin_payload is not None else None,
                     timeout=timeout,
                 )
                 exited_at = time.monotonic()
+                stdout, stderr = _script_text(raw_stdout), _script_text(raw_stderr)
             except subprocess.TimeoutExpired:
                 # Popen.communicate does not kill the child on timeout
                 # (unlike subprocess.run) — clean up before re-raising.
@@ -657,7 +694,10 @@ def run_script_sandboxed(
                 streams = _drain_after_kill(proc, job_id)
                 if isinstance(streams, tuple):
                     printed = _script_output(
-                        streams[0] or "", streams[1] or "", envelope_tag, resolved_secret_env
+                        _script_text(streams[0]),
+                        _script_text(streams[1]),
+                        envelope_tag,
+                        resolved_secret_env,
                     )
                     timed_out_output = {"output": printed} if printed else {}
                 raise

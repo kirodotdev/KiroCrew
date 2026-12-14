@@ -67,7 +67,11 @@ from kiro_crew.dashboard.chat_handlers import (
 )
 from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import _run_chat
-from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY, _sync_dashboard_slots
+from kiro_crew.dashboard.chat_utils import (
+    CARRIED_USER_SEGMENT_META_KEY,
+    TEXT_INJECTED_META_KEY,
+    _sync_dashboard_slots,
+)
 from kiro_crew.dashboard.crew_api_app_turn import GRANT_SLOT_PREFIX, session_memory_mode
 from kiro_crew.dashboard.crew_api_approvals import (
     ApprovalIndex,
@@ -141,7 +145,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     native_cancel_ack_timeout_secs,
     spawn_guarded_turn,
 )
-from kiro_crew.prompt_segments import SegmentedPrompt
+from kiro_crew.prompt_segments import SegmentedPrompt, sole_user_segment
 from kiro_crew.sel import sel
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import initiated_by
@@ -1309,8 +1313,9 @@ async def _run(
             raise Refusal(500, "internal_error", "the turn could not be run")
         # History lists this session once the request returns, and its answer can be
         # regenerated from there. A row that holds the earlier conversation is marked,
-        # so that regenerate sends its text as context. The owner's row also keeps the
-        # person's authority over session directives the turn below runs with. An app
+        # so that regenerate sends its text as context and reads only the last user
+        # message it keeps for skills. The owner's row also keeps the person's
+        # authority over session directives the turn below runs with. An app
         # wrote a grant's, so it is always marked injected and a card's (no
         # auto-approval), with commands and mentions off, and never the person's: the
         # row is what a session reopened from History keeps, without the grant's owner.
@@ -1318,6 +1323,8 @@ async def _run(
             meta: dict[str, Any] | None = dict.fromkeys(_GRANT_ROW_MARKS, True)
         elif isinstance(prompt, SegmentedPrompt):
             meta = {TEXT_INJECTED_META_KEY: True, PERSON_REQUEST_META_KEY: True}
+            if (last_user := sole_user_segment(prompt)) is not None:
+                meta[CARRIED_USER_SEGMENT_META_KEY] = last_user
         else:
             meta = None
         slot.append("user", prompt, "msg msg-u", meta=meta)

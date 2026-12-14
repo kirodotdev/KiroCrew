@@ -152,7 +152,7 @@
     "workers_search_clear": "Очистить поиск",
     "workers_search_empty": "Нет участников команды по запросу «{{query}}».",
     "workers_sort_label": "Сортировка участников",
-    "workers_sort_default": "По умолчанию",
+    "workers_sort_default": "Сначала незавершённые",
     "workers_sort_newest": "Сначала новые",
     "workers_sort_oldest": "Сначала старые",
     "worker_started_at": "Начат {{time}}",
@@ -234,7 +234,9 @@
       "sign_in_url_not_verified_here": "Этот {{productName}} не смог проверить этот URL для входа. Возможно, этот адрес ведёт не к тому {{productName}}, который тебе нужен, например через перенаправленный порт, или URL скопирован не полностью. Убедись, что этот адрес ведёт к тому {{productName}}, который тебе нужен, запусти там kirocrew token и вставь новый URL для входа ниже.",
       "sign_in_page_gateway_id": "Эту страницу отдаёт {{productName}} с id {{id}}. Если kirocrew token показал вместе с твоим URL другой id, этот URL предназначен для другого {{productName}}.",
       "token_exchange_unreachable": "Не удалось связаться со шлюзом, поэтому URL для входа не был проверен. Убедитесь, что он запущен, и нажмите Enter снова.",
-      "unexpected_server_response": "Неожиданный ответ сервера"
+      "unexpected_server_response": "Неожиданный ответ сервера",
+      "relay_rate_limited_http_429": "Подожди немного: ретранслятор Kiro ограничивает запросы к этой Crew (HTTP 429). Панель повторит попытку, когда ретранслятор это разрешит.",
+      "rate_limited_http_429": "Подожди немного: сервер перед твоей Crew ограничивает запросы (HTTP 429). Панель скоро повторит попытку."
     }
   },
   "app": {
@@ -3689,7 +3691,8 @@
     "errorNotice": {
       "dismiss": "Скрыть",
       "review_pending_change": "Проверить изменение",
-      "open_config_note": "Открыть заметку в разделе «Уведомления»"
+      "open_config_note": "Открыть заметку в разделе «Уведомления»",
+      "waiting_for_crew": "Ждём ответа от Crew."
     },
     "excalidrawBlock": {
       "render_failed": "Не удалось отобразить диаграмму — показан исходный код"
@@ -8758,11 +8761,18 @@
       "default_when_none": "По умолчанию для задач без выбора",
       "default_none": "Нет",
       "rules_label": "Правила conductor",
-      "rules_none": "Пока нет. Добавь conductor.md в {{global}} или {{project}} рабочего пространства.",
+      "rules_global": "Глобально",
+      "rules_project": "Это рабочее пространство",
+      "rules_global_scope": "Действует в каждом чате со встроенным conductor.",
+      "rules_project_scope": "Действует в чатах со встроенным conductor в этом рабочем пространстве.",
+      "rules_found": "Найден",
+      "rules_missing": "Файла пока нет",
+      "rules_unusable": "Не читается. Проверь, что файл не пустой, это обычный файл, а не ссылка, он меньше 32 КБ, сохранён в UTF-8 и доступен для чтения.",
+      "rules_no_workspace": "У этого чата нет рабочего пространства",
       "steering_label": "Steering рабочей области",
       "steering_note": "Файлы steering тоже действуют в этом чате.",
       "steering_open": "Посмотреть steering этого чата",
-      "edit_by_hand": "Файлы указаний и conductor.md редактируй вручную. Изменение действует со следующей задачи, которую выдаст conductor.",
+      "edit_by_hand": "Редактируй эти файлы вручную по путям выше. Изменение указаний действует со следующей выданной задачи. Изменение conductor.md действует в чатах conductor, начатых после него.",
       "item_chip_hint": "Указания для воркера из {{path}}",
       "omitted": "Ещё {{n}} файлов не показаны. Conductor всё равно может использовать их по имени."
     },
@@ -8775,6 +8785,18 @@
       "always_root": "Выполнить сейчас и всегда разрешать эту команду с любыми аргументами",
       "always_rule": "Выполнить сейчас и всегда разрешать все эти команды",
       "always_hint": "Любое разрешение можно потом удалить в настройках."
+    },
+    "connectionBanner": {
+      "title": "Сейчас не удаётся подключиться к Crew",
+      "cause_relay_rate_limited": "Ретранслятор Kiro ограничивает запросы к этой Crew.",
+      "cause_edge_rate_limited": "Граница туннеля ограничивает запросы к этой Crew.",
+      "cause_rate_limited": "Сервер перед твоей Crew ограничивает запросы (HTTP 429).",
+      "cause_relay_offline": "Компьютер с Crew не подключён к ретранслятору Kiro.",
+      "cause_proxy_unavailable": "Сервер перед твоей Crew ответил HTTP {{status}}.",
+      "cause_network": "Сетевое соединение с Crew прервалось.",
+      "retry_in": "Повторная попытка через {{wait}}.",
+      "retrying_now": "Повторная попытка выполняется.",
+      "retry": "Повторить сейчас"
     }
   },
   "hooks": {
@@ -11397,6 +11419,8 @@
         "updated": "Обновлено",
         "updated_behind": "Обновлено {{when}} — отстаёт от разговора",
         "where_it_stands": "Текущее состояние",
+        "where_you_left_off": "На чём остановился чат: {{recap}}",
+        "where_you_left_off_failed": "Не удалось загрузить, на чём остановился чат.",
         "you_asked_for": "Что вы просили"
       },
       "fileBrowserRail": {
@@ -11795,7 +11819,8 @@
       "messageContextMenu": {
         "copy_link_text": "Копировать текст ссылки",
         "copy_link_address": "Копировать адрес ссылки",
-        "open_link_new_tab": "Открыть ссылку в новой вкладке"
+        "open_link_new_tab": "Открыть ссылку в новой вкладке",
+        "search_with_google": "Найти в Google"
       },
       "dashboardPreviewPanel": {
         "tab_title": "{{name}} (предпросмотр)",
@@ -13960,7 +13985,8 @@
         "kas_subagents_permissions": "Субагент без одобрения выполняет только то, что его чат выполняет без одобрения. Список denyByDefault действует, даже если оболочка одобрена заранее.",
         "chat_runtime_sharing_harness_desc": "Когда включено, новые чаты на этой оболочке делят одну фоновую программу. Когда выключено, каждый чат запускает свою.",
         "conductor_worker_guidance": "Указания для воркеров в чатах conductor",
-        "conductor_worker_guidance_desc": "Позволяет чату conductor передавать одному виду воркеров заметки из файла в {{global}} или {{project}} рабочего пространства и добавляет правила conductor.md для conductor. Файлы выбираются в каждом чате. Файлы только добавляют заметки; они не могут дать воркеру новые инструменты или доступ."
+        "conductor_worker_guidance_desc": "Чат conductor следует conductor.md из {{rulesGlobal}} или {{rulesProject}} рабочего пространства и может передать воркеру заметки из {{global}} или {{project}} рабочего пространства. Файлы выбираются в каждом чате. Файлы только добавляют заметки, но не инструменты или доступ.",
+        "conductor_worker_guidance_doc": "Как работают conductor.md и папка workers/"
       },
       "kasBundleCard": {
         "installed": "Встроенный движок {{version}}",

@@ -30,6 +30,7 @@ from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import term_index as _term_index
@@ -585,7 +586,8 @@ def stamp_facets(
     False at this point, so an exception escaping here is recorded as "the
     consolidation attempt did not happen" and every entry point re-arms on the
     next idle tick — forever, every 60s, with no backoff. A facet is an index
-    projection; losing one costs a carve filter, and nothing else reads it.
+    projection; losing one costs the row its attribution wherever facets are read
+    (a carve, a named store's export, a V2 record's provenance), never the write.
 
     Silent on v1 because the columns do not exist there: the facet kwarg is the
     additive-with-a-safe-default shape, so a caller threads identity once and
@@ -884,17 +886,27 @@ def search_semantic(store: VectorMemoryStore, prefix: str) -> list[dict]:
 
 
 def fact_identities(store: VectorMemoryStore) -> dict[str, dict]:
-    """Explicit entity/attribute terms expand sparse keys without fuzzy merging."""
-    rows = store._fetch_all_locked(
-        "SELECT record_id, subject, predicate, scope FROM memory_record_meta "
-        "WHERE kind IN ('fact','directive') AND (subject != '' OR predicate != '')"
-    )
-    return {
-        row["record_id"].removeprefix("key:"): {
-            field: row[field] for field in ("subject", "predicate", "scope")
+    """Explicit entity/attribute terms expand sparse keys without fuzzy merging.
+
+    Read once per change token (:mod:`count_cache`): every recall asks, and the read
+    visits every fact's metadata row. Each caller gets its own copy, since rows keep
+    and pass on the inner dicts.
+    """
+
+    def read() -> dict[str, dict]:
+        rows = store._fetch_all_locked(
+            "SELECT record_id, subject, predicate, scope FROM memory_record_meta "
+            "WHERE kind IN ('fact','directive') AND (subject != '' OR predicate != '')"
+        )
+        return {
+            row["record_id"].removeprefix("key:"): {
+                field: row[field] for field in ("subject", "predicate", "scope")
+            }
+            for row in rows
         }
-        for row in rows
-    }
+
+    kept = _count_cache.cached_count(store, "fact_identities", read)
+    return {key: dict(identity) for key, identity in kept.items()}
 
 
 def fact_label(row: dict) -> str:
@@ -1248,32 +1260,48 @@ def _install_scoring_set(
     return built
 
 
+def _fact_line(store: VectorMemoryStore, r) -> str:
+    """One fact's ``label: value`` line, as the facts block renders it."""
+    try:
+        val = json.loads(r["value_json"])
+    except (json.JSONDecodeError, TypeError):
+        val = r["value_json"]
+    # Format complex values as JSON, simple values as-is. Non-ASCII stays
+    # as written, as in the preferences block: an escaped "\uac00" costs six
+    # characters of the cap for one the model reads.
+    val_str = json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val)
+    return f"{store._fact_label(dict(r))}: {val_str}"
+
+
 def _fact_lines(
-    store: VectorMemoryStore, rows: list, cap: int, kept: list[str] | None = None
-) -> list[str]:
-    """The fact lines that fit *cap*, best first. *kept*, when given, gets their keys."""
+    store: VectorMemoryStore, rows: list, cap: int, kept: list[str] | None = None, *, window: int
+) -> tuple[list[str], int]:
+    """The fact lines that fit *cap*, best first, and the window slots the pass filled.
+
+    *kept*, when given, gets the shown lines' keys. *window* bounds the ranked
+    rows read and counts only rows the block can render, eligible ones whose
+    line fits the whole cap; one that fits the cap but not the room left still
+    takes its slot. Eligibility is read a window's worth at a time in this same
+    pass, so a row that has turned ineligible gives its slot to the next one.
+    """
     lines: list[str] = []
-    if not rows:
-        return lines
     total = 0
-    for r in store._eligible_rows(rows, "fact"):
-        try:
-            val = json.loads(r["value_json"])
-        except (json.JSONDecodeError, TypeError):
-            val = r["value_json"]
-        # Format complex values as JSON, simple values as-is. Non-ASCII stays
-        # as written, as in the preferences block: an escaped "\uac00" costs six
-        # characters of the cap for one the model reads.
-        val_str = json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val)
-        line = f"{store._fact_label(dict(r))}: {val_str}"
-        if total + len(line) > cap:
-            # Skip a line that does not fit; a shorter, lower-ranked one may.
-            continue
-        lines.append(line)
-        total += len(line) + 1
-        if kept is not None:
-            kept.append(str(r["key"]))
-    return lines
+    slots = 0
+    for start in range(0, len(rows), window):
+        for r in store._eligible_rows(rows[start : start + window], "fact"):
+            line = _fact_line(store, r)
+            if len(line) > cap:
+                continue
+            slots += 1
+            if total + len(line) <= cap:
+                lines.append(line)
+                total += len(line) + 1
+                if kept is not None:
+                    kept.append(str(r["key"]))
+            # Otherwise the line is skipped; a shorter, lower-ranked one may fit.
+            if slots == window:
+                return lines, slots
+    return lines, slots
 
 
 def get_semantic_context(
@@ -1307,6 +1335,7 @@ def get_semantic_context(
     # selectors, sqlite3.Row from the no-query path -- and it reads both as
     # mappings.
     rows: list
+    recent: str | None = None
     if query_text:
         # Query-aware filtering: hybrid vector + keyword scoring
         candidates = (
@@ -1327,22 +1356,30 @@ def get_semantic_context(
                     instructed=bool((row.get("retrieval") or {}).get("query_instructed")),
                 )
             ]
-        rows = candidates[:max_rows]
+        rows = candidates
     elif store.algorithm_version == "v2":
-        rows = store._semantic_candidates_v2(query_text)[:max_rows]
+        rows = store._semantic_candidates_v2(query_text)
     else:
         # No query: recent entries. Same serialization requirement as the
         # query path above.
-        rows = store._fetch_all_locked(
+        recent = (
             "SELECT key, value_json FROM semantic_memory WHERE is_deleted = 0 "
-            "AND key NOT LIKE 'lesson.%' ORDER BY updated_at DESC, key LIMIT ?",
-            (max_rows,),
+            "AND key NOT LIKE 'lesson.%'"
+            + (" AND key NOT LIKE 'pref.%'" if facts_only else "")
+            + " ORDER BY updated_at DESC, key"
         )
+        rows = store._fetch_all_locked(recent + " LIMIT ?", (max_rows,))
     if facts_only:
         rows = [r for r in rows if not str(r["key"]).startswith("pref.")]
 
     kept: list[str] = []
-    lines = _fact_lines(store, rows, cap, kept)
+    lines, slots = _fact_lines(store, rows, cap, kept, window=max_rows)
+    if recent is not None and len(rows) == max_rows and slots < max_rows:
+        # The bounded read held a row the block cannot render: read the rest
+        # once, as the population scan it is, and render the whole read afresh.
+        kept.clear()
+        rows = store._fetch_all_locked(recent, scan="semantic")
+        lines, _ = _fact_lines(store, rows, cap, kept, window=max_rows)
     if not lines:
         return ""
     if store.algorithm_version == "v2":

@@ -7473,6 +7473,7 @@
         "choice": "auto",
         "isolation": "shared",
         "report_changes": false,
+        "task_judge": false,
         "local_network_access": true,
         "live": {
           "enabled": true,
@@ -7542,6 +7543,20 @@
       "tags": [],
       "label": "Report what a step changed",
       "help": "After a click, a typed entry or a choice in a list, the browser's answer also says what the page did: a new address or title, a dialog that opened or closed, new alert or status text, the names of fields that failed validation, and the controls that appeared or went away. The agent then needs fewer page reads between steps. Each step takes a fraction of a second longer, and the report covers the page's own document, not what is inside frames. Off by default.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "browser.task_judge",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Judge fast loops and keep site notes",
+      "help": "When the browser's fast loop (`reflex`) ends, the decision model also judges whether the goal was reached, whether the site blocked the automated browser, and why it failed. Up to five short notes per site about steps that failed or did nothing are kept on this computer, and the next fast loop or page open on that site gets them. Notes never hold the goal, typed values, links, e-mail addresses or long numbers. Works only while the decision model may help the browser. Off by default.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -8697,6 +8712,7 @@
         "reactions_enabled": true,
         "show_thinking": true,
         "show_timing_footer": true,
+        "transport": "socket",
         "dm_single_session": false,
         "home_tab_builtin": true,
         "home_tab_sessions_per_kind": 5,
@@ -8997,6 +9013,26 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
+    },
+    {
+      "path": "slack.transport",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "slack"
+      ],
+      "label": "Slack Transport",
+      "help": "How Slack reaches this Crew. socket (default): the Crew's own Slack app, over Socket Mode, with its own app and bot tokens. relay: a Shared Crew on the Kiro relay gets channel messages, mentions and button clicks from the relay's shared Slack app and answers through it, with no Slack token; the owner and slack.shared_access users still decide who may drive it. Files, modals, the Home tab, direct messages and slash commands are off in relay mode.",
+      "hasChildren": false,
+      "enumValues": [
+        "socket",
+        "relay"
+      ],
+      "defaultValue": "socket",
+      "requiresRestart": true
     },
     {
       "path": "slack.dm_single_session",

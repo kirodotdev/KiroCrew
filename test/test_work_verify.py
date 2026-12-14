@@ -118,6 +118,21 @@ def test_a_closed_item_is_not_selected_again():
     assert _ids(entries) == [ITEM_B] and skipped == []
 
 
+@pytest.mark.parametrize(
+    "board",
+    [
+        _board(_row(ITEM_A, verdict="fail")),
+        _board(_row(ITEM_A, verdict="fail", acceptance={"kind": "human_approval"})),
+        _board(_row(ITEM_A, verdict="fail"), not_concrete=(ITEM_A,)),
+    ],
+    ids=["concrete", "human-approval", "not-concrete"],
+)
+def test_a_done_ruled_fail_is_named_as_handed_back_whatever_its_bar(board):
+    """The retry is its worker's move, whichever bar it carries."""
+    entries, skipped = work_verify.select_done(board)
+    assert entries == [] and skipped == [{"id": ITEM_A, "why": work_verify.HANDED_BACK}]
+
+
 def test_naming_an_item_selects_only_that_item():
     entries, skipped = work_verify.select_done(_board(_row(ITEM_A), _row(ITEM_B)), ITEM_B)
     assert _ids(entries) == [ITEM_B] and skipped == []

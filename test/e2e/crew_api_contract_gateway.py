@@ -118,6 +118,11 @@ class Gateway:
         )
         return str(json.loads(minted.body)["token"])
 
+    @property
+    def owner_credential(self) -> str:
+        """The owner's bearer credential, for a client that brings its own HTTP stack."""
+        return self._owner
+
     def _owner_call(self, method: str, target: str, payload: Any = None) -> Reply:
         headers = {"Authorization": f"Bearer {self._owner}"}
         if payload is not None:

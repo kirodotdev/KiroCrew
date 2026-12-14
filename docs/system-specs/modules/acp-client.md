@@ -134,7 +134,7 @@ permission deferral).
 | `acp/compaction_summary.py` | not a member owner: on a backend in `ACP_BACKENDS_COMPACTION_SUMMARY` (claude), a native compaction's summary, the `completed` event's title (see *Native adapter compaction lifecycle*) |
 | `acp/raw_sdk_tasks.py` | not a member owner: on a backend in `ACP_BACKENDS_RAW_SDK_TASKS` (claude), Claude Code's `_claude/sdkMessage` task and retry messages, which `_read_message` reads into `AcpClient._raw_sdk` (`take`) and returns to no caller, so they move no activity clock or deadline; only a dashboard chat turn draws what they made, Workflow cards through `acp/raw_sdk_workflow_cards.py` (see claude-code-provider, *Claude Code's background tasks, Workflow agents and retries*) |
 | `acp/harness_notices.py` | not a member owner: on a backend in `ACP_BACKENDS_HARNESS_NOTICES` (claude), a `notice` and a mode-changing `current_mode_update` read as notices (see *Claude's checklist, notices and mode changes*) |
-| `acp/read_path_arg.py` | not a member owner: on a backend in `ACP_BACKENDS_READ_PATH_ARG` (claude), the argument a `read` call names its file in (`file_path`, set as `AcpEvent.read_path_arg`), for the row's image thumbnails (see claude-code-provider, *Images Claude reads*) |
+| `acp/read_path_arg.py` | not a member owner: on a backend in `ACP_BACKENDS_READ_PATH_ARG` (claude, antigravity: its `view_file` is a `read` call with `rawInput.file_path`), the argument a `read` call names its file in (`file_path`, set as `AcpEvent.read_path_arg`), for the row's image thumbnails (see claude-code-provider, *Images Claude reads*) |
 | `acp/relaunch_reload.py` | not a member owner: relaunching a live client's process and loading the same session in it, and the MCP mark a relaunch-reload harness applies at its next turn boundary (see *An MCP change applied by relaunch*) |
 | `acp/client_class.py` | the class statement: the constructor, the properties, the class defaults, the member table that binds every owner's members, and the members that stay class-resident |
 | `acp/client_lifecycle.py` | the child after it is spawned: the stderr drain, process-tree tracking, kill, failed-start classification, state reset, the workspace and sandbox discards, re-binding a live process, and shutdown |
@@ -3903,6 +3903,10 @@ does not read on a session-level element, else the active agent's block default
 (`_crewSettingsMcp`, `kas_settings_mcp.stamp_settings_mcp`; 120 s for an agent
 that carries no stamp), so the server gets
 the budget `finish_settings_mcp` would give it in the block instead of 60 s. It
+also carries `_meta.kiro.versionNegotiation: "legacy"`: the gateway daemon answers
+every stub's `server/discover` with "method not found", so under KAS's default
+negotiation each stub is started for the probe, killed and started again, and
+`legacy` starts it once. It
 also carries `_meta.kiro.waitForReady: true` when its declaration sets the key
 (the stub keeps it only at the top level, where KAS drops it) and the active
 agent loads the server (it is not in that agent's `kas_settings_mcp.excluded_whole`),

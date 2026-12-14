@@ -164,6 +164,88 @@ describe('a preprocessor option keeps the raw command (mirror of test_a_preproce
   })
 })
 
+describe('a bundle of short options reads as the options written apart (mirror of test_tool_call_title_option_bundles.py)', () => {
+  const derive = (command: string) => deriveToolCallTitle({ kind: 'execute', rawInput: { command } })
+  const title = (command: string) => derive(command).title
+  it.each([
+    ['du -hd 1 src', 'du -h -d 1 src', 'List files in src'],
+    ['du -sB M src', 'du -s -B M src', 'List files in src'],
+    ['tree -aL 2 src', 'tree -a -L 2 src', 'List files in src'],
+    ['tree -aI node_modules src', 'tree -a -I node_modules src', 'List files in src'],
+    ["ls -lI '*.pyc' src", "ls -l -I '*.pyc' src", 'List files in src'],
+    ['ls -lw 80 src', 'ls -l -w 80 src', 'List files in src'],
+    ["eza -lI '*.pyc' src", "eza -l -I '*.pyc' src", 'List files in src'],
+    ['grep -rnA 3 TODO src', 'grep -rn -A 3 TODO src', "Search 'TODO' in src"],
+    ['grep -rnm 5 TODO src', 'grep -rn -m 5 TODO src', "Search 'TODO' in src"],
+    ['grep -rniC 2 TODO src', 'grep -rni -C 2 TODO src', "Search 'TODO' in src"],
+    ['git grep -nA 3 TODO -- src', 'git grep -n -A 3 TODO -- src', "Search 'TODO' in src"],
+    ['rg -nC 3 TODO src', 'rg -n -C 3 TODO src', "Search 'TODO' in src"],
+    ['rg -inA 2 TODO src', 'rg -in -A 2 TODO src', "Search 'TODO' in src"],
+    ['rg -it py TODO src', 'rg -i -t py TODO src', "Search 'TODO' in src"],
+    ["rg -ig '*.py' TODO src", "rg -i -g '*.py' TODO src", "Search 'TODO' in src"],
+    // `-r` is rg's replace option, not grep's recursion: it takes `TODO`.
+    ['rg -nr TODO src', 'rg -n -r TODO src', "Search 'src'"],
+  ])('%s ends in a value option', (bundled, apart, want) => {
+    expect([title(bundled), title(apart)]).toEqual([want, want])
+  })
+  it.each([
+    'grep -rne TODO src',
+    'git grep -ne TODO -- src',
+    'rg -ne TODO src',
+    'rg -ine TODO src',
+  ])('%s ends in the pattern option', command => {
+    expect(title(command)).toBe("Search 'TODO' in src")
+  })
+  // `-tmd` is `-t md` and `-trust` is `-t rust`: the first letter that takes a
+  // value owns the rest of the word, so the last letter is not an option at all.
+  it.each([
+    'rg -tmd TODO src',
+    'rg -trust TODO src',
+    'grep -dread TODO src',
+    'grep -rnA3 TODO src',
+  ])('%s has its value attached', command => {
+    expect(title(command)).toBe("Search 'TODO' in src")
+  })
+  it.each([
+    // A long option that ends in a value letter is not a bundle.
+    ['rg --count TODO src', "Search 'TODO' in src"],
+    ['rg --no-config TODO src', "Search 'TODO' in src"],
+    // Neither is an operand that ends in one.
+    ['du -sh build', 'List files in build'],
+    ['ls -la view', 'List files in view'],
+    ['grep -rn TODO build', "Search 'TODO' in build"],
+    ['rg -n TODO build', "Search 'TODO' in build"],
+    // Only ASCII letters and digits are option letters.
+    ['du -éd 1 src', 'List files in 1'],
+    // A bundle whose letters take no value is unchanged.
+    ['ls -la src', 'List files in src'],
+    ['grep -rnE TODO src', "Search 'TODO' in src"],
+    // A word after `--` is an operand.
+    ['grep -rn -- -rnA src', "Search '-rnA' in src"],
+    ['ls -- -lI src', 'List files in -lI'],
+  ])('%s is read as before', (command, want) => {
+    expect(title(command)).toBe(want)
+  })
+  it.each([
+    ["grep -r -e '-rnA' src", "Search '-rnA' in src"],
+    ["grep -r --regexp '-rnA' src", "Search '-rnA' in src"],
+    ["grep -rne '-rnA' src", "Search '-rnA' in src"],
+    ["rg -e '-nC' src", "Search '-nC' in src"],
+    ["ls -I '-lw' src", 'List files in src'],
+  ])('%s keeps an option value whole even when it looks like a bundle', (command, want) => {
+    expect(title(command)).toBe(want)
+  })
+  // With the value read as the option's there is no pattern left to name.
+  it.each([
+    'grep -rnA 3',
+    'git grep -nA 3',
+    'rg -nC 3',
+  ])('%s keeps the raw command', command => {
+    const d = derive(command)
+    expect([d.title, d.kind, d.derived]).toEqual([command, 'execute', false])
+  })
+})
+
 describe('tokenizeShell', () => {
   it('splits words, connectors and newlines', () => {
     expect(tokenizeShell('ls -la && cat a\ngrep x | wc')).toEqual([

@@ -120,20 +120,20 @@ def changed_paths(cwd: str | None = None, env: Mapping[str, str] | None = None) 
                 )
                 return None
         # `-z` prints each name verbatim: line output C-quotes a name holding a quote,
-        # a backslash, a control character or a non-ASCII byte.
+        # a backslash, a control character or a non-ASCII byte. Bytes, decoded here:
+        # text mode turns a CR inside a name into a newline.
         out = subprocess.run(
             ["git", *_PINNED, "diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
             + ["--name-only", "-z", "HEAD^1", "HEAD"],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
             timeout=60,
             check=True,
             cwd=cwd,
             env=child_env,
-        ).stdout
+        ).stdout.decode("utf-8")
     except subprocess.CalledProcessError as exc:
-        print(f"git diff failed: {(exc.stderr or '').strip()}", file=sys.stderr)
+        reason = (exc.stderr or b"").decode("utf-8", "replace").strip()
+        print(f"git diff failed: {reason}", file=sys.stderr)
         return None
     except (OSError, subprocess.SubprocessError) as exc:
         print(f"git could not be run: {exc}", file=sys.stderr)

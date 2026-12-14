@@ -133,12 +133,23 @@ export interface WorkerGuidanceFile {
   error: string
 }
 
+/** One conductor.md place: `found` when read, `unusable` when there but not read,
+ *  `missing` when absent, `no_workspace` (empty path) for a chat with no workspace. */
+export interface WorkerGuidanceRulesLayer {
+  layer: 'global' | 'project'
+  path: string
+  state: 'found' | 'unusable' | 'missing' | 'no_workspace'
+}
+
 /** A conductor chat's worker guidance: the files, its rules files, and its choice. */
 export interface WorkerGuidanceState {
   files: WorkerGuidanceFile[]
   /** Files past the per-layer listing cap: not listed, still usable by name. */
   omitted: number
+  /** The conductor.md files the conductor reads (`worker_guidance.rules_paths`). */
   rules: string[]
+  /** Both conductor.md places, global then project, read or not (`worker_guidance.rules_layers`). */
+  rule_layers: WorkerGuidanceRulesLayer[]
   allowed: string[]
   default: string
   workspace: string

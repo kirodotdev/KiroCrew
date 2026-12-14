@@ -2017,6 +2017,16 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   (half a grid cell) in that direction; a section carries the shapes it holds, as
   in a drag. A nudge is ignored while a pointer drag is active or a modifier key
   (Ctrl/Cmd, Alt, Shift) is held.
+- **Alignment and spacing guides** (`canvasGuides.ts`): while shapes are moved,
+  drawn or resized, the edges and centre of their box are compared with the
+  shapes in view, and the box snaps to a match within 6 screen pixels
+  (`GUIDE_REACH`, divided by the zoom); the editor draws the matching lines and
+  equal-gap markers. Guides win over the grid snap, and Ctrl turns both off. A
+  section or shape that wholly holds the moved one is not a neighbour.
+- The selection toolbar's tooltips and the right-click menu's text-style rows
+  show each text style's keyboard shortcut (`canvasShortcuts.ts`: ⌘ symbols on a
+  Mac, a translated "Ctrl+…" elsewhere); those rows are disabled on a section
+  title and absent on a picture.
 - A document written elsewhere reads too: `color` wins over a stale `swatch`,
   presets `"1"`-`"6"` become red, orange, yellow, green, teal and violet, a
   text node without `shape` is a rectangle, a missing `toEnd` is an arrow, and a

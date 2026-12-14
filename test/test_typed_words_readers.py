@@ -95,9 +95,11 @@ READERS: dict[str, Reader] = {
         "approval rejection is gated",
     ),
     "src/kiro_crew/dashboard/chat_regenerate.py::api_chat_slot_regenerate": Reader(
-        {"_message_is_typed": 1},
-        0,
-        "passes False: a regenerate re-sends a stored row and hands nothing over",
+        {"_carried_user_segment": 1, "_message_is_typed": 1},
+        1,
+        "passes False: a regenerate re-sends a stored row and hands nothing over; it "
+        "also carries an API request's last user message from that row, only for a "
+        "row marked injected",
     ),
     "src/kiro_crew/dashboard/chat_runner.py::_run_chat": Reader(
         {
@@ -211,7 +213,7 @@ READERS: dict[str, Reader] = {
         f"{_PUT_BACK}; it also {_CARRIES_THE_SEGMENT}",
     ),
     "src/kiro_crew/dashboard/chat_turn/turn_ledgers.py::_user_segment_to_carry": Reader(
-        {"SOURCE_USER": 1, "_carried_user_segment": 2},
+        {"_carried_user_segment": 2},
         0,
         "takes the one user segment of an API request's message, or the one its retry "
         "carried in, for the retry's queue entry; it " + _CARRIES_THE_SEGMENT,
@@ -250,6 +252,13 @@ READERS: dict[str, Reader] = {
         0,
         "writes the typed span's segment; `_segment_user_span` replaces every segment "
         "of a turn marked injected",
+    ),
+    "src/kiro_crew/prompt_segments.py::sole_user_segment": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "takes an API request's last user message from its flattened prompt, which the "
+        "route's row, a retry and a Resume carry for `_turn_dispatch_prep`; it grants "
+        "nothing",
     ),
     "src/kiro_crew/prompt_segments.py::segments_of": Reader(
         {"SOURCE_USER": 1},
