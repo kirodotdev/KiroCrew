@@ -1004,7 +1004,7 @@ async def _build_board(state: DashboardState, requested: str, key: str, caller: 
     )
 
     payload = {
-        "conductor": record.to_dict(),
+        "conductor": record.client_dict(),
         "conductor_alive": "idle" if conductor_alive else "closed",
         "conductor_working": session_execution_active(conductor_activity),
         "items": rows,

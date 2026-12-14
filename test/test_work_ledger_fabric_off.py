@@ -35,3 +35,20 @@ def test_on_the_fold_bound_is_lifted_and_a_given_cap_is_marked():
     wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
     wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=8)
     assert _header()["concurrency_cap_set"] is True
+
+
+def test_a_cap_mark_an_on_run_stored_survives_an_off_write(monkeypatch):
+    """A person who set a cap with the fabric on, switched off and on again, still has
+    a set cap: the off write keeps the stored mark, and only a client is not shown it."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    wl.ensure_conductor(CONDUCTOR, depth=0, parent_item=None)
+    wl.apply_conductor_action(CONDUCTOR, "goal", goal="g", concurrency_cap=8)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    wl.apply_conductor_action(CONDUCTOR, "goal", goal="g2")
+    assert _header()["concurrency_cap_set"] is True
+    record = wl.read_conductor(CONDUCTOR)
+    assert record is not None and "concurrency_cap_set" not in record.client_dict()
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    record = wl.read_conductor(CONDUCTOR)
+    assert record is not None and record.concurrency_cap_set is True
+    assert record.client_dict()["concurrency_cap_set"] is True
