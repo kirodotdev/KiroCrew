@@ -1800,7 +1800,8 @@ tests: `test/test_claude_raw_sdk_tasks.py` and
 A Claude Code Read of an image file shows the thumbnail a kiro-cli image-mode read gets
 (`ToolImageThumbnails`). Claude Code's Write and Edit carry a `file_path` too, so the
 row reads that argument only where the backend marks it: `ACP_BACKENDS_READ_PATH_ARG`
-names this backend alone, and `acp/read_path_arg.py` sets `AcpEvent.read_path_arg =
+names this backend and antigravity (whose `view_file` is a `read` call with
+`rawInput.file_path`; a `read` call without `file_path` previews nothing), and `acp/read_path_arg.py` sets `AcpEvent.read_path_arg =
 "file_path"` on a `read`-kind `tool_call`, kept on the row as `meta.read_path_arg`
 (`_tool_meta`), live and in the transcript. The frontend
 (`website/src/utils/toolImagePaths.ts`) keeps the path when it has an image extension

@@ -133,7 +133,9 @@ This unsigned request works only with a bearer-only source (`require_signature: 
 | `timeoutSeconds` | integer-coercible value | `599` | Converted with `int()`, then clamped to the range 60–3593. Values outside it are silently clamped, not rejected; a value `int()` rejects is a 400. |
 | `wait` | integer-coercible value | none | Seconds to hold the request for the answer, at most 300. Honoured only while `hooks.return_answer` is on; see [Waiting for the answer](#waiting-for-the-answer). Never a 400: a value that cannot be honoured is dropped and named in `warning`. |
 
-The `Authorization: Bearer <token>` header is the documented form.
+The `Authorization: Bearer <token>` header is the documented form. The scheme
+word is read in any letter case and with any number of spaces before the token,
+as the rest of the gateway reads a bearer; the token itself must match exactly.
 `X-KiroCrew-Token: <token>` is accepted as an equivalent.
 
 ### Responses
