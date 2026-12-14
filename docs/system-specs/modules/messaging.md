@@ -846,7 +846,11 @@ live renderer's `observe` as the driver's `event_tap`:
 
 Pure helper Renderers use to honor `capabilities.max_message_chars`. Returns `[]` for empty input; a non-positive `max_chars` disables chunking (single chunk); otherwise splits into `max_chars`-sized pieces. Together with the `max_buttons` cap this is how a renderer *degrades* an over-cap message or choice set for a lower-capability channel.
 
-### Re-send after a throttle or 5xx (`TurnDriver._events`)
+### Re-send after a throttle or 5xx (`driver_fabric.resend_events`)
+
+Runtime Fabric on only: with it off `turn_still_due` is `None`, so `TurnDriver` streams
+through `continue_timed_out_calls` as main does and `messaging/driver_fabric.py` is never
+loaded.
 
 A channel thread has no dashboard slot, so `dashboard/transient_resume.py` cannot
 resume it. Instead the turn re-sends its own prompt, inside the same turn, when the
@@ -884,10 +888,10 @@ every send of the turn, re-sends included, as it does on the base.
   anything but True, or raises, the error is raised as it came, with no re-send. Only
   KAS through the session provider can rewind. On a dedicated `AcpClient` or another
   harness there is no re-send; the throttle still teaches the learned cap first, as
-  each sibling caller's throttle does (`dispatch_recovery.drop_failed_prompt`).
+  each sibling caller's throttle does (`driver_fabric.drop_failed_prompt`).
 - **Waits and count.** It waits `throttle_retry_delay(n)` for a throttle and
   `transient_retry_delay(n)` for a 5xx, the curves `stream_and_collect` uses, in slices
-  of at most 1 s (`dispatch_recovery.wait_while_due`) that read the due rule between
+  of at most 1 s (`driver_fabric.wait_while_due`) that read the due rule between
   them, so a Stop, a `/new` or a shutdown ends the wait within a second. It
   re-sends at most `TRANSIENT_RETRIES` times and then raises the last error, so each
   channel's failure path and text are unchanged. Each throttle short of that budget goes

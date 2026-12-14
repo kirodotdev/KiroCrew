@@ -834,7 +834,7 @@ segment exists. The rate window itself: with the runtime fabric off (`edition_lo
 it is main's, 20 creates per caller per 300 s (`dashboard.session_create_rate` is not
 read): a create past it, and a dry run that finds it full, is refused
 `create_rate_limited` at the rate guard, and a create for the caller's own ledger item
-counts like any other (`caller_access._spend_create_rate` spends nothing then). With the
+counts like any other (`session_create_fabric.spend_create_rate` is not called then). With the
 fabric on, a create past the window waits for room instead and an own-ledger dispatch
 is not counted, once per item. The folder endpoint refuses an agent caller (the internal
 transport) a sibling whose trimmed, case-folded name is already taken under the
@@ -1901,18 +1901,21 @@ Two rules give a member caller its shape:
   crew log's creation records name the same one (`metadata_codec._read_created_by`;
   the restore prefetch folds the tree first, `restore_inputs._seed_session_tree`).
   Otherwise the slot comes back as `unverified:creator`: fenced and matching no
-  caller. So the edge is committed BEFORE the birth record (`spawn_edge._record_spawn`
-  ahead of the birth write in `session_create`, and `fork_slot`'s `before_birth` for
-  `session_fork`), one unit a cancel waits out, and the birth's two refusals
+  caller. So, with the Runtime Fabric on, the edge is committed BEFORE the birth record
+  (`session_create_fabric.birth_and_edge`: `checked_edge` ahead of the birth write in
+  `session_create`, and `fork_slot`'s `before_birth` for `session_fork`), one unit a
+  cancel waits out, and the birth's two refusals
   (`caller_memory_changed`, `UnknownMemoryStore`) are asked before the edge as well
   as at the write: a crash never leaves a child whose claim the crew log cannot
   confirm. The edge goes into the log of the creator's session: its live handle's
   while its turn runs, else the id the session map holds for the key its turns run
-  on (`spawn_edge.creator_sid_at_mint`), so a create the gateway runs between the
+  on (`session_create_fabric.creator_sid_at_mint`), so a create the gateway runs between the
   creator's turns (a batch `work_dispatch`'s starts) records it too. A creator with
   neither has no log: no edge, and the create's SEL row says `lineage_recorded:
   "false"` (with the runtime fabric off, main's answer: `_record_spawn` reports
-  `True` with nothing written, so the row says `"true"`). A birth write that still fails after its edge leaves the edge, since no
+  `True` with nothing written, so the row says `"true"`). With the fabric off the order
+  is main's: the birth record first, then the edge (`spawn_edge._record_spawn`), each a
+  plain await a cancel ends. A birth write that still fails after its edge leaves the edge, since no
   record withdraws one: the creator's `workers` fold and Crew panel show that child
   (`starting`, or closed) the way they show an unseeded child the creator closed,
   and no cap, admission, revive or posture walk counts it. That sentinel is never written over a claim the line holds (whichever
