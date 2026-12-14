@@ -30,6 +30,7 @@ from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES, order_by_request_
 from kiro_crew.memory_index import recall_rows as _index_rows
 from kiro_crew.user_json import strict_json_equal
 from kiro_crew.validation import ALLOWED_LESSON_CATEGORIES
+from kiro_crew.vector_memory_runtime import count_cache as _count_cache
 from kiro_crew.vector_memory_runtime import embedding as _embedding
 from kiro_crew.vector_memory_runtime import lessons as _lessons
 from kiro_crew.vector_memory_runtime import term_index as _term_index
@@ -885,17 +886,27 @@ def search_semantic(store: VectorMemoryStore, prefix: str) -> list[dict]:
 
 
 def fact_identities(store: VectorMemoryStore) -> dict[str, dict]:
-    """Explicit entity/attribute terms expand sparse keys without fuzzy merging."""
-    rows = store._fetch_all_locked(
-        "SELECT record_id, subject, predicate, scope FROM memory_record_meta "
-        "WHERE kind IN ('fact','directive') AND (subject != '' OR predicate != '')"
-    )
-    return {
-        row["record_id"].removeprefix("key:"): {
-            field: row[field] for field in ("subject", "predicate", "scope")
+    """Explicit entity/attribute terms expand sparse keys without fuzzy merging.
+
+    Read once per change token (:mod:`count_cache`): every recall asks, and the read
+    visits every fact's metadata row. Each caller gets its own copy, since rows keep
+    and pass on the inner dicts.
+    """
+
+    def read() -> dict[str, dict]:
+        rows = store._fetch_all_locked(
+            "SELECT record_id, subject, predicate, scope FROM memory_record_meta "
+            "WHERE kind IN ('fact','directive') AND (subject != '' OR predicate != '')"
+        )
+        return {
+            row["record_id"].removeprefix("key:"): {
+                field: row[field] for field in ("subject", "predicate", "scope")
+            }
+            for row in rows
         }
-        for row in rows
-    }
+
+    kept = _count_cache.cached_count(store, "fact_identities", read)
+    return {key: dict(identity) for key, identity in kept.items()}
 
 
 def fact_label(row: dict) -> str:

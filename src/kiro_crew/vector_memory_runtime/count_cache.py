@@ -4,7 +4,8 @@
 poll both) and ``embedding_repair_state`` each scanned the whole row table on every
 call. :func:`cached_count` keeps each answer on the store with the change token it was
 counted under and recounts only when the token moves. There is no time limit: an
-unchanged token means an unchanged table.
+unchanged token means an unchanged table. The fact identities every recall reads
+(``semantic.fact_identities``) are kept the same way.
 
 The token, read under ``_db_lock`` before the count it guards:
 
