@@ -27,6 +27,7 @@ from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.cron_service.store_location import component_source
 from kiro_crew.member_memory_backup import hold_stores_for_read
 from kiro_crew.memory_stores import MEMORY_STORES_DIR_NAME
+from kiro_crew.notifications.bus import without_restricted_notes
 from kiro_crew.owner_only_files import mkdirs_owner_only, owner_only_opener
 from kiro_crew.sandbox_leaves import _CREW_HIDDEN_LEAVES
 from kiro_crew.snapshot_archive import (
@@ -378,6 +379,10 @@ def _build_snapshot(
         finally:
             if mc_fd is not None:
                 os.close(mc_fd)
+        # The staged copy, never the live file: the bell keeps every note.
+        staged_notes = stage / "notifications.jsonl"
+        if staged_notes.is_file():
+            staged_notes.write_bytes(without_restricted_notes(staged_notes.read_bytes()))
         name_crons_for_archive(stage)
 
         # Trees. Selections overlap (`memory` names workspace/memory, `workspace` the whole
