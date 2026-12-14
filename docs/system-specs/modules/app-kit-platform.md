@@ -3350,11 +3350,30 @@ tokens on the next request. The async auth middleware runs the check for a signe
 app token in a worker thread (`validate_token_with_app_off_loop`), so the event
 loop never reads the file; any other token is checked in place and reads nothing.
 A name that does not match `APP_NAME_RE` refuses without a read. `_write_installed` moves that
-cutoff to now on every write that leaves the app disabled and on the write that
-creates the record, and never moves it back, so a token minted before a disable
+cutoff to now, or 1 ms past where it stood when that is later, on every write that
+leaves the app disabled and on the write that creates the record, and never moves it
+back, so a token minted before a disable
 or an uninstall stays dead after the app is enabled or installed again: the app
 re-exchanges its secret at `POST /api/apps/<name>/token`, as it does when a token
-expires. An owner disable of a record already marked off (an app can write
+expires. Both mints, the exchange and `issue_in_process_app_token`, stamp `iat` no
+earlier than 1 ms past the cutoff (`app_token_iat_floor`) and count both expiries
+from now. A disable written while the clock ran ahead (the start-time rewrite of a
+built-in that ships off, on a host whose clock came up ahead) leaves the cutoff in
+the future once time sync steps the clock back, and the enable keeps it; a token
+stamped with the clock alone would be refused until the clock caught up. A token
+with such a raised `iat` still dies at the next disable, which moves the cutoff past
+it, and at an uninstall: before the mint stamps an `iat` past the clock, it records
+it as the name's token floor in `member-records/app-token-floors/<name>`, which only
+the gateway writes and nothing removes, and both the write that creates the record
+and every write that leaves it disabled start the cutoff past that floor, so an app
+that lowers the cutoff in its own record does not keep such a token alive. A creating
+write refuses on a floor it cannot read; a disabling write skips it, so the start-time
+rewrite of an off built-in never stops on it. When the floor cannot be recorded, or it
+would be more than 30 days ahead of the clock (`_TOKEN_FLOOR_MAX_LEAD`; an infinite
+cutoff included), the mint stamps the clock and the token is refused as before, so a
+cutoff an app wrote far ahead into its own record never becomes a floor a reinstall
+keeps, and no kept floor sits where a float cannot step 1 ms past it. An owner disable
+of a record already marked off (an app can write
 `enabled: false` itself) still writes the record, after revoking the host-exec
 grant, so the cutoff moves then too. An app session cookie exchanged from an app
 token carries that token's issue time (`app_iat`), and the cutoff judges the cookie

@@ -523,6 +523,7 @@ def generate_token(
     extra: dict[str, str] | None = None,
     register_nonce: bool = True,
     session: bool = False,
+    iat_floor: float = 0.0,
 ) -> str:
     """Return ``base64url(payload).base64url(signature)``.
 
@@ -547,10 +548,10 @@ def generate_token(
     prompt/peer_key/kind) cannot be overridden. ``peer_key`` is a dedicated
     parameter because it is an authorization boundary, not generic metadata.
 
-    *session* marks the token ``kind=session``, the only non-app token the
-    session (cookie) path accepts. Pass it only where a session is minted: the
-    middleware's link exchange and the refresh rotation. Every other token is a
-    one-time link.
+    *session* marks the token ``kind=session``, the only non-app token the session
+    (cookie) path accepts. Pass it only where a session is minted: the middleware's link
+    exchange and the refresh rotation. Every other token is a one-time link. *iat_floor*
+    is the least ``iat`` the token carries; both expiries still count from now.
 
     Up to ``_MAX_CONCURRENT_NONCES`` tokens can be valid concurrently.
     When the limit is exceeded, the oldest nonce is evicted (O(1) via OrderedDict).
@@ -591,7 +592,7 @@ def generate_token(
         # that authorized it by up to the full window.
         "exp": now + min(LINK_WINDOW_SECS, session_ttl),
         "session_exp": now + session_ttl,
-        "iat": now,
+        "iat": max(now, iat_floor),
         "nonce": nonce,
         # Revocation generation: validate_token rejects a token whose gen is
         # below the current persisted value, so revoke_all_sessions() kills
@@ -1229,12 +1230,12 @@ def issue_in_process_app_token(app_name: str) -> str:
     exchange: the gateway built that context for this app alone, so the context is the
     proof of identity. The gate is the one :func:`validate_app_secret` applies first,
     :func:`app_token_mintable`, so a hook task that outlives a disable or a removed
-    folder gets nothing. The
-    token is the one the exchange route issues. Reads a sealed record, so never call it
-    on the event loop. A local owner subject is refused as :func:`validate_app_secret`
-    refuses it.
+    folder gets nothing. The token is the one the exchange route issues. Reads a sealed
+    record, so never call it on the event loop. A local owner subject is refused as
+    :func:`validate_app_secret` refuses it.
     """
     # circular import: apps.manager imports write_app_secret from token_auth
+    from kiro_crew.apps.manager import app_token_iat_floor
     from kiro_crew.shared_crew.owner import LOCAL_BOOTSTRAP_SUBJECTS
 
     if not app_name or app_name in LOCAL_BOOTSTRAP_SUBJECTS or not app_token_mintable(app_name):
@@ -1246,7 +1247,7 @@ def issue_in_process_app_token(app_name: str) -> str:
             error="app not enabled by the owner",
         )
         return ""
-    token = generate_token(app_name, app=app_name)
+    token = generate_token(app_name, app=app_name, iat_floor=app_token_iat_floor(app_name))
     _sel_fn().log_api_access(
         caller=app_name,
         operation="app_token_exchange",

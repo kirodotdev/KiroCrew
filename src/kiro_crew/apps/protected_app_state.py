@@ -34,6 +34,13 @@ app-token exchange and the proxy signature both use it). Only the gateway writes
 and an app's backend receives it from the gateway at spawn, so no sandboxed process
 reads it from disk.
 
+And one bound: ``app-token-floors/<app>``, the latest ``iat`` an app token for the name
+was stamped with ahead of the clock. A record ``manager_records`` creates for the name,
+and every write of it that leaves the app disabled, starts its token cutoff past it, so
+such a token dies at an uninstall or a disable as an ordinary one does, even after the
+app lowers the cutoff in its own record. Only the gateway's app-token mints write it,
+and nothing removes it.
+
 Inside a sandbox the directory is masked, so a read there finds no record: an
 approved set reads as empty, no disable is seen and no secret is found. Authorization
 is decided in the gateway, which reads them all.
@@ -47,6 +54,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -66,6 +74,7 @@ APP_SECRETS_KIND = "app-secrets"
 APP_CRONS_DELETED_KIND = "app-crons-deleted"
 APP_BROWSER_SITES_KIND = "app-browser-sites"
 APP_STARTUP_KIND = "app-startup"
+APP_TOKEN_FLOORS_KIND = "app-token-floors"
 
 #: Written in ``app-grants/`` once every app's set has been carried over from the app
 #: tree. Once it exists a missing record means nothing is approved.
@@ -482,3 +491,33 @@ def write_secret(app_name: str, secret: str) -> None:
     path = secret_path(app_name)
     mkdirs_owner_only(path.parent)
     atomic_write(path, secret, restrict_to_owner=True)
+
+
+def _token_floor_path(app_name: str) -> Path:
+    return _record_path(APP_TOKEN_FLOORS_KIND, app_name, "")
+
+
+def token_floor(app_name: str) -> float:
+    """The latest ``iat`` an app token for *app_name* was stamped with ahead of the clock,
+    or 0 when none was. A name this store cannot hold has none. Any other fault but a
+    missing record raises, a value that is not a finite number included."""
+    try:
+        path = _token_floor_path(app_name)
+    except ValueError:
+        return 0.0
+    try:
+        value = float(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return 0.0
+    if not math.isfinite(value):
+        raise ValueError(f"the app token floor of {app_name!r} is not a finite number")
+    return value
+
+
+def raise_token_floor(app_name: str, floor: float) -> None:
+    """Record *floor* as *app_name*'s token floor, unless a later one stands. Raises on a
+    fault, so the caller stamps no ``iat`` past the clock that is not recorded."""
+    path = _token_floor_path(app_name)
+    with _exclusive_lock(_record_path(APP_TOKEN_FLOORS_KIND, app_name, ".lock")):
+        if token_floor(app_name) < floor:
+            atomic_write(path, f"{floor!r}\n", restrict_to_owner=True)
