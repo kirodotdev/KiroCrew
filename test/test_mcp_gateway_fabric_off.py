@@ -196,3 +196,222 @@ def test_the_daemon_loads_no_fabric_module_off(tmp_path: Path) -> None:
         timeout=120,
     )
     assert json.loads(out.stdout.strip().splitlines()[-1]) == []
+
+
+def _plant(monkeypatch: pytest.MonkeyPatch, name: str, **attrs: object) -> list[tuple]:
+    """Stand recorders in for fabric module *name*'s *attrs*; returns what they were asked.
+
+    An off seam never reaches them; a seam that read the switch as on would. A module
+    main does not have is skipped (nothing there could be asked).
+    """
+    import importlib
+
+    try:
+        module = importlib.import_module(f"kiro_crew.mcp_gateway.{name}")
+    except ImportError:
+        return []
+    calls: list[tuple] = []
+    for attr, value in attrs.items():
+
+        def record(*a: object, _attr: str = attr, _value: object = value, **_k: object) -> object:
+            calls.append((_attr, a))
+            return _value
+
+        monkeypatch.setattr(module, attr, record, raising=False)
+    return calls
+
+
+def test_the_automatic_process_ceiling_is_mains_memory_share(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.mcp_gateway import host_budget
+
+    try:
+        from kiro_crew import limits_off
+    except ImportError:  # main has no lifts
+        pass
+    else:  # the lift the fabric's on answer would take; an off seam never asks
+        monkeypatch.setattr(limits_off, "lifted", lambda _name: True)
+
+    def procs(memory_mb: float | None, max_backends: int = 8) -> int:
+        return host_budget.resolve_limits(
+            max_procs=0, max_rss_mb=0, max_fds=0, memory_mb=memory_mb, max_backends=max_backends
+        ).max_procs
+
+    # 41b3bb88f3c: memory // 150 MB, never below 16 nor the pool ceiling.
+    assert (procs(4096), procs(None), procs(1024), procs(1024, max_backends=20)) == (27, 16, 16, 20)
+
+
+def test_the_daemon_spawn_holds_no_http_socket(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import asyncio
+    import types
+
+    from kiro_crew.mcp_gateway.manager import GatewayManager, GatewaySpec
+
+    listener = _plant(
+        monkeypatch,
+        "http_listener",
+        spawn_args=(["--http-listen-fd", "9"], (9,)),
+        note_spawned=None,
+    )
+    seen: list[tuple] = []
+
+    async def _spawn(*argv: str, **kwargs: object) -> object:
+        seen.append((argv, kwargs))
+        return types.SimpleNamespace(pid=4242)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn)
+    manager = GatewayManager(GatewaySpec(socket_path=tmp_path / "gateway.sock"))
+    monkeypatch.setattr(manager, "_gatewayd_log_path", lambda: tmp_path / "logs" / "gw.stdout")
+    monkeypatch.setattr(manager, "_credential_watch_paths", lambda: [])
+    monkeypatch.setattr(manager, "_schedule_binding_replay", lambda: None)
+    asyncio.run(manager._spawn_once())
+    [(argv, kwargs)] = seen
+    assert "--http-listen-fd" not in argv
+    assert kwargs.get("pass_fds", ()) == ()
+    assert listener == []
+
+
+@pytest.mark.asyncio
+async def test_the_restart_replay_sends_claims_then_bindings_and_no_regrant(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import types
+
+    from kiro_crew.mcp_gateway.manager import GatewayManager
+
+    sent: list[tuple] = []
+
+    async def _claims(*a: object) -> int:
+        sent.append(("claims", a))
+        return 0
+
+    async def _bindings(*a: object) -> int:
+        sent.append(("bindings", a))
+        return 0
+
+    async def _regrant(*a: object) -> None:
+        sent.append(("regrant", a))
+
+    async def _ready(*_a: object) -> bool:
+        return True
+
+    _plant(monkeypatch, "http_session", claim_may_wait=False)
+    _plant(monkeypatch, "http_listener", serving_daemon=None)
+    if "kiro_crew.mcp_gateway.http_session" in sys.modules:
+        monkeypatch.setattr(
+            sys.modules["kiro_crew.mcp_gateway.http_session"], "regrant_after_restart", _regrant
+        )
+    monkeypatch.setattr(claim_mod, "replay_claims", _claims)
+    monkeypatch.setattr(claim_mod, "replay_agent_bindings", _bindings)
+    sock = str(tmp_path / "gateway.sock")
+    me = types.SimpleNamespace(
+        _spec=types.SimpleNamespace(socket_path=sock), _wait_for_socket=_ready
+    )
+    await GatewayManager._replay_bindings_when_ready(me)
+    if hasattr(GatewayManager, "_reconcile_http_grants"):
+        await GatewayManager._reconcile_http_grants(me, {"pid": 4242})
+    assert sent == [("claims", (sock,)), ("bindings", (sock,))]
+
+
+@pytest.mark.asyncio
+async def test_a_reap_leaves_a_copy_scope_rows_unit_running(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from kiro_crew.mcp_gateway import backend_record
+
+    stops = _plant(monkeypatch, "per_chat_copy", stop_scope=True)
+    record = tmp_path / ".backends"
+    record.write_text("- - kirocrew-pc-0123456789abcdef.scope\n", encoding="utf-8")
+    assert await backend_record.reap(record, reason="test") == 0
+    assert not record.exists()
+    assert stops == []
+
+
+@pytest.mark.asyncio
+async def test_an_abort_with_a_session_token_cancels_every_stub_under_the_pid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import types
+
+    from kiro_crew.mcp_gateway import gatewayd
+    from kiro_crew.mcp_gateway.daemon import control
+
+    class _Conn:
+        def __init__(self, stub_uuid: str, stub_session_token: str) -> None:
+            self.stub_uuid, self.stub_session_token = stub_uuid, stub_session_token
+
+    conn = _Conn
+
+    cancelled: list[str] = []
+
+    async def _cancel(stub_uuid: str) -> list[str]:
+        cancelled.append(stub_uuid)
+        return [stub_uuid]
+
+    pool = types.SimpleNamespace(
+        all_backends=lambda: [types.SimpleNamespace(cancel_in_flight_for_stub=_cancel)]
+    )
+    monkeypatch.setattr(control, "_CONN_INDEX", {4242: {conn("a", "tok-a"), conn("b", "tok-b")}})
+    monkeypatch.setattr(gatewayd, "_audit_abort_applied", lambda *a: None)
+    frame = {"type": "abort", "pids": [4242], "stub_session_token": "tok-a"}
+    assert await control._apply_abort(frame, pool) == {
+        "type": "aborted",
+        "cancelled": 2,
+        "stubs": 2,
+    }
+    assert sorted(cancelled) == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_an_owner_sent_register_names_no_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import MagicMock
+
+    from kiro_crew.mcp_gateway import gatewayd
+
+    async def _owner(_writer: object) -> bool:
+        return True
+
+    monkeypatch.setattr(identity, "_sent_by_owner", _owner)
+    monkeypatch.setattr(identity.socketsec, "get_peer_pid", lambda _w: None)
+    monkeypatch.setattr(gatewayd, "_conn_index_add", lambda _c: None)
+    register = {
+        "session_key": "dashboard:c1",
+        "start_priority": StartPriority.FOREGROUND.value,
+        "origin": "conductor",
+    }
+    conn = await identity._resolve_register_identity(register, MagicMock(), "stub-1", MagicMock())
+    assert conn.caller is not None and conn.caller.session_key == "dashboard:c1"
+    assert getattr(conn.caller, "origin", "") == ""  # main's CallerContext has no origin
+
+
+@pytest.mark.asyncio
+async def test_the_idle_sweep_stops_no_per_chat_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import types
+
+    from kiro_crew.mcp_gateway.daemon import sweepers
+
+    copies = _plant(monkeypatch, "http_per_chat", stop_idle_copies=None)
+    stop = asyncio.Event()
+
+    async def _evict(*_a: object, **_k: object) -> int:
+        stop.set()
+        return 0
+
+    pool = types.SimpleNamespace(evict_idle=_evict)
+    await asyncio.wait_for(sweepers._idle_sweeper(pool, 60, 0.001, stop), timeout=30)
+    assert copies == []
+
+
+def test_the_drain_waits_only_on_mains_four_stages(monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    from kiro_crew.mcp_gateway import gatewayd
+
+    _plant(monkeypatch, "gatewayd_fabric", calls_in_flight=1)
+    monkeypatch.setattr(gatewayd, "_active_stub_writes", 0)
+    pool = types.SimpleNamespace(all_backends=lambda: [])
+    assert gatewayd._has_outstanding_work(pool) is False
