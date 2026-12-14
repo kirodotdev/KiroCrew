@@ -590,7 +590,7 @@ def test_every_binder_declares_whether_it_vouches():
         ("dashboard/handlers/work_grant_mcp.py", "_clear"): "False",
         # A workflow step's record: the run's own record, narrowed to the step's MCP
         # servers, on the step's key; it vouches as the run's record does.
-        ("workflow_memory.py", "_bind_step"): "ABSENT",
+        ("workflow_memory_fabric.py", "bind_step"): "ABSENT",
         ("cli_chat_run_session.py", "bind_run_session"): "ABSENT",
         ("dashboard/session_control_parts/session_create.py", "_persist_birth"): "True",
         ("member_memory_auth.py", "bind_private_session_store"): "True",

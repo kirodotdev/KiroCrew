@@ -480,15 +480,19 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "spec must be a string", "code": "invalid_field_type"}, status=400
         )
-    from kiro_crew import worker_mcp_selection as sel
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    try:  # refused as the spawn routes refuse it, never dropped
-        from kiro_crew.edition_locks import runtime_fabric_on
+    # With the runtime fabric on, a named ``mcp_servers`` scopes the run's steps; off it
+    # is ignored, as on main.
+    fabric = runtime_fabric_on()
+    mcp_servers = None
+    if fabric:
+        from kiro_crew import worker_mcp_selection as sel
 
-        # Off, ``mcp_servers`` is ignored, as on main.
-        mcp_servers = sel.parse(body.get("mcp_servers")) if runtime_fabric_on() else None
-    except sel.SelectionRefused as exc:
-        return web.json_response({"error": str(exc), "code": exc.code}, status=400)
+        try:  # refused as the spawn routes refuse it, never dropped
+            mcp_servers = sel.parse(body.get("mcp_servers"))
+        except sel.SelectionRefused as exc:
+            return web.json_response({"error": str(exc), "code": exc.code}, status=400)
 
     # Validate non-inline paths against traversal, then forward the *validated*
     # resolved path (not the raw input) to the sink below so the guard and the
@@ -536,7 +540,7 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             body.get("auto_approve") is True,
             include_memory,
             memory_default,
-            None if mcp_servers is None else list(mcp_servers),
+            *((None if mcp_servers is None else list(mcp_servers),) if fabric else ()),
         ),
     )
     if run_admission.rejected:
@@ -584,6 +588,13 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
         run_id = "" if run_principal is None else str(runner.mint_task_id(spec_path))
         if run_id and not await link_run(run_admission, run_id):
             raise _RunNotLinked
+        optional: dict[str, Any] = {}
+        if inline_content is not None:
+            optional["input_content"] = inline_content
+        if run_id:
+            optional["task_id"] = run_id
+        if fabric:  # the runtime fabric's step scope; off, main's call names no servers
+            optional["mcp_servers"] = None if mcp_servers is None else list(mcp_servers)
         with principal_scope(run_principal):
             task_id = await state.task_runner.start_background(
                 spec_path,
@@ -594,11 +605,9 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
                 auto_approve=auto_approve,
                 session_key=origin,
                 execution_context=execution,
-                mcp_servers=None if mcp_servers is None else list(mcp_servers),
                 include_memory=include_memory,
                 memory_default=memory_default,
-                **({"input_content": inline_content} if inline_content is not None else {}),
-                **({"task_id": run_id} if run_id else {}),
+                **optional,
             )
     except BaseException as exc:
         await run_admission.abandon()
@@ -634,18 +643,22 @@ async def api_taskrunner_start(request: web.Request) -> web.Response:
             return _not_linked_response()
         if isinstance(exc, WorkflowInitializing):
             return web.json_response({"error": str(exc), "code": exc.code}, status=503)
-        from kiro_crew.agent import DerivedSpecStale
+        if fabric:
+            from kiro_crew import worker_mcp_selection as sel
+            from kiro_crew.agent import DerivedSpecStale
 
-        if isinstance(exc, DerivedSpecStale):
-            return web.json_response(
-                {"error": f"{sel.STALE_TEXT}; nothing was started", "code": sel.STALE_CODE},
-                status=400,
-            )
+            if isinstance(exc, DerivedSpecStale):
+                return web.json_response(
+                    {"error": f"{sel.STALE_TEXT}; nothing was started", "code": sel.STALE_CODE},
+                    status=400,
+                )
         return web.json_response({"error": str(exc)}, status=400)
     # The run's workers use ``taskrunner:<id>:...`` keys, which inherit this binding.
     await run_admission.attach_child(
         str(task_id), session_key=origin, also=(f"taskrunner:{task_id}",)
     )
+    if not fabric:
+        return web.json_response({"ok": True, "spec": spec_path, "task_id": task_id})
     from kiro_crew.automated_mcp_scope import run_reply_keys, scopes_task_run
 
     told = (

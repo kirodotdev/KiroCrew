@@ -10,7 +10,6 @@ from collections.abc import Awaitable, Callable, Iterable, MutableMapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew.agent_budget import ADMITTING
 from kiro_crew.agent_sdk.drivers.acp_vocab import InFlightToolTracker, is_unpinned_pick
 
 if TYPE_CHECKING:
@@ -108,6 +107,18 @@ class _DoneFlag:
                 wake()
 
 
+def _admitting_latch() -> bool:
+    """The latch of the spawn being admitted (``agent_budget.ADMITTING``); always False
+    with the runtime fabric off, whose agent budget is the only reader."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew.agent_budget import ADMITTING  # noqa: PLC0415 -- on only
+
+    return bool(ADMITTING.value)
+
+
 @dataclass
 class SubagentInfo:
     """Metadata for a running subagent."""
@@ -164,7 +175,7 @@ class SubagentInfo:
     # admitted (``agent_budget.admitting``, around each ``spawn_impl`` call) takes
     # that spawn's latch, so no entry path can start a run without it. A row without the
     # key reads False.
-    person_child: bool = field(default_factory=lambda: ADMITTING.value, kw_only=True)
+    person_child: bool = field(default_factory=lambda: _admitting_latch(), kw_only=True)
     memory_mode: str = field(default="persistent", kw_only=True)
     _memory_mode_ready: bool = field(default=True, init=False, repr=False)
     agent: str = ""

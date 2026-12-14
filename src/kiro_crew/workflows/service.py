@@ -31,7 +31,6 @@ from typing import Any, Callable, Optional
 from kiro_crew import autonudge
 from kiro_crew.acp.client import AcpError
 from kiro_crew.acp.runtime import AcpRequestTimeout, AcpRuntimeDead
-from kiro_crew.agent_budget import AGENT_BUDGET, workflow_run_key
 from kiro_crew.agent_sdk.context import ContextStreamEvent
 from kiro_crew.config import live
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
@@ -991,8 +990,10 @@ class WorkflowService:
             # reclaimed after a timeout. SessionManager owns provider hard-kill
             # cleanup when startup fails before registration.
             key = f"wf-author:{memory_scope.run_id}:a{startup_attempt}"
-            if in_run:
-                AGENT_BUDGET.note_parent(key, workflow_run_key(memory_scope.run_id))
+            if in_run and runtime_fabric_on():  # the author borrows its run's slot
+                from kiro_crew.workflow_memory_fabric import note_run_child
+
+                note_run_child(key, memory_scope.run_id)
             try:
                 await memory_scope.prepare(self._context_builder, key)
                 provider, author_is_new, _resumed = await self._sessions.get_or_create(

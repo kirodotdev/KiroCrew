@@ -1295,6 +1295,7 @@ async def test_a_throttle_on_a_row_that_already_ended_stops_the_run():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("runtime_fabric_on")  # the learned cap is the fabric's; main has none
 async def test_a_subagent_turn_teaches_from_its_own_retry(monkeypatch):
     """A sub-agent's throttle teaches the agent budget's learned cap (one shared call)."""
     from kiro_crew import learned_throttle_cap

@@ -735,8 +735,13 @@ def test_thirteen_isolated_workflows_stay_under_free_memory(isolated):
     """13 workflows of 16 steps start inside one 30 s window on an isolated 32 GB gateway;
     each step engine takes about 340 MB of the free reading. What is granted never passes
     free memory less the reserve, the rest wait, and every step is served."""
-    from kiro_crew.agent_budget import PRIORITY_CHILD, RESERVE_MB, free_slots_for, machine_slots
-    from kiro_crew.workflows.runner import workflow_run_key
+    from kiro_crew.agent_budget import (
+        PRIORITY_CHILD,
+        RESERVE_MB,
+        free_slots_for,
+        machine_slots,
+        workflow_run_key,
+    )
 
     engine_mb, free_mb = 340, 28 * 1024
     steps = [f"wf-pool:run{r}:{w}" for r in range(13) for w in range(16)]

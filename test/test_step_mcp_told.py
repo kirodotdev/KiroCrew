@@ -87,11 +87,12 @@ def test_both_step_paths_carry_it_in_the_built_turn(step_world, builder, key, ag
     assert "[WORKER MCP] These MCP servers were not given to this step" in full
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # a step's own MCP scope is the fabric's
 def test_a_workflow_steps_prompt_goes_through_the_builder(step_world, builder, monkeypatch):
     """The workflow step path itself: ``WorkflowScope.prompt`` on a real builder."""
-    from kiro_crew import workflow_memory
+    from kiro_crew import workflow_memory, workflow_memory_fabric
 
-    monkeypatch.setattr(workflow_memory, "_bind_step", lambda *a, **kw: None)
+    monkeypatch.setattr(workflow_memory_fabric, "bind_step", lambda *a, **kw: None)
     record = ExecutionContext(None, MemoryStoreRef("default"), "template", DEFAULT)
     scope = workflow_memory.WorkflowScope("r1", "default", "", execution_context=record)
     key = scope.worker_key("named:s")

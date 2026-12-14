@@ -38,6 +38,7 @@ from aiohttp import web
 from kiro_crew.dashboard.handlers._shared import internal_memory_scope, read_bounded_json
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 from kiro_crew.workflows.preview import plan_from_source
 from kiro_crew.workflows.step_transcripts import get as step_transcript
@@ -902,7 +903,7 @@ async def api_workflow_run(request: web.Request) -> web.Response:
     else:
         await run_admission.abandon()
     status = 200 if "run_id" in out else 400
-    if "run_id" in out:
+    if "run_id" in out and runtime_fabric_on():  # the reply's MCP keys are the fabric's
         from kiro_crew.automated_mcp_scope import run_reply_keys
 
         caller = request.headers.get("X-Session-Key", "")
@@ -982,7 +983,7 @@ async def api_workflow_run_intent(request: web.Request) -> web.Response:
     if isinstance(out, web.Response):
         return out
     status = 200 if "run_id" in out else 400
-    if "run_id" in out:
+    if "run_id" in out and runtime_fabric_on():  # the reply's MCP keys are the fabric's
         from kiro_crew.automated_mcp_scope import run_reply_keys
 
         caller = request.headers.get("X-Session-Key", "")

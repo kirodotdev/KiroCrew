@@ -138,19 +138,24 @@ def lean_price(self: _GateMixin, parent_session_key: str, dedicated_gb: float) -
     read off the ``subagent`` facade so a patch there reaches it). With the runtime
     fabric off, always the latter: main's price.
     """
-    from kiro_crew.agent_budget import shared_session_price_gb
     from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.subagent import _shared_start_price_gb
 
     if not runtime_fabric_on():
         return _shared_start_price_gb(dedicated_gb)
+    from kiro_crew.agent_budget import shared_session_price_gb  # noqa: PLC0415 -- on only
+
     host = self._manager._get_parent_runtime(parent_session_key)
     return shared_session_price_gb(host) or _shared_start_price_gb(dedicated_gb)
 
 
 def floor_lifted(self: _GateMixin) -> bool:
     """Whether ``agent.spawn_min_memory_gb`` is lifted (``limits_off.MEMORY_GATE``, off by
-    default on this line) and not set by the operator."""
-    from kiro_crew import limits_off
+    default on this line) and not set by the operator. Never with the runtime fabric off."""
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return False
+    from kiro_crew import limits_off  # noqa: PLC0415 -- on only
 
     return limits_off.lifted_unless_set(limits_off.MEMORY_GATE, "agent.spawn_min_memory_gb")

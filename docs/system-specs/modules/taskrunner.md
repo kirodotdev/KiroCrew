@@ -48,7 +48,9 @@ persisted with the run, so a resume or restart keeps the same set. Each step's
 first turn carries the `[WORKER MCP]` not-given block (`context_assembly.worker_mcp`,
 which reads the record's own agent when the turn names none), and the start reply
 carries `mcp_servers_left_out` / `mcp_servers_left_out_more` for what the steps
-lack (`automated_mcp_scope.run_reply_keys`), which `task_run` prints.
+lack (`automated_mcp_scope.run_reply_keys`), which `task_run` prints. All of this is the runtime
+fabric's: with it off, `POST /api/taskrunner` ignores `mcp_servers`, adds no reply keys, and
+`start_background` scopes nothing, as on main.
 
 A run that names no `agent` runs its steps, review and decompose as the agent of
 the chat that started it: `workflow_memory.inherited_step_agent` reads the

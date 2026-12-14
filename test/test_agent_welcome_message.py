@@ -1159,6 +1159,7 @@ class TestTheWelcomePageShowsTheGreeting:
         assert "agentWelcome={currentSlot?.welcome_message}" in view
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # the snapshot read is the fabric's
 class TestWelcomeReadsTheParsedSnapshot:
     """The user-level greeting comes off the directory's parsed snapshot."""
 

@@ -1216,7 +1216,8 @@ class _GateMixin(ManagerComponent):
         # at all, so an unanswered read can never hold back a start it does not
         # gate. ``min_mem`` is still the raw floor here: the reserve above is
         # only added to a positive one.
-        floor_off = min_mem <= 0 or self._manager._admission.floor_lifted_for(execution, backend)
+        adm, sp = self._manager._admission, (parent_session_key if starts_shared else None)
+        floor_off = min_mem <= 0 or adm.floor_lifted_for(execution, backend, sp)
         # The per-lane memory share: while another lane waits for
         # memory below its share, a root start of a lane already at or above its
         # own waits too, whatever the host reads, so the memory goes to the
@@ -1483,8 +1484,7 @@ class _GateMixin(ManagerComponent):
         # Child reserve (RFC §6, Q3): a depth-0 start may not take the last
         # reserved slot(s) while nested work is pending or a parent waits on
         # its children; only children and resuming parents may. The gate
-        # above answered for the whole cap, so narrow it here for roots, and
-        # for any start off the sharing backend to main's cap (``root_start_ok``).
+        # above answered for the whole cap, so narrow it here for roots.
         if (
             not should_queue
             and not _dispatch_now
@@ -1501,7 +1501,7 @@ class _GateMixin(ManagerComponent):
         pressure_level = (
             None
             if _dispatch_now or _is_child or memory_wait is not None
-            else self._manager._admission.pressure_for({}, execution, backend, floor_gb=floor_gb)
+            else adm.pressure_for({}, execution, backend, floor_gb, None, sp)
         )
         verdict = (
             self._manager._memory_pressure_holds(

@@ -103,7 +103,7 @@ def _task_runner(tmp_path):
     ids=["task_run-tool", "cron-turn", "slash-task-run", "tasks-page", "unnamed", "named"],
 )
 async def test_only_a_run_an_agent_starts_or_that_names_servers_takes_the_step_default(
-    tmp_path, monkeypatch, source, names, scoped
+    tmp_path, monkeypatch, source, names, scoped, runtime_fabric_on
 ):
     from kiro_crew import automated_mcp_scope
 
@@ -129,7 +129,9 @@ async def test_only_a_run_an_agent_starts_or_that_names_servers_takes_the_step_d
 
 
 @pytest.mark.asyncio
-async def test_a_person_started_task_reply_names_nothing_left_out(tmp_path, monkeypatch):
+async def test_a_person_started_task_reply_names_nothing_left_out(
+    tmp_path, monkeypatch, runtime_fabric_on
+):
     from kiro_crew import automated_mcp_scope
 
     monkeypatch.setattr(
@@ -149,7 +151,7 @@ async def test_a_person_started_task_reply_names_nothing_left_out(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_the_task_route_names_a_stale_derived_mirror(tmp_path):
+async def test_the_task_route_names_a_stale_derived_mirror(tmp_path, runtime_fabric_on):
     """H3: a named list on a stale mirror is a 400 worker_spec_stale, not a bare error."""
     from kiro_crew import worker_mcp_selection as sel
     from kiro_crew.agent import DerivedSpecStale

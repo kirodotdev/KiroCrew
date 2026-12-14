@@ -536,9 +536,7 @@ def test_a_claude_or_codex_gateway_reads_mains_count_with_no_lookup(
 def test_fabric_off_reads_mains_count_with_no_lookup(
     kas_gateway, slot_lookups, monkeypatch, arrival
 ):
-    from kiro_crew import edition_locks
-
-    monkeypatch.setattr(edition_locks, "runtime_fabric_on", lambda: False)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     with limits_off.arriving(arrival):
         assert _counts(_mixed_slots()) == (7, 7)
     assert set(slot_lookups.values()) == {0}, slot_lookups
@@ -577,11 +575,10 @@ def test_the_restore_the_sweep_and_the_workflow_fallback_read_mains_count_off(
     from chat_test_helpers import _make_state
     from session_control_helpers import _slot
 
-    from kiro_crew import edition_locks
     from kiro_crew.dashboard import chat_persistence, slot_retention, workflow_inject
     from kiro_crew.dashboard.chat_persistence_parts import restore_drivers
 
-    monkeypatch.setattr(edition_locks, "runtime_fabric_on", lambda: False)
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     state = _make_state(tmp_path)
     for name in ("kas-0", "kas-1", "main-0"):
         _slot(state, name)

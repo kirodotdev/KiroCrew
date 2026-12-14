@@ -90,10 +90,6 @@ class _PumpMixin(ManagerComponent):
         # for the child reserve while a parent waits under an adaptive squeeze
         # (``CapacityView``). The reserve's root-only narrowing is applied by
         # the caller, which knows whether the spawn is nested.
-        from kiro_crew import limits_off
-
-        if limits_off.lifted(limits_off.SUBAGENT_QUEUE):
-            return False, True
         slot_free = self._manager._admission.capacity_view().any_slot
         # The stagger spaces process launches: a start that will share its
         # parent's runtime (*shared*) launches none, so it is not held by it.

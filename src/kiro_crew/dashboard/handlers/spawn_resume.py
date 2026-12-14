@@ -247,9 +247,14 @@ def _budget_report() -> dict[str, Any] | None:
 
     Read on the loop, so the budget's own reading may refresh here when it is past
     its age (``limit``, at most once per ``LIMIT_TTL_SECS`` however many read it);
-    the report itself reads nothing. ``None`` if it cannot be built.
+    the report itself reads nothing. ``None`` if it cannot be built, and with the
+    runtime fabric off, which has no budget.
     """
-    from kiro_crew.agent_budget import AGENT_BUDGET
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if not runtime_fabric_on():
+        return None
+    from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415 -- on only
 
     try:
         if AGENT_BUDGET.enabled:
