@@ -31,6 +31,7 @@ if TYPE_CHECKING:
         config_path,
         ensure_channel_folder,
         is_direct_local_request,
+        logger,
         stored_folder_name,
     )
 
@@ -270,6 +271,13 @@ async def _imessage_config_save(request: web.Request) -> web.Response:
             message = "config.json is corrupt"
             _audit_denial(message)
             return web.json_response({"error": message, "code": "config_corrupt"}, status=500)
+        except OSError:
+            # Full disk, read-only storage: the atomic write left the file as
+            # it was, so this is a refusal the caller can report and retry.
+            logger.warning("imessage config save: config.json write failed", exc_info=True)
+            message = "failed to write config file"
+            _audit_denial(message)
+            return web.json_response({"error": message, "code": "config_write_failed"}, status=500)
 
         # Create the configured session folder now, on this user-initiated save,
         # so the reconcile path never has to write the folder store. Best-effort:
