@@ -25,6 +25,7 @@ from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import session_managers
 from kiro_crew.dashboard.handlers import work_ledger as routes
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.ledger_writes_fabric import PRESET_ITEM_ID
 from kiro_crew.validation import ValidationError
 
 #: The store, read through the facade: only the two phase-2 seams import it.
@@ -332,7 +333,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
             not_created.append({"index": index, "code": "invalid_value", "error": planned})
             continue
         spec: dict[str, Any] = planned
-        preset = work_ledger.PRESET_ITEM_ID.set(minted[index])
+        preset = PRESET_ITEM_ID.set(minted[index])
         try:
             status, payload = await _batch_record(
                 state,
@@ -342,7 +343,7 @@ async def api_work_dispatch_batch(request: web.Request) -> web.Response:
                 guidance=guided.get("guidance"),
             )
         finally:
-            work_ledger.PRESET_ITEM_ID.reset(preset)
+            PRESET_ITEM_ID.reset(preset)
         item_id = str((payload.get("item") or {}).get("item_id") or "")
         if status != 200 or not item_id:
             not_created.append(
