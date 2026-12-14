@@ -35,7 +35,6 @@ from kiro_crew.dashboard.chat_utils import (
     drained_to_thread,
     effective_session_key,
     history_corpus_unreadable,
-    run_to_completion,
     slot_history_key,
 )
 from kiro_crew.dashboard.handlers._shared import cron_slot_creator, is_cron_creator
@@ -59,10 +58,10 @@ from kiro_crew.dashboard.state import (
     VALID_MEMORY_MODES,
     DashboardState,
     _safe_folder_tree,
-    live_slot_cap,
     request_slot_origin,
 )
 from kiro_crew.dashboard.token_auth_callers import folder_principal
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.dashboard.transcript_snapshot import (
     FORK,
     SlotView,
@@ -184,12 +183,11 @@ def _bind_fork_execution(
         execution = execution.promoted_to_persistent()
     elif memory_mode:
         execution = execution.with_mode(memory_mode)
-    # A grant of MCP servers ends with its item, so a fork keeps the selection only; with
-    # the Runtime Fabric off the fields are carried as found (``worker_mcp_selection``).
-    from kiro_crew.worker_mcp_selection import selection_of
+    if runtime_fabric_on():  # a grant of MCP servers ends with its item: keep the selection
+        from kiro_crew.worker_mcp_selection import selection_of
 
-    if selection_of(execution) is not None:
-        execution = replace(execution, mcp_granted=())
+        if selection_of(execution) is not None:
+            execution = replace(execution, mcp_granted=())
     bind_session_execution(child_key, execution, vouch=source_vouch_agrees(source[0], execution))
 
 
@@ -443,10 +441,12 @@ async def api_chat_slot_fork(
     # under construction too (``live_slot_count``): the import path retracts a
     # slot from ``_slots`` while it is built, and those are allocated memory this
     # cap would otherwise ignore.
-    from kiro_crew.worker_mcp_selection import arriving_as_child_of
+    if runtime_fabric_on():  # judged for the parent's pick, else a Bot's pin
+        from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 
-    with arriving_as_child_of(name, slot.backend):  # the parent's pick, else a Bot's pin
-        over = state.live_slot_count() >= live_slot_cap(MAX_LIVE_SLOTS)
+        over = fab.fork_over_live_cap(state, name, slot.backend, MAX_LIVE_SLOTS)
+    else:
+        over = state.live_slot_count() >= MAX_LIVE_SLOTS
     if over:
         sel().log_api_access(
             caller=request_app or "dashboard",
@@ -1531,18 +1531,20 @@ async def fork_slot(
             for row, before, after in zip(pictured, texts, owned):
                 if row.get("content") == before:  # only a row the copy started from
                     row["content"] = after
-
         # Every row is a copy of a parent row, so the parent's stored display
         # verdicts already judge them. Without this the birth save rescans the
         # whole copied window whenever the process cache has gone cold (a
         # restart, or other sessions' renders): 1,624 scans and 2.7 s of a
         # 2.9 s fork for a 25 MB parent.
-        async def _birth() -> None:
-            if before_birth is not None:
-                await before_birth(new_slot)
-            await save_slot_off_loop(state, new_slot, verdict_source=slot_history_key(slot))
+        if runtime_fabric_on():  # the creating edge, then the birth, as one unit
+            from kiro_crew.dashboard.session_control_parts import session_create_fabric as fab
 
-        await run_to_completion(_birth())
+            source_key = slot_history_key(slot)
+            birth = partial(save_slot_off_loop, state, new_slot, verdict_source=source_key)
+            edge = partial(before_birth, new_slot) if before_birth is not None else fab.no_edge
+            await fab.birth_and_edge(birth, edge)
+        else:
+            await save_slot_off_loop(state, new_slot, verdict_source=slot_history_key(slot))
         new_slot._resumed_count = len(new_slot.messages)
         await asyncio.to_thread(
             carry_pins, state.conversation_log, slot_history_key(slot), slot_history_key(new_slot)
