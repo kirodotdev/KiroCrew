@@ -835,6 +835,45 @@ class TestTunnelProviderDelegation:
         assert status.error == ""  # stale "boom" must not persist
 
     @pytest.mark.asyncio
+    async def test_access_check_flows_to_the_status_endpoint_and_clears(self):
+        """The provider's ``access_check`` reaches ``/api/tunnel/status`` while it is
+        set, beside a connected state, and is gone from the next read once the
+        snapshot drops it."""
+        import json
+
+        from kiro_crew.dashboard.handlers.tunnel import api_tunnel_status
+
+        provider = _install_tunnel_provider(_FakeTunnelProvider())
+        mgr = TunnelManager(port=5476)
+        check = {
+            "key_set_url": "https://issuer.example/.well-known/jwks.json",
+            "key_set_error": "ClientConnectorError",
+            "key_set_error_at": 1700000000.0,
+            "key_set_ever_fetched": False,
+        }
+        provider.status_snapshot = lambda: {  # type: ignore[assignment]
+            "state": "connected",
+            "url": "https://snap.example",
+            "access_check": check,
+        }
+        state = MagicMock()
+        state.tunnel_manager = mgr
+        request = MagicMock()
+        request.app = {"state": state}
+
+        data = json.loads((await api_tunnel_status(request)).body)
+        assert data["state"] == "connected"
+        assert data["error"] == ""
+        assert data["access_check"] == check
+
+        provider.status_snapshot = lambda: {  # type: ignore[assignment]
+            "state": "connected",
+            "url": "https://snap.example",
+        }
+        assert mgr.status.access_check is None
+        assert "access_check" not in json.loads((await api_tunnel_status(request)).body)
+
+    @pytest.mark.asyncio
     async def test_public_url_empty_while_reconnecting(self):
         """public_url returns "" when the provider is not CONNECTED even if it
         still exposes a last-known URL (guard mirrors the pre-seam stub)."""
