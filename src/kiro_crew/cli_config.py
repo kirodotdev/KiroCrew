@@ -56,7 +56,7 @@ from kiro_crew.config.superseded_defaults import (
 from kiro_crew.config.write_provenance import record_path
 from kiro_crew.hooks import safe_read_file
 from kiro_crew.sel import sel
-from kiro_crew.user_json import strict_json_equal, strip_utf8_bom
+from kiro_crew.user_json import loads_user_json, strict_json_equal, strip_utf8_bom, wide_bom_reason
 
 if TYPE_CHECKING:
     from kiro_crew.config.schema import ConfigEntry
@@ -372,12 +372,16 @@ def _run_config_cmd(args: argparse.Namespace) -> None:
             fp = Path(file_path).expanduser().resolve()
 
             try:
-                data = json.loads(safe_read_file(str(fp)))
+                data = loads_user_json(safe_read_file(str(fp)))
             except PermissionError as e:
                 print(f"❌ {e}", file=sys.stderr)
                 sys.exit(1)
             except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-                print(f"❌ Invalid JSON: {e}", file=sys.stderr)
+                reason = _wide_encoding_reason(e)
+                print(
+                    f"❌ {fp}: {reason}" if reason else f"❌ Invalid JSON: {e}",
+                    file=sys.stderr,
+                )
                 sys.exit(1)
             if not isinstance(data, dict):
                 # A JSON array or scalar parses fine but is not a config. Refusing
@@ -1618,6 +1622,22 @@ def _decode_value_base64(token: str) -> str:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         raise ValueError("the decoded bytes are not valid UTF-8 text") from None
+
+
+def _wide_encoding_reason(error: Exception) -> str | None:
+    """The repair reason when a user-JSON file failed because it is UTF-16 or UTF-32.
+
+    Windows PowerShell 5.1's ``>`` saves UTF-16 with a mark, which fails the UTF-8
+    decode, and the error carries the file's bytes. UTF-16 with no mark and only
+    ASCII text decodes, NULs and all, and fails the JSON parse instead, whose error
+    carries the text. ``None`` for every other failure, UTF-32 with no mark included:
+    ``wide_bom_reason`` names only a marked one.
+    """
+    if isinstance(error, UnicodeDecodeError):
+        return wide_bom_reason(error.object)
+    if isinstance(error, json.JSONDecodeError):
+        return wide_bom_reason(error.doc.encode("utf-8"))
+    return None
 
 
 def _is_list_key(key: str) -> bool:
