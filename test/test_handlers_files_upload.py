@@ -597,6 +597,49 @@ async def test_upload_eml_is_accepted_as_text(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    ("filename", "content_type", "payload"),
+    [
+        # A WebVTT transcript as Teams exports it: BOM, WEBVTT header, cues
+        # with voice tags, CRLF line endings.
+        (
+            "standup.vtt",
+            "text/vtt",
+            "\ufeffWEBVTT\r\n\r\n00:00:01.000 --> 00:00:04.200\r\n"
+            "<v Renée>Bonjour, on commence.</v>\r\n".encode("utf-8"),
+        ),
+        # A SubRip file: numbered cue blocks with comma millisecond separators.
+        (
+            "standup.srt",
+            "application/x-subrip",
+            "1\n00:00:01,000 --> 00:00:04,200\nRenée: on commence.\n\n".encode("utf-8"),
+        ),
+    ],
+    ids=["vtt", "srt"],
+)
+async def test_upload_vtt_srt_transcript_is_accepted_as_text(
+    upload_dir: Path,
+    mock_sel,
+    filename: str,
+    content_type: str,
+    payload: bytes,
+) -> None:
+    """Meeting transcripts (``.vtt`` WebVTT, ``.srt`` SubRip) upload as text.
+
+    Stored byte-for-byte: the BOM, CRLF endings and non-ASCII names survive.
+    """
+    form = aiohttp.FormData()
+    form.add_field("file", payload, filename=filename, content_type=content_type)
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await client.post("/api/upload/file", data=form)
+        assert resp.status == 200, await resp.text()
+        body = await resp.json()
+    saved = Path(body["paths"][0])
+    assert saved.name.endswith(f"_{filename}")
+    assert saved.read_bytes() == payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "payload",
     [
         # An Outlook message: an OLE compound file.

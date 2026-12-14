@@ -370,7 +370,11 @@ def write_episodic_outcome(
             and self._faiss_index.ntotal > 0  # type: ignore[attr-defined]
         ):
             query_vec = np.frombuffer(embedding_blob, dtype=np.float32).reshape(1, -1)
-            distances, indices = self._faiss_index.search(query_vec, 5)  # type: ignore[attr-defined]
+            # Every vector, nearest first: any number of ghosts (below) can sit nearer than
+            # the live duplicate. The flat index scores each vector for any k, and the scan
+            # stops at the first hit the threshold does not clear.
+            index = self._faiss_index
+            distances, indices = index.search(query_vec, index.ntotal)  # type: ignore[attr-defined]
             for dist, idx in zip(distances[0], indices[0]):
                 if idx == -1:
                     break
@@ -422,6 +426,8 @@ def write_episodic_outcome(
                             source,
                         )
                         return EpisodicWriteOutcome.DUPLICATE
+                else:
+                    break
 
         if preserve_existing:
             mem_id = str(uuid4())

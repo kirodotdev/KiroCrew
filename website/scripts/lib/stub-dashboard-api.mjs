@@ -324,6 +324,9 @@ export async function stubDashboardApi(page, opts = {}) {
     if (!keepStorage) localStorage.clear()
     localStorage.setItem('mc-theme', themeMode)
     localStorage.setItem('mc-onboarded', '1')
+    // The year-in-review banner floats over the top of every page until it is
+    // seen (WrappedBanner, pages/wrapped/WrappedHost.tsx; year in wrappedData.ts).
+    localStorage.setItem('kirocrew.wrapped.seen', '2026')
     for (const [k, v] of Object.entries(entries || {})) localStorage.setItem(k, v)
   }, [theme, preserveStorage, localStorageEntries])
 }
