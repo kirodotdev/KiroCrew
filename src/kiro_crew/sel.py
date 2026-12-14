@@ -1110,10 +1110,14 @@ def _infer_source(session_key: str) -> str:
         return "taskrunner"
     if session_key == "_bg":
         return "background"
-    from kiro_crew.consolidation_gate import CONSOLIDATE_KEYS
-
-    if session_key in CONSOLIDATE_KEYS:
+    if session_key == "_consolidate":
         return "background"
+    if session_key.startswith("_consolidate-"):
+        # A consolidation lane past the first; only the runtime fabric runs them.
+        from kiro_crew.consolidation_gate import keys
+
+        if session_key in keys():
+            return "background"
     if session_key == "_hb":
         return "heartbeat"
     if session_key == "cli_chat" or session_key.startswith("cli_chat:"):
