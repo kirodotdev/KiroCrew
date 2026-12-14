@@ -1485,32 +1485,45 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # floor change racing the wrap cannot record a tier looser than the one it
     # applied.
     tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
-    # One dict, kept as it is in the child spawn record below: a copy of a server
-    # this engine would start is wrapped from these exact arguments.
-    wrap_kwargs: dict[str, Any] = dict(
-        mode=request.sandbox_mode,
-        strip_python_env=True,
-        forward_ssh_auth_sock=forward_ssh_auth_sock,
-        # Credential homes the standard tier exposes for kiro-cli's sake and that
-        # an enforced host has no claim on. Empty for every harness this core does
-        # not enforce, so their spawn arguments are unchanged.
-        extra_hidden_dirs=request.extra_hidden_dirs,
-        extra_private_dirs=scratch_window,
-        extra_readonly_windows=session_readonly,
-        extra_expose_files=request.extra_expose_files,
-        **exec_cwd_options(host),
-        # The session's own folder: its project MCP files are sealed read-only, so
-        # only a ``request_server`` card adds a server there.
-        project_folder=str(getattr(host, "_spawn_work_dir", "") or ""),
-        is_kiro_cli=delegate_internal_sandbox,
-    )
-    argv, host._sandbox_cleanup = await request.wrap_child(
-        tools.wrap_argv_async,
-        argv,
-        **wrap_kwargs,
-        forward_ssh_auth_sock_out=forward_applied,
-        _prepare=tools.wrap_argv,
-    )
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
+
+        argv, host._sandbox_cleanup, wrap_kwargs = await launch_fabric.wrap_child(
+            request,
+            tools,
+            host,
+            argv,
+            forward_ssh_auth_sock=forward_ssh_auth_sock,
+            forward_applied=forward_applied,
+            scratch_window=scratch_window,
+            session_readonly=session_readonly,
+            cwd_options=exec_cwd_options(host),
+            is_kiro_cli=delegate_internal_sandbox,
+        )
+    else:
+        argv, host._sandbox_cleanup = await request.wrap_child(
+            tools.wrap_argv_async,
+            argv,
+            mode=request.sandbox_mode,
+            strip_python_env=True,
+            forward_ssh_auth_sock=forward_ssh_auth_sock,
+            forward_ssh_auth_sock_out=forward_applied,
+            # Credential homes the standard tier exposes for kiro-cli's sake and that
+            # an enforced host has no claim on. Empty for every harness this core does
+            # not enforce, so their spawn arguments are unchanged.
+            extra_hidden_dirs=request.extra_hidden_dirs,
+            extra_private_dirs=scratch_window,
+            extra_readonly_windows=session_readonly,
+            extra_expose_files=request.extra_expose_files,
+            **exec_cwd_options(host),
+            # The session's own folder: its project MCP files are sealed read-only, so
+            # only a ``request_server`` card adds a server there.
+            project_folder=str(getattr(host, "_spawn_work_dir", "") or ""),
+            is_kiro_cli=delegate_internal_sandbox,
+            _prepare=tools.wrap_argv,
+        )
     # Which isolation layer this spawn actually got, recorded HERE from the argv
     # the wrap returned -- the wrap's own record of the branch it took, which no
     # later re-derivation from mode + platform + settings can match (see
@@ -1547,9 +1560,6 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # dir. Guarded: the wrap above allocated the sandbox temp file, so a
     # cancellation here must not orphan it.
     unscoped_argv = argv
-    from kiro_crew.edition_locks import runtime_fabric_on
-
-    background = False
     if runtime_fabric_on():
         from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
 
@@ -1590,10 +1600,15 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     # scrub, which still removes any denied name. Off-loop (reads config);
     # guarded because the sandbox launcher above is live. A driver that already
     # read it for this spawn hands that snapshot over instead.
-    agent_env = request.agent_env
-    if agent_env is None:
-        agent_env = await host._to_thread_guarding_sandbox(tools.agent_env_overlay)
-    env.update(agent_env)
+    if runtime_fabric_on():
+        from kiro_crew.acp import launch_fabric  # noqa: PLC0415 -- on only
+
+        agent_env = await launch_fabric.agent_env(host, request, tools)
+        env.update(agent_env)
+    elif request.agent_env is not None:
+        env.update(request.agent_env)
+    else:
+        env.update(await host._to_thread_guarding_sandbox(tools.agent_env_overlay))
     if request.extra_env:
         env.update(request.extra_env)
     # The contributed MCP launcher dirs go LAST, after everything the gateway's

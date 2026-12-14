@@ -55,6 +55,52 @@ async def inject_xdist_auto_cap(
         await host._to_thread_guarding_sandbox(inject, env)
 
 
+async def wrap_child(
+    request: Any,
+    tools: Any,
+    host: Any,
+    argv: list[str],
+    *,
+    forward_ssh_auth_sock: bool,
+    forward_applied: list[bool],
+    scratch_window: Any,
+    session_readonly: Any,
+    cwd_options: Mapping[str, Any],
+    is_kiro_cli: bool,
+) -> tuple[list[str], Any, dict[str, Any]]:
+    """Main's sandbox wrap of *argv*, from one dict that the child spawn record keeps
+    as it is: a copy of a server this engine would start is wrapped from these exact
+    arguments. Returns the wrapped argv, its cleanup, and that dict."""
+    wrap_kwargs: dict[str, Any] = dict(
+        mode=request.sandbox_mode,
+        strip_python_env=True,
+        forward_ssh_auth_sock=forward_ssh_auth_sock,
+        extra_hidden_dirs=request.extra_hidden_dirs,
+        extra_private_dirs=scratch_window,
+        extra_readonly_windows=session_readonly,
+        extra_expose_files=request.extra_expose_files,
+        **cwd_options,
+        project_folder=str(getattr(host, "_spawn_work_dir", "") or ""),
+        is_kiro_cli=is_kiro_cli,
+    )
+    wrapped, cleanup = await request.wrap_child(
+        tools.wrap_argv_async,
+        argv,
+        **wrap_kwargs,
+        forward_ssh_auth_sock_out=forward_applied,
+        _prepare=tools.wrap_argv,
+    )
+    return wrapped, cleanup, wrap_kwargs
+
+
+async def agent_env(host: Any, request: Any, tools: Any) -> Mapping[str, str]:
+    """``agent.env`` for this spawn: the driver's snapshot, else read off-loop (guarded:
+    the sandbox launcher is live). Kept for the child spawn record."""
+    if request.agent_env is not None:
+        return request.agent_env
+    return await host._to_thread_guarding_sandbox(tools.agent_env_overlay)
+
+
 def record_child_spawn(
     host: Any,
     *,
