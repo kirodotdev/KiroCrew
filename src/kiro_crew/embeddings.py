@@ -204,6 +204,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _finite_vector,
         _is_loopback_host,
         _RefuseRedirects,
+        _tls_available,
         _url_error,
         build_ollama_backend,
         egress_url,
