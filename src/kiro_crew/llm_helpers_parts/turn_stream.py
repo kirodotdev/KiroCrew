@@ -37,6 +37,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     RefusalHopText,
     timed_out_continuation,
 )
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.hooks import fire_tool_hooks, get_global_hook_store, unattended_turn
 from kiro_crew.llm_helpers_parts.backend_errors import (
     _PROMPT_BUSY_DELAY,
@@ -178,6 +179,16 @@ async def _discard_failed_prompt(provider: LLMProvider) -> None:
         return
     if discarded:
         logger.info("stream_and_collect: dropped the failed prompt before re-sending it")
+
+
+async def _close_stream(events: Any) -> None:
+    """Close the turn's event stream on this task. Never raises ``Exception``."""
+    aclose = getattr(events, "aclose", None)
+    if aclose is not None:
+        try:
+            await aclose()
+        except Exception:  # noqa: BLE001 - a close never replaces the outcome
+            logger.debug("stream_and_collect: closing the stream failed", exc_info=True)
 
 
 async def stream_and_collect(
@@ -645,12 +656,9 @@ async def stream_and_collect(
                 # task; left to the collector, the finalizer closes it from wherever
                 # the collection happened (``ValueError: async generator already
                 # executing``, reported at whatever line was running, 4x256 workflow).
-                aclose = getattr(events, "aclose", None)
-                if aclose is not None:
-                    try:
-                        await aclose()
-                    except Exception:  # noqa: BLE001 - a close never replaces the outcome
-                        logger.debug("stream_and_collect: closing the stream failed", exc_info=True)
+                # Off, main leaves it to the generator's finalizer.
+                if runtime_fabric_on():
+                    await _close_stream(events)
             settle_echo_hold()
             if continuing:
                 continued_text = _join_continued(continued_text, result_text)
@@ -662,7 +670,7 @@ async def stream_and_collect(
             return strip_steering_markers(_join_continued(continued_text, result_text))
         except AcpError as exc:
             msg = str(exc)
-            if acp_error_is_transient(exc):
+            if acp_error_is_transient(exc) and runtime_fabric_on():
                 # A throttled attempt teaches the agent budget's learned cap; the
                 # step keeps its place while it sleeps before the retry below.
                 from kiro_crew.learned_throttle_cap import account_of, teach_from_throttle
@@ -750,11 +758,14 @@ async def stream_and_collect(
                     delay,
                     exc,
                 )
-                # Asleep before its retry, the turn has no model call in flight.
-                # Imported here: an MCP server imports this module before it lists.
-                from kiro_crew.agent_budget import AGENT_BUDGET
+                if runtime_fabric_on():
+                    # Asleep before its retry, the turn has no model call in flight.
+                    # Imported here: an MCP server imports this module before it lists.
+                    from kiro_crew.agent_budget import AGENT_BUDGET  # noqa: PLC0415
 
-                async with AGENT_BUDGET.off_cap(budget_key or session_key):
+                    async with AGENT_BUDGET.off_cap(budget_key or session_key):
+                        await asyncio.sleep(delay)
+                else:
                     await asyncio.sleep(delay)
                 await _discard_failed_prompt(provider)
                 retrying = True
