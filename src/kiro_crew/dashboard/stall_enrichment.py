@@ -192,7 +192,7 @@ def _callable_name(callback: object) -> tuple[str, bool]:
     return (f"{module}.{name}" if isinstance(module, str) else name), native
 
 
-def describe_loop_thread(thread_id: int | None, callers: bool = True) -> list[str]:
+def describe_loop_thread(thread_id: int | None, callers: bool = False) -> list[str]:
     """Return lines naming where the event-loop thread is right now.
 
     *thread_id* is the loop thread's ``threading.get_ident()``, recorded by the

@@ -92,6 +92,10 @@ async def _open_loop_watchdog(_launch_environment: dict[str, str]) -> LoopStallW
     desktop_hosted = hosted_by_desktop()
     from kiro_crew.edition_locks import runtime_fabric_on
 
+    if runtime_fabric_on():
+        # Loaded here, on the loop, so the watchdog thread never imports it mid-stall.
+        from kiro_crew.dashboard import loop_watchdog_fabric  # noqa: F401,PLC0415 -- on only
+
     # Through a host memory stall the watchdog asks the memory guard, off the loop,
     # to stop trees before it exits, and writes why it held or exited
     # (rfc-host-memory-guard.md §4.7).

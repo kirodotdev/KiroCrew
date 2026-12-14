@@ -345,7 +345,7 @@ def test_loop_thread_capture_names_the_frames_that_called_it() -> None:
 
             def _in_inner() -> bool:
                 nonlocal lines
-                lines = describe_loop_thread(thread_id)
+                lines = describe_loop_thread(thread_id, callers=True)
                 return lines[0].endswith("):inner")
 
             wait_until(_in_inner, timeout=FALLBACK_TIMEOUT_SECS, describe=lambda: lines)
@@ -380,3 +380,11 @@ def test_a_thread_parked_in_a_native_queue_get_is_idle() -> None:
     finally:
         q.put(None)
         worker.join(timeout=FALLBACK_TIMEOUT_SECS)
+
+
+def test_by_default_the_loop_thread_lines_are_mains() -> None:
+    """``describe_loop_thread``'s default names no callers, as on main (B=41b3bb88f3c)."""
+    import threading
+
+    lines = describe_loop_thread(threading.get_ident())
+    assert lines and not any(line.startswith("  from ") for line in lines)
