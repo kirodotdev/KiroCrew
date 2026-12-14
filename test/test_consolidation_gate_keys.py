@@ -49,3 +49,24 @@ def test_the_first_key_reads_the_same_either_way(monkeypatch) -> None:
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
     assert [telemetry_channel_of("_consolidate"), _infer_source("_consolidate")] == off
     assert off == ["consolidation", "background"]
+
+
+@pytest.mark.parametrize("fabric", ["0", "1"])
+def test_the_lane_keys_are_stateless_only_on(monkeypatch, fabric) -> None:
+    """On, every consolidation lane's key keeps no conversation, as ``_consolidate``
+    does; off the set is main's ``{"_consolidate"}``."""
+    from unittest.mock import MagicMock
+
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.session import SessionManager
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
+    mgr = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
+    allocation = mgr._allocation_deps().constants.stateless_keys
+    lifecycle = mgr._lifecycle_deps().constants().stateless_keys
+    want = (
+        frozenset(consolidation_gate.CONSOLIDATE_KEYS)
+        if fabric == "1"
+        else frozenset({"_consolidate"})
+    )
+    assert allocation == lifecycle == want
