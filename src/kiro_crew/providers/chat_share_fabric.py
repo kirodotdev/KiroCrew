@@ -65,7 +65,8 @@ if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
     from kiro_crew.providers.acp import AcpProvider
 
-logger = logging.getLogger(__name__)
+#: The head logged these lines under main's module name; they keep it.
+logger = logging.getLogger("kiro_crew.providers.chat_share")
 
 
 class ChatSharePlacement(main.ChatSharePlacement):

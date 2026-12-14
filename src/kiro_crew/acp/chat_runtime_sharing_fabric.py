@@ -44,7 +44,8 @@ from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
 
-logger = logging.getLogger(__name__)
+#: The head logged these lines under main's module name; they keep it.
+logger = logging.getLogger("kiro_crew.acp.chat_runtime_sharing")
 
 
 #: Oldest KAS engine (``@kiro/agent``) that may host several chat sessions on one
