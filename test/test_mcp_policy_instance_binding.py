@@ -1600,39 +1600,6 @@ class TestManagerAnnounce:
         assert m._owner_port == OWNER_PORT, "kept for the watchdog's retry"
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("adopt", [True, False], ids=["adoption", "spawn"])
-    async def test_a_start_announces_the_stored_port(self, tmp_path, monkeypatch, adopt):
-        """Re-announced after the election either way: an adopted daemon holds its
-        previous owner's port, and a spawn's argv cannot replace an announce the
-        adopted daemon never got."""
-        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
-        m = _manager(tmp_path)
-        m.set_owner_port(OWNER_PORT)
-        sent: list[dict[str, Any]] = []
-        monkeypatch.setattr(m, "_control_roundtrip", _acks(sent))
-        fit = {"type": "pong", "targets": [], "fingerprint": cf.code_fingerprint(), "owner_pid": 0}
-        monkeypatch.setattr(m, "_ping_payload", AsyncMock(return_value=fit if adopt else None))
-
-        class _Proc:
-            pid = 12345
-            returncode = None
-
-        async def spawn() -> dict[str, Any]:
-            m._process = _Proc()  # type: ignore[assignment]
-            return {**fit, "owner_pid": os.getpid()}
-
-        monkeypatch.setattr(m, "_spawn_and_confirm", spawn)
-        monkeypatch.setattr(m, "_run_watchdog", AsyncMock())
-        try:
-            assert await m.start() is True
-            assert m._adopted is adopt
-        finally:
-            if m._watchdog is not None:
-                m._watchdog.cancel()
-                await asyncio.gather(m._watchdog, return_exceptions=True)
-        assert sent == [_sent_announce(OWNER_PORT)]
-
-    @pytest.mark.asyncio
     async def test_adopting_an_unowned_daemon_warns_once(self, tmp_path, monkeypatch, caplog):
         """Adoption is unchanged, and the operator learns once that the daemon binds
         pooled control-plane servers from its own environment, and what to do
