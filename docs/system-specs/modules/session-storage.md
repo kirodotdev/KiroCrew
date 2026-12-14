@@ -171,10 +171,13 @@ rollback is removed.
 
 A session's kiro-cli files are **enumerated, not assumed**. A session is identified
 by its `.json` / `.jsonl` pair, but reclaiming takes every file whose stem matches
-the session id, so a lock file or a sidecar a future kiro-cli version adds follows
-its session instead of being orphaned. Kiro Crew is a co-owner of that directory's
-layout here, and this is what keeps an unrecognised file from becoming a partial
-removal.
+the session id, and the dashboard image repair's
+`<sid>.jsonl.pre-image-repair.bak` copy of the original replay log, so a lock
+file, that backup or a sidecar a future kiro-cli version adds follows its session
+instead of being orphaned. The backup goes only with the `<sid>` its name was made
+from, never with another session, and stays where it is while that session is
+gone. Kiro Crew is a co-owner of that directory's layout here, and this is what
+keeps an unrecognised file from becoming a partial removal.
 
 Not every session has both halves, and that is normal: a subagent run leaves only
 a replay log, and a session whose mapping was pruned leaves only a transcript. The
@@ -1372,8 +1375,9 @@ no longer addressing.
   expand converts a cheap screen into a full scan of both stores.
 - A session's size counts its identifying `.json` / `.jsonl` pair and its transcript
   files. A kiro-cli sidecar is *reclaimed* with its session but its bytes are not
-  attributed to it, so the reported total slightly under-counts a store holding
-  sidecars.
+  attributed to it, so the reported total under-counts a store holding sidecars:
+  slightly for a lock file, and by a whole replay log for an image repair's backup.
+  The trash batch the move makes does count them.
 - Emptying the trash removes kiro-cli's index entry along with the file, but does
   not notify a running kiro-cli process, which may hold its own view of the session
   list until it restarts.

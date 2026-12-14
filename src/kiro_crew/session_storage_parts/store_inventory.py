@@ -563,9 +563,17 @@ def _cli_index() -> dict[str, list[Path]]:
     be left behind, which is exactly the partial-session removal this module
     exists to prevent.
 
+    A file goes under its name minus the last suffix, except the dashboard image
+    repair's copy of the original replay log, ``<sid>.jsonl.pre-image-repair.bak``
+    (``session_image_repair.apply_repair``), which goes under the ``<sid>`` its name
+    was made from: with that session while it exists, never with another, even one
+    whose own id is ``<sid>.jsonl.pre-image-repair``, and with no session while its
+    own is gone.
+
     Built once per operation: globbing per session would be quadratic across a
     store that reaches six figures of files.
     """
+    backup = ".jsonl.pre-image-repair.bak"
     index: dict[str, list[Path]] = {}
     try:
         with os.scandir(kiro_sessions_dir()) as it:
@@ -576,6 +584,8 @@ def _cli_index() -> dict[str, list[Path]]:
                 except OSError:
                     continue
                 sid = entry.name.rsplit(".", 1)[0]
+                if entry.name.endswith(backup):
+                    sid = entry.name.removesuffix(backup)
                 if not _UNIT_ID_RE.fullmatch(sid):
                     continue
                 index.setdefault(sid, []).append(Path(entry.path))
