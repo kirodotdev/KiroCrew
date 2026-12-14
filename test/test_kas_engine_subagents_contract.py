@@ -114,6 +114,9 @@ def test_who_reads_the_engine_sentence(setting, label, agent, key, value, expect
     assert engine.contract_names_engine_subagents(label, agent, key) is bool(expected)
 
 
+@pytest.mark.usefixtures(
+    "runtime_fabric_on"
+)  # the fabric's sharing rule; main's copy pins the preview off
 def test_sharing_keeps_the_sentence(setting):
     """No engine below the native floor shares a chat, so sharing leaves the tool on."""
     setting(True, sharing=True)
@@ -181,10 +184,13 @@ def test_the_engine_sentence_says_who_runs_and_what_a_refusal_means():
     assert "invoke_sub_agent" not in _render(False)
 
 
+@pytest.mark.usefixtures(
+    "runtime_fabric_on"
+)  # the fabric's sharing rule; main's copy pins the preview off
 def test_a_measured_engine_keeps_the_sentence_under_the_sharing_preview(setting, monkeypatch):
     """From KAS 0.66.117 every native sub-agent frame names its parent, and no older
     engine shares a chat, so sharing reads no engine and leaves the tool on."""
-    import kiro_crew.acp.chat_runtime_sharing as sharing
+    import kiro_crew.acp.chat_runtime_sharing_fabric as sharing
 
     assert sharing.KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE <= sharing.KAS_CHAT_SHARING_MIN_ENGINE
     floors: list[tuple[int, int, int]] = []

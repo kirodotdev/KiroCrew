@@ -18,7 +18,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from sharing_isolated import _people_isolated  # noqa: F401
 
-from kiro_crew.acp import chat_runtime_sharing as sharing
+from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.shared_crew.attribution import restore_from_metadata
 from kiro_crew.shared_crew.contracts import (
     ACTOR_REQUEST_KEY,
@@ -33,6 +33,10 @@ from kiro_crew.shared_crew.contracts import (
     Transport,
     principal_id_for,
 )
+
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 def _person(login: str) -> Principal:
@@ -84,7 +88,7 @@ def _client(state, principal: Principal) -> TestClient:
 def state(tmp_path, monkeypatch):
     from chat_test_helpers import _make_state
 
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
 
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
@@ -95,9 +99,9 @@ def state(tmp_path, monkeypatch):
     st.owner_id = ""
     st.subagents = None
     monkeypatch.setattr("kiro_crew.dashboard.chat_handlers._run_chat", AsyncMock())
-    sharing.set_share_principal_reader(lambda key: _share_principal(st, key))
+    sharing_fabric.set_share_principal_reader(lambda key: _share_principal(st, key))
     yield st
-    sharing.set_share_principal_reader(None)
+    sharing_fabric.set_share_principal_reader(None)
 
 
 def _on_disk(state, name: str, creator: Principal) -> None:
@@ -135,15 +139,15 @@ async def _send(state, name: str, principal: Principal) -> None:
 async def test_the_creator_reopening_an_idle_closed_chat_shares_again(state):
     await asyncio.to_thread(_on_disk, state, "c-idle", ALICE)
     await _resume(state, "c-idle", ALICE)
-    assert sharing.share_principal_of("dashboard:c-idle") == ALICE.id
+    assert sharing_fabric.share_principal_of("dashboard:c-idle") == ALICE.id
 
 
 @pytest.mark.asyncio
 async def test_the_creator_sending_after_a_restart_shares_again(state):
     _restored(state, "c-restart", ALICE)
-    assert sharing.share_principal_of("dashboard:c-restart") == "dashboard:c-restart"
+    assert sharing_fabric.share_principal_of("dashboard:c-restart") == "dashboard:c-restart"
     await _send(state, "c-restart", ALICE)
-    assert sharing.share_principal_of("dashboard:c-restart") == ALICE.id
+    assert sharing_fabric.share_principal_of("dashboard:c-restart") == ALICE.id
 
 
 @pytest.mark.asyncio
@@ -151,7 +155,7 @@ async def test_a_forged_creator_record_and_another_person_s_request_share_nothin
     # Bob's agent wrote Alice's principal into the chat's record; Bob reopens and sends.
     await asyncio.to_thread(_on_disk, state, "c-forged", ALICE)
     await _resume(state, "c-forged", BOB)
-    assert sharing.share_principal_of("dashboard:c-forged") == "dashboard:c-forged"
+    assert sharing_fabric.share_principal_of("dashboard:c-forged") == "dashboard:c-forged"
     _restored(state, "c-forged-live", ALICE)
     await _send(state, "c-forged-live", BOB)
-    assert sharing.share_principal_of("dashboard:c-forged-live") == "dashboard:c-forged-live"
+    assert sharing_fabric.share_principal_of("dashboard:c-forged-live") == "dashboard:c-forged-live"

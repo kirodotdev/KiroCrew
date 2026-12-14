@@ -1119,6 +1119,7 @@ async def test_a_recycled_shared_chat_founds_its_own_process_under_a_floor():
     chat_a, chat_b = "dashboard:chat-1-1790000000", "dashboard:chat-2-1790000000"
     with (
         patch.object(share_mod, "RUNTIME_OWNERSHIP", table),
+        patch("kiro_crew.runtime_ownership.table", return_value=table),
         patch("kiro_crew.sandbox._governance_sandbox_floor", return_value="strict"),
         patch("kiro_crew.session._sync_kill_provider", MagicMock()),
     ):

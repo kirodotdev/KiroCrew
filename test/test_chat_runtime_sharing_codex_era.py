@@ -16,6 +16,10 @@ from test_chat_runtime_sharing_cleanup import _PlacedRuntime, fresh_table_fixtur
 
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KAS
 
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+
 
 class TestTheCodexEraIsCodexsOwnCredential:
     """A codex process authenticates from ``$CODEX_HOME/auth.json``, never from Kiro's
@@ -317,6 +321,7 @@ class TestTheCodexEraIsCodexsOwnCredential:
     def _real_confirmation(self, monkeypatch, codex_eras):
         import kiro_crew.providers.chat_share as share_mod
         import kiro_crew.sandbox as sandbox_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         pending = list(codex_eras)
         monkeypatch.setattr(
@@ -325,7 +330,9 @@ class TestTheCodexEraIsCodexsOwnCredential:
             lambda env=None: pending.pop(0) if len(pending) > 1 else pending[0],
         )
         monkeypatch.setattr(share_mod, "agent_spec_generation", lambda w, a: "gen-1")
+        monkeypatch.setattr(share_fabric, "agent_spec_generation", lambda w, a: "gen-1")
         monkeypatch.setattr(share_mod, "_kas_telemetry_for", lambda *a: True)
+        monkeypatch.setattr(share_fabric, "_kas_telemetry_for", lambda *a: True)
         monkeypatch.setattr(sandbox_mod, "effective_sandbox_mode", lambda mode: "auto")
         monkeypatch.setattr(sandbox_mod, "_forward_ssh_auth_sock", lambda mode, hidden: False)
 
@@ -389,15 +396,18 @@ def test_an_older_kas_route_refuses_while_the_engine_mount_may_be_on(monkeypatch
     import kiro_crew.providers.chat_share as share_mod
     from kiro_crew.acp import kas_engine_subagents as engine
     from kiro_crew.config import live
+    from kiro_crew.providers import chat_share_fabric as share_fabric
 
     monkeypatch.setattr(share_mod, "kas_chat_sharing_ready", lambda pin="", floor=(): False)
+    monkeypatch.setattr(share_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): False)
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
+    monkeypatch.setattr(share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": False)
     previews = {engine.KAS_SUBAGENTS_PREVIEW: True}
     cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
     monkeypatch.setattr(live, "snapshot", lambda: cfg)
     provider = _PlacementProvider(backend=ACP_BACKEND_KAS)
-    assert asyncio.run(share_mod._refuses_native_subagents(provider, "/w", "a", ACP_BACKEND_KAS))
+    assert asyncio.run(share_fabric._refuses_native_subagents(provider, "/w", "a", ACP_BACKEND_KAS))
     previews.clear()
     assert not asyncio.run(
-        share_mod._refuses_native_subagents(provider, "/w", "a", ACP_BACKEND_KAS)
+        share_fabric._refuses_native_subagents(provider, "/w", "a", ACP_BACKEND_KAS)
     )

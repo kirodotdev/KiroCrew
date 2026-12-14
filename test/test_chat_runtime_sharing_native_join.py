@@ -16,8 +16,12 @@ from chat_runtime_sharing_helpers import _PlacementProvider, confirming, make_pl
 
 import kiro_crew.runtime_ownership as ro
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
-from kiro_crew.providers import chat_share
+from kiro_crew.providers import chat_share, chat_share_fabric
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 
 class _Runtime:
@@ -37,8 +41,13 @@ def _fresh_table():
 
 def _place_two(monkeypatch, *, engine_ready: bool) -> list[object]:
     monkeypatch.setattr(chat_share, "agent_spawns_native_subagents", lambda w, a, b="": True)
+    monkeypatch.setattr(chat_share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": True)
     monkeypatch.setattr(chat_share, "kas_chat_sharing_ready", lambda pin="", floor=(): engine_ready)
+    monkeypatch.setattr(
+        chat_share_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): engine_ready
+    )
     monkeypatch.setattr(chat_share, "agent_pins_tool_surface", lambda w, a, t: False)
+    monkeypatch.setattr(chat_share_fabric, "agent_pins_tool_surface", lambda w, a, t: False)
     runtimes = iter([_Runtime(n) for n in range(1, 9)])
 
     async def spawn():

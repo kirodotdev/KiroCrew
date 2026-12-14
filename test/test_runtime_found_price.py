@@ -934,5 +934,8 @@ def test_every_start_caller_of_acquire_passes_a_start_clock():
                     calls[site] = any(k.arg == "clock" for k in node.keywords)
     # The registration lease records a session on a runtime already running: it never waits.
     registration = [s for s in calls if s.startswith("acp/session_provider_lifecycle.py")]
+    # Main's preview placement (``providers/chat_share.py``, main's bytes) runs only with
+    # the fabric off, where the lease table has no start clock; the fabric's passes one.
+    mains = [s for s in calls if s.startswith("providers/chat_share.py:")]
     assert calls and len(registration) == 1, calls
-    assert all(calls[s] for s in calls if s not in registration), calls
+    assert all(calls[s] for s in calls if s not in registration + mains), calls

@@ -14,7 +14,7 @@ from conftest_guards import per_test_guard
 #: ``(module, memo)``: each memo is keyed on a path, a session key or a data home that
 #: tests reuse, so an answer one test left would answer for the next test's own.
 _MEMOS = (
-    ("kiro_crew.acp.chat_runtime_sharing", "_LAST_KAS_READY"),
+    ("kiro_crew.acp.chat_runtime_sharing_fabric", "_LAST_KAS_READY"),
     ("kiro_crew.apps.manager_lookup", "_DECLARED_MEMO"),
     ("kiro_crew.ledger_wake", "_RATE_MEMO"),
     ("kiro_crew.turn_class", "_CACHE"),
@@ -64,7 +64,7 @@ _CONTAINERS = (
     ("kiro_crew.mcp_gateway.per_chat_copy", "_LIVE_SCOPES"),
     ("kiro_crew.mcp_gateway.per_chat_copy", "_WRAP_REAPS"),
     ("kiro_crew.proc_walk_shared", "_RECENT"),
-    ("kiro_crew.providers.chat_share", "_FRESH_MCP_FAILURES"),
+    ("kiro_crew.providers.chat_share_fabric", "_FRESH_MCP_FAILURES"),
     ("kiro_crew.turn_timing_probe", "_samples"),
 )
 

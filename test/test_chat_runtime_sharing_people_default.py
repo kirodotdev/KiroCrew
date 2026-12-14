@@ -17,9 +17,10 @@ import pytest
 from chat_runtime_sharing_helpers import _PlacementProvider
 
 from kiro_crew.acp import chat_runtime_sharing as sharing
+from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.providers import chat_share
+from kiro_crew.providers import chat_share_fabric as chat_share_fabric
 from kiro_crew.shared_crew import preview
 from kiro_crew.shared_crew.contracts import Principal, PrincipalKind, Provenance
 
@@ -64,9 +65,9 @@ def gateway(monkeypatch):
 @pytest.fixture
 def people():
     creators: dict[str, Principal] = {}
-    sharing.set_share_principal_reader(lambda key: creators.get(key, Principal.unknown()))
+    sharing_fabric.set_share_principal_reader(lambda key: creators.get(key, Principal.unknown()))
     yield creators
-    sharing.set_share_principal_reader(None)
+    sharing_fabric.set_share_principal_reader(None)
 
 
 # -- the setting --------------------------------------------------------------
@@ -97,7 +98,7 @@ def test_isolation_follows_shared_crew_unless_the_operator_chose(
     gateway, shared_crew, isolate, want
 ):
     gateway(shared_crew=shared_crew, isolate=isolate)
-    assert sharing.isolates_people() is want
+    assert sharing_fabric.isolates_people() is want
 
 
 def test_an_unreadable_shared_crew_gate_isolates(gateway, monkeypatch):
@@ -107,7 +108,7 @@ def test_an_unreadable_shared_crew_gate_isolates(gateway, monkeypatch):
         raise OSError("unreadable")
 
     monkeypatch.setattr(preview, "preview_enabled", boom)
-    assert sharing.isolates_people() is True
+    assert sharing_fabric.isolates_people() is True
 
 
 def test_an_unreadable_shared_crew_gate_is_logged_once_as_a_warning(gateway, monkeypatch, caplog):
@@ -118,8 +119,8 @@ def test_an_unreadable_shared_crew_gate_is_logged_once_as_a_warning(gateway, mon
 
     monkeypatch.setattr(preview, "preview_enabled", boom)
     with caplog.at_level("WARNING", logger=sharing.logger.name):
-        assert sharing.isolates_people() is True
-        assert sharing.isolates_people() is True
+        assert sharing_fabric.isolates_people() is True
+        assert sharing_fabric.isolates_people() is True
     said = [r for r in caplog.records if "Shared Crew switch could not be read" in r.message]
     assert len(said) == 1 and said[0].levelname == "WARNING"
     assert "people are isolated" in said[0].message
@@ -132,15 +133,15 @@ def test_two_people_never_share_by_default_on_a_shared_crew(gateway, people):
     gateway(shared_crew=True)
     people["dashboard:chat-a"] = _person(ALICE)
     people["dashboard:chat-b"] = _person(BOB)
-    alice = sharing.share_principal_of("dashboard:chat-a")
-    bob = sharing.share_principal_of("dashboard:chat-b")
+    alice = sharing_fabric.share_principal_of("dashboard:chat-a")
+    bob = sharing_fabric.share_principal_of("dashboard:chat-b")
     assert alice == ALICE and bob == BOB
-    assert sharing.POOL_PRINCIPAL not in (alice, bob)
+    assert sharing_fabric.POOL_PRINCIPAL not in (alice, bob)
 
 
 def test_a_session_with_no_confirmed_person_shares_with_nobody_on_a_shared_crew(gateway, people):
     gateway(shared_crew=True)
-    assert sharing.share_principal_of("dashboard:chat-u") == "dashboard:chat-u"
+    assert sharing_fabric.share_principal_of("dashboard:chat-u") == "dashboard:chat-u"
 
 
 def test_the_operator_s_false_pools_two_people_on_a_shared_crew(gateway, people):
@@ -148,21 +149,21 @@ def test_the_operator_s_false_pools_two_people_on_a_shared_crew(gateway, people)
     people["dashboard:chat-a"] = _person(ALICE)
     people["dashboard:chat-b"] = _person(BOB)
     assert {
-        sharing.share_principal_of("dashboard:chat-a"),
-        sharing.share_principal_of("dashboard:chat-b"),
-    } == {sharing.POOL_PRINCIPAL}
+        sharing_fabric.share_principal_of("dashboard:chat-a"),
+        sharing_fabric.share_principal_of("dashboard:chat-b"),
+    } == {sharing_fabric.POOL_PRINCIPAL}
 
 
 def test_one_person_s_conductor_and_workers_share_on_a_shared_crew(gateway, people):
     gateway(shared_crew=True)
     for key in ONE_PERSON:
         people[f"dashboard:{key}"] = _person(ALICE)
-    assert {sharing.share_principal_of(f"dashboard:{k}") for k in ONE_PERSON} == {ALICE}
+    assert {sharing_fabric.share_principal_of(f"dashboard:{k}") for k in ONE_PERSON} == {ALICE}
 
 
 def test_a_conductor_s_worker_lands_in_its_conductor_s_person_on_a_shared_crew(gateway):
     """The worker's slot takes its conductor's live creator (``inherit_live_creator``)."""
-    from kiro_crew.dashboard.state_parts.dashboard_state import _share_principal
+    from kiro_crew.dashboard.chat_share_readers import _share_principal
     from kiro_crew.shared_crew.attribution import inherit_live_creator, stamp_creator
     from kiro_crew.shared_crew.contracts import ActorContext, Transport
 
@@ -177,13 +178,16 @@ def test_a_conductor_s_worker_lands_in_its_conductor_s_person_on_a_shared_crew(g
     inherit_live_creator(worker, conductor)
     state = SimpleNamespace(_slots={s.key: s for s in (conductor, worker, bobs)})
     gateway(shared_crew=True)
-    sharing.set_share_principal_reader(lambda key: _share_principal(state, key))
+    sharing_fabric.set_share_principal_reader(lambda key: _share_principal(state, key))
     try:
-        got = sharing.share_principal_of("dashboard:chat-3-1")
-        assert got == sharing.share_principal_of("dashboard:chat-2-1") == ALICE
-        assert got not in ("dashboard:chat-3-1", sharing.share_principal_of("dashboard:chat-7-1"))
+        got = sharing_fabric.share_principal_of("dashboard:chat-3-1")
+        assert got == sharing_fabric.share_principal_of("dashboard:chat-2-1") == ALICE
+        assert got not in (
+            "dashboard:chat-3-1",
+            sharing_fabric.share_principal_of("dashboard:chat-7-1"),
+        )
     finally:
-        sharing.set_share_principal_reader(None)
+        sharing_fabric.set_share_principal_reader(None)
 
 
 def test_a_single_user_gateway_keeps_its_one_pool(gateway, people):
@@ -197,8 +201,10 @@ def test_a_single_user_gateway_keeps_its_one_pool(gateway, people):
         "wf-pool:wf_000002:3",
         "wf:wf_000002:7",
     ]
-    assert {sharing.share_principal_of(k) for k in keys} == {sharing.POOL_PRINCIPAL}
-    assert sharing.trust_scope_for(ACP_BACKEND_KAS, sharing.POOL_PRINCIPAL, ("m", "s")) == (
+    assert {sharing_fabric.share_principal_of(k) for k in keys} == {sharing_fabric.POOL_PRINCIPAL}
+    assert sharing_fabric.trust_scope_for(
+        ACP_BACKEND_KAS, sharing_fabric.POOL_PRINCIPAL, ("m", "s")
+    ) == (
         "pool",
         "",
         "",
@@ -206,7 +212,7 @@ def test_a_single_user_gateway_keeps_its_one_pool(gateway, people):
 
 
 def _reason(key: str) -> str:
-    return sharing.chat_sharing_ineligible_reason(
+    return sharing_fabric.chat_sharing_ineligible_reason(
         session_key=key,
         memory_mode="persistent",
         sharing_enabled=True,
@@ -243,20 +249,25 @@ def test_an_lts_build_shares_nothing_whatever_is_stored(monkeypatch):
 
 def test_an_app_pools_per_app_and_never_in_the_person_s_pool(gateway, people):
     gateway(shared_crew=False)
-    meetings = sharing.share_principal_of("meetings-abc", owning_app="meetings")
-    again = sharing.share_principal_of("meetings-def", owning_app="meetings")
-    radar = sharing.share_principal_of("radar-abc", owning_app="radar")
-    assert meetings == again != sharing.POOL_PRINCIPAL
+    meetings = sharing_fabric.share_principal_of("meetings-abc", owning_app="meetings")
+    again = sharing_fabric.share_principal_of("meetings-def", owning_app="meetings")
+    radar = sharing_fabric.share_principal_of("radar-abc", owning_app="radar")
+    assert meetings == again != sharing_fabric.POOL_PRINCIPAL
     assert radar != meetings
-    assert sharing.share_principal_of("dashboard:chat-a", owning_app="") == sharing.POOL_PRINCIPAL
+    assert (
+        sharing_fabric.share_principal_of("dashboard:chat-a", owning_app="")
+        == sharing_fabric.POOL_PRINCIPAL
+    )
 
 
 def test_on_a_shared_crew_an_app_splits_its_person_and_an_unknown_stays_alone(gateway, people):
     gateway(shared_crew=True)
     people["dashboard:chat-a"] = _person(ALICE)
-    slot = sharing.share_principal_of("dashboard:chat-a", owning_app="meetings")
-    assert slot not in (ALICE, sharing.POOL_PRINCIPAL) and slot.startswith(ALICE)
-    assert sharing.share_principal_of("meetings-abc", owning_app="meetings") == "meetings-abc"
+    slot = sharing_fabric.share_principal_of("dashboard:chat-a", owning_app="meetings")
+    assert slot not in (ALICE, sharing_fabric.POOL_PRINCIPAL) and slot.startswith(ALICE)
+    assert (
+        sharing_fabric.share_principal_of("meetings-abc", owning_app="meetings") == "meetings-abc"
+    )
     assert _reason("meetings-abc") == "origin_not_dashboard"
 
 
@@ -279,11 +290,11 @@ def _resolve(provider):
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=sharing_cfg),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
-            patch.object(chat_share, "agent_spawns_native_subagents", return_value=False),
-            patch.object(chat_share, "member_scope_of", return_value=("", "")),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "agent_spawns_native_subagents", return_value=False),
+            patch.object(chat_share_fabric, "member_scope_of", return_value=("", "")),
         ):
-            return await chat_share.resolve_chat_share(
+            return await chat_share_fabric.resolve_chat_share(
                 provider,
                 work_dir="/w",
                 agent="kirocrew-worker",
@@ -304,8 +315,8 @@ def test_the_placement_keys_an_app_turn_apart_from_the_person_s_chat(gateway):
     chat = _resolve(_AppProvider("dashboard:chat-1-1790000000", ""))
     app = _resolve(_AppProvider("meetings-abc", "meetings"))
     assert chat is not None and app is not None
-    assert chat.key.trust_scope[0] == sharing.POOL_PRINCIPAL
-    assert app.key.trust_scope[0] != sharing.POOL_PRINCIPAL
+    assert chat.key.trust_scope[0] == sharing_fabric.POOL_PRINCIPAL
+    assert app.key.trust_scope[0] != sharing_fabric.POOL_PRINCIPAL
     assert chat.key != app.key
 
 

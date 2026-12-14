@@ -1042,6 +1042,7 @@ class TestSessionSharingMultiAgent:
         assert sessions.get_or_create.await_count == (0 if second_shares else 1)
 
     @pytest.mark.asyncio
+    @pytest.mark.usefixtures("runtime_fabric_on")  # the guard is the fabric's (row 5.97)
     @pytest.mark.parametrize(
         ("backend", "unconfirmed", "in_flight", "shares"),
         [

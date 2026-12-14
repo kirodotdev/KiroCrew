@@ -91,9 +91,9 @@ def _leases(runtime: Any, n: int, *, key: Any = "share-key") -> None:
 
 
 def test_refusal_reasons_are_every_branch_the_eligibility_rule_returns():
-    from kiro_crew.acp import chat_runtime_sharing as sharing
+    from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 
-    tree = ast.parse(inspect.getsource(sharing.chat_sharing_ineligible_reason))
+    tree = ast.parse(inspect.getsource(sharing_fabric.chat_sharing_ineligible_reason))
     returned = {
         node.value.value
         for node in ast.walk(tree)
@@ -135,6 +135,7 @@ def test_turn_labels_come_from_the_shared_classifiers():
     assert harness_for_backend("") == "kiro"
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
 @pytest.mark.parametrize(
     ("fn", "values"),
     [
@@ -173,6 +174,7 @@ def test_every_bucket_answers_inside_its_own_set(fn, values):
         assert fn(raw) in (*values, crs.OTHER)
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
 def test_bucket_edges_are_inclusive():
     assert crs.delay_bucket(1.0) == "le_1s"
     assert crs.delay_bucket(1.01) == "le_2s"
@@ -251,6 +253,7 @@ def _fabric_cfg(on: bool):
     return cfg
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")  # pins the fabric's buckets/counter
 def test_a_flip_of_the_stored_runtime_fabric_preview_counts_once_each_way(rec):
     """The stored switch changed, though sharing follows it only from the next gateway
     start: each flip counts once, and an unchanged value counts nothing."""
@@ -266,6 +269,7 @@ def test_a_flip_of_the_stored_runtime_fabric_preview_counts_once_each_way(rec):
 # -- placement --------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("runtime_fabric_on")
 def test_a_founding_and_a_joining_placement_are_counted_with_their_tenants(rec):
     from chat_runtime_sharing_helpers import confirming, make_placement
 
@@ -295,13 +299,13 @@ def test_a_refused_start_is_counted_with_its_reason(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share
-    from kiro_crew.providers.chat_share import resolve_chat_share
+    from kiro_crew.providers import chat_share_fabric
+    from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=_cfg(True)),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
         ):
             return await resolve_chat_share(
                 _PlacementProvider(backend=ACP_BACKEND_KAS),
@@ -333,8 +337,8 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
     from kiro_crew.acp_backends import ACP_BACKEND_KAS
-    from kiro_crew.providers import chat_share
-    from kiro_crew.providers.chat_share import resolve_chat_share
+    from kiro_crew.providers import chat_share_fabric
+    from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     cfg = _cfg(True)
     cfg.agent.chat_runtime_sharing_harnesses = {ACP_BACKEND_KAS: False}
@@ -342,7 +346,7 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
     async def scenario():
         with (
             patch("kiro_crew.config.live.snapshot", return_value=cfg),
-            patch.object(chat_share, "kas_chat_sharing_ready", return_value=True),
+            patch.object(chat_share_fabric, "kas_chat_sharing_ready", return_value=True),
         ):
             return await resolve_chat_share(
                 _PlacementProvider(backend=ACP_BACKEND_KAS),
@@ -372,7 +376,7 @@ def test_a_harness_switched_off_is_counted_under_that_harness(rec):
 def test_the_preview_off_counts_no_placement(rec):
     from chat_runtime_sharing_helpers import _PlacementProvider
 
-    from kiro_crew.providers.chat_share import resolve_chat_share
+    from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
     async def scenario():
         with patch("kiro_crew.config.live.snapshot", return_value=_cfg(False)):

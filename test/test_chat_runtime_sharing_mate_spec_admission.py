@@ -29,8 +29,8 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_DEEPSEEK,
     ACP_BACKEND_GOOSE,
 )
-from kiro_crew.providers import chat_share
-from kiro_crew.providers.chat_share import resolve_chat_share
+from kiro_crew.providers import chat_share, chat_share_fabric
+from kiro_crew.providers.chat_share_fabric import resolve_chat_share
 
 #: Chat sharing follows the runtime fabric on this branch (``conftest_limits_on``).
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -153,9 +153,9 @@ def _resolve_tree(work, workers: int) -> tuple[list[object], list[str]]:
         try:
             with (
                 patch("kiro_crew.config.live.snapshot", return_value=_cfg()),
-                patch.object(chat_share, "member_scope_of", return_value=_BOT),
-                patch.object(chat_share, "_seeds_auto_permission_mode", return_value=False),
-                patch.object(chat_share, "_self_signed_era", return_value="claude:test"),
+                patch.object(chat_share_fabric, "member_scope_of", return_value=_BOT),
+                patch.object(chat_share_fabric, "_seeds_auto_permission_mode", return_value=False),
+                patch.object(chat_share_fabric, "_self_signed_era", return_value="claude:test"),
                 patch.object(
                     chat_share,
                     "record_refused",

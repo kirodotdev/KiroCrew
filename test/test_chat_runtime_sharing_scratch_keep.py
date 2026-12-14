@@ -24,6 +24,7 @@ from test_chat_runtime_sharing_cleanup import _PlacedRuntime
 
 import kiro_crew.providers.chat_share as share_mod
 from kiro_crew import agent_scratch as sc
+from kiro_crew.providers import chat_share_fabric
 from kiro_crew.runtime_ownership import RuntimeOwnership
 
 _OK = ("gen-1", "acct-A", "auto", False, True)
@@ -34,8 +35,13 @@ def fresh_table(monkeypatch):
     """A real lease table, and no spec-decided admission (the fake agents grant none)."""
     table = RuntimeOwnership()
     monkeypatch.setattr(share_mod, "RUNTIME_OWNERSHIP", table)
+    monkeypatch.setattr("kiro_crew.runtime_ownership.table", lambda: table)
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
+    monkeypatch.setattr(
+        chat_share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": False
+    )
     monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t: False)
+    monkeypatch.setattr(chat_share_fabric, "agent_pins_tool_surface", lambda w, a, t: False)
     return table
 
 

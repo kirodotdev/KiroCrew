@@ -1,15 +1,15 @@
-"""Chat runtime sharing (it follows ``runtime_fabric``), through the agent-backend boundary.
+"""The ``chat_runtime_sharing`` feature preview, through the agent-backend boundary.
 
 The readers are in :mod:`kiro_crew.acp.chat_runtime_sharing`. Application code (the
-dashboard's live-config applier, the inventory gauges, the gateway's principal and
-tree-root wiring, a task run's session placement, the scratch resume's tree check)
-reaches them here, so the boundary gate sees one surface and there is no second
-spelling of the preview id, the edition lock or the engine floor. The ACP module is
-imported on first call, so importing this one costs nothing. The names in ``_OWNED``
-(the harness rule, its default set, the last KAS start's answer, the placement's
-refusal and share principal, and the key's per-session fields, which the limit
-switches and the lean worker claim read) are the ACP module's own objects, read from
-it on every import (:pep:`562`), so a patch on the owner reaches them too.
+dashboard's live-config applier, the inventory gauges, the gateway's tree-root
+wiring, a task run's session placement, the scratch resume's tree check) reaches
+them here, so the boundary gate sees one surface and there is no second spelling of
+the preview id, the edition lock or the engine floor. The ACP module is imported on
+first call, so importing this one costs nothing.
+
+The names in ``_OWNED`` are read from their owner on every import (:pep:`562`), so
+a patch on the owner reaches them too. With the runtime fabric on, the owner of a
+name the fabric module defines is :mod:`kiro_crew.acp.chat_runtime_sharing_fabric`.
 """
 
 from __future__ import annotations
@@ -17,11 +17,10 @@ from __future__ import annotations
 import importlib
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 if TYPE_CHECKING:
     from kiro_crew.acp.chat_runtime_sharing import KAS_PER_SESSION_FIELDS as KAS_PER_SESSION_FIELDS
-    from kiro_crew.acp.chat_runtime_sharing import (
-        SHAREABLE_ORIGINS_POOLED as SHAREABLE_ORIGINS_POOLED,
-    )
     from kiro_crew.acp.chat_runtime_sharing import SHARING_ON_BY_DEFAULT as SHARING_ON_BY_DEFAULT
     from kiro_crew.acp.chat_runtime_sharing import (
         chat_runtime_sharing_harness_enabled as chat_runtime_sharing_harness_enabled,
@@ -31,16 +30,22 @@ if TYPE_CHECKING:
     )
     from kiro_crew.acp.chat_runtime_sharing import last_kas_ready as last_kas_ready
     from kiro_crew.acp.chat_runtime_sharing import share_principal_of as share_principal_of
+    from kiro_crew.acp.chat_runtime_sharing_fabric import (
+        SHAREABLE_ORIGINS_POOLED as SHAREABLE_ORIGINS_POOLED,
+    )
 
-_OWNED = {
-    "SHARING_ON_BY_DEFAULT": "kiro_crew.acp.chat_runtime_sharing",
-    "chat_runtime_sharing_harness_enabled": "kiro_crew.acp.chat_runtime_sharing",
-    "last_kas_ready": "kiro_crew.acp.chat_runtime_sharing",
-    "chat_sharing_ineligible_reason": "kiro_crew.acp.chat_runtime_sharing",
-    "KAS_PER_SESSION_FIELDS": "kiro_crew.acp.chat_runtime_sharing",
-    "share_principal_of": "kiro_crew.acp.chat_runtime_sharing",
-    "SHAREABLE_ORIGINS_POOLED": "kiro_crew.acp.chat_runtime_sharing",
-}
+#: Names read from :mod:`kiro_crew.acp.chat_runtime_sharing` on each import.
+_OWNED = frozenset(
+    {
+        "SHARING_ON_BY_DEFAULT",
+        "chat_runtime_sharing_harness_enabled",
+        "last_kas_ready",
+        "chat_sharing_ineligible_reason",
+        "KAS_PER_SESSION_FIELDS",
+        "share_principal_of",
+        "SHAREABLE_ORIGINS_POOLED",
+    }
+)
 
 
 def chat_runtime_sharing_enabled(cfg: Any) -> bool:
@@ -79,10 +84,15 @@ def share_tree_placement_of(session_key: str) -> tuple[str, bool]:
 
 
 def __getattr__(name: str) -> Any:
-    """Read *name* from the ACP module that owns it."""
+    """Read *name* from the ACP module that owns it (the fabric's own, with it on)."""
     if name not in _OWNED:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return getattr(importlib.import_module(_OWNED[name]), name)
+    owner = importlib.import_module("kiro_crew.acp.chat_runtime_sharing")
+    if runtime_fabric_on():
+        from kiro_crew.acp import chat_runtime_sharing_fabric as fabric  # noqa: PLC0415
+
+        owner = fabric if hasattr(fabric, name) else owner
+    return getattr(owner, name)
 
 
 __all__ = [
