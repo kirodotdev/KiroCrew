@@ -32,6 +32,7 @@ import { crewmateFollowUps } from './chat/crewmateChips'
 import { AWAITING_REPLY_ACTIVITY, useCrewmateAwaitingReply } from './chat/useCrewmateAwaitingReply'
 import { preparingCaption as preparingCaptionFor } from './chat/preparingCaption'
 import CrewmateLiveActivity from './chat/CrewmateLiveActivity'
+import { currentThinking, thoughtLine } from './chat/liveThought'
 import PreparingReplyBubble from './chat/PreparingReplyBubble'
 import { useUnreadLanding } from './chat/useUnreadLanding'
 import { isSectionMarkerRow } from '../pages/chat/SectionMarkerRow'
@@ -474,6 +475,17 @@ export default function ChatPane({
     delegatedOnly: (showsSubagentWork(paneSlot) || paneQueued) && !paneSlot?.running,
     stopping: !!paneSlot?.stopping,
   })
+  // What it is thinking about, for the caption's thinking line: read from the
+  // live reasoning rows the slot keeps and this chat does not draw. The
+  // reasoning text follows the main chat's own choice for reasoning rows
+  // (Settings → Chat → Show Thinking Inline, stored inverted as
+  // `collapseAllSteps`): with it off, the default, the line keeps its step and
+  // count and shows no reasoning text.
+  const reasoningInline = !useChatSetting('collapseAllSteps')
+  const liveThought = useMemo(
+    () => (crewmate && crewmateLive && reasoningInline ? thoughtLine(currentThinking(allMessages)) : ''),
+    [crewmate, crewmateLive, reasoningInline, allMessages],
+  )
   // The host declares the conversation surface; only the gateway decides
   // how to prioritize the human's message on the validated member DM.
   const composerBusyMode = crewmate ? 'responsive' : busyMode
@@ -1250,6 +1262,7 @@ export default function ChatPane({
                       // to name (the slot's status record is the last turn's),
                       // so the caption says it is working on it.
                       activity={crewmateLive ? liveActivity : AWAITING_REPLY_ACTIVITY}
+                      thought={liveThought}
                       streamingText={messages[messages.length - 1]?.role === 'streaming' && streamState === 'streaming'}
                       streamTick={
                         messages[messages.length - 1]?.role === 'streaming'

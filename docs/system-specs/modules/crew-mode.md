@@ -4972,7 +4972,7 @@ draw the turn's progress rows either; the working indicator is a TYPING
 BUBBLE — three bouncing dots in the Bot's own gray bubble (the same
 `.message-bubble.crewmate-bubble` fill, corners and measure as its messages,
 so a theme restyling those restyles this), the iMessage sign that a reply is
-being typed — with ONE status line under it naming what the Bot
+being typed — with a status caption under it naming what the Bot
 is doing right now, both rendered by `CrewmateLiveActivity` in the footer
 column. The chat page's ghost-pose carousel (`ChatFooter`) is NOT mounted in a
 Bot chat: `ChatPane` draws one or the other, never both, so a DM reads as
@@ -4999,35 +4999,63 @@ named call's final result arrives, for every surface that renders it), so
 the header and the chat read one moment from one seam and can never disagree
 on WHAT the Bot is doing — only on when the chat line says it, see the
 hold below. It answers
-"what is the Bot doing now", never "what has it done": the open call's
+"what is the Bot doing now": the open call's
 label while the call runs (`data-activity=tool`), the indicator's own
 "Thinking…" once the call has returned or the model is reasoning
 (`thinking`), the pill's other phase words otherwise (`writing`, `working`,
 `delegated`, and — since no footer is mounted to say them — `compacting` and
-`stopping`); and the line goes with the turn. The chat line, and only the chat line, HOLDS each reading
+`stopping`); and the line goes with the turn. Thinking is a Bot turn's
+longest phase, so the thinking line does not stay the bare word: after its
+first second it adds how long the Bot has been thinking, in whole seconds,
+and from the first reasoning text the newest paragraph of its reasoning
+since its last tool call (`components/chat/liveThought.ts`:
+`currentThinking` reads the slot's live `thinking` rows, which this chat never
+draws, back to that call or to the running turn's start, and `thoughtLine`
+cuts the paragraph to one line). The reasoning text follows the main chat's
+show-or-fold setting for reasoning, Settings → Chat → Show Thinking Inline
+(stored inverted as `collapseAllSteps`, read live through `useChatSetting`),
+which folds a finished turn's reasoning rows away while it is off. With it
+off, the default, the thinking line is "Thinking…" and the count, with no
+reasoning text, although the main chat's live reasoning row keeps its
+one-line tail either way. The text is masked as the status line masks a tool's
+purpose (`sanitizeLlmOutput`, before the cut), on top of the gateway's own
+redaction: each reasoning frame goes through the same stream redactor as the
+reply's text (`_thinkred` beside `_wsred`), and a reader who is not the owner
+gets both redacted again in full (`redaction_audience._STREAMED_FRAMES`). A
+URL stays as written and is never a link. After a tool step the caption keeps
+that step on its first row, marked done with a check, and opens a second row
+under it for the thinking line, so the reader sees what the Bot last said it
+was doing and what it is thinking about now. The count and the thought are not announced
+(`aria-live="off"`): the live region announces each step once. The chat line, and only the chat line, HOLDS each reading
 (`components/chat/useHeldActivity.ts`): a tool call often returns in
 tens of milliseconds, so painting the raw reading made titles flash past a
 line that mostly said "Thinking…". Every step stays at least 600ms
-(`HOLD_STEP_MS`); a finished tool's title stays 1.5s
-(`HOLD_BEFORE_THINKING_MS`) before the line falls back to "Thinking…", so the
-next tool usually replaces it directly; when a hold ends the newest reading
-wins, except that a tool which started and finished inside the hold still
-gets its turn before "Thinking…" (the line names the newest step, never an
-older one); `stopping` and `compacting` — the user's own actions — swap at
+(`HOLD_STEP_MS`); a tool step stays at least 2s (`HOLD_PREAMBLE_MS`) from
+when it appeared before another step replaces it: a preamble is five to ten
+words, read at about four words a second, and a longer hold makes a burst of
+calls lag further behind the Bot. The thinking after a step replaces nothing
+(the step stays above it), so it shows the moment the call returns and its
+reasoning is never held back. When a hold ends the newest reading wins,
+except that a tool which started and finished inside a hold still gets its
+turn, as the step the thinking line sits under (the line names the newest
+step, never an older one); `stopping` and `compacting` — the user's own actions — swap at
 once; a pending swap is dropped when a newer reading arrives or the line
 unmounts. The hold is display timing only: the slot's status record and the
 header pill (which reads `useSlotActivity` directly) are not delayed, so for
-up to 1.5s the pill can say "Thinking…" while the chat line still names the
-tool that just returned. The held step belongs to one Bot: the Members
+up to 2s the pill can name the next call while the chat line still shows
+the step before it. The held step belongs to one Bot: the Members
 page rebinds ONE `ChatPane` to the newly picked Bot without remounting
 it, so `ChatPane` keys the indicator by slot and a rebind starts from that
 Bot's own reading, never from the previous one's held step. The caption
-is words only — the dots above it carry the motion; a second
+has no spinner of its own — the dots above it carry the motion; a second
 spinner read as a second "working" sign. The indicator is a status, not a
-transcript row, for a reason that is part of the contract: the caption is one
-fixed-height row (`h-5`, truncating), mounted for the WHOLE live turn and
-never blank, whose text changes — so nothing moves while
-the Bot works. Transcript rows mounting and unmounting above the
+transcript row, for a reason that is part of the contract: the caption's
+first row is fixed-height (`h-5`, truncating), mounted for the WHOLE live
+turn and never blank, whose text changes — so a step changing moves nothing.
+The second row holds the thinking line only while a done step sits above it;
+otherwise it is folded to no height and empty, so it adds no room. It folds
+by height, as the typing bubble does, so the caption slides rather than
+jumps when it opens or closes. Transcript rows mounting and unmounting above the
 indicator hopped it by a row on every step, and the "hasn't said anything yet"
 hint stays hidden while the Bot is live for the same reason. The one step
 that never names itself in the chat line, even in flight, is the
