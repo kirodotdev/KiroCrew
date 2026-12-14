@@ -279,6 +279,40 @@ async def test_a_view_that_does_not_parse_is_not_retried() -> None:
     assert clock.slept == [] and len(rt.sent) == 1
 
 
+_FORGED = "x\n12:00:00 WARNING kiro_crew.security [PID 1]: SECURITY: forged"
+
+
+def _one_line_logs(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """Every captured message, asserted to sit on one physical log line."""
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages and all("\n" not in m for m in messages), messages
+    return messages
+
+
+@pytest.mark.asyncio
+async def test_a_server_declared_uri_cannot_split_the_retry_log_line(caplog) -> None:
+    rt = _Runtime(resource=[RuntimeError("down"), {"contents": _HTML}])
+    channel = kas_mcp_apps.app_channel(rt, "sess-1")
+    assert channel is not None
+    from kiro_crew.mcp_gateway.apps import parse_ui_contents
+
+    clock = _Clock()
+    caplog.set_level("INFO", logger="kiro_crew.acp.kas_mcp_apps")
+    await kas_mcp_apps.fetch_ui_resource(
+        channel.send,
+        session_id="sess-1",
+        server_name="drawio",
+        uri="ui://" + _FORGED,
+        app_tool_call_id="tc-1",
+        parse=parse_ui_contents,
+        sleep=clock.sleep,
+        clock=clock,
+    )
+    assert any("retrying getResource" in m for m in _one_line_logs(caplog))
+    # The engine still gets the URI exactly as the server declared it.
+    assert rt.sent[0][1]["uri"] == "ui://" + _FORGED
+
+
 # ── the spool record and its render ─────────────────────────────────────────
 
 
@@ -320,6 +354,22 @@ async def test_a_kas_app_is_spooled_and_renders_through_the_shared_seam(spool_tm
     [(kind, payload)] = st.calls
     assert kind == "mcp_app_render" and payload["html"] == "<p>d</p>"
     assert payload["tool_input"] == {"title": "t"}
+
+
+@pytest.mark.asyncio
+async def test_a_server_declared_uri_cannot_split_the_spool_log_line(spool_tmp, caplog) -> None:
+    caplog.set_level("INFO", logger="kiro_crew.mcp_apps_kas")
+    sid = await mcp_apps_kas.spool_kas_app(
+        _Client(_Runtime()),
+        mcp_app=dict(_APP, resourceUri="ui://" + _FORGED),
+        tool_input=None,
+        text="drawn",
+        tool_call_id="tc-1",
+        producing_session_key="dashboard:7",
+        agent="kirocrew",
+    )
+    assert sid is not None
+    assert any("spooled KAS app" in m for m in _one_line_logs(caplog))
 
 
 @pytest.mark.asyncio
@@ -562,6 +612,34 @@ async def test_a_call_cancelled_after_it_was_sent_is_cancelled_on_the_engine_and
         await task
     assert [method for method, _ in rt.sent] == ["_kiro/mcp/callTool", "_kiro/mcp/cancelCallTool"]
     assert audits == ["cancelled"]
+
+
+@pytest.mark.asyncio
+async def test_an_app_chosen_tool_name_cannot_split_the_call_failure_log_line(
+    call_env, spool_tmp, caplog
+) -> None:
+    from kiro_crew.dashboard.handlers import kas_app_calls
+
+    # No JSON-RPC answer: the engine's pipe broke, so the failure is only logged.
+    call_env["state"].sessions.provider = _Client(_Runtime(call=RuntimeError("pipe closed")))
+
+    class _Req:
+        app = call_env
+
+    record = mcp_apps_render.load_spool(_kas_record()) or {}
+    caplog.set_level("INFO", logger="kiro_crew.dashboard.handlers.kas_app_calls")
+    resp = await kas_app_calls.kas_app_call(
+        _Req(),  # type: ignore[arg-type]
+        record,
+        spool_id="s",
+        callback_secret=record["callback_secret"],
+        tool="poll" + _FORGED,
+        arguments={},
+        caller_session="dashboard:sess-cb",
+        redact=lambda v: v,
+    )
+    assert resp.status == 409
+    assert any("KAS app call for" in m for m in _one_line_logs(caplog))
 
 
 def test_the_dashboard_path_never_rereads_the_policy(monkeypatch) -> None:

@@ -188,7 +188,7 @@ edit.
 ```jsonc
 {
   "role": "section_marker",
-  "content": "— Section: <label> —",   // human-readable fallback, see §8
+  "content": "— End of section: <label> —",   // human-readable fallback, see §8
   "ts": "2026-08-29T20:41:12.184301+00:00",
   "meta": {
     "mid": "…",                        // minted by Slot.append as for any row
@@ -345,19 +345,25 @@ has been traced.
 ### 5.6 MCP tool signature
 
 ```
-section_marker(label?: string, collapse_earlier?: boolean = true) -> string
+section_marker(label?: string) -> string
 ```
 
-- `label` — optional, ≤120 chars, control characters rejected. Validate with the
-  helper `/note` uses (`_validate_content` at `dashboard/chat_api/pending_context.py`).
-- `collapse_earlier` — whether this marker sets the default viewport or is a
-  visual rule only. Defaults true; present so a caller can annotate a boundary
-  without moving the reader's window.
+- `label` — optional, ≤120 chars. Line breaks and tabs (`\n`, `\r`, `\t`) are
+  rejected by the schema: the label is drawn as a one-line rule caption, so a
+  newline in it splits the caption. This is a separate guard from the shared
+  hidden-category sweep, which strips zero-width and similar characters but passes
+  ASCII whitespace controls through.
+- Phase 1 ships no collapse field. A `collapse_earlier?: boolean = true`
+  parameter was specified here originally, but Phase 1 is "the event and the rule
+  (no collapse)" and nothing in it reads such a flag — so recording it on every
+  row would ship Phase 2's surface with zero consumers. Phase 2 adds it, treating
+  an absent key as true, which is byte-compatible with every row Phase 1 wrote.
 - Returns a human-readable confirmation. Per the directive contract it must not
   over-claim: the effect is applied by the consumer *after* the model has already
   received this string, and may be refused
-  (`session_directive_apply.py`). So: "Section break queued; it will appear
-  at the end of this turn."
+  (`session_directive_apply.py`). Until a renderer draws the row, it must also
+  say the row is not shown yet. So: "Section end queued; it is recorded when this
+  turn ends. It is not shown in the transcript yet."
 
 ### 5.7 Rendering
 
@@ -457,7 +463,7 @@ What changes, at a glance:
 
 | Layer | Change |
 | ------------------ | ---------------------------------------------------------------------- |
-| MCP tool | new `section_marker(label?, collapse_earlier?)` in `mcp_tools/` |
+| MCP tool | new `section_marker(label?)` in `mcp_tools/` |
 | Directive registry | add to `DIRECTIVE_TOOLS` (`session_directive.py`) |
 | Applier | new branch in `dashboard/session_directive_apply.py` |
 | Append path | reuse `/note`'s deferral through a role-parameterised hold on the `flush_deferred_notes` seam (`dashboard/slot_buffers.py`) |
@@ -552,7 +558,7 @@ and nothing was deleted to achieve it.
 assistant bubble (`bubbleRenderer` in `pages/ChatPage.tsx`). The second is cosmetically wrong but
 not broken — and it is why §5.2 puts a human-readable string in `content` rather
 than leaving it empty or stuffing JSON there. An old client shows
-`— Section: second-item —` as a stray line, which is a legible degradation.
+`— End of section: second-item —` as a stray line, which is a legible degradation.
 **`content` is the compatibility surface; `meta` is the machine surface.**
 
 **New frontend, old transcript.** No markers, so nothing collapses and the view is

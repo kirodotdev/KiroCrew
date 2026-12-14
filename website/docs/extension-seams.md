@@ -9,10 +9,10 @@ The backend has the sibling mechanism, Composed Platform Providers: see
 [`docs/system-specs/modules/platform-context.md`](../../docs/system-specs/modules/platform-context.md).
 The two are independent. Nothing here reads `CONTRACT_VERSION`.
 
-## The eighteen registry seams
+## The twenty registry seams
 
 Each entry is one registrar the edition may call, paired with the reader the core
-already calls. `src/extensions.ts` names exactly these eighteen in its header.
+already calls. `src/extensions.ts` names exactly these twenty in its header.
 `src/test/extensionSeams.test.tsx` exercises each one except the source-provider
 seam (`src/test/sourceProviderSeam.test.ts`), the Feature Preview row seam
 (`src/pages/settings/FeaturePreviewsEditionRows.test.tsx`) and the document-tab
@@ -38,6 +38,7 @@ core POSTs `{ item_id }` to the app's endpoint and creates the session on the
 | Overview status cards | `pages/overviewStatCards.tsx` | `registerOverviewStatCards()` to `getOverviewStatCards()` |
 | Feature Preview rows | `pages/settings/featurePreviewRows.ts` | `registerFeaturePreviewRows()` to `getFeaturePreviewRows()` (duplicate id refused through `reportSeamCollision`) |
 | Overview lower panel (single owner), shown on Settings > About | `pages/overviewPanel.tsx` | `registerOverviewPanel()` to `getOverviewPanel()` |
+| App Store registry fetch notice footer (single owner) | `components/appstore/registryFetchNoticeFooter.ts` | `registerRegistryFetchNoticeFooter()` to `getRegistryFetchNoticeFooter()`, rendered inside the Discover page's registry fetch notice |
 | Overview built-in suppression (subtractive) | `pages/overviewBuiltins.ts` | `suppressOverviewBuiltin()` to `isOverviewBuiltinSuppressed()` |
 | Panel-navigation chords | `hooks/useKeyboardShortcuts.ts` | `registerPanelShortcut()`, read by the shortcut handler and `DEFAULT_SHORTCUTS` |
 | Non-app route prefixes | `components/MigrationCheck.tsx` | `registerNonAppPrefix()`, read by `MigrationCheck` |
@@ -45,6 +46,7 @@ core POSTs `{ item_id }` to the app's endpoint and creates the session on the
 | Phone-connection method renderers | `components/mobileConnectRenderers.tsx` | `registerMobileConnectRenderer()` to `getMobileConnectRenderers()` / `canRenderMobileConnectKind()` |
 | Remote-instance provisioner forms | `components/remoteProvisionerRenderers.tsx` | `registerRemoteProvisionerRenderer()` to `getRemoteProvisionerRenderer()` / `canRenderRemoteProvisionerKind()` |
 | Remote-crew row actions (keyed by the row's `provisioner_id`; refuses `aws_ec2`, a chained row, an empty contribution and a duplicate) | `components/remoteCrewRowActions.tsx` | `registerCrewRowActions()` to `getCrewRowActions(inst)` |
+| Artifact actions on library entries and the viewer (menu items and a detail line; refuses an empty or padded id, no component and a duplicate) | `components/library/artifactActions.tsx` | `registerArtifactActions()` to `ArtifactActionsMenu` / `ArtifactActionMenuItems` / `ArtifactActionDetails` |
 | Bare-token autolink rules | `utils/autolinkRules.ts` | `registerAutolinkRules()` to `getAutolinkRules()` |
 | Tabs beside an opened file or artifact (side panel) | `pages/chat/documentPanelTabRegistry.ts` | `registerDocumentPanelTabs()` to `getDocumentPanelTabs()`, rendered by `DocumentPanelTabs` |
 
@@ -56,9 +58,9 @@ methods" and "Highlighting languages" below.
 
 Other `register*()` functions in `src/` (built-in surfaces, command-palette
 providers, tool pills, terminal sockets) are core-internal wiring, not edition
-seams. Only the eighteen above are called from the composition root.
+seams. Only the twenty above are called from the composition root.
 
-Seventeen of the eighteen are **additive** — the edition contributes a surface. The
+Nineteen of the twenty are **additive** — the edition contributes a surface. The
 remaining one is **subtractive**: `suppressOverviewBuiltin()` removes a built-in
 Overview surface for a distribution whose environment makes it permanently
 inapplicable, which no additive seam can express. It is named `suppress*` rather
@@ -558,6 +560,19 @@ shows the tab only while that installed app is enabled, the same opt-in rule app
 contributions follow. Each tab body sits in its own `ErrorBoundary`. A
 working-tree diff gets no strip, and with no visible tab the document renders
 exactly as in the stock build.
+
+**Registry fetch notice footer.** `registerRegistryFetchNoticeFooter({ id, component })`
+claims one line under the message of the notice the App Store's Discover page shows
+when registries failed to fetch. Only an edition knows what a reader can do about a
+registry the edition itself pins (who grants access, where to ask); the core's
+remedies cover only the causes it can tell apart. The component receives
+`failures` (each `{ name, cause?, host?, repo?, cached? }`, the list the notice
+names; empty when the notice shows only the offline-catalog line) and renders
+`null` when it has nothing to add for them. It sits inside the
+notice, so it closes and comes back with it, and inside its own `ErrorBoundary`,
+so a throwing footer leaves the notice as it was. One owner: a second
+registration is a collision, as with the Overview lower panel below. The stock
+build registers none and the notice is unchanged.
 
 **Overview lower panel.** `registerOverviewPanel({ id, component })` claims the
 region below the status tiles on Settings > About (Overview's status moved

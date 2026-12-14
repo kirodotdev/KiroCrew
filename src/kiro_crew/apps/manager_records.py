@@ -29,7 +29,11 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 from kiro_crew import member_records
-from kiro_crew.apps import agent_readonly_dirs, credential_masks, protected_app_state
+from kiro_crew.apps import (
+    agent_readonly_dirs,
+    credential_masks,
+    protected_app_state,
+)
 from kiro_crew.apps.execution import APP_NAME_RE
 from kiro_crew.apps.host_exec_grants import revoke_host_exec
 from kiro_crew.apps.manifest import AppManifest, Permissions
@@ -101,11 +105,23 @@ def _is_sidecar_entry(entry_name: str) -> bool:
 #: the last change is not trusted.
 _RECORDED_NAMES_SETTLE_NS = 3_000_000_000
 
-#: apps folder path -> (its (st_dev, st_ino, st_mtime_ns), the names found there).
-_recorded_names_cache: dict[str, tuple[tuple[int, int, int], tuple[str, ...]]] = {}
+
+class _FolderSignature(NamedTuple):
+    st_dev: int
+    st_ino: int
+    st_mtime_ns: int
+
+
+class _RecordedNames(NamedTuple):
+    signature: _FolderSignature
+    names: tuple[str, ...]
+
+
+#: apps folder path -> its last scan.
+_recorded_names_cache: dict[str, _RecordedNames] = {}
 
 #: The signature of a cached scan that must not be reused; its names are still kept.
-_STALE_SIGNATURE = (-1, -1, -1)
+_STALE_SIGNATURE = _FolderSignature(-1, -1, -1)
 
 #: Errors that mean an app entry or its record is not there (or not a directory).
 _MISSING_RECORD_ERRNOS = frozenset((errno.ENOENT, errno.ENOTDIR, errno.ELOOP))
@@ -134,11 +150,11 @@ def _recorded_app_names(root: Path) -> tuple[str, ...]:
     if not stat.S_ISDIR(st.st_mode):
         return ()
     settled = time.time_ns() - st.st_mtime_ns >= _RECORDED_NAMES_SETTLE_NS
-    signature = (st.st_dev, st.st_ino, st.st_mtime_ns)
+    signature = _FolderSignature(st.st_dev, st.st_ino, st.st_mtime_ns)
     cached = _recorded_names_cache.get(str(root))
-    if cached is not None and cached[0] == signature:
-        return cached[1]
-    listed_before = frozenset(cached[1]) if cached is not None else frozenset()
+    if cached is not None and cached.signature == signature:
+        return cached.names
+    listed_before = frozenset(cached.names) if cached is not None else frozenset()
     names: list[str] = []
     skipped = 0
     inspection_failed = False
@@ -173,9 +189,9 @@ def _recorded_app_names(root: Path) -> tuple[str, ...]:
         logger.info("%s: skipped %d entries with no %s", root, skipped, INSTALLED_META_FILENAME)
     result = tuple(sorted(names))
     # A recent or incomplete scan is not reused, but its names are still kept.
-    _recorded_names_cache[str(root)] = (
-        signature if settled and not inspection_failed else _STALE_SIGNATURE,
-        result,
+    _recorded_names_cache[str(root)] = _RecordedNames(
+        signature=signature if settled and not inspection_failed else _STALE_SIGNATURE,
+        names=result,
     )
     return result
 
@@ -809,8 +825,8 @@ def _write_installed(
         # A record written into an existing entry does not move the apps folder's
         # mtime, which is what other processes key their listing on. Cached scans
         # here go stale but keep their names (see _recorded_app_names).
-        for key, (_, kept) in list(_recorded_names_cache.items()):
-            _recorded_names_cache[key] = (_STALE_SIGNATURE, kept)
+        for key, scan in list(_recorded_names_cache.items()):
+            _recorded_names_cache[key] = scan._replace(signature=_STALE_SIGNATURE)
         from kiro_crew.apps import execution  # module, not name: the facade serves names
 
         execution.invalidate_shipped_builtin_apps()  # an install, update or re-registration
@@ -844,6 +860,11 @@ def _write_installed(
             # Same revoke-only rule for the app's worker auto-approve grants: one
             # minted while a disable was in flight ends once the record says so.
             revoke_worker_auto_approve(name)
+        # Pause-or-narrow only, for the same reason: never makes or resumes a grant.
+        # Deferred: keeps the Crew API grant code off the facade's import path.
+        from kiro_crew.apps import crew_api_grant  # noqa: PLC0415
+
+        crew_api_grant.after_record_write(name, credential_free_meta.enabled)
         # An enable, disable or manifest change decides whether the app may still
         # hide its open chats.
         from kiro_crew.apps.hidden_sessions import request_hiding_refresh
@@ -1576,6 +1597,7 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     """
     # Deferred, the second one off the MCP servers' listing path, which imports this module.
     from kiro_crew.apps import browser_recipes  # noqa: PLC0415
+    from kiro_crew.apps import pull_requests_grant  # noqa: PLC0415
     from kiro_crew.apps import unattended_grant  # noqa: PLC0415
     from kiro_crew.apps import members_grant, pods_grant, slack_grant  # noqa: PLC0415
     from kiro_crew.apps.host_data_grants import GRANT_KEY as HOST_DATA_KEY  # noqa: PLC0415
@@ -1583,7 +1605,12 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
     name = str(app_info.get("name", ""))
     manifest = app_info.get("manifest") or {}
     permissions = dict(manifest.get("permissions") or {})
-    flags = (unattended_grant.GRANT_FAMILY, slack_grant.GRANT_FAMILY, pods_grant.GRANT_FAMILY)
+    flags = (
+        unattended_grant.GRANT_FAMILY,
+        slack_grant.GRANT_FAMILY,
+        pods_grant.GRANT_FAMILY,
+        pull_requests_grant.GRANT_FAMILY,
+    )
     for family in STAGED_GRANT_FAMILIES:
         if (
             family not in permissions
@@ -1592,13 +1619,13 @@ def approved_manifest_permissions(app_info: dict[str, Any]) -> dict[str, Any]:
             or family in flags
             or family == HOST_DATA_KEY
         ):
-            # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack`` and
-            # ``pods`` are flags, not entry lists, and ``permissions.hostData`` builds its
-            # seams from what is declared: each stays as declared, because every use
-            # re-reads the owner's approval (``app_holds_worker_auto_approve``,
-            # ``app_members_sdk.grant_refusal``, ``FlagGrant.refusal``,
-            # ``host_data_grants.grant_refusal``), so an entry the owner approves after an
-            # update works with no restart.
+            # ``permissions.workerAutoApprove``, ``members``, ``unattended``, ``slack``,
+            # ``pods`` and ``pullRequests`` are flags, not entry lists, and
+            # ``permissions.hostData`` builds its seams from what is declared: each stays
+            # as declared, because every use re-reads the owner's approval
+            # (``app_holds_worker_auto_approve``, ``app_members_sdk.grant_refusal``,
+            # ``FlagGrant.refusal``, ``host_data_grants.grant_refusal``), so an entry the
+            # owner approves after an update works with no restart.
             continue
 
         if family == browser_recipes.GRANT_FAMILY:

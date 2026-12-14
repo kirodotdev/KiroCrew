@@ -87,6 +87,14 @@ export function createSessionsEndpoints({ get, post, put, del, j, jfetch: fetch,
          */
         sharers?: number
         rss_mb: number | null; procs: number | null; mcp: number | null
+        /**
+         * MCP servers the runtime's harness starts from its own config beside the
+         * ones Kiro Crew mounts (Codex's `config.toml`), by name. Optional because
+         * an older gateway does not send it.
+         */
+        config_mcp?: string[]
+        /** How many more such servers the runtime starts than `config_mcp` names. */
+        config_mcp_more?: number
         cpu_cores: number | null; uptime_s: number | null
         credits: number | null; turns: number | null
         /**

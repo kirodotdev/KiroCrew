@@ -514,7 +514,8 @@ def builtin_approved_grants(
     owner_approved: dict[str, list[str]] | None = None,
 ) -> dict[str, list[str]]:
     """The approved set a built-in stores at every start: everything its copy declares,
-    except an unattended grant, which only the owner approves.
+    except an unattended grant and a ``hostData`` entry only the owner approves
+    (``host_data_grants.OWNER_ONLY_ENTRIES``).
 
     *grants* is ``point_grants.grant_source`` of the wheel copy. A record adopted once
     that copy is gone is carried from the same set of the copy its pin row froze
@@ -526,16 +527,31 @@ def builtin_approved_grants(
     page adds to) holds and the copy still declares. ``None``, or a set without the
     entry, approves none, so a first record, an unreadable set and a caller that passes
     no set all leave it held until the owner approves it.
+
+    A ``hostData`` entry only the owner approves follows the same rule inside its family:
+    the copy's other ``hostData`` entries are approved by shipping, and that one only
+    where *owner_approved* holds it and the copy still declares it. The tuple is read at
+    each call, so it has one owner.
     """
     # Deferred, as ``manager_records`` defers it: the ``manager`` facade imports this
     # module on the MCP servers' listing path.
+    from kiro_crew.apps import host_data_grants  # noqa: PLC0415
     from kiro_crew.apps.unattended_grant import GRANT_FAMILY as UNATTENDED  # noqa: PLC0415
 
+    def owner_entries(family: str) -> set[str]:
+        # The string entries the stored set holds for *family*; any other shape holds none.
+        held = (owner_approved or {}).get(family)
+        return {e for e in held if isinstance(e, str)} if isinstance(held, list) else set()
+
     approved = _declared_grant_entries(grants)
-    held = (owner_approved or {}).get(UNATTENDED)
-    owners = {e for e in held if isinstance(e, str)} if isinstance(held, list) else set()
     if UNATTENDED in approved:
+        owners = owner_entries(UNATTENDED)
         approved[UNATTENDED] = [e for e in approved[UNATTENDED] if e in owners]
+    family = host_data_grants.GRANT_KEY
+    if family in approved:
+        only_owner = host_data_grants.OWNER_ONLY_ENTRIES
+        owners = owner_entries(family)
+        approved[family] = [e for e in approved[family] if e not in only_owner or e in owners]
     return approved
 
 
@@ -841,8 +857,9 @@ def register_builtin_apps() -> int:
             existing.migratedTo = _effective_migrated_to(app_data)
             # A built-in approves what it SHIPS, stored here at every start so the set
             # follows an upgrade: the app.json copy below is agent-writable and grants
-            # nothing it adds. An unattended grant is carried from the stored set, the
-            # owner's own approval, never from the copy (``builtin_approved_grants``).
+            # nothing it adds. An unattended grant, and a hostData entry only the owner
+            # approves, is carried from the stored set, the owner's own approval, never
+            # from the copy (``builtin_approved_grants``).
             _write_approved_grants(
                 name,
                 builtin_approved_grants(grant_source(app_data), _read_approved_grants(name)),
@@ -888,7 +905,7 @@ def register_builtin_apps() -> int:
             # A built-in approves what it ships (see the branch above). Stored with the
             # first record, so one registered after the one-time import is not left
             # approving nothing. No owner has approved anything yet, so an unattended
-            # grant starts held.
+            # grant, and a hostData entry only the owner approves, starts held.
             _write_approved_grants(name, builtin_approved_grants(grant_source(app_data)))
             _write_installed(name, meta)
 

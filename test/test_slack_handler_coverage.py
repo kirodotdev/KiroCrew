@@ -239,9 +239,24 @@ class TestStopCommand:
     @pytest.mark.asyncio
     async def test_idle_outcome_dismisses_stopping(self, slack, sessions, owner):
         sessions.has_session.return_value = True
+        sessions.is_busy.return_value = False
         sessions.stop_turn = AsyncMock(return_value="idle")
         await _slash("!stop", slack, sessions)
         assert "Nothing running." in _texts(slack)
+
+    @pytest.mark.asyncio
+    async def test_idle_outcome_on_a_still_held_session_reads_as_stopped(
+        self, slack, sessions, owner
+    ):
+        """A turn still building its prompt holds the session with no provider turn;
+        the Stop recorded before ``stop_turn`` ends it before the prompt goes out."""
+        sessions.has_session.return_value = True
+        sessions.is_busy.return_value = True
+        sessions.stop_turn = AsyncMock(return_value="idle")
+        await _slash("!stop", slack, sessions)
+        assert "⏹ Execution stopped." in _texts(slack)
+        assert "Nothing running." not in _texts(slack)
+        sessions.is_busy.assert_any_call("t1")
 
 
 # !voice

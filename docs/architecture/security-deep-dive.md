@@ -694,10 +694,12 @@ operator without buying any security.
 
 The duration is the one limit on a live grant's reach. On an owner-sent dashboard
 turn, YOLO and an owner-set "Trust all tools" answer deny-rule override cards and
-confirm-only MCP asks with no card and no count limit, except for the maintainer's
-held set; a new limit beyond what the decision names (a held rule id in a
-category it already holds, or a scope check that closes a leak to a caller it
-does not name, is within it) needs a decision entry that supersedes
+confirm-only MCP asks with no card and no count limit, except that Trust leaves
+the maintainer's held set to a person (a live YOLO answers it too,
+[2026-12-12](../decisions/2026-12-12-yolo-also-answers-the-held-override-rules.md));
+a new limit beyond what the decisions name (a held rule id, held under Trust
+only, in a category they already hold, or a scope check that closes a leak to a
+caller they do not name, is within them) needs a decision entry that supersedes
 [2026-12-08](../decisions/2026-12-08-yolo-and-trust-all-answer-override-cards-and-confirm-asks.md)
 ([security](../system-specs/modules/security.md), "What YOLO and Trust may not
 gain"; AUTOSDE rule `yolo-and-trust-stay-unbound`).
@@ -784,6 +786,16 @@ chat reaches the computer's shared folder through the same approval gate. The
 obvious fix, refusing every turn whose initiator is not the owner, needs the
 initiator on every turn path, which unattributed single-user turns do not carry
 yet; it is an open decision, not an oversight.
+
+**Session-bus masks hold the endpoints present at start (Linux).** Sandboxed
+commands cannot reach the user service manager or the session and accessibility
+buses, because their sockets are masked when the sandbox starts. A host process
+that removes the session bus socket and binds a new one at the same name makes
+the new one reachable to a sandbox started earlier (the manager's own socket sits
+in a directory masked whole, which that does not undo), and a session bus on an
+abstract socket has no name to mask. Scoping the sandbox's abstract sockets and
+signals with Landlock (kernel 6.12+) would close both; the macOS backend is not
+covered by this control.
 
 **No audit dashboard.** SEL events are queryable over the API
 (`/api/sel/events`, `/api/sel/verify`) but there is no UI to browse, filter or

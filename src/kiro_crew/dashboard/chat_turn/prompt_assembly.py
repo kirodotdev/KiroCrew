@@ -46,6 +46,7 @@ from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.messaging.dispatch import (
     consume_reinjection,
     rearm_reinjection,
+    reinjection_landed,
     rollback_skill_bodies,
 )
 from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt, segments_of
@@ -99,7 +100,10 @@ if TYPE_CHECKING:
     )
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
-    from kiro_crew.dashboard.chat_turn.turn_stats import _kiro_cli_kept_the_prompt
+    from kiro_crew.dashboard.chat_turn.turn_stats import (
+        _kiro_cli_kept_the_prompt,
+        _native_session_lacks_the_prompt,
+    )
 
 
 # How long a context-bearing turn waits to ENTER the memory embed pool before it
@@ -1474,6 +1478,30 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 turn.full_message = full_message
 
 
+def _copy_landed(turn: _ChatTurn) -> bool:
+    """Whether the re-injected copy this turn carried is in the conversation.
+
+    The re-arm's verdict, which also settles the persisted mark: a landed turn
+    whose completion arrived with a stop the backend keeps (``reinjection_landed``:
+    a success or a capped turn). A refusal, an error, a turn with no completion
+    and an empty response that left the prompt unanswered keep the copy owed even
+    when the dashboard counts the turn as landed. An empty verdict on a turn that
+    did work (it ran tools, thought or showed text before its last segment) is not
+    one: that copy is in the conversation, as the merge-card verdict also reads it.
+    Like that verdict, a turn whose next session will not hold its prompt (a
+    discarded conversation, a reset before a real ``end_turn``) keeps the copy owed,
+    since settling here also drops the persisted mark the next record would read.
+    A refused turn the backend did keep pays one extra copy, never a lost one.
+    """
+    if (
+        not turn._turn_landed
+        or turn._empty_verdict_left_prompt_unanswered
+        or _native_session_lacks_the_prompt(turn)
+    ):
+        return False
+    return reinjection_landed(turn._stop_reason if turn._saw_terminal_event else None)
+
+
 async def _turn_settle_debts(turn: _ChatTurn) -> None:
     """Settle the turn's prompt debts.
 
@@ -1544,8 +1572,9 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
                 state.sessions.mark_provider_switch_replay(session_key)
             except Exception:
                 logger.debug("re-arming replay after settlement failure failed", exc_info=True)
-    # This turn consumed the one-shot post-compaction re-injection flag but
-    # never landed, so the prompt carrying the skills index was discarded —
+    # This turn consumed the one-shot post-compaction re-injection flag but its
+    # copy did not land (_copy_landed), so the prompt carrying the skills index
+    # was discarded —
     # an early return (stale-recover / tool-stall / error re-queue), an
     # except arm, a hard CancelledError, a graceful cancel, or an empty
     # re-queue. Put the flag back here rather than at the success check in
@@ -1576,7 +1605,7 @@ async def _turn_settle_debts(turn: _ChatTurn) -> None:
         ),
         # A slash command's prompt is its own text, so a resume that ran one
         # delivered none of the owed blocks, landed or not.
-        landed=turn._turn_landed and not (turn._slim_resume_pending and turn.is_slash),
+        landed=_copy_landed(turn) and not (turn._slim_resume_pending and turn.is_slash),
     )
     rollback_skill_bodies(state.context_builder, session_key, landed=turn._turn_landed)
     if (

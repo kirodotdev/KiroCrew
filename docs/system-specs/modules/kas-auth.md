@@ -643,7 +643,8 @@ address is cut to its domain), `external_idp_start_url` (an HTTPS Kiro start URL
 -> http://localhost:<port>/signin/callback?login_option=external_idp&state
         &issuer_url&client_id&scopes[&login_hint][&audience]      (no code)
 -> GET {issuer_url}/.well-known/openid-configuration
-        (issuer must equal issuer_url; HTTPS authorization/token endpoints;
+        (no redirect followed; body at most 1 MiB;
+         issuer must equal issuer_url; HTTPS authorization/token endpoints;
          issuer, endpoints and start URL use connections.l0_probe's validators)
 -> 302 to authorization_endpoint, its own query kept
         (fresh PKCE pair, fresh state, scopes + offline_access)
@@ -1106,7 +1107,7 @@ started in a new process, runs on whatever account the vault holds then.
   first refusal of each reason at WARNING and the repeats at DEBUG until a callback
   is served, `_kas_host_auth_failure_logged`), and `session/prompt` fails `-32000` with its
   own "not signed in … Please sign in and retry" (`ModelRegistryUnauthenticatedError`
-  / `TokenExpiredError`), which `acp/transport_errors.py`'s auth-failure vocabulary now
+  / `TokenExpiredError`), which `acp/transport_errors_classification.py`'s auth-failure vocabulary now
   recognizes so the dashboard renders the sign-in prompt rather than a raw error.
   A credential the Kiro service refuses reaches Crew as KAS's fixed
   `AccessDeniedError` text, "Access denied. Please check your authentication.

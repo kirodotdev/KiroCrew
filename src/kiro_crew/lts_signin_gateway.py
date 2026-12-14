@@ -91,7 +91,7 @@ _SEEN_WAIT_SECS = 15.0
 #: Seconds before a printed link stops working at which a fresh one is printed.
 _LINK_MARGIN_SECS = 30.0
 
-_PREFIX_TAIL_RE = re.compile(r"^[A-Za-z0-9._/-]+$")
+_PREFIX_TAIL_RE = re.compile(r"^[A-Za-z0-9._/-]+\Z")
 
 
 def allowed(method: str, path: str) -> bool:
@@ -101,7 +101,7 @@ def allowed(method: str, path: str) -> bool:
         return method in methods
     if method not in _GET or ".." in path:
         return False
-    return path.startswith(ALLOWED_PREFIXES) and bool(_PREFIX_TAIL_RE.match(path))
+    return path.startswith(ALLOWED_PREFIXES) and bool(_PREFIX_TAIL_RE.fullmatch(path))
 
 
 def signed_in() -> bool:

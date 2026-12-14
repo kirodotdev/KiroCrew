@@ -107,12 +107,20 @@ _LOCAL_TURN_PROMPT_META_KEYS = (
     "textInjected",
     "cardOrigin",
     "slackText",
+    "personAuthorityWithheld",
+    "channelOrigin",
     "turnActor",
     "appLabel",
     "author",
 )
 #: Marks kept only as the literal ``True`` their writers stamp.
-_LOCAL_TURN_PROMPT_TRUE_MARKS = ("textInjected", "cardOrigin", "slackText")
+_LOCAL_TURN_PROMPT_TRUE_MARKS = (
+    "textInjected",
+    "cardOrigin",
+    "slackText",
+    "personAuthorityWithheld",
+    "channelOrigin",
+)
 #: Marks kept as a non-empty string, bounded like the identity fields.
 _LOCAL_TURN_PROMPT_LABEL_MARKS = ("turnActor", "appLabel")
 #: Bounds on the opening-row copy the marker retains. The attachment bounds are

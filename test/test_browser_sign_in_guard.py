@@ -1393,7 +1393,7 @@ async def test_an_unsettled_guard_is_run_again_at_the_next_navigation(tmp_path: 
     await sup._apply_credentials(relay, choice, "source_changed")  # first enable refused
     assert sup._guard is not None and sup._guard.settled is False
     daemon = SimpleNamespace(returncode=None, pid=UNALLOCATABLE_PID)  # a running process
-    sup._handle = SimpleNamespace(choice=choice, relay=relay, daemon=daemon)
+    sup._handle = SimpleNamespace(choice=choice, relay=relay, daemon=daemon, daemon_link_lost=False)
     assert await sup.refresh_credentials_if_source_changed() is True
     assert sup._guard.settled is True and sup._applied_key is not None
     assert None in sup._guard._fetch

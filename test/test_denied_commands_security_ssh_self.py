@@ -152,7 +152,8 @@ class TestSandboxEscapeSshSelf:
             "cannot be verified, so use the full hostname or an IP address" in note
         )
         assert "(3) FORWARDED port" in note
-        assert "per-rule toggle in Settings" in note
+        assert "kirocrew security ssh-ports add <port>" in note
+        assert "Settings" not in note
         assert "(4) WILDCARD" in note
         assert "a bare `0` (0.0.0.0, read as this machine)" in note
         assert "write Sunday as `7`" in note

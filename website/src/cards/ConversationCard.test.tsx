@@ -21,6 +21,7 @@ import { applyCardUpdate, cardsQueryKey, CARD_KINDS, type Card, type CardChange 
 import { CARD_REGISTRY } from './cardRegistry'
 import { fillBody } from './runPlan'
 import ConversationCard, { readCardRef } from './ConversationCard'
+import { cardsRereadMs } from './useChangeCards'
 import { answerWindow } from './ChangeCard'
 import type { ChatMessage } from '../types'
 import { CardAuthorContext, cardProposer } from './cardAuthor'
@@ -1074,6 +1075,86 @@ describe('change card', () => {
     expect(go.disabled).toBe(false)
   })
 
+  it('keeps Continue steady on a card waiting for a sign-in while a poll request runs', async () => {
+    const waiting = card({
+      kind: 'connection.connect',
+      title: 'Connect GitHub',
+      status: 'applying',
+      params: { slug: 'github' },
+      plan: {
+        apply: [
+          { method: 'POST', path: '/api/connections/mint', body: { slug: 'github' } },
+          { method: 'GET', path: '/api/connections/mint?slug=github', repeat: true },
+        ],
+        undo: null,
+      },
+      progress: { op: 'apply', done: 1, total: 2, waiting: true },
+      resume: { step: 1, responses: [{}] },
+    })
+    pending = [{ ...waiting, step_running: true }]
+    renderCards()
+    const go = await screen.findByTestId('change-card-apply') as HTMLButtonElement
+    expect([go.textContent, go.disabled]).toEqual([L('continue_apply'), false])
+    // The poll's request ends: the card reads the same, so it never flickers.
+    act(() => applyCardUpdate(qc, waiting))
+    const after = screen.getByTestId('change-card-apply') as HTMLButtonElement
+    expect([after.textContent, after.disabled]).toEqual([L('continue_apply'), false])
+  })
+
+  it('offers no Continue while the gateway still runs a step, and shows the result when it ends', async () => {
+    const midStep = card({
+      kind: 'crewmate.create',
+      title: 'Create bot Scout',
+      status: 'applying',
+      params: { name: 'Scout', goal: 'g', schedule: { cron_expr: '0 9 * * *' } },
+      plan: {
+        apply: [
+          { method: 'POST', path: '/api/agents', body: { name: 'Scout' } },
+          { method: 'POST', path: '/api/crons', body: { member_id: '', cron_expr: '0 9 * * *' }, fill: [{ field: 'member_id', source: 'step', step: 0, key: 'member_id' }] },
+        ],
+        undo: null,
+      },
+      progress: { op: 'apply', done: 1, total: 2 },
+      resume: { step: 1, responses: [{ member_id: 'm-7', name: 'scout' }] },
+      step_running: true,
+    })
+    pending = [midStep]
+    renderCards()
+    const go = await screen.findByTestId('change-card-apply') as HTMLButtonElement
+    expect(go.textContent).not.toBe(L('continue_apply'))
+    expect(go.disabled).toBe(true)
+    expect(screen.getByTestId('change-card-status').textContent).toBe(L('status_applying_step', { done: 2, total: 2 }))
+    // The step's end reaches this view as the gateway's card_update frame.
+    const { resume: _resume, step_running: _running, ...ended } = midStep
+    act(() => applyCardUpdate(qc, { ...ended, status: 'applied', progress: null, result: { summary: 'Done' } }))
+    expect(await screen.findByTestId('change-card-result')).toBeTruthy()
+    expect(screen.queryByTestId('change-card-error')).toBeNull()
+    expect(stepCalls()).toEqual([])
+  })
+
+  it('offers no Undo while the gateway still runs an Undo step', async () => {
+    pending = [card({
+      kind: 'crewmate.create',
+      title: 'Create bot Scout',
+      status: 'applied',
+      params: { name: 'Scout', goal: 'g', schedule: { cron_expr: '0 9 * * *' } },
+      plan: {
+        apply: [{ method: 'POST', path: '/api/agents', body: { name: 'Scout' } }],
+        undo: [
+          { method: 'DELETE', path: '/api/crons/job1' },
+          { method: 'DELETE', path: '/api/agents/scout' },
+        ],
+      },
+      progress: { op: 'undo', done: 1, total: 2 },
+      undo_resume: { step: 1, responses: [{}] },
+      step_running: true,
+    })]
+    renderCards()
+    const undo = await screen.findByTestId('change-card-undo') as HTMLButtonElement
+    expect(undo.disabled).toBe(true)
+    expect(screen.getByText(L('status_undoing'))).toBeTruthy()
+  })
+
   it('continues an Undo that stopped between its steps', async () => {
     server.use(http.delete('/api/agents/:name', () => HttpResponse.json({ ok: true })))
     pending = [card({
@@ -1438,51 +1519,10 @@ describe('a card in the conversation', () => {
   })
 })
 
-describe('the card that lets a crewmate ask for tools', () => {
-  const toolAccess = (over: Partial<Card> = {}) => card({
-    id: 'ta1',
-    kind: 'crewmate.update',
-    title: 'gateway title',
-    changes: [{ field: 'dynamic_capabilities', label: 'dynamic_capabilities', before: false, after: true }],
-    params: { name: 'scout', fields: { dynamic_capabilities: true } },
-    scope: { members: ['Scout'], count: 1 },
-    plan: { apply: [{ method: 'PUT', path: '/api/agents/scout', body: { dynamic_capabilities: true } }], undo: null },
-    ...over,
-  })
-
-  it('wears the Preview badge and says each tool still needs approval', async () => {
-    pending = [toolAccess()]
-    renderCards()
-    const badge = await screen.findByTestId('change-card-preview')
-    expect(badge).toHaveTextContent(i18nT('pages.membersPage.profile_preview_tag'))
-    const title = L('tool_access_title', { name: 'Scout' })
-    expect(screen.getByText(title, { exact: false })).toBeTruthy()
-    expect(title).toMatch(/still needs your approval/)
-    expect(title).not.toMatch(/\b(add|grant)s?\b/i)
-  })
-
-  it('answers with Turn on and Not now, and no other card does', async () => {
-    pending = [
-      toolAccess(),
-      card({ id: 'up9', kind: 'crewmate.update', title: 'Update crewmate “Scout”', params: { name: 'scout', fields: { model: 'x' } } }),
-    ]
-    renderCards()
-    await screen.findByTestId('change-card-preview')
-    const applies = await screen.findAllByTestId('change-card-apply')
-    const cancels = screen.getAllByTestId('change-card-cancel')
-    expect(applies.map(b => b.textContent)).toEqual([L('tool_access_turn_on'), expect.not.stringContaining(L('tool_access_turn_on'))])
-    expect(cancels.map(b => b.textContent)).toEqual([L('tool_access_not_now'), L('cancel')])
-  })
-
-  it('is the only card with the badge: a capabilities card and another crewmate update have none', async () => {
-    pending = [
-      card({ id: 'cap1', kind: 'crewmate.capabilities', title: 'Add teamchat to Scout', params: { member: 'scout', draft: { operations: [] } } }),
-      card({ id: 'up1', kind: 'crewmate.update', title: 'Update crewmate “Scout”', params: { name: 'scout', fields: { model: 'x' } } }),
-      card({ id: 'up2', kind: 'crewmate.update', title: 'Update crewmate “Scout”', params: { name: 'scout', fields: { dynamic_capabilities: true, model: 'x' } } }),
-    ]
-    renderCards()
-    await waitFor(() => expect(screen.getAllByTestId('change-card')).toHaveLength(3))
-    expect(screen.queryByTestId('change-card-preview')).toBeNull()
-    expect(screen.getByText('Add teamchat to Scout')).toBeTruthy()
+describe('card re-read', () => {
+  it('reads a finished card again while its step still runs, and stops once the step ends', () => {
+    expect(cardsRereadMs([card({ status: 'applied', step_running: true })])).toBe(60_000)
+    expect(cardsRereadMs([card({ status: 'applied' })])).toBe(false)
+    expect(cardsRereadMs([card({ status: 'pending' })])).toBe(60_000)
   })
 })

@@ -467,6 +467,11 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _status_render,
         affects=KNOWN_TYPES,
         copy_state=_flat_copy,
+        # The stored shape gained ``close_by_self``, so this fold's savepoints are
+        # retired. A carried state is not retired by a version move: an older one is
+        # read with the flag False (a build that never wrote it saw no self-close).
+        state_version=_FOLD_STATE_VERSION_BASE + 1,
+        carried_defaults=(("close_by_self", False),),
     ),
     "usage": _Fold(
         "usage",
@@ -477,9 +482,10 @@ _FOLDS: Final[dict[str, _Fold]] = {
         copy_state=_usage_copy,
         # Off the base: this fold's state holds the per-turn context window, the turn
         # ordinal and its memo, and the context rows, ring and peaks. Bump this
-        # whenever that state changes shape, so a savepoint of another shape refolds
-        # cold instead of resuming onto logic that would misread it.
-        state_version=_FOLD_STATE_VERSION_BASE + 18,
+        # whenever that state changes shape, or what an entry does to it, so a
+        # savepoint of another build refolds cold instead of resuming onto logic that
+        # would misread it or keep serving what the older build stored.
+        state_version=_FOLD_STATE_VERSION_BASE + 19,
     ),
     # The panel's feed section reads this one, so it is pushed like the rest; its value
     # is bounded by ``TIMELINE_LIMIT`` whatever the session's length.

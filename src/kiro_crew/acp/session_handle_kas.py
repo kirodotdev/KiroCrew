@@ -91,9 +91,11 @@ async def discard_unanswered_prompt(self: AcpSessionHandle) -> bool:
     without it KAS keeps the failed copy and the model reads both. Sends
     nothing (False) when no row was recorded (only the KAS update branch
     records one, so every other harness stops here), when the engine did not
-    announce checkpoints, when a turn is running, or when a later turn started
+    announce checkpoints, when a turn is running, when a later turn started
     on this handle since that prompt, so another prompt's row is never the one
-    rewound. One shot.
+    rewound, or once the engine answered that prompt (text, a tool call, a
+    sub-agent's dispatch or activity, or the turn's end) or its consumer left
+    the turn: ``session_handle_turn`` forgets the row then. One shot.
     """
     row = self._kas_prompt_row
     self._kas_prompt_row = None

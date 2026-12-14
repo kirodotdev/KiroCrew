@@ -162,7 +162,6 @@
   "pages.settings.aboutPanel.auto_update_refresh_failed",
   "pages.settings.aboutPanel.automatic_updates_unavailable_policy_channel",
   "pages.settings.browserPanel.config_unavailable",
-  "pages.settings.chatPanel.default_approval_mode_reads_denied",
   "pages.settings.chatPanel.default_session_folder_load_failed",
   "pages.settings.computerUsePanel.the_app_lists_in_computer_use_json_could_not_be",
   "pages.settings.defaultMcpGrantsSection.failed_to_load_session_control",
@@ -194,7 +193,6 @@
   "sharedCrew.mode_invalid_body",
   "sharedCrew.people_daemon_not_found",
   "sharedCrew.people_unavailable_body",
-  "store.chatSlice.default_mode_refused",
   "store.chatSlice.previous_project_unavailable",
   "store.chatSlice.session_folder_unavailable"
 ]

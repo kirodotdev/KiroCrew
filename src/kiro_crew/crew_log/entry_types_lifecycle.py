@@ -411,6 +411,17 @@ TYPES: tuple[EntryType, ...] = (
                     "whose session/carried entries took over this unit's slot state."
                 ),
             ),
+            Field(
+                "by",
+                JSON_STRING,
+                enum=("self",),
+                note=(
+                    "Written with removed only, when the session closed its own tab "
+                    "(session_close naming the caller). That close cancels the "
+                    "caller's own turn, the one that asked for it, so a status reader "
+                    "does not read that cancelled turn as work cut off."
+                ),
+            ),
         ),
     ),
     EntryType(

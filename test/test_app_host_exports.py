@@ -206,7 +206,11 @@ def test_the_snapshot_is_always_redacted_and_only_the_copy_reaches_the_app(
     result = _sdk(homes).snapshot()
     assert bundle["redacted"] == ["kirocrew-snapshot-20261201-000000.tar.gz"]
     assert bundle["for_app"] is True, "the app's copy runs the active credential policy"
-    assert bundle["argv"][1:] == ["--keep", "1"]
+    from kiro_crew import snapshot
+
+    defaults = snapshot.resolve_components(None, snapshot.Purpose.BACKUP)
+    carried = ",".join(c for c in defaults if c != snapshot.APP_DATA)
+    assert bundle["argv"][1:] == ["--keep", "1", "--components", carried]
     # The snapshot's own staging tree is made inside this export's masked directory.
     assert bundle["scratch_was_dir"] and Path(bundle["scratch"]).parent == Path(bundle["argv"][0])
     (name,) = _exports(homes)
@@ -296,6 +300,24 @@ def test_no_file_the_snapshot_export_makes_lands_outside_its_staging_directory(
                 path == data / "workspace" / "note.md" or SECRET.encode() not in path.read_bytes()
             )
     assert all(SECRET.encode() not in body for body in _members(result["path"]).values())
+
+
+@_PINNED_WALK
+def test_a_snapshot_export_carries_no_apps_data_folder(granted, rows, homes, monkeypatch) -> None:
+    """No app's data folder rides in an app's snapshot, so a second export still works."""
+    from kiro_crew import snapshot
+
+    data = homes["data"]
+    other = data / "apps" / "other-app" / "data"
+    other.mkdir(parents=True)
+    (other / "notes.txt").write_text("another app's own notes\n", encoding="utf-8")
+    monkeypatch.setattr(snapshot, "_mc_dir", lambda: data)
+    first = _sdk(homes).snapshot()
+    # The first export now sits in this app's own data folder, as a gzip file.
+    second = _sdk(homes).snapshot()
+    for result in (first, second):
+        names = list(_members(result["path"]))
+        assert names and not [n for n in names if "/apps/" in n], names
 
 
 def test_an_export_whose_staging_cannot_be_made_still_writes_its_row(

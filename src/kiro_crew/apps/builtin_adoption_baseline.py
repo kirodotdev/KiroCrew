@@ -3,7 +3,8 @@
 While a pinned app's wheel copy ships, ``register_builtin_apps`` rewrites the
 builtin-owned record from it at every start: the record's ``app.json`` copy, and an
 approved set of everything that copy declares (``manager.builtin_approved_grants``) but
-an unattended grant, which keeps only the owner's stored approval.
+an unattended grant and a ``hostData`` entry only the owner approves, which keep only
+the owner's stored approval.
 E9 (``builtin_adoption_checks.permission_refusal``) and the swap (``update_app``
 under an adoption) compare the pinned tree with that record. A release that deletes
 the copy ends the rewrite, so a host that never adopted keeps whatever its last
@@ -270,9 +271,10 @@ def deleted_copy_baseline(
     ``permissions`` parses as a record copy's does, and ``approved`` is what
     ``register_builtin_apps`` stores from that copy at a start that read
     *owner_approved*, the record's stored set, so the adoption ends with the grants the
-    wheel-rewrite path would have carried, no more. An unattended grant keeps the
-    owner's stored approval; with none stored (``None`` included) it is held, and the
-    owner approves it on the adopted app's page.
+    wheel-rewrite path would have carried, no more. An unattended grant, and a
+    ``hostData`` entry only the owner approves, keeps the owner's stored approval; with
+    none stored (``None`` included) it is held, and the owner approves it on the adopted
+    app's page.
     """
     from kiro_crew.apps.manager import builtin_approved_grants
     from kiro_crew.apps.manifest import Permissions

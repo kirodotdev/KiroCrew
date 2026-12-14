@@ -157,7 +157,10 @@ async def test_one_turn_whose_stop_raises_does_not_keep_the_next_from_being_stop
 
 
 @pytest.mark.asyncio
-async def test_only_the_turns_of_a_grant_that_no_longer_works_are_swept(monkeypatch) -> None:
+@pytest.mark.parametrize("status", ["active", "paused"])
+async def test_only_the_turns_of_a_grant_that_no_longer_works_are_swept(
+    monkeypatch, status
+) -> None:
     """For a grant that ended without the owner's revoke: the app gave it up, or a
     replayed code or refresh token revoked it."""
     loop = asyncio.get_running_loop()
@@ -169,13 +172,14 @@ async def test_only_the_turns_of_a_grant_that_no_longer_works_are_swept(monkeypa
     monkeypatch.setattr(cancel, "stop_turn_refusing_its_approvals", _stop)
     asked: list[str] = []
 
-    def _works_now(grant_id: str) -> bool:
+    def _working_grant(grant_id: str) -> dict | None:
         asked.append(grant_id)
-        return grant_id == OTHER
+        # Local grants retain works_now semantics, including a paused record.
+        return {"status": status} if grant_id == OTHER else None
 
     monkeypatch.setattr(
         "kiro_crew.dashboard.local_authorization.gateway_local_authorization",
-        lambda: SimpleNamespace(works_now=_works_now),
+        lambda: SimpleNamespace(_working_grant=_working_grant),
     )
 
     def _entry(key: str, owner: str) -> dict:
@@ -191,11 +195,87 @@ async def test_only_the_turns_of_a_grant_that_no_longer_works_are_swept(monkeypa
             "resp_apps": _entry("resp-apps", "notely"),
         }
     )
-    request = SimpleNamespace(app={STORE_KEY: store, "state": object()})
+    state = SimpleNamespace(_crew_api_response_store=store)
+    request = SimpleNamespace(app={STORE_KEY: store, "state": state})
 
     assert await cancel.stop_turns_of_ended_grants(request) == 1
     assert stopped == ["resp-g-ended"]
     assert sorted(asked) == sorted([GRANT, OTHER])
+
+
+def _sweep_entry(loop, key: str, grant: str, *, done: bool = True) -> dict:
+    ended = loop.create_future()
+    if done:
+        ended.set_result(None)
+    owner = f"{APP_CREDENTIAL_APP_PREFIX}{grant}"
+    return {"slot": SimpleNamespace(key=key, _app=owner), "stream": None, "ended": ended}
+
+
+@pytest.mark.asyncio
+async def test_the_sweep_stops_only_the_turns_live_when_it_started(monkeypatch) -> None:
+    """Two grants ended. While the sweep stops the first's turn, the second's App is
+    turned on again (its grant resumes under the same id) and starts a new turn: that
+    turn is not in the sweep's snapshot and keeps running; the second grant's old
+    turn, which is, is still stopped."""
+    loop = asyncio.get_running_loop()
+    stopped: list[str] = []
+    store = SimpleNamespace(live={})
+
+    async def _stop(_state, _request, slot_key, _stop_turn, *, refused=None) -> None:
+        stopped.append(slot_key)
+        if slot_key == "resp-g-first":
+            # The re-enabled App's new turn registers during the first stop.
+            store.live["resp_new"] = _sweep_entry(loop, "resp-g-new", OTHER)
+
+    monkeypatch.setattr(cancel, "stop_turn_refusing_its_approvals", _stop)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization.gateway_local_authorization",
+        lambda: SimpleNamespace(_working_grant=lambda grant_id: None),
+    )
+    store.live.update(
+        {
+            "resp_first": _sweep_entry(loop, "resp-g-first", GRANT),
+            "resp_old": _sweep_entry(loop, "resp-g-old", OTHER),
+        }
+    )
+    state = SimpleNamespace(_crew_api_response_store=store)
+
+    assert await cancel.stop_ended_grant_turns(state) == 2
+    assert sorted(stopped) == ["resp-g-first", "resp-g-old"]
+    assert "resp-g-new" not in stopped
+
+
+@pytest.mark.asyncio
+async def test_a_slow_cancel_lets_no_turn_of_an_ended_grant_escape(monkeypatch) -> None:
+    """The first ended grant's turn never acknowledges its cancel inside the wait
+    budget; every other turn live at the snapshot under an ended grant is still asked
+    to stop."""
+    loop = asyncio.get_running_loop()
+    stopped: list[str] = []
+
+    async def _stop(_state, _request, slot_key, _stop_turn, *, refused=None) -> None:
+        stopped.append(slot_key)
+
+    monkeypatch.setattr(cancel, "stop_turn_refusing_its_approvals", _stop)
+    # The slow turn's ack never comes; a zero budget ends that wait at once.
+    monkeypatch.setattr(
+        cancel, "native_cancel_ack_timeout_secs", lambda: 0  # flake-ok: the budget is the subject
+    )
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.local_authorization.gateway_local_authorization",
+        lambda: SimpleNamespace(_working_grant=lambda grant_id: None),
+    )
+    store = SimpleNamespace(
+        live={
+            "resp_slow": _sweep_entry(loop, "resp-g-slow", GRANT, done=False),
+            "resp_a": _sweep_entry(loop, "resp-g-a", OTHER),
+            "resp_b": _sweep_entry(loop, "resp-g-b", OTHER),
+        }
+    )
+    state = SimpleNamespace(_crew_api_response_store=store)
+
+    assert await cancel.stop_ended_grant_turns(state) == 3
+    assert sorted(stopped) == ["resp-g-a", "resp-g-b", "resp-g-slow"]
 
 
 @pytest.mark.asyncio
@@ -207,7 +287,9 @@ async def test_with_no_grants_turn_running_the_grant_record_is_not_read(monkeypa
         "kiro_crew.dashboard.local_authorization.gateway_local_authorization", _no_read
     )
     owners = {"slot": SimpleNamespace(key="resp-owners", _app=""), "stream": None}
-    request = SimpleNamespace(app={STORE_KEY: SimpleNamespace(live={"resp_owners": owners})})
+    store = SimpleNamespace(live={"resp_owners": owners})
+    state = SimpleNamespace(_crew_api_response_store=store)
+    request = SimpleNamespace(app={STORE_KEY: store, "state": state})
 
     assert await cancel.stop_turns_of_ended_grants(request) == 0
     assert await cancel.stop_turns_of_ended_grants(SimpleNamespace(app={})) == 0

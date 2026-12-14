@@ -178,6 +178,18 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
 
 def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
     """Execute a cron tool and return the result as text."""
+    result = _call_tool_via_gateway(name, raw_args)
+    return _call_tool_locally(name, raw_args) if result is None else result
+
+
+def _call_tool_via_gateway(name: str, raw_args: dict[str, Any]) -> str | None:
+    """The cron tool's answer from the gateway, or ``None`` when the host store is the route.
+
+    ``None`` means no managed caller, or the attended CLI's own key with no gateway
+    listening outside the sandbox; :func:`_call_tool` then runs the tool locally. A
+    caller with no local route (``kirocrew cron`` from a script cron) treats it as an
+    error.
+    """
     # Second fence behind the unmount: a job runs on the gateway machine, so a
     # session working in a remote workspace may not schedule or drive one.
     from kiro_crew.session_environment import refuse_local_only_tool
@@ -266,7 +278,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
             # subagent) with no injected caller is the non-pooled gateway
             # topology, where a refused dial is an outage of the gateway that
             # validates the call: report it, never write around it.
-            return _call_tool_locally(name, raw_args)
+            return None
         if response.get("error"):
             advice = (
                 " Outcome unknown; check cron_list before retrying a mutation."
@@ -281,7 +293,7 @@ def _call_tool(name: str, raw_args: dict[str, Any]) -> str:
                 "Check cron_list before retrying a mutation."
             )
         return result
-    return _call_tool_locally(name, raw_args)
+    return None
 
 
 def _call_tool_locally(name: str, raw_args: dict[str, Any]) -> str:

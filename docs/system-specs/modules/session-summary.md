@@ -27,13 +27,25 @@ to pay for, so the whole subsystem is inert until `session_summary.enabled`.
 
 Summaries live in `~/.kiro/crew/sessions/.intents/<safe_key>.json`, keyed by the
 session's **transcript** key, with the payload shape below plus the `sig` and
-`gen` fields that together identify the transcript it describes.
+`gen` fields that together identify the content it describes, and the
+`transcript_created_at` field that names the transcript it was cut from.
 
 ```json
 {"sig": 1760000000.5, "gen": 3, "generated_at": 1760000123.1, "user_turns": 7,
  "last_activity": "2026-08-10T10:00:00+00:00",
+ "transcript_created_at": "2026-08-10T09:00:00+00:00",
  "intents": [ … ], "constraints": [ … ]}
 ```
+
+`transcript_created_at` is the transcript's metadata `created_at` at the write
+(`thread_transcript_identity`). Session Storage's reclaim leaves this sidecar in
+place and a key can be used again (a Bot's DM chat is `dashboard:member-<slug>`),
+so a payload whose recorded identity differs from the current transcript's reads
+as no summary, never as a stale one; so does one that carries the field (`null`
+included) when no transcript is on disk (a chat opened again and not saved yet).
+A missing identity on either side compares as `""`, so a `null` payload is not
+served to a recreated chat after its first save either. A sidecar without the
+field keeps the `sig` + `gen` contract alone.
 
 Three properties of this arrangement are load-bearing:
 
@@ -46,9 +58,12 @@ mtime for the same reason — see `history.md`. `test_session_summary_storage.py
 pins that writing and reading a summary leaves the transcript's bytes and mtime
 untouched.
 
-**Identity is `sig` + `gen`, and freshness requires BOTH to match.** `sig` is the
-session file's mtime: any real append advances it, so it catches the ordinary
-case for one `stat`, with no content comparison. `gen` is
+**Identity is `sig` + `gen`, plus `transcript_created_at` for the intent
+sidecar, and freshness requires `sig` and `gen` to match.** A payload with
+another `transcript_created_at` is not stale but absent: a recreated chat
+restarts at generation 0 and can share the mtime tick. `sig` is the session
+file's mtime: any real append advances it, so it catches the ordinary case for
+one `stat`, with no content comparison. `gen` is
 `rotation_generation` — the transcript's content-identity counter.
 
 The second half is not redundant, because the first half has a blind spot the
@@ -83,7 +98,7 @@ generation-compare bookkeeping that makes the clear safe lives in one place.
 
 **It is a different file from the one-line summary.** `.summaries/<key>.json`
 holds the on-demand one-line description shown in the sessions list, written by
-`set_cached_summary`, which overwrites the whole file. It carries the same
+`set_cached_summary`, which overwrites the whole file. It carries only the
 `sig` + `gen` identity and is validated the same way — the blind spot above is
 a property of the transcript, not of either consumer. The two artifacts have
 independent writers and independent triggers, so sharing a file would have them
@@ -122,10 +137,12 @@ check inside its `publication_hold` before `set_cached_summary`: a transcript
 deleted during the model call gets no sidecar and an empty summary, so the
 caller falls back to the title; a changed one gets its summary back uncached.
 
-**Both halves of the identity are snapshotted by the CALLER, before the model
-call.** The generation is captured next to `sig`, never read at write time, for
-the same reason the guard above exists: a content rewrite landing mid-generation
-preserves the mtime while advancing the generation, so reading it at write time
+**Every part of the identity is snapshotted by the CALLER, before the model
+call.** The generation, and for the intent sidecar the transcript identity (`""`
+when it has none), are captured next to `sig`, never read at write time (a chat
+recreated mid-generation never gets the old chat's summary), for the same reason
+the guard above exists: a content rewrite landing mid-generation preserves the
+mtime while advancing the generation, so reading it at write time
 would stamp the NEW content's identity onto the OLD summary and bless it as
 fresh — and with the mtime preserved, nothing downstream could ever catch it.
 `set_cached_intent_summary` refuses a payload whose generation moved, exactly as
@@ -187,13 +204,20 @@ to 50; a long list stops being read. Durable cross-session preferences belong in
 
 `extract_turns()` reduces raw transcript records to a bounded input:
 
-- **`role`, `content` and `ts` only.** Every other field is ignored, notably the `meta`
+- **`role`, `content` and `ts`; `meta` only to skip a whole row.** Every other field is ignored, notably the `meta`
   blob on assistant rows — in one real 15.6 MB session, message content totalled
   602 KB and `meta` was the other 14.65 MB. Ignoring it rather than excerpting it
-  is the single largest saving available.
+  is the single largest saving available. `meta` is read only to drop a whole
+  row: a warm task brief, or a steer marked `steerState: superseded` whose
+  `supersededBy` successor is in the same list (the chat's own rule), here and
+  in the user-turn count. That steer's turn ended before reading it, so the text
+  ran as its own turn under the successor row; reading both would count one
+  message twice and call the turn that ran it a resend.
 - **Tool and error rows are dropped.** The assistant has already distilled them.
 - **User messages capped at 4 000 characters (head kept), assistant messages
-  excerpted** head-and-tail at `assistant_excerpt_chars` (default 400). Intent lives in the user's messages,
+  excerpted** head-and-tail at `assistant_excerpt_chars` (default 400). A cut user
+  message is labelled `[first N characters of a longer message]`, as a cut
+  assistant one is `ASSISTANT [excerpt]`. Intent lives in the user's messages,
   which are small; progress lives in the assistant's, which are not.
 
 Measured against three real sessions, this reads roughly 1% of a transcript's
@@ -224,13 +248,15 @@ prompt:
   These are flagged `injected`, excluded from the user-turn count, and rendered
   as `[automation, not the user]`. Counting one invents a goal the person never
   had.
-- **A verbatim resend** of the previous user message is marked `repeat_of`. A
+- **A verbatim resend** of the previous user message is marked `repeat_of`. The
+  whole message is compared, not its capped head. A
   resend looks identical to insistence, and reading it as insistence produces
   "the user asked repeatedly, so it was ignored" for a request that already
   succeeded.
 
 An oversized user paste (a stack trace, a log dump) is capped so one paste cannot
-crowd out the session; intent survives truncation.
+crowd out the session. Its label says it was cut, so the model does not read the
+kept head as the whole request.
 
 ## Generation
 
@@ -250,7 +276,7 @@ indistinguishable from one that is broken.
 | `disabled` | The flag is off — the common case, and it costs nothing |
 | `in_flight` | A pass for this slot is already running. The marker is taken **before the first await**, so two concurrent callers cannot both reach the model call — on-demand generation made that reachable from two clients at once. A turn-end pass skipped this way is owed, not dropped: the running pass read the transcript before that turn landed, so when it ends it runs that pass as the turn would have (`slot._summary_pass_owed`, in memory only): the config is read again and every gate applies. A Generate click whose model call a turn ends inside answers after that pass |
 | `running` | A turn is in flight (`slot.running`). Consulted directly rather than inferred from the stop reason, because the marker is cleared at turn start: an empty `_last_stop_reason` means BOTH "idle session restored in a later process" and "streaming right now". **Holds under `force`** |
-| `memory_mode` | Incognito or temporary: no derived artifact from this conversation (mirrors `history.INCOGNITO_MEMORY_MODES` — the transcript is kept for the user's own History, and a summary is exactly the kind of model-produced artifact the mode withholds). Checked on the live slot AND on the on-disk line (`ConversationLog.derive_messages_chained` validates the line and reads the rows under one lock hold, failing closed on an unreadable line), because the rows come from disk and the file can be stricter than the slot that kept it in memory. The panel read applies the same two gates while holding the transcript lock across its `.intents` sidecar read, so a summary cached before a same-key restricted recreation is not served. The sidecar is retained rather than deleted: a later persistent holder may legitimately reuse it if its transcript signature still matches. |
+| `memory_mode` | Incognito or temporary: no derived artifact from this conversation (mirrors `history.INCOGNITO_MEMORY_MODES` — the transcript is kept for the user's own History, and a summary is exactly the kind of model-produced artifact the mode withholds). Checked on the live slot AND on the on-disk line (`ConversationLog.derive_messages_chained` validates the line and reads the rows under one lock hold, failing closed on an unreadable line), because the rows come from disk and the file can be stricter than the slot that kept it in memory. The panel read applies the same two gates while holding the transcript lock across its `.intents` sidecar read, so a summary cached before a same-key restricted recreation is not served. The sidecar is retained rather than deleted: a later persistent holder may legitimately reuse it if its transcript signature still matches and the transcript is the one it was cut from. |
 | `stop_reason:<r>` | The turn did not cleanly end |
 | `too_few_turns` | Below `min_user_turns` |
 | `cadence` | Fewer than `regenerate_after_turns` since the last pass |
@@ -453,7 +479,8 @@ answer one question — is the transcript I summarized still the whole session?
 
 `stale: true` means a summary exists but the transcript has moved on. The stored
 payload is still returned: an empty panel reads as "this is broken" while a stale
-one reads as "not regenerated yet", which is the truth. `read_intent_summary()` is
+one reads as "not regenerated yet", which is the truth. A payload cut from another
+transcript under the same key is not returned. `read_intent_summary()` is
 the non-strict accessor for this; `get_cached_intent_summary()` is the strict one
 the generator uses.
 

@@ -59,6 +59,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "__init__": ("function", False, "398c8297cf1c", "facade"),
     "_allocation_reservations": ("property", False, "32c2221e31f8", "facade"),
     "_append_companion_runtime_rows": ("function", False, "d30b1c0d706e", "companions"),
+    "_apply_codex_task_model": ("function", True, "bd881e093a5b", "facade"),
     "_closing": ("property", False, "a6632a57e602", "facade"),
     "_continuable_fallback": ("property", False, "bc1a086eaf85", "facade"),
     "_continuable_keys": ("property", False, "67a56d539800", "facade"),
@@ -409,6 +410,7 @@ _REFUSALS = (
     "SessionClosingError",
     "SessionEndingError",
     "SpeculativeResumeRefused",
+    "TaskSessionModelError",
 )
 
 

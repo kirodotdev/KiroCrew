@@ -177,11 +177,13 @@ def _grant(view: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": view["grant_id"],
         "object": "grant",
-        # Made through local authorization, by this gateway.
-        "kind": "local",
+        # ``local`` (local authorization) or ``installed`` (an App the owner turned on),
+        # both made by this gateway.
+        "kind": view["kind"],
         "namespace": view["namespace"],
         "client_id": view["client_id"],
-        # As the app reported them; nothing verified the name or the id.
+        # As the app reported them, or for an installed App its name and its manifest's;
+        # nothing verified a local grant's name or id.
         "app": {"name": view["client_name"], "icon_url": None},
         "scopes": view["scopes"],
         "entitlements": view["entitlements"],

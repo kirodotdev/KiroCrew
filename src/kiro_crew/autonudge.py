@@ -115,6 +115,8 @@ from kiro_crew.autonudge_service.model import (  # noqa: F401 -- re-exported
     SESSION_START_FAILURE_REASON,
     STOP_SENTINEL_REASON,
     STRUCTURAL_TERMINAL_REASON,
+    UNVERIFIED_ROW_HOLD_DETAIL,
+    UNVERIFIED_ROW_REASON,
     AutoNudgeStaleBaseline,
     AutoNudgeStoreUnvetted,
     MonitorUpdateConflict,
@@ -457,6 +459,7 @@ class AutoNudgeService:
         worker_running: Callable[[str], bool] | None = None,
         worker_closed: Callable[[str], bool] | None = None,
         pull_remote_reports: Callable[[str], Awaitable[Any]] | None = None,
+        worker_background: Callable[[str], float | None] | None = None,
     ) -> None:
         self._base_dir = base_dir or config_dir()
         # The durable store's state and file protocol (see autonudge_service.store).
@@ -489,6 +492,10 @@ class AutoNudgeService:
         #: different question: a closed worker is stale AT ONCE, where an idle one waits
         #: out the staleness window. Absent means "not closed", which keeps the window.
         self._worker_closed_resolver = worker_closed
+        #: ``session_key -> seconds since its harness last launched background work``.
+        #: Injected for the same reason; read only for a stall wake's text, so it
+        #: never changes whether that wake fires. ``None`` leaves the text without it.
+        self._worker_background_resolver = worker_background
         #: ``conductor key -> pull that board's remote worker reports``, awaited at the
         #: start of each work-ledger tick so the hold and the probe read them on that
         #: tick. Injected because the pull needs ``DashboardState``. ``None`` pulls
@@ -526,9 +533,11 @@ class AutoNudgeService:
         #: Loop ids whose ARMED tick a person's Fire now press armed; the memory hold
         #: lets that tick run. Dropped by any other arm and by the tick itself.
         self._manual_ticks: set[str] = set()
-        #: Work-ledger loops whose boot replay has not run yet. Any re-arm before that
-        #: tick (a turn's end, a settings update) replays at delay zero instead of at
-        #: the deadline (``_arm_from_deadline``); the tick drops it.
+        #: Work-ledger loops owed a tick at delay zero: a boot replay that has not run
+        #: yet, or a worker's push whose timer a cancel retired (``_cancel_timer``). Any
+        #: re-arm before that tick (a turn's end, a settings update) replays at delay
+        #: zero instead of at the deadline (``_arm_from_deadline``); the tick drops it,
+        #: and so do a pause (``update``), ``remove_sync`` and ``stop``.
         self._boot_replays: set[str] = set()
         #: Loop ids whose RUNNING tick was armed by a worker's push. Such a tick goes
         #: through the probe gate rather than spending the post-wake follow-up (the
@@ -543,8 +552,10 @@ class AutoNudgeService:
         #: check ("" when not every open item waits on a person). The delivered turn
         #: copies it to ``ledger_seen_fp``; see ``_holds_for_person_wait``.
         self._ledger_tick_fp: dict[str, str] = {}
-        #: ``loop id -> head`` an ungated loop's between-cycle read last woke for on a
-        #: conflict, so one conflicting head pulls one cycle forward. In
+        #: ``loop id -> pull request and head`` (``subject_reads._wake_fingerprint``) an
+        #: ungated loop's between-cycle read last woke for on a conflict;
+        #: ``subject_reads.sleep_until_cycle`` skips a conflict this map holds unless that
+        #: wake is still owed (``subject_reads.settle_conflict_wake``). In
         #: memory only (``subject_reads``): after a restart a still-standing conflict
         #: wakes once more. Released with the loop.
         self._subject_wake_fp: dict[str, str] = {}
@@ -1033,6 +1044,8 @@ class AutoNudgeService:
                 continue
             self._cancel_timer(loop_id)
         self._timers.clear()
+        # Nothing stopped owes a replay; ``start()`` marks each active loop again.
+        self._boot_replays.clear()
         if preserve_admitted:
             return
         self._reconcile_candidates.clear()
@@ -1376,6 +1389,21 @@ class AutoNudgeService:
         except Exception:  # pragma: no cover - a slot read must not fail a tick
             logger.debug("AutoNudge: worker close read failed for %s", session_key)
             return False
+
+    def _worker_background(self, session_key: str) -> float | None:
+        """Seconds since *session_key*'s harness last launched background work, or None.
+
+        None when no resolver was injected or it raises: the answer only adds text to
+        a stall wake, and a read must not fail a tick.
+        """
+        resolver = self._worker_background_resolver
+        if resolver is None or not session_key:
+            return None
+        try:
+            return resolver(session_key)
+        except Exception:  # pragma: no cover - a session read must not fail a tick
+            logger.debug("AutoNudge: worker background read failed for %s", session_key)
+            return None
 
     # ── Owner methods ──
     # Each name below IS its owner's function, bound here by name: one

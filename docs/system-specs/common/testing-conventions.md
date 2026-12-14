@@ -244,7 +244,10 @@ import as a duration-named argument.
   everywhere else: ``platform_log_append._APPEND_TIMEOUT_SECONDS`` under the
   ``model.route`` strip, ``skills._COLD_CATALOG_WAIT_SECS`` under a cold
   ``get_context``. Set it to ``FALLBACK_TIMEOUT_SECS`` in the test or a shared fixture
-  (``test_decisions_strip_rides_message.generous_decision_log_append``). For a
+  (``test_decisions_strip_rides_message.generous_decision_log_append``). Under
+  ``test/`` the cold catalog wait is already lifted for every test by the floor in
+  ``test/conftest_resets_skill_catalog.py``; a test sets its own value only to
+  exercise the budget, and a test outside ``test/`` still lifts it itself. For a
   real ``SkillsLoader`` on a fresh root, the alternative to lifting the budget is
   to settle the scope a catalog-dependent assertion reads: pass the loader through
   ``skills_helpers._settled`` first, so an enumeration, a budget screen or an
@@ -311,7 +314,7 @@ module through any binding is the semgrep rule's), a `sys.modules` eviction with
 no restore in the same function, raw environment writes, duration bounds, literal waits
 under two seconds (the too-tight lost-run bound of class 6; a negative such as
 `assert not done.wait(0.3)` is not one), literal listener ports, fixed crew-log flush
-ceilings, crew-log removals outside `eager.paused()`, Event waits a test parks on a thread-pool executor, direct writes of asyncio Tasks or TimerHandles to a ``kiro_crew`` module attribute from a test function (K16), ``pytest.mark.xfail(strict=False)`` overrides (K18), a non-zero numeric literal used as a duration-named keyword argument or as a ``setattr`` value on a duration-named attribute — the production-deadline-as-test-boundary shape (K19), an `update_metadata` or `update_metadata_if` call in a coroutine's own frame, or a call there to a sync function of the same file that makes one (K20, [Async tests](#async-tests)), a wait on `p.exists` followed in the same function by a read of `p` (K23, [Filesystem tests](#filesystem-tests)), a bare `<obj>.wait(N)` statement with a literal `N` of two seconds or more, whose expiry it ignores, on a receiver that is not a process or a barrier (K24), an assertion that the whole `caplog` capture is empty or holds exactly or at most N records, with nothing narrowing it but a level (K25, [Leaked async objects](#3-leaked-async-objects)), a shared total pinned exactly in a module that walks the product tree: a count asserted `==` an integer literal of 10 or more in a function that reads the walk, or a count compared `==` / `!=` with a module-level ALL-CAPS constant whose name holds `BASELINE`, `COUNT`, `TOTAL`, `EXPECTED` or `ROWS` (K21, [Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)), a product registry's size or members pinned to literals (K22 and its frontend twin J7, [No change-detector tests](#no-change-detector-tests)), and the frontend shapes in `test/flake_pattern_js_detectors.py`. In a file
+ceilings, crew-log removals outside `eager.paused()`, Event waits a test parks on a thread-pool executor, direct writes of asyncio Tasks or TimerHandles to a ``kiro_crew`` module attribute from a test function (K16), ``pytest.mark.xfail(strict=False)`` overrides (K18), a non-zero numeric literal used as a duration-named keyword argument or as a ``setattr`` value on a duration-named attribute — the production-deadline-as-test-boundary shape (K19), an `update_metadata` or `update_metadata_if` call in a coroutine's own frame, or a call there to a sync function of the same file that makes one (K20, [Async tests](#async-tests)), a wait on `p.exists` followed in the same function by a read of `p` (K23, [Filesystem tests](#filesystem-tests)), a bare `<obj>.wait(N)` statement with a literal `N` of two seconds or more, whose expiry it ignores, on a receiver that is not a process or a barrier (K24), an assertion that the whole `caplog` capture is empty or holds exactly or at most N records, with nothing narrowing it but a level, or a count of records (inline or through a list bound first) whose filter never reads the logger name (K25, [Leaked async objects](#3-leaked-async-objects)), a shared total pinned exactly in a module that walks the product tree: a count asserted `==` an integer literal of 10 or more in a function that reads the walk, or a count compared `==` / `!=` with a module-level ALL-CAPS constant whose name holds `BASELINE`, `COUNT`, `TOTAL`, `EXPECTED` or `ROWS` (K21, [Merge-safe ratchets and counts](#merge-safe-ratchets-and-counts)), a product registry's size or members pinned to literals (K22 and its frontend twin J7, [No change-detector tests](#no-change-detector-tests)), and the frontend shapes in `test/flake_pattern_js_detectors.py`. In a file
 the pinned semgrep reads no line of, it counts the `time` patches the semgrep rule would
 refuse as well: a file over 1,000,000 bytes, or one holding both a lambda with a bare `*`
 (`lambda a, *, b: ...`) and a parenthesized `with (a as b, ...):`, which semgrep 1.78
@@ -790,6 +793,26 @@ on macOS every binary read as text and four tests in
 locale with a stand-in that fails like the BSD tool, so Linux CI catches the
 missing `LC_ALL=C` too.
 
+### A child `powershell.exe` pays for every module on `PSModulePath`
+
+A `powershell.exe` (5.1) child loads and analyses modules from `PSModulePath`
+before its first cmdlet runs. A Windows CI step runs under `pwsh`, so the child
+inherits PowerShell 7's and the user's module folders. On the CodeBuild Windows
+image from 2026-12-12 that cost about 13 s per call while a bare `'x'` took
+0.2 s, so each `Get-CimInstance` probe in
+`website/electron/test/windows-port-real-junction.test.js` took 11 s and the
+step went from 7 s to 75 s. On a stock EC2 Windows Server 2022 box, narrowing
+`PSModulePath` to `$PSHOME\Modules` made it WORSE (15.6 s: 5.1 then adds
+`Program Files\WindowsPowerShell\Modules`, which holds the AWS modules), so
+setting the variable is not a fix. A short PowerShell script the product runs
+uses no cmdlet: .NET calls and type accelerators such as `[wmisearcher]` load
+no module and took 0.2 s under every module path tried. A correctness test may
+still give the probe a CI-sized budget ([Production deadlines are not test
+boundaries](#production-deadlines-are-not-test-boundaries)), but a raised budget
+is not a fix for a slow call: the step time shows it, and the call is fixed in
+the code. Look for it first when a PowerShell call is fast in a terminal and
+slow on CI.
+
 ### Shell stand-ins that trap a group signal
 
 A shell stand-in that must run a TERM/INT trap when the test signals its
@@ -979,6 +1002,27 @@ Scope the fake to the tests that need it (a class-level autouse fixture), not th
 shared fixture, and keep one test that drops it and proves the "no" branch
 (a `home` case in the same class). A fake in a shared fixture outlives the check it
 was written for, and nothing reports that it now hides a branch.
+
+### A status test pins the cached runtime result it does not test
+
+Some health fields read a cached probe of the host, not the test's own setup.
+`api_memory_embedding_status` reports `server_healthy` False when
+`_load_llama_class()` is None, and that result is an `lru_cache` shared by every
+test on the same xdist worker. A test that asserts `server_healthy is True` for
+some other reason (a custom model's stamp healed, a download finished) must pin
+the probe it does not test:
+`monkeypatch.setattr(handlers, "_load_llama_class", lambda: object)` on the
+`kiro_crew.dashboard.handlers.memory` facade, whose mirror reaches
+`memory_embeddings`. `TestEmbeddingStatusRuntimeLoad` in
+`test/test_handlers_memory_coverage_embeddings.py` drives the real cases.
+
+MEASURED: `test_missing_or_stale_stamp_heals_without_operator_action` did not
+pin it. On macOS shard 2 it failed `assert False is True` at
+`healed["server_healthy"]` on four unrelated pull requests in three days (Dec
+9 to 13, 2026), while `setup_step` read `done`. A rerun of the same SHA passed:
+which test runs first on a worker changes from run to run, so the cached
+runtime result did too. Main pushes skip the macOS backend shards, so main
+never showed it.
 
 ### Transport readiness before event assertions
 
@@ -1236,6 +1280,12 @@ over budget.
   a budget grows by rows that carry the change's OWN delta (lines added minus lines
   removed, measured from the diff), never by "the amount over": that is growth minus
   whatever headroom the base had, and two such rows under-count once both merge.
+  Prefer equality on the sum of rows over a ceiling: a ceiling lets a change that
+  shrinks the total leave headroom, and a later change with no row passes on that
+  base and lands over once main catches up. The security line budget hit this on
+  2026-12-11 (a +1 change tested on a base with 3 lines of headroom put `main` one
+  line over for 97 minutes and turned four pull requests red), so its test is now
+  exact both ways and a shrinking change writes a negative row.
 - **Name the residual.** Two changes that add the same number of sites under the
   same key still make the same edit. When that happens in practice, narrow the key
   (file to function).
@@ -1587,7 +1637,7 @@ teardown on an over-budget read at a product site not listed in
 `test/conftest_floor_read_budget.py`, unless its module resets the budget in its own
 fixture.
 
-Eleven members are there for a different reason, a **process-global** that any testpath
+Twelve members are there for a different reason, a **process-global** that any testpath
 can poison for every test after it, which is the same failure shape as host mutation
 one scope down:
 
@@ -1597,6 +1647,27 @@ one scope down:
   refusal on a host whose sandbox works. Warming at setup rather than once per session
   is what makes it order-independent: the six `test_sandbox_*.py` files legitimately
   reset that cache in their own teardown.
+* `pytest_runtest_setup` also lifts a truststore injection, first
+  (`_lift_truststore_injection`). Importing `kiro_crew.cli`, `kiro_crew.__main__` or
+  `kiro_crew.mcp_gateway.gatewayd` runs the TLS prelude, which on macOS calls
+  `truststore.inject_into_ssl()`: `ssl.SSLContext` and urllib3's copy of it name
+  truststore's subclass for the rest of the process. Production runs the prelude at each
+  entry point before it imports anything that binds the class; a worker runs it when
+  collection reaches the first file that imports one of those modules, and a module
+  imported earlier keeps the standard-library class.
+  `botocore.httpsession` binds it at import, so every context it builds afterwards is a
+  standard-library instance whose `options` setter looks `SSLContext` up in `ssl`'s
+  globals, finds truststore's subclass, resolves back to itself and recurses. macOS shard
+  3 collected `test_bedrock_kb_credential_stall.py` (`boto3`, through `bedrock_kb`) before
+  `test_cli_agent_validate.py` (the CLI), and every botocore client
+  `test_decisions_impl_sagemaker.py` built failed with `RecursionError` on both workers;
+  an in-process TLS server fails the other way, because truststore verifies the peer
+  inside `wrap_socket` (#50852). The target is the standard library's class, not what the
+  test inherited, because the injection usually happens during collection, so every test
+  inherits it, and the hook runs before the item's fixtures of every scope. It undoes the
+  injection with truststore's own `extract_from_ssl()` and leaves `_ssl_compat`'s record
+  that it injected, so the prelude does not inject again. A test needs no
+  `extract_from_ssl()` of its own to build a standard-library context.
 * `_no_leaked_telemetry_exporter` fails the test that leaves an OTel exporter thread
   running. See the Rules entry — that thread makes the sandbox probe's fork child
   multithreaded, which the kernel answers with an EINVAL the probe used to cache as
@@ -2488,6 +2559,26 @@ measures, never above.
 
   That mode is off by default because a directory per test is exactly the per-test cost
   the fixture audit below exists to avoid.
+
+  Without that mode, each name carries a creator note from the worker's `tempfile`
+  audit hook (`test/conftest_floor_tmp.py`):
+
+  | Note | Meaning |
+  |---|---|
+  | `made by tempfile during <test>` | that test made it |
+  | `... on thread '<name>' ...` | a thread made it, maybe one an earlier test left running |
+  | `... after <test> finished: a thread or callback it left running` | made between tests |
+  | `... before the first test (collection or a session fixture)` | made before any test |
+  | `..., through another spelling of this base: <path>` | the call reached the base through another path string (a `\\?\` prefix, an 8.3 short name) |
+  | `not made by tempfile in this worker: a child process, or a direct mkdir/open` | no `tempfile` call in the worker made it |
+
+  The last note adds `created <UTC>, while or after <test> ran` (or `before the first
+  test`): the entry's creation time and the test that had started last then. Linux has
+  no creation time, so there it reads `last changed`, which can name a later test. If
+  the creator record filled up, the note says so, because then a worker call may have
+  made the entry. Start the hunt at the named test, not at the one the error is attached
+  to. A child that is killed before its `finally` runs leaves its temp dirs behind, so
+  check whether that test kills a child that makes them.
 
 - **A missing host capability is guarded on the TEST, never deselected on the file.**
   `--deselect` is the wrong tool three ways: it is invisible in the run output, it takes
@@ -4501,6 +4592,21 @@ sets levels without narrowing it, so a log assertion reads the logger under test
 `[r for r in caplog.records if r.name == "kiro_crew.<module>"]`. The flake-pattern
 ratchet counts an assertion that the whole capture is empty, or holds exactly or at
 most N records, with only a level filter (K25).
+
+A COUNT needs the logger name even when the filter reads more than the level. An
+exact count or an upper bound (`len(late) == 1`, `sum(...) <= 2`) is off by one as
+soon as one more matching record arrives, and a level or a message filter lets one
+in: on macOS shard 1 a slow subprocess pool warned during a crew-log test that
+counted every WARNING (`4 != 3`, run 49111893634), and on shard 4 an earlier test's
+stuck capture window logged its late return during the next test, which counted the
+message text only (`2 != 1`, run 49111878590). Filter by `r.name ==
+<module>.logger.name`, and when earlier tests drive the same logger, by the subject's
+own id in the message too (`"window 0x21 returned"`). K25 counts such a count, inline
+or through a list bound to a name first in the same function
+(`warnings = [...]` then `assert len(warnings) == 3`); an emptiness claim
+(`assert not late`, `== 0`) keeps the level-only rule above. K25 holds each file to
+its count at the merge base, so the sites already on main (about 440 when the
+widening landed) block nothing until their file is touched, and a new one is refused.
 
 The other member of this class is a **module-level asyncio primitive** in production
 code — a `Lock`, `Event`, `Future`, or an in-flight `dict` of tasks created at import.

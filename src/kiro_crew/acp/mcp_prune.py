@@ -36,6 +36,7 @@ __all__ = [
     "record_pruned",
     "seed_lag_dropped",
     "spec_dropped_servers",
+    "stub_lost_dropped",
 ]
 
 
@@ -147,6 +148,19 @@ def seed_lag_dropped(servers: list[Any]) -> tuple[PrunedServer, ...]:
         PrunedServer(sanitize_sink_text(e["name"], MCP_REPORT_NAME_CAP), SEED_LAG_REASON)
         for e in servers
         if isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"]
+    )
+
+
+#: Why a pi worker's server is not in its session when the gateway stub its spec entry
+#: was withheld for is missing at this start: the next start looks the stub up again.
+STUB_LOST_REASON = "Kiro Crew had no gateway stub for it at this start (start a new session)"
+
+
+def stub_lost_dropped(names: Any) -> tuple[PrunedServer, ...]:
+    """Each of *names*, servers whose reserved gateway stub this start lacks, as pruned."""
+    return tuple(
+        PrunedServer(sanitize_sink_text(name, MCP_REPORT_NAME_CAP), STUB_LOST_REASON)
+        for name in sorted(names)
     )
 
 

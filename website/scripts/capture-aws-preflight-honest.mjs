@@ -276,7 +276,7 @@ for (const theme of ['dark', 'light']) {
   if (!/the strict check \(KIROCREW_PROVIDER_BIN_STRICT\) is on, and it accepts only a file and folders that only root can change, at a path with no symbolic links/.test(alertText)) {
     fail(`${theme}: the alert must say the strict policy refused it: ${JSON.stringify(alertText)}`)
   }
-  if (!/Install it where only root can change the file and its folders, at a path with no symbolic links, then re-check\./.test(text)) {
+  if (!/A program in \/usr\/local\/bin is used only if its path there goes through no symbolic link, and only root can change it and every folder above it\. An administrator has to set that up; then re-check\./.test(text)) {
     fail(`${theme}: the strict refusal needs its own next step`)
   }
   if (/Fix the file’s ownership or permissions/.test(text)) fail(`${theme}: the ownership step cannot clear a strict refusal`)

@@ -573,9 +573,12 @@ async def on_app_enable(
         # contention spin does time.sleep) to a worker thread. Awaiting it here
         # never parks the gateway loop, and timer arming is owned by CronService
         # (no caller-side re-arm needed).
-        registered = await register_app_crons_with_service(app_name, cron_service)
+        refused: list[str] = []
+        registered = await register_app_crons_with_service(app_name, cron_service, refused)
         if registered:
             result["crons_registered"] = registered
+        if refused:
+            result["crons_refused"] = refused
         sel().log_api_access(
             caller="gateway",
             operation="app_crons_register",

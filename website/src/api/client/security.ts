@@ -7,6 +7,40 @@
 
 import type { ClientTransport } from './transport'
 
+/** One soft-confirm row as returned by GET /api/security/soft-confirm: a cloud
+ *  CLI command that cannot be undone. `enabled` = it still asks before it runs. */
+export interface SoftConfirmRow {
+  id: string
+  cli: string
+  /** The program and service words, for example `aws s3`. */
+  command: string
+  /** The command paths after the service that cannot be undone. */
+  verbs: string[]
+  why: string
+  source: string
+  enabled: boolean
+}
+
+/** How far a narrower Always allow reaches: `exact` = this command as run,
+ *  `root` = the program, service and verb with any arguments. */
+export type SoftConfirmAllowScope = 'exact' | 'root'
+
+/** One narrower allow the owner made. `words` are the parser's; `label` is how it reads. */
+export interface SoftConfirmAllow {
+  scope: SoftConfirmAllowScope
+  rule: string
+  words: string[]
+  label: string
+}
+
+export interface SoftConfirmData {
+  rows: SoftConfirmRow[]
+  /** Settings' Turn all off is in force: every row is off unless turned back on one by one. */
+  all_off: boolean
+  /** The narrower allows the owner made from a card; absent reads as none. */
+  allows?: SoftConfirmAllow[]
+}
+
 /** A built-in denied-command rule as returned by GET /api/security/denied-commands. */
 export interface DeniedCommandRule {
   id: string
@@ -16,13 +50,16 @@ export interface DeniedCommandRule {
   enabled: boolean
   pinned: boolean
   /** Why the rule is locked (forced-on, non-toggleable): 'floor' = enforced by
-   *  an always-on floor built into Kiro Crew; 'policy' = governance-pinned;
-   *  null/absent = freely toggleable. Additive — `pinned` keeps its
-   *  governance-only meaning. */
-  lock_reason?: 'floor' | 'policy' | null
+   *  an always-on floor built into Kiro Crew; 'policy' = pinned for every
+   *  session by governance; 'profile' = pinned only by a governance profile, so
+   *  enforced only for sessions bound to it: `enabled` is the owner's own
+   *  choice, an off rule can be turned on, and an on one cannot be turned off;
+   *  null/absent = freely toggleable. Additive — `pinned` is true for any
+   *  governance pin, ceiling or profile. */
+  lock_reason?: 'floor' | 'policy' | 'profile' | null
   /** Where the rule came from: 'builtin' = shipped in Kiro Crew's catalog;
    *  'edition' = contributed by a composed edition through the `denied_rules`
-   *  seam. Edition rules are default-on and freely toggleable (never locked),
+   *  seam. Edition rules ship off like built-in ones and are freely toggleable (never locked),
    *  and are grouped by their own `category`, so the panel needs no special
    *  case. Optional so an older gateway's response still type-checks. */
   source?: 'builtin' | 'edition'
@@ -562,6 +599,19 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
     // Denied commands (Settings → Security). Every endpoint returns the full
     // refreshed snapshot so callers can seed their query cache from the response.
     deniedCommands: () => get('/api/security/denied-commands').then(j) as Promise<DeniedCommandsData>,
+    // Soft confirm (Settings → Security): irreversible cloud commands that ask once.
+    softConfirm: () => get('/api/security/soft-confirm').then(j) as Promise<SoftConfirmData>,
+    setSoftConfirmRow: (id: string, enabled: boolean) =>
+      patch('/api/security/soft-confirm/' + encodeURIComponent(id), { enabled }).then(j) as Promise<SoftConfirmData>,
+    /** Turn all on (`true`) or Turn all off (`false`) in one write. */
+    setSoftConfirmAll: (enabled: boolean) =>
+      patch('/api/security/soft-confirm-all', { enabled }).then(j) as Promise<SoftConfirmData>,
+    /** Always allow this exact command or this root command. The server parses
+     *  `command` itself; the stored words are never the caller's. */
+    addSoftConfirmAllow: (add: { scope: SoftConfirmAllowScope; rule: string; command: string }) =>
+      patch('/api/security/soft-confirm-allows', { add }).then(j) as Promise<SoftConfirmData>,
+    removeSoftConfirmAllow: (remove: { scope: SoftConfirmAllowScope; rule: string; words: string[] }) =>
+      patch('/api/security/soft-confirm-allows', { remove }).then(j) as Promise<SoftConfirmData>,
     toggleBuiltinDeniedCommand: (id: string, enabled: boolean) =>
       patch('/api/security/denied-commands/builtins/' + encodeURIComponent(id), { enabled }).then(j) as Promise<DeniedCommandsData>,
     setDeniedCommandsDisableAll: (value: boolean) =>

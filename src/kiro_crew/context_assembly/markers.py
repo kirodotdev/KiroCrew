@@ -326,6 +326,13 @@ _MEMBER_MARKER_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"\[\s*PERMANENT\s*RULES\s*\]", re.IGNORECASE),
     re.compile(r"\[\s*CURRENT\s*ASSIGNMENT\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*CURRENT\s*ASSIGNMENT\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*GOALS\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*GOALS\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*SOUL\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*SOUL\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*\]", re.IGNORECASE),
+    re.compile(r"\[\s*CREW\s*MEMBER\s*OPERATING\s*MODE\s*[-]{1,2}", re.IGNORECASE),
+    re.compile(r"\[\s*YOUR\s*CREW\s*LOG\b", re.IGNORECASE),
 )
 
 

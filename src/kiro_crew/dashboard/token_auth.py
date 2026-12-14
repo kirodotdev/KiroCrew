@@ -1060,7 +1060,7 @@ def token_auth_middleware(
 
         # Bypass app token exchange (App Kit §5.1) — app authenticates
         # via X-App-Secret header, not a token cookie.
-        if re.match(r"^/api/apps/[a-z0-9][a-z0-9_-]*/token$", path) and request.method == "POST":
+        if re.fullmatch(r"/api/apps/[a-z0-9][a-z0-9_-]*/token", path) and request.method == "POST":
             return await handler(request)  # type: ignore[operator]
 
         # Bypass /api/auth/refresh — the handler authenticates via the
@@ -1787,6 +1787,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _sign,
         _signed_app_claim,
         _token_pin_key,
+        app_token_mintable,
         bind_token_ip,
         check_token_ip,
         extract_claims_from_token,

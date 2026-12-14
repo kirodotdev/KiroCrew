@@ -879,6 +879,84 @@ def test_a_stop_never_cancels_a_successor_started_during_its_cooperative_stop(mo
     assert _run(_go()) == (True, False, False)
 
 
+def _hold_steer(slot: _Slot, steer_id: str, *, delivered: bool = False) -> Any:
+    """Hold a peer steer on *slot* for its next tool call, as ``deferred_steer.hold`` does."""
+    from kiro_crew.dashboard.deferred_steer import DeferredSteer
+
+    async def _never(*_args, **_kwargs):
+        raise AssertionError("a discarded held steer must not be tried or queued")
+
+    held = DeferredSteer(
+        steer_id=steer_id,
+        sender="peer-1",
+        created_ts=0.0,
+        attempt=_never,
+        to_queue=_never,
+        origin_meta={"sender": "peer-1"},
+        text=f"steer {steer_id}",
+    )
+    if not hasattr(slot, "_deferred_steers"):
+        slot._deferred_steers = []
+        slot._deferred_steer_delivered = {}
+        slot._deferred_steer_injected = {}
+        slot._deferred_steer_receipts = {}
+    slot._deferred_steers.append(held)
+    if delivered:
+        slot._deferred_steer_delivered[steer_id] = held.text
+    return held
+
+
+def _recording_discard_notices(monkeypatch) -> list[dict[str, Any]]:
+    notices: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.session_control_parts.delivery_containment."
+        "notify_send_origin_discarded",
+        lambda state, **kwargs: notices.append(kwargs) or True,
+    )
+    return notices
+
+
+@pytest.mark.parametrize("how", ["stop_turn", "archive"])
+def test_a_stop_or_archive_discards_held_steers_and_tells_their_senders(monkeypatch, how):
+    """The turn's hand-off would queue a held steer and start a successor on it."""
+    from kiro_crew.dashboard.session_control_parts.delivery_containment import (
+        SEND_DISCARD_HARD_STOP,
+        SEND_DISCARD_HARD_STOP_STEER,
+    )
+
+    monkeypatch.setattr(
+        "kiro_crew.session_lifecycle.compaction_in_flight", lambda sessions, key: False
+    )
+    closes = _recording_close(monkeypatch)
+    notices = _recording_discard_notices(monkeypatch)
+    slot = _Slot()
+    _hold_steer(slot, "s1")
+    _hold_steer(slot, "s2", delivered=True)
+    state = _State(slot)
+
+    async def _go():
+        slot.task = asyncio.create_task(asyncio.Event().wait())
+        return await getattr(_sdk(), how)(state, slot)
+
+    assert _run(_go()) is True
+    assert slot._deferred_steers == [] and slot._deferred_steer_delivered == {}
+    assert [(n["text"], n["cause"], n["entry_meta"]) for n in notices] == [
+        ("steer s1", SEND_DISCARD_HARD_STOP, {"sender": "peer-1"}),
+        ("steer s2", SEND_DISCARD_HARD_STOP_STEER, {"sender": "peer-1"}),
+    ]
+    assert all(n["target_slot"] is slot for n in notices)
+    assert len(closes) == (1 if how == "archive" else 0)
+
+
+def test_discard_queued_drops_held_steers_without_a_state_to_notify(monkeypatch):
+    """Called with no dashboard state at hand, it still drops them; no notice is owed a None."""
+    notices = _recording_discard_notices(monkeypatch)
+    slot = _Slot()
+    _hold_steer(slot, "s1")
+    _sdk().discard_queued(slot)
+    assert slot._deferred_steers == [] and notices == []
+
+
 def test_stop_turn_on_an_idle_slot_does_nothing():
     slot = _Slot()
     slot._queue.append("kept")
