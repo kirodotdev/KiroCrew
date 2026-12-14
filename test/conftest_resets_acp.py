@@ -18,6 +18,8 @@ _NATIVE_PROJECTION = "kiro_crew.acp.skill_projection_parts.native_projection"
 _ALIAS_RECLAIM = "kiro_crew.acp.skill_projection_parts.alias_reclaim"
 #: The name of the threads a projection end prunes on.
 _PRUNE_THREAD = "kirocrew-skill-view-prune"
+#: The name of the threads that release an Antigravity CLI profile lock.
+_AGY_UNLOCK_THREAD = "agy-profile-unlock"
 
 
 @per_test_guard
@@ -40,6 +42,40 @@ def _reset_mcp_reinject_load_timed_out():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _release_agy_profile_locks_a_test_left():
+    """No Antigravity CLI profile lock outlives the test that took it.
+
+    A teardown that left part of the CLI's tree alive keeps its descriptor in
+    ``antigravity_cli._RETAINED_PROFILE_LOCKS``, and a release runs on an
+    ``agy-profile-unlock`` thread. Both are drained, so the next test starts with no
+    lock held and a Windows ``tmp_path`` cleanup never meets an open lock file.
+    """
+
+    def drain():
+        stuck = []
+        for thread in threading.enumerate():
+            if thread.name == _AGY_UNLOCK_THREAD:
+                thread.join(10)
+                if thread.is_alive():
+                    stuck.append(thread)
+        module = sys.modules.get("kiro_crew.acp.harness.antigravity_cli")
+        retained = getattr(module, "_RETAINED_PROFILE_LOCKS", None)
+        if retained:
+            with module._RETAINED_PROFILE_LOCKS_GUARD:
+                held = list(retained)
+                retained.clear()
+            for fd, _survivors in held:
+                module._unlock_and_close(fd)
+        assert not stuck, f"an agy profile-lock release did not finish: {stuck}"
+
+    drain()
+    try:
+        yield
+    finally:
+        drain()
 
 
 @per_test_guard

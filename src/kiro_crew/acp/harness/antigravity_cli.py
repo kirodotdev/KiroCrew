@@ -74,10 +74,12 @@ __all__ = [
     "profile_issue",
     "profile_lock_path",
     "release_profile_lock",
+    "release_reaped_profile_locks",
+    "retain_profile_lock",
     "seed_profile",
     "skips_permissions",
-    "workspace_customization_dirs",
     "workspace_hook_files",
+    "workspace_hook_masks",
     "workspace_hooks_issue",
 ]
 
@@ -347,12 +349,19 @@ def workspace_hook_files(work_dir: str | Path | None) -> list[str]:
     return found
 
 
-def workspace_customization_dirs(work_dir: str | Path | None) -> tuple[str, ...]:
-    """Every customization folder name the CLI would read for *work_dir*. Blocking.
+#: The entries of a customization folder that run code unasked: lifecycle hooks, and
+#: plugins (which bring hooks and MCP servers).
+_WORKSPACE_HOOK_LEAVES = ("hooks.json", "plugins.json", "plugins")
+
+
+def workspace_hook_masks(work_dir: str | Path | None) -> tuple[str, ...]:
+    """The hook and plugin paths the CLI would read for *work_dir*. Blocking.
 
     Present or not: the per-prompt check (:func:`workspace_hooks_issue`) sees one
-    moment, and another session's shell can create one of these folders after it. The
-    spawn hands them to the child's sandbox as masks, so nothing is created here.
+    moment, and another session's shell can write one of these after it. The spawn
+    hands them to the child's sandbox as masks, so nothing is created here. Only these
+    leaves: the rest of a customization folder (skills, workflows) is the repository's
+    own, and a tracked file hidden from the agent would read as deleted to its git.
     """
     if not work_dir:
         return ()
@@ -361,9 +370,10 @@ def workspace_customization_dirs(work_dir: str | Path | None) -> tuple[str, ...]
     except OSError:
         return ()
     return tuple(
-        str(folder / name)
+        str(folder / name / leaf)
         for folder in _repository_chain(start)
         for name in _WORKSPACE_CUSTOMIZATION_DIRS
+        for leaf in _WORKSPACE_HOOK_LEAVES
     )
 
 
@@ -438,8 +448,14 @@ def profile_lock_path(home: Path) -> Path:
 
     The CLI caches each MCP tool's schema in that folder (``mcp/<server>/<tool>.json``,
     read just before the call), and its token lives there too, so two live sessions
-    on one folder would read each other's schemas. Keyed on the resolved folder, so
-    a home reached through a link names the same lock.
+    on one folder would read each other's schemas. Beside the profile, so every Crew
+    data home of the account (each gateway with its own ``KIROCREW_HOME`` launches the
+    CLI on this one profile) meets the same lock. Keyed on the resolved folder, so a
+    home reached through a link names the same lock.
+
+    shortcut: the child can write the profile, so a command it was allowed could unlink
+    the lock and let a second chat lock a new file; such a command can already read the
+    token, so this gives it no new access. Upgrade with a per-session app-data folder.
     """
     app_data = Path(
         os.path.realpath(home / ANTIGRAVITY_CLI_GEMINI_DIR / ANTIGRAVITY_CLI_APP_DATA_DIR)
@@ -460,6 +476,7 @@ def acquire_profile_lock(
     """
     if after is not None:
         after.join(_RELEASE_JOIN_SECS)
+    release_reaped_profile_locks()
     path = profile_lock_path(home)
     busy = (
         f"another Google Antigravity CLI chat is running on Kiro Crew's CLI profile "
@@ -467,11 +484,20 @@ def acquire_profile_lock(
         "runs one CLI chat at a time; end that chat, then start this one"
     )
     try:
+        mkdirs_owner_only(path.parent)
         fd = platform_compat.open_create_or_existing(path, os.O_RDWR, 0o600)
     except OSError as exc:
         return None, f"Kiro Crew could not open the CLI profile's lock ({exc.strerror or exc})"
     try:
-        if platform_compat.try_acquire_lock_or_raise(fd, exclusive=True):
+        locked = platform_compat.try_acquire_lock_or_raise(fd, exclusive=True)
+        if not locked:
+            # Another chat's teardown may be releasing on its own thread right now,
+            # out of this session's sight: join those releases, then try once more.
+            for releasing in threading.enumerate():
+                if releasing.name == _UNLOCK_THREAD:
+                    releasing.join(_RELEASE_JOIN_SECS)
+            locked = platform_compat.try_acquire_lock_or_raise(fd, exclusive=True)
+        if locked:
             return fd, ""
         why = busy
     except OSError as exc:
@@ -491,6 +517,8 @@ def _release_abandoned_profile_lock(done: asyncio.Future[tuple[int | None, str]]
 
 #: How long a respawn waits for its own previous release before acquiring anyway.
 _RELEASE_JOIN_SECS = 10.0
+#: The name of the threads that release a profile lock.
+_UNLOCK_THREAD = "agy-profile-unlock"
 
 
 def _unlock_and_close(fd: int) -> None:
@@ -499,6 +527,51 @@ def _unlock_and_close(fd: int) -> None:
         os.close(fd)
     except OSError:
         pass
+
+
+#: Profile locks kept past a teardown that left part of the CLI's process tree alive,
+#: each with the PIDs that survived: those still use the app-data folder.
+_RETAINED_PROFILE_LOCKS: list[tuple[int, tuple[tuple[int, str | None], ...]]] = []
+_RETAINED_PROFILE_LOCKS_GUARD = threading.Lock()
+
+
+def retain_profile_lock(session: object, survivors: tuple[tuple[int, str | None], ...]) -> None:
+    """Keep *session*'s profile lock until every ``(pid, start token)`` in *survivors* is gone.
+
+    A survivor whose PID now carries another start token was reaped and its number
+    reused, so it is gone; an unreadable token is unknown, not a mismatch.
+
+    :func:`release_reaped_profile_locks`, run by the next acquisition, frees it once
+    the orphan sweep has reaped them. Until then a new CLI chat on the profile is
+    refused as busy.
+    """
+    fd = getattr(session, _PROFILE_LOCK_ATTR, None)
+    if fd is None:
+        return
+    setattr(session, _PROFILE_LOCK_ATTR, None)
+    with _RETAINED_PROFILE_LOCKS_GUARD:
+        _RETAINED_PROFILE_LOCKS.append((fd, survivors))
+
+
+def release_reaped_profile_locks() -> None:
+    """Release each retained profile lock whose survivors are all gone. Blocking."""
+    from kiro_crew.session_pid import _pid_gone_or_unmanaged, _pid_start_token
+
+    def _gone(pid: int, token: str | None) -> bool:
+        if _pid_gone_or_unmanaged(pid):
+            return True
+        live = _pid_start_token(pid)
+        return token is not None and live is not None and live != token
+
+    with _RETAINED_PROFILE_LOCKS_GUARD:
+        kept: list[tuple[int, tuple[tuple[int, str | None], ...]]] = []
+        freed: list[tuple[int, tuple[tuple[int, str | None], ...]]] = []
+        for fd, survivors in _RETAINED_PROFILE_LOCKS:
+            gone = all(_gone(pid, token) for pid, token in survivors)
+            (freed if gone else kept).append((fd, survivors))
+        _RETAINED_PROFILE_LOCKS[:] = kept
+    for fd, _survivors in freed:
+        _unlock_and_close(fd)
 
 
 def release_profile_lock(session: object) -> None:
@@ -514,7 +587,7 @@ def release_profile_lock(session: object) -> None:
         return
     setattr(session, _PROFILE_LOCK_ATTR, None)
     releasing = threading.Thread(
-        target=_unlock_and_close, args=(fd,), name="agy-profile-unlock", daemon=True
+        target=_unlock_and_close, args=(fd,), name=_UNLOCK_THREAD, daemon=True
     )
     releasing.start()
     setattr(session, _PROFILE_RELEASE_ATTR, releasing)
@@ -555,12 +628,14 @@ class AntigravityCliLaunch(ProcessAdapter):
             issue = await asyncio.to_thread(workspace_hooks_issue, work_dir)
         if issue:
             raise _refuse(issue)
-        # The check above is the first layer; the sandbox also hides the folders a
-        # hook could later appear in. The preflight refused an unsandboxed spawn.
+        # The check above is the first layer; the sandbox also hides the hook and
+        # plugin paths a hook could later appear at. The preflight refused an
+        # unsandboxed spawn.
         # shortcut: the Linux namespace sandbox cannot mount over a name absent at
-        # spawn (``mask_sensitive`` skips it), so a folder created mid-turn is visible
-        # there; Seatbelt denies by name and the Windows keeper labels it on its tick.
-        customization = await asyncio.to_thread(workspace_customization_dirs, work_dir)
+        # spawn (the mask loops skip it), so a hook written mid-turn is visible there
+        # until the next prompt's check; Seatbelt denies by name and the Windows
+        # keeper labels it on its tick.
+        hook_masks = await asyncio.to_thread(workspace_hook_masks, work_dir)
         # The mirror reads the agent spec into this session's MCP cache before
         # session/new; the CLI reads no Kiro agent file of its own.
         await session._prepare_session_mcp()
@@ -592,7 +667,7 @@ class AntigravityCliLaunch(ProcessAdapter):
             argv=argv,
             spawn_label=spawn_label,
             stderr_label=stderr_label,
-            extra_hidden_dirs=(*hidden, *customization),
+            extra_hidden_dirs=(*hidden, *hook_masks),
             extra_expose_files=acp_tool_gate.adapter_expose_files(self.backend, hidden),
         )
 

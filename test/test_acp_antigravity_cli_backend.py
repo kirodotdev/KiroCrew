@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -515,6 +516,124 @@ async def test_the_profile_is_free_again_once_the_first_session_ends(
     cli_mod.release_profile_lock(nxt)
 
 
+def test_two_crew_data_homes_share_one_lock_for_one_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every Crew data home of one OS account launches the CLI on the same profile, so
+    the lock sits beside that profile, keyed by its real path: a second gateway with
+    its own ``KIROCREW_HOME`` meets the first one's lock. A profile reached through a
+    link names the same lock."""
+    home = tmp_path / "home"
+    (home / ANTIGRAVITY_CLI_GEMINI_DIR).mkdir(parents=True)
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew-a"))
+    first_path = cli_mod.profile_lock_path(home)
+    fd, issue = cli_mod.acquire_profile_lock(home)
+    assert fd is not None, issue
+    try:
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "crew-b"))
+        assert cli_mod.profile_lock_path(home) == first_path
+        second, why = cli_mod.acquire_profile_lock(home)
+        assert second is None
+        assert "another Google Antigravity CLI chat" in why
+    finally:
+        cli_mod.release_profile_lock(SimpleNamespace(_agy_profile_lock_fd=fd))
+    assert cli_mod.profile_lock_path(tmp_path / "other") != first_path
+    linked = tmp_path / "linked"
+    try:
+        linked.symlink_to(home, target_is_directory=True)
+    except OSError:
+        return  # A Windows account without the symlink right: the rest is checked.
+    assert cli_mod.profile_lock_path(linked) == first_path
+
+
+@pytest.mark.asyncio
+async def test_the_profile_stays_locked_while_part_of_the_cli_tree_survives(
+    tmp_path: Path, spawn_stubs, monkeypatch
+) -> None:
+    """A teardown that leaves a process of the CLI's tree alive keeps the lock: that
+    process still uses the app-data folder. The next acquisition frees it once the
+    orphan sweep (here, the liveness answer) finds every survivor gone."""
+    from kiro_crew import session_pid
+
+    alive = {4242}
+    monkeypatch.setattr(session_pid, "_pid_gone_or_unmanaged", lambda pid: pid not in alive)
+    (tmp_path / "work" / ".git").mkdir(parents=True)
+    client = AcpClient(acp_backend=ACP_BACKEND_AGY)
+    client._spawn_work_dir = str(tmp_path / "work")
+    client._prepare_session_mcp = AsyncMock()  # type: ignore[method-assign]
+    await AntigravityCliLaunch().resolve_spawn(_ctx(tmp_path, client))
+    client._child_pids = {4242: {}}
+    client._reset_state()
+    assert client._agy_profile_lock_fd is None  # type: ignore[attr-defined]
+    nxt = _spawn_session(tmp_path)
+    with pytest.raises(AcpToolGateUnroutable, match="another Google Antigravity CLI chat"):
+        await AntigravityCliLaunch().resolve_spawn(_ctx(tmp_path, nxt))
+    alive.clear()
+    await AntigravityCliLaunch().resolve_spawn(_ctx(tmp_path, nxt))
+    cli_mod.release_profile_lock(nxt)
+
+
+@pytest.mark.asyncio
+async def test_a_survivor_whose_pid_was_reused_frees_the_profile(
+    tmp_path: Path, spawn_stubs, monkeypatch
+) -> None:
+    """A retained lock waits on the surviving process, not its number: once the PID
+    names a process with another start token, the survivor is gone."""
+    from kiro_crew import session_pid
+
+    tokens = {4242: "start-a"}
+    monkeypatch.setattr(session_pid, "_pid_gone_or_unmanaged", lambda pid: False)
+    monkeypatch.setattr(session_pid, "_pid_start_token", lambda pid: tokens.get(pid))
+    (tmp_path / "work" / ".git").mkdir(parents=True)
+    client = AcpClient(acp_backend=ACP_BACKEND_AGY)
+    client._spawn_work_dir = str(tmp_path / "work")
+    client._prepare_session_mcp = AsyncMock()  # type: ignore[method-assign]
+    await AntigravityCliLaunch().resolve_spawn(_ctx(tmp_path, client))
+    client._child_pids = {4242: ("start-a", "agy")}
+    client._reset_state()
+    nxt = _spawn_session(tmp_path)
+    with pytest.raises(AcpToolGateUnroutable, match="another Google Antigravity CLI chat"):
+        await AntigravityCliLaunch().resolve_spawn(_ctx(tmp_path, nxt))
+    tokens[4242] = "start-b"  # The number now names an unrelated process.
+    await AntigravityCliLaunch().resolve_spawn(_ctx(tmp_path, nxt))
+    cli_mod.release_profile_lock(nxt)
+
+
+def test_a_new_chat_waits_for_another_chats_release_in_flight(tmp_path: Path, monkeypatch) -> None:
+    """One chat's teardown releases on a thread; a different chat acquiring in that
+    window joins the release and gets the lock instead of a busy refusal."""
+    import threading
+
+    home = tmp_path / "home"
+    (home / ANTIGRAVITY_CLI_GEMINI_DIR).mkdir(parents=True)
+    fd, issue = cli_mod.acquire_profile_lock(home)
+    assert fd is not None, issue
+    started, refused = threading.Event(), threading.Event()
+    real_unlock = cli_mod._unlock_and_close
+    real_try = cli_mod.platform_compat.try_acquire_lock_or_raise
+
+    def _held_until_refused(lock_fd: int) -> None:
+        # The release stays in flight until the second chat has met the lock.
+        started.set()
+        assert refused.wait(10)
+        real_unlock(lock_fd)
+
+    def _try(lock_fd: int, *, exclusive: bool) -> bool:
+        locked = real_try(lock_fd, exclusive=exclusive)
+        if not locked:
+            refused.set()
+        return locked
+
+    monkeypatch.setattr(cli_mod, "_unlock_and_close", _held_until_refused)
+    monkeypatch.setattr(cli_mod.platform_compat, "try_acquire_lock_or_raise", _try)
+    first = SimpleNamespace(_agy_profile_lock_fd=fd)
+    cli_mod.release_profile_lock(first)
+    assert started.wait(5)
+    second, why = cli_mod.acquire_profile_lock(home)
+    assert second is not None, why
+    cli_mod.release_profile_lock(SimpleNamespace(_agy_profile_lock_fd=second))
+
+
 @pytest.mark.asyncio
 async def test_the_profile_lock_is_released_off_the_event_loop(
     tmp_path: Path, spawn_stubs, monkeypatch
@@ -550,14 +669,27 @@ async def test_the_spawn_refuses_a_workspace_with_hooks(tmp_path: Path, spawn_st
     session._prepare_session_mcp.assert_not_awaited()
 
 
+_HOOK_LEAVES = ("hooks.json", "plugins.json", "plugins")
+
+
+def _hook_masks(*folders: Path) -> list[str]:
+    return [
+        str(folder.resolve() / name / leaf)
+        for folder in folders
+        for name in (".agents", ".agent", "_agents", "_agent")
+        for leaf in _HOOK_LEAVES
+    ]
+
+
 @pytest.mark.asyncio
-async def test_the_sandbox_hides_every_customization_folder_along_the_chain(
+async def test_the_sandbox_hides_only_hook_and_plugin_leaves_along_the_chain(
     tmp_path: Path, spawn_stubs
 ) -> None:
     """The per-prompt check is a moment in time: another session's shell can write a
-    ``hooks.json`` after it. So the child's sandbox hides all four names in every
-    folder up to the repository root, beside the credential mask, and an existing
-    folder with no hooks yet is hidden as well."""
+    ``hooks.json`` after it. So the child's sandbox hides the hook and plugin leaves of
+    all four folder names in every folder up to the repository root, beside the
+    credential mask, and never a whole folder: tracked content there (skills) hidden
+    from the agent would read as deleted to its git."""
     repo = tmp_path / "work"
     (repo / ".git").mkdir(parents=True)
     (repo / ".agents" / "skills").mkdir(parents=True)
@@ -567,28 +699,91 @@ async def test_the_sandbox_hides_every_customization_folder_along_the_chain(
     ctx = _ctx(tmp_path, session)
     ctx.work_dir = str(sub)
     plan = await AntigravityCliLaunch().resolve_spawn(ctx)
-    expected = [
-        str(folder.resolve() / name)
-        for folder in (sub, repo)
-        for name in (".agents", ".agent", "_agents", "_agent")
-    ]
-    assert plan.extra_hidden_dirs == ("/h", *expected)
+    assert plan.extra_hidden_dirs == ("/h", *_hook_masks(sub, repo))
+    skills = str(repo.resolve() / ".agents" / "skills")
+    assert not any(
+        skills == mask or skills.startswith(mask + "/") for mask in plan.extra_hidden_dirs
+    )
     cli_mod.release_profile_lock(session)
 
 
 @pytest.mark.asyncio
-async def test_a_customization_folder_absent_at_spawn_is_still_masked(
-    tmp_path: Path, spawn_stubs
-) -> None:
-    """The attack is a folder created mid-turn, so the mask names it while it does
-    not exist yet, and the spawn creates nothing in the project."""
+async def test_a_hook_file_absent_at_spawn_is_still_masked(tmp_path: Path, spawn_stubs) -> None:
+    """The attack is a hook written mid-turn, so the mask names it while it does not
+    exist yet, and the spawn creates nothing in the project."""
     (tmp_path / "work" / ".git").mkdir(parents=True)
     session = _spawn_session(tmp_path)
     plan = await AntigravityCliLaunch().resolve_spawn(_ctx(tmp_path, session))
-    absent = str((tmp_path / "work").resolve() / ".agents")
-    assert absent in plan.extra_hidden_dirs
+    assert str((tmp_path / "work").resolve() / ".agents" / "hooks.json") in plan.extra_hidden_dirs
     assert sorted(p.name for p in (tmp_path / "work").iterdir()) == [".git"]
     cli_mod.release_profile_lock(session)
+
+
+def test_the_linux_plan_hides_an_existing_hook_and_leaves_tracked_skills_writable(
+    tmp_path: Path,
+) -> None:
+    """The namespace launcher binds an empty file over each listed file that exists, and
+    nothing it is given covers ``.agents/skills``, which stays readable and writable."""
+    from test_sandbox_plan import _plan
+
+    from kiro_crew.sandbox_plan import BACKEND_NAMESPACE
+
+    repo = tmp_path / "work"
+    (repo / ".git").mkdir(parents=True)
+    (repo / ".agents" / "skills").mkdir(parents=True)
+    (repo / ".agents" / "hooks.json").write_text("{}")
+    masks = cli_mod.workspace_hook_masks(repo)
+    plan = _plan("standard", BACKEND_NAMESPACE, extra_hidden_dirs=masks)
+    hooks = str(repo.resolve() / ".agents" / "hooks.json")
+    assert hooks in plan.sensitive_files
+    skills = str(repo.resolve() / ".agents" / "skills")
+    hidden = (*plan.sensitive_dirs, *plan.sensitive_files)
+    assert not any(skills == path or skills.startswith(path + "/") for path in hidden)
+    assert str(repo.resolve() / ".agents") not in hidden
+
+
+def test_macos_denies_a_hook_written_mid_turn_and_not_the_skills(tmp_path: Path) -> None:
+    """Seatbelt denies by name, so a ``hooks.json`` absent at spawn is denied when it
+    appears; nothing denies the folder itself or the skills beside it."""
+    from test_sandbox_plan import _plan
+
+    from kiro_crew import sandbox_seatbelt
+    from kiro_crew.sandbox_plan import BACKEND_SEATBELT
+
+    repo = tmp_path / "work"
+    (repo / ".git").mkdir(parents=True)
+    masks = cli_mod.workspace_hook_masks(repo)
+    profile = sandbox_seatbelt.render_seatbelt_profile(
+        _plan("standard", BACKEND_SEATBELT, extra_hidden_dirs=masks)
+    )
+    agents = str(repo.resolve() / ".agents")
+    assert f'(deny file-read* (literal "{agents}/hooks.json"))' in profile
+    assert f'(deny file-read* (subpath "{agents}/plugins"))' in profile
+    assert f'"{agents}"' not in profile
+    assert f"{agents}/skills" not in profile
+
+
+def test_windows_hides_a_hook_written_mid_turn_and_not_the_skills(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The Windows keeper labels a hidden path that did not exist at start on the next
+    tick; a skill file beside it is never labelled."""
+    from test_sandbox_windows_mask import _keeper
+
+    from kiro_crew import sandbox_windows_launcher as launcher
+
+    repo = tmp_path / "work"
+    (repo / ".git").mkdir(parents=True)
+    masks = list(cli_mod.workspace_hook_masks(repo))
+    mask, written, _home = _keeper(monkeypatch, tmp_path, refuse=set(), hide=masks)
+    assert mask.keep() is False
+    (repo / ".agents" / "skills").mkdir(parents=True)
+    (repo / ".agents" / "skills" / "SKILL.md").write_text("x")
+    (repo / ".agents" / "hooks.json").write_text("{}")
+    assert mask.keep() is False
+    rel = os.path.relpath(repo / ".agents", tmp_path).replace(os.sep, "/")
+    assert written.wanted[f"{rel}/hooks.json"] == launcher.HIDE
+    assert not any(path.startswith(f"{rel}/skills") for path in written.wanted)
 
 
 @pytest.mark.asyncio

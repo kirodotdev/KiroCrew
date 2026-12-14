@@ -548,7 +548,7 @@ def test_every_enforced_harness_reaches_the_spawn_preflight(tmp_path: pathlib.Pa
     from kiro_crew.acp import launch as launch_mod
     from kiro_crew.acp import runtime as runtime_mod
     from kiro_crew.acp.harness import codex as codex_mod
-    from kiro_crew.acp.harness.antigravity_cli import workspace_customization_dirs
+    from kiro_crew.acp.harness.antigravity_cli import workspace_hook_masks
     from kiro_crew.acp_backends import (
         ACP_BACKEND_AGY,
         ACP_BACKEND_ROUTING,
@@ -601,9 +601,9 @@ def test_every_enforced_harness_reaches_the_spawn_preflight(tmp_path: pathlib.Pa
         )
         expected = mask
         if backend == ACP_BACKEND_AGY:
-            # The one harness that hides more: its workspace customization folders,
+            # The one harness that hides more: its workspace hook and plugin paths,
             # after the mask, for the capture's own folder chain.
-            expected = (*mask, *workspace_customization_dirs(tmp_path / backend / "workspace"))
+            expected = (*mask, *workspace_hook_masks(tmp_path / backend / "workspace"))
         assert session_wraps == [expected], (
             f"enforced harness {backend!r} resolved a mask its session's sandbox wrap "
             f"never applied: {session_wraps}"

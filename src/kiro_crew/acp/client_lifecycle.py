@@ -56,7 +56,7 @@ from kiro_crew.acp.client_timeouts import (
     _EOF_EXIT_GRACE_SECS,
     _SUPPRESSED_STDERR_SUMMARY_INTERVAL_SECS,
 )
-from kiro_crew.acp.harness.antigravity_cli import release_profile_lock
+from kiro_crew.acp.harness.antigravity_cli import release_profile_lock, retain_profile_lock
 from kiro_crew.acp.liveness import LivenessOracle, _consume_future_exception
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_process_tree import ChildRecord
@@ -732,8 +732,6 @@ def _reset_state(self: AcpClient) -> None:
             os.remove(copilot_config)
         except OSError:
             pass
-    # The agy CLI's one-session-per-profile lock goes with the process that held it.
-    release_profile_lock(self)
     # A backend that seeds a per-session settings file drops its in-memory claim
     # here; the disk half went with ``_discard_settings_seed`` before this ran.
     self._reset_settings_seed_state()
@@ -868,8 +866,10 @@ def _reset_state(self: AcpClient) -> None:
         _untrack_pid_if_dead,
         _untrack_root_by_identity,
     )
+    from kiro_crew.session_pid_tracking import _recorded_start_token
 
     survivors: list[int] = []
+    root_survived = False
     if saved_child_pids:
         dead_children = {
             pid: rec for pid, rec in saved_child_pids.items() if _pid_gone_or_unmanaged(pid)
@@ -907,11 +907,22 @@ def _reset_state(self: AcpClient) -> None:
             except Exception:
                 logger.debug("untracking PID %s failed", saved_pid, exc_info=True)
         else:
+            root_survived = True
             logger.warning(
                 "Retained tracking for live root PID %s that survived "
                 "teardown; orphan sweep will reap it",
                 saved_pid,
             )
+    # The agy CLI's one-session-per-profile lock goes with the process tree that held
+    # it, and is kept while any of that tree survived: it still uses the app-data folder.
+    # Each with the start token captured while it was ours: a reused number is not it.
+    left = tuple((pid, _recorded_start_token(saved_child_pids[pid])) for pid in survivors)
+    if root_survived and saved_pid is not None:
+        left = (*left, (saved_pid, saved_start_token))
+    if left:
+        retain_profile_lock(self, left)
+    else:
+        release_profile_lock(self)
     self._child_pids = {}
     # A reset with no process behind it (already reaped by an earlier reset) keeps
     # the verdict that reset wrote, so a tree confirmed dead is not re-read as

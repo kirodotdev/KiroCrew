@@ -482,9 +482,7 @@ def _stub_common(stack: list, rec: _Recorder, tmp_path: Path, backend: str = "")
             # Its one-session lock sits in that profile too; a descriptor on the null
             # device stands in for it, so the capture takes no lock in the host's home.
             patch.object(
-                antigravity_cli_mod,
-                "acquire_profile_lock",
-                side_effect=lambda *_a: (os.open(os.devnull, os.O_RDONLY), ""),
+                antigravity_cli_mod, "acquire_profile_lock", side_effect=_stub_profile_lock
             ),
             patch.object(
                 antigravity_cli_mod,
@@ -790,6 +788,7 @@ def capture(
             except Exception:  # pragma: no cover - teardown must not mask a failure
                 pass
         restore_bin_caches(saved_caches)
+        _close_stub_profile_locks()
     added, _removed = _env_delta(inherited_env, rec.env)
     return {
         "argv": rec.argv,
@@ -797,6 +796,25 @@ def capture(
         "stderr_label": rec.stderr_label,
         "env_added": added,
     }
+
+
+#: The null-device descriptors the Antigravity CLI's lock stub handed out, closed when
+#: the capture that took them ends.
+_STUB_PROFILE_LOCK_FDS: list[int] = []
+
+
+def _stub_profile_lock(*_args: object) -> tuple[int, str]:
+    fd = os.open(os.devnull, os.O_RDONLY)
+    _STUB_PROFILE_LOCK_FDS.append(fd)
+    return fd, ""
+
+
+def _close_stub_profile_locks() -> None:
+    while _STUB_PROFILE_LOCK_FDS:
+        try:
+            os.close(_STUB_PROFILE_LOCK_FDS.pop())
+        except OSError:
+            pass
 
 
 def capture_all(tmp_path: Path) -> dict[str, Any]:
