@@ -287,7 +287,9 @@ def _source_write_outcome(
             )
             return "refused"
         return "ok"
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, hooks.FileTooLargeError) as exc:
+        # FileTooLargeError: a pending retry reads the file under
+        # MAX_CONTENT_BYTES, and a file past it is not an OSError.
         logger.warning("failed to write source_path %r: %s", source_path, exc)
         return "refused"
 
