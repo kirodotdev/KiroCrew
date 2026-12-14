@@ -31,6 +31,7 @@ from crewmate_worktree_helpers import (  # noqa: F401 - fixtures
     git_here_fixture,
     repo_fixture,
 )
+from path_identity import lists_worktree
 from test_crewmate_worktree import _scope_env
 
 from kiro_crew import crewmate_worktree as cw
@@ -161,7 +162,7 @@ def test_a_failed_prepare_undoes_the_add_and_a_later_turn_tries_again(
         cw.ensure("atlas", ws, repo, worker="w1")
     assert not os.path.exists(dest)
     assert _git(repo, "branch", "--list", "crew/*") == ""
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
     runtime.fail_prepare = False
     assert cw.ensure("atlas", ws, repo, worker="w1").path == dest
@@ -362,7 +363,7 @@ def test_a_failed_prepare_leaves_no_checkout_where_a_tree_walk_cannot_pin(
         cw.ensure("atlas", ws, repo, worker="w1")
     assert not os.path.exists(dest)
     assert _git(repo, "branch", "--list", "crew/*") == ""
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
     runtime.fail_prepare = False
     assert cw.ensure("atlas", ws, repo, worker="w1").path == dest
@@ -1291,7 +1292,7 @@ def test_an_unlock_that_fails_undoes_the_add_and_the_next_lookup_makes_it(
     with pytest.raises(cw.WorktreeRefused):
         cw.ensure("atlas", ws, repo, worker="w1")
     assert not os.path.exists(dest)
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
     assert cw.ensure("atlas", ws, repo, worker="w1").path == dest
     assert "locked" not in _git(repo, "worktree", "list", "--porcelain")
@@ -1313,7 +1314,7 @@ def test_removal_removes_a_worktree_whose_prepare_never_finished(
             cw.ensure("atlas", ws, repo, worker="w1")
 
     assert _remove_workers_worktrees(ws, bot_deletion) == ([dest], [])
-    assert dest not in _git(repo, "worktree", "list")
+    assert not lists_worktree(_git(repo, "worktree", "list", "--porcelain"), dest)
 
 
 def _unprepared_with_work(repo: str, tmp_path, edition_runtime) -> tuple[str, str, str]:

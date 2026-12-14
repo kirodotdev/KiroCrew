@@ -5851,7 +5851,7 @@ POSIX it is `Path(a) == Path(b)`. A file already near the line cap can fold in
 place with `platform_compat.strip_extended_length_prefix(str(path))` instead,
 which the ratchet below accepts too. Inside product code the rule is
 `strip_extended_length_prefix` on both sides ([platform-compat](platform-compat.md)).
-A path in a tool's output is a path too: `git worktree list --porcelain` prints
+A path in a tool's output is a path too: `git worktree list`, plain or `--porcelain`, prints
 `C:/...` with forward slashes, so `str(path) in output` is false on Windows and
 `not in` passes without checking anything. Ask `lists_worktree(porcelain, path)`
 from `test/path_identity.py`, which compares each `worktree` line with `same_path`

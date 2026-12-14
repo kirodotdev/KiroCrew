@@ -6,8 +6,9 @@ On Windows ``platform_compat.rmtree_force`` hands ``shutil.rmtree`` (and the
 checks ``Path(path) == tree`` never matches it, so the fake does nothing and the
 test fails on Windows alone. :func:`same_path` folds the prefix on Windows and
 then compares as ``Path`` does; on POSIX it is ``Path(a) == Path(b)``.
+:func:`lists_worktree` asks the same of ``git worktree list --porcelain`` output.
 
-    from path_identity import same_path
+    from path_identity import lists_worktree, same_path
 """
 
 from __future__ import annotations
@@ -42,9 +43,11 @@ def lists_worktree(porcelain: str, path: str | os.PathLike[str]) -> bool:
 
     git prints ``C:/...`` on Windows, so ``str(path) in porcelain`` is false there
     for a listed worktree; each ``worktree`` line is compared with :func:`same_path`.
+    git ends each line with ``\\n`` and prints the path unquoted, so only ``\\n``
+    splits: ``splitlines`` would also cut a path at a character such as U+2028.
     """
     return any(
         same_path(line[len(_WORKTREE_LINE) :], path)
-        for line in porcelain.splitlines()
+        for line in porcelain.split("\n")
         if line.startswith(_WORKTREE_LINE)
     )
