@@ -14,12 +14,14 @@ import sys
 
 import pytest
 
+import kiro_crew
 from kiro_crew import consolidation_gate
 from kiro_crew.messaging.link import telemetry_channel_of
 from kiro_crew.platform.governance_profiles import resolve_active_scope
 from kiro_crew.sel import _infer_source
 
 _LANES = ("_consolidate-2", "_consolidate-8")
+_SRC = os.path.dirname(os.path.dirname(os.path.abspath(kiro_crew.__file__)))
 
 
 def test_off_there_is_main_s_one_key(monkeypatch) -> None:
@@ -106,6 +108,8 @@ def _fresh_reader(tmp_path, reader: str, fabric: str) -> dict:
         "print(json.dumps({'answer': a, 'gate': 'kiro_crew.consolidation_gate' in sys.modules}))\n"
     )
     env = {**os.environ, "KIROCREW_HOME": str(tmp_path), "KIROCREW_RUNTIME_FABRIC": fabric}
+    # The child imports the same tree this test imported, never an installed copy.
+    env["PYTHONPATH"] = os.pathsep.join([_SRC, env.get("PYTHONPATH", "")])
     done = subprocess.run(
         [sys.executable, "-c", code],
         env=env,
