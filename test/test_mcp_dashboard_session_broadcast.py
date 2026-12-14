@@ -561,6 +561,8 @@ class TestBroadcastSchema:
 
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+        else:
+            request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
         bound = FABRIC_MAX_BROADCAST_TARGETS if fabric else MAX_BROADCAST_TARGETS
         args = {
             "message": "hi",

@@ -168,8 +168,9 @@ async def test_the_task_route_names_a_stale_derived_mirror(tmp_path, runtime_fab
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("raw", [["slack"], "slack", {"slack": True}, [""]])
-async def test_the_task_route_ignores_mcp_servers_with_the_fabric_off(tmp_path, raw):
+async def test_the_task_route_ignores_mcp_servers_with_the_fabric_off(tmp_path, raw, monkeypatch):
     """Off, the route ignores the field, as main does: no refusal, nothing forwarded."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     runner = _runner(tmp_path)
 
     resp = await api_taskrunner_start(
@@ -180,9 +181,10 @@ async def test_the_task_route_ignores_mcp_servers_with_the_fabric_off(tmp_path, 
     assert runner.start_background.await_args.kwargs.get("mcp_servers") is None
 
 
-def test_ctx_agent_refuses_the_keyword_as_main_does_with_the_fabric_off():
+def test_ctx_agent_refuses_the_keyword_as_main_does_with_the_fabric_off(monkeypatch):
     """Off, ``ctx.agent(mcp_servers=...)`` raises the TypeError main's signature raises,
     before the call counts against the budget."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.workflows.runner import _RunContext
 
     class _RunContextOnMain:  # main's signature: no ``mcp_servers``

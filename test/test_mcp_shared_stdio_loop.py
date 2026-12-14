@@ -136,6 +136,7 @@ class TestStdioLoopBusyQueue:
             harness.close()
 
     def test_queue_overflow_returns_busy_error(self, monkeypatch):
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         spy = _ReadSpy(monkeypatch)
         monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 1)
         call_tool, started, release = _slow_then_echo()
@@ -167,6 +168,8 @@ class TestStdioLoopBusyQueue:
         """
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+        else:
+            request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
         monkeypatch.setattr(mcp_shared, "PENDING_CALLS_MAX", 1)
         monkeypatch.setattr(mcp_shared_dispatch_fabric, "FABRIC_PENDING_CALLS_MAX", 2)
         cap = 2 if fabric else 1
@@ -197,6 +200,8 @@ class TestStdioLoopBusyQueue:
         busy. On, every one of them waits."""
         if fabric:
             request.getfixturevalue("runtime_fabric_on")
+        else:
+            request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
         spy = _ReadSpy(monkeypatch)
         call_tool, started, release = _slow_then_echo()
         harness = _LoopHarness(monkeypatch, call_tool)

@@ -89,10 +89,11 @@ def test_the_brief_tool_says_what_not_bound_means():
     )
 
 
-def test_work_ledger_read_advertises_the_five_optional_filters():
+def test_work_ledger_read_advertises_the_five_optional_filters(monkeypatch):
     """Every parameter narrows or shapes the read and none is required, so a
     conductor that passes nothing still gets its whole board — and the advertised
     schema, the validation schema and the forwarded fields name the same five."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     definition = next(t for t in mcp_work._list_tools() if t["name"] == "work_ledger_read")
     props = definition["inputSchema"]["properties"]
     assert set(props) == {"events", "item_id", "state", "since", "compact"}

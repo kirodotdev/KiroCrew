@@ -217,6 +217,8 @@ def test_with_the_fabric_off_no_table_holds_more_than_its_bound(
     of the three tables and says nothing; on keeps all four, as today."""
     if fabric:
         request.getfixturevalue("runtime_fabric_on")
+    else:
+        request.getfixturevalue("monkeypatch").setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew.mcp_gateway import live_bound
     from kiro_crew.mcp_gateway.daemon import identity
 

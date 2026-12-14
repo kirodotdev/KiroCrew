@@ -628,7 +628,8 @@ class TestAdvertisedSet:
     decide: it advertises its whole set.
     """
 
-    def test_the_whole_set_is_advertised(self) -> None:
+    def test_the_whole_set_is_advertised(self, monkeypatch) -> None:
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from kiro_crew.fabric_fields import FABRIC_TOOLS
         from kiro_crew.mcp_crew_list import NAME as CREW_LIST
         from kiro_crew.mcp_dashboard import _tool_definitions

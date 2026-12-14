@@ -50,7 +50,8 @@ def _refused_create() -> tuple[str, list]:
     return out, dash.sent(_CREATE)
 
 
-def test_off_the_table_create_and_cleanup_are_mains() -> None:
+def test_off_the_table_create_and_cleanup_are_mains(monkeypatch) -> None:
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import mcp_dashboard as md
 
     assert md._table() is md.TABLE

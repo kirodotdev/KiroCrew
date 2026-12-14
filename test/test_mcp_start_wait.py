@@ -1191,6 +1191,7 @@ class TestAnAppAgentsOwnServer:
         self, runtime, monkeypatch, tmp_path
     ):
         """No stub: the real owner walk finds the app and the start waits for its server."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         from kiro_crew.apps import manager_lookup
 
         monkeypatch.setenv("KIROCREW_HOME", str(tmp_path / "home"))
@@ -1224,6 +1225,7 @@ class TestAnAppAgentsOwnServer:
         self, runtime, monkeypatch, tmp_path, where
     ):
         """An agent no sent app declares: the apps after ``pet`` are not read, off the loop."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         import threading
 
         from kiro_crew.apps import manager_lookup

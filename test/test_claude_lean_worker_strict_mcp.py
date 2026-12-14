@@ -83,8 +83,9 @@ def test_on_a_plain_chat_and_a_bare_step_keep_the_default(runtime_fabric_on, tmp
     assert "strictMcpConfig" not in _options(tmp_path, "wf:step-1")
 
 
-def test_off_the_same_record_keeps_mains_envelope(tmp_path) -> None:
+def test_off_the_same_record_keeps_mains_envelope(tmp_path, monkeypatch) -> None:
     """An on run wrote the selection; with the switch off the record is ignored."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     assert not fabric_is_on()
     _bind(_WORKER, ())
     _bind("dashboard:plain-chat", None)

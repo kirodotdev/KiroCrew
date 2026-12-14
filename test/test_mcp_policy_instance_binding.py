@@ -1605,6 +1605,7 @@ class TestManagerAnnounce:
         """Re-announced after the election either way: an adopted daemon holds its
         previous owner's port, and a spawn's argv cannot replace an announce the
         adopted daemon never got."""
+        monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
         m = _manager(tmp_path)
         m.set_owner_port(OWNER_PORT)
         sent: list[dict[str, Any]] = []
