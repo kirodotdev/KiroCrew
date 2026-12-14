@@ -39,6 +39,16 @@ from kiro_crew.mate_worker import MATE_WORKER_AGENT
 #: also runs, and fails, on a tree without them.
 FOUR = 4
 
+#: The refusal under the conducting bound, switch on or kept from a start.
+CONDUCTING_REFUSAL = (
+    'this Bot already has 4 sessions open and allows 4 at once: the limit "Workers '
+    'can conduct" sets when no number is set under "Workers at once" (a worker '
+    "started while that switch was on keeps it until its next start). A session "
+    "keeps its seat until it is closed: close one that has finished "
+    "(session_close), then try again. Only the owner can change this limit, on "
+    'the Bot\'s settings page: a number under "Workers at once" replaces it.'
+)
+
 
 def _bot(tmp_path, **fields) -> None:
     """Write pixel's owner-set fields as the Profile's PUT would store them."""
@@ -251,26 +261,18 @@ def test_the_refusal_names_the_two_settings_behind_the_bound(crewmate, tmp_path)
     state, caller, _execution = crewmate
     _bot(tmp_path, worker_conducts=True)
     _open_workers(state, caller, FOUR)
-    assert _refused(lambda: _create(state, caller)).message == (
-        'this Bot already has 4 sessions open and allows 4 at once: the limit "Workers '
-        'can conduct" sets when no number is set under "Workers at once". A session '
-        "keeps its seat until it is closed: close one that has finished "
-        "(session_close), then try again. Only the owner can change this limit, on "
-        'the Bot\'s settings page: a number under "Workers at once" replaces it.'
-    )
+    assert _refused(lambda: _create(state, caller)).message == CONDUCTING_REFUSAL
 
 
 def test_a_worker_that_keeps_the_bound_is_told_what_lifts_it(crewmate, tmp_path):  # noqa: F811
     """The switch is off but the worker keeps the bound until its next start: its
-    refusal offers no switch to turn off, and the number it names lifts it at once."""
+    refusal says so, offers no switch to turn off, and the number it names lifts it."""
     state, caller, _execution = crewmate
     worker = _conducting_worker(state, caller, tmp_path)
     _open_workers(state, caller, 2)
     _template_child(state, worker)
     _bot(tmp_path, worker_conducts=False)
-    assert _refused(lambda: _template_child(state, worker)).message.endswith(
-        'on the Bot\'s settings page: a number under "Workers at once" replaces it.'
-    )
+    assert _refused(lambda: _template_child(state, worker)).message == CONDUCTING_REFUSAL
     _bot(tmp_path, max_workers=FOUR + 1)
     assert _template_child(state, worker) in state._slots
 
