@@ -197,12 +197,23 @@ def _count_row(obj: dict, kas: bool) -> tuple[int, int]:
     A kiro-cli row states its kind in a top-level ``kind`` field, and a KAS row
     states it in ``payload.type``. KAS assistant rows include reasoning steps, and of
     those rows a message is one whose ``operationType`` is ``Say``.
+
+    A kiro-cli ``ToolResults`` row answers every tool use of the reply before it,
+    one ``toolResult`` in its ``data.content`` per call, so it adds that many tool
+    calls; a row that lists none adds one.
     """
     if not kas:
         kind = obj.get("kind", "")
         if kind in ("Prompt", "AssistantMessage"):
             return 1, 0
-        return (0, 1) if kind == "ToolResults" else (0, 0)
+        if kind != "ToolResults":
+            return 0, 0
+        data = obj.get("data")
+        content = data.get("content") if isinstance(data, dict) else None
+        if not isinstance(content, list):
+            return 0, 1
+        results = sum(1 for c in content if isinstance(c, dict) and c.get("kind") == "toolResult")
+        return 0, max(results, 1)
     payload = obj.get("payload")
     if not isinstance(payload, dict):
         return 0, 0

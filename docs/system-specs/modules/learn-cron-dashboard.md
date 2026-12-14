@@ -33,7 +33,9 @@ local day of its first row's timestamp, or of the file's modification time when
 its rows lack a timestamp. A message is a user prompt or an assistant reply: a kiro-cli
 `Prompt` or `AssistantMessage` row, or a KAS `user` row or `assistant` row of
 operation type `Say`, which leaves out the KAS reasoning rows. A tool call is a
-kiro-cli `ToolResults` row or a KAS `tool_call` row. A KAS record without a
+`toolResult` in a kiro-cli `ToolResults` row (one row answers every tool use of
+the reply before it, so parallel calls share a row; a row that lists none counts
+once) or a KAS `tool_call` row. A KAS record without a
 messages file is skipped and stays out of `refused_transcripts`: The record holds
 only its `session.json`, or the harness deleted it at session teardown after the
 scan listed it. A KAS directory that disappears or becomes a non-directory during
