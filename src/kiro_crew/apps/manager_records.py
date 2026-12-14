@@ -547,6 +547,16 @@ def hold_app_record_lock(name: str) -> None:
     if not stacks:
         raise RuntimeError("hold_app_record_lock needs an @holds_app_record_locks caller")
     stacks[-1].enter_context(app_record_lock(name))
+    # A writer is changing the App until it lets the lock go: an unattended Crew API
+    # call withdraws its approval while it does, or after it did
+    # (``crew_api_grant.record_writer_active``, ``record_writes``).
+    from kiro_crew.apps.crew_api_grant import (  # noqa: PLC0415
+        record_writer_began,
+        record_writer_ended,
+    )
+
+    record_writer_began(name)
+    stacks[-1].callback(record_writer_ended, name)
 
 
 def _now_iso() -> str:
