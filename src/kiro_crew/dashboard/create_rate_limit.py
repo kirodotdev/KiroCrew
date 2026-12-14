@@ -187,7 +187,9 @@ def allow_create(verb: str, caller_key: str, *, now: float | None = None) -> boo
 
 async def wait_for_create(verb: str, caller_key: str, **kwargs: Any) -> bool:
     """The runtime fabric's waiting create (``create_rate_limit_fabric.wait_for_create``);
-    reached only with the switch on (``caller_access._spend_create_rate``)."""
+    reached only with the switch on (``caller_access._spend_create_rate``); off, False."""
+    if not runtime_fabric_on():
+        return False
     from kiro_crew.dashboard import create_rate_limit_fabric  # noqa: PLC0415 -- on only
 
     return await create_rate_limit_fabric.wait_for_create(verb, caller_key, **kwargs)
