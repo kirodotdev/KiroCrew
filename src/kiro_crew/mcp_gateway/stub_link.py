@@ -84,9 +84,9 @@ _HANDSHAKE_TIMEOUT_SECS = 3.0
 #                                                                        180s
 #
 # Three cycles is 540s, rounded up to 600s (555s with the runtime fabric's
-# 5s copy-scope stops in the grace, ``shutdown_budget.shutdown_grace_secs``). The manager values are MIRRORED by
-# name, not imported: ``manager`` is too heavy for the stub's cold-start import
-# budget. ``test_stub_reconnect_budget.py`` pins the mirrors to the real values.
+# 5s copy-scope stops in the grace, ``shutdown_budget.copy_scope_stops_secs``).
+# The manager values are MIRRORED by name, not imported: ``manager`` is too heavy
+# for the stub's cold-start import budget. ``test_stub_reconnect_budget.py`` pins the mirrors to the real values.
 # Past ten minutes the honest signal is that the tools are gone.
 #
 # The deadline stops new ATTEMPTS; one already under way runs to its end, so
