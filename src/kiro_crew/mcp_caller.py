@@ -665,6 +665,14 @@ class CallerContext:
             # sessionKey is the only required field — without it the
             # extension is useless and we treat as absent.
             return None
+        from kiro_crew.edition_locks import runtime_fabric_on
+
+        # The origin is the runtime fabric's queue order: off, main's context, with none.
+        fabric: dict[str, Any] = (
+            {"origin": str(block.get("origin")) if block.get("origin") in ORIGINS else ""}
+            if runtime_fabric_on()
+            else {}
+        )
         return cls(
             session_key=session_key,
             session_type=str(block.get("sessionType") or "unknown"),
@@ -675,7 +683,7 @@ class CallerContext:
             session_token=str(block.get("sessionToken") or ""),
             identity_denial=str(block.get("identityDenial") or ""),
             tool_call_id=str(block.get("toolCallId") or ""),
-            origin=str(block.get("origin")) if block.get("origin") in ORIGINS else "",
+            **fabric,
         )
 
     @classmethod

@@ -69,3 +69,52 @@ def test_with_the_fabric_on_a_buffered_secrets_call_waits_2560_seconds(
         "advertise_caller_identity": True,
         "pending_wait_max_secs": 2560.0,
     }
+
+
+#: A forwarded caller block that names an origin, as the fabric's gateway sends it.
+_BLOCK_WITH_ORIGIN = {
+    "schemaVersion": 1,
+    "sessionKey": "dashboard:a",
+    "sessionType": "dashboard",
+    "principalId": "p",
+    "channelId": "c",
+    "origin": "person",
+}
+
+
+def _parsed(block: dict):
+    from kiro_crew.mcp_caller import CALLER_META_KEY, CallerContext
+
+    return CallerContext.from_meta({CALLER_META_KEY: block})
+
+
+def test_with_the_fabric_off_a_block_naming_an_origin_parses_to_mains_context(
+    monkeypatch,
+) -> None:
+    from types import MappingProxyType
+
+    from kiro_crew.mcp_caller import CALLER_META_KEY, CallerContext, build_caller_meta
+
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+    ctx = _parsed(_BLOCK_WITH_ORIGIN)
+    assert ctx == CallerContext(
+        session_key="dashboard:a",
+        session_type="dashboard",
+        principal_id="p",
+        channel_id="c",
+        from_gateway=True,
+        raw=MappingProxyType(dict(_BLOCK_WITH_ORIGIN)),
+    )
+    assert build_caller_meta(ctx) == {
+        CALLER_META_KEY: {
+            "schemaVersion": 1,
+            "sessionKey": "dashboard:a",
+            "sessionType": "dashboard",
+            "principalId": "p",
+            "channelId": "c",
+        }
+    }
+
+
+def test_with_the_fabric_on_a_block_naming_an_origin_keeps_it(runtime_fabric_on) -> None:
+    assert _parsed(_BLOCK_WITH_ORIGIN).origin == "person"
