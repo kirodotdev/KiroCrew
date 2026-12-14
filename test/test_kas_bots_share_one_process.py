@@ -17,7 +17,7 @@ import pytest
 from acp_runtime_helpers import _feed, _make_runtime, _next, _register, _start_reader, _stop_reader
 
 from kiro_crew.acp import runtime as acp_runtime
-from kiro_crew.acp.chat_runtime_sharing import trust_scope_for
+from kiro_crew.acp.chat_runtime_sharing_fabric import trust_scope_for
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
 
 BOT_A = "dashboard:member:alpha:chat-1-1790000000"

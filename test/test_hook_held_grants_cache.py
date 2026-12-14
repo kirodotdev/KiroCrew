@@ -8,6 +8,7 @@ import itertools
 import pytest
 
 from kiro_crew.acp import batch_guard
+from kiro_crew.acp import fabric_kas_hook_coverage as memo
 from kiro_crew.acp import kas_hook_coverage as cov
 
 TOOLS = {"git": ["status", "commit", "push"], "fetch": ["fetch"], "time": ["now"]}
@@ -38,7 +39,7 @@ def _policies():
 
 @pytest.fixture(autouse=True)
 def _fresh(_floor_monkeypatch):
-    _floor_monkeypatch.setattr(cov, "_HELD_GRANTS", {})
+    _floor_monkeypatch.setattr(memo, "_HELD_GRANTS", {})
 
 
 @pytest.fixture
@@ -49,7 +50,7 @@ def fabric(request):
 
 def test_the_kept_answer_equals_a_fresh_match(fabric, monkeypatch):
     for before, after in _policies():
-        cov._HELD_GRANTS.clear()
+        memo._HELD_GRANTS.clear()
         fresh = cov.hook_held_grants(before, after, mcp_tool_names=_names)
         kept = cov.hook_held_grants(before, after, mcp_tool_names=_names)
         assert kept == fresh
@@ -80,9 +81,10 @@ def test_a_changed_rule_is_matched_afresh(fabric):
 
 def test_off_nothing_is_kept_and_each_ask_matches_afresh(monkeypatch):
     """Off, as on main, the answer is matched on every call and nothing is stored."""
+    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     before, after = next(iter(_policies()))
     first = cov.hook_held_grants(before, after, mcp_tool_names=_names)
-    assert cov._HELD_GRANTS == {}
+    assert memo._HELD_GRANTS == {}
     calls = {"n": 0}
     real = batch_guard._auto_approved
 
@@ -106,14 +108,14 @@ class _EvictedMeanwhile(dict):
 
 
 def test_on_an_eviction_raced_by_another_start_still_answers(fabric, _floor_monkeypatch):
-    full = _EvictedMeanwhile({("x", "y", (str(i),)): () for i in range(cov._HELD_GRANTS_MAX)})
-    _floor_monkeypatch.setattr(cov, "_HELD_GRANTS", full)
+    full = _EvictedMeanwhile({("x", "y", (str(i),)): () for i in range(memo._HELD_GRANTS_MAX)})
+    _floor_monkeypatch.setattr(memo, "_HELD_GRANTS", full)
     before = {"rules": [{"capability": "mcp", "effect": "allow", "match": ["git/*"]}]}
     after = {
         "rules": [*before["rules"], {"capability": "mcp", "effect": "ask", "match": ["git/push"]}]
     }
     assert cov.hook_held_grants(before, after, mcp_tool_names=_names) == ["@git/push"]
-    assert len(full) <= cov._HELD_GRANTS_MAX
+    assert len(full) <= memo._HELD_GRANTS_MAX
 
 
 class _RacedOnce(dict):
@@ -137,11 +139,11 @@ def test_on_a_lost_eviction_race_the_table_stays_within_its_cap(fabric, _floor_m
     """A start that loses the race evicts again before it stores its key: storing it
     anyway leaves the table one row past the cap, and each later insert evicts only
     one, so it would stay over the cap for the gateway's life."""
-    full = _RacedOnce({("x", "y", (str(i),)): () for i in range(cov._HELD_GRANTS_MAX)})
-    _floor_monkeypatch.setattr(cov, "_HELD_GRANTS", full)
+    full = _RacedOnce({("x", "y", (str(i),)): () for i in range(memo._HELD_GRANTS_MAX)})
+    _floor_monkeypatch.setattr(memo, "_HELD_GRANTS", full)
     for tool in ("push", "commit"):
         before = {"rules": [{"capability": "mcp", "effect": "allow", "match": ["git/*"]}]}
         held = {"capability": "mcp", "effect": "ask", "match": [f"git/{tool}"]}
         after = {"rules": [*before["rules"], held]}
         assert cov.hook_held_grants(before, after, mcp_tool_names=_names) == [f"@git/{tool}"]
-        assert len(full) <= cov._HELD_GRANTS_MAX
+        assert len(full) <= memo._HELD_GRANTS_MAX

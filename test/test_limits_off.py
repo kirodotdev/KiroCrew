@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 import kiro_crew.runtime_ownership as ro
+import kiro_crew.runtime_ownership_leases_fabric as rof
 from kiro_crew import limits_off
 from kiro_crew.acp.chat_runtime_sharing import chat_runtime_cap
 from kiro_crew.agent_budget import AgentBudget
@@ -122,9 +123,9 @@ def test_no_start_waits_for_a_place_and_a_burst_spreads_over_engines(monkeypatch
     start to a new engine, since 25 at once on one node thread took 50 s to connect
     their MCP servers."""
     assert limits_off.START_OFF_BY_DEFAULT == {limits_off.START_PLACES}
-    assert ro.start_burst() == ro.START_BURST
-    assert ro.burst_processes() == limits_off.UNLIMITED
-    monkeypatch.setattr(ro, "_now", lambda: 1000.0)
+    assert rof.start_burst() == rof.START_BURST
+    assert rof.burst_processes() == limits_off.UNLIMITED
+    monkeypatch.setattr(rof, "_now", lambda: 1000.0)
     ro._reset_for_tests()
     counter = itertools.count(1)
 
@@ -134,8 +135,8 @@ def test_no_start_waits_for_a_place_and_a_burst_spreads_over_engines(monkeypatch
     async def burst():
         return await asyncio.gather(
             *(
-                ro.RUNTIME_OWNERSHIP.acquire("k", f"dashboard:chat-{i}-1", spawn, cap=64)
-                for i in range(ro.START_BURST * 8)
+                ro.table().acquire("k", f"dashboard:chat-{i}-1", spawn, cap=64)
+                for i in range(rof.START_BURST * 8)
             )
         )
 
@@ -147,7 +148,7 @@ def test_no_start_waits_for_a_place_and_a_burst_spreads_over_engines(monkeypatch
     finally:
         ro._reset_for_tests()
     monkeypatch.setattr(limits_off, "_shares", lambda: False)
-    assert ro.burst_processes() != limits_off.UNLIMITED
+    assert rof.burst_processes() != limits_off.UNLIMITED
 
 
 def test_the_start_gates_keep_their_widths(monkeypatch):

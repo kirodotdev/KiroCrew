@@ -10,11 +10,13 @@ import pytest
 from sharing_isolated import _people_isolated  # noqa: F401
 
 from kiro_crew import runtime_ownership as ro
-from kiro_crew.acp import chat_runtime_sharing as sharing
+from kiro_crew.acp import chat_runtime_sharing_fabric as sharing_fabric
 from kiro_crew.acp import person_background as pb
 from kiro_crew.acp_backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KAS
-from kiro_crew.runtime_ownership import RuntimeOwnership
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")  # the fabric's path
 
 OWNER = "dashboard:chat-1-1790000000"
 ALICE = "p_alice"
@@ -45,9 +47,9 @@ def _scenario(runtime, *, owner_person=ALICE, key_person=ALICE, closed=False):
     """Place OWNER's lease on *runtime*, keyed for *key_person*, then open a task."""
 
     async def run():
-        table = RuntimeOwnership()
-        pb.RUNTIME_OWNERSHIP = table
-        sharing.set_share_principal_reader(lambda key: _person(owner_person))
+        table = FabricRuntimeOwnership()
+        pb.table = lambda: table
+        sharing_fabric.set_share_principal_reader(lambda key: _person(owner_person))
         try:
             key = SimpleNamespace(trust_scope=(key_person, "", ""))
 
@@ -60,8 +62,8 @@ def _scenario(runtime, *, owner_person=ALICE, key_person=ALICE, closed=False):
             session = await pb.open_person_background(OWNER, agent="kirocrew-lite")
             return table, placed, session
         finally:
-            sharing.set_share_principal_reader(None)
-            pb.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+            sharing_fabric.set_share_principal_reader(None)
+            pb.table = ro.table
 
     return asyncio.run(run())
 
@@ -73,11 +75,11 @@ def test_a_task_for_a_person_s_chat_runs_tool_free_on_that_chat_s_process():
     kwargs = runtime.create_session.await_args.kwargs
     assert kwargs["agent"] == "kirocrew-lite" and kwargs["mcp_servers"] == []
     assert table.leases_on_runtime(runtime) == 2
-    pb.RUNTIME_OWNERSHIP = table
+    pb.table = lambda: table
     try:
         asyncio.run(session.destroy())
     finally:
-        pb.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+        pb.table = ro.table
     runtime.handle.destroy.assert_awaited_once()
     # The chat still holds its lease, so the process lives on.
     assert table.leases_on_runtime(runtime) == 1
@@ -91,13 +93,13 @@ def test_a_task_for_a_person_s_chat_runs_tool_free_on_that_chat_s_process():
 def test_anything_but_the_owner_s_own_open_kas_process_takes_the_bg_runtime(case):
     runtime = _Runtime(backend=ACP_BACKEND_CLAUDE if case == "not_kas" else ACP_BACKEND_KAS)
     if case == "unknown_owner":
-        table = RuntimeOwnership()
-        pb.RUNTIME_OWNERSHIP = table
+        table = FabricRuntimeOwnership()
+        pb.table = lambda: table
         try:
             # No reader: the owner is no known person, so nothing is joined.
             assert asyncio.run(pb.open_person_background(OWNER, agent="kirocrew-lite")) is None
         finally:
-            pb.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+            pb.table = ro.table
         return
     _table, _placed, session = _scenario(
         runtime,
@@ -119,9 +121,9 @@ def test_the_last_holder_s_task_ends_the_process():
     runtime = _Runtime()
 
     async def run():
-        table = RuntimeOwnership()
-        pb.RUNTIME_OWNERSHIP = table
-        sharing.set_share_principal_reader(lambda key: _person(ALICE))
+        table = FabricRuntimeOwnership()
+        pb.table = lambda: table
+        sharing_fabric.set_share_principal_reader(lambda key: _person(ALICE))
         try:
             key = SimpleNamespace(trust_scope=(ALICE, "", ""))
 
@@ -134,8 +136,8 @@ def test_the_last_holder_s_task_ends_the_process():
             runtime.kill.assert_not_awaited()
             await session.destroy()
         finally:
-            sharing.set_share_principal_reader(None)
-            pb.RUNTIME_OWNERSHIP = ro.RUNTIME_OWNERSHIP
+            sharing_fabric.set_share_principal_reader(None)
+            pb.table = ro.table
 
     asyncio.run(run())
     runtime.kill.assert_awaited_once()

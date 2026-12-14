@@ -543,6 +543,9 @@ async def test_the_runtime_names_a_remote_workspace_only_when_one_is_set(attache
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures(
+    "runtime_fabric_on"
+)  # the fabric's sharing rule; main's copy pins the preview off
 async def test_sharing_leaves_the_mount_as_it_is(agents_dir, setting, monkeypatch):
     """No engine below the native floor shares a chat, so sharing changes no mount."""
     from kiro_crew.acp.chat_runtime_sharing import agent_spawns_native_subagents
@@ -645,7 +648,7 @@ def test_only_the_kas_projection_and_the_contract_read_the_switch():
         "context_assembly/agent_spec.py",
         # KAS chat sharing: below the native sub-agent floor, the mount the switch
         # turns on is not in the spec the sharing check reads, so it refuses.
-        "providers/chat_share.py",
+        "providers/chat_share_fabric.py",
     ]
 
 

@@ -15,7 +15,12 @@ from typing import Any
 import pytest
 
 from kiro_crew import automated_mcp_scope, hooks, worker_mcp_selection
-from kiro_crew.acp import child_spawn_record, kas_mcp_list_ask, runtime_session_setup
+from kiro_crew.acp import (
+    child_spawn_record,
+    fabric_runtime_session_setup,
+    kas_mcp_list_ask,
+    runtime_session_setup,
+)
 from kiro_crew.acp.kas_agents_mcp_servers import _project_mcp_servers
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.config.integration_sections import (
@@ -180,7 +185,7 @@ async def test_a_kas_session_keeps_its_stubs_with_the_fabric_off(fabric, monkeyp
     monkeypatch.setattr(http_session.http_listener, "held_port", lambda sock: 4321)
     monkeypatch.setattr(http_session.http_listener, "serving_daemon", lambda sock: 77)
     monkeypatch.setattr(http_session, "build_claim_frame", lambda *a: {"caller": {}, "pid": 1})
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", True)
+    monkeypatch.setattr(fabric_runtime_session_setup.http_listener, "SUPPORTED", True)
     monkeypatch.setattr(acp_runtime, "send_claim", noop)
     monkeypatch.setattr(runtime_session_setup, "send_agent_binding", noop)
     monkeypatch.setattr(acp_runtime, "publish_session_token", lambda *a: None)

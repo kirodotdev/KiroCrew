@@ -11,12 +11,16 @@ from __future__ import annotations
 
 import pytest
 
-from kiro_crew.acp.chat_runtime_sharing import (
+from kiro_crew.acp.chat_runtime_sharing_fabric import (
     SHAREABLE_ORIGINS,
     chat_sharing_ineligible_reason,
     eligible_for_chat_sharing,
 )
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 _SHAREABLE = dict(
     memory_mode="persistent",

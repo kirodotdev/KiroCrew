@@ -30,8 +30,13 @@ from kiro_crew.acp_backends import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
 )
-from kiro_crew.runtime_ownership import RuntimeOwnership, authorize_runtime_kill
+from kiro_crew.runtime_ownership import authorize_runtime_kill
+from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
 from kiro_crew.testing.wait import async_wait_until, await_until
+
+#: The head's sharing rules are the runtime fabric's; main's preview answer is
+#: pinned by main's own copy of these tests (Guard 3).
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
 # ── What a joining session must not do ──
 
@@ -55,7 +60,7 @@ class TestAFailedStartReleasesBeforeItKills:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9400)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             acq = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10))
 
             assert (
@@ -131,14 +136,14 @@ class TestResetLeavesACoTenantsProcessAlone:
         try:
             rt = FakeRuntime(pid=48271)
             acq = asyncio.run(
-                ro.RUNTIME_OWNERSHIP.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=25)
+                ro.table().acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=25)
             )
             assert _pid_is_still_held(48271) is True
             assert _pid_is_still_held(48272) is False
 
             # Once the last lease goes the pid stops being held, so a process
             # that really did outlive its only session is still reapable.
-            asyncio.run(ro.RUNTIME_OWNERSHIP.release(acq.lease))
+            asyncio.run(ro.table().release(acq.lease))
             assert _pid_is_still_held(48271) is False
         finally:
             ro._reset_for_tests()
@@ -150,9 +155,7 @@ class TestResetLeavesACoTenantsProcessAlone:
         ro._reset_for_tests()
         try:
             rt = FakeRuntime(pid=48273)
-            asyncio.run(
-                ro.RUNTIME_OWNERSHIP.acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=25)
-            )
+            asyncio.run(ro.table().acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=25))
             rt.die()
             assert (
                 _pid_is_still_held(48273) is False
@@ -380,7 +383,7 @@ class TestFailedAllocationCleanupNeverKillsACoTenantsProcess:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9400)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             # Two sessions share one process; the first one's start then fails.
             failing = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10))
             other = asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawner(rt), cap=10))
@@ -405,7 +408,7 @@ class TestFailedAllocationCleanupNeverKillsACoTenantsProcess:
         ro._reset_for_tests()
         try:
             rt = KillableRuntime(pid=9401)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             only = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawner(rt), cap=10))
 
             provider, handle = shared_provider(rt, "dashboard:chat-1-1", only.lease)
@@ -542,7 +545,7 @@ class TestASharedCodexProcessClosesOnADeparture:
         try:
             old, new = KillableRuntime(pid=9600), KillableRuntime(pid=9601)
             old.chat_closes_on_departure = True
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             spawn = spawner(old, new)
             first = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=10))
             second = asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=10))
@@ -561,7 +564,7 @@ class TestASharedCodexProcessClosesOnADeparture:
         ro._reset_for_tests()
         try:
             old, new = KillableRuntime(pid=9700), KillableRuntime(pid=9701)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             spawn = spawner(old, new)
             first = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=10))
             asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=10))
@@ -598,7 +601,7 @@ class TestAnOversizedSharedProcessDrains:
         ro._reset_for_tests()
         try:
             old, new = KillableRuntime(pid=9500), KillableRuntime(pid=9501)
-            live = ro.RUNTIME_OWNERSHIP
+            live = ro.table()
             spawn = spawner(old, new)
             first = asyncio.run(live.acquire(a_key(), "dashboard:chat-1-1", spawn, cap=10))
             asyncio.run(live.acquire(a_key(), "dashboard:chat-2-1", spawn, cap=10))
@@ -618,8 +621,8 @@ class TestAnOversizedSharedProcessDrains:
         cleanup = SimpleNamespace(state=SimpleNamespace(rss_max_mb=100))
         closed: list[int] = []
         leases = {1: 1, 2: 3}
-        monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "leases_on_pid", lambda pid: leases[pid])
-        monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "close_to_joins", closed.append)
+        monkeypatch.setattr(ro.table(), "leases_on_pid", lambda pid: leases[pid])
+        monkeypatch.setattr(ro.table(), "close_to_joins", closed.append)
 
         assert spare.rss_limit_for(cleanup, 2, 250) == 300  # shared, under: open
         assert spare.rss_limit_for(cleanup, 1, 150) == 100  # unshared, over: no drain
@@ -634,8 +637,8 @@ class TestAnOversizedSharedProcessDrains:
 
         import kiro_crew.session_cleanup_leftovers as leftovers_mod
 
-        monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "leases_on_pid", {1: 1, 2: 2}.get)
-        monkeypatch.setattr(ro.RUNTIME_OWNERSHIP, "close_to_joins", lambda pid: None)
+        monkeypatch.setattr(ro.table(), "leases_on_pid", {1: 1, 2: 2}.get)
+        monkeypatch.setattr(ro.table(), "close_to_joins", lambda pid: None)
         monkeypatch.setattr(leftovers_mod, "end_mid_turn_enabled", lambda cfg: False)
         monkeypatch.setattr(leftovers_mod, "can_end_leftovers", lambda: False)
         looked_at: list[int] = []
@@ -689,13 +692,18 @@ class _PlacedRuntime(FakeRuntime):
 @pytest.fixture(name="fresh_table")
 def fresh_table_fixture(monkeypatch):
     import kiro_crew.providers.chat_share as share_mod
+    from kiro_crew.providers import chat_share_fabric as share_fabric
 
-    table = RuntimeOwnership()
+    table = FabricRuntimeOwnership()
     monkeypatch.setattr(share_mod, "RUNTIME_OWNERSHIP", table)
+    # With the fabric on the placement takes its leases on ``runtime_ownership.table()``.
+    monkeypatch.setattr("kiro_crew.runtime_ownership.table", lambda: table)
     # The post-acquisition admission re-read (a KAS key carries no spec): no
     # native subagents, as the fake agents here grant none.
     monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": False)
+    monkeypatch.setattr(share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": False)
     monkeypatch.setattr(share_mod, "agent_pins_tool_surface", lambda w, a, t: False)
+    monkeypatch.setattr(share_fabric, "agent_pins_tool_surface", lambda w, a, t: False)
     return table
 
 
@@ -1197,9 +1205,9 @@ class TestChatSharePlacement:
         assert fresh_table.leases_on_runtime(rt) == 1
 
     def _poison_scenario(self, fresh_table, monkeypatch, exc, *, fresh_first=False):
-        import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
-        monkeypatch.setattr(share_mod, "_FRESH_MCP_FAILURES", {})
+        monkeypatch.setattr(share_fabric, "_FRESH_MCP_FAILURES", {})
         closed: list[int] = []
         monkeypatch.setattr(fresh_table, "close_to_joins", lambda pid: closed.append(pid) or 1)
         ok = confirming(("gen-1", "acct-A", "auto", False, True))
@@ -1344,6 +1352,7 @@ class TestResolveChatShare:
     def _resolve(self, monkeypatch, previews, provider, **kw):
         import kiro_crew.providers.chat_share as share_mod
         from kiro_crew.config import live
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         cfg = self._cfg(previews, kw.get("harnesses"))
         monkeypatch.setattr(live, "snapshot", lambda: cfg)
@@ -1365,12 +1374,22 @@ class TestResolveChatShare:
             return kw.get("kas_ready", False)
 
         monkeypatch.setattr(share_mod, "agent_spec_generation", spec_generation)
+        monkeypatch.setattr(share_fabric, "agent_spec_generation", spec_generation)
         monkeypatch.setattr(share_mod, "kas_chat_sharing_ready", kas_ready)
+        monkeypatch.setattr(share_fabric, "kas_chat_sharing_ready", kas_ready)
         monkeypatch.setattr(
             share_mod, "agent_spawns_native_subagents", lambda w, a, b="": kw.get("native", False)
         )
         monkeypatch.setattr(
+            share_fabric,
+            "agent_spawns_native_subagents",
+            lambda w, a, b="": kw.get("native", False),
+        )
+        monkeypatch.setattr(
             share_mod, "agent_pins_tool_surface", lambda w, a, t: kw.get("pinned", False)
+        )
+        monkeypatch.setattr(
+            share_fabric, "agent_pins_tool_surface", lambda w, a, t: kw.get("pinned", False)
         )
         import kiro_crew.sandbox as sandbox_mod
 
@@ -1387,7 +1406,7 @@ class TestResolveChatShare:
             launch_agent="",
             remote_workspace=kw.get("remote", False),
         )
-        return asyncio.run(share_mod.resolve_chat_share(provider, **args)), reads
+        return asyncio.run(share_fabric.resolve_chat_share(provider, **args)), reads
 
     def test_preview_off_places_nothing_and_reads_nothing(self, monkeypatch):
         placement, reads = self._resolve(monkeypatch, _OFF, _PlacementProvider())
@@ -1496,10 +1515,14 @@ class TestResolveChatShare:
 
     def test_a_kas_refusal_is_counted_under_its_harness(self, monkeypatch):
         import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         counted: list[tuple] = []
         monkeypatch.setattr(
             share_mod, "record_refused", lambda reason, **kw: counted.append((reason, kw))
+        )
+        monkeypatch.setattr(
+            share_fabric, "record_refused", lambda reason, **kw: counted.append((reason, kw))
         )
         self._resolve(
             monkeypatch,
@@ -1592,11 +1615,14 @@ class TestResolveChatShare:
     def test_only_kas_lifts_the_native_subagent_refusal(self, monkeypatch, backend, refused):
         """The lift is KAS's positive identity; every other harness keeps the refusal."""
         import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         monkeypatch.setattr(share_mod, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
+        monkeypatch.setattr(share_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
         monkeypatch.setattr(share_mod, "agent_spawns_native_subagents", lambda w, a, b="": True)
+        monkeypatch.setattr(share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": True)
         provider = _PlacementProvider(backend=backend)
-        answer = asyncio.run(share_mod._refuses_native_subagents(provider, "/w", "a", backend))
+        answer = asyncio.run(share_fabric._refuses_native_subagents(provider, "/w", "a", backend))
         assert answer is refused
 
     @pytest.mark.parametrize(
@@ -1637,6 +1663,7 @@ class TestResolveChatShare:
         """The shared session handle reads a turn claude starts on its own
         (``session_handle_agent_turns``), so the setting places no claude chat."""
         import kiro_crew.providers.chat_share as share_mod
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         real_cfg = self._cfg
 
@@ -1647,6 +1674,7 @@ class TestResolveChatShare:
 
         monkeypatch.setattr(self, "_cfg", cfg)
         monkeypatch.setattr(share_mod, "_self_signed_era", lambda backend, env=None: "claude:x")
+        monkeypatch.setattr(share_fabric, "_self_signed_era", lambda backend, env=None: "claude:x")
         placement, _ = self._resolve(
             monkeypatch,
             {"chat_runtime_sharing": True},
@@ -1667,6 +1695,7 @@ class TestResolveChatShare:
         the shared process; asking whether says nothing about another mode."""
         import kiro_crew.providers.chat_share as share_mod
         from kiro_crew.agent_sdk.backends_models import CC_PERMISSION_MODE_ENV
+        from kiro_crew.providers import chat_share_fabric as share_fabric
 
         real_cfg = self._cfg
 
@@ -1680,6 +1709,7 @@ class TestResolveChatShare:
         if env:
             monkeypatch.setenv(CC_PERMISSION_MODE_ENV, env)
         monkeypatch.setattr(share_mod, "_self_signed_era", lambda backend, env=None: "claude:x")
+        monkeypatch.setattr(share_fabric, "_self_signed_era", lambda backend, env=None: "claude:x")
         provider = _PlacementProvider(backend=ACP_BACKEND_CLAUDE)
         provider._client._permission_mode = mode
         with caplog.at_level("WARNING"):

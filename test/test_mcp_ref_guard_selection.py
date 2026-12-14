@@ -19,6 +19,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from kiro_crew import agent as agent_mod
+from kiro_crew import worker_mcp_selection
 from kiro_crew.acp import mcp_array_fabric, runtime_session_setup, session_mcp
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX
@@ -227,7 +228,7 @@ def test_two_sessions_on_one_shared_runtime_each_judged_by_their_own_scope(fabri
     assert handle.mcp_session_report.return_value.record_unresolved_refs.call_count == 1
 
 
-def test_the_runtime_scope_rides_the_call_from_the_hop(monkeypatch) -> None:
+def test_the_runtime_scope_rides_the_call_from_the_hop(monkeypatch, runtime_fabric_on) -> None:
     """Read in the to_thread hop beside the projection, carried on ``_MirroredSessionMcp``
     to create and load, never stored on the runtime or the handle."""
     from kiro_crew.acp import runtime_session_create, runtime_session_load
@@ -248,7 +249,7 @@ def test_the_runtime_scope_rides_the_call_from_the_hop(monkeypatch) -> None:
 
     from kiro_crew.acp.runtime import AcpRuntime
 
-    monkeypatch.setattr(runtime_session_setup, "narrowed_spec", _boom)
+    monkeypatch.setattr(worker_mcp_selection, "narrowed_spec", _boom)
     rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_CLAUDE, expect_mcp_reports=False)
     assert _runtime_guard(rt, ((), False)) == ()  # silent, never raised
 

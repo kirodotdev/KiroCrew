@@ -70,10 +70,10 @@ async def _engine_with_room(person: bool) -> None:
         async def spawn() -> _Runtime:
             return runtime
 
-        placed = await ro.RUNTIME_OWNERSHIP.acquire("k", "dashboard:chat-5-5", spawn, cap=16)
+        placed = await ro.table().acquire("k", "dashboard:chat-5-5", spawn, cap=16)
     finally:
         cpu_lane.PRIORITY.set(previous)
-    ro.RUNTIME_OWNERSHIP.mark_started(placed.lease)
+    ro.table().mark_started(placed.lease)
 
 
 def _sessions() -> MagicMock:

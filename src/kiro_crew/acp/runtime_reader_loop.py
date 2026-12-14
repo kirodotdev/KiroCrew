@@ -1141,7 +1141,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 continue
 
             # No sessionId → genuinely global notification; broadcast to all.
-            held_back = is_unread_session_start_notice(msg) and runtime_fabric_on()
+            held_back = runtime_fabric_on() and is_unread_session_start_notice(msg)
             if len(self._session_queues) > 1 and held_back:
                 # Read by no session, and KAS's session list names every session on
                 # the process (title, folder): fanned out, each co-tenant would get

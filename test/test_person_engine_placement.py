@@ -15,7 +15,7 @@ import pytest
 from kiro_crew import cpu_lane
 from kiro_crew.acp import launch_fabric
 from kiro_crew.config import KiroCrewConfig
-from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
+from kiro_crew.runtime_ownership import table
 from kiro_crew.session import SessionManager
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
@@ -46,10 +46,10 @@ def _manager() -> tuple[SessionManager, list[tuple[StartPriority, bool, bool]]]:
             async def spawn() -> _Runtime:
                 return runtime
 
-            placed = await RUNTIME_OWNERSHIP.acquire("k", _KEY, spawn, cap=16)
+            placed = await table().acquire("k", _KEY, spawn, cap=16)
             provider._runtime_lease = placed.lease
-            RUNTIME_OWNERSHIP.mark_started(placed.lease)  # the session is up, as a real start says
-            entry = RUNTIME_OWNERSHIP._by_lease[placed.lease]
+            table().mark_started(placed.lease)  # the session is up, as a real start says
+            entry = table()._by_lease[placed.lease]
             seen.append(
                 (cpu_lane.PRIORITY.get(), launch_fabric.no_person_waits(object()), entry.person)
             )
@@ -57,7 +57,7 @@ def _manager() -> tuple[SessionManager, list[tuple[StartPriority, bool, bool]]]:
         async def release() -> None:
             lease, provider._runtime_lease = provider._runtime_lease, None
             if lease is not None:
-                await RUNTIME_OWNERSHIP.release(lease)
+                await table().release(lease)
 
         provider.start = AsyncMock(side_effect=start)
         provider.acquire_runtime_lease = AsyncMock()  # the share's placement took it

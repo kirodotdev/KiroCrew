@@ -28,6 +28,7 @@ from acp_runtime_helpers import _stub_sel_for_permission_tests  # noqa: F401
 from acp_runtime_helpers import _make_runtime
 from test_kas_mcp_reinject_unchanged_set import _BATCH, _old_handle
 
+from kiro_crew.acp import fabric_runtime_session_setup
 from kiro_crew.acp import runtime as acp_runtime
 from kiro_crew.acp import runtime_session_load, runtime_session_setup
 from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -85,7 +86,7 @@ class _World:
         monkeypatch.setattr(
             http_session, "build_claim_frame", lambda *a: {"caller": {}, "pid": 4242}
         )
-        monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", True)
+        monkeypatch.setattr(fabric_runtime_session_setup.http_listener, "SUPPORTED", True)
         for module in (acp_runtime, runtime_session_setup):
             monkeypatch.setattr(module, "send_claim", noop)
             monkeypatch.setattr(module, "publish_session_token", lambda *a: None)

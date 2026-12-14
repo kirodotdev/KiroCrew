@@ -39,7 +39,7 @@ class KasRuntime(KillableRuntime):
 @pytest.fixture
 def table():
     ro._reset_for_tests()
-    yield ro.RUNTIME_OWNERSHIP
+    yield ro.table()
     ro._reset_for_tests()
 
 
@@ -245,7 +245,9 @@ def test_a_kiro_subagent_takes_its_own_teardown():
 
 
 @pytest.mark.parametrize(("unconfirmed", "closed"), [(False, False), (True, True)])
-def test_an_unconfirmed_close_frees_no_room_on_the_shared_process(table, unconfirmed, closed):
+def test_an_unconfirmed_close_frees_no_room_on_the_shared_process(
+    runtime_fabric_on, table, unconfirmed, closed
+):
     """A session whose ``session/close`` the host never confirmed may still be
     resident, so its returned lease must not let a new chat in."""
     rt = KasRuntime(pid=9720)

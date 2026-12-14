@@ -19,6 +19,8 @@ import inspect
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, AbstractSet
 
+from kiro_crew.edition_locks import runtime_fabric_on
+
 if TYPE_CHECKING:
     from kiro_crew.session_lifecycle import SessionLifecycleService, _ChildTeardownHandler
 
@@ -262,9 +264,10 @@ async def _cancel_parent_children(
         self._deps.logger.exception("Parent end: cancelling sub-agents %s failed", list(agent_ids))
     # A run whose cancel failed (raised, or is still running past the bound) is still
     # live here. A run that ended is skipped, so after a clean cancel this closes nothing.
-    close_live_shared = getattr(handler, "close_live_shared_sessions", None)
-    # A handler without the coroutine (a test double, a MagicMock) has no backstop.
-    if agent_ids and inspect.iscoroutinefunction(close_live_shared):
-        closing = asyncio.ensure_future(close_live_shared(agent_ids))
-        self._owner._background_tasks.add(closing)
-        closing.add_done_callback(self._owner._background_tasks.discard)
+    if runtime_fabric_on():  # off, the companion runtime's release alone, as on main
+        close_live_shared = getattr(handler, "close_live_shared_sessions", None)
+        # A handler without the coroutine (a test double, a MagicMock) has no backstop.
+        if agent_ids and inspect.iscoroutinefunction(close_live_shared):
+            closing = asyncio.ensure_future(close_live_shared(agent_ids))
+            self._owner._background_tasks.add(closing)
+            closing.add_done_callback(self._owner._background_tasks.discard)

@@ -23,7 +23,7 @@ import pytest
 import pytest_asyncio
 from mcp_http_front_helpers import hold, release, start_front
 
-from kiro_crew.acp import child_spawn_record, runtime_session_setup
+from kiro_crew.acp import child_spawn_record, fabric_runtime_session_setup, runtime_session_setup
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import (
@@ -184,7 +184,7 @@ async def test_a_first_start_whose_claim_timed_out_scopes_the_call(
     monkeypatch.setattr(acp_runtime, "send_claim", _claim_timed_out)
     monkeypatch.setattr(runtime_session_setup, "send_agent_binding", _bound)
     monkeypatch.setattr(acp_runtime, "publish_session_token", lambda *a: None)
-    monkeypatch.setattr(runtime_session_setup.http_listener, "SUPPORTED", True)
+    monkeypatch.setattr(fabric_runtime_session_setup.http_listener, "SUPPORTED", True)
     rt: Any = SimpleNamespace(acp_backend=ACP_BACKEND_KAS, _mcp_gateway_socket=SOCK, pid=ME)
     setattr(rt, child_spawn_record.HOST_ATTR, None)
 

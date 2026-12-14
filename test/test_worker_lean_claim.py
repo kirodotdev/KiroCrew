@@ -19,6 +19,7 @@ import pytest
 from kiro_crew import execution_context, turn_class
 from kiro_crew import worker_mcp_selection as sel
 from kiro_crew.acp import chat_runtime_sharing as crs
+from kiro_crew.acp import chat_runtime_sharing_fabric as crs_fabric
 from kiro_crew.acp_backends import ACP_BACKEND_KAS
 from kiro_crew.config import live
 from kiro_crew.config.section_builders import _build_mcp_gateway_config
@@ -86,8 +87,10 @@ def world(monkeypatch):
     monkeypatch.setattr(crs, "chat_runtime_sharing_harness_enabled", lambda cfg, b: state.sharing)
     # The set is host-derived (no ``work_dir`` on macOS): pinned to the one engine
     # every chat shares, so the answers below hold on any test host.
-    monkeypatch.setattr(crs, "KAS_PER_SESSION_FIELDS", crs.KAS_PER_SESSION_FIELDS | {"work_dir"})
-    crs.note_kas_ready("", True)
+    monkeypatch.setattr(
+        crs_fabric, "KAS_PER_SESSION_FIELDS", crs_fabric.KAS_PER_SESSION_FIELDS | {"work_dir"}
+    )
+    crs_fabric.note_kas_ready("", True)
     return state
 
 
@@ -150,13 +153,13 @@ def test_the_price_reads_the_selection_the_kas_start_mounts_from(world, monkeypa
 
 
 def test_the_start_paths_readiness_decides(world):
-    crs._LAST_KAS_READY.clear()
+    crs_fabric._LAST_KAS_READY.clear()
     assert sel.engine_shares_now() is False  # no KAS start yet in this process
-    crs.note_kas_ready("", True)
+    crs_fabric.note_kas_ready("", True)
     assert sel.engine_shares_now() is True
-    crs.note_kas_ready("", False)  # a later start found an engine that queues chats
+    crs_fabric.note_kas_ready("", False)  # a later start found an engine that queues chats
     assert sel.engine_shares_now() is False
-    crs.note_kas_ready("bot-pin", True)  # a Bot's pin says nothing for the default
+    crs_fabric.note_kas_ready("bot-pin", True)  # a Bot's pin says nothing for the default
     assert sel.engine_shares_now() is False
 
 
@@ -165,7 +168,7 @@ async def test_a_claim_queued_before_readiness_is_granted_lean_once_it_stands(wo
     """The record half rides the claim; readiness is read when it is weighed."""
     from kiro_crew.agent_budget import LEAN_WEIGHT, AgentBudget
 
-    crs._LAST_KAS_READY.clear()  # a fresh gateway: no KAS start has recorded yet
+    crs_fabric._LAST_KAS_READY.clear()  # a fresh gateway: no KAS start has recorded yet
     assert sel.record_price(KEY) == sel.PRICE_LEAN
     budget = AgentBudget(
         read_free=lambda: 100_000,
@@ -180,7 +183,7 @@ async def test_a_claim_queued_before_readiness_is_granted_lean_once_it_stands(wo
     late = asyncio.ensure_future(budget.acquire(KEY, lean=True))
     await asyncio.sleep(0)
     assert not late.done()
-    crs.note_kas_ready("", True)  # the first KAS start records a sharing engine
+    crs_fabric.note_kas_ready("", True)  # the first KAS start records a sharing engine
     budget.release("w0")  # a whole slot ends; the line is weighed again
     await finished(late, "the queued lean claim")
     # Granted at the lean weight, beside three whole slots that keep their weight.
@@ -188,9 +191,9 @@ async def test_a_claim_queued_before_readiness_is_granted_lean_once_it_stands(wo
 
 
 def test_the_start_path_records_the_readiness_it_computes():
-    from kiro_crew.providers import chat_share
+    from kiro_crew.providers import chat_share_fabric as chat_share_fabric
 
-    source = inspect.getsource(chat_share.resolve_chat_share)
+    source = inspect.getsource(chat_share_fabric.resolve_chat_share)
     assert "note_kas_ready(pin, kas_ready)" in source
 
 
@@ -198,7 +201,7 @@ def test_a_claim_never_probes_the_engine(world, monkeypatch):
     def probe(*_a, **_k):
         raise AssertionError("the claim probed the engine")
 
-    monkeypatch.setattr(crs, "kas_chat_sharing_ready", probe)
+    monkeypatch.setattr(crs_fabric, "kas_chat_sharing_ready", probe)
     monkeypatch.setattr(turn_class, "classify_now", lambda key, **_k: (None, "c1"))
     turn_class.forget()
     assert asyncio.run(turn_class.classify_claim(KEY)) == (None, "c1", sel.PRICE_LEAN)  # the hop
@@ -224,7 +227,7 @@ def test_a_cached_class_reads_the_durable_record_in_one_hop(monkeypatch):
     execution_context.bind_session_execution(KEY, _record())
     assert execution_context.read_live_session_execution(KEY) is None
     monkeypatch.setattr(turn_class, "classify_now", lambda key, **_k: (None, "c1"))
-    crs.note_kas_ready("", True)  # a start found a sharing engine
+    crs_fabric.note_kas_ready("", True)  # a start found a sharing engine
     hops = _count_hops(monkeypatch)
     turn_class.forget()
     cold = asyncio.run(turn_class.classify_claim(KEY, ACP_BACKEND_KAS))
@@ -300,7 +303,7 @@ def test_lean_only_for_a_dashboard_chat_bound_to_an_item(monkeypatch, key, lean)
     and a worker-template session with no item do not."""
     execution_context.bind_session_execution(key, _record())
     _ledger(monkeypatch, {"chat-7-1": "chat-1-1"})
-    crs.note_kas_ready("", True)
+    crs_fabric.note_kas_ready("", True)
     turn_class.forget()
     price = _claim_price(key, ACP_BACKEND_KAS)
     assert (price == sel.PRICE_LEAN) is lean
@@ -328,7 +331,7 @@ def test_any_other_key_form_is_never_lean_and_reads_no_record(monkeypatch, key):
 
     monkeypatch.setattr(sel, "record_price", record)
     _ledger(monkeypatch, {"chat-7-1": "chat-1-1"})
-    crs.note_kas_ready("", True)  # a start found a sharing engine
+    crs_fabric.note_kas_ready("", True)  # a start found a sharing engine
     turn_class.forget()
     assert asyncio.run(turn_class.classify_claim(key, ACP_BACKEND_KAS))[2] == ""
     turn_class._CACHE[key] = (turn_class.time.monotonic(), (None, None))
@@ -342,7 +345,7 @@ def test_a_claim_before_the_bind_does_not_keep_the_worker_whole_slot(monkeypatch
     execution_context.bind_session_execution(KEY, _record())  # create
     bound: dict[str, str] = {}
     _ledger(monkeypatch, bound)
-    crs.note_kas_ready("", True)
+    crs_fabric.note_kas_ready("", True)
     turn_class.forget()
     hops = _count_hops(monkeypatch)
     first = asyncio.run(turn_class.classify_claim(KEY, ACP_BACKEND_KAS))  # eager start
@@ -461,9 +464,9 @@ def test_registry_mode_refuses_nothing_keeps_the_guards_and_prices_engines(
 def test_an_engine_that_queues_chats_keeps_counts_lifted_and_guards_on(kas_gateway):
     from kiro_crew import limits_off
 
-    crs._LAST_KAS_READY.clear()  # no start yet: every lift stands, as before
+    crs_fabric._LAST_KAS_READY.clear()  # no start yet: every lift stands, as before
     assert limits_off.lifted(limits_off.HOST_MEMORY)
-    crs.note_kas_ready("", False)
+    crs_fabric.note_kas_ready("", False)
     assert all(limits_off.lifted(n) for n in limits_off.COUNT_LIFTS)
     assert not any(limits_off.lifted(n) for n in MEMORY_GUARDS)
 
@@ -476,14 +479,14 @@ def test_a_claim_on_an_engine_below_the_sharing_floor_pays_an_engine(kas_gateway
 
     bound = (None, "chat-1-1") if key == KEY else (None, None)
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: bound)
-    crs.note_kas_ready("", False)
+    crs_fabric.note_kas_ready("", False)
     try:
         turn_class.forget()
         price = _claim_price(key)
         assert price == sel.PRICE_OWN_ENGINE
         assert _held_weight(price) == OWN_ENGINE_WEIGHT
     finally:
-        crs.note_kas_ready("", True)
+        crs_fabric.note_kas_ready("", True)
         turn_class.forget()
 
 
@@ -494,15 +497,15 @@ def test_a_claim_before_any_kas_start_pays_an_engine(kas_gateway, monkeypatch, k
     an engine until the first start records whether it shares."""
     bound = (None, "chat-1-1") if key == KEY else (None, None)
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: bound)
-    crs._LAST_KAS_READY.clear()
+    crs_fabric._LAST_KAS_READY.clear()
     turn_class.forget()
     try:
         assert _claim_price(key) == sel.PRICE_OWN_ENGINE
-        crs.note_kas_ready("", True)  # the first start found a sharing engine
+        crs_fabric.note_kas_ready("", True)  # the first start found a sharing engine
         turn_class.forget()
         assert _claim_price(key) != sel.PRICE_OWN_ENGINE
     finally:
-        crs.note_kas_ready("", True)
+        crs_fabric.note_kas_ready("", True)
         turn_class.forget()
 
 
@@ -522,8 +525,8 @@ def test_a_bots_unbound_worker_on_a_pin_that_does_not_share_pays_an_engine(
     monkeypatch.setattr(
         crewmate_harness, "route_pin", lambda cfg, k, o: "bot-pin" if k == bot else ""
     )
-    crs.note_kas_ready("", True)
-    crs.note_kas_ready("bot-pin", False)
+    crs_fabric.note_kas_ready("", True)
+    crs_fabric.note_kas_ready("bot-pin", False)
     turn_class.forget()
     try:
         price = _claim_price(bot)
@@ -539,12 +542,12 @@ def test_a_conductors_claim_below_the_sharing_floor_keeps_one_slot(kas_gateway, 
     from kiro_crew.agent_budget import PRIORITY_CONDUCTOR
 
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (PRIORITY_CONDUCTOR, KEY))
-    crs.note_kas_ready("", False)
+    crs_fabric.note_kas_ready("", False)
     try:
         turn_class.forget()
         assert _claim_price(KEY) == ""
     finally:
-        crs.note_kas_ready("", True)
+        crs_fabric.note_kas_ready("", True)
         turn_class.forget()
 
 
@@ -600,11 +603,11 @@ def test_a_bots_own_worker_on_an_engine_that_does_not_share_weighs_an_engine(
 
     monkeypatch.setattr(crewmate_harness, "route_pin", lambda cfg, key, override: pin)
     world.record = _mate_worker_record()
-    crs.note_kas_ready("", True)
-    crs.note_kas_ready(pin, False)
+    crs_fabric.note_kas_ready("", True)
+    crs_fabric.note_kas_ready(pin, False)
     assert sel.record_price(KEY) == sel.PRICE_EVERY_SERVER
     assert _claim_price(KEY) == sel.PRICE_OWN_ENGINE
-    crs.note_kas_ready(pin, True)
+    crs_fabric.note_kas_ready(pin, True)
     assert _claim_price(KEY) == ""
 
 
@@ -635,8 +638,8 @@ def test_the_price_is_the_placements_answer(world, monkeypatch, reason, price):
     from kiro_crew.agent_sdk import chat_runtime_sharing as facade
 
     assert sel.record_price(KEY) == sel.PRICE_LEAN
-    monkeypatch.setattr(crs, "chat_sharing_ineligible_reason", lambda **_kw: reason)
-    assert facade.chat_sharing_ineligible_reason is crs.chat_sharing_ineligible_reason
+    monkeypatch.setattr(crs_fabric, "chat_sharing_ineligible_reason", lambda **_kw: reason)
+    assert facade.chat_sharing_ineligible_reason is crs_fabric.chat_sharing_ineligible_reason
     assert sel.record_price(KEY) == price
 
 
@@ -646,7 +649,7 @@ def test_a_scope_of_one_under_isolation_weighs_an_engine(world, monkeypatch):
     monkeypatch.setattr(turn_class, "classify_now", lambda key, **_k: (None, "c1"))
     turn_class.forget()
     assert _claim_price(KEY) == sel.PRICE_LEAN
-    monkeypatch.setattr(crs, "share_principal_of", lambda key: key)
+    monkeypatch.setattr(crs_fabric, "share_principal_of", lambda key: key)
     turn_class.forget()
     assert _claim_price(KEY) == sel.PRICE_OWN_ENGINE
 
@@ -688,8 +691,8 @@ def test_a_mac_engine_keyed_by_folder_takes_no_lean_price(world, monkeypatch):
     """On macOS the engine is keyed by work folder, so workers in N folders run N
     engines: no lean price even where a free reading stands behind the limit."""
     assert sel.engine_shares_now() is True
-    mac_fields = crs.KAS_PER_SESSION_FIELDS - {"work_dir"}
-    monkeypatch.setattr(crs, "KAS_PER_SESSION_FIELDS", mac_fields)
+    mac_fields = crs_fabric.KAS_PER_SESSION_FIELDS - {"work_dir"}
+    monkeypatch.setattr(crs_fabric, "KAS_PER_SESSION_FIELDS", mac_fields)
     assert sel.engine_shares_now() is False
     assert _held_weight(sel.record_price(KEY)) == 1.0
 
@@ -723,8 +726,8 @@ def test_the_default_gateway_keeps_the_lift_the_price_and_the_width(kas_gateway,
 @pytest.fixture
 def isolated(world, monkeypatch):
     """People kept apart and no confirmed person: every key is its own share principal."""
-    monkeypatch.setattr(crs, "isolates_people", lambda: True)
-    monkeypatch.setattr(crs, "_principal_reader", None)
+    monkeypatch.setattr(crs_fabric, "isolates_people", lambda: True)
+    monkeypatch.setattr(crs_fabric, "_principal_reader", None)
     return world
 
 
@@ -858,7 +861,9 @@ def test_a_heavier_fairest_pick_is_not_granted_past_the_limit():
 
 def test_an_own_engine_refusal_off_kas_pays_one_slot(world, monkeypatch):
     """Only a KAS engine has the own-engine figure."""
-    monkeypatch.setattr(crs, "chat_sharing_ineligible_reason", lambda **_kw: "member_session")
+    monkeypatch.setattr(
+        crs_fabric, "chat_sharing_ineligible_reason", lambda **_kw: "member_session"
+    )
     assert sel.record_price(KEY) == sel.PRICE_OWN_ENGINE
     assert sel.record_price(KEY, "claude") == ""
 
@@ -867,7 +872,9 @@ def test_the_placement_is_asked_before_the_template(world, monkeypatch):
     """A session on another template that the placement keeps apart pays an engine."""
     world.record = _record(template="kirocrew")
     assert sel.record_price(KEY) == ""
-    monkeypatch.setattr(crs, "chat_sharing_ineligible_reason", lambda **_kw: "member_session")
+    monkeypatch.setattr(
+        crs_fabric, "chat_sharing_ineligible_reason", lambda **_kw: "member_session"
+    )
     assert sel.record_price(KEY) == sel.PRICE_OWN_ENGINE
 
 
@@ -907,7 +914,7 @@ def _burst(ready_after: bool | None, workers: int = 1000, pin: str = "") -> dict
         first = list(budget._held)
         out["before"] = (len(first), budget._held[first[0]].weight)
         if ready_after is not None:
-            crs.note_kas_ready(pin, ready_after)
+            crs_fabric.note_kas_ready(pin, ready_after)
         budget._recheck(asyncio.get_running_loop())
         await _settle()
         out["noted"] = sorted({budget._held[k].weight for k in first})
@@ -930,7 +937,7 @@ def _burst(ready_after: bool | None, workers: int = 1000, pin: str = "") -> dict
 def first_start(kas_gateway, monkeypatch):
     """Bound workers on a sharing gateway before any KAS start has noted readiness."""
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (None, "chat-1-1"))
-    crs._LAST_KAS_READY.clear()
+    crs_fabric._LAST_KAS_READY.clear()
     turn_class.forget()
     return kas_gateway
 
@@ -986,9 +993,9 @@ def test_a_bot_pin_no_start_has_read_weighs_an_engine(kas_gateway, monkeypatch, 
     monkeypatch.setattr(
         crewmate_harness, "route_pin", lambda cfg, k, o: "bot-pin" if k == bot else ""
     )
-    crs.note_kas_ready("", True)
+    crs_fabric.note_kas_ready("", True)
     if bot_ready is not None:
-        crs.note_kas_ready("bot-pin", bot_ready)
+        crs_fabric.note_kas_ready("bot-pin", bot_ready)
     turn_class.forget()
     try:
         assert _claim_price(bot) == price
@@ -1018,7 +1025,7 @@ def _on_pin(first_start, monkeypatch, case: str) -> str:
         monkeypatch.setattr(crew_placement, "crew_spec_side", lambda *_a, **_k: True)
     monkeypatch.setattr(crewmate_harness, "route_pin", lambda cfg, key, override: pin)
     if pin:
-        crs.note_kas_ready("", True)  # the default pin shares; the Bot's pin is unread
+        crs_fabric.note_kas_ready("", True)  # the default pin shares; the Bot's pin is unread
     return pin
 
 
@@ -1047,7 +1054,7 @@ def test_a_record_on_a_pin_not_noted_sharing_weighs_an_engine(
 
     pin = _on_pin(first_start, monkeypatch, case)
     if ready_after == "raises":
-        crs.note_kas_ready(pin, True)
+        crs_fabric.note_kas_ready(pin, True)
 
         def broken(*_a, **_k):
             raise RuntimeError("unreadable")
@@ -1069,7 +1076,7 @@ def test_the_budget_claim_prices_an_unbound_pooled_key_at_grant(kas_gateway, mon
     budget = _budget()
     monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (None, None))
-    crs.note_kas_ready("", False)
+    crs_fabric.note_kas_ready("", False)
     turn_class.forget()
     key = "wf-pool:run1:0"
 
@@ -1077,7 +1084,7 @@ def test_the_budget_claim_prices_an_unbound_pooled_key_at_grant(kas_gateway, mon
         weights = []
         async with claims_fabric._budget_claim(key, StartPriority.BACKGROUND):
             weights.append(budget._held[key].weight)
-            crs.note_kas_ready("", True)
+            crs_fabric.note_kas_ready("", True)
             budget._wake()
             weights.append(budget._held[key].weight)
         budget.release(key)
@@ -1098,7 +1105,7 @@ def test_the_budget_claim_prices_a_bound_default_worker_below_the_floor_an_engin
     budget = _budget()
     monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (None, "chat-1-1"))
-    crs.note_kas_ready("", False)
+    crs_fabric.note_kas_ready("", False)
     turn_class.forget()
 
     async def run() -> float:
@@ -1110,7 +1117,7 @@ def test_the_budget_claim_prices_a_bound_default_worker_below_the_floor_an_engin
     try:
         weight = asyncio.run(run())
     finally:
-        crs.note_kas_ready("", True)
+        crs_fabric.note_kas_ready("", True)
         turn_class.forget()
     assert weight == OWN_ENGINE_WEIGHT
     assert weight * SESSION_COST_MB == OWN_ENGINE_COST_MB == 384
@@ -1184,8 +1191,8 @@ def test_a_bots_own_worker_weighs_what_a_plain_worker_weighs(
     kas_gateway.sharing = state != "sharing off"
     if state == "not kas":
         kas_gateway.backend = "claude"
-    crs.note_kas_ready("", True)
-    crs.note_kas_ready(pin, state != "pin unread")
+    crs_fabric.note_kas_ready("", True)
+    crs_fabric.note_kas_ready(pin, state != "pin unread")
     budget = _budget()
     monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)
     monkeypatch.setattr(turn_class, "classify_now", lambda k, **_k: (None, "chat-1-1"))
@@ -1200,8 +1207,8 @@ def test_a_bots_own_worker_weighs_what_a_plain_worker_weighs(
     try:
         held = asyncio.run(run())
     finally:
-        crs.note_kas_ready(pin, True)
-        crs.note_kas_ready("", True)
+        crs_fabric.note_kas_ready(pin, True)
+        crs_fabric.note_kas_ready("", True)
         turn_class.forget()
     assert held == (LEAN_WEIGHT if weight == "lean" else weight)
 
@@ -1228,7 +1235,7 @@ def test_debt_a_bots_engine_is_not_priced(kas_gateway, monkeypatch, price, weigh
 
     monkeypatch.setattr(crewmate_harness, "route_pin", lambda cfg, key, override: "")
     monkeypatch.setattr(sel, "runs_on", lambda cfg, key: cfg.agent.acp_backend)
-    crs.note_kas_ready("", True)
+    crs_fabric.note_kas_ready("", True)
     turn_class.forget()
     budget = _budget()
     monkeypatch.setattr(claims_fabric, "AGENT_BUDGET", budget)

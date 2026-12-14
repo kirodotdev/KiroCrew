@@ -722,7 +722,7 @@ class AcpRuntime:
         # (pid, reading number, monotonic time its walk started reading, value), the
         # walk running now (pid, reading number, monotonic time it was submitted,
         # future of (started, value)) and the last number handed out
-        # (runtime_wire._shared_tree_cpu).
+        # (fabric_runtime_wire._shared_tree_cpu).
         self._tree_cpu_sample: tuple[int, int, float, int | None] | None = None
         self._tree_cpu_walk: (
             tuple[int, int, float, asyncio.Future[tuple[float, int | None]]] | None

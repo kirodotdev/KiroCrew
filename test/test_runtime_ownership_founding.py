@@ -13,6 +13,7 @@ import asyncio
 import pytest
 
 from kiro_crew import runtime_ownership as ro
+from kiro_crew import runtime_ownership_leases_fabric as rof
 from kiro_crew.testing.wait import await_until
 
 
@@ -215,9 +216,9 @@ class _AgedRuntime(_Runtime):
         return self.aged
 
 
-def test_a_process_past_its_age_ceiling_drains_instead_of_taking_joiners() -> None:
+def test_a_process_past_its_age_ceiling_drains_instead_of_taking_joiners(runtime_fabric_on) -> None:
     """Recycled by draining: its holders stay, the next chat founds a new process."""
-    table = ro.RuntimeOwnership()
+    table = rof.FabricRuntimeOwnership()
     old, new = _AgedRuntime(4101), _AgedRuntime(4102)
     made = iter([old, new])
 

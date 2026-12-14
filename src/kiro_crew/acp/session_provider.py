@@ -1310,8 +1310,11 @@ class AcpSessionProvider(LLMProvider):
         """
         from kiro_crew.edition_locks import runtime_fabric_on
 
-        bound = getattr(self._handle, "_bound_cwd", "") if runtime_fabric_on() else ""
-        return Path(bound) if isinstance(bound, str) and bound else self._runtime._work_dir
+        if runtime_fabric_on():
+            bound = getattr(self._handle, "_bound_cwd", "")
+            if isinstance(bound, str) and bound:
+                return Path(bound)
+        return self._runtime._work_dir
 
     @property
     def cwd(self) -> str:

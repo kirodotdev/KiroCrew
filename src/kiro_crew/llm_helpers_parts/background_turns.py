@@ -31,13 +31,10 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
 from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.deny_notice import host_reject_kwargs
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.image_refs import strip_image_refs
 from kiro_crew.llm_helpers_parts.backend_errors import is_context_overflow_error
 from kiro_crew.llm_helpers_parts.model_fallback import reactive_model_candidate
-from kiro_crew.llm_helpers_parts.person_background_turns import (
-    person_background_for_turn,
-    person_background_turn,
-)
 from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 from kiro_crew.llm_helpers_parts.turn_usage import (
     _billing_stat_holders,
@@ -297,10 +294,13 @@ async def run_bg_oneliner(
     # runtime's own timeout, not to a caller's. ``start_priority`` is what keeps a
     # person's wait here short; the queue waits are bounded by the gate's own
     # budgets.
-    # Work on one chat's behalf runs on that chat's own person's KAS process, in a
-    # fresh session destroyed below; everything else, and any refusal, takes ``_bg``.
-    session = await _open_person_background(crew_log_session_key, start_priority)
-    if session is None:
+    if runtime_fabric_on():
+        # Work on one chat's behalf runs on that chat's own person's KAS process, in a
+        # fresh session destroyed below; everything else, and any refusal, takes ``_bg``.
+        session = await _open_person_background(
+            crew_log_session_key, start_priority
+        ) or await sessions.get_bg_session(start_priority=start_priority)
+    else:
         session = await sessions.get_bg_session(start_priority=start_priority)
     # The stats object as it stands BEFORE this turn. The runner replaces it when
     # a turn actually begins, so comparing identity at teardown separates a turn
@@ -520,7 +520,7 @@ async def _open_person_background(owner_session_key: str, start_priority: StartP
     See :mod:`kiro_crew.acp.person_background`. Never raises ``Exception``: a task
     that cannot go there runs on the ``_bg`` runtime as before.
     """
-    if not owner_session_key:
+    if not runtime_fabric_on() or not owner_session_key:
         return None
     try:
         from kiro_crew.agent_sdk.person_background import open_person_background
@@ -746,16 +746,14 @@ async def _rewrite_lite_spec(sessions: Any) -> None:
     cancelled meanwhile must not close it early. Raises nothing but a cancellation.
     """
     from kiro_crew.agent import repair_lite_agent_spec, reset_after_spec_repair
-    from kiro_crew.consolidation_gate import CONSOLIDATE_KEYS
+    from kiro_crew.consolidation_gate import keys
     from kiro_crew.session import BACKGROUND_KEY  # circular import
 
     try:
         if await asyncio.to_thread(repair_lite_agent_spec):
             # Fixed keys: an ``_ensure_background`` start in flight is not yet in
             # ``session_keys()``, and the reset of ``_bg`` must still move its generation.
-            await reset_after_spec_repair(
-                sessions, (BACKGROUND_KEY, *CONSOLIDATE_KEYS), _lite_resets_failed
-            )
+            await reset_after_spec_repair(sessions, (BACKGROUND_KEY, *keys()), _lite_resets_failed)
     finally:
         _lite_rewrites["running"] -= 1
 
@@ -913,54 +911,62 @@ async def background_turn(
     # recycled while this turn runs, and its successor is a different ledger unit.
     _crew_log_owner = _background_crew_log_owner(sessions, crew_log_session_key, crew_log_kind)
     await _refuse_while_memory_critical(task)
-    # The same rewrite gate as the path below: a rewrite running at the pre-start
-    # read, or begun since, leaves that read unable to vouch for the session.
-    person_rewrites_begun = _lite_rewrites["begun"]
-    person_read_vouches = not _lite_rewrites["running"]
-    person = await person_background_for_turn(
-        crew_log_session_key,
-        agent=agent,
-        memory_store=memory_store,
-        spawn_backend=_background_spawn_backend(sessions),
-        open_person=_open_person_background,
-    )
-    if person is not None:
-        try:
-            vouched = person_read_vouches and _lite_rewrites["begun"] == person_rewrites_begun
-            unconfirmed = await _person_lite_unconfirmed(person, authored_before_spawn=vouched)
-            if not unconfirmed and vouched and _lite_rewrites["begun"] != person_rewrites_begun:
-                # A rewrite begun since the pre-start read can hide what this session loaded.
-                unconfirmed = await _person_lite_unconfirmed(person, authored_before_spawn=False)
-        except BaseException:
-            with contextlib.suppress(Exception):
-                await person.destroy()
-            raise
-        if unconfirmed:
-            logger.warning(
-                "Person background session: %s spec could not be confirmed tool-less "
-                "after the start; using the shared background session task=%s",
-                BACKGROUND_AGENT,
-                task,
-            )
-            try:
-                await person.destroy()
-            except Exception:
-                logger.debug("person background teardown failed task=%s", task, exc_info=True)
-            person = None
-    if person is not None:
-        async with person_background_turn(
-            person,
-            sessions,
-            task=task,
+    if runtime_fabric_on():
+        from kiro_crew.llm_helpers_parts.person_background_turns import (  # noqa: PLC0415
+            person_background_for_turn,
+            person_background_turn,
+        )
+
+        # The same rewrite gate as the path below: a rewrite running at the pre-start
+        # read, or begun since, leaves that read unable to vouch for the session.
+        person_rewrites_begun = _lite_rewrites["begun"]
+        person_read_vouches = not _lite_rewrites["running"]
+        person = await person_background_for_turn(
+            crew_log_session_key,
             agent=agent,
-            crew_log_owner=_crew_log_owner,
-            crew_log_kind=crew_log_kind,
-            crew_log_session_key=crew_log_session_key,
-            usage_key=session_key or BACKGROUND_KEY,
-            record_crew_log=_record_background_crew_log,
-        ) as person_client:
-            yield person_client
-        return
+            memory_store=memory_store,
+            spawn_backend=_background_spawn_backend(sessions),
+            open_person=_open_person_background,
+        )
+        if person is not None:
+            try:
+                vouched = person_read_vouches and _lite_rewrites["begun"] == person_rewrites_begun
+                unconfirmed = await _person_lite_unconfirmed(person, authored_before_spawn=vouched)
+                if not unconfirmed and vouched and _lite_rewrites["begun"] != person_rewrites_begun:
+                    # A rewrite begun since the pre-start read can hide what this session loaded.
+                    unconfirmed = await _person_lite_unconfirmed(
+                        person, authored_before_spawn=False
+                    )
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    await person.destroy()
+                raise
+            if unconfirmed:
+                logger.warning(
+                    "Person background session: %s spec could not be confirmed tool-less "
+                    "after the start; using the shared background session task=%s",
+                    BACKGROUND_AGENT,
+                    task,
+                )
+                try:
+                    await person.destroy()
+                except Exception:
+                    logger.debug("person background teardown failed task=%s", task, exc_info=True)
+                person = None
+        if person is not None:
+            async with person_background_turn(
+                person,
+                sessions,
+                task=task,
+                agent=agent,
+                crew_log_owner=_crew_log_owner,
+                crew_log_kind=crew_log_kind,
+                crew_log_session_key=crew_log_session_key,
+                usage_key=session_key or BACKGROUND_KEY,
+                record_crew_log=_record_background_crew_log,
+            ) as person_client:
+                yield person_client
+            return
     if memory_store:
         from uuid import uuid4
 

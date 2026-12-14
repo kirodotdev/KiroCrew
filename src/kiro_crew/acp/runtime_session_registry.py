@@ -248,10 +248,11 @@ def session_activity_at(self: AcpRuntime, session_id: str) -> float | None:
 
 def unregister_session(self: AcpRuntime, session_id: str) -> None:
     """Unregister a session queue (called by AcpSessionHandle.destroy)."""
-    from kiro_crew.mcp_gateway.http_session import revoke_http_session
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway.http_session import revoke_http_session  # noqa: PLC0415
 
-    # Its HTTP grant for Kiro Crew's own MCP servers ends with it.
-    revoke_http_session(self, session_id)
+        # Its HTTP grant for Kiro Crew's own MCP servers ends with it.
+        revoke_http_session(self, session_id)
     self._session_queues.pop(session_id, None)
     self._session_cwds.pop(session_id, None)
     self._mcp_reports().pop(session_id, None)

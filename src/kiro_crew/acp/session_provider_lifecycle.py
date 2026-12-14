@@ -30,7 +30,7 @@ from kiro_crew.acp.types import ACP_BACKEND_KIRO
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.providers.base import CancelOutcome
-from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, RUNTIME_OWNERSHIP
+from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, table
 
 logger = logging.getLogger("kiro_crew.acp.session_provider")
 
@@ -72,7 +72,7 @@ async def acquire_runtime_lease(self) -> None:
     async def _already_spawned() -> AcpRuntime:
         return runtime
 
-    acquisition = await RUNTIME_OWNERSHIP.acquire(
+    acquisition = await table().acquire(
         runtime,
         self._session_key,
         _already_spawned,
@@ -111,7 +111,7 @@ async def release_runtime_lease(self) -> None:
     if lease is None:
         return
     self._runtime_lease = None
-    await RUNTIME_OWNERSHIP.release(lease)
+    await table().release(lease)
 
 
 async def cleanup_session(self, session_id: str = "") -> None:

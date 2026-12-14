@@ -27,7 +27,7 @@ import ast
 import inspect
 import pathlib
 
-from kiro_crew.acp.chat_runtime_sharing import ChatRuntimeKey
+from kiro_crew.acp.chat_runtime_sharing_fabric import ChatRuntimeKey
 from kiro_crew.acp.runtime import AcpRuntime
 
 #: Runtime constructor parameter -> the key field that carries it.
@@ -221,7 +221,7 @@ _SCANNED_MODULES = (
 _LOCK_CALL = "workspace_cli_settings_lock"
 
 #: The module holding the one ``ChatRuntimeKey.build`` call site in the tree.
-_BUILD_CALL_SITE = "src/kiro_crew/providers/chat_share.py"
+_BUILD_CALL_SITE = "src/kiro_crew/providers/chat_share_fabric.py"
 
 
 def _repo_root() -> pathlib.Path:

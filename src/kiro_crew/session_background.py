@@ -28,6 +28,7 @@ from kiro_crew.agent_scratch import SharedScratchJoinError
 from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
 from kiro_crew.agent_sdk.tool_gate import harness_sandbox_mode
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.kiro_prerequisite import (
     identity_park_grace_remaining,
     mark_identity_parked,
@@ -801,6 +802,8 @@ class BackgroundSessionRuntime:
         process. Measured from the first sweep that found it empty. KAS only
         (positive identity); every other host keeps the staleness ceilings alone.
         """
+        if not runtime_fabric_on():
+            return None  # main keeps it to the age or memory ceiling
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
         if getattr(runtime, "acp_backend", None) != ACP_BACKEND_KAS:  # harness-ok: KAS only
@@ -835,7 +838,8 @@ class BackgroundSessionRuntime:
                 return False
             try:
                 if runtime.has_active_or_initializing_sessions():
-                    self._bg_empty_since = None
+                    if runtime_fabric_on():
+                        self._bg_empty_since = None
                     return False
             except Exception:
                 # Fail toward preserving work: a probe that cannot answer must
@@ -843,7 +847,9 @@ class BackgroundSessionRuntime:
                 logger.debug("idle-stale sweep: session probe failed", exc_info=True)
                 return False
             try:
-                stale_reason = await runtime._is_stale() or self._empty_long_enough(runtime)
+                stale_reason = await runtime._is_stale()
+                if runtime_fabric_on():
+                    stale_reason = stale_reason or self._empty_long_enough(runtime)
             except Exception:
                 logger.debug("idle-stale sweep: staleness probe failed", exc_info=True)
                 return False

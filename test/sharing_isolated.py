@@ -12,4 +12,6 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _people_isolated(_floor_monkeypatch):
-    _floor_monkeypatch.setattr("kiro_crew.acp.chat_runtime_sharing.isolates_people", lambda: True)
+    _floor_monkeypatch.setattr(
+        "kiro_crew.acp.chat_runtime_sharing_fabric.isolates_people", lambda: True
+    )

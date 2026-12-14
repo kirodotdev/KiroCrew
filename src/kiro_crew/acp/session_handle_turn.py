@@ -96,7 +96,6 @@ from kiro_crew.acp.session_handle_runtime_contract import (
 )
 from kiro_crew.acp.session_handle_watchdog import _WORKING_NEVER_LOGGED
 from kiro_crew.acp.stale_compaction import consume_stale_compaction_status
-from kiro_crew.acp.turn_park import note_park_state
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -130,6 +129,7 @@ from kiro_crew.acp.types import (
     claude_steer_runs,
 )
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.metrics.chat_runtime_share import (
     chat_leases_on,
     on_shared_process,
@@ -650,7 +650,10 @@ async def _run_turn(
     self._tool_dispatched = False
     self._report_evicted_attributions()
     self._tool_tracker.clear()
-    note_park_state(self, parkable=False)
+    if runtime_fabric_on():
+        from kiro_crew.acp.turn_park import note_park_state  # noqa: PLC0415 -- on only
+
+        note_park_state(self, parkable=False)
     self._reset_tool_silence()
     # A new turn starts a new batch window (``acp.batch_guard``).
     batch_window = getattr(self, "_batch_window", None)
