@@ -3757,6 +3757,10 @@ does not read on a session-level element, else the active agent's block default
 (`_crewSettingsMcp`, `kas_settings_mcp.stamp_settings_mcp`; 120 s for an agent
 that carries no stamp), so the server gets
 the budget `finish_settings_mcp` would give it in the block instead of 60 s. It
+also carries `_meta.kiro.versionNegotiation: "legacy"`: the gateway daemon answers
+every stub's `server/discover` with "method not found", so under KAS's default
+negotiation each stub is started for the probe, killed and started again, and
+`legacy` starts it once. It
 also carries `_meta.kiro.waitForReady: true` when its declaration sets the key
 (the stub keeps it only at the top level, where KAS drops it) and the active
 agent loads the server (it is not in that agent's `kas_settings_mcp.excluded_whole`),
