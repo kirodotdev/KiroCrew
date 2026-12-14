@@ -3055,6 +3055,22 @@ archived instead of being permanently deleted:
   frozen-prefix dashboard save archives only the originals of the rows the
   file-change bound rewrites (`file-changes`) and its foreign-dedup drops
   (`foreign-dedup`).
+- **No second rotate copy**: `_maybe_rotate` leaves out of its segment every
+  dropped row that carries a `meta.mid` and that a `rotate` segment of the same
+  chat already holds with every field equal
+  (`history_archive_text.already_archived`). An id-less row is always archived:
+  two real id-less rows can be equal in every field. Only the leading run of
+  such rows is left out, and the first row that is not one ends it: the full
+  read folds a segment whose head repeats the archive's tail, and a gap inside
+  that head would break the fold. An open tab saves its
+  whole window back after another writer's rotation, so without this each later
+  append archived that window again. The read walks segments newest first and
+  stops once every dropped row is found, or after the first segment whose first
+  row is not newer than the oldest dropped row (`ts` compared as instants). Each
+  segment's digests are held by its stat in `_digest_memo` (16 MiB), filled by
+  the rotation that writes it, so a chat that rotates on every append does not
+  read its segments again. A row it does not find is archived as before; when
+  every dropped row is found, no segment is written.
 - **Atomic writes**: exclusive-create (`open mode 'x'`) avoids TOCTOU clobber
 - **Durable before the replace**: `_archive_lines` fsyncs the archive file and
   syncs the archive directory and its parent (`atomic_write.fsync_dir`, a no-op

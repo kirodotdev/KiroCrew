@@ -20,8 +20,9 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -318,6 +319,133 @@ def row_identity(row: dict, line: str) -> str | bytes:
     if isinstance(mid, str) and mid:
         return mid
     return hashlib.blake2b(line.strip().encode("utf-8"), digest_size=16).digest()
+
+
+def _whole_row_digest(row: dict) -> bytes:
+    """A digest of every field of *row*, so two rows match only when nothing differs."""
+    text = json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.blake2b(text.encode("utf-8"), digest_size=16).digest()
+
+
+def _line_row(line: str) -> dict | None:
+    """The message row a transcript or segment *line* holds, else ``None``."""
+    if not line.strip():
+        return None
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    return row if isinstance(row, dict) and "_type" not in row else None
+
+
+def _instant(ts: object) -> float | None:
+    """*ts* as a POSIX instant (a naive stamp read as local time), or ``None``."""
+    if not isinstance(ts, str) or not ts:
+        return None
+    try:
+        return datetime.fromisoformat(ts).astimezone().timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+#: The first row's instant and the whole-row digests of each ``rotate`` segment a
+#: rotation compared against, held by the segment's stat like ``_segment_memo``, so a
+#: chat that rotates on every append reads each of its segments once. Bounded by memory
+#: (a 16-byte digest and its set slot, about 80 bytes a row); a segment that does not fit is read again next time.
+_DIGEST_MEMO_MAX_BYTES = 16 * 1024 * 1024
+_DigestEntry = tuple["float | None", frozenset]
+_digest_memo: "_LRUCache[_DigestEntry]" = _LRUCache(
+    maxsize=0,
+    max_weight=_DIGEST_MEMO_MAX_BYTES,
+    weigh=lambda entry: _SEGMENT_ENTRY_OVERHEAD + 80 * len(entry[1]),
+)
+
+
+def _digest_lines(lines: Iterable[str]) -> _DigestEntry:
+    """The first row's instant and every row's whole-row digest, for *lines*."""
+    first: float | None = None
+    seen_row = False
+    digests: set[bytes] = set()
+    for line in lines:
+        row = _line_row(line)
+        if row is None:
+            continue
+        if not seen_row:
+            first, seen_row = _instant(row.get("ts")), True
+        digests.add(_whole_row_digest(row))
+    return first, frozenset(digests)
+
+
+def _segment_digests(path: Path) -> _DigestEntry | None:
+    """:func:`_digest_lines` of a ``rotate`` segment, from the memo; ``None`` for another reason."""
+    key = _segment_key(path)
+    if key is not None and (hit := _digest_memo.get(key)) is not None:
+        return hit
+    with open(path, "rb") as handle:
+        records = bounded_records(
+            handle, path, cap=_SEGMENT_RECORD_CAP, label="history_archive_text"
+        )
+        header = json.loads(next(records, "") or "null")
+        # Only ``rotate`` rows are read back as the chat's older rows.
+        if not isinstance(header, dict) or header.get("reason") != "rotate":
+            return None
+        entry = _digest_lines(records)
+    if key is not None and _segment_key(path) == key:
+        _digest_memo[key] = entry
+    return entry
+
+
+def remember_segment(path: Path | None, lines: Sequence[str]) -> None:
+    """Hold the digests of the segment a rotation just wrote, so no later one reads it back."""
+    if path is not None and (key := _segment_key(path)) is not None:
+        _digest_memo[key] = _digest_lines(lines)
+
+
+def already_archived(base_dir: Path, key: str, dropped: Sequence[str]) -> set[int]:
+    """Indexes of the leading *dropped* lines whose rows a ``rotate`` segment of *key* holds.
+
+    A dashboard tab that stays open saves its whole window back into the live
+    file after a rotation took the older part of it, so the next rotation would
+    archive those rows a second time (and again on every later append). A row
+    matches only when it carries a ``meta.mid`` and every field is equal, so an
+    edited row is archived again, and so is an id-less row: two real id-less rows
+    can be equal in every field, and the one still live would be lost. Only the
+    leading run of matches counts: the full read folds a segment whose head
+    repeats the archive's tail, and a gap inside that head would break the fold.
+    Segments are read newest first. The walk stops once every dropped row is
+    found, or after the first segment whose first row is not newer than the
+    oldest dropped row: a segment older than that one ends before it. A row not
+    found is archived as before, so a miss costs disk, never a row. Raises
+    ``OSError`` when the archive directory cannot be listed.
+    """
+    wanted: dict[bytes, list[int]] = {}
+    oldest: float | None = None
+    for index, line in enumerate(dropped):
+        row = _line_row(line)
+        meta = row.get("meta") if row is not None else None
+        if row is None or not (isinstance(meta, dict) and meta.get("mid")):
+            break
+        wanted.setdefault(_whole_row_digest(row), []).append(index)
+        at = _instant(row.get("ts"))
+        if at is not None and (oldest is None or at < oldest):
+            oldest = at
+    found: set[int] = set()
+    for path in reversed(rotated_segment_paths(base_dir, key) if wanted else []):
+        try:
+            entry = _segment_digests(path)
+        except (OSError, ValueError, RecursionError):
+            continue
+        if entry is None:
+            continue
+        first, digests = entry
+        for digest in [d for d in wanted if d in digests]:
+            found.update(wanted.pop(digest))
+        if not wanted or (first is not None and oldest is not None and first <= oldest):
+            break
+    leading = 0
+    while leading in found:
+        leading += 1
+    return set(range(leading))
 
 
 #: A published ``rotate`` segment is never rewritten, so its parsed rows are held by the
