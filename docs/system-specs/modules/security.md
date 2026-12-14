@@ -379,10 +379,16 @@ global git files (`GIT_GLOBAL_FILES`: `~/.gitconfig`, `~/.config/git/config` and
 writable, because people ask an agent to add a line to them in ordinary work. `~/.git-credentials` stays writable at every tier. On macOS, `~/Library/LaunchAgents` is denied as a path rule at
 every tier, which also refuses creating it. A write gets `Read-only file system` (Linux)
 or `Operation not permitted` (macOS); the person runs that command in their own
-terminal. Not covered by this rule: shell start files and global git files at `standard`; `~/.ssh` at `standard` and `cc`; editor start files; `~/.local/bin`
-and Python's user `site-packages`; the person's other repositories; other desktops'
-autostart folders; `$XDG_DATA_DIRS` entries under the home. Further limits are tracked
-privately.
+terminal. Not covered by this rule: shell start files and global git files at `standard`;
+at `cc` and `strict`, a shell start file, X session file or global git file that does
+not exist yet, which a sandboxed command can still create (the seal stops a change to a
+file the person has, not a new one; no empty stand-in is put in the home); files a
+sealed start file sources (`~/.bash_aliases`, `~/.bashrc.d/`, plugin folders); the
+targets a global git config names (`include.path`, `core.hooksPath`); XDG folders that
+are absent; `~/.ssh` at `standard` and `cc`; editor start files; `~/.local/bin` and
+Python's user `site-packages`; the person's other repositories; other desktops'
+autostart folders and `.desktop` launchers; `$XDG_DATA_DIRS` entries under the home;
+developer-tool configs (`~/.npmrc`, `~/.cargo/config.toml`).
 
 The MCP registries are the person's, not the agent's
 ([decision](../../decisions/2026-11-20-agents-ask-before-changing-gateway-trusted-files.md)).
