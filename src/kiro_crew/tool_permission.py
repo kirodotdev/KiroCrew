@@ -248,9 +248,18 @@ class Ask:
         #: The agent the session runs, when the caller knows it: a session key
         #: with no execution record (a task-runner step) names its Bot this way.
         self.agent = agent
-        #: The deny-rule keys a YOLO pass waived for this call (:attr:`Policy.deny_pass`):
+        #: The deny-rule keys a deny pass waived for this call (:attr:`Policy.deny_pass`):
         #: the gate's second judgement and the wire's approval carry them.
         self.deny_waivers: frozenset[str] = frozenset()
+        #: Whether a person allowed that pass on an override card, set by the
+        #: pass; False for a live YOLO's, which no person answered.
+        self.deny_waived_by_person = False
+        #: The scope that person chose (``"once"`` / ``"session"``), for the audit row.
+        self.deny_waiver_scope = "once"
+        #: Set by a pass whose grant must still hold once the second judgement
+        #: allowed the call: run then, with no await before the allow, it re-checks
+        #: what the grant rests on and keeps a session scope; False refuses the call.
+        self.deny_commit: Callable[[], bool] | None = None
 
     @property
     def request_id(self) -> Any:
@@ -535,7 +544,8 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
 
 
 async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled | None:
-    """Allow *ask* once past the unlocked deny rule *refusal* names, under a live YOLO.
+    """Allow *ask* once past the unlocked deny rule *refusal* names: under a live
+    YOLO, or on a person's override card (``Ask.deny_waived_by_person``).
 
     ``None`` when the pass does not apply: no :attr:`Policy.deny_pass`, a refusal
     that is not the gate's, no key it waives, or a call only a person may approve
@@ -561,6 +571,10 @@ async def _deny_rule_pass(ask: Ask, policy: Policy, refusal: Refusal) -> Settled
     again = await run_in_tool_gate_pool(policy.gate.judge, ask, on_queue_timeout=_gate_unjudged)
     if isinstance(again, Refusal):
         return await _refuse(ask, policy, again)
+    if ask.deny_commit is not None and not ask.deny_commit():
+        return await _refuse(ask, policy, refusal)
+    if ask.deny_waived_by_person:
+        return await _allow(ask, policy, "deny_override", "approved", "person")
     from kiro_crew.security import soft_confirm
 
     # Under YOLO no soft-confirm row holds the call, so it leaves its audit row,
@@ -1067,16 +1081,19 @@ class SubagentRows:
         if reason:
             metadata["reason"] = reason
         if settled.rung == "deny_override":
-            # The fields the chat's own YOLO pass records (``grant_override``).
-            metadata.update(
-                scope="once", answered_by="yolo", rule=" ".join(sorted(ask.deny_waivers))
-            )
+            # The fields the chat's own card records: ``answered_by`` only for a
+            # live YOLO's pass (``grant_override``), none for the owner's click.
+            metadata.update(scope=ask.deny_waiver_scope, rule=" ".join(sorted(ask.deny_waivers)))
+            if settled.by != "person":
+                metadata["answered_by"] = "yolo"
         if child_grant:
             event = ask.event
             metadata["child_mcp_identity"] = f"{event.mcp_server_name}/{event.tool_name}"
             metadata["child_args_unverified"] = True
         if settled.outcome == "floor_refused":
             outcome = OUTCOME_REJECTED_TRANSPORT_FLOOR
+        elif settled.rung == "deny_override" and settled.by == "person":
+            outcome = "approved"
         else:
             outcome = "auto_approved" if reason else "approved"
         return {

@@ -1040,6 +1040,7 @@ class RunEventCoordinator(ManagerComponent):
         method does NOT end in ``_impl``, so it keeps this module's own globals.
         """
         from kiro_crew.dashboard.deny_override import (
+            SPAWN_DASHBOARD_STATE,
             SPAWN_FOLLOWS_CHAT_MODE,
             spawned_child_deny_pass,
         )
@@ -1148,5 +1149,9 @@ class RunEventCoordinator(ManagerComponent):
                 spawned_child_deny_pass,
                 info.root_session_key or info.parent_session_key or "",
                 info,
+                # Its override card's wait is a person's prompt like any other.
+                watch=prompt,
+                # Copied from the spawn, as the flag above is.
+                state=SPAWN_DASHBOARD_STATE.get(),
             ),
         )

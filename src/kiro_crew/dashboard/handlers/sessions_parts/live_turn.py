@@ -20,6 +20,7 @@ from kiro_crew import session_directive
 from kiro_crew.agent_sdk.mcp_problems import mcp_server_state
 from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard.body_numbers import body_int
+from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS
 from kiro_crew.dashboard.handlers._shared import (
     guard_owner_surface_routes,
     internal_memory_scope,
@@ -31,7 +32,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.app_scope import (
     _audit_app_denial,
     _sel,
 )
-from kiro_crew.dashboard.interaction_coordinator import _slot_decision
+from kiro_crew.dashboard.interaction_coordinator import _slot_decision, is_override_record
 from kiro_crew.dashboard.state import DashboardState, _displaying_slot
 from kiro_crew.validation_parts.core_agent_schemas import SPAWN_BATCH_MEMBERS_MAX
 
@@ -135,13 +136,64 @@ async def _resolve_app_approval(
     return _app_not_found(request_app, "approval_resolve", f"approval={approval_id}", reason)
 
 
+def _refuse_override_answer(
+    request: web.Request, state: DashboardState, approval_id: str, action: str
+) -> web.Response | None:
+    """Refuse an answer a coordinator deny-rule override card may not take, else ``None``.
+
+    The same rule the slot approve route holds for a chat's own override card
+    (``slot_approval``): the card is answered by an override action or a
+    rejection, and its allow comes only from the machine owner's own dashboard
+    session (not a Shared Crew teammate, an app, an internal caller or a relayed
+    pane, whose allow would outlive its one call), named by the card's
+    coordinator target (slot and instance).
+    """
+    from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
+
+    card = is_override_record(state._pending_approvals.get(approval_id))
+    wants = action in DENY_OVERRIDE_ACTIONS
+    if not (card or wants):
+        return None
+    code, status = "", 409
+    if wants and not card:
+        code = "deny_override_not_offered"
+    elif card and action == "approve":
+        code = "deny_override_card_answer"
+    elif wants and (
+        request.get("app")
+        or request.get("internal_auth") is True
+        or relayed_by_pane(request)
+        or not is_host_owner_dashboard_request(request)
+    ):
+        code, status = "deny_override_owner_only", 403
+    elif wants and request.query.get("origin") != "coordinator":
+        code, status = "deny_override_instance_required", 400
+    if not code:
+        return None
+    try:
+        _sel().log_api_access(
+            caller=str(request.get("user") or "dashboard"),
+            operation=f"tool_approval:{action}",
+            outcome="denied",
+            resources=approval_id,
+            error=code,
+        )
+    except Exception:
+        logger.warning("SEL audit failed for refused deny override %s", approval_id, exc_info=True)
+    return web.json_response({"error": code, "code": code}, status=status)
+
+
 async def api_approval_resolve(request: web.Request) -> web.Response:
     """POST /api/approvals/{id}/{action} — approve, reject, or reject_once."""
     state: DashboardState = request.app["state"]
     approval_id = request.match_info["id"]
     action = request.match_info["action"]
-    if action not in ("approve", "reject", "reject_once"):
+    if action not in ("approve", "reject", "reject_once", *DENY_OVERRIDE_ACTIONS):
         return web.json_response({"error": "invalid action"}, status=400)
+    refused = _refuse_override_answer(request, state, approval_id, action)
+    if refused is not None:
+        return refused
     request_app = str(request.get("app") or "")
     if request_app:
         return await _resolve_app_approval(request, state, request_app, approval_id, action)
@@ -203,10 +255,15 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
             return web.json_response(
                 {"error": "invalid response_id", "code": "invalid_response_id"}, status=400
             )
+        allow = action == "approve" or action in DENY_OVERRIDE_ACTIONS
         decision = (
-            "approved"
-            if action == "approve"
-            else "rejected_once" if action == "reject_once" else "rejected"
+            action
+            if action in DENY_OVERRIDE_ACTIONS
+            else (
+                "approved"
+                if action == "approve"
+                else "rejected_once" if action == "reject_once" else "rejected"
+            )
         )
         pending = state._pending_approvals.get(approval_id)
         # No await between checking the record and resolving its state-only future.
@@ -220,7 +277,7 @@ async def api_approval_resolve(request: web.Request) -> web.Response:
             reply = None
         elif current == instance:
             reply = shared_decisions.resolve_state_approval(
-                state, request, approval_id, action == "approve", decision, response_id
+                state, request, approval_id, allow, decision, response_id
             )
         elif pending is not None or settled_coordinator_target(state, approval_id) != (
             slot,

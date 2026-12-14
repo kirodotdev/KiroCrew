@@ -758,11 +758,16 @@ async def apply_approval_mode(
         # asked for auto-approval on one session and cannot answer for unrelated
         # background work. Only ``yolo`` and an all-slots ``trust`` sweep them.
         if not scoped:
+            # Imported here: this body runs on the handlers module's globals.
+            from kiro_crew.dashboard.interaction_coordinator import is_override_record
+
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
-                if (state._pending_approvals.get(aid) or {}).get("person_only"):
-                    # An organisation's ``ask`` on a web call (``web_ask_rule``):
-                    # a trust grant is not a person's answer to it.
+                _record = state._pending_approvals.get(aid) or {}
+                if _record.get("person_only") or is_override_record(_record):
+                    # An organisation's ``ask`` on a web call (``web_ask_rule``), or a
+                    # sub-agent's deny-rule override card: a trust grant is not a
+                    # person's answer to it.
                     continue
                 if not fut.done():
                     state.resolve_approval(aid, True)

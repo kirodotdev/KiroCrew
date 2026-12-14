@@ -119,6 +119,17 @@ def settled_coordinator_target(state: Any, approval_id: str) -> tuple[str, str] 
     return targets.get(approval_id)
 
 
+#: Where :meth:`ApprovalCoordinator.resolve_state_override` puts an allow's scope.
+_OVERRIDE_SCOPE = "deny_override_scope"
+
+
+def is_override_record(record: object) -> bool:
+    """Whether the coordinator *record* is a deny-rule override card."""
+    from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_META_KEY
+
+    return isinstance(record, dict) and bool(record.get(DENY_OVERRIDE_META_KEY))
+
+
 def _slot_decision(approved: bool, rejected_once: bool) -> str:
     """The decision string a slot's approval future carries."""
     if approved:
@@ -149,6 +160,7 @@ class ApprovalCoordinator:
         aws_first_use: str = "",
         soft_confirm: str = "",
         soft_confirm_why: str = "",
+        deny_override: dict[str, str] | None = None,
     ) -> bool:
         """Wait for a person's answer; an expired or cancelled wait answers ``False``.
 
@@ -158,7 +170,11 @@ class ApprovalCoordinator:
         a request a trust grant's sweep must leave open (``web_ask_rule``).
         *aws_first_use* is a first-use AWS card's mark (``person_ask.aws_card_mark``);
         *soft_confirm* and *soft_confirm_why* name a soft-confirm card's catalog row
-        and its reason (``person_ask.soft_card_mark``).
+        and its reason (``person_ask.soft_card_mark``). *deny_override* makes the
+        card a deny-rule override card: its display fields (``deny_override_*``,
+        already redacted) go on the record, only :meth:`resolve_state_override`
+        can allow it, and on an allow the answer's scope (``"once"`` /
+        ``"session"``) is written back to it under ``"scope"``.
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
@@ -185,6 +201,10 @@ class ApprovalCoordinator:
         if soft_confirm:
             record["soft_confirm"] = soft_confirm
             record["soft_confirm_why"] = soft_confirm_why
+        if deny_override is not None:
+            record.update(
+                {k: v for k, v in deny_override.items() if k.startswith("deny_override_")}
+            )
         if run_task_id and isinstance(task_index, int) and not isinstance(task_index, bool):
             # A task gate names its run and task as fields, so a project page
             # finds its own run's gate in the global listing without reading
@@ -213,7 +233,10 @@ class ApprovalCoordinator:
             state._BACKGROUND_APPROVAL_TIMEOUT_SECS if is_background else state._APPROVAL_TIMEOUT
         )
         try:
-            return await asyncio.wait_for(future, timeout=timeout)
+            approved = await asyncio.wait_for(future, timeout=timeout)
+            if deny_override is not None:
+                deny_override["scope"] = str(record.get(_OVERRIDE_SCOPE, "")) if approved else ""
+            return approved
         except asyncio.TimeoutError:
             # A tool permission request waiting on this prompt hears that nobody
             # answered, rather than reading the ``False`` as a person's no.
@@ -349,6 +372,11 @@ class ApprovalCoordinator:
 
     @staticmethod
     def resolve_state(state: Any, approval_id: str, approved: bool) -> bool:
+        if approved and is_override_record(state._pending_approvals.get(approval_id)):
+            # Only the owner's override click (``resolve_state_override``) allows a
+            # deny-rule override card: a plain approve, a trust or YOLO sweep, a
+            # Slack button or a pinned card settles nothing and the card stays open.
+            return False
         future = state._approval_futures.get(approval_id)
         if future and not future.done():
             future.set_result(approved)
@@ -361,6 +389,36 @@ class ApprovalCoordinator:
             )
             return True
         return False
+
+    @staticmethod
+    def resolve_state_override(state: Any, approval_id: str, action: str) -> bool:
+        """Allow the deny-rule override card *approval_id* with *action*.
+
+        *action* is one of ``deny_override.DENY_OVERRIDE_ACTIONS``; its scope is
+        written on the record for the waiting request. False for any other card,
+        any other action, or a request already settled. The caller has checked the
+        owner's own click.
+        """
+        from kiro_crew.dashboard.deny_override import override_decision
+
+        record = state._pending_approvals.get(approval_id)
+        outcome, scope = override_decision(action)
+        future = state._approval_futures.get(approval_id)
+        if outcome != "approved" or not is_override_record(record) or not future:
+            return False
+        if future.done():
+            return False
+        record[_OVERRIDE_SCOPE] = scope
+        future.set_result(True)
+        state._audit_and_broadcast_approval(
+            str(record.get("slot") or "state"),
+            approval_id,
+            True,
+            action,
+            origin="coordinator",
+            instance=_instance_of(state, approval_id),
+        )
+        return True
 
     @staticmethod
     def resolve(
