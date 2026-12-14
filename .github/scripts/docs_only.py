@@ -103,7 +103,7 @@ def shown(name: str) -> str:
     """*name* for a line of output: ``scripts/git_names.shown``, copied because the
     sparse checkouts that run this file hold ``.github/scripts`` alone (a test
     keeps the two equal)."""
-    if not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+    if not name.startswith('"') and not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
         return name
     out = []
     for c in name:

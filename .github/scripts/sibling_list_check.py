@@ -139,7 +139,7 @@ _LINE_BREAKING = frozenset("\x7f\x85\u2028\u2029")
 
 def shown(name: str) -> str:
     """*name* for one line: ``scripts/git_names.shown``, copied for the reason above."""
-    if not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
+    if not name.startswith('"') and not any(ord(c) < 0x20 or c in _LINE_BREAKING for c in name):
         return name
     out = []
     for c in name:
