@@ -11,6 +11,7 @@ from typing import Any, Final
 from kiro_crew.crew_log.projection_catalogue import TREE_PROJECTION_NAMES, WORKTREE_FOLD_NAME
 from kiro_crew.crew_log.projection_registry import _FOLDS
 from kiro_crew.crew_log.schema import MAX_ENTRY_BYTES
+from kiro_crew.edition_locks import runtime_fabric_on
 
 # --------------------------------------------------------------------------- #
 # A slot's folds on the projection kernel
@@ -80,12 +81,10 @@ _SLOT_FOLD_ROW_BYTES: Final[dict[str, int]] = {
 #: Default ceiling on the bytes EVERY warm slot cell may hold together, across every
 #: data home, slot and fold. 256 MiB.
 #:
-#: Sized so every fold at its caps FITS except a ``work`` board with full 200-event
-#: tails on hundreds of items, which is refused (:func:`_remember_slot_fold`): ``work``
-#: at 256 items x 200 events is about 134 MiB of rows, plus its ``acceptance`` and
-#: ``artifacts`` weighed by their own size (``_work_opaque_bytes``), ``panel`` 10.1 MiB,
-#: ``ledger`` 2.8 MiB. A 4,000-item board of small reports fits. A refused board is
-#: folded cold on each read instead.
+#: Sized so every fold at its caps FITS: ``work`` at 256 items x 200 events is 165.6 MiB
+#: (133.6 for rows, 32 for ``acceptance`` and ``artifacts``, :func:`_work_opaque`),
+#: ``panel`` 10.1 MiB, ``ledger`` 2.8 MiB. Smaller would refuse the biggest work board,
+#: the costliest to cold-fold.
 #:
 #: A ceiling on CHARGES, which run about 4x a cell's serialized size, so a full table is
 #: nearer 60 MiB resident.
@@ -179,8 +178,10 @@ def slot_fold_cell_bytes(name: str, state: "Mapping[str, Any] | None" = None) ->
     if state is not None and fold is not None:
         if fold.count_rows is not None:
             rows = max(0, fold.count_rows(state))
-        if fold.weigh_opaque is not None:
-            return (rows + 1) * slot_fold_row_bytes(name) + max(0, fold.weigh_opaque(state))
+        if name == "work" and runtime_fabric_on():
+            from kiro_crew.crew_log.projection_budget_fabric import work_opaque_bytes
+
+            return (rows + 1) * slot_fold_row_bytes(name) + work_opaque_bytes(state)
         if fold.count_opaque is not None:
             opaque = max(0, fold.count_opaque(state))
     return (rows + 1) * slot_fold_row_bytes(name) + opaque * MAX_ENTRY_BYTES
