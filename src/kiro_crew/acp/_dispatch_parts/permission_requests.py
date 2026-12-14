@@ -1237,7 +1237,8 @@ def build_permission_event(
         # for the path/purpose readers; only the trust flag stays False, and
         # the harness-published _meta.mcp identity below is the channel.
         _raw_params_trusted = (
-            _resolved_raw_params is not None and harness_backend != ACP_BACKEND_ANTIGRAVITY
+            _resolved_raw_params is not None
+            and harness_backend != ACP_BACKEND_ANTIGRAVITY  # harness-ok: Antigravity cached rawInput is model-written, not harness-published
         )
     if _resolved_raw_params is None:
         _inline = tool_call.get("input") or tool_call.get("params")
