@@ -445,11 +445,12 @@ kiro_crew.work_ledger_writes	_write_item_action	975dfe1c787e6c1e	shaped	L8a	TODO
 kiro_crew.work_vocab	work_stored_item_limit	c2b718beaf357aad	shaped	L8a-2	TODO: new function, no main counterpart	
 kiro_crew.workflow_memory	WorkflowScope.prepare	fd0f6c6c12f83476	shaped	L4	TODO: 2 line(s) differ from main	kiro_crew.workflow_memory:WorkflowScope.prepare
 kiro_crew.workflows.agent_exec	build_agent_fn.agent_fn	3f70b7d928c091a2	shaped	L4	TODO: 2 line(s) differ from main	kiro_crew.workflows.agent_exec:build_agent_fn.agent_fn
-kiro_crew.workflows.agent_pool	_WorkflowSessionWorker.__init__	df60610078fbb4b7	shaped	L4	TODO: 9 line(s) differ from main	kiro_crew.workflows.agent_pool:_WorkflowSessionWorker.__init__
+kiro_crew.workflows.agent_pool	_WorkflowSessionWorker.__init__	112935fc5fe905df	shaped	L4	TODO: 8 line(s) differ from main	kiro_crew.workflows.agent_pool:_WorkflowSessionWorker.__init__
 kiro_crew.workflows.agent_pool	_WorkflowSessionWorker._configured_delete_delay._configured	7c55cc9a7170734c	main	L4		kiro_crew.workflows.agent_pool:_WorkflowSessionWorker._configured_delete_delay._configured
+kiro_crew.workflows.agent_pool	_WorkflowSessionWorker._idle	3828e2bdeef708fb	shaped	L4	TODO: new function, no main counterpart	
 kiro_crew.workflows.agent_pool	_WorkflowSessionWorker.reset	9c7021b243b58aa7	shaped	L4	TODO: 9 line(s) differ from main	kiro_crew.workflows.agent_pool:_WorkflowSessionWorker.reset
 kiro_crew.workflows.agent_pool	_WorkflowSessionWorker.send_message	33d48b8eadad49f0	shaped	L4	TODO: 16 line(s) differ from main	kiro_crew.workflows.agent_pool:_WorkflowSessionWorker.send_message
-kiro_crew.workflows.agent_pool	_WorkflowSessionWorker.start	c4af067081644067	shaped	L4	TODO: 1 line(s) differ from main	kiro_crew.workflows.agent_pool:_WorkflowSessionWorker.start
+kiro_crew.workflows.agent_pool	_WorkflowSessionWorker.start	44594841ab154cb2	main	L4		kiro_crew.workflows.agent_pool:_WorkflowSessionWorker.start
 kiro_crew.workflows.agent_pool	build_pooled_agent_fn	9b97d34cacf8d096	shaped	L4	TODO: 7 line(s) differ from main	kiro_crew.workflows.agent_pool:build_pooled_agent_fn
 kiro_crew.workflows.agent_pool	build_pooled_agent_fn._make_pool._factory	c9b9927aacc5714f	shaped	L4	TODO: 3 line(s) differ from main	kiro_crew.workflows.agent_pool:build_pooled_agent_fn._make_pool._factory
 kiro_crew.workflows.agent_pool	build_pooled_agent_fn._run_unpooled	af114cd98fd0027f	main	L4		kiro_crew.workflows.agent_pool:build_pooled_agent_fn._run_unpooled

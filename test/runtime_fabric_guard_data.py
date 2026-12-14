@@ -164,14 +164,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.config.resolution", "drop_fabric_fields"),
         ("kiro_crew.config.schema", "_served_help"),
         ("kiro_crew.config.schema", "served"),
-        (
-            "kiro_crew.dashboard.server_runtime.config_watch",
-            "_register_config_watch._count_chat_runtime_sharing_toggle",
-        ),
-        (
-            "kiro_crew.dashboard.server_runtime.config_watch",
-            "_register_config_watch._count_chat_runtime_sharing_toggle.enabled",
-        ),
+        ("kiro_crew.dashboard.server_runtime.config_watch", "_register_config_watch._count_chat_runtime_sharing_toggle"),
+        ("kiro_crew.dashboard.server_runtime.config_watch", "_register_config_watch._count_chat_runtime_sharing_toggle.enabled"),
         ("kiro_crew.metrics.chat_runtime_share", "tenants_bucket"),
         ("kiro_crew.permission_floor", "refusal_for"),
         ("kiro_crew.session_idle_clock", "hibernate_limit"),
@@ -273,10 +267,8 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.workflow_memory", "WorkflowScope.prepare"),
         ("kiro_crew.workflows.agent_exec", "build_agent_fn.agent_fn"),
         ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker.__init__"),
-        (
-            "kiro_crew.workflows.agent_pool",
-            "_WorkflowSessionWorker._configured_delete_delay._configured",
-        ),
+        ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker._configured_delete_delay._configured"),
+        ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker._idle"),
         ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker.reset"),
         ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker.send_message"),
         ("kiro_crew.workflows.agent_pool", "_WorkflowSessionWorker.start"),
@@ -353,10 +345,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.mcp_start_wait", "_moved_onto_session"),
         ("kiro_crew.acp.session_mcp_crewmate", "_crewmate_worker_spec"),
         ("kiro_crew.acp.session_provider_mcp_reinject", "_apply_pending_mcp_reinjection"),
-        (
-            "kiro_crew.acp.session_provider_mcp_reinject",
-            "_apply_pending_mcp_reinjection._send_if_changed",
-        ),
+        ("kiro_crew.acp.session_provider_mcp_reinject", "_apply_pending_mcp_reinjection._send_if_changed"),
         ("kiro_crew.agent_sdk.worker_session_spec", "worker_session_spec"),
         ("kiro_crew.providers.base", "LLMProvider.runtime_abort_target"),
         # L5b-2, from its hand-over and its tip's switch reads (Guard 4 rows beside).
@@ -494,10 +483,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.session_cleanup", "SessionCleanup._expire_idle"),
         ("kiro_crew.session_pid_rss", "_build_child_map"),
         # L8a-1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
-        (
-            "kiro_crew.dashboard.handlers.work_ledger_conductor",
-            "_record_conductor_write._under_board",
-        ),
+        ("kiro_crew.dashboard.handlers.work_ledger_conductor", "_record_conductor_write._under_board"),
         ("kiro_crew.dashboard.handlers.work_ledger_conductor", "_work_ledger_record"),
         ("kiro_crew.dashboard.handlers.work_ledger_conductor", "api_work_dispatch_batch"),
         ("kiro_crew.dashboard.handlers.work_ledger_read", "_read_options"),
@@ -543,10 +529,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.work_ledger_writes", "_write_item_action"),
         ("kiro_crew.work_vocab", "work_stored_item_limit"),
         # L8b, from its hand-over and its tip's switch reads (Guard 4 rows beside).
-        (
-            "kiro_crew.crew_log.session_tree_projection",
-            "SessionTreeProjection._evict_spawned_to_cap_locked",
-        ),
+        ("kiro_crew.crew_log.session_tree_projection", "SessionTreeProjection._evict_spawned_to_cap_locked"),
         ("kiro_crew.crew_log.session_tree_projection_seed", "_fabric_on"),
         ("kiro_crew.crew_log.store_retention", "find_spawned_entries"),
         ("kiro_crew.dashboard.chat_fork", "_bind_fork_execution"),
@@ -646,10 +629,13 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-#: Guard 4: stored per-run copies of the switch, folded off like a read. A function
-#: that reads one is a Guard 4 seam even when it never calls the switch itself.
+#: Stored per-run copies of the switch. Guard 2 (i) accepts an import under a test on
+#: one; Guard 4 folds it off like a read, and a function that reads one is a Guard 4
+#: seam even when it never calls the switch itself.
 SWITCH_COPIES: dict[str, frozenset[str]] = {
-    "kiro_crew.workflows.agent_pool": frozenset({"self._fabric"}),
+    # Set once per run from runtime_fabric_on() (build_pooled_agent_fn); _holds_slot
+    # is only ever True when _fabric is (L4, check item S3).
+    "kiro_crew.workflows.agent_pool": frozenset({"self._fabric", "self._holds_slot"}),
 }
 
 #: Guard 4: main functions that read no switch but carry a ruled off-inert shape

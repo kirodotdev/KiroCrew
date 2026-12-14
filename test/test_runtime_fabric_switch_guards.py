@@ -204,6 +204,22 @@ def test_an_import_in_the_on_branch_passes(tmp_path: Path, body: str) -> None:
     assert _imports(src, tmp_path) == []
 
 
+def test_an_import_under_a_listed_stored_copy_passes(tmp_path: Path) -> None:
+    src = """
+    class W:
+        async def send(self):
+            if not self._fabric:
+                return 1
+            from kiro_crew.fab import claim
+        def idle(self):
+            if self._holds:
+                from kiro_crew.fab import give_back
+    """
+    copies = frozenset({"self._fabric", "self._holds"})
+    assert g.scan_fabric_imports(REL, textwrap.dedent(src), _is_fabric(tmp_path), copies) == []
+    assert len(_imports(src, tmp_path)) == 2
+
+
 def test_a_type_checking_import_passes(tmp_path: Path) -> None:
     src = """
     from typing import TYPE_CHECKING
@@ -411,7 +427,11 @@ def test_the_switch_is_read_only_at_listed_seams() -> None:
 def test_no_main_module_imports_a_fabric_module_off_the_on_branch() -> None:
     is_fabric = g.fabric_predicate(DATA)
     found = [
-        f for rel, src in g.iter_sources(None) for f in g.scan_fabric_imports(rel, src, is_fabric)
+        f
+        for rel, src in g.iter_sources(None)
+        for f in g.scan_fabric_imports(
+            rel, src, is_fabric, DATA.SWITCH_COPIES.get(g.module_of(rel), frozenset())
+        )
     ]
     assert not found, "\n".join(map(str, found))
 

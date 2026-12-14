@@ -344,8 +344,8 @@ def _on_test(test: ast.AST, names: _Names, on_locals: set[str]) -> bool:
     """True when *test* being true means the switch is on."""
     if names.is_switch_call(test):
         return True
-    if isinstance(test, ast.Name) and test.id in on_locals:
-        return True
+    if isinstance(test, (ast.Name, ast.Attribute)) and _dotted(test) in on_locals:
+        return True  # a local copy, or a stored copy listed in SWITCH_COPIES
     if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
         return any(_on_test(v, names, on_locals) for v in test.values)
     return False
@@ -379,12 +379,16 @@ def _exits(body: list[ast.stmt]) -> bool:
 
 
 def _guarded(
-    node: ast.AST, parents: dict[ast.AST, ast.AST], tree: ast.Module, names: _Names
+    node: ast.AST,
+    parents: dict[ast.AST, ast.AST],
+    tree: ast.Module,
+    names: _Names,
+    copies: frozenset[str] = frozenset(),
 ) -> str:
     """``""`` when *node* only runs with the switch on (or for type checking), else why not."""
     chain = _scope_chain(node, parents)
     fn = next((n for n in reversed(chain) if isinstance(n, _FUNCS)), None)
-    on_locals = _on_locals(fn, tree, names)
+    on_locals = _on_locals(fn, tree, names) | set(copies)
     child: ast.AST = node
     cur = parents.get(node)
     while cur is not None:
@@ -443,7 +447,13 @@ def _may_name_fabric(source: str, is_fabric: Callable[[str], bool]) -> bool:
     return pattern is None or pattern.search(source) is not None
 
 
-def scan_fabric_imports(rel: str, source: str, is_fabric: Callable[[str], bool]) -> list[Finding]:
+def scan_fabric_imports(
+    rel: str,
+    source: str,
+    is_fabric: Callable[[str], bool],
+    copies: frozenset[str] = frozenset(),
+) -> list[Finding]:
+    """Guard 2 (i) on one file; *copies* are its stored switch copies (``SWITCH_COPIES``)."""
     module = module_of(rel)
     if is_fabric(module) or not _may_name_fabric(source, is_fabric):
         return []
@@ -455,7 +465,7 @@ def scan_fabric_imports(rel: str, source: str, is_fabric: Callable[[str], bool])
     for node in ast.walk(tree):
         targets = _fabric_targets(node, module, is_package, is_fabric)
         if targets:
-            why = _guarded(node, parents, tree, names)
+            why = _guarded(node, parents, tree, names, copies)
             if why:
                 rule = (
                     "G2-top-level-import"
@@ -1295,7 +1305,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         found = [
             f
             for rel, src in iter_sources(paths or None)
-            for f in scan_fabric_imports(rel, src, is_fabric)
+            for f in scan_fabric_imports(
+                rel, src, is_fabric, data.SWITCH_COPIES.get(module_of(rel), frozenset())
+            )
         ]
         return _report(found, data, "Guard 2 fabric-imports")
     if args.guard == "off-start":
