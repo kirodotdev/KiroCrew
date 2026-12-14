@@ -16,8 +16,8 @@ from test_conductor_allowed_tools_survive import _edit_allowed, _read, agents_di
 
 
 @pytest.fixture(autouse=True)
-def _switch_off(monkeypatch):
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+def _switch_off(_floor_monkeypatch):
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
 def _stand_in(monkeypatch, module: str, name: str, value) -> None:

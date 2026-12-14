@@ -93,17 +93,16 @@ async def test_off_a_unix_socket_caller_is_unknown(monkeypatch):
     app.router.add_get("/", handler)
     runner = web.AppRunner(app)
     await runner.setup()
-    folder = tempfile.mkdtemp(prefix="rfoff", dir="/tmp")
-    path = str(Path(folder) / "s.sock")
-    try:
-        await web.UnixSite(runner, path).start()
-        async with ClientSession(connector=UnixConnector(path=path)) as client:
-            async with client.get("http://localhost/") as resp:
-                assert resp.status == 200
-    finally:
-        await runner.cleanup()
-        Path(path).unlink(missing_ok=True)
-        Path(folder).rmdir()
+    # A short /tmp folder: an AF_UNIX path is capped near 104 bytes, which tmp_path can pass.
+    with tempfile.TemporaryDirectory(prefix="rfoff", dir="/tmp") as folder:
+        path = str(Path(folder) / "s.sock")
+        try:
+            await web.UnixSite(runner, path).start()
+            async with ClientSession(connector=UnixConnector(path=path)) as client:
+                async with client.get("http://localhost/") as resp:
+                    assert resp.status == 200
+        finally:
+            await runner.cleanup()
     assert seen == [("unknown", True)]
 
 
@@ -351,7 +350,8 @@ def test_off_a_turn_timing_point_returns_at_once_and_adds_nothing(
 
     monkeypatch.setattr(turn_timing, "ENABLED", True)
     trips = tripwire("kiro_crew.turn_timing_fabric", "kiro_crew.turn_timing_probe")
-    token = turn_timing._current.set(None)
+    previous = turn_timing._current.get()
+    turn_timing._current.set(None)
     try:  # the record never outlives this test, red or green
         turn_timing.begin("chat-a", "dashboard", 0.0)
         before = dict(turn_timing._current.get())
@@ -360,7 +360,7 @@ def test_off_a_turn_timing_point_returns_at_once_and_adds_nothing(
             assert turn_timing._current.get() == before
         assert trips == []
     finally:
-        turn_timing._current.reset(token)
+        turn_timing._current.set(previous)
 
 
 _MAINS_OWN = ("begin", "gate_acquired")

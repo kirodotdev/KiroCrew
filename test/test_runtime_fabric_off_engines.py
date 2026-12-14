@@ -251,11 +251,12 @@ def test_off_a_recall_query_in_a_normal_work_embeds_interactive(monkeypatch):
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
     from kiro_crew import embeddings_settings as es
 
-    token = es.embedding_work.set(es.EmbeddingWork(priority=es.PRIORITY_NORMAL, deadline=None))
+    previous = es.embedding_work.get()
+    es.embedding_work.set(es.EmbeddingWork(priority=es.PRIORITY_NORMAL, deadline=None))
     try:
         assert es.query_priority() == es.PRIORITY_INTERACTIVE
     finally:
-        es.embedding_work.reset(token)
+        es.embedding_work.set(previous)
 
 
 def test_off_an_embed_call_adds_no_steps_to_a_timed_turn(monkeypatch):

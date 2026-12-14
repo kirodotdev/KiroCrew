@@ -76,9 +76,9 @@ def _same(monkeypatch: pytest.MonkeyPatch, step: str) -> list[str | None]:
 
 
 @pytest.fixture(autouse=True)
-def _fabric_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def _fabric_on(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """The section read is the runtime fabric's; off, the floor reads ``load().hooks``."""
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "1")
 
 
 @pytest.fixture

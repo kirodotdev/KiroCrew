@@ -14,8 +14,8 @@ from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef
 
 
 @pytest.fixture(autouse=True)
-def _switch_off(monkeypatch):
-    monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
+def _switch_off(_floor_monkeypatch):
+    _floor_monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", "0")
 
 
 def test_off_a_childs_server_list_reads_no_spec(monkeypatch):
