@@ -627,3 +627,21 @@ def test_a_header_with_a_default_cap_and_no_mark_stays_lifted(monkeypatch):
     _header_path().write_text(json.dumps(raw), encoding="utf-8")
     _create_n(33)
     assert len(wl.list_work_items(CONDUCTOR)) == 33
+
+
+def test_on_the_welcome_digest_of_a_marked_header_carries_the_mark():
+    """On, a reader gets the cap mark, so the warm brief's hash covers it.
+
+    The off answer (main's ``8570b73f...``, the mark dropped) is pinned in
+    ``test_work_ledger_off_visible_pins.py``; this is the same header read on.
+    """
+    from test_work_ledger_off_visible_pins import _MARKED_HEADER
+
+    from kiro_crew.dashboard.warm_task_brief_inputs import ledger_digest
+
+    record = wl.ConductorRecord.from_dict(_MARKED_HEADER)
+    assert record.to_dict()["concurrency_cap_set"] is True
+    assert (
+        ledger_digest(record, [], {})
+        == "0aa16cb3f5f31536a98b10fd62ef0cce53a21069b6aeab6b051aa8aed3db8b9b"
+    )
