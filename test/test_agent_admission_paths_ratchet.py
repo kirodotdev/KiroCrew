@@ -84,6 +84,8 @@ ADMISSION_SITES: dict[Site, frozenset[str]] = {
     # The before-dispatch lookup of a KAS worker's spec, refusing what KAS startup refuses.
     ("agent_sdk/worker_session_spec.py", "_kas_session_spec"): frozenset({FRESH}),
     ("providers/chat_share.py", "ChatSharePlacement._admit_joiner"): frozenset({FORK}),
+    # The runtime fabric's placement; chat_share.resolve_chat_share imports it only on.
+    ("providers/chat_share_fabric.py", "ChatSharePlacement._admit_joiner"): frozenset({FORK}),
 }
 
 # Per admission site: (gates it does not reference, whether something else covers it).
@@ -134,6 +136,12 @@ KNOWN_GAPS: dict[Site, tuple[frozenset[str], str]] = {
         "enterprise ceiling needs no join-time check: the joiner's own "
         "create_session / load_session runs AcpRuntime._refuse_over_ceiling_start "
         "for the agent it will run, against the ceiling as it stands at that start",
+    ),
+    ("providers/chat_share_fabric.py", "ChatSharePlacement._admit_joiner"): (
+        frozenset({FRESH}),
+        "covered as main's providers/chat_share.py row says: the runtime fabric's copy "
+        "of the same JOIN confirmation, reached only with the fabric on "
+        "(chat_share.resolve_chat_share imports it behind runtime_fabric_on())",
     ),
 }
 

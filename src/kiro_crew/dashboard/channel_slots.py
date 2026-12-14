@@ -79,9 +79,9 @@ from kiro_crew.dashboard.state import (
     _normalize_slot_key,
     durable_row_count,
     note_crew_log_class,
+    push_slots_reading_failure,
     row_mid,
 )
-from kiro_crew.dashboard.state_parts.slots_push import push_slots_reading_failure
 from kiro_crew.dashboard.tab_marks import CHANNEL_MARK_READERS, seed_tab_marks
 from kiro_crew.dashboard.transcript_binding import (
     agent_holders,
