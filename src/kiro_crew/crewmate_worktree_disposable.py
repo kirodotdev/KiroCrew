@@ -1,14 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Whether a Bot worker's own worktree can be removed without losing anything.
+"""Whether a Bot's worktree can be removed without losing anything.
 
-:func:`is_provably_disposable` is what a worker's close and the Bot's deletion
-(:mod:`kiro_crew.crewmate_worktree`) ask before ``git worktree remove`` runs on
-a worker's own worktree. It keeps the worktree for anything the removal would
-lose that ``git worktree remove`` does not itself refuse for: what ``status``
-lists, a change a config or an index flag hides from it, what the worktree's own
-git folder holds, a submodule folder's files, a commit only that git folder
-reaches. Anything it cannot read keeps the worktree too. Every function here
-blocks; callers run them off the event loop.
+:func:`is_provably_disposable` is what a worker's close asks before ``git worktree
+remove`` runs on the worker's own worktree, what the Bot's deletion
+(:mod:`kiro_crew.crewmate_worktree`) asks before it runs on any of the Bot's
+worktrees, the shared one included, and what :func:`~kiro_crew.crewmate_worktree.ensure`
+asks before it makes again a worktree whose preparation never finished. It keeps
+the worktree for anything the removal would lose that ``git worktree remove`` does
+not itself refuse for: what ``status`` lists, a change a config or an index flag
+hides from it, what the worktree's own git folder holds, a submodule folder's
+files, a commit, tag, tree or blob only that git folder reaches. Anything it
+cannot read keeps the worktree too. Every function here blocks; callers run them
+off the event loop.
 """
 
 from __future__ import annotations
@@ -57,19 +60,24 @@ def is_provably_disposable(
 ) -> tuple[bool, str]:
     """Whether removing the worktree *dest* of *repo* provably loses nothing, and if not, why.
 
-    The check a Bot worker's own worktree gets: its close and the Bot's deletion
-    both ask it. Removable only when ALL hold, each status read with
+    The check a Bot's worktrees get: a worker's close asks it of the worker's own,
+    the Bot's deletion asks it before it removes any of them, and a remake asks it of
+    one whose preparation never finished. Removable only when
+    ALL hold, each status read with
     :data:`_SHOW_ALL_STATE`: git lists *dest* as a worktree of *repo*, not locked,
     on a branch (a detached HEAD's commits may be on no branch) that is
     *own_branch* unless that is ``None``; the repository names no checkout filter;
-    its own git folder holds only entries known to be safe
-    (:func:`_git_folder_keep_reason`); no submodule
+    its own git folder holds only entries known to be safe, ``AUTO_MERGE`` only
+    while it names ``HEAD``'s tree (:func:`_git_folder_keep_reason`); no submodule
     folder holds anything and no gitlink is staged at another commit
     (:func:`_submodule_keep_reason`, read before ``status`` so no submodule's
-    own commands run); no commit is reached only by this worktree's own ``HEAD``
-    reflog or per-worktree refs (:func:`_commit_keep_reason`); ``status`` lists
-    nothing at all, untracked and ignored files included, never entering a
-    submodule, and opens every folder; and no tracked file flagged
+    own commands run); no commit or tag is reached only by what this
+    worktree's own git folder records, its ``HEAD`` reflog, per-worktree refs and
+    their reflogs, ``ORIG_HEAD``, ``REBASE_HEAD`` and ``FETCH_HEAD``, and every tree
+    or blob those name is held by a shared ref through tags and trees alone
+    (:func:`_commit_keep_reason`); ``status`` lists nothing at all, untracked and
+    ignored files included, never entering a submodule, and opens every folder;
+    and no tracked file flagged
     assume-unchanged or skip-worktree is edited or deleted (:func:`_flagged_changes`);
     and it has no settings of its own, sparse checkout among them
     (:func:`_worktree_settings_keep_reason`). Ignored files keep it: a ``.env`` or a notes file
@@ -104,7 +112,12 @@ def _keep_reason(
     folder = _own_git_folder(wt, dest)
     if not folder:
         return "git could not read its state"
-    if why := _git_folder_keep_reason(folder, also_safe=("locked",) if "locked" in entry else ()):
+    from kiro_crew.crewmate_worktree_history import auto_merge_names_heads_tree
+
+    also_safe: tuple[str, ...] = ("locked",) if "locked" in entry else ()
+    if auto_merge_names_heads_tree(wt, dest, folder):
+        also_safe += ("AUTO_MERGE",)
+    if why := _git_folder_keep_reason(folder, also_safe=also_safe):
         return why
     if why := _worktree_settings_keep_reason(wt, repo, dest, folder):
         return why
@@ -153,11 +166,16 @@ _UNREADABLE_FOLDER = "could not open directory"
 #: clean, measured on git 2.50.1: a fresh worktree leaves ``HEAD``, ``ORIG_HEAD``,
 #: ``commondir``, ``gitdir``, ``index``, ``logs/HEAD`` and an empty ``refs/``; a
 #: commit, checkout, fetch, pull, reset and gc add ``COMMIT_EDITMSG`` and
-#: ``FETCH_HEAD``; sparse checkout adds ``config.worktree`` and ``info/sparse-checkout``,
+#: ``FETCH_HEAD``; on git 2.47.3 a rebase that stopped and went on leaves
+#: ``REBASE_HEAD``, whose commit :func:`_commit_keep_reason` reads as it does
+#: ``ORIG_HEAD``'s; sparse checkout adds ``config.worktree`` and ``info/sparse-checkout``,
 #: which :func:`_worktree_settings_keep_reason` reads. ``refs/`` and ``logs/refs/`` hold the per-worktree refs and their reflogs, which
-#: :func:`_commit_keep_reason` reads. Anything else, a paused operation's state
-#: (``rebase-apply``, ``MERGE_HEAD``, ``sequencer``, ``BISECT_LOG``) or a file a later
-#: git adds, keeps the worktree: what is not known to be safe is kept.
+#: :func:`_commit_keep_reason` reads. ``AUTO_MERGE`` is safe only while it names
+#: ``HEAD``'s tree, as a finished rebase, cherry-pick or ``pull --rebase`` leaves it
+#: on git 2.47.3 (the next commit removes it; :func:`_keep_reason` asks). Anything
+#: else, a paused operation's state (``rebase-apply``, ``MERGE_HEAD``, ``sequencer``,
+#: ``BISECT_LOG``) or a file a later git adds, keeps the worktree: what is not known
+#: to be safe is kept.
 _SAFE_GIT_FILES = frozenset(
     {
         "HEAD",
@@ -167,6 +185,7 @@ _SAFE_GIT_FILES = frozenset(
         "gitdir",
         "COMMIT_EDITMSG",
         "FETCH_HEAD",
+        "REBASE_HEAD",
         "config.worktree",
         os.path.join("logs", "HEAD"),
         os.path.join("info", "sparse-checkout"),
@@ -221,17 +240,35 @@ _PER_WORKTREE_REFS = ("refs/worktree", "refs/bisect", "refs/rewritten")
 
 
 def _commit_keep_reason(wt, repo: str, dest: str) -> str:
-    """Why a commit keeps the worktree *dest* of *repo*, ``""`` when none does.
+    """Why a commit, tag, tree or blob keeps the worktree *dest* of *repo*, ``""`` when none does.
 
     The worktree's own ``HEAD`` reflog, its per-worktree refs and their reflogs go
     with it, so a commit only they reach (made on a detached HEAD and left, kept by
     a ``refs/worktree/`` or ``refs/bisect/`` ref, or one such a ref pointed at
-    before it moved) would be lost. What survives is
-    every shared ref and reflog plus the main checkout's ``HEAD``, read from
-    *repo* with ``--single-worktree``. Branches and stashes are shared refs.
-    shortcut: the commits go on one command line, so a reflog past the
-    argument-size limit fails the read and keeps the worktree; pass them on
-    stdin if that ever happens.
+    before it moved) would be lost, as would a tag, tree or blob only they name.
+    What survives is every shared ref and reflog plus the main checkout's
+    ``HEAD``, read from *repo* with ``--single-worktree``. Branches and stashes are
+    shared refs. Two ``rev-list`` walks ask, offline (:func:`_offline_env`), so
+    neither fetches from a partial clone's remote. The first lists commits alone,
+    opens no commit's tree and stops at the first: one only these names reach, a
+    tag's commit included. Only once every commit stays does the second run, with
+    ``--objects``: no commit is left to walk, so it opens no commit's tree and
+    prints only what the names hold that no shared ref holds through tags and trees
+    alone, a named tag, tree or blob and what a named tag points at, and
+    ``--filter=tree:0`` keeps it from listing what a named tree holds. Its output
+    grows with the names and the tag chains they start, never with a commit's files.
+    (A shared ref that moves between the walks can leave the second a commit to
+    walk: that keeps the worktree under the second walk's reason, which then names a
+    commit, or, where a partial clone left the commit's tree out, as a read that
+    fails.) A tag fetched by name whose commit a branch holds keeps the worktree that
+    way, as does a tag ``fetch --tags`` refused to move, which only ``FETCH_HEAD``
+    names though its remote still has it. A tree or blob a shared commit holds is not
+    looked for, as that would read every shared tree, so naming one keeps the
+    worktree too.
+
+    shortcut: the names go on one command line, so a reflog past the argument-size
+    limit fails the read and keeps the worktree; pass them on stdin if that ever
+    happens.
     """
     refs = wt._run_git(
         ["for-each-ref", "--format=%(objectname) %(refname)", *_PER_WORKTREE_REFS], dest
@@ -256,17 +293,38 @@ def _commit_keep_reason(wt, repo: str, dest: str) -> str:
     if both is None:
         return "git could not read its history"
     reached.update(both)
-    commits = sorted(reached)
-    if not commits:
+    names = sorted(reached)
+    if not names:
         return ""
-    lost = wt._run_git(
-        ["rev-list", "-n", "1", *commits, "--not", "--single-worktree", "--all", "--reflog"], repo
-    )
-    if lost.returncode != 0:
+    shared = ["--not", "--single-worktree", "--all", "--reflog"]
+    env = _offline_env()
+    commits = wt._run_git(["rev-list", "-n", "1", *names, *shared], repo, env=env)
+    if commits.returncode != 0:
         return "git could not read its history"
-    if commit := lost.stdout.strip():
-        return f"it holds a commit no shared branch, tag or reflog keeps ({commit[:12]})"
+    if lost := commits.stdout.split(None, 1):
+        return f"it holds a commit no shared branch, tag or reflog keeps ({lost[0][:12]})"
+    others = wt._run_git(
+        ["rev-list", "-n", "1", "--objects", "--filter=tree:0", *names, *shared], repo, env=env
+    )
+    if others.returncode != 0:
+        return "git could not read its history"
+    if lost := others.stdout.split(None, 1):
+        return (
+            "it holds a tag, tree or blob no shared branch, tag or reflog"
+            f" is known to keep ({lost[0][:12]})"
+        )
     return ""
+
+
+def _offline_env() -> dict[str, str]:
+    """The environment for a history read that must never reach a remote.
+
+    A partial clone's git fetches an object it left out from the remote it came
+    from when a read needs one. ``GIT_NO_LAZY_FETCH`` (git 2.44 and later) stops
+    that fetch, and an empty ``GIT_ALLOW_PROTOCOL`` refuses it on an older git, so
+    such a read fails instead, and a read that fails keeps the worktree.
+    """
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
 
 
 def _submodule_keep_reason(wt, dest: str) -> str:
