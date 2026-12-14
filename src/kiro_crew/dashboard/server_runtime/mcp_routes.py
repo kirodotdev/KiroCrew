@@ -267,10 +267,6 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/crew-board/guidance",
         _deferred("worker_guidance_chip", "api_worker_guidance_get"),
     )
-    app.router.add_put(
-        "/api/crew-board/guidance",
-        _deferred("worker_guidance_chip", "api_worker_guidance_put"),
-    )
     # The write half of the agent panel surface -- MCP-only, like the ledger
     # above. The READ, "/api/members/{slug}/panel", is registered here too and
     # stays on cookie auth because a browser is its only caller.
