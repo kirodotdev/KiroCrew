@@ -4761,10 +4761,11 @@ duplicate or over-cap profile is dropped with a warning).
 - `default_profile`: a saved profile id of any provider or `""` (this machine); a whole-section
   save refuses a default the same save drops, and a `sprites_profiles` or
   `boxd_profiles` leaf write refuses to drop the profile the saved default names
-  (`unknown_profile`). A default naming a profile of a retired key (below) that
-  no active profile list also holds loads as `""` (this machine)
-  (`names_retired_profile`); a whole-section save that submits a default naming
-  a profile of its own retired list stores `""`.
+  (`unknown_profile`). A default that no active profile list holds after the
+  load loads as `""` (this machine), where new sessions then run: a profile of a
+  retired key (below), or an id `kirocrew config set` left behind; a default
+  naming a saved profile loads as that id. A whole-section save that submits a
+  default naming a profile of its own retired list stores `""`.
 - `stop_on_shutdown`: a boolean, default `true`.
 - Retired keys (`RETIRED_SECTION_KEYS`): `kiro_cloud_profiles`, the profile
   list of the removed Kiro Cloud Sessions provider. The loader ignores it and a
