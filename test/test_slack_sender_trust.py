@@ -398,7 +398,12 @@ def test_the_owner_never_reads_as_a_trusted_sender():
 
 
 async def _native_call(
-    monkeypatch, sender: str, sessions: Sessions, *, yolo: bool | Callable[[], bool] = False, **marks
+    monkeypatch,
+    sender: str,
+    sessions: Sessions,
+    *,
+    yolo: bool | Callable[[], bool] = False,
+    **marks,
 ) -> tuple[MagicMock, AsyncMock]:
     """One permission request of *sender*'s native turn on ``KEY``."""
     import test_slack_ladder_held_bot_limit as ladder
