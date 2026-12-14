@@ -498,9 +498,10 @@ export default function KiroCrewCfgTab() {
       {/* Quick Info */}
       <Card>
         <CardTitle><Settings className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.config_summary')}</CardTitle>
-        {/* Each row saves its own edit and is reset to the stored value when that
-            save fails, so this card holds no unsaved edit for the hand-off to drop. */}
-        <ErrorNotice message={saveErr} variant="inline" className="mb-2" askAgent />
+        {/* No hand-off: a number row keeps what was typed until Enter or blur, and
+            keeps a value outside its range on screen unsaved; the chat hand-off
+            would unmount this page and drop it. */}
+        <ErrorNotice message={saveErr} variant="inline" className="mb-2" />
         <div className="grid grid-cols-1 gap-y-2 [&>*:last-child]:border-b-0">
           <div className={readonlyCls}><span className="text-muted"><Lock className="lucide-inline" /> {i18nT('pages.overview.kiroCrewCfgTab.provider')}</span><span className="text-text font-mono text-[13px]">{cfg.agent.provider}</span></div>
           <CfgSelect key={`approval-${rev}`} label={i18nT('pages.overview.kiroCrewCfgTab.approval_mode')} path="agent.approval_mode" value={cfg.agent.approval_mode} options={['auto', 'interactive']} hint={i18nT('pages.overview.kiroCrewCfgTab.immediate_auto_approves_all_tools_interactive_as')} onSave={save} />
