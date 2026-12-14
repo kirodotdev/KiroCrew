@@ -479,6 +479,26 @@ async def test_begin_external_idp_sends_the_hints_to_the_portal(tmp_path, loopba
         await service.cancel(begin["login_id"])
 
 
+@pytest.mark.asyncio
+async def test_the_organization_sign_in_url_does_not_ask_for_the_device_id(
+    tmp_path, loopback_shape
+):
+    """``state_ext`` is the Google and GitHub opt-in only: this leg never returns a device ID."""
+    service = _service(tmp_path, _FakeSession())
+    begin = await service.begin_loopback("external_idp", region="us-east-1")
+    try:
+        q = _query(begin["auth_url"])
+        assert q["signin_methods"] == "external_idp"
+        assert "state_ext" not in q
+    finally:
+        await service.cancel(begin["login_id"])
+
+
+def test_build_auth_url_drops_the_opt_in_only_when_told():
+    assert "state_ext" not in _query(portal.build_auth_url(3128, "S", "C", ask_device_id=False))
+    assert _query(portal.build_auth_url(3128, "S", "C"))["state_ext"] == "amp1"
+
+
 # ---- service: the two legs -------------------------------------------------------
 
 

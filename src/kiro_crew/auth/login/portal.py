@@ -13,7 +13,8 @@ and exchanges the returned code at the social service:
 ``state_ext=amp1`` asks the portal to return its analytics device ID on the Google
 and GitHub callback as ``state=<state>.<base64url(device id)>``
 (:func:`split_callback_state`); a portal or browser that does not add it returns
-``state`` unchanged, and the sign-in is the same either way.
+``state`` unchanged, and the sign-in is the same either way. The organization
+(external IdP) sign-in URL does not carry it.
 
 The callback listener binds only a Cognito-allowlisted loopback port (the auth service
 rejects any other redirect URI). ``redirect_uri`` sent to /oauth/token must equal the
@@ -165,13 +166,16 @@ def build_auth_url(
     *,
     signin_methods: str = "",
     external_idp: Mapping[str, str] | None = None,
+    ask_device_id: bool = True,
 ) -> str:
     """The portal ``/signin`` URL for this listener.
 
     *signin_methods* narrows the choices the portal offers (``external_idp`` for the
     organization sign-in). *external_idp* adds the portal's optional lookup hints
     (``external_idp_domain``, ``external_idp_start_url``, ``external_idp_region``);
-    only those keys are sent, and only when non-empty.
+    only those keys are sent, and only when non-empty. *ask_device_id* adds the
+    ``state_ext`` opt-in; it is for the Google and GitHub sign-in only, and the
+    organization sign-in passes False (its callback never carries a device ID).
     """
     redirect_base = f"http://localhost:{port}"
     url = (
@@ -181,8 +185,9 @@ def build_auth_url(
         f"&code_challenge_method=S256"
         f"&redirect_uri={urllib.parse.quote(redirect_base, safe='')}"
         f"&redirect_from=kirocli"
-        f"&state_ext={STATE_EXT_OPT_IN}"
     )
+    if ask_device_id:
+        url += f"&state_ext={STATE_EXT_OPT_IN}"
     extra: dict[str, str] = {}
     if signin_methods:
         extra["signin_methods"] = signin_methods

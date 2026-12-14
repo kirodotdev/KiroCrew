@@ -271,10 +271,13 @@ async def test_after_the_hand_off_a_suffixed_portal_state_replays_or_fails_as_a_
 
 @pytest.mark.asyncio
 async def test_the_organization_sign_in_takes_a_suffixed_portal_leg_and_hands_over_no_id():
-    """The opt-in is on the organization URL too, so its portal leg accepts the suffix.
+    """A suffixed state on the organization portal leg is still accepted.
 
-    The code arrives on the IdP's own state, matched whole, so no device ID is
-    handed over and a suffix on the IdP leg is not stripped.
+    The organization URL does not ask for the device ID
+    (``test_the_organization_sign_in_url_does_not_ask_for_the_device_id``), but a
+    portal that added one anyway must not fail the sign-in. The code arrives on the
+    IdP's own state, matched whole, so no device ID is handed over and a suffix on
+    the IdP leg is not stripped.
     """
     listener = _Listener()
 
