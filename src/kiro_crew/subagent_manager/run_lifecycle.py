@@ -501,13 +501,13 @@ async def _run_impl(self: RunEventCoordinator, info: SubagentInfo) -> None:
         from kiro_crew.tracing import turns as trace_turns
 
         # With the runtime fabric on, the run holds its agent-budget slot from here to
-        # its last turn (``run_lifecycle_fabric.run_held``). Outside the deadline: a
+        # its last turn (``admission.start_backend.run_held``). Outside the deadline: a
         # wait in line is not run time.
         held = None
         if runtime_fabric_on():
             import contextlib  # noqa: PLC0415 -- on only
 
-            from kiro_crew.subagent_manager.run_lifecycle_fabric import (  # noqa: PLC0415
+            from kiro_crew.subagent_manager.admission.start_backend import (  # noqa: PLC0415
                 run_held,
             )
 

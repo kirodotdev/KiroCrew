@@ -135,12 +135,16 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
     # and answers one process's closes in turn, so under load (64 sub-agents, 316
     # processes) a close outlives its 30 s bound while KAS still ends the session,
     # and the guard sent every later sub-agent to a process of its own.
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.agent_sdk.kas_subagent_runs import settled_unconfirmed_teardowns
+    # Runtime fabric only: main shares the sub-agent whatever the process's closes.
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    on_kas = getattr(host, "acp_backend", None) == ACP_BACKEND_KAS
-    if not on_kas and settled_unconfirmed_teardowns(host):
-        return False
+    if runtime_fabric_on():
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+        from kiro_crew.agent_sdk.kas_subagent_runs import settled_unconfirmed_teardowns
+
+        on_kas = getattr(host, "acp_backend", None) == ACP_BACKEND_KAS
+        if not on_kas and settled_unconfirmed_teardowns(host):
+            return False
     return eligible
 
 
@@ -295,9 +299,14 @@ def _sharing_plan_impl(
         except Exception:
             shared = False
             reason = "the parent's runtime unreadable"
-    from kiro_crew.agent_sdk.kas_subagent_runs import parent_places_capped
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    if shared and parent_places_capped():
+    capped = True  # main's bound of 8; the runtime fabric may lift it
+    if shared and runtime_fabric_on():
+        from kiro_crew.agent_sdk.kas_subagent_runs import parent_places_capped
+
+        capped = parent_places_capped()
+    if shared and capped:
         # Admission reads this plan before any run of a burst reserves its place,
         # so the siblings it already let in count: past the bound the start is
         # dedicated, priced and spaced as one.
@@ -375,16 +384,19 @@ async def _ensure_dedicated_start_priced_impl(
     the flag that marks it clears only once the check passed or the wait ran
     out, so a cancel during the wait leaves the respawn to re-check.
     """
-    from kiro_crew.agent_budget import AGENT_BUDGET
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    def paused(waiting: bool) -> None:  # a wait in the budget's line stops the start clock
-        if waiting:
-            return self._manager._gate_wait_mark(info)()
-        self._manager._gate_exit_reset(info)(0.0)
+    if runtime_fabric_on():
+        from kiro_crew.agent_budget import AGENT_BUDGET
 
-    # Bounded as the top-up below: a run already admitted is never ended for room.
-    key = info.conversation_key or f"subagent:{info.id}"
-    await AGENT_BUDGET.weigh_whole(key, paused, _DEDICATED_TOPUP_WAIT_SECS)
+        def paused(waiting: bool) -> None:  # a wait in the budget's line stops the clock
+            if waiting:
+                return self._manager._gate_wait_mark(info)()
+            self._manager._gate_exit_reset(info)(0.0)
+
+        # Bounded as the top-up below: a run already admitted is never ended for room.
+        key = info.conversation_key or f"subagent:{info.id}"
+        await AGENT_BUDGET.weigh_whole(key, paused, _DEDICATED_TOPUP_WAIT_SECS)
     if not info._start_priced_shared:
         return
     floor, cost = _spawn_memory_floor_and_cost()
@@ -688,11 +700,14 @@ async def _create_shared_session_impl(
         await _serve_cli_default(handle)
         return True
 
-    # On its parent's process the child joins its parent chat's user servers, as
-    # the engine's dedupe does on main (``kas_mcp_session_scope``).
-    from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope
+    # With the runtime fabric on, the child joins its parent chat's user servers on
+    # its parent's process, as the engine's dedupe does on main (``kas_mcp_session_scope``).
+    from kiro_crew.edition_locks import runtime_fabric_on
 
-    share_parent_scope(session_key, info.parent_session_key)
+    if runtime_fabric_on():
+        from kiro_crew.agent_sdk.kas_mcp_sessions import share_parent_scope
+
+        share_parent_scope(session_key, info.parent_session_key)
     handle = await runtime.create_session(
         cwd=cwd or None,
         agent=agent or None,

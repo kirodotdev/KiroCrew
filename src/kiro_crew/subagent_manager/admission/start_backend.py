@@ -1,12 +1,13 @@
-"""The backend a spawn starts on and main's sub-agent cap for a start on it: two plain
-readings, taking no ``self``, that ``admission.fairness_fabric`` and ``run_lifecycle`` import. Not a
-``_GateMixin`` owner: nothing here is bound on the gate facade. Each function imports every
-name it uses inside its body.
+"""The backend a spawn starts on, main's sub-agent cap for a start on it, and the
+agent-budget slot a run holds: plain functions, taking no ``self``, that
+``admission.fairness_fabric`` and ``run_lifecycle`` import with the runtime fabric on. Not
+a ``_GateMixin`` owner: nothing here is bound on the gate facade. Each function imports
+every name it uses inside its body.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, AsyncContextManager
 
 
 def spawn_backend(execution: Any, backend: str | None) -> str | None:
@@ -46,3 +47,30 @@ def main_cap(start_backend: str | None) -> int | None:
             return int(_auto_ceiling(cfg))
     except Exception:  # noqa: BLE001 - the gateway's own cap still holds
         return None
+
+
+def run_held(
+    manager: Any, info: Any, session_key: str, parent_key: str
+) -> AsyncContextManager[None]:
+    """A sub-agent run's slot in the agent budget (``agent_budget.hold``), as its parent's
+    child, from before its session exists to its last turn. A dedicated session's own
+    claim on the same key adds nothing; its release at teardown ends the slot. A person's
+    own sub-agent waits ahead of other children: the class its spawn latched
+    (``info.person_child``), never read again here."""
+    import asyncio
+
+    from kiro_crew.agent_budget import PRIORITY_CHILD, PRIORITY_PERSON_CHILD, hold, main_price
+    from kiro_crew.worker_mcp_selection import subagent_can_be_lean
+
+    host = manager._get_parent_runtime(parent_key)
+
+    async def lean() -> bool:
+        return bool(await asyncio.to_thread(subagent_can_be_lean, host, info))
+
+    return hold(
+        session_key,
+        parent=parent_key,
+        priority=PRIORITY_PERSON_CHILD if info.person_child else PRIORITY_CHILD,
+        lean=lean,
+        own_engine=main_price(info.start_backend(spawn_backend)),
+    )
