@@ -22,6 +22,7 @@ from typing import Callable, Iterator, NoReturn
 
 from kiro_crew import platform_compat, pod_host_sign_in
 from kiro_crew.pod import env_overrides as pod_env_overrides
+from kiro_crew.pod import home_liveness
 from kiro_crew.pod import limits as pod_limits
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import read_json
@@ -1802,9 +1803,28 @@ def _cleanup_internal(cfg: PodConfig, args: argparse.Namespace) -> None:
     ``validate_name`` still cannot ``rm`` outside the pod root. Prefer
     ``kirocrew pod down <name>``, which stops the service first.
     """
-    rc = rt.cleanup_home(cfg, args.name)
+    try:
+        name = rt.validate_name(args.name)
+    except rt.PodError:
+        rc = rt.cleanup_home(cfg, args.name)
+        _audit("pod.cleanup", "failure", f"name={args.name}", error=f"rc={rc}")
+        sys.exit(rc)
+    with rt.pod_name_mutex(cfg, name):
+        unresolved = cfg.pod_root / name
+        if not rt.is_link_or_junction(unresolved) and unresolved.exists():
+            blocker = home_liveness.reclaim_blocker(unresolved, home_liveness.proc_links())
+            if blocker is not None:
+                home = rt.resolved_pod_home(cfg, name)
+                print(
+                    f"refusing pod cleanup: {blocker}, so its isolated HOME at "
+                    f"{home} was NOT deleted",
+                    file=sys.stderr,
+                )
+                _audit("pod.cleanup", "denied", f"name={name}", error=blocker[:120])
+                sys.exit(1)
+        rc = rt.cleanup_home(cfg, name)
     outcome = "allowed" if rc == 0 else "failure"
-    _audit("pod.cleanup", outcome, f"name={args.name}", error="" if rc == 0 else f"rc={rc}")
+    _audit("pod.cleanup", outcome, f"name={name}", error="" if rc == 0 else f"rc={rc}")
     sys.exit(rc)
 
 
