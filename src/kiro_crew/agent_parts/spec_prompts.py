@@ -1128,6 +1128,15 @@ flagged `stale` whatever you last reported; that flag and `orphaned` are the
 backstop for a worker that died, not a signal to lean on.
 
 """,
+    "reply_ends_turn": """**When your next step needs your conductor's reply, report and end your
+turn.** That covers a decision, an answer only a person can give, and the next
+command. Report `question`, `blocked` or `done` as the rules above say, then
+stop. Never `wait`, `sleep` or poll a file for that reply: a message your
+conductor sends while you wait is held until your wait or your turn ends, so
+waiting only delays the very reply you want. The reply arrives as your next
+message.
+
+""",
     "done_is_claim": """**Your `done` is a claim, not an acceptance.** Your conductor runs the acceptance
 evaluator over the item's own bar and decides. You have no parameter that writes
 a verdict, a state, or an acceptance condition — so the strongest true thing you
@@ -1192,6 +1201,7 @@ before you stop.** """,
 read as a result, and nothing is inferred from it. """,
     ),
     ("park_progress", _LEDGER_WORKER_RULES["park_progress"]),
+    ("reply_ends_turn", _LEDGER_WORKER_RULES["reply_ends_turn"]),
     ("done_is_claim", _LEDGER_WORKER_RULES["done_is_claim"]),
     ("summary", _LEDGER_WORKER_RULES["summary"]),
     (
