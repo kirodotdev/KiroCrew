@@ -57,6 +57,19 @@ TIERS = ("standard", "cc", "strict")
 
 
 @pytest.fixture(autouse=True)
+def _no_host_start_files_or_unit_links(monkeypatch):
+    """The run-later seal adds the start files the HOST's home has and the files its
+    unit links reach (``sandbox_run_later``), so the population would differ by host
+    (a developer's ``~/.config/fish/config.fish`` or ``~/.config/git/config``). Pinned
+    to none; the run-later folders themselves stay in the plan.
+    """
+    from kiro_crew import sandbox_run_later
+
+    monkeypatch.setattr(sandbox_run_later, "_present_files", lambda *_a, **_k: [])
+    monkeypatch.setattr(sandbox_run_later, "run_later_link_folders", lambda *_a, **_k: ([], [], []))
+
+
+@pytest.fixture(autouse=True)
 def _plain_gateway_checkout(_floor_monkeypatch):
     """Pin the gateway checkout's git layout to one plain checkout.
 
