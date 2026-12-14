@@ -1578,13 +1578,9 @@ async def consult_offloaded(
     seam its tests patch.
     """
     if runtime_fabric_on():
-        from kiro_crew.acp.liveness_consult_fabric import consult_offloaded_on  # noqa: PLC0415
-        from kiro_crew.executors import liveness_executor  # noqa: PLC0415
+        from kiro_crew.acp.liveness_consult_fabric import consult_on_liveness_pool  # noqa: PLC0415
 
-        # The consults' own pool, chosen once here; off keeps the caller's.
-        return await consult_offloaded_on(
-            holder, call, args, executor_factory=liveness_executor, log_label=log_label
-        )
+        return await consult_on_liveness_pool(holder, call, args, log_label=log_label)
     prior = holder._consult_future
     if prior is not None:
         if not prior.done():

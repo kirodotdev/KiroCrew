@@ -16,7 +16,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.liveness import EVIDENCE_SHELL_CHILD_UNMATCHED, VERDICT_WORKING
-from kiro_crew.acp.session_handle_agent_turns import agent_turn_ends_on_quiet
+from kiro_crew.acp.session_handle_agent_turns import (
+    AGENT_STARTED_REQUEST_ID,
+    agent_turn_ends_on_quiet,
+)
 from kiro_crew.acp.turn_park import MODEL_WRITING_UPDATE, note_park_state
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -41,18 +44,21 @@ class DispatchFabric:
         self._steady_kind = ""
         self._working_recheck_at = float("-inf")
 
-    def tool_moved(self) -> None:
-        """The tool's idle is inside ``check_after_secs``: the steady run is over."""
-        self._steady_run = 0
+    def skip_consult(self, now: float, tool_idle: float, wd: Any) -> bool:
+        """At a wake with a tool dispatched: whether a steady run defers its consult.
 
-    def skip_consult(self, now: float) -> bool:
-        """Whether a steady run defers this wake's consult."""
-        return now < self._working_recheck_at
-
-    def before_consult(self, tool_idle: float, wd: Any) -> None:
-        """A consult that may act reads fresh, never a shared reading."""
+        A tool idle inside ``check_after_secs`` moved, so the steady run is over (the
+        loop skips that wake's consult itself). A consult that is not deferred and may
+        act reads fresh, never a shared reading.
+        """
+        if tool_idle <= wd.check_after_secs:
+            self._steady_run = 0
+            return False
+        if now < self._working_recheck_at:
+            return True
         if tool_idle > min(wd.tool_stall_suspect_secs, wd.tool_stall_hard_cap_secs):
             self._handle._oracle._scan_done_at = float("inf")  # type: ignore[attr-defined]
+        return False
 
     def after_consult(self, verdict: str, evidence: str, wd: Any, now: float) -> None:
         """Count a steady reading; after two in a row, ask again once a window.
@@ -81,13 +87,16 @@ class DispatchFabric:
         if self._steady_run >= 2:
             self._working_recheck_at = now + wd.check_after_secs
 
-    def quiet_end(self) -> AcpEvent | None:
+    def quiet_end(self, req_id: int, observe_idle: float | None) -> AcpEvent | None:
         """End a turn a request opened on a ``requests_only`` queue at an empty poll.
 
         Its backend marks no cycle end (``ACP_BACKENDS_REQUEST_STARTED_TURNS``): one
-        empty poll after its answers ends it, and the next request opens another.
+        empty poll after its answers ends it, and the next request opens another. An
+        observed turn shares the request id; it ends as on main.
         """
         handle = self._handle
+        if req_id != AGENT_STARTED_REQUEST_ID or observe_idle is not None:
+            return None
         if not agent_turn_ends_on_quiet(handle._queue):
             return None
         handle._tool_dispatched = False

@@ -108,7 +108,6 @@ from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
-    from kiro_crew.acp import fabric_session_handle_dispatch as _fabric
     from kiro_crew.acp.session_handle import AcpSessionHandle
 
 #: The session handle's logger: this code logged under that name before the split.
@@ -198,11 +197,9 @@ async def _dispatch_events(
     # When the per-call silence timers are next read (``acp.tool_silence``).
     silence_due = float("-inf")
     # The Runtime Fabric's steps in this loop, read once per turn (None off).
-    fabric: _fabric.DispatchFabric | None = None
-    if runtime_fabric_on():
+    if fabric_on := runtime_fabric_on():
         from kiro_crew.acp.fabric_session_handle_dispatch import DispatchFabric  # noqa: PLC0415
-
-        fabric = DispatchFabric(self)
+    fabric = DispatchFabric(self) if fabric_on else None
 
     _buffered: list[JsonRpcMessage] = []
     _last_yield = time.monotonic()
@@ -403,12 +400,9 @@ async def _dispatch_events(
                     )
                 msg = await asyncio.wait_for(self._queue.get(), timeout=_get_wait)
             except asyncio.TimeoutError:
-                # An observed turn shares the request id; it ends as on main.
-                if fabric and req_id == AGENT_STARTED_REQUEST_ID and observe_idle is None:
-                    quiet_end = fabric.quiet_end()
-                    if quiet_end is not None:
-                        yield quiet_end
-                        return
+                if fabric and (quiet_end := fabric.quiet_end(req_id, observe_idle)):
+                    yield quiet_end
+                    return
                 if (
                     observe_idle is not None
                     and not _observe_started
@@ -472,11 +466,9 @@ async def _dispatch_events(
 
                 if self._tool_dispatched:
                     _tool_idle = max(0.0, (now - last_own_data_ts) - _own_parked)
-                    if _tool_idle <= wd.check_after_secs:
-                        if fabric:
-                            fabric.tool_moved()
+                    if fabric and fabric.skip_consult(now, _tool_idle, wd):
                         continue
-                    if fabric and fabric.skip_consult(now):
+                    if _tool_idle <= wd.check_after_secs:
                         continue
                     # TOCTOU guard: two complementary signals cover
                     # the two delivery paths for a frame that arrives DURING
@@ -501,8 +493,6 @@ async def _dispatch_events(
                     _own_ingress_before = self._own_ingress_seq
                     _q_depth_before = self._queue.qsize()
                     _keepalive_before = self._keepalive_ts
-                    if fabric:
-                        fabric.before_consult(_tool_idle, wd)
                     verdict, evidence = await self._consult_oracle_offloaded(model_wait=False)
                     # TOCTOU recheck — activity on either path prevents the cancel.
                     if (
