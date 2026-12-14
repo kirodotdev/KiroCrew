@@ -23,3 +23,20 @@ def test_soft_terminal_row_stamped_far_in_the_future_is_retryable(tmp_path):
     p = tmp_path / "ledger.jsonl"
     _write(p, [dict(GOOD, fp="f", status="error", ts=time.time() + 10**9)])
     assert Ledger(p, retry_cooldown_s=3600).known("f") is False
+
+
+def test_rows_with_a_non_string_field_are_ignored(tmp_path):
+    p = tmp_path / "ledger.jsonl"
+    bad = [
+        dict(GOOD, fp=["x"]),
+        dict(GOOD, fp="k", kind=5),
+        dict(GOOD, fp="t1", target=[]),
+        dict(GOOD, fp="t2", target=5),
+        dict(GOOD, fp="s", status=None),
+    ]
+    _write(p, bad + [GOOD])
+    led = Ledger(p)
+    assert led.known("t1") is False
+    assert led.known("s") is False
+    assert led.known("good") is True
+    assert led.terminal_targets() == ["a.py::f"]

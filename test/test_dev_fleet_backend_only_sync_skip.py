@@ -471,6 +471,8 @@ class TestFrontendTreeComplete:
             b"5",
             b'{"error": "ELSPROBLEMS"}',
             b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": {"a": "1.0.0"}}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": ["a"]}',
+            b'{"error": {"code": "ELSPROBLEMS"}, "dependencies": "a"}',
         ],
     )
     def test_a_non_object_ls_answer_is_false_not_an_error(self, tmp_path, monkeypatch, out):

@@ -248,7 +248,9 @@ class Ledger:
                     or not math.isfinite(ts)
                 ):
                     entry.ts = 0.0
-                if not isinstance(entry.fp, str) or not isinstance(entry.status, str):
+                if not all(
+                    isinstance(v, str) for v in (entry.fp, entry.kind, entry.target, entry.status)
+                ):
                     continue
                 self._seen[entry.fp] = entry
             except Exception:  # noqa: BLE001

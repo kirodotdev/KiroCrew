@@ -25,4 +25,7 @@ def test_mixed_created_at_types_still_list(tmp_path):
         {"id": "c", "account": ACCOUNT, "expiresAt": far, "createdAt": 5},
     ]
     (tmp_path / "shares.json").write_text(json.dumps(rows), encoding="utf-8")
-    assert len(shares.list_shares(ACCOUNT)) == 3
+    # newest first; rows without a string createdAt sort last
+    ids = [s["id"] for s in shares.list_shares(ACCOUNT)]
+    assert ids[0] == "b"
+    assert sorted(ids[1:]) == ["a", "c"]

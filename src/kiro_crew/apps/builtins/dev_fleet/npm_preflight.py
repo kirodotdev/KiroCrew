@@ -742,7 +742,9 @@ def _only_optional_invalid(node: dict) -> bool:
     optional = node.get("optionalDependencies")
     optional = optional if isinstance(optional, dict) else {}
     children = node.get("dependencies")
-    for name, child in (children if isinstance(children, dict) else {}).items():
+    if children is not None and not isinstance(children, dict):
+        return False
+    for name, child in (children or {}).items():
         if not isinstance(child, dict):
             return False
         if child.get("missing") or ("invalid" in child and name not in optional):
