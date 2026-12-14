@@ -13,8 +13,9 @@ import asyncio
 
 import pytest
 
+from kiro_crew import claims_fabric
 from kiro_crew.agent_budget import AGENT_BUDGET
-from kiro_crew.session_parts import claims, claims_fabric
+from kiro_crew.session_parts import claims
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.wait import await_until
 

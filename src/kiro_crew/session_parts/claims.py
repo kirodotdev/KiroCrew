@@ -203,7 +203,7 @@ async def try_acquire(self: SessionManager, key: str) -> bool:
     """
     self.cancel_idle_compaction(key)
     if runtime_fabric_on():
-        from kiro_crew.session_parts import claims_fabric  # noqa: PLC0415 -- on only
+        from kiro_crew import claims_fabric  # noqa: PLC0415 -- on only
 
         return await claims_fabric.try_acquire(self, key)
     async with self._acquire_after_identity_check(identity_checked=False):
@@ -430,7 +430,7 @@ async def get_or_create(
     """
     self.cancel_idle_compaction(key)
     if runtime_fabric_on():
-        from kiro_crew.session_parts import claims_fabric  # noqa: PLC0415 -- on only
+        from kiro_crew import claims_fabric  # noqa: PLC0415 -- on only
 
         return await claims_fabric.get_or_create(
             self,
@@ -767,7 +767,7 @@ def release(
     """
     settle_turn(self, key)
     if runtime_fabric_on():
-        from kiro_crew.session_parts import claims_fabric  # noqa: PLC0415 -- on only
+        from kiro_crew import claims_fabric  # noqa: PLC0415 -- on only
 
         claims_fabric.release(self, key, cleanup=cleanup, wake_queue=wake_queue)
         return

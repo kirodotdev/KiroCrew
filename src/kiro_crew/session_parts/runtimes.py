@@ -194,7 +194,7 @@ async def open_task_session(
     from kiro_crew.edition_locks import runtime_fabric_on
 
     if runtime_fabric_on():
-        from kiro_crew.session_parts import claims_fabric  # noqa: PLC0415 -- on only
+        from kiro_crew import claims_fabric  # noqa: PLC0415 -- on only
 
         return await claims_fabric.open_task_session(
             self,

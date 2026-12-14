@@ -81,7 +81,8 @@ async def test_no_start_waits_past_the_cap(_clean):
 
 @pytest.mark.asyncio
 async def test_a_session_claim_waits_on_the_pause(_clean, monkeypatch):
-    from kiro_crew.session_parts import claims, claims_fabric
+    from kiro_crew import claims_fabric
+    from kiro_crew.session_parts import claims
 
     clock = _clean
     start_pause.note_paging()
@@ -108,8 +109,9 @@ async def test_a_claim_on_a_live_session_is_not_held(_clean, monkeypatch):
     """The pause holds only a session that has to be started, never a turn on a live one."""
     from types import SimpleNamespace
 
+    from kiro_crew import claims_fabric
     from kiro_crew.agent_budget import AGENT_BUDGET
-    from kiro_crew.session_parts import claims, claims_fabric
+    from kiro_crew.session_parts import claims
 
     start_pause.note_paging()
     key = "dashboard:chat-live-1"
@@ -141,8 +143,9 @@ async def test_a_claim_on_a_dead_session_waits_on_the_pause(_clean, monkeypatch)
     so its claim is a cold start the pause holds."""
     from types import SimpleNamespace
 
+    from kiro_crew import claims_fabric
     from kiro_crew.agent_budget import AGENT_BUDGET
-    from kiro_crew.session_parts import claims, claims_fabric
+    from kiro_crew.session_parts import claims
 
     key = "dashboard:chat-dead-1"
     waited: list[str] = []

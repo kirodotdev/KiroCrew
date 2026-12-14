@@ -4,7 +4,8 @@ pause, the turn class and the CPU lane around ``get_or_create``, ``try_acquire``
 
 Fabric-only: imported only from the switch-on branches of ``claims`` and
 ``runtimes``. With the runtime fabric off main's claim path runs, which has none of
-this.
+this. It sits outside ``session_parts`` because main's ``test_session_bindings`` holds
+every module that package's owners import to the ``_SESSION_OWNERS`` order.
 """
 
 from __future__ import annotations
