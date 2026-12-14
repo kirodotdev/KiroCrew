@@ -517,6 +517,7 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.session_cleanup", "SessionCleanup._expire_idle"),
         ("kiro_crew.session_pid_rss", "_build_child_map"),
         # L8a-1, from its hand-over and its tip's switch reads (Guard 4 rows beside).
+        ("kiro_crew.work_ledger_records", "ConductorRecord.client_dict"),
         (
             "kiro_crew.dashboard.handlers.work_ledger_conductor",
             "_record_conductor_write._under_board",
