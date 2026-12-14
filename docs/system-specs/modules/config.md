@@ -1485,17 +1485,21 @@ checked: against the registry row for the field's dataclass spelling
 (`slack_dm_activation`, `observe_max_messages`), and for `slack.dm_activation`
 against the activation modes. The enum, beacon and
 tailnet gates also run before the local/base split, so they apply to both. So does
-the `knowledge.extraction_model` check (`_extraction_model_error`): the installer
-copies that id into the knowledge agent's spec as written, so a write of it, by its
-dotted key or inside a `knowledge` object, is held to the Settings PATCH spec's
-length bound and pattern. The other model pins take any id here, because an id no
-catalog claims (a regional Bedrock profile) reaches the wire unchanged.
+the model pin check (`_model_pin_error`): the installer copies
+`knowledge.extraction_model` into the knowledge agent's spec as written, and the
+decision gate scrubs a `decisions.nudge_wake.llm_model` outside the bare-id grammar
+from every judge decision, so a write of either, by its dotted key or inside an
+object above it, is held to the Settings PATCH spec's type, length bound and pattern (a
+`null` passes, as it does on a stored leaf). The
+other model pins take any id here, because an id no catalog claims (a regional
+Bedrock profile) reaches the wire unchanged.
 The same write holds an integer or number key to the range of its Settings PATCH
 rule (`_editable_config_spec`: the curated one, else the schema-derived one), and
 `timezone` to the reader's check in `config_all_settings._TEXT_CHECKS`
 (`cli_config_settings_checks.settings_value_error`, exit 1, nothing written; an
 object value is checked leaf by leaf; a rule with a clamp function is unchanged),
-because the loader answers such a value by clamping it or by falling back to UTC.
+because the loader answers such a value by clamping or replacing it, or by falling
+back to UTC.
 The other `_TEXT_CHECKS` keys and `--file` documents are not checked here.
 
 A list-typed key (`agent.apps_trusted`, `slack.allowed_users`, ...) takes a JSON array with
@@ -5865,9 +5869,9 @@ Every other key with a curated rule is edited with that rule. A key with none ge
 schema-derived rule from `generic_spec`: booleans, integers, numbers and enums by
 type; free text and string lists only when `TEXT_EDIT_PATHS` names them, since a
 path, URL, host or command line is where a careless value does the most harm.
-Integer and number bounds only keep an absurd value out of the file (`0` or a
-negative default up to `10**12`); the loader still clamps each field at read. An
-integer listed in `loader_builders._SECURITY_BOUNDED_FIELDS` takes that table's own
+By default, integer and number bounds only keep an absurd value out of the file
+(`0` or a negative default up to `10**12`), and the loader clamps the field at
+read. An integer listed in `loader_builders._SECURITY_BOUNDED_FIELDS` takes that table's own
 range instead (`_security_bounds`): the loader records a clamp of one of those as
 possible tampering, so a save from this page must never need one. A curated rule
 for such a key already uses the same range, and a test checks every row of the
@@ -5875,9 +5879,17 @@ table. A bounded key that `_clamp_security_bounds` also clamps past the table's
 range is read-only instead: `agent.subagent_timeout_secs` (`safety`; a non-zero
 value below `SUBAGENT_TIMEOUT_MIN` is raised) and `agent.tool_approval_timeout_secs`
 (`compound`; lowered to `chat_turn_timeout_secs` less `APPROVAL_TURN_MARGIN_SECS`).
-Another integer the loader clamps to a narrower range than `10**12`
-(`session.kas_delete_delay_secs`, for one) still takes the wide bounds; a save
-outside the loader's range reads back clamped.
+A number field that declares `min` or `max` in its `_meta` takes that side instead
+(`_declared_bounds`): its loader replaces a value past it with the default or an
+off value rather than clamp it (a 35-day `monitoring.max_runtime_secs` runs as the
+shipped 7 days, a `monitoring.budget_notice_pct` of 100 and a
+`messaging.daily_reset_hour` of 24 as off, an `instances.tunnel_base_port` of 0 as
+7778), so a save past it would answer 200 and then run as another value. A number
+whose loader replaces only `0` (`work_ledger.remote_dispatch_memory_gb`, for one)
+declares nothing, since a declared side is inclusive, so a save of `0` there still
+runs as the default. Another number the loader clamps to a narrower range than
+`10**12` (`session.kas_delete_delay_secs`, for one) still takes the wide bounds; a
+save outside the loader's range reads back clamped.
 `_SENTINEL_FLOORS` lowers the floor for an integer whose loader takes a negative
 value as a mode although its default is not negative (`-1` for
 `session.archive_retention_days` and `resource_limits.xdist_auto_cap`), so that
